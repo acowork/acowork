@@ -133,7 +133,7 @@ fn apply_field(meta: &mut SessionMeta, delta: &SessionConfigDelta) -> bool {
     if let Some(ref raw) = delta.shell_approval_threshold {
         // Same normalisation as the live path (`ConversationSession::apply_config`).
         meta.shell_approval_threshold =
-            crate::agent::session_config::normalize_shell_approval_threshold(raw);
+            crate::middleware::domain::agent::session_config::normalize_shell_approval_threshold(raw);
         changed = true;
     }
     if let Some(ref title) = delta.title {

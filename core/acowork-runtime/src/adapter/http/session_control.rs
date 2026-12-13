@@ -207,7 +207,7 @@ pub(crate) async fn post_intent_context_message(
     };
 
     open_for_action(&state, &sid, "send").await?;
-    let queued = crate::http::server::dispatch_session_action(
+    let queued = crate::adapter::http::server::dispatch_session_action(
         &state,
         "chat_message",
         &sid,

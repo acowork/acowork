@@ -186,8 +186,9 @@ async fn put_avatar_config(
 fn resolve_effective_avatar(
     cfg: &crate::middleware::domain::agent_config::AgentConfig,
     manifest: &acowork_core::AgentManifest,
+    package_dir: &std::path::Path,
 ) -> (Option<String>, Option<String>, &'static str) {
-    crate::middleware::domain::avatar_config_impl::resolve_effective_avatar(cfg, manifest)
+    crate::middleware::domain::avatar_config_impl::resolve_effective_avatar(cfg, manifest, package_dir)
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────
@@ -227,6 +228,14 @@ mod tests {
 
     #[test]
     fn avatar_pick_beats_manifest_and_reports_its_source() {
+        let dir = std::env::temp_dir().join(format!(
+            "acowork-avatar-resolve-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("assets/avatar-02.png"), b"png").unwrap();
+
         let mut cfg = crate::middleware::domain::agent_config::AgentConfig::default();
         let mut manifest = acowork_core::AgentManifest::from_toml(
             r#"
@@ -245,7 +254,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            resolve_effective_avatar(&cfg, &manifest),
+            resolve_effective_avatar(&cfg, &manifest, &dir),
             (
                 Some("assets/avatar.jpg".to_string()),
                 None,
@@ -255,7 +264,7 @@ mod tests {
 
         cfg.avatar = Some("assets/avatar-02.png".to_string());
         assert_eq!(
-            resolve_effective_avatar(&cfg, &manifest),
+            resolve_effective_avatar(&cfg, &manifest, &dir),
             (
                 Some("assets/avatar-02.png".to_string()),
                 None,
@@ -266,6 +275,93 @@ mod tests {
         // No packaged default and no pick: the client's own fallback applies.
         manifest.avatar = None;
         cfg.avatar = None;
-        assert_eq!(resolve_effective_avatar(&cfg, &manifest), (None, None, "fallback"));
+        assert_eq!(
+            resolve_effective_avatar(&cfg, &manifest, &dir),
+            (None, None, "fallback")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_config_avatar_falls_through_to_manifest() {
+        let dir = std::env::temp_dir().join(format!(
+            "acowork-avatar-missing-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        // Package ships the new default only — the stale config path is gone.
+        std::fs::write(dir.join("assets/avatar.jpg"), b"jpg").unwrap();
+
+        let mut cfg = crate::middleware::domain::agent_config::AgentConfig::default();
+        cfg.avatar = Some("assets/avatar.png".to_string());
+        let manifest = acowork_core::AgentManifest::from_toml(
+            r#"
+            agent_id = "com.test.weather"
+            version = "2.0.0"
+            name = "Weather"
+            description = "Test"
+            author = "test"
+            runtime_version = "0.1.0"
+            avatar = "assets/avatar.jpg"
+            [llm]
+            provider = "openai"
+            model = "gpt-4"
+        "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_effective_avatar(&cfg, &manifest, &dir),
+            (
+                Some("assets/avatar.jpg".to_string()),
+                None,
+                "manifest"
+            )
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn present_config_avatar_still_beats_manifest() {
+        let dir = std::env::temp_dir().join(format!(
+            "acowork-avatar-present-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("assets/avatar-02.png"), b"png").unwrap();
+        std::fs::write(dir.join("assets/avatar.jpg"), b"jpg").unwrap();
+
+        let mut cfg = crate::middleware::domain::agent_config::AgentConfig::default();
+        cfg.avatar = Some("assets/avatar-02.png".to_string());
+        let manifest = acowork_core::AgentManifest::from_toml(
+            r#"
+            agent_id = "com.test.weather"
+            version = "2.0.0"
+            name = "Weather"
+            description = "Test"
+            author = "test"
+            runtime_version = "0.1.0"
+            avatar = "assets/avatar.jpg"
+            [llm]
+            provider = "openai"
+            model = "gpt-4"
+        "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_effective_avatar(&cfg, &manifest, &dir),
+            (
+                Some("assets/avatar-02.png".to_string()),
+                None,
+                "config"
+            )
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

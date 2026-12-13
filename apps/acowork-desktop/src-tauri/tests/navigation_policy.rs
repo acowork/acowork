@@ -62,6 +62,23 @@ fn app_role_rejects_deep_paths_on_its_own_origin() {
 }
 
 #[test]
+fn app_role_admits_screenshot_overlay_entry() {
+    // Design doc 38: the overlay is a second App-role multi-page entry.
+    assert!(is_allowed(
+        NavigationRole::App,
+        &url("tauri://localhost/screenshot.html")
+    ));
+    assert!(is_allowed(
+        NavigationRole::App,
+        &url("http://tauri.localhost/screenshot.html")
+    ));
+    assert!(is_allowed(
+        NavigationRole::App,
+        &url("tauri://localhost/index.html")
+    ));
+}
+
+#[test]
 fn app_role_refuses_the_filesystem() {
     for candidate in [
         "file:///C:/Windows/win.ini",

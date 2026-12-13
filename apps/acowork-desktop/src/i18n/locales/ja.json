@@ -405,6 +405,7 @@
     "plusMcp": "MCP サーバー",
     "plusBuiltinTools": "組み込みツール",
     "plusAttachments": "添付ファイル",
+    "plusScreenshot": "スクリーンショット",
     "plusNewSession": "新しいセッション",
     "plusNewSessionHint": "クリックで作成",
     "followAgentDefault": "Bot の既定値に従う",
@@ -1160,7 +1161,10 @@
       "searchFilesMode": "ファイル名で検索",
       "searchContentMode": "内容で検索",
       "matchCase": "大文字小文字を区別",
-      "matchWholeWord": "単語単位で検索"
+      "matchWholeWord": "単語単位で検索",
+      "sourceLabel": "参照元",
+      "sourceWorkspace": "ワークスペース",
+      "sourceDocs": "ドキュメントライブラリ"
     },
     "contextMenu": {
       "addToDocLibrary": "ドキュメントライブラリに追加",

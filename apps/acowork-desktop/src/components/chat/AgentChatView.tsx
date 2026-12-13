@@ -78,6 +78,7 @@ import { OverlayScrollbar, OverlayScrollTarget } from "../common/OverlayScrollba
 import { OVERLAY_SCROLL_HOST_CLASS, OVERLAY_SCROLL_VIEWPORT_CLASS } from "../common/overlayScrollThumb";
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
+import { startScreenshot } from "../../lib/screenshot";
 import { UploadingFileChips, useUploadingFiles } from "./uploadProgress";
 import { openChatAttachment } from "../../lib/openChatAttachment";
 import { ExecAttachmentLabels } from "./ExecAttachmentLabels";
@@ -1678,6 +1679,9 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
               agentId={agentId}
               onPickAttachments={() => {
                 if (!uploading) fileInputRef.current?.click();
+              }}
+              onPickScreenshot={() => {
+                void startScreenshot();
               }}
               onCreateSession={handleCreateSession}
               buttonClassName={cn(toolbarIconButton, composerPlusButton)}

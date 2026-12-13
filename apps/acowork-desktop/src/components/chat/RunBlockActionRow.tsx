@@ -54,6 +54,7 @@ import { copyText } from "../../lib/clipboard";
 import { BLOCK_DETAIL_FONT_SIZE } from "./blockTypeScale";
 import { OutlineBrainIcon } from "../common/BrainIcon";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
+import { startScreenshot } from "../../lib/screenshot";
 import { ContextUsageIcon } from "./ContextUsageIcon";
 import { SessionVisibilityToggle } from "./SessionVisibilityToggle";
 import { useChatStore } from "../../stores/chatStore";
@@ -376,6 +377,9 @@ export function RunBlockActionRow({
           readOnly={!canManage}
           disabled={!onSend}
           onPickAttachments={() => attachInputRef.current?.click()}
+          onPickScreenshot={() => {
+            void startScreenshot();
+          }}
           agentId={agentId}
           sessionId={sessionId}
           showSkills={false}

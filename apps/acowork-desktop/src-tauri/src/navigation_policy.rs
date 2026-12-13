@@ -174,8 +174,12 @@ fn is_allowed_for_preview(url: &Url) -> bool {
 }
 
 /// True for the `""` / `/` paths — the URL a reload of the app origin
-/// resolves to. Deeper paths on the app origin are leaked relative-path
-/// navigations and are rejected.
+/// resolves to — plus the multi-page entry points the desktop ships
+/// (`/index.html`, `/screenshot.html`). Deeper paths on the app origin are
+/// leaked relative-path navigations and are rejected.
 fn is_app_root_navigation(url: &Url) -> bool {
-    matches!(url.path(), "" | "/")
+    matches!(
+        url.path(),
+        "" | "/" | "/index.html" | "/screenshot.html"
+    )
 }

@@ -36,12 +36,39 @@ fn is_plausible_builtin_avatar_id(value: &str) -> bool {
 }
 
 /// User pick first, packaged default second, deterministic fallback last.
+///
+/// A config `avatar` whose file is missing under `package_dir` is treated as
+/// unset: after a hub upgrade the preserved pick can point at a path the new
+/// package no longer ships, and keeping it would 404 into the UI's built-in
+/// fallback instead of the new manifest default.
 pub fn resolve_effective_avatar(
     cfg: &AgentConfig,
     manifest: &acowork_core::AgentManifest,
+    package_dir: &Path,
 ) -> (Option<String>, Option<String>, &'static str) {
-    if cfg.avatar.is_some() || cfg.builtin_avatar.is_some() {
-        return (cfg.avatar.clone(), cfg.builtin_avatar.clone(), "config");
+    let config_avatar = cfg
+        .avatar
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|path| avatar_asset_exists(package_dir, path))
+        .map(|s| s.to_string());
+    let config_builtin = cfg
+        .builtin_avatar
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    if config_avatar.is_some() || config_builtin.is_some() {
+        // Mutual exclusion is enforced on write; if a stale pair somehow
+        // coexists, prefer the custom path that still exists on disk.
+        let builtin = if config_avatar.is_none() {
+            config_builtin
+        } else {
+            None
+        };
+        return (config_avatar, builtin, "config");
     }
     if manifest.avatar.is_some() || manifest.builtin_avatar.is_some() {
         return (
@@ -51,6 +78,25 @@ pub fn resolve_effective_avatar(
         );
     }
     (None, None, "fallback")
+}
+
+/// True when `{package_dir}/{relative}` is an existing file and does not
+/// escape the package root. Absolute paths and `..` count as missing.
+fn avatar_asset_exists(package_dir: &Path, relative: &str) -> bool {
+    if relative.trim().is_empty() {
+        return false;
+    }
+    let rel = Path::new(relative);
+    if rel.is_absolute() {
+        return false;
+    }
+    if rel
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    package_dir.join(relative).is_file()
 }
 
 fn view_from(
@@ -63,7 +109,7 @@ fn view_from(
     let cfg = load_agent_config(work_dir)
         .map_err(|e| format!("agent_config.json unreadable: {e}"))?
         .unwrap_or_default();
-    let (avatar, builtin_avatar, source) = resolve_effective_avatar(&cfg, &manifest);
+    let (avatar, builtin_avatar, source) = resolve_effective_avatar(&cfg, &manifest, package_dir);
     Ok(AvatarView {
         agent_id: instance_id.to_string(),
         avatar,

@@ -44,6 +44,12 @@ toml = "0.8"
 # as the core workspace's `sha2` so both sides of the IPC boundary agree.
 sha2 = "0.10"
 
+# Desktop screenshot overlay (design doc 38): cross-platform capture → annotate
+# overlay → clipboard + chat composer. Desktop-only; see `src/screenshot/`.
+xcap = "0.4"
+arboard = { version = "3", features = ["image"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+
 # MQTT (ADR-033 Phase 3): Desktop MQTT client for real-time events
 # `default-features = false`: rumqttc's default `use-rustls` enables the
 # rustls `aws-lc-rs` provider, colliding with the workspace-wide `ring`
@@ -62,11 +68,14 @@ prost = "0.13"
 # manager.  WebView2 doesn't expose real filesystem paths in the DOM
 # ClipboardEvent when files are copied, so we read the native clipboard
 # ourselves.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-global-shortcut = "2"
+
 [target.'cfg(windows)'.dependencies]
 # `Win32_UI_WindowsAndMessaging` is for the failed-create sweep in
 # `src/browser/stray_container.rs` (destroy the container window wry leaks); the
 # rest predates it.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # objc2 (not objc 0.2): objc 0.2's sel!/msg_send! macros reference the

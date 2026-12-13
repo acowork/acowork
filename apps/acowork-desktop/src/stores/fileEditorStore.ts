@@ -5,7 +5,7 @@ import { DEFAULT_GATEWAY_URL } from "../lib/config";
 import { invalidateWorkspaceFileBlob } from "../lib/workspaceFileBlob";
 import { HOSTED_PREVIEW_EXT_RE } from "../components/editor/filePreview";
 import { log } from "../lib/logger";
-import { getDoc } from "../lib/doc-api";
+import { DocApiError, getDoc, updateDoc } from "../lib/doc-api";
 import { docFileRef } from "../lib/docFileBlob";
 import {
     docEntryFileName,
@@ -167,9 +167,11 @@ export interface OpenFile {
      *  "attachment" = read-only virtual preview of an inbox chat attachment
      *  (ADR-076 blob owned by the Gateway, not a workspace file) — also
      *  never saved, never dirty, no fs-watch;
-     *  "doc" = read-only virtual preview of a doc-service online document,
-     *  fetched by `doc_id` through the Gateway doc proxy (not a workspace
-     *  file) — rendered as Markdown, never saved, never dirty, no fs-watch;
+     *  "doc" = a doc-service online document, fetched by `doc_id` through the
+     *  Gateway doc proxy (not a workspace file). Markdown bodies are editable
+     *  (Tiptap) and save via `PUT /docs/{id}` with optimistic concurrency;
+     *  imported entries (pdf/office/…) stay preview-only. No workspace
+     *  fs-watch — freshness is tab Refresh / reopen;
      *  "shell" = an interactive PTY session on a device node (ADR-130 §7.3).
      *  Like the other virtual kinds it has no workspace, no disk and no save
      *  path, and every `kind === "file"` gate in the panel skips it — the
@@ -344,6 +346,20 @@ interface FileEditorState {
     }) => void;
     /** Close a file tab. Returns false if dirty (caller should confirm first). */
     closeFile: (fileId: string, force?: boolean) => boolean;
+    /**
+     * Force-close every `kind === "doc"` tab whose `docId` is in `docIds`.
+     * Used when the doc tree deletes a document / cascades a directory so a
+     * Chat-side FileEditorPanel tab cannot Save into a deleted id.
+     */
+    closeDocTabs: (docIds: readonly string[]) => void;
+    /**
+     * Patch display metadata on an open doc tab after a tree rename
+     * (`name` / path / version). No-op when the tab is not open.
+     */
+    patchDocTabMeta: (
+        docId: string,
+        patch: { name: string; path?: string; version?: number },
+    ) => void;
     /** Close all tabs except the one with `keepFileId`.
      *  Returns `false` if any non-kept file is dirty and `force` is not set. */
     closeOthers: (keepFileId: string, force?: boolean) => boolean;
@@ -375,8 +391,10 @@ interface FileEditorState {
     /** Flip a diff tab between side-by-side (default) and inline
      *  (single-pane +/- colour blocks). No-op for non-diff tabs. */
     setDiffInlineMode: (fileId: string, inline: boolean) => void;
-    /** Save file content to Gateway */
+    /** Save file content to Gateway (workspace file) or doc service (kind doc). */
     saveFile: (fileId: string) => Promise<void>;
+    /** Flip edit ↔ preview on an open tab without refetching (doc markdown tabs). */
+    setOpenFileMode: (fileId: string, mode: "edit" | "preview") => void;
     /** A hosted app wrote this tab's bytes (ADR-121 §6.4). Stamps the same
      *  `lastSavedAtMs` echo window a text save does: without it the fs event
      *  the write bounces back is read as an external change, the viewer
@@ -853,8 +871,19 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
 
     openDocEntry: (entry) => {
         const fileId = `doc:${entry.docId}`;
-        if (get().openFiles.some((f) => f.id === fileId)) {
-            set({ activeFileId: fileId });
+        const existing = get().openFiles.find((f) => f.id === fileId);
+        if (existing) {
+            // Parity with workspace openFile: re-activating flips preview → edit
+            // for Markdown. Imported entries have no edit mode.
+            const imported = isImportedEntry(entry);
+            set({
+                activeFileId: fileId,
+                openFiles: imported
+                    ? get().openFiles
+                    : get().openFiles.map((f) =>
+                          f.id === fileId ? { ...f, mode: "edit" as const } : f,
+                      ),
+            });
             return;
         }
         const fileName = docEntryFileName(entry);
@@ -880,7 +909,9 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
             saving: false,
             language: imported ? "plaintext" : "markdown",
             dirty: false,
-            mode: "preview",
+            // Markdown opens in edit (parity with workspace files); imported
+            // entries have no editable body so they stay in preview.
+            mode: imported ? "preview" : "edit",
             kind: "doc",
             docId: entry.docId,
             docEntry: entry,
@@ -984,6 +1015,43 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
             return { openFiles: nextFiles, activeFileId: nextActive };
         });
         return true;
+    },
+
+    closeDocTabs: (docIds) => {
+        if (docIds.length === 0) return;
+        const idSet = new Set(docIds);
+        const doomed = get().openFiles.filter(
+            (f) => f.kind === "doc" && f.docId && idSet.has(f.docId),
+        );
+        for (const f of doomed) {
+            get().closeFile(f.id, true);
+        }
+    },
+
+    patchDocTabMeta: (docId, patch) => {
+        const fileId = `doc:${docId}`;
+        set((state) => ({
+            openFiles: state.openFiles.map((f) => {
+                if (f.id !== fileId || f.kind !== "doc") return f;
+                const nextEntry = f.docEntry
+                    ? {
+                        ...f.docEntry,
+                        name: patch.name,
+                        ...(patch.path !== undefined ? { path: patch.path } : {}),
+                    }
+                    : f.docEntry;
+                const fileName = nextEntry
+                    ? docEntryFileName(nextEntry)
+                    : `${patch.name}.md`;
+                return {
+                    ...f,
+                    fileName,
+                    docEntry: nextEntry,
+                    ...(patch.path !== undefined ? { relPath: `doc:${patch.path}` } : {}),
+                    ...(patch.version !== undefined ? { docVersion: patch.version } : {}),
+                };
+            }),
+        }));
     },
 
     closeOthers: (keepFileId: string, force?: boolean) => {
@@ -1092,10 +1160,81 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
         }));
     },
 
+    setOpenFileMode: (fileId, mode) => {
+        set((state) => ({
+            openFiles: state.openFiles.map((f) =>
+                f.id === fileId ? { ...f, mode } : f,
+            ),
+        }));
+    },
+
     saveFile: async (fileId: string) => {
         const file = get().openFiles.find((f) => f.id === fileId);
-        // ADR-078: virtual diff/log tabs are never saved (no disk target).
-        if (!file || file.saving || file.kind !== "file") return;
+        // ADR-078: virtual diff/log/shell/url/attachment tabs are never saved.
+        // kind === "doc" saves through the doc service (below); kind === "file"
+        // through the workspace write path.
+        if (!file || file.saving) return;
+        if (file.kind !== "file" && file.kind !== "doc") return;
+
+        // ── Doc-service Markdown save (optimistic concurrency) ──────────
+        if (file.kind === "doc") {
+            if (!file.docId || file.docVersion === undefined) return;
+            // Imported entries have no Markdown body to PUT.
+            if (file.docEntry && isImportedEntry(file.docEntry)) return;
+
+            // Snapshot the bytes we PUT — edits typed while the request is in
+            // flight must stay dirty against this baseline, not against the
+            // post-await buffer (which would mark them clean without saving).
+            const savedContent = file.content;
+            const savedVersion = file.docVersion;
+
+            set((state) => ({
+                openFiles: state.openFiles.map((f) =>
+                    f.id === fileId ? { ...f, saving: true, saveError: undefined } : f,
+                ),
+            }));
+            try {
+                const meta = await updateDoc(file.docId, {
+                    base_version: savedVersion,
+                    content: savedContent,
+                });
+                set((state) => ({
+                    openFiles: state.openFiles.map((f) =>
+                        f.id === fileId
+                            ? {
+                                ...f,
+                                saving: false,
+                                originalContent: savedContent,
+                                dirty: f.content !== savedContent,
+                                saveError: undefined,
+                                docVersion: meta.version,
+                                lastSavedAtMs: Date.now(),
+                            }
+                            : f,
+                    ),
+                }));
+            } catch (e) {
+                const conflict =
+                    e instanceof DocApiError &&
+                    (e.status === 409 || e.code === "version_conflict");
+                const message = e instanceof Error ? e.message : String(e);
+                log.error("[FileEditorStore] saveDoc failed:", e);
+                set((state) => ({
+                    openFiles: state.openFiles.map((f) =>
+                        f.id === fileId
+                            ? {
+                                ...f,
+                                saving: false,
+                                saveError: conflict
+                                    ? `version_conflict: ${message}`
+                                    : message,
+                            }
+                            : f,
+                    ),
+                }));
+            }
+            return;
+        }
 
         set((state) => ({
             openFiles: state.openFiles.map((f) =>
@@ -1323,7 +1462,9 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
             const read = await getDoc(file.docId);
             set((state) => ({
                 openFiles: state.openFiles.map((f) =>
-                    f.id === fileId ? { ...f, ...docReadPatch(read), saveError: undefined } : f,
+                    f.id === fileId
+                        ? { ...f, ...docReadPatch(read), dirty: false, saveError: undefined }
+                        : f,
                 ),
             }));
         } catch (e: unknown) {

@@ -722,7 +722,7 @@ impl RuntimeHttpServer {
             )
             .route(
                 "/intent-context/message",
-                post(crate::http::session_control::post_intent_context_message),
+                post(crate::adapter::http::session_control::post_intent_context_message),
             )
             .route(
                 "/sessions/{sid}/visibility",
@@ -1754,7 +1754,7 @@ async fn put_session_config(
     // row would carry a value the shell gate silently ignores.
     if let Some(ref raw) = delta.shell_approval_threshold
         && !raw.is_empty()
-        && crate::agent::session_config::normalize_shell_approval_threshold(raw).is_none()
+        && crate::middleware::domain::agent::session_config::normalize_shell_approval_threshold(raw).is_none()
     {
         return Err((
             StatusCode::BAD_REQUEST,

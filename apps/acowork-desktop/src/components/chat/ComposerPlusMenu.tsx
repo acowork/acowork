@@ -13,6 +13,7 @@ import {
   Plug,
   Wrench,
   Paperclip,
+  Crop,
   MessageSquarePlus,
   ChevronLeft,
   ChevronRight,
@@ -21,6 +22,7 @@ import {
   ShieldCheck,
   Check,
 } from "lucide-react";
+import { SCREENSHOT_HOTKEY_HINT } from "../../lib/screenshot";
 import { cn } from "../../lib/utils";
 import { computeDropdownPlacement, DROPDOWN_EDGE_GAP } from "../../lib/dropdownPosition";
 import { menuItemHover, toolbarIconButton } from "../../lib/ui-styles";
@@ -171,6 +173,7 @@ function PlusGlyph() {
 export function ComposerPlusMenu({
   readOnly,
   onPickAttachments,
+  onPickScreenshot,
   onCreateSession,
   visibilityItem,
   disabled,
@@ -189,6 +192,10 @@ export function ComposerPlusMenu({
   readOnly?: boolean;
   /** Open the OS file picker (the handler the removed paperclip used). */
   onPickAttachments: () => void;
+  /** Design doc 38: start the desktop region-screenshot overlay (same action
+   *  as the global Alt+S hotkey). Opt-in so surfaces without a screenshot
+   *  entry omit the row. */
+  onPickScreenshot?: () => void;
   /** Create a new execution session (the tab bar's `+` action). Opt-in:
    *  a surface that owns a *specific* run (the block's reply drawer) must not
    *  offer it — creating a session there would be a write nobody asked for.
@@ -641,6 +648,17 @@ export function ComposerPlusMenu({
                   onPickAttachments();
                 }}
               />
+              {onPickScreenshot && (
+                <RootRow
+                  icon={<Crop className="h-3.5 w-3.5" />}
+                  label={t("chatPanel.plusScreenshot")}
+                  hint={SCREENSHOT_HOTKEY_HINT}
+                  onClick={() => {
+                    setOpen(false);
+                    onPickScreenshot();
+                  }}
+                />
+              )}
               {onCreateSession && (
                 <RootRow
                   icon={<MessageSquarePlus className="h-3.5 w-3.5" />}

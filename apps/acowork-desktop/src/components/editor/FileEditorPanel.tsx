@@ -34,8 +34,14 @@ import {
 import { MarkdownPreviewView } from "./MarkdownPreviewView";
 import { flashSearchHitLine } from "./searchHitFlash";
 import { DocMarkdownView } from "../../views/doc/DocMarkdownView";
-import { DocFilePreview } from "../../views/doc/DocFilePreview";
-import { isImportedEntry } from "../../lib/docEntry";
+import { docEntryExt, isImportedEntry, type DocEntryRef } from "../../lib/docEntry";
+import { docFileRef } from "../../lib/docFileBlob";
+import type { DocRichEditor } from "../doc/editor/DocRichEditor";
+import { useDocHealthStore } from "../../stores/doc/healthStore";
+import type { AppDto } from "../../lib/apps-api";
+
+/** Raster / SVG extensions that use ImageViewer (same set as DocFilePreview). */
+const DOC_IMAGE_EXT_RE = /^(?:png|jpe?g|gif|webp|bmp|svg)$/;
 import { UrlPreviewView } from "./UrlPreviewView";
 import { usePreviewBridge } from "../../hooks/usePreviewBridge";
 import { closeAllPreviews, closePreview } from "../../lib/previewHost";
@@ -110,6 +116,11 @@ function supportsPreviewToggle(file: OpenFile): boolean {
     );
 }
 
+/** Markdown doc-service tabs: edit (Tiptap) ↔ preview, same chrome as workspace. */
+function isEditableDocTab(file: OpenFile): boolean {
+    return file.kind === "doc" && !(file.docEntry && isImportedEntry(file.docEntry));
+}
+
 // ── Document viewers (remote file preview plan) ─────────────────────
 // Lazy: the parser payloads (SheetJS / JSZip) only load when a document
 // tab actually mounts, never in the main bundle. Office formats without
@@ -161,6 +172,100 @@ function renderDocViewer(file: OpenFile, docChat: DocChatHandoff) {
 }
 
 /**
+ * Imported doc-library entry opened in the chat FileEditorPanel tab strip.
+ * Mirrors the workspace craft / image / documentViewer chain so pptx/docx/…
+ * stay in the middle column — never DocOpenInHostedApp (that leaves Chat).
+ */
+function ImportedDocTabPreview({
+    entry,
+    tabId,
+    previewSeq,
+    waitForVisualApp,
+    visualApp,
+    loadingLabel,
+    addToChatUnavailable,
+}: {
+    entry: DocEntryRef;
+    tabId: string;
+    previewSeq?: number;
+    waitForVisualApp: boolean;
+    visualApp: AppDto | null;
+    loadingLabel: string;
+    addToChatUnavailable: string;
+}) {
+    const ref = docFileRef(entry);
+    const previewFile = {
+        id: tabId,
+        agentId: ref.agentId,
+        workspaceId: ref.workspaceId,
+        relPath: ref.relPath,
+        fileName: ref.fileName,
+        previewSeq,
+    };
+    const ext = (docEntryExt(entry) ?? "").toLowerCase();
+    const isImage = DOC_IMAGE_EXT_RE.test(ext);
+    const imageBlob = useWorkspaceFileBlob(isImage ? ref : null, {
+        mode: "url",
+        reloadSeq: previewSeq,
+    });
+
+    if (waitForVisualApp) {
+        return (
+            <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {loadingLabel}
+            </div>
+        );
+    }
+    if (visualApp) {
+        return (
+            <div className="h-full min-h-0">
+                <VisualAppPreview file={previewFile} />
+            </div>
+        );
+    }
+    if (isImage) {
+        if (imageBlob.error) {
+            return (
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-text-tertiary">
+                    <AlertCircle className="h-4 w-4" />
+                    <span className="break-all">{imageBlob.error}</span>
+                </div>
+            );
+        }
+        if (!imageBlob.blobUrl) {
+            return (
+                <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {loadingLabel}
+                </div>
+            );
+        }
+        return (
+            <ImageViewer
+                src={imageBlob.blobUrl}
+                fileName={ref.fileName}
+                addToChatDisabledTitle={addToChatUnavailable}
+                onAddPointToChat={() => {}}
+                onAddRegionToChat={() => {}}
+            />
+        );
+    }
+    return (
+        <Suspense
+            fallback={
+                <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {loadingLabel}
+                </div>
+            }
+        >
+            {renderDocumentViewer(previewFile, {})}
+        </Suspense>
+    );
+}
+
+/**
  * The file pane.
  *
  * `rightGutter` is the strip the pane keeps between its content and the
@@ -185,8 +290,29 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
     const refreshDoc = useFileEditorStore((s) => s.refreshDoc);
     const openFile = useFileEditorStore((s) => s.openFile);
     const openPreview = useFileEditorStore((s) => s.openPreview);
+    const setOpenFileMode = useFileEditorStore((s) => s.setOpenFileMode);
     const getActiveSessionId = useChatStore((s) => s.getActiveSessionId);
     const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
+    const docHealthy = useDocHealthStore((s) => s.healthy);
+
+    // Lazy-load Tiptap the same way DocsView does — keep micromark/Tiptap
+    // out of the chat-first chunk.
+    const [RichEditorComp, setRichEditorComp] = useState<typeof DocRichEditor | null>(null);
+    const [richFailed, setRichFailed] = useState(false);
+    useEffect(() => {
+        let cancelled = false;
+        import("../doc/editor/DocRichEditor").then(
+            (mod) => {
+                if (!cancelled) setRichEditorComp(() => mod.DocRichEditor);
+            },
+            () => {
+                if (!cancelled) setRichFailed(true);
+            },
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, []);
     // The composer "Add to Chat" writes to: the Chat session on the Chat
     // surface, the execution session on the exec surface.
     const addToChatTarget = useAddToChatTarget(selectedAgentId);
@@ -1446,12 +1572,18 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
      * - Workspace files (`kind === "file"`): this silently discards any local
      *   edits — for dirty files we ask for confirmation first (matching the
      *   FileTree delete-confirm fallback pattern) to avoid surprising the user.
-     * - Doc-service previews (`kind === "doc"`): read-only, never dirty, so
-     *   no confirmation is needed; the store re-reads the body (Markdown) or
-     *   invalidates the byte cache and bumps `previewSeq` (imported file).
+     * - Doc-service tabs (`kind === "doc"`): same dirty confirm for Markdown;
+     *   imported entries never dirty. Re-reads the body or invalidates the
+     *   byte cache and bumps `previewSeq`.
      */
     const handleTabRefresh = useCallback(async (file: OpenFile) => {
         if (file.kind === "doc") {
+            if (file.dirty) {
+                const confirmed = window.confirm(
+                    `This document has unsaved changes. Discard and reload?`,
+                );
+                if (!confirmed) return;
+            }
             await refreshDoc(file.id);
             return;
         }
@@ -1532,19 +1664,23 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
         void openFile(file.agentId, file.workspaceId, file.relPath);
     }, [activeFile, openFile]);
 
-    // Toggle the active tab between preview and source (Monaco) mode.
-    // Both store actions are idempotent and preserve the in-memory content:
-    // openPreview switches an already-open tab to "preview" without refetching,
-    // openFile switches it back to "edit" without refetching.
+    // Toggle the active tab between preview and source/edit mode.
+    // Workspace files: openPreview / openFile (idempotent, no refetch).
+    // Doc Markdown: setOpenFileMode (Tiptap ↔ DocMarkdownView).
     const handleTogglePreview = useCallback(() => {
         const file = activeFile;
-        if (!file || !supportsPreviewToggle(file)) return;
+        if (!file) return;
+        if (isEditableDocTab(file)) {
+            setOpenFileMode(file.id, file.mode === "preview" ? "edit" : "preview");
+            return;
+        }
+        if (!supportsPreviewToggle(file)) return;
         if (file.mode === "preview") {
             void openFile(file.agentId, file.workspaceId, file.relPath);
         } else {
             void openPreview(file.agentId, file.workspaceId, file.relPath);
         }
-    }, [activeFile, openFile, openPreview]);
+    }, [activeFile, openFile, openPreview, setOpenFileMode]);
 
     // Tab right-click menu items. Built only when the right-clicked file
     // changes or any of the relevant gates (active agent/session, file
@@ -1787,7 +1923,9 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                     {/* A terminal tab has no path to reveal in the tree, and its
                         "wrong agent" tooltip would be a lie — the tab belongs
                         to a node, not to an agent. */}
-                    {activeFile && activeFile.kind !== "shell" && (
+                    {/* Doc tabs have no workspace path; locate belongs to the
+                        Docs tree (P1). Shell tabs likewise have no path. */}
+                    {activeFile && activeFile.kind !== "shell" && activeFile.kind !== "doc" && (
                         <Tooltip
                             content={locateDisabledReason
                                 ? t(`fileEditor.locateDisabled.${locateDisabledReason}`)
@@ -1810,10 +1948,9 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                         </Tooltip>
                     )}
 
-                    {/* Preview/source toggle — only for files that support both modes
-                        (Markdown / HTML / SVG). Shown in both directions so users can
-                        flip without opening the tab context menu. */}
-                    {activeFile && !activeFile.loading && supportsPreviewToggle(activeFile) && (
+                    {/* Preview/source toggle — workspace Markdown/HTML/SVG, or
+                        editable doc-service Markdown (Tiptap ↔ preview). */}
+                    {activeFile && !activeFile.loading && (supportsPreviewToggle(activeFile) || isEditableDocTab(activeFile)) && (
                         <Tooltip
                             content={
                                 activeFile.mode === "preview"
@@ -1840,15 +1977,9 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                         </Tooltip>
                     )}
 
-                    {/* Save button — always visible for workspace files so the
-                        action group stays a fixed width when toggling preview ↔
-                        source. The button is disabled (greyed out) in three states:
-                          1. not dirty            → no changes to write
-                          2. saving in flight     → spinner takes over
-                          3. preview mode         → read-only view, save N/A
-                        Each disabled reason gets its own tooltip copy so the
-                        greying never feels mysterious. */}
-                    {activeFile && !activeFile.loading && activeFile.kind === "file" && (
+                    {/* Save button — workspace files and editable doc Markdown.
+                        Disabled when not dirty / saving / preview mode. */}
+                    {activeFile && !activeFile.loading && (activeFile.kind === "file" || isEditableDocTab(activeFile)) && (
                         <Tooltip
                                 content={
                                     activeFile.saveError
@@ -2167,41 +2298,85 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                         }}
                     />
                 ) : activeFile.kind === "doc" ? (
-                    // Online doc-service entry — opened by `openDocEntry`, which
-                    // already decided the branch: an imported file (pdf / docx /
-                    // xlsx / pptx / image) has no editable body, so it gets the
-                    // byte viewer the doc panel and the workspace share; a
-                    // Markdown document gets the read-only render of the body
-                    // fetched through the doc proxy. Read-only either way: there
-                    // is no workspace to write back to, and the doc panel owns
-                    // editing.
+                    // Online doc-service entry — opened by `openDocEntry`.
+                    // Imported files → shared byte viewers. Markdown → Tiptap
+                    // edit (default) or DocMarkdownView preview; save goes
+                    // through `saveFile` → `PUT /docs/{id}` with base_version.
                     activeFile.loading ? (
                         <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">
                             <Loader2 className="h-4 w-4 animate-spin" />
                             {t("fileEditor.previewLoading")}
                         </div>
-                    ) : activeFile.saveError ? (
-                        <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-xs text-text-tertiary">
-                            <AlertCircle className="h-4 w-4" />
-                            <span className="break-all">{activeFile.saveError}</span>
-                        </div>
                     ) : activeFile.docEntry && isImportedEntry(activeFile.docEntry) ? (
-                        <div className="h-full min-h-0">
-                            {/* `previewSeq` bumps on tab refresh — the viewers
-                                add it to their fetch effect deps, so the mounted
-                                preview re-reads the (cache-invalidated) bytes
-                                without a full tab remount. */}
-                            <DocFilePreview
-                                entry={activeFile.docEntry}
-                                previewSeq={activeFile.previewSeq}
-                            />
-                        </div>
-                    ) : (
-                        <DocMarkdownView
-                            content={activeFile.content}
-                            // 正文里的相对链接以这篇文档所在目录为基准。
-                            basePath={activeFile.docEntry?.path}
+                        // Stay in this FileEditorPanel tab — same craft /
+                        // document / image viewers as workspace files.
+                        // DocFilePreview must NOT be used here: its craft
+                        // path auto-navs via DocOpenInHostedApp (correct for
+                        // the Docs workbench, wrong for the right-rail Docs
+                        // source that opens into the chat editor column).
+                        <ImportedDocTabPreview
+                            entry={activeFile.docEntry}
+                            tabId={activeFile.id}
+                            previewSeq={activeFile.previewSeq}
+                            waitForVisualApp={waitForVisualApp}
+                            visualApp={visualApp}
+                            loadingLabel={t("fileEditor.previewLoading")}
+                            addToChatUnavailable={t("doc.filePreview.addToChatUnavailable")}
                         />
+                    ) : (
+                        <div className="flex h-full min-h-0 flex-col">
+                            {activeFile.saveError?.startsWith("version_conflict") && (
+                                <div className="flex shrink-0 items-center gap-2 border-b border-warning-border bg-warning-surface px-3 py-1.5 text-11 text-warning-quiet">
+                                    <span className="flex-1">{t("doc.versionConflict")}</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => void refreshDoc(activeFile.id)}
+                                        className="inline-flex items-center gap-1 rounded bg-warning-solid px-2 py-0.5 font-medium text-white hover:bg-amber-700"
+                                    >
+                                        <RefreshCw className="h-3 w-3" aria-hidden />
+                                        {t("doc.refreshNow")}
+                                    </button>
+                                </div>
+                            )}
+                            {activeFile.saveError && !activeFile.saveError.startsWith("version_conflict") && (
+                                <div className="flex shrink-0 items-center gap-2 border-b border-danger-border bg-danger-surface px-3 py-1.5 text-11 text-danger-text">
+                                    <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                                    <span className="min-w-0 flex-1 break-all">{activeFile.saveError}</span>
+                                </div>
+                            )}
+                            {activeFile.mode === "preview" ? (
+                                <div className="min-h-0 flex-1">
+                                    <DocMarkdownView
+                                        content={activeFile.content}
+                                        basePath={activeFile.docEntry?.path}
+                                    />
+                                </div>
+                            ) : (
+                                <div className="min-h-0 min-w-0 flex-1">
+                                    {RichEditorComp ? (
+                                        <RichEditorComp
+                                            key={activeFile.docId ?? activeFile.id}
+                                            contentMd={activeFile.content}
+                                            readOnly={docHealthy === false}
+                                            placeholder={t("doc.richPlaceholder")}
+                                            onContentChange={(md) =>
+                                                updateContent(activeFile.id, md)
+                                            }
+                                            onSave={() => void saveFile(activeFile.id)}
+                                        />
+                                    ) : richFailed ? (
+                                        <div className="flex h-full items-center justify-center text-xs text-text-tertiary">
+                                            {t("doc.richLoadFailed")}
+                                        </div>
+                                    ) : (
+                                        <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">
+                                            <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                                            {t("doc.editorLoadingRich")}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
                     )
                 ) : waitForVisualApp ? (
                     <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">

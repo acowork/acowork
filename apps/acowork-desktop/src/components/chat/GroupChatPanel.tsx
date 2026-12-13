@@ -43,12 +43,14 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   Send,
   Paperclip,
+  Crop,
   Loader2,
   ChevronDown,
   ChevronsDown,
   ArrowRight,
   Quote,
 } from "lucide-react";
+import { startScreenshot } from "../../lib/screenshot";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { Components } from "react-markdown";
 import { formatBubbleTime } from "../../lib/formatTime";
@@ -2155,6 +2157,16 @@ export function GroupChatPanel({
                   aria-label={t("chatPanel.attach")}
                 >
                   <Paperclip size={16} />
+                </button>
+              </Tooltip>
+              <Tooltip content={t("chatPanel.plusScreenshot")} variant="plain">
+                <button
+                  className={cn(toolbarIconButton, composerPlusButton, uploading && "opacity-50")}
+                  onClick={() => void startScreenshot()}
+                  disabled={uploading || sending}
+                  aria-label={t("chatPanel.plusScreenshot")}
+                >
+                  <Crop size={16} />
                 </button>
               </Tooltip>
               {/* The textarea is a flex item here, so the overlay host takes

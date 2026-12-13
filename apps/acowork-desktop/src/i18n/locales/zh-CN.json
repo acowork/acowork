@@ -502,6 +502,7 @@
     "plusMcp": "MCP 服务",
     "plusBuiltinTools": "内置工具",
     "plusAttachments": "附件",
+    "plusScreenshot": "截屏",
     "plusNewSession": "新建会话",
     "plusNewSessionHint": "点击创建",
     "followAgentDefault": "跟随 Bot 默认",
@@ -1463,7 +1464,10 @@
       "searchFilesMode": "按文件名搜索",
       "searchContentMode": "按内容搜索",
       "matchCase": "区分大小写",
-      "matchWholeWord": "全字匹配"
+      "matchWholeWord": "全字匹配",
+      "sourceLabel": "浏览来源",
+      "sourceWorkspace": "工作区",
+      "sourceDocs": "文档库"
     },
     "contextMenu": {
       "addToDocLibrary": "添加到文档库",

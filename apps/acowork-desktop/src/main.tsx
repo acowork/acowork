@@ -6,6 +6,7 @@ import "./styles/globals.css";
 import { initThemePacks } from "./styles/themePacks";
 import { initMonaco } from "./lib/monacoBootstrap";
 import { installClipboardPatches } from "./lib/clipboard";
+import { installScreenshotReadyListener } from "./lib/screenshot";
 import { installMainThreadProbe, installLongTaskObserver } from "./lib/mainThreadProbe";
 import { initRenderHealth, noteCommit } from "./lib/renderRateProbe";
 import { installPerfMeasureGc } from "./lib/perfMeasureGc";
@@ -81,6 +82,10 @@ import "@fontsource/noto-sans-sc/chinese-simplified-700.css";
 //  bundle does not block first paint.)
 
 installClipboardPatches();
+
+// Design doc 38: main webview receives `desktop://screenshot-ready` after the
+// overlay confirms, then attaches the PNG to the live chat composer.
+installScreenshotReadyListener();
 
 // ═══ End Monaco bootstrap (moved to lib/monacoBootstrap.ts) ═══
 

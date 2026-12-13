@@ -407,6 +407,7 @@
     "plusMcp": "MCP servers",
     "plusBuiltinTools": "Builtin tools",
     "plusAttachments": "Attachments",
+    "plusScreenshot": "Screenshot",
     "plusNewSession": "New session",
     "plusNewSessionHint": "click to create",
     "followAgentDefault": "Follow Bot defaults",
@@ -972,7 +973,10 @@
       "searchFilesMode": "Search file names",
       "searchContentMode": "Search file contents",
       "matchCase": "Match case",
-      "matchWholeWord": "Match whole word"
+      "matchWholeWord": "Match whole word",
+      "sourceLabel": "Browse source",
+      "sourceWorkspace": "Workspace",
+      "sourceDocs": "Doc library"
     },
     "contextMenu": {
       "addToDocLibrary": "Add to document library",

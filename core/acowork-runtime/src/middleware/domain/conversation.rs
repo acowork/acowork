@@ -3594,7 +3594,7 @@ impl ConversationSession {
             // Same normalisation as the meta-row path (`session_config_meta`):
             // "" / unrecognised means "clear the override", and a recognised
             // value is stored as its canonical label.
-            let normalized = crate::agent::session_config::normalize_shell_approval_threshold(raw);
+            let normalized = crate::middleware::domain::agent::session_config::normalize_shell_approval_threshold(raw);
             if let Ok(mut t) = self.shell_approval_threshold.lock() {
                 *t = normalized;
             }

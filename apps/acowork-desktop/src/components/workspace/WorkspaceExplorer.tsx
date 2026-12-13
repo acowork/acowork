@@ -1,12 +1,12 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { Search, RefreshCw, FolderOpen, FilePlus, FolderPlus, X, MessageSquarePlus, FileSearch, TextSearch, CaseSensitive, WholeWord, SquareTerminal } from "lucide-react";
+import { Search, RefreshCw, FolderOpen, FilePlus, FolderPlus, X, MessageSquarePlus, FileSearch, TextSearch, CaseSensitive, WholeWord, SquareTerminal, BookOpen } from "lucide-react";
 import { useAgentStore } from "../../stores/agentStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useFileTreeStore, treeKey, isReadyNode, workspaceRootKey, type TreeEntry, getCachedWorkspaceRoot } from "../../stores/fileTree";
 import { useChatStore } from "../../stores/chatStore";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
-import { useLayoutStore } from "../../stores/layoutStore";
+import { useLayoutStore, type ExplorerSource } from "../../stores/layoutStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useAddToChatTarget, attachWorkspaceRef } from "../../lib/addToChat";
 import { resolveSurfaceWorkspaceId as resolveExplorerWorkspaceId, AGENT_HOME_WORKSPACE_ID } from "../../lib/workspaceSelection";
@@ -29,6 +29,9 @@ import { getGatewayUrl } from "../../lib/config";
 import { fileContentSearchUrl } from "../search/GlobalSearchDialog";
 import { openNodeShellTab } from "../../lib/shellTabs";
 import { shellAccessLabelKey, shellIconState } from "../../lib/shellAccess";
+import { DocTreeSidebar } from "../../views/doc/DocTreeSidebar";
+
+export type { ExplorerSource };
 
 /** Search box mode — the two halves of the box are mutually exclusive
  *  (a radio pair, not two filters): `files` answers "where is this file",
@@ -174,6 +177,11 @@ export function WorkspaceExplorer() {
     const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
     const fontSize = useSettingsStore((s) => s.fontSize);
     const selectedAgent = useAgentStore((s) => s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta : undefined);
+    // Workspace | Docs dual-source switch — layoutStore so the choice
+    // survives the file-pane auto-collapse remount of this panel.
+    const explorerSource = useLayoutStore((s) => s.explorerSource);
+    const setExplorerSource = useLayoutStore((s) => s.setExplorerSource);
+    const isDocsSource = explorerSource === "docs";
     const invalidateTreeCache = useFileTreeStore((s) => s.invalidate);
     const fetchTree = useFileTreeStore((s) => s.fetch);
     // Authoritative refresh after a successful server-side mutation (create /
@@ -1042,17 +1050,63 @@ export function WorkspaceExplorer() {
         }
     }, [selectedAgentId, currentWorkspaceId, copyItem, refreshTree, setCopiedEntry, requestRenameFor, addToast]);
 
-    if (!selectedAgent?.alive) {
-        return (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-right-panel p-6 text-text-tertiary">
-                <FolderOpen className="h-8 w-8 opacity-60" strokeWidth={1.5} aria-hidden />
-                <p className="text-xs">{t("workspace.explorer.agentNotRunning")}</p>
-            </div>
-        );
-    }
+    // Docs is Gateway-owned and does not need a running agent. Workspace
+    // browsing still does — show the empty state only for that source.
+    const workspaceNeedsAgent = !isDocsSource && !selectedAgent?.alive;
 
     return (
         <div className="flat-surface flex min-h-0 flex-1 flex-col overflow-hidden bg-right-panel">
+            {/* Source switcher: Workspace | Docs. Not a RightPanel tab —
+                ADR-108 keeps the pinned rail single-purpose; this is a
+                browse-source control inside that purpose. */}
+            {/* Same capsule segmented control as PM TaskViewSwitch /
+                WorkflowView mode tabs: track `rounded-full bg-black/5`,
+                active pill `bg-panel-block shadow-sm`. */}
+            <div className="flex shrink-0 justify-center px-1.5 pt-1.5">
+                <div
+                    role="tablist"
+                    aria-label={t("workspace.explorer.sourceLabel")}
+                    className="inline-flex rounded-full bg-black/5 p-0.5 dark:bg-white/8"
+                >
+                    {(
+                        [
+                            { id: "workspace" as const, label: t("workspace.explorer.sourceWorkspace"), Icon: FolderOpen },
+                            { id: "docs" as const, label: t("workspace.explorer.sourceDocs"), Icon: BookOpen },
+                        ] as const
+                    ).map(({ id, label, Icon }) => {
+                        const active = explorerSource === id;
+                        return (
+                            <button
+                                key={id}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                data-testid={`explorer-source-${id}`}
+                                onClick={() => setExplorerSource(id)}
+                                className={cn(
+                                    "inline-flex h-7 items-center gap-1 rounded-full px-3 text-xs font-semibold transition-colors",
+                                    active
+                                        ? "bg-panel-block text-text-primary shadow-sm"
+                                        : "text-text-tertiary hover:text-text-secondary",
+                                )}
+                            >
+                                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                                <span className="truncate">{label}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+            </div>
+
+            {isDocsSource ? (
+                <DocTreeSidebar openInEditorPanel fillHeight />
+            ) : workspaceNeedsAgent ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-right-panel p-6 text-text-tertiary">
+                    <FolderOpen className="h-8 w-8 opacity-60" strokeWidth={1.5} aria-hidden />
+                    <p className="text-xs">{t("workspace.explorer.agentNotRunning")}</p>
+                </div>
+            ) : (
+            <>
             {/* Workspace selector + action buttons */}
             {/* clean-style ws-head: no hard bottom rule. */}
             <div className="flex items-center gap-0.5 px-1.5 py-1.5">
@@ -1514,6 +1568,8 @@ export function WorkspaceExplorer() {
                     dropTarget={dropTarget}
                     onPointerDownTreeEntry={onPointerDownTreeEntry}
                 />
+            )}
+            </>
             )}
 
         </div>
