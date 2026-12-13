@@ -95,6 +95,7 @@ import {
   type LocalAgentRow,
   type LocalPackageInfo,
 } from "../../lib/agentHub";
+import { clearAuthedImageCache } from "../common/AuthedImage";
 import { LocalAgentLibrary } from "./LocalAgentLibrary";
 import { AgentInstallActions, type InstallAction } from "./AgentInstallActions";
 
@@ -576,6 +577,9 @@ export function AgentLibraryDialog({ open, initialNodeId, onClose }: AgentLibrar
             message: t("agentHub.upgraded", { name, version: result.to_version }),
           });
         }
+        // Same package path can ship new bytes; drop blob URLs so the list
+        // does not keep rendering the pre-upgrade avatar.
+        clearAuthedImageCache();
         await fetchAgents();
       } catch (e) {
         setActionError(t("agentHub.errorUpgrade", { error: String(e) }));
@@ -728,6 +732,7 @@ export function AgentLibraryDialog({ open, initialNodeId, onClose }: AgentLibrar
             message: t("agentHub.upgraded", { name, version: result.to_version }),
           });
         }
+        clearAuthedImageCache();
         await fetchAgents();
       } catch (e) {
         setActionError(t("agentHub.errorUpgrade", { error: String(e) }));

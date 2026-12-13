@@ -16,12 +16,16 @@
 //! `workspace/` is the Runtime's work dir — sessions, the private SQLite
 //! store, `config/agent_config.json` (the user's settings *and* the
 //! instance's name), files, logs. It is the instance's only durable state
-//! and must survive an upgrade untouched. Preserving a hardcoded pair of
-//! `data/` + `config/` (the pre-`workspace/` layout) silently deleted all
-//! of it.
+//! and must survive an upgrade. Avatar picks that merely tracked the old
+//! package default (or point at a file the new package no longer ships)
+//! are healed after install so the new manifest avatar is visible without
+//! a Bot Setup re-select; genuine user overrides that still exist on disk
+//! are left alone. Preserving a hardcoded pair of `data/` + `config/` (the
+//! pre-`workspace/` layout) silently deleted all of it.
 
 use super::clone::copy_dir_all;
 use super::install::install_package;
+use crate::middleware::common::path_guard::{has_parent_traversal, resolve_within};
 use std::io::Read;
 use std::path::Path;
 
@@ -144,6 +148,18 @@ pub fn upgrade_package(
     // the instance identity is preserved across the upgrade).
     let new_info = install_package(new_package_path, install_dir, state, dev_mode, &key)?;
 
+    // Avatar picks live in the preserved `agent_config.json` and outrank the
+    // package default (ADR-017). When the user was following the *old*
+    // package default — or the picked file vanished with the replaced
+    // `assets/` tree — clear those fields so the new manifest wins. A genuine
+    // user override that still exists on disk is left alone. Must run before
+    // the caller republishes inventory: `read_identity` re-reads this file.
+    heal_avatar_config_after_upgrade(
+        Path::new(&new_info.install_path),
+        &old_info.manifest,
+        &new_info.manifest,
+    );
+
     tracing::info!(
         "Upgraded agent instance: {} ({} from v{} to v{})",
         key,
@@ -152,6 +168,153 @@ pub fn upgrade_package(
         new_info.version
     );
     Ok(())
+}
+
+/// Clear stale avatar picks in the preserved `agent_config.json` so a package
+/// avatar change is visible after upgrade without a Bot Setup re-select.
+///
+/// Best-effort: a missing or unreadable config is a no-op (nothing to heal).
+/// A write failure is logged and does not fail the upgrade — the package
+/// content is already installed.
+fn heal_avatar_config_after_upgrade(
+    install_path: &Path,
+    old_manifest: &acowork_core::AgentManifest,
+    new_manifest: &acowork_core::AgentManifest,
+) {
+    let config_path = acowork_core::workspace::workspace_dir(install_path)
+        .join("config")
+        .join("agent_config.json");
+    let raw = match std::fs::read_to_string(&config_path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            tracing::warn!(
+                path = %config_path.display(),
+                error = %e,
+                "Upgrade avatar heal skipped: cannot read agent_config.json"
+            );
+            return;
+        }
+    };
+    let mut value: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(value) => value,
+        Err(e) => {
+            tracing::warn!(
+                path = %config_path.display(),
+                error = %e,
+                "Upgrade avatar heal skipped: agent_config.json is not valid JSON"
+            );
+            return;
+        }
+    };
+    let obj = match value.as_object_mut() {
+        Some(obj) => obj,
+        None => {
+            tracing::warn!(
+                path = %config_path.display(),
+                "Upgrade avatar heal skipped: agent_config.json root is not an object"
+            );
+            return;
+        }
+    };
+
+    // Owned copies so we can mutate `obj` without fighting borrows from
+    // `obj.get(...)`.
+    let config_avatar = json_nonempty_str(obj.get("avatar")).map(str::to_owned);
+    let config_builtin = json_nonempty_str(obj.get("builtin_avatar")).map(str::to_owned);
+    let old_avatar = nonempty_opt(old_manifest.avatar.as_deref());
+    let old_builtin = nonempty_opt(old_manifest.builtin_avatar.as_deref());
+
+    let mut dirty = false;
+
+    // Following the old package default custom path → drop the pick so the
+    // new manifest default becomes effective.
+    if let (Some(picked), Some(old)) = (config_avatar.as_deref(), old_avatar)
+        && picked == old
+    {
+        obj.remove("avatar");
+        dirty = true;
+    }
+
+    // Following the old package default builtin → same.
+    if let (Some(picked), Some(old)) = (config_builtin.as_deref(), old_builtin)
+        && picked == old
+    {
+        obj.remove("builtin_avatar");
+        dirty = true;
+    }
+
+    // Stale custom path that no longer exists under the replaced package
+    // tree (rename / extension change / wiped upload) → clear so resolve
+    // falls through to the new manifest instead of a 404 → built-in fallback.
+    let remaining_avatar = json_nonempty_str(obj.get("avatar")).map(str::to_owned);
+    if let Some(picked) = remaining_avatar.as_deref()
+        && !avatar_asset_exists(install_path, picked)
+    {
+        obj.remove("avatar");
+        dirty = true;
+    }
+
+    if !dirty {
+        return;
+    }
+
+    let serialized = match serde_json::to_string_pretty(&value) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(
+                path = %config_path.display(),
+                error = %e,
+                "Upgrade avatar heal skipped: cannot serialize agent_config.json"
+            );
+            return;
+        }
+    };
+    let tmp_path = config_path.with_extension("json.tmp");
+    if let Err(e) = std::fs::write(&tmp_path, &serialized) {
+        tracing::warn!(
+            path = %tmp_path.display(),
+            error = %e,
+            "Upgrade avatar heal skipped: cannot write temp agent_config.json"
+        );
+        return;
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, &config_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        tracing::warn!(
+            path = %config_path.display(),
+            error = %e,
+            "Upgrade avatar heal skipped: cannot replace agent_config.json"
+        );
+        return;
+    }
+    tracing::info!(
+        path = %config_path.display(),
+        new_avatar = ?new_manifest.avatar,
+        new_builtin = ?new_manifest.builtin_avatar,
+        "Healed avatar picks after package upgrade"
+    );
+}
+
+fn json_nonempty_str(value: Option<&serde_json::Value>) -> Option<&str> {
+    value
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn nonempty_opt(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// True when `{install_path}/{relative}` resolves to an existing file inside
+/// the package directory. Traversal / absolute paths count as missing so a
+/// poisoned pick is cleared rather than trusted.
+fn avatar_asset_exists(install_path: &Path, relative: &str) -> bool {
+    if has_parent_traversal(relative) {
+        return false;
+    }
+    resolve_within(install_path, relative).is_ok()
 }
 
 /// Move a directory tree, falling back to copy + delete when the move
@@ -240,30 +403,82 @@ mod tests {
     use std::path::PathBuf;
 
     fn create_test_zip(dir: &Path, agent_id: &str, version: &str) -> PathBuf {
+        create_test_zip_with_avatar(dir, agent_id, version, None, &[])
+    }
+
+    fn create_test_zip_with_avatar(
+        dir: &Path,
+        agent_id: &str,
+        version: &str,
+        avatar: Option<&str>,
+        assets: &[(&str, &[u8])],
+    ) -> PathBuf {
         let zip_path = dir.join(format!("{}-{}.bot", agent_id.replace('.', "-"), version));
         let zip_file = std::fs::File::create(&zip_path).unwrap();
         let mut zip = zip::ZipWriter::new(zip_file);
         let options = zip::write::SimpleFileOptions::default();
 
+        let avatar_line = avatar
+            .map(|path| format!("\n            avatar = \"{path}\""))
+            .unwrap_or_default();
         let manifest = format!(
             r#"
-            agent_id = "{}"
-            version = "{}"
+            agent_id = "{agent_id}"
+            version = "{version}"
             name = "Test Agent"
             description = "Test"
             author = "test"
-            runtime_version = "0.1.0"
+            runtime_version = "0.1.0"{avatar_line}
             [llm]
             provider = "openai"
             model = "gpt-4"
-        "#,
-            agent_id, version
+        "#
         );
 
         zip.start_file("manifest.toml", options).unwrap();
         zip.write_all(manifest.as_bytes()).unwrap();
+        for (relative, bytes) in assets {
+            zip.start_file(*relative, options).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
         zip.finish().unwrap();
         zip_path
+    }
+
+    fn seeded_installed(
+        instance_dir: &Path,
+        instance_id: &str,
+        version: &str,
+        avatar: Option<&str>,
+        builtin_avatar: Option<&str>,
+    ) -> InstalledAgent {
+        let avatar_line = avatar
+            .map(|path| format!("\n                avatar = \"{path}\""))
+            .unwrap_or_default();
+        let builtin_line = builtin_avatar
+            .map(|id| format!("\n                builtin_avatar = \"{id}\""))
+            .unwrap_or_default();
+        InstalledAgent {
+            instance_id: instance_id.to_string(),
+            agent_id: "com.test.weather".to_string(),
+            version: version.to_string(),
+            name: "Weather".to_string(),
+            install_path: instance_dir.to_string_lossy().to_string(),
+            manifest: acowork_core::AgentManifest::from_toml(&format!(
+                r#"
+                agent_id = "com.test.weather"
+                version = "{version}"
+                name = "Weather"
+                description = "Test"
+                author = "test"
+                runtime_version = "0.1.0"{avatar_line}{builtin_line}
+                [llm]
+                provider = "openai"
+                model = "gpt-4"
+            "#
+            ))
+            .unwrap(),
+        }
     }
 
     /// Install v1 with a populated workspace under `root`, upgrade to v2,
@@ -728,6 +943,214 @@ mod tests {
             true,
         );
         assert!(result.is_err());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    /// Config avatar matching the old package default is cleared so the new
+    /// package's manifest avatar becomes effective after upgrade.
+    #[test]
+    fn upgrade_heals_avatar_that_tracked_old_package_default() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "acowork-test-upgrade-avatar-default-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let install_dir = temp_dir.join("installed");
+        let instance_id = "inst-weather-avatar-default";
+        let instance_dir = install_dir.join("com.test.weather").join(instance_id);
+
+        let workspace = acowork_core::workspace::workspace_dir(&instance_dir);
+        std::fs::create_dir_all(workspace.join("config")).unwrap();
+        std::fs::create_dir_all(instance_dir.join("assets")).unwrap();
+        std::fs::write(instance_dir.join("assets").join("avatar.png"), b"old").unwrap();
+        std::fs::write(
+            workspace.join("config").join("agent_config.json"),
+            r#"{"name":"Weather.West","avatar":"assets/avatar.png","temperature":0.7}"#,
+        )
+        .unwrap();
+
+        let state = NodeState::new(16);
+        state.add_installed(seeded_installed(
+            &instance_dir,
+            instance_id,
+            "1.0.0",
+            Some("assets/avatar.png"),
+            None,
+        ));
+
+        let zip_path = create_test_zip_with_avatar(
+            &temp_dir,
+            "com.test.weather",
+            "2.0.0",
+            Some("assets/avatar.jpg"),
+            &[("assets/avatar.jpg", b"new")],
+        );
+        upgrade_package(
+            instance_id,
+            "com.test.weather",
+            &zip_path,
+            &install_dir,
+            &state,
+            true,
+        )
+        .expect("upgrade should succeed");
+
+        let healed = std::fs::read_to_string(
+            acowork_core::workspace::workspace_dir(
+                &install_dir.join("com.test.weather").join(instance_id),
+            )
+            .join("config")
+            .join("agent_config.json"),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&healed).unwrap();
+        assert!(
+            value.get("avatar").and_then(|v| v.as_str()).is_none(),
+            "tracking the old package default must clear avatar so the new manifest wins, got {healed}"
+        );
+        assert_eq!(value["name"], "Weather.West");
+        assert_eq!(value["temperature"], 0.7);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    /// A custom path that vanished with the replaced assets tree is cleared.
+    #[test]
+    fn upgrade_heals_missing_avatar_asset_path() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "acowork-test-upgrade-avatar-missing-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let install_dir = temp_dir.join("installed");
+        let instance_id = "inst-weather-avatar-missing";
+        let instance_dir = install_dir.join("com.test.weather").join(instance_id);
+
+        let workspace = acowork_core::workspace::workspace_dir(&instance_dir);
+        std::fs::create_dir_all(workspace.join("config")).unwrap();
+        std::fs::create_dir_all(instance_dir.join("assets")).unwrap();
+        std::fs::write(instance_dir.join("assets").join("avatar.png"), b"pkg").unwrap();
+        std::fs::write(instance_dir.join("assets").join("avatar-02.png"), b"user").unwrap();
+        std::fs::write(
+            workspace.join("config").join("agent_config.json"),
+            r#"{"name":"Weather.West","avatar":"assets/avatar-02.png"}"#,
+        )
+        .unwrap();
+
+        let state = NodeState::new(16);
+        state.add_installed(seeded_installed(
+            &instance_dir,
+            instance_id,
+            "1.0.0",
+            Some("assets/avatar.png"),
+            None,
+        ));
+
+        // New package only ships the package default — user's avatar-02 is gone.
+        let zip_path = create_test_zip_with_avatar(
+            &temp_dir,
+            "com.test.weather",
+            "2.0.0",
+            Some("assets/avatar.jpg"),
+            &[("assets/avatar.jpg", b"new")],
+        );
+        upgrade_package(
+            instance_id,
+            "com.test.weather",
+            &zip_path,
+            &install_dir,
+            &state,
+            true,
+        )
+        .expect("upgrade should succeed");
+
+        let healed = std::fs::read_to_string(
+            acowork_core::workspace::workspace_dir(
+                &install_dir.join("com.test.weather").join(instance_id),
+            )
+            .join("config")
+            .join("agent_config.json"),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&healed).unwrap();
+        assert!(
+            value.get("avatar").and_then(|v| v.as_str()).is_none(),
+            "missing custom path must be cleared, got {healed}"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    /// A user pick that still exists in the new package is preserved.
+    #[test]
+    fn upgrade_preserves_user_avatar_pick_that_still_exists() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "acowork-test-upgrade-avatar-keep-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let install_dir = temp_dir.join("installed");
+        let instance_id = "inst-weather-avatar-keep";
+        let instance_dir = install_dir.join("com.test.weather").join(instance_id);
+
+        let workspace = acowork_core::workspace::workspace_dir(&instance_dir);
+        std::fs::create_dir_all(workspace.join("config")).unwrap();
+        std::fs::create_dir_all(instance_dir.join("assets")).unwrap();
+        std::fs::write(instance_dir.join("assets").join("avatar.png"), b"pkg").unwrap();
+        std::fs::write(instance_dir.join("assets").join("avatar-02.png"), b"user").unwrap();
+        std::fs::write(
+            workspace.join("config").join("agent_config.json"),
+            r#"{"name":"Weather.West","avatar":"assets/avatar-02.png","temperature":0.5}"#,
+        )
+        .unwrap();
+
+        let state = NodeState::new(16);
+        state.add_installed(seeded_installed(
+            &instance_dir,
+            instance_id,
+            "1.0.0",
+            Some("assets/avatar.png"),
+            None,
+        ));
+
+        let zip_path = create_test_zip_with_avatar(
+            &temp_dir,
+            "com.test.weather",
+            "2.0.0",
+            Some("assets/avatar.jpg"),
+            &[
+                ("assets/avatar.jpg", b"new-default"),
+                ("assets/avatar-02.png", b"user-kept"),
+            ],
+        );
+        upgrade_package(
+            instance_id,
+            "com.test.weather",
+            &zip_path,
+            &install_dir,
+            &state,
+            true,
+        )
+        .expect("upgrade should succeed");
+
+        let healed = std::fs::read_to_string(
+            acowork_core::workspace::workspace_dir(
+                &install_dir.join("com.test.weather").join(instance_id),
+            )
+            .join("config")
+            .join("agent_config.json"),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&healed).unwrap();
+        assert_eq!(
+            value["avatar"], "assets/avatar-02.png",
+            "a user pick that still exists must survive the upgrade"
+        );
+        assert_eq!(value["temperature"], 0.5);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
