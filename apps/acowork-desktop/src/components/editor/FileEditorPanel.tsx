@@ -786,12 +786,25 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
         // Already loaded by lib/monacoBootstrap; the dynamic import is just how
         // this module reaches the instance without a mount callback, so a pane
         // that only ever shows the diff view still gets a tinted surface.
-        import("monaco-editor").then(({ editor }) => {
-            if (cancelled) return;
-            const name = ensureSurfaceTheme(editor, isDarkSurface);
-            setSurfaceTheme(name);
-            editor.setTheme(name);
-        });
+        import("monaco-editor")
+            .then(({ editor }) => {
+                if (cancelled) return;
+                const name = ensureSurfaceTheme(editor, isDarkSurface);
+                setSurfaceTheme(name);
+                editor.setTheme(name);
+            })
+            // The chunk may never arrive — a test that mounts the panel
+            // without stubbing monaco, a torn-down jsdom environment, or a
+            // failed network fetch for the chunk. Left floating, that
+            // rejection surfaces *after* teardown and fails the whole run
+            // ("Vitest caught N unhandled errors") even though every test
+            // passed, which is how `web (desktop)` went red on CI. It is not
+            // fatal: `resolvedMonacoTheme` below already falls back to the
+            // matching built-in theme, which is the correct paint.
+            .catch((err) => {
+                if (cancelled) return;
+                log.warn("[editor] monaco surface theme unavailable:", err);
+            });
         return () => { cancelled = true; };
     }, [isDarkSurface, themePackId]);
 
