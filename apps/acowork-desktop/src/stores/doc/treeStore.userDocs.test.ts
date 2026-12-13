@@ -25,6 +25,9 @@ vi.mock("../../lib/doc-api", () => ({
 
 vi.mock("../../lib/logger", () => ({
   log: { warn: () => {}, info: () => {}, debug: () => {}, error: () => {} },
+  // settingsStore calls setLoggerLevel at init; a mock missing it fails the
+  // whole import with "No setLevel export".
+  setLevel: () => {},
 }));
 
 import { useDocTreeStore } from "./treeStore";

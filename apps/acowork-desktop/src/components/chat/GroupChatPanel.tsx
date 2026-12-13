@@ -120,7 +120,6 @@ import {
   fetchCardAnswer,
   useChatSessionStore,
   type ChatMessageRow,
-  type ChatAttachmentMeta,
   type ChatAddress,
   type ChatRefPick,
 } from "../../stores/chatSessionStore";

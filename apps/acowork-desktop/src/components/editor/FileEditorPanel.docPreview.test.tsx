@@ -327,7 +327,7 @@ describe("FileEditorPanel document preview branch", () => {
  * nothing" bug: the pane is blank because `content` is empty by design.
  */
 describe("FileEditorPanel doc-entry tab", () => {
-  it("renders an imported entry through the byte-viewer panel", async () => {
+  it("renders an imported entry in this tab, not through DocFilePreview", async () => {
     const entry = { docId: "doc-7", path: "研发/季度报告.docx", name: "季度报告", ext: "docx" };
     renderWith({
       id: "doc:doc-7",
@@ -346,8 +346,15 @@ describe("FileEditorPanel doc-entry tab", () => {
       docId: "doc-7",
       docEntry: entry,
     });
-    expect(await screen.findByTestId("doc-file-preview")).toBeTruthy();
-    expect(h.docPreviewEntries.at(-1)).toEqual(entry);
+    // Docx with no craft app installed: the install panel, mounted by this
+    // tab. Office formats have no local convert path (this file's contract
+    // 1b), so the byte-viewer panel is not what answers.
+    expect(await screen.findByTestId("craft-install-panel")).toBeTruthy();
+    // And specifically not DocFilePreview: its craft path auto-navigates via
+    // DocOpenInHostedApp — right for the Docs workbench, wrong for the
+    // right-rail Docs source that opens into the chat editor column.
+    expect(h.docPreviewEntries).toHaveLength(0);
+    expect(screen.queryByTestId("doc-file-preview")).toBeNull();
     // The Markdown renderer must be nowhere near an imported entry.
     expect(screen.queryByTestId("doc-markdown-view")).toBeNull();
   });
