@@ -41,7 +41,7 @@ import type {
   WorkflowRunStatus,
 } from "../../../lib/pm-types";
 import { useDashboardStore } from "../../../stores/dashboardStore";
-import { useDocEditorStore } from "../../../stores/doc/editorStore";
+import { openDocInDocsView } from "../../../lib/docOpen";
 import { useLayoutStore } from "../../../stores/layoutStore";
 import { rememberLibraryForDoc } from "../../doc/docNav";
 import {
@@ -306,7 +306,7 @@ export function WorkflowRunView({ workflow }: { workflow: PmWorkflow }) {
   const openDoc = useCallback((file: DocMeta) => {
     // Docs view reads `docEditorStore`, not the chat `fileEditorStore`.
     rememberLibraryForDoc(file.doc_id);
-    void useDocEditorStore.getState().requestOpen(file.doc_id);
+    void openDocInDocsView(file.doc_id);
     useLayoutStore.getState().requestNavView("docs");
     setDocsAnchor(null);
   }, []);

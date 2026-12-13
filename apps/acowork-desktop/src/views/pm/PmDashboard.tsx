@@ -59,7 +59,7 @@ import { cn } from "../../lib/utils";
 import { cardSurface, docTopBarRow } from "../../lib/ui-styles";
 import { useAgentStore } from "../../stores/agentStore";
 import { useDashboardStore } from "../../stores/dashboardStore";
-import { useDocEditorStore } from "../../stores/doc/editorStore";
+import { openDocInDocsView } from "../../lib/docOpen";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
@@ -469,7 +469,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   /** Docs 视图吃 `docEditorStore.requestOpen`，不是聊天侧的 fileEditorStore。 */
   const openDoc = useCallback((row: DocRow) => {
     rememberLibraryForDoc(row.docId);
-    void useDocEditorStore.getState().requestOpen(row.docId);
+    void openDocInDocsView(row.docId);
     useLayoutStore.getState().requestNavView("docs");
   }, []);
 

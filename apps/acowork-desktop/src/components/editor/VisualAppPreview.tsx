@@ -12,7 +12,7 @@ import { listApps, type AppDto } from "../../lib/apps-api";
 import { saveAppFileToDoc } from "../../lib/docAppSave";
 import type { DocAppBinding } from "../../lib/docAppSave";
 import { openDocSaveAs } from "../../stores/docSaveAsStore";
-import { useDocEditorStore } from "../../stores/doc/editorStore";
+import { openDocInDocsView } from "../../lib/docOpen";
 import { DOC_FILE_AGENT_ID } from "../../lib/doc-api";
 import { primeDocFileBlobFromFileName } from "../../lib/docFileBlob";
 import { useWorkspaceFileBlob } from "../../hooks/useWorkspaceFileBlob";
@@ -109,7 +109,7 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
             saveBoundRef.current = { key: fileKey, binding };
             // rebind：新建的条目成为这块面板的对象，否则用户继续编辑还在写
             // 之前那个文件——本功能的唯一硬约束。
-            await useDocEditorStore.getState().openDoc(binding.docId);
+            await openDocInDocsView(binding.docId);
             // 面板换了对象，app 的标题栏也要换成新条目的名字。
             return { name: docName };
         },

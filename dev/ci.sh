@@ -1500,13 +1500,23 @@ run_doc_layering_redline() {
             "$desk/components/editor/FileEditorPanel.tsx") ;;
             # Mounts the doc settings panel.
             "$desk/components/layout/AppLayout.tsx") ;;
+            # The workbench tab strip renders the doc tabs — tab state IS its
+            # input, and it hosts the same panels AppLayout does.
+            "$desk/components/layout/GlobalWorkbench.tsx") ;;
             # The workspace tree shows doc-library nodes in place.
             "$desk/components/workspace/FileTree/FileTree.tsx") ;;
+            # The right-rail explorer and the agent list show doc-library nodes
+            # in place too — hosts, not readers. Same reason as FileTree above.
+            "$desk/components/workspace/WorkspaceExplorer.tsx") ;;
+            "$desk/components/agent-list/AgentList.tsx") ;;
             # A search hit navigates to the doc VIEW (not a tab) — a product
             # decision that needs the doc editor store directly.
             "$desk/components/search/GlobalSearchDialog.tsx") ;;
             # Middleware: folder events feed the doc tree store.
             "$desk/lib/docFsEvents.ts") ;;
+            # Middleware: the Docs-view open entry point (doc_id → doc editor,
+            # dirty guard included). Business code opening a doc goes here.
+            "$desk/lib/docOpen.ts") ;;
             # The doc route shell itself.
             "$desk/views/DocsView.tsx") ;;
             *) offenders="$offenders$line
