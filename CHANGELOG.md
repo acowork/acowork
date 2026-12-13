@@ -17,11 +17,28 @@ Commit subjects are English, `<type>(<scope>): <summary>` — see
 
 ## [Unreleased]
 
+## [0.1.3]
+
+The first release that publishes. `v0.1.1` and `v0.1.2` are tags that never
+produced a release: under `v0.1.1` all three installer jobs failed, and under
+`v0.1.2` Windows and Linux went green but macOS did not, so the `Draft GitHub
+Release` step never ran and neither tag has a single artifact. Neither tag is
+moved or reused.
+
+### macOS: the frontend build gets more heap
+
+`npm run build` (vite) aborted on the macOS arm64 runner with exit 134 and
+`FATAL ERROR: Reached heap limit` at 2052 MB — Node 24's default old-space cap
+on a runner with that much RAM. The production bundle legitimately needs more
+than 2 GB: measured locally, `--max-old-space-size=2048` reproduces the abort
+and `4096` builds clean in about ninety seconds. The packaging step now exports
+`NODE_OPTIONS=--max-old-space-size=4096` for every platform. The shipped bundle
+is unchanged; the previous attempt never got as far as producing one.
+
 ## [0.1.2]
 
-The first release that publishes. `v0.1.1` was tagged, but its release never
-happened: all three installer jobs failed, so nothing was ever published under
-that tag and it must not be reused.
+Never published, see [0.1.3](#013). Everything below is nonetheless what the
+release would have carried, and it is what `v0.1.3` ships.
 
 ### Release builds work on all three platforms
 
@@ -60,8 +77,8 @@ scan window is now 200 (`acowork_core::addr::PORT_SCAN_WINDOW`).
 
 ## [0.1.1]
 
-The first published release. `v0.1.0` was never cut — the tag and the release
-did not exist, so this release carries everything since the tree's first
+The first tag. It never published either — the three installer jobs failed, so
+`v0.1.0` was never cut and the tag carries everything since the tree's first
 `VERSION` declaration.
 
 ### Updates happen in the app, from the GitHub release
