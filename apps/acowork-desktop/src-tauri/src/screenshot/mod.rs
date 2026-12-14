@@ -12,7 +12,7 @@ use serde::Serialize;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder,
@@ -75,6 +75,11 @@ struct FrameSession {
 
 static SESSION: Mutex<Option<FrameSession>> = Mutex::new(None);
 static SHOT_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// True while the overlay is on the user's screen (between show and park).
+static OVERLAY_IN_VIEW: AtomicBool = AtomicBool::new(false);
+/// Off-screen parking spot for the warm overlay — the classic Win32
+/// "restored but invisible" coordinate, far outside any virtual desktop.
+const PARK_POS: i32 = -32_000;
 /// Last accent hex pushed from the main webview (`settingsStore`). Default
 /// matches `DEFAULT_ACCENT_COLOR` in the frontend.
 static ACCENT_COLOR: Mutex<String> = Mutex::new(String::new());
@@ -295,26 +300,47 @@ fn focus_main(app: &AppHandle) {
     }
 }
 
-/// Hide (do not destroy) so the next hotkey reuses the warm WebView2 — creating
-/// a second webview from scratch was both slow and flaky on Windows.
+/// Park the overlay OFF-SCREEN instead of hiding it.
 ///
-/// Always park focus on `main` *before* hide: the overlay is `skip_taskbar`, so
-/// hiding it while it holds foreground lets Windows pick another process
-/// (feels like Alt+Tab away and back).
-fn hide_overlay(app: &AppHandle) {
+/// `hide()` drops the window's painted surface; the next `show()` repaints from
+/// scratch over a *transparent* window, and during those frames the overlay is
+/// a hole straight through to whatever is behind the (also transparent) main
+/// window. That is the "desktop app vanishes, the app behind shows up, then it
+/// comes back" bug — it only hit some runs because it depends on how far the
+/// repaint got before the frozen frame landed. A window moved off-screen stays
+/// "visible" to DWM/Chromium, keeps painting, and returns with its last frame
+/// intact; the next frame replaces it a moment later.
+///
+/// Focus goes to `main` *before* the move: the overlay is `skip_taskbar`, so
+/// sliding it away while it holds foreground lets Windows hand foreground to
+/// another process (feels like Alt+Tab away and back).
+fn park_overlay(app: &AppHandle) {
     let Some(win) = app.get_webview_window(OVERLAY_LABEL) else {
         return;
     };
-    let visible = win.is_visible().unwrap_or(false);
-    if !visible {
-        return;
+    // Only a window the user was looking at owns the foreground.
+    if OVERLAY_IN_VIEW.swap(false, Ordering::SeqCst) {
+        focus_main(app);
     }
-    focus_main(app);
-    let _ = win.hide();
+    // Unconditional: parking must be idempotent. The builder's `position` is
+    // clamped onto a monitor, so a freshly built window is NOT off-screen just
+    // because it was asked to be — it sat on screen as a dim "Capturing…" box
+    // that nothing ever moved.
+    //
+    // Sized to the virtual desktop *here*, never on show: bringing the overlay
+    // back has to be a pure move, because a resize forces a repaint and
+    // re-exposes the transparent window for a frame.
+    if let Ok((_, _, pw, ph)) = virtual_desktop_physical_bounds() {
+        let _ = win.set_size(PhysicalSize::new(pw, ph));
+    }
+    let _ = win.set_position(PhysicalPosition::new(PARK_POS, PARK_POS));
+    if let Ok(p) = win.outer_position() {
+        tracing::debug!(x = p.x, y = p.y, "screenshot overlay parked");
+    }
 }
 
 /// Wake the overlay UI. Prefer `eval` over `emit` — Tauri event delivery to a
-/// hidden-then-shown secondary webview was racing and left the UI stuck on
+/// parked-then-shown secondary webview was racing and left the UI stuck on
 /// "No active screenshot session".
 fn notify_overlay(app: &AppHandle, event: &str) {
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
@@ -345,10 +371,19 @@ fn overlay_data_dir(app: &AppHandle) -> PathBuf {
 
 /// Same browser-args string as `tauri.conf.json` → `app.windows[0].additionalBrowserArgs`
 /// so the overlay WebView2 environment is a consistent twin of main, living in
-/// its own [`overlay_data_dir`].
+/// its own [`overlay_data_dir`]. They must stay byte-identical: a WebView2
+/// environment with different args needs its own profile dir (see
+/// [`overlay_data_dir`]).
+///
+/// `CalculateNativeWinOcclusion` is off on purpose, and [`park_overlay`]
+/// depends on it: the warm overlay lives off-screen between shots, and with
+/// occlusion detection on Chromium treats it as forever-covered and stops
+/// painting, which brings the see-through hole back. Same switch Wails/OBS-class
+/// embedders use; wry only exposes it as
+/// `with_native_window_occlusion(false)`.
 #[cfg(target_os = "windows")]
 const OVERLAY_BROWSER_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-breakpad";
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-breakpad";
 
 fn place_overlay(app: &AppHandle, px: i32, py: i32, pw: u32, ph: u32) {
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
@@ -363,11 +398,13 @@ fn place_and_show_overlay(app: &AppHandle, px: i32, py: i32, pw: u32, ph: u32) {
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
         let _ = win.show();
         let _ = win.set_focus();
+        OVERLAY_IN_VIEW.store(true, Ordering::SeqCst);
     }
 }
 
-/// Create the overlay webview if missing. When `show` is false the window stays
-/// hidden (startup warm-up). When true, size it to the virtual desktop and focus.
+/// Create the overlay webview if missing (parked off-screen, still painting —
+/// see [`park_overlay`]). When `show` is true, size it to the virtual desktop
+/// and focus.
 fn ensure_overlay(app: &AppHandle, show: bool) -> Result<(), String> {
     let (px, py, pw, ph) = virtual_desktop_physical_bounds()?;
 
@@ -375,7 +412,7 @@ fn ensure_overlay(app: &AppHandle, show: bool) -> Result<(), String> {
         if show {
             place_and_show_overlay(app, px, py, pw, ph);
         } else {
-            place_overlay(app, px, py, pw, ph);
+            park_overlay(app);
         }
         return Ok(());
     }
@@ -395,7 +432,7 @@ fn ensure_overlay(app: &AppHandle, show: bool) -> Result<(), String> {
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
-        .focused(show)
+        .focused(false)
         .visible(false)
         .data_directory(data_dir);
 
@@ -406,14 +443,18 @@ fn ensure_overlay(app: &AppHandle, show: bool) -> Result<(), String> {
         .no_redirection_bitmap(true)
         .additional_browser_args(OVERLAY_BROWSER_ARGS);
 
-    builder
+    let win = builder
         .build()
         .map_err(|e| format!("Failed to open screenshot overlay: {e}"))?;
 
+    // Build hidden, park off-screen, *then* show: a shown window keeps a painted
+    // surface (that is the whole point of parking), but it must never be shown
+    // on a monitor first — the builder position gets clamped onto one.
+    park_overlay(app);
+    let _ = win.show();
+
     if show {
         place_and_show_overlay(app, px, py, pw, ph);
-    } else {
-        place_overlay(app, px, py, pw, ph);
     }
     Ok(())
 }
@@ -472,14 +513,21 @@ async fn write_clipboard_png(app: &AppHandle, png_bytes: Vec<u8>) -> Result<(), 
 
 /// Start (or restart) a screenshot session.
 ///
-/// Capture happens while the overlay is **hidden**. Showing the overlay first
-/// baked our own "Capturing…" chrome into the frozen frame (user saw selection
-/// UI with Capturing still printed on the desktop image). WeChat-style: grab
-/// first, then open the annotate UI on a clean freeze.
+/// Capture happens while the overlay is **off-screen** (parked at
+/// [`PARK_POS`], outside the virtual desktop, so BitBlt cannot see it).
+/// Showing the overlay first baked our own "Capturing…" chrome into the frozen
+/// frame (user saw the selection UI with Capturing printed on the desktop
+/// image). WeChat-style: grab first, then open the annotate UI on a clean
+/// freeze.
 #[tauri::command]
 pub async fn screenshot_start(app: AppHandle) -> Result<(), String> {
-    // Must be hidden before BitBlt or we capture ourselves.
-    hide_overlay(&app);
+    // Must be off-screen before BitBlt or we capture ourselves.
+    park_overlay(&app);
+    // Reset the warm overlay to its neutral "Capturing…" screen now, while it
+    // is still parked: it has the whole capture (~600ms) to repaint, so the
+    // frame the user sees when it slides back in is never a stale screenshot
+    // and never a blank transparent window.
+    notify_overlay(&app, CAPTURING_EVENT);
     if let Some(prev) = take_session() {
         clear_session_files(&prev);
     }
@@ -604,7 +652,7 @@ pub async fn screenshot_confirm(app: AppHandle, png_base64: String) -> Result<()
     if let Some(session) = take_session() {
         clear_session_files(&session);
     }
-    hide_overlay(&app);
+    park_overlay(&app);
     tracing::info!(path = %path_str, "screenshot_confirm: done");
     Ok(())
 }
@@ -615,7 +663,7 @@ pub fn screenshot_cancel(app: AppHandle) -> Result<(), String> {
     if let Some(session) = take_session() {
         clear_session_files(&session);
     }
-    hide_overlay(&app);
+    park_overlay(&app);
     Ok(())
 }
 
@@ -711,11 +759,12 @@ pub fn init_screenshot_hotkey(app: &AppHandle) {
             "Screenshot hotkey not registered ({e}); menu entry remains available"
         );
     }
-    // Pre-create hidden — failures are non-fatal; first shot will create then.
+    // Pre-create parked off-screen — failures are non-fatal; the first shot
+    // will create it then.
     if let Err(e) = ensure_overlay(app, false) {
         tracing::warn!("screenshot overlay precreate skipped: {e}");
     } else {
-        tracing::info!("screenshot overlay precreated (hidden)");
+        tracing::info!("screenshot overlay precreated (parked off-screen)");
     }
 }
 
