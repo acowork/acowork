@@ -20,6 +20,7 @@ use tauri::{
 
 #[cfg(target_os = "windows")]
 mod capture_windows;
+mod permission;
 
 const OVERLAY_LABEL: &str = "screenshot";
 const MAIN_LABEL: &str = "main";
@@ -521,6 +522,13 @@ async fn write_clipboard_png(app: &AppHandle, png_bytes: Vec<u8>) -> Result<(), 
 /// freeze.
 #[tauri::command]
 pub async fn screenshot_start(app: AppHandle) -> Result<(), String> {
+    // macOS screen recording: gate first, before any window of ours exists.
+    // See `permission` — an overlay or an error toast next to the one-shot
+    // system prompt is what made macOS record a refusal and stop asking.
+    #[cfg(target_os = "macos")]
+    if !permission::ensure(&app) {
+        return Ok(());
+    }
     // Must be off-screen before BitBlt or we capture ourselves.
     park_overlay(&app);
     // Reset the warm overlay to its neutral "Capturing…" screen now, while it
@@ -665,6 +673,33 @@ pub fn screenshot_cancel(app: AppHandle) -> Result<(), String> {
     }
     park_overlay(&app);
     Ok(())
+}
+
+/// Overlay → Rust: did the user just flip the macOS switch? The guidance dialog
+/// re-reads the live TCC state with this instead of guessing.
+#[tauri::command]
+pub fn screenshot_permission_granted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        permission::granted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Open System Settings → Privacy & Security → Screen Recording (macOS only).
+#[tauri::command]
+pub fn screenshot_open_permission_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        permission::open_settings()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Only macOS needs a screen-recording permission".into())
+    }
 }
 
 /// Best-effort delete of a temp path emitted via `desktop://screenshot-ready`.

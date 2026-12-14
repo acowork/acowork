@@ -3357,5 +3357,18 @@
     "paletteKindWorkflow": "工作流",
     "paletteKindApp": "应用",
     "palettePickProject": "选择要新建任务的项目…"
+  },
+  "screenshot": {
+    "permission": {
+      "title": "需要「屏幕录制」权限",
+      "body": "macOS 的屏幕录制授权只会询问一次。被拒绝或关掉之后系统不会再提示，只能手动打开开关。",
+      "steps": "1. 点「打开系统设置」→ 隐私与安全性 → 屏幕录制。\n2. 打开 ACowork 右侧的开关。\n3. 完全退出 ACowork 再重新打开 —— 授权只对重新启动的进程生效。",
+      "openSettings": "打开系统设置",
+      "recheck": "我已打开",
+      "stillBlocked": "仍未检测到权限，请确认「屏幕录制」里 ACowork 的开关已打开。",
+      "grantedBody": "屏幕录制权限已开启。请完全退出 ACowork 并重新打开，然后再截图。",
+      "ok": "知道了",
+      "cancel": "取消"
+    }
   }
 }

@@ -283,6 +283,17 @@ compose(selection_bitmap, annotations[]) → PNG bytes
 | Windows | 一般无需额外能力；企业策略禁用 DXGI 时走 GDI 回退 |
 | Linux | X11 通常可用；Wayland 依赖 portal，按发行版差异处理 |
 
+**macOS 屏幕录制授权（一次性，必须自己兜底）**：系统只会在第一次请求时弹一次
+授权框，之后无论允许还是被关掉都不再询问，抓屏静默失败（`xcap` 分不清"没权限"
+和"屏幕上没内容"）。因此 `src-tauri/src/screenshot/permission.rs` 在**任何窗口
+创建之前**先判 `CGPreflightScreenCaptureAccess`：
+
+| 状态 | 行为 |
+|------|------|
+| 已授权 | 正常抓屏 |
+| 本进程尚未请求过 | 交给系统弹框（`CGRequestScreenCaptureAccess`，同时把 ACowork 注册进「屏幕录制」列表），**我们自己不弹任何东西**——系统弹框旁边出现我们的 overlay 或报错会抢走它的焦点，macOS 记为拒绝，此后永不再问 |
+| 请求过且仍被拒 | 发 `desktop://screenshot-permission` → `ScreenPermissionDialog`：分步引导 +「打开系统设置」深链 +「我已打开」实时复查；撤销不能再问，这是唯一恢复路径 |
+
 截屏位图**只活在本机内存 / 临时 Overlay**；确认后 PNG 进入剪贴板与聊天上传
 （用户显式动作）。取消则丢弃帧，不落盘。
 

@@ -2717,5 +2717,18 @@
     "paletteKindWorkflow": "워크플로",
     "paletteKindApp": "앱",
     "palettePickProject": "새 작업의 프로젝트를 선택…"
+  },
+  "screenshot": {
+    "permission": {
+      "title": "‘화면 기록’ 권한이 필요합니다",
+      "body": "macOS는 화면 기록 권한을 한 번만 묻습니다. 거부하거나 닫아 버리면 시스템은 다시 묻지 않으며, 직접 스위치를 켜야 합니다.",
+      "steps": "1. ‘시스템 설정 열기’ → 개인정보 보호 및 보안 → 화면 기록을 엽니다.\n2. ACowork 스위치를 켭니다.\n3. ACowork를 완전히 종료한 뒤 다시 실행합니다 —— 권한은 새로 실행된 프로세스에만 적용됩니다.",
+      "openSettings": "시스템 설정 열기",
+      "recheck": "켰습니다",
+      "stillBlocked": "아직 권한이 감지되지 않습니다. ‘화면 기록’에서 ACowork 스위치가 켜져 있는지 확인하세요.",
+      "grantedBody": "화면 기록 권한이 켜졌습니다. ACowork를 완전히 종료한 뒤 다시 실행하고 스크린샷을 찍으세요.",
+      "ok": "확인",
+      "cancel": "취소"
+    }
   }
 }

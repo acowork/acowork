@@ -289,6 +289,18 @@ Invariants:
 | Windows | Usually none; corporate DXGI blocks → GDI fallback |
 | Linux | X11 usually fine; Wayland via portal, distro-dependent |
 
+**macOS Screen Recording (one shot, so the app must carry the rest)** — the OS
+shows the request exactly once. After that, allowed or dismissed, it never asks
+again and capture fails silently (`xcap` cannot tell "not allowed" from "nothing
+on screen"). `src-tauri/src/screenshot/permission.rs` therefore checks
+`CGPreflightScreenCaptureAccess` **before any window is created**:
+
+| State | Behaviour |
+|-------|-----------|
+| granted | capture as usual |
+| never asked in this process | hand it to the OS (`CGRequestScreenCaptureAccess`, which also lists ACowork under Screen Recording) and show **nothing of ours**: an overlay or an error of ours next to that prompt takes its focus, macOS records a refusal, and it never asks again |
+| asked and still denied | emit `desktop://screenshot-permission` → `ScreenPermissionDialog`: numbered steps, an "Open System Settings" deep link, and a live "I turned it on" recheck. The OS will not ask again — this dialog is the only way back |
+
 Frames live only in-process / overlay memory; on cancel they are discarded and
 never written to disk. Confirm writes clipboard + chat upload (explicit user
 action). Debug logs must not dump bitmap pixels.

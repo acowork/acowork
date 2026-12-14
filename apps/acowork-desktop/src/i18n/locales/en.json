@@ -3346,5 +3346,18 @@
     "paletteKindWorkflow": "Workflow",
     "paletteKindApp": "Apps",
     "palettePickProject": "Select a project for the new task…"
+  },
+  "screenshot": {
+    "permission": {
+      "title": "Screen Recording permission is required",
+      "body": "macOS asks for screen recording only once. Once that request has been declined or dismissed, the system stays silent for good — the switch has to be turned on by hand.",
+      "steps": "1. Click “Open System Settings” → Privacy & Security → Screen Recording.\n2. Turn on the switch next to ACowork.\n3. Quit ACowork completely and open it again — macOS applies the change to a fresh launch only.",
+      "openSettings": "Open System Settings",
+      "recheck": "I turned it on",
+      "stillBlocked": "Still no permission. Check that the ACowork switch is on under Screen Recording.",
+      "grantedBody": "Screen Recording is on. Quit ACowork completely, open it again, and take the screenshot.",
+      "ok": "OK",
+      "cancel": "Cancel"
+    }
   }
 }

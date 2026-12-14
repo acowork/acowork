@@ -807,6 +807,9 @@ pub fn run() {
             screenshot::screenshot_confirm,
             screenshot::screenshot_cancel,
             screenshot::screenshot_cleanup_temp,
+            // Design doc 38 §5.5: the macOS screen-recording guidance dialog.
+            screenshot::screenshot_permission_granted,
+            screenshot::screenshot_open_permission_settings,
         ])
         .setup(|app| {
             tray::setup(app)?;
