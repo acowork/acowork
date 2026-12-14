@@ -310,7 +310,7 @@ Run 收口：每次任务进入终态后检查 `node_task_map` 是否全部终�
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/workflows` | 列表 |
+| GET | `/workflows` | **调用者可见**的列表（可见性 = 成员身份，`Workflow::is_visible_to`，与 `GET /projects` 同一条谓词：`human` 本地身份与 admin 见全部） |
 | GET | `/workflows/counts` | 与 `/projects/counts` 对称（运行中 / 待审） |
 | POST | `/workflows` | 创建（图标草稿后传，同项目） |
 | GET/PATCH/DELETE | `/workflows/{wid}` | 元数据；PATCH 含 status / schedule |

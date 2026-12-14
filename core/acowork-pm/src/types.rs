@@ -442,6 +442,26 @@ impl Project {
     pub fn can_govern(&self, actor: &str, is_admin: bool) -> bool {
         actor == LOCAL_ACTOR || is_admin || actor == self.owner()
     }
+
+    /// Whether `actor` may **see** this project at all.
+    ///
+    /// The list is the Desktop's whole discovery surface: a caller who is not
+    /// a member used to be handed every project on the machine, and opening
+    /// one showed nothing but "Bot instance not found" rows — those agents
+    /// belong to other people and are invisible to this caller. Visibility is
+    /// therefore membership, evaluated through the same predicate the rest of
+    /// PM authorizes with ([`Self::has_member`], which already folds in the
+    /// owner).
+    ///
+    /// [`LOCAL_ACTOR`] (the single-user localhost Desktop) and admins keep
+    /// seeing everything: there is no second person to hide from. An actor the
+    /// caller could not resolve (`"unknown"`, see `api::caller`) is nobody and
+    /// sees nothing — the same fail-closed reading `can_govern` takes, and
+    /// deliberately unlike `MemberKind::from_actor`, which folds a missing
+    /// actor into the human bucket for *recording* a membership.
+    pub fn is_visible_to(&self, actor: &str, is_admin: bool) -> bool {
+        actor == LOCAL_ACTOR || is_admin || self.has_member(actor)
+    }
 }
 
 /// `POST /api/pm/projects/:pid/members` 请求体。
@@ -686,6 +706,13 @@ impl Workflow {
 
     pub fn can_govern(&self, actor: &str, is_admin: bool) -> bool {
         actor == LOCAL_ACTOR || is_admin || actor == self.owner()
+    }
+
+    /// Same rule as [`Project::is_visible_to`] — the workflow list is the peer
+    /// discovery surface of the project list, so the two must not answer a
+    /// different question about who may see what.
+    pub fn is_visible_to(&self, actor: &str, is_admin: bool) -> bool {
+        actor == LOCAL_ACTOR || is_admin || self.has_member(actor)
     }
 }
 

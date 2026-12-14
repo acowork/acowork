@@ -14,15 +14,28 @@ use super::ApiState;
 // GET /projects
 // ────────────────────────────────────────────────────────────────────────────
 
-/// 列出所有项目。
+/// List the projects the caller may see.
 ///
-/// 支持未来扩展：`?status=active&include_archived=true`。
+/// Future extension point: `?status=active&include_archived=true`.
+///
+/// Visibility is membership (`Project::is_visible_to`): the list is the
+/// Desktop's discovery surface, so a caller must not be handed projects whose
+/// bot members it cannot even resolve ("Bot instance not found" was exactly
+/// what a non-member saw after opening one). The caller identity is the
+/// Gateway-injected, trustworthy `x-actor` / `x-actor-admin` pair.
 #[tracing::instrument(skip(state))]
 pub async fn list(
     State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<Vec<Project>>, crate::error::PmError> {
     let projects = state.store.list_projects().await?;
-    Ok(Json(projects))
+    let (actor, is_admin) = super::caller(&headers);
+    Ok(Json(
+        projects
+            .into_iter()
+            .filter(|p| p.is_visible_to(actor, is_admin))
+            .collect(),
+    ))
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -165,11 +178,7 @@ fn require_governance(
     project: &Project,
     action: &str,
 ) -> Result<(), crate::error::PmError> {
-    let actor = headers
-        .get("x-actor")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("unknown");
-    let is_admin = headers.get("x-actor-admin").and_then(|v| v.to_str().ok()) == Some("true");
+    let (actor, is_admin) = super::caller(headers);
     if project.can_govern(actor, is_admin) {
         return Ok(());
     }
@@ -756,5 +765,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// The project list is the Desktop's discovery surface: a non-member used
+    /// to receive every project on the machine and then stared at "Bot
+    /// instance not found" rows, because the members are other people's
+    /// agents. Visibility is membership now — admins and the local actor keep
+    /// seeing everything.
+    #[tokio::test]
+    async fn project_list_only_shows_projects_the_caller_belongs_to() {
+        let (router, _tmp) = test_router().await;
+        let mine = create_project(&router, "u-owner", "Mine").await;
+
+        // The ids a `GET /projects` as `actor` answers, in order.
+        async fn visible(router: &axum::Router, actor: &str, admin: bool) -> Vec<String> {
+            let mut builder = Request::builder().uri("/projects").header("x-actor", actor);
+            if admin {
+                builder = builder.header("x-actor-admin", "true");
+            }
+            let resp = router
+                .clone()
+                .oneshot(builder.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let v: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
+            v.iter()
+                .map(|p| p["id"].as_str().unwrap().to_string())
+                .collect()
+        }
+
+        assert_eq!(visible(&router, "u-owner", false).await, vec![mine.clone()]);
+        assert!(visible(&router, "u-stranger", false).await.is_empty());
+        assert_eq!(visible(&router, "u-admin", true).await, vec![mine.clone()]);
+
+        // An invited member sees it; a plain human account that is not on the
+        // roster does not.
+        assert_eq!(
+            call(
+                &router,
+                Method::POST,
+                &format!("/projects/{mine}/members"),
+                "u-owner",
+                false,
+                r#"{"instance_id":"u-friend","kind":"user"}"#,
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(visible(&router, "u-friend", false).await, vec![mine.clone()]);
+        assert!(visible(&router, "u-stranger", false).await.is_empty());
     }
 }
