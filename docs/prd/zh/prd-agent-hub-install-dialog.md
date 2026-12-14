@@ -337,7 +337,7 @@ Local = 一份"这台机器上现成的 bot 文件"列表，最后一行固定�
 
 Tab 文案 `本地文件` → `本地`（zh）/ `Local`（en）：它现在是列表，不是一个文件对话框。
 
-#### D10 文件根 = 用户数据目录，首次启动从内置包播种
+#### D10 文件根 = 用户数据目录，每次启动用内置包覆盖同名文件
 
 | 候选 | 判定 |
 | --- | --- |
@@ -345,7 +345,9 @@ Tab 文案 `本地文件` → `本地`（zh）/ `Local`（en）：它现在是�
 | 安装目录 `resource_dir/agent-packages` | ❌ `targets: all` 含 MSI（perMachine）时装在 `Program Files`，普通用户写不进；macOS 往 `.app` 里写会破坏 bundle 签名；应用升级整目录覆盖会吞掉用户文件；dev 下它是 `target/debug` |
 | node 自己的 `packages_dir`（默认 `{gateway base_dir}/packages`） | ❌ 只在 local 单机成立，remote 模式读不到；且把 node 的内部目录布局变成 UI 契约（ADR-009 §5 边界） |
 
-播种：首次启动（或目录不存在时）把 `resource_dir/agent-packages/*.bot` 复制进去。**幂等规则**：按文件名逐个判断，目标已存在则跳过（不比字节、不覆盖）。因此用户删掉的种子不会在下次启动复活，用户改过的包不会被回滚。
+播种：每次打开 Local 列表都把 `resource_dir/agent-packages/*.bot` 按文件名复制进库，**同名覆盖**。**为什么不是"播种一次、永不覆盖"**：`resource_dir` 随每次安装包整目录替换，而新安装包里的 bot 只可能比旧安装包的新（发布流程保证 bot 升版先于打 tag）。"目录存在就跳过"会让**升级后的机器永远停留在上一个安装包带的 bot 版本**——本地列表显示 1.3.6，安装包和 Hub 都已经是 1.3.7。同名覆盖是唯一能把新安装包的 bot 送到老机器上的规则。
+
+两个已接受的推论：① 用户手删的内置包会在下次启动回来（Local tab 没有删除入口，§14.6 列为 P2，只能手删）；② 与内置包同名的包会被回滚——但内置包名为 `com.acowork.*.bot` / `github.ponytail.bot`，publish 产物名为 `{agent_id}-{version}.bot`（D12），两者不会同名。库中不属于内置包的文件一律不动。
 
 #### D11 列表主按钮走 `ensure`，「再装一个实例」走 `/install`
 
@@ -397,12 +399,12 @@ flowchart LR
 | --- | --- | --- | --- |
 | REQ-021 | 对话框默认选中 Local | P0 | 打开即见文件列表或空态，不发任何网络请求即可用；键盘可切 tab |
 | REQ-022 | 打开对话框即后台预热 Hub index（不 await） | P0 | 打开后立即渲染 Local；切到 Library 时命中缓存直接出卡片；预热失败不弹任何 toast |
-| REQ-023 | Local 列表渲染库目录下全部 `*.bot`，按文件名升序 | P0 | 7 个内置包首屏全出；非 `.bot` 文件不出现 |
+| REQ-023 | Local 列表渲染库目录下全部 `*.bot`，按文件名升序 | P0 | 9 个内置包首屏全出；非 `.bot` 文件不出现 |
 | REQ-024 | 每行含：文件名、`agent_id`、`version`、`name`、大小、权限项数，`description` 两行截断 | P0 | 全部字段来自包内 `manifest.toml`，**不靠文件名猜身份** |
 | REQ-025 | 末行固定「+ 添加 bot 文件」，走现有选择文件路径 | P0 | 列表为空时仍可见、可点；选中后的行为与 v0.1 REQ-011 一致 |
 | REQ-026 | 目标节点无该包实例时，行/卡片的 `安装` 调 `ensure` | P0 | 连点两次不产生第二个实例；`already_present` 时选中已有实例并提示"已在本节点" |
 | REQ-027 | 目标节点已有实例时，同一个 `安装` 调 `/install` | P0 | 实例数 +1；多实例合法，不报错 |
-| REQ-028 | 空目录（播种失败 / 被清空）显示空态 + 添加入口 + 原因 | P0 | 不出现空白页；原因用 IO 原文，不写猜测式文案；"重新播种"按钮 P1 |
+| REQ-028 | 空目录（播种失败 / 无内置包）显示空态 + 添加入口 + 原因 | P0 | 不出现空白页；原因用 IO 原文，不写猜测式文案；"重新播种"按钮 P1（覆盖式播种后已无必要，保留为兜底） |
 | REQ-029 | publish 向导 distribute 步骤把产物复制进库目录 | P1 | 复制成功后列表刷新一次即出现；同 `agent_id` 同 `version` 覆盖同名文件 |
 | REQ-030 | 同 `agent_id` 不同 `version` 的文件分别成行 | P0 | 禁止按 `agent_id` 去重（否则新发布的版本被旧文件藏掉） |
 | REQ-031 | 不渲染任何签名状态 | P0 | 卡片与行均无签名 / 渠道字样；组件内 grep「已签名 / official-channel / third-party」无命中 |
@@ -430,7 +432,7 @@ flowchart LR
 | --- | --- | --- |
 | F12 | `bundled_agent_package_path` 是硬编码 match（[agent.rs:384](../../../apps/acowork-desktop/src-tauri/src/commands/agent.rs#L384)） | 列表化后必须改成枚举目录，否则新增一个内置包要改两处（打包 + match），必漏 |
 | F13 | `inspect_local_package` 只返回 `file_name` / `size_bytes` / `agent_id`（[hub.rs:66](../../../apps/acowork-desktop/src-tauri/src/commands/hub.rs#L66)、[agentHub.ts:76](../../../apps/acowork-desktop/src/lib/agentHub.ts#L76)） | 画行需要 `name` / `version` / `description` / `permissions`，须新增**批量**命令一次读完 N 个 `manifest.toml`；不要在前端 N 次 invoke |
-| F14 | 播种必须幂等且**不覆盖** | 每次启动全量复制的写法会导致：用户改过的包被回滚、用户删掉的种子每次复活 |
+| F14 | 播种必须**覆盖同名内置包**，且只碰内置包自己那批文件名 | "目录存在就跳过"会让升级后的机器永远用上一个安装包带的 bot（实测：v0.1.3 的安装包里是 1.3.6，Hub 上已是 1.3.7，老机器升了也还是 1.3.6）。代价是手删内置包会复活，见 D10 |
 | F15 | 产物名 `{agent_id}-{version}.bot`（[publish.rs:410](../../../core/acowork-node/src/package/publish.rs#L410)） | 同版本重发 = 覆盖同名文件（正常）；不同版本 = 两行，禁止按 `agent_id` 去重（REQ-030） |
 | F16 | Gateway `dev_mode` 默认 `true`（[config.rs:894](../../../core/acowork-gateway/src/config.rs#L894)），验签失败只 `tracing::warn`（[install.rs:58](../../../core/acowork-node/src/package/install.rs#L58)） | D13 的"错误翻译"在默认配置下几乎不触发；它是配置收敛到严格模式后唯一的失败文案，不要因为暂时用不上就删 |
 | F17 | ~~桌面端 `installAgent` 传的 `devMode: true` 是死参数~~ **已订正（Local 库卡）**：选"删掉传参" | 原 `devMode: true` 被 Gateway `read_agent_upload` 的 `_ => {}` 丢弃（[agents.rs:1234](../../../core/acowork-gateway/src/http/agents.rs#L1234)）。已从 `agentStore.installAgent` 的 invoke 参数中删除，并从 `install_agent` 命令签名里去掉 `dev_mode`（唯一调用方是本前端，无人能选）。验签强度只由 Gateway 的 `dev_mode` 配置决定（F3/F16）。`GatewayClient::install_agent` 仍保留 `dev_mode` 形参，因为 `install_bundled_agent`（F5）与 Hub 安装链路在用 |

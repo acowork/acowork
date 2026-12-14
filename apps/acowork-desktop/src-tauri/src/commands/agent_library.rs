@@ -5,7 +5,7 @@
 //!
 //! The library is a **user-owned directory**, not the shipped resource folder:
 //! `app_local_data_dir()/agent-library`. The bundled `resource_dir/
-//! bot-packages/*.bot` are copied in once (D10) because the resource tree
+//! bot-packages/*.bot` are mirrored into it (D10) because the resource tree
 //! is read-only in per-machine installs, is replaced wholesale on upgrade, and
 //! is `target/debug` in dev builds — none of which may hold user data.
 //!
@@ -13,9 +13,11 @@
 //! Tauri `AppHandle`):
 //!
 //! 1. **Paths** — [`library_dir`] / [`bundled_dir`] resolve the two roots.
-//! 2. **Seeding** — [`seed_from`] implements the idempotence contract against
-//!    plain `&Path`s (F14: an existing target is skipped, never compared,
-//!    never overwritten, so a file the user deleted does not resurrect).
+//! 2. **Seeding** — [`seed_from`] mirrors the bundled packages over the library
+//!    on every call, same-named file wins for the bundle (F14): a newer
+//!    installer's bots must reach an existing installation, which a
+//!    "seed once, never touch" rule cannot do. Files the bundle does not ship
+//!    are never touched.
 //! 3. **Enumeration** — [`package_files`] + [`read_row`] turn the directory
 //!    contents into rows (F12: the directory is the source of truth, there is
 //!    no name→file table; F15: no de-duplication by `agent_id`).
@@ -198,42 +200,43 @@ fn bundled_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 // ── Seeding (F14) ──────────────────────────────────────────────────────────
 
-/// Copy the bundled packages into the library on first use. Returns how many
-/// files were copied.
+/// Copy the bundled packages into the library, **overwriting** same-named
+/// files, and return how many were copied.
 ///
-/// Idempotence contract (D10 / F14), in two tiers — and the reason it is
-/// "exists → skip" instead of "same bytes → skip":
+/// Contract (D10 / F14): the bundle is the authority for the packages it ships,
+/// by file name, on every call.
 ///
-/// 1. **Directory gate.** Seeding runs only while the library directory does
-///    not exist. This is the tier that makes A3 true: "target exists → skip"
-///    alone would copy a file the user deleted straight back (the target is
-///    *gone*, so a per-file check says "copy"). Gating on the directory means
-///    the shipped content is installed exactly once, at creation; afterwards
-///    the directory is the user's — deleted files stay deleted, and an emptied
-///    directory shows the empty state (REQ-028 lists "被清空" as one of its
-///    causes) instead of silently refilling itself. The cost is deliberate: a
-///    later release that ships an *additional* bundled package does not push it
-///    into an existing library (REQ-028 keeps a "re-seed" button as P1).
-/// 2. **Per-file guard.** Even inside the first seed, a target that already
-///    exists is skipped, never compared and never overwritten — so an
-///    interrupted seed, or a file another path (publish) created between the
-///    gate and the copy, is left alone. A package the user edited is never
-///    rolled back to the shipped bytes.
+/// It is a *mirror*, not a one-shot seed, because the two directories have
+/// different lifetimes: `resource_dir/bot-packages` is replaced wholesale by
+/// each installer, and the bots in a release are always newer than the previous
+/// release's — so "copy once when the library is created" leaves an upgraded
+/// installation running the bots the *previous* installer shipped, forever. The
+/// Local tab would keep showing 1.3.6 while the installer and the Hub had 1.3.7.
+///
+/// Two consequences, both accepted deliberately:
+///
+/// 1. **An upgrade reaches the library.** New bundle content replaces the old
+///    file under the same name; the row then offers 升级 for instances still on
+///    the old version (`upgrade_local_agent`).
+/// 2. **A bundled file the user deleted comes back** on the next launch. There
+///    is no delete affordance in the Local tab (PRD §14.6 lists it as out of
+///    scope), so the only way to hit this is deleting the file by hand; getting
+///    the shipped bots current is worth more than honouring that.
+///
+/// What it never touches: a file whose name the bundle does not ship — the
+/// user's own drag-dropped packages, and publish artifacts, which are named
+/// `{agent_id}-{version}.bot` ([`copy_into`]).
 ///
 /// A missing bundled directory is not an error — dev builds and slimmed-down
 /// installers have none, and the library is still perfectly usable.
 pub(crate) fn seed_from(bundled: &Path, library: &Path) -> Result<usize, String> {
-    if library.exists() {
-        return Ok(0);
-    }
-    std::fs::create_dir_all(library)
-        .map_err(|e| format!("Failed to create {}: {e}", library.display()))?;
-
     let entries = match std::fs::read_dir(bundled) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(format!("Failed to read {}: {e}", bundled.display())),
     };
+    std::fs::create_dir_all(library)
+        .map_err(|e| format!("Failed to create {}: {e}", library.display()))?;
 
     let mut copied = 0usize;
     for path in package_paths(entries)? {
@@ -241,9 +244,6 @@ pub(crate) fn seed_from(bundled: &Path, library: &Path) -> Result<usize, String>
             continue;
         };
         let target = library.join(file_name);
-        if target.exists() {
-            continue;
-        }
         std::fs::copy(&path, &target)
             .map_err(|e| format!("Failed to copy {} to {}: {e}", path.display(), target.display()))?;
         copied += 1;
@@ -251,14 +251,14 @@ pub(crate) fn seed_from(bundled: &Path, library: &Path) -> Result<usize, String>
     Ok(copied)
 }
 
-/// `seed_if_missing` for an `AppHandle`: bundled resource dir → library.
-pub(crate) fn seed_if_missing(app: &AppHandle) -> Result<usize, String> {
+/// [`seed_from`] for an `AppHandle`: bundled resource dir → library.
+pub(crate) fn sync_from_bundled(app: &AppHandle) -> Result<usize, String> {
     let bundled = bundled_dir(app)?;
     let library = library_dir(app)?;
     let copied = seed_from(&bundled, &library)?;
     if copied > 0 {
         tracing::info!(
-            "[LOCAL_LIBRARY] seeded {copied} package(s) from {} into {}",
+            "[LOCAL_LIBRARY] synced {copied} package(s) from {} into {}",
             bundled.display(),
             library.display()
         );
@@ -596,7 +596,7 @@ pub(crate) fn list_rows(library: &Path) -> LocalAgentList {
 #[tauri::command]
 pub async fn list_local_agent_packages(app: AppHandle) -> Result<LocalAgentList, String> {
     let mut warning = None;
-    if let Err(e) = seed_if_missing(&app) {
+    if let Err(e) = sync_from_bundled(&app) {
         tracing::warn!("[LOCAL_LIBRARY] seeding skipped: {e}");
         warning = Some(e);
     }
@@ -965,7 +965,7 @@ type = "FilesystemRead"
     }
 
     #[test]
-    fn seeding_copies_each_bundled_package_once() {
+    fn seeding_copies_every_bundled_package() {
         let bundled = Scratch::new("seed-src");
         let scratch = Scratch::new("seed-dst");
         let library = scratch.path().join("agent-library");
@@ -975,14 +975,17 @@ type = "FilesystemRead"
         assert_eq!(seed_from(bundled.path(), &library).unwrap(), 2);
         assert!(library.join("a.bot").exists());
         assert!(library.join("b.bot").exists());
-        // Second call: the directory exists, so seeding does not run at all.
-        assert_eq!(seed_from(bundled.path(), &library).unwrap(), 0);
+        // Every call is a mirror, so the second one copies just as many: that
+        // is what carries a newer installer's bots into an existing library.
+        assert_eq!(seed_from(bundled.path(), &library).unwrap(), 2);
     }
 
-    /// REQ-028 / A4: an emptied library stays empty — it is the user's
-    /// directory, not a mirror of the shipped packages.
+    /// An emptied library is refilled from the bundle. This is the price of the
+    /// mirror rule (D10 / F14): the shipped bots are the authority for the names
+    /// they own, so the "empty" state is only reachable while the bundle is
+    /// missing (dev build / slim install).
     #[test]
-    fn an_emptied_library_is_not_reseeded() {
+    fn an_emptied_library_is_refilled_from_the_bundle() {
         let bundled = Scratch::new("empty-src");
         let scratch = Scratch::new("empty-dst");
         let library = scratch.path().join("agent-library");
@@ -991,15 +994,15 @@ type = "FilesystemRead"
         seed_from(bundled.path(), &library).unwrap();
         std::fs::remove_file(library.join("a.bot")).unwrap();
 
-        assert_eq!(seed_from(bundled.path(), &library).unwrap(), 0);
-        let list = list_rows(&library);
-        assert!(list.rows.is_empty());
-        assert!(list.warning.is_none(), "an empty library is not a warning");
+        assert_eq!(seed_from(bundled.path(), &library).unwrap(), 1);
+        assert_eq!(list_rows(&library).rows.len(), 1);
     }
 
-    /// A3: a seed the user deleted must stay deleted.
+    /// The flip side of the same rule: deleting a bundled file by hand does not
+    /// stick. There is no delete affordance in the Local tab (PRD §14.6), so
+    /// this is a deliberate trade, not an accident.
     #[test]
-    fn a_deleted_seed_does_not_resurrect() {
+    fn a_deleted_bundled_package_comes_back() {
         let bundled = Scratch::new("revive-src");
         let scratch = Scratch::new("revive-dst");
         let library = scratch.path().join("agent-library");
@@ -1009,24 +1012,43 @@ type = "FilesystemRead"
         assert_eq!(seed_from(bundled.path(), &library).unwrap(), 2);
         std::fs::remove_file(library.join("a.bot")).unwrap();
 
-        assert_eq!(seed_from(bundled.path(), &library).unwrap(), 0);
-        assert!(!library.join("a.bot").exists());
-        assert_eq!(list_rows(&library).rows.len(), 1);
+        assert_eq!(seed_from(bundled.path(), &library).unwrap(), 2);
+        assert!(library.join("a.bot").exists());
+        assert_eq!(list_rows(&library).rows.len(), 2);
     }
 
-    /// F14: an existing file is never compared and never overwritten.
+    /// F14: the bundle wins for a name it ships — "the new installer's bots can
+    /// only be newer than the old installer's" is the premise that makes an
+    /// unconditional copy safe.
     #[test]
-    fn seeding_never_overwrites_an_existing_file() {
+    fn seeding_overwrites_a_same_named_file() {
         let bundled = Scratch::new("keep-src");
         let library = Scratch::new("keep-dst");
         write_package(&bundled.child("a.bot"), MANIFEST);
-        std::fs::write(library.child("a.bot"), b"user edited this").unwrap();
+        std::fs::write(library.child("a.bot"), b"stale bytes").unwrap();
 
-        assert_eq!(seed_from(bundled.path(), library.path()).unwrap(), 0);
+        assert_eq!(seed_from(bundled.path(), library.path()).unwrap(), 1);
         assert_eq!(
             std::fs::read(library.child("a.bot")).unwrap(),
-            b"user edited this"
+            std::fs::read(bundled.child("a.bot")).unwrap()
         );
+    }
+
+    /// A file the bundle does not ship is the user's: untouched, not deleted.
+    #[test]
+    fn seeding_leaves_foreign_files_alone() {
+        let bundled = Scratch::new("foreign-src");
+        let library = Scratch::new("foreign-dst");
+        write_package(&bundled.child("a.bot"), MANIFEST);
+        std::fs::write(library.child("com.acowork.senior-engineer-1.3.7.bot"), b"mine").unwrap();
+        std::fs::write(library.child("notes.txt"), b"mine too").unwrap();
+
+        assert_eq!(seed_from(bundled.path(), library.path()).unwrap(), 1);
+        assert_eq!(
+            std::fs::read(library.child("com.acowork.senior-engineer-1.3.7.bot")).unwrap(),
+            b"mine"
+        );
+        assert_eq!(std::fs::read(library.child("notes.txt")).unwrap(), b"mine too");
     }
 
     /// A missing bundled directory is not an error (dev build / slim install).
@@ -1177,7 +1199,18 @@ type = "FilesystemRead"
 
         let list = list_rows(&bundled);
         assert!(list.warning.is_none(), "list warning: {:?}", list.warning);
-        assert_eq!(list.rows.len(), 7, "the shipped set is seven packages");
+        // Derived, not a magic count: the shipped set grows with every bot bump
+        // and a hardcoded total silently rots (it said 7 while the bundle had 9).
+        let on_disk = std::fs::read_dir(&bundled)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "bot"))
+            .count();
+        assert_eq!(
+            list.rows.len(),
+            on_disk,
+            "every shipped package must produce a row"
+        );
         for row in &list.rows {
             assert_eq!(row.error, None, "{} reported an error", row.file_name);
             assert!(row.agent_id.is_some(), "{} has no agent_id", row.file_name);
@@ -1197,8 +1230,9 @@ type = "FilesystemRead"
     /// ACW_LOCAL_LIB_PROBE=1 cargo test --lib real_library_dir_probe -- --nocapture
     /// ```
     ///
-    /// Run it after deleting a file to watch A3 hold (`copied=0` and the count
-    /// stays down).
+    /// Run it after an installer upgrade to watch the bundled versions land
+    /// (`copied` equals the bundle's package count on every run, and the rows
+    /// print the versions the installer shipped).
     #[test]
     fn real_library_dir_probe() {
         let Ok(local_app_data) = std::env::var("LOCALAPPDATA") else {

@@ -19,6 +19,26 @@ Commit subjects are English, `<type>(<scope>): <summary>` — see
 
 ## [0.1.4]
 
+### Upgrading now updates the bundled agents
+
+`v0.1.3` shipped `com.acowork.senior-engineer.bot` 1.3.6 while the Hub already
+served 1.3.7, and an installed `0.1.3` stayed on 1.3.6 forever: the Local tab
+seeded its library from the installer's `bot-packages/` **once**, and skipped any
+file that already existed (`agent_library.rs`, PRD F14 "target exists → skip").
+The bots in an installer only ever get newer, so the seed rule made every
+upgraded machine a frozen snapshot of the first installer it ever ran — the
+window is `resource_dir`, which the next installer replaces wholesale anyway.
+
+The library is now mirrored on every Local-tab load: same-named bundled files are
+overwritten, so a new installer's bots reach an existing installation, and the
+row's 升级 button (`upgrade_local_agent`) has the new version to move instances
+onto. Files the bundle does not ship — the user's own packages, and publish
+artifacts, which are named `{agent_id}-{version}.bot` (D12) — are left untouched.
+
+Accepted consequence: a bundled package deleted by hand comes back on the next
+launch. The Local tab has no delete action (PRD §14.6 lists it as P2), so this is
+only reachable by deleting files in the file manager.
+
 ### The About box reports the version that is actually installed
 
 Settings → About printed `ACowork Desktop v0.1.0` on a `0.1.3` install. The string
