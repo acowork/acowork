@@ -40,7 +40,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 use crate::http::auth_middleware::{AuthContext, trusted_rest_actor};
 use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
 use crate::http::routes::AppState;
@@ -257,10 +257,10 @@ mod tests {
     use tower::ServiceExt;
 
     use super::is_mcp_face_path;
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use crate::http::routes::{AppState, build_router};
-    use crate::lifecycle::pm_supervisor::PmProcessState;
+    use crate::service::lifecycle::pm_supervisor::PmProcessState;
 
     /// 构造最小 `AppState`（与 `routes.rs::tests::test_app_state` 等价）。
     fn test_app_state() -> AppState {
@@ -551,7 +551,7 @@ mod tests {
         )
         .expect("manifest parses");
         let mut gw = state.gateway_state.write().await;
-        gw.add_installed(crate::gateway::state::AgentInfo {
+        gw.add_installed(crate::startup::state::AgentInfo {
             instance_id: agent_id.to_string(),
             agent_id: agent_id.to_string(),
             version: "1.0.0".to_string(),

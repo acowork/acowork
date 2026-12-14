@@ -21,7 +21,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 
 use crate::app::registry::resolve_app_port;
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
 use crate::http::routes::AppState;
 
@@ -191,7 +191,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::app::registry::AppProcessState;
-    use crate::gateway::state::{AgentInfo, GatewayState};
+    use crate::startup::state::{AgentInfo, GatewayState};
     use crate::http::auth::HttpAuth;
     use crate::http::routes::{AppState, build_router};
 

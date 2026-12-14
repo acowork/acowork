@@ -185,13 +185,13 @@ fn peer_is_loopback(req: &Request) -> bool {
     else {
         return false;
     };
-    crate::auth::is_loopback_peer(peer.0.ip())
+    crate::service::auth::is_loopback_peer(peer.0.ip())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use crate::http::routes::AppState;
     use acowork_core::account::AccountSystemState;
@@ -229,7 +229,7 @@ mod tests {
             .gateway_state
             .try_write()
             .expect("fresh state")
-            .user_snapshot = Some(crate::lifecycle::user_supervisor::UserSnapshot {
+            .user_snapshot = Some(crate::service::lifecycle::user_supervisor::UserSnapshot {
                 account_state,
                 registration_open: false,
                 ..Default::default()
@@ -453,7 +453,7 @@ mod tests {
                     },
                     ..Default::default()
                 });
-                gw.user_snapshot = Some(crate::lifecycle::user_supervisor::UserSnapshot {
+                gw.user_snapshot = Some(crate::service::lifecycle::user_supervisor::UserSnapshot {
                     account_state: AccountSystemState::Uninitialized,
                     registration_open: false,
                     ..Default::default()
@@ -515,7 +515,7 @@ mod tests {
             });
             // First-boot snapshot, as the user service reports it in
             // `/health`.
-            gw.user_snapshot = Some(crate::lifecycle::user_supervisor::UserSnapshot {
+            gw.user_snapshot = Some(crate::service::lifecycle::user_supervisor::UserSnapshot {
                 account_state: AccountSystemState::Uninitialized,
                 registration_open: false,
                 ..Default::default()

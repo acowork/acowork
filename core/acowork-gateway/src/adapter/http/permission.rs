@@ -40,7 +40,7 @@ use axum::{
 };
 use serde_json::json;
 
-use crate::gateway::ownership::{self, OwnerRecord, Visibility};
+use crate::startup::ownership::{self, OwnerRecord, Visibility};
 use crate::http::acl::{self, Op};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::routes::AppState;
@@ -977,7 +977,7 @@ mod tests {
                 uuid::Uuid::new_v4()
             ));
             let _ = std::fs::create_dir_all(&dir);
-            let mut gw = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+            let mut gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
             // ADR-114: even anonymous requests traverse the auth middleware,
             // which answers 503 while no user-service verifier is published
             // (the "service still starting" window). Tests simulate a healthy
@@ -995,7 +995,7 @@ mod tests {
         /// Register `instance` in the install table (the gate resolves
         /// route ids through it, ADR-073).
         async fn seed_installed(state: &AppState, instance: &str) {
-            use crate::gateway::state::AgentInfo;
+            use crate::startup::state::AgentInfo;
             let manifest = acowork_core::AgentManifest {
                 config: Default::default(),
                 labels: Vec::new(),

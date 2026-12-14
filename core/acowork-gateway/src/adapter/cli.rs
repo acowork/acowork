@@ -6,7 +6,7 @@
 use clap::{Parser, Subcommand};
 use crate::config::GatewayConfig;
 use crate::error::GatewayError;
-use crate::gateway::Gateway;
+use crate::startup::Gateway;
 use std::io::IsTerminal;
 use std::sync::Arc;
 
@@ -335,7 +335,7 @@ impl Cli {
                     .build()
                     .map_err(GatewayError::Io)?;
                 let node = resolve_target_node(node)?;
-                let dispatch = crate::gateway::node_manager::CliPackageDispatch {
+                let dispatch = crate::startup::node_manager::CliPackageDispatch {
                     mqtt_host: &mqtt_host,
                     mqtt_port,
                     node_id: &node,
@@ -345,7 +345,7 @@ impl Cli {
                     http_port,
                     dev_mode,
                 };
-                rt.block_on(crate::gateway::node_manager::install_agent_via_mqtt(
+                rt.block_on(crate::startup::node_manager::install_agent_via_mqtt(
                     &dispatch,
                     std::path::Path::new(&package),
                 ))?;
@@ -356,7 +356,7 @@ impl Cli {
                     .build()
                     .map_err(GatewayError::Io)?;
                 let node = resolve_target_node(node)?;
-                rt.block_on(crate::gateway::node_manager::uninstall_agent_via_mqtt(
+                rt.block_on(crate::startup::node_manager::uninstall_agent_via_mqtt(
                     &mqtt_host,
                     mqtt_port,
                     &node,
@@ -369,7 +369,7 @@ impl Cli {
                     .build()
                     .map_err(GatewayError::Io)?;
                 let node = resolve_target_node(node)?;
-                let dispatch = crate::gateway::node_manager::CliPackageDispatch {
+                let dispatch = crate::startup::node_manager::CliPackageDispatch {
                     mqtt_host: &mqtt_host,
                     mqtt_port,
                     node_id: &node,
@@ -379,7 +379,7 @@ impl Cli {
                     http_port,
                     dev_mode,
                 };
-                rt.block_on(crate::gateway::node_manager::upgrade_agent_via_mqtt(
+                rt.block_on(crate::startup::node_manager::upgrade_agent_via_mqtt(
                     &dispatch,
                     &agent_id,
                     std::path::Path::new(&package),
@@ -392,7 +392,7 @@ impl Cli {
                     .build()
                     .map_err(GatewayError::Io)?;
                 let node = resolve_target_node(node)?;
-                rt.block_on(crate::gateway::node_manager::start_agent_via_mqtt(
+                rt.block_on(crate::startup::node_manager::start_agent_via_mqtt(
                     &mqtt_host,
                     mqtt_port,
                     &node,
@@ -405,7 +405,7 @@ impl Cli {
                     .build()
                     .map_err(GatewayError::Io)?;
                 let node = resolve_target_node(node)?;
-                rt.block_on(crate::gateway::node_manager::stop_agent_via_mqtt(
+                rt.block_on(crate::startup::node_manager::stop_agent_via_mqtt(
                     &mqtt_host,
                     mqtt_port,
                     &node,
@@ -435,7 +435,7 @@ impl Cli {
                 // build is dispatched over the MQTT control plane.
                 // output/key_dir are node-local paths; empty output →
                 // the node's own packages dir.
-                rt.block_on(crate::gateway::node_manager::package_agent_via_mqtt(
+                rt.block_on(crate::startup::node_manager::package_agent_via_mqtt(
                     &mqtt_host,
                     mqtt_port,
                     &agent_id,
@@ -449,7 +449,7 @@ impl Cli {
                     .enable_all()
                     .build()
                     .map_err(GatewayError::Io)?;
-                rt.block_on(crate::gateway::node_manager::list_nodes_via_mqtt(
+                rt.block_on(crate::startup::node_manager::list_nodes_via_mqtt(
                     &mqtt_host, mqtt_port,
                 ))?;
             }
@@ -458,7 +458,7 @@ impl Cli {
                     .enable_all()
                     .build()
                     .map_err(GatewayError::Io)?;
-                rt.block_on(crate::gateway::node_manager::drain_node_via_mqtt(
+                rt.block_on(crate::startup::node_manager::drain_node_via_mqtt(
                     &mqtt_host,
                     mqtt_port,
                     &node_id,
@@ -469,7 +469,7 @@ impl Cli {
                     .enable_all()
                     .build()
                     .map_err(GatewayError::Io)?;
-                rt.block_on(crate::gateway::node_manager::remove_node_via_mqtt(
+                rt.block_on(crate::startup::node_manager::remove_node_via_mqtt(
                     &mqtt_host,
                     mqtt_port,
                     &node_id,
@@ -892,7 +892,7 @@ async fn async_main(
 
 /// Path of the `acowork-user` binary (sibling of this executable).
 fn user_binary() -> std::path::PathBuf {
-    crate::lifecycle::process::sibling_binary("acowork-user")
+    crate::service::lifecycle::process::sibling_binary("acowork-user")
 }
 
 /// A `acowork-user` invocation with the shared top-level arguments.
@@ -902,7 +902,7 @@ fn user_binary() -> std::path::PathBuf {
 /// subcommand argument and silently ignored).
 ///
 /// `--config` is forwarded for the same reason the supervisor forwards it
-/// ([`crate::lifecycle::user_supervisor`]): the password policy, the
+/// ([`crate::service::lifecycle::user_supervisor`]): the password policy, the
 /// bootstrap administrator and the registration flag belong to the *user
 /// service's* own TOML (ADR-084 §决策 3), and that file is only reachable
 /// through this flag. Without it the one-shot `admin-setup` runs under the

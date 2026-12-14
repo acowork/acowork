@@ -39,7 +39,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::header::HeaderValue;
 use tokio_tungstenite::tungstenite;
 
-use crate::gateway::ownership;
+use crate::startup::ownership;
 use crate::http::auth_middleware::AuthContext;
 use crate::http::nodes_api::node_owner_rec;
 use crate::http::proxy::{is_hop_by_hop_header, node_token_for};

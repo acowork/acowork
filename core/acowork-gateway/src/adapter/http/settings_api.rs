@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use acowork_core::protocol::FallbackModelRef;
 
 use crate::http::routes::{ApiError, AppState};
-use crate::resource_cache;
+use crate::service::resource_cache;
 
 /// Build the settings router. Mounted at `/api/settings`.
 pub fn settings_routes() -> Router<AppState> {

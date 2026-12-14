@@ -1,6 +1,6 @@
 //! Sidecar payload utilities (ADR-033 — extracted from deleted grpc module).
 
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 
 /// Build the (endpoint, spec_json) payload for a SidecarEndpointUpdate
 /// targeting SidecarKind::Embed, from the current GatewayState.

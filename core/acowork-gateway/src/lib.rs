@@ -6,9 +6,9 @@
 //! ## Layering (ADR-133)
 //!
 //! `adapter` → `service` ← `middleware/domain` → `middleware/common` → `model`,
-//! with `startup` as the composition root (former `gateway/`). Crate-root
-//! aliases below keep external and in-tree `acowork_gateway::http` / `::mqtt`
-//! / … paths compiling during the transitional window.
+//! with `startup` as the composition root (former `gateway/`). Adapters reach
+//! business capabilities only through [`service`]. Crate-root aliases below
+//! keep external `acowork_gateway::http` / `::mqtt` / … imports stable.
 
 pub mod adapter;
 pub mod middleware;

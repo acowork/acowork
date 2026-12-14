@@ -66,7 +66,7 @@ use axum::{
     response::{IntoResponse, Json, Response},
 };
 
-use crate::gateway::ownership::{self, OwnerRecord};
+use crate::startup::ownership::{self, OwnerRecord};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::routes::AppState;
 
@@ -177,8 +177,8 @@ fn agent_node_id(state: &AppState, agent_id: &str) -> Option<String> {
 /// whole process, which would read as "permissions are broken" rather
 /// than "one handler panicked".
 fn lock_store(
-    store: &crate::gateway::ownership::SharedOwnershipStore,
-) -> std::sync::MutexGuard<'_, crate::gateway::ownership::OwnershipStore> {
+    store: &crate::startup::ownership::SharedOwnershipStore,
+) -> std::sync::MutexGuard<'_, crate::startup::ownership::OwnershipStore> {
     ownership::lock(store)
 }
 
@@ -347,7 +347,7 @@ const _: fn() = || {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::ownership::Visibility;
+    use crate::startup::ownership::Visibility;
     use acowork_core::account::Role;
     use tokio::sync::RwLock;
 
@@ -379,7 +379,7 @@ mod tests {
     ) -> AppState {
         let dir = crate::test_support::unique_temp_dir("acl");
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let gw = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         let mut st = AppState::new(
             Arc::new(RwLock::new(gw)),
             Arc::new(crate::http::auth::HttpAuth::new(false)),
@@ -581,7 +581,7 @@ mod tests {
         // not become a silent hole in a multi_user Gateway.
         let dir = crate::test_support::unique_temp_dir("acl");
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let gw = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         let st = AppState::new(
             Arc::new(RwLock::new(gw)),
             Arc::new(crate::http::auth::HttpAuth::new(false)),

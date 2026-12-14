@@ -22,8 +22,8 @@ use acowork_core::mqtt_proto::{
 use acowork_core::protocol::{McpTransportDef, ProtocolType};
 
 use crate::config::default_workflow_mcp_http_path;
-use crate::gateway::state::GatewayState;
-use crate::util::preview_key;
+use crate::startup::state::GatewayState;
+use crate::service::util::preview_key;
 
 /// Whether a provider with **no** vault account is still published to
 /// runtimes.
@@ -263,7 +263,7 @@ pub(crate) fn build_available_providers(gw: &GatewayState) -> AvailableProviders
 /// ADR-090 D3: is secret `name` configured (non-blank) on this catalog
 /// entry? Looked up across `env ∪ headers` — stdio keys live in env, custom
 /// HTTP keys in headers (same convention as
-/// [`crate::resource_cache::extract_api_key_from_mcp_config`]).
+/// [`crate::service::resource_cache::extract_api_key_from_mcp_config`]).
 fn secret_configured(entry: &acowork_core::protocol::McpServerConfigDef, name: &str) -> bool {
     entry
         .env
@@ -299,7 +299,7 @@ pub(crate) fn build_available_mcps(gw: &GatewayState) -> AvailableMcps {
             // required_secrets and the install spec (ADR-090 D3/D4/D5).
             let entry = catalog.iter().find(|c| c.name == s.id);
             let auth_token = entry
-                .and_then(crate::resource_cache::extract_api_key_from_mcp_config)
+                .and_then(crate::service::resource_cache::extract_api_key_from_mcp_config)
                 .unwrap_or_default();
             // ADR-090 D3 push filter: skip an entry whose required_secrets is
             // non-empty while any required name is missing/empty across
@@ -451,7 +451,7 @@ pub(crate) fn build_available_embedding_models(gw: &GatewayState) -> AvailableEm
         .as_ref()
         .map(|c| std::path::Path::new(&c.data_dir));
     let cloud = data_dir
-        .map(|dir| crate::embedding_providers::resolve_active_cloud_embedding(dir, &gw.vault))
+        .map(|dir| crate::service::embedding_providers::resolve_active_cloud_embedding(dir, &gw.vault))
         .unwrap_or_default();
 
     AvailableEmbeddingModels {

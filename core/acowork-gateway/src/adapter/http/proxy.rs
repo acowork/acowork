@@ -2649,13 +2649,13 @@ async fn proxy_debug_rpc(
         let shared_state = state.gateway_state.clone();
         let mut gw = shared_state.write().await;
         if let Some(running) = gw.running_agents.get_mut(&id)
-            && running.debug_state != crate::gateway::state::DebugState::Enabled
+            && running.debug_state != crate::startup::state::DebugState::Enabled
         {
             tracing::info!(
                 agent_id = %id,
                 "Gateway: runtime DevMode enable succeeded — flipping debug_state"
             );
-            running.debug_state = crate::gateway::state::DebugState::Enabled;
+            running.debug_state = crate::startup::state::DebugState::Enabled;
         }
     }
 
@@ -2670,13 +2670,13 @@ async fn proxy_debug_rpc(
         let shared_state = state.gateway_state.clone();
         let mut gw = shared_state.write().await;
         if let Some(running) = gw.running_agents.get_mut(&id)
-            && running.debug_state != crate::gateway::state::DebugState::Disabled
+            && running.debug_state != crate::startup::state::DebugState::Disabled
         {
             tracing::info!(
                 agent_id = %id,
                 "Gateway: runtime DevMode disable succeeded — flipping debug_state"
             );
-            running.debug_state = crate::gateway::state::DebugState::Disabled;
+            running.debug_state = crate::startup::state::DebugState::Disabled;
         }
     }
 
@@ -3167,7 +3167,7 @@ mod tests {
             crate::test_support::unique_temp_dir(format!("acowork-test-debug-proxy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let gw_state = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         let mut state = crate::http::routes::AppState::new(
             Arc::new(RwLock::new(gw_state)),
             Arc::new(crate::http::auth::HttpAuth::new(false)),
@@ -3303,7 +3303,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let gw_state = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         let mut state = crate::http::routes::AppState::new(
             Arc::new(RwLock::new(gw_state)),
             Arc::new(crate::http::auth::HttpAuth::new(false)),
@@ -3422,7 +3422,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let gw_state = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         let mut state = crate::http::routes::AppState::new(
             Arc::new(RwLock::new(gw_state)),
             Arc::new(crate::http::auth::HttpAuth::new(false)),
@@ -3538,7 +3538,7 @@ mod tests {
     /// pin the in-memory state transition.
     #[tokio::test]
     async fn debug_enable_flips_running_state() {
-        use crate::gateway::state::{DebugState, GatewayState, RunningAgentInfo};
+        use crate::startup::state::{DebugState, GatewayState, RunningAgentInfo};
         use std::sync::Arc as StdArc;
         use tokio::sync::RwLock as TokioRwLock;
 
@@ -3608,7 +3608,7 @@ mod tests {
     /// DevMode on the Gateway side).
     #[tokio::test]
     async fn debug_disable_flips_running_state() {
-        use crate::gateway::state::{DebugState, GatewayState, RunningAgentInfo};
+        use crate::startup::state::{DebugState, GatewayState, RunningAgentInfo};
         use std::sync::Arc as StdArc;
         use tokio::sync::RwLock as TokioRwLock;
 
@@ -3808,7 +3808,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let gw_state = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         let mut state = crate::http::routes::AppState::new(
             StdArc::new(TokioRwLock::new(gw_state)),
             StdArc::new(crate::http::auth::HttpAuth::new(false)),
@@ -3913,7 +3913,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let gw_state = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         let state = crate::http::routes::AppState::new(
             std::sync::Arc::new(tokio::sync::RwLock::new(gw_state)),
             std::sync::Arc::new(crate::http::auth::HttpAuth::new(false)),

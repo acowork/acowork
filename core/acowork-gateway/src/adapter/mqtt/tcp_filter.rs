@@ -24,7 +24,7 @@ use std::sync::Arc;
 use tokio::io::{copy_bidirectional, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::security::IpAllowlist;
+use crate::service::security::IpAllowlist;
 
 /// Spawn the TCP pre-filter task.
 ///
@@ -174,7 +174,7 @@ mod tests {
     /// Decide logic: loopback bind never needs a filter (already local).
     #[tokio::test]
     async fn needs_filter_loopback_bind_is_false_even_with_allowlist() {
-        let l = IpAllowlist::new(vec![crate::security::AllowlistEntry::parse(
+        let l = IpAllowlist::new(vec![crate::service::security::AllowlistEntry::parse(
             "10.0.0.0/8",
         )
         .unwrap()]);
@@ -186,7 +186,7 @@ mod tests {
     /// even when the pre-filter never started (fail closed, not open).
     #[tokio::test]
     async fn broker_bind_host_fails_closed_without_filter() {
-        let l = IpAllowlist::new(vec![crate::security::AllowlistEntry::parse(
+        let l = IpAllowlist::new(vec![crate::service::security::AllowlistEntry::parse(
             "10.0.0.0/8",
         )
         .unwrap()]);
@@ -201,7 +201,7 @@ mod tests {
     /// Decide logic: non-loopback bind + allowlist → filter needed.
     #[tokio::test]
     async fn needs_filter_non_loopback_with_allowlist_is_true() {
-        let l = IpAllowlist::new(vec![crate::security::AllowlistEntry::parse(
+        let l = IpAllowlist::new(vec![crate::service::security::AllowlistEntry::parse(
             "10.0.0.0/8",
         )
         .unwrap()]);
@@ -230,7 +230,7 @@ mod tests {
 
         // Filter binds loopback on another free port, forwards to broker.
         let filter_port = free_port();
-        let l = IpAllowlist::new(vec![crate::security::AllowlistEntry::parse(
+        let l = IpAllowlist::new(vec![crate::service::security::AllowlistEntry::parse(
             "10.0.0.0/8",
         )
         .unwrap()]); // loopback is always allowed regardless
@@ -266,7 +266,7 @@ mod tests {
         // A non-loopback peer address is required for the block path; the
         // allowlist itself never matches it (unit-tested in security.rs).
         // Here we assert the allowlist decision used by the filter.
-        let l = IpAllowlist::new(vec![crate::security::AllowlistEntry::parse(
+        let l = IpAllowlist::new(vec![crate::service::security::AllowlistEntry::parse(
             "10.0.0.0/8",
         )
         .unwrap()]);

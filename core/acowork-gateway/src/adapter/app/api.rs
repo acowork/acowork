@@ -93,7 +93,7 @@ pub struct AppDto {
 
 fn to_dto(
     manifest: &acowork_core::app::AppManifest,
-    gw: &crate::gateway::state::GatewayState,
+    gw: &crate::startup::state::GatewayState,
 ) -> AppDto {
     let enabled = gw
         .app_registry

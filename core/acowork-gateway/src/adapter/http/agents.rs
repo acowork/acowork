@@ -22,11 +22,11 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::GatewayError;
-use crate::gateway::ownership::{self, OwnerRecord, Visibility};
+use crate::startup::ownership::{self, OwnerRecord, Visibility};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::permission;
 use crate::http::routes::{ApiError, AppState, OperationAck};
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 use crate::mqtt::node_control::{NodeControlClient, NodeInstallDispatch, NodePackageSource};
 use acowork_core::error_codes::StructuredErrorBody;
 use acowork_core::operation::{OperationId, OperationRecord};
@@ -212,7 +212,7 @@ pub struct AgentListResponse {
     /// matches the lower-case enum naming the TypeScript side uses for
     /// `AgentStore.dev_mode_state`.
     #[serde(rename = "debug_state")]
-    pub debug_state: crate::gateway::state::DebugState,
+    pub debug_state: crate::startup::state::DebugState,
     /// Debug Protocol port hint (set when dev_mode is true and agent is running).
     ///
     /// ADR-048: no longer bound by Runtime as a WebSocket listener; kept
@@ -287,7 +287,7 @@ pub struct AgentDetailResponse {
     /// Whether DevMode is live right now (decoupled from `dev_mode` —
     /// can be enabled at runtime via `POST /api/agents/{id}/debug/enable`).
     #[serde(rename = "debug_state")]
-    pub debug_state: crate::gateway::state::DebugState,
+    pub debug_state: crate::startup::state::DebugState,
     /// Debug WebSocket port (set when dev_mode is true and agent is running)
     pub debug_port: Option<u16>,
     /// ADR-087 D7: caller may manage (see [`AgentListResponse::can_manage`]).
@@ -460,7 +460,7 @@ pub async fn list_agents(
                 dev_mode: running_info.map(|r| r.dev_mode).unwrap_or(false),
                 debug_state: running_info
                     .map(|r| r.debug_state)
-                    .unwrap_or(crate::gateway::state::DebugState::Disabled),
+                    .unwrap_or(crate::startup::state::DebugState::Disabled),
                 debug_port: running_info.and_then(|r| r.debug_port),
                 last_interaction_at,
                 can_manage,
@@ -526,7 +526,7 @@ fn sort_agent_list(agents: &mut [AgentListResponse]) {
 fn agent_owner_rec(
     state: &AppState,
     instance_id: &str,
-) -> Option<crate::gateway::ownership::OwnerRecord> {
+) -> Option<crate::startup::ownership::OwnerRecord> {
     ownership::lock_shared(&state.agent_owners)
         .as_ref()
         .and_then(|store| store.get(instance_id).cloned())
@@ -612,7 +612,7 @@ pub async fn get_agent_detail(
         dev_mode: running_info.map(|r| r.dev_mode).unwrap_or(false),
         debug_state: running_info
             .map(|r| r.debug_state)
-            .unwrap_or(crate::gateway::state::DebugState::Disabled),
+            .unwrap_or(crate::startup::state::DebugState::Disabled),
         debug_port: running_info.and_then(|r| r.debug_port),
         can_manage: Some(permission::caller_can_manage(auth.as_ref().map(|e| &e.0), rec.as_ref())),
         can_use: Some(permission::caller_can_use(auth.as_ref().map(|e| &e.0), rec.as_ref())),
@@ -1016,7 +1016,7 @@ async fn patch_agent_guests(
 /// `PATCH /api/agents/{id}/autostart` — `{ "enabled": bool }`.
 ///
 /// "自启动": with the default `true` this instance is started by
-/// [`crate::lifecycle::agent_autostart`] every time its hosting node announces
+/// [`crate::service::lifecycle::agent_autostart`] every time its hosting node announces
 /// `NodeReady`. Stored on the same per-instance ownership row the rest of this
 /// dialog edits, so it is pruned together with the instance and needs no
 /// second store.
@@ -1333,7 +1333,7 @@ pub(crate) async fn ensure_node_ready(state: &AppState, node_id: &str) -> Result
         // later with a clearer error.
         return Ok(());
     };
-    if registry.is_ready(&crate::bootstrap::SubsystemId(format!("node.{}", node_id))) {
+    if registry.is_ready(&crate::service::bootstrap::SubsystemId(format!("node.{}", node_id))) {
         return Ok(());
     }
     let (phase, phase_detail) = state
@@ -1693,7 +1693,7 @@ async fn publish_to_registry(
         Some(reg) => crate::mqtt::node_registry::local_node_id(reg).await,
         None => None,
     };
-    let url_host = crate::gateway::node_manager::dispatch_url_host(
+    let url_host = crate::startup::node_manager::dispatch_url_host(
         local_node_id.as_deref(),
         node_id,
         &config.http.host,
@@ -1782,7 +1782,7 @@ async fn track_running_agent(state: &AppState, agent_id: &str, dev_mode: bool) {
     };
 
     let mut gw = state.gateway_state.write().await;
-    gw.add_running(crate::gateway::state::RunningAgentInfo {
+    gw.add_running(crate::startup::state::RunningAgentInfo {
         instance_id: agent_id.to_string(),
         agent_id: resolved_agent_id,
         pid: 0,
@@ -1795,9 +1795,9 @@ async fn track_running_agent(state: &AppState, agent_id: &str, dev_mode: bool) {
         lifecycle_detail: String::new(),
         dev_mode,
         debug_state: if dev_mode {
-            crate::gateway::state::DebugState::Enabled
+            crate::startup::state::DebugState::Enabled
         } else {
-            crate::gateway::state::DebugState::Disabled
+            crate::startup::state::DebugState::Disabled
         },
         debug_port: None,
         workspace_config_json: None,
@@ -2817,7 +2817,7 @@ pub async fn get_agent_model(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::state::{AgentInfo, GatewayState};
+    use crate::startup::state::{AgentInfo, GatewayState};
     use crate::http::auth::HttpAuth;
     use std::sync::Arc;
     use tokio::sync::RwLock;
@@ -2876,7 +2876,7 @@ mod tests {
             .gateway_state
             .write()
             .await
-            .add_installed(crate::gateway::state::AgentInfo {
+            .add_installed(crate::startup::state::AgentInfo {
                 instance_id: inst.to_string(),
                 agent_id: "com.foo.bar".to_string(),
                 version: "1.0.0".to_string(),
@@ -3516,7 +3516,7 @@ mod tests {
                 .await;
         {
             let mut gw = state.gateway_state.write().await;
-            gw.add_running(crate::gateway::state::RunningAgentInfo {
+            gw.add_running(crate::startup::state::RunningAgentInfo {
                 instance_id: INSTANCE_SENIOR_ENG.to_string(),
                 agent_id: "com.acowork.senior-engineer".to_string(),
                 pid: 0,
@@ -3527,7 +3527,7 @@ mod tests {
                 lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::SessionsReady,
                 lifecycle_detail: String::new(),
                 dev_mode: false,
-                debug_state: crate::gateway::state::DebugState::Disabled,
+                debug_state: crate::startup::state::DebugState::Disabled,
                 debug_port: None,
                 workspace_config_json: None,
                 current_embed_dim: None,
@@ -3570,7 +3570,7 @@ mod tests {
                 ("6a7a8a9a-0b1b-4c2c-8d3d-9e4e5f6a7b8c", "node-a"),
                 ("7b8b9c0d-1c2c-4d3d-8e4e-af5f6a7b8c9d", "node-b"),
             ] {
-                gw.add_installed(crate::gateway::state::AgentInfo {
+                gw.add_installed(crate::startup::state::AgentInfo {
                     instance_id: inst.to_string(),
                     agent_id: "com.foo.bar".to_string(),
                     version: "1.0.0".to_string(),
@@ -3581,7 +3581,7 @@ mod tests {
                 });
             }
             // A different package for the node filter cross-check.
-            gw.add_installed(crate::gateway::state::AgentInfo {
+            gw.add_installed(crate::startup::state::AgentInfo {
                 instance_id: INSTANCE_FOO_BAZ.to_string(),
                 agent_id: "com.foo.baz".to_string(),
                 version: "1.0.0".to_string(),
@@ -3668,7 +3668,7 @@ mod tests {
             lifecycle: "offline".to_string(),
             lifecycle_detail: String::new(),
             dev_mode: false,
-            debug_state: crate::gateway::state::DebugState::Disabled,
+            debug_state: crate::startup::state::DebugState::Disabled,
             debug_port: None,
             last_interaction_at: None,
             can_manage: None,
@@ -3721,11 +3721,11 @@ mod tests {
         // frontend mapping breaks silently — this test makes the breakage
         // visible at PR time.
         assert_eq!(
-            serde_json::to_string(&crate::gateway::state::DebugState::Disabled).unwrap(),
+            serde_json::to_string(&crate::startup::state::DebugState::Disabled).unwrap(),
             "\"disabled\""
         );
         assert_eq!(
-            serde_json::to_string(&crate::gateway::state::DebugState::Enabled).unwrap(),
+            serde_json::to_string(&crate::startup::state::DebugState::Enabled).unwrap(),
             "\"enabled\""
         );
     }
@@ -3771,7 +3771,7 @@ mod tests {
             lifecycle: "offline".to_string(),
             lifecycle_detail: String::new(),
             dev_mode: false,
-            debug_state: crate::gateway::state::DebugState::Disabled,
+            debug_state: crate::startup::state::DebugState::Disabled,
             debug_port: None,
             last_interaction_at: ts.map(|s| s.to_string()),
             can_manage: None,
@@ -4087,7 +4087,7 @@ mod tests {
                 .await;
         {
             let mut gw = state.gateway_state.write().await;
-            gw.add_running(crate::gateway::state::RunningAgentInfo {
+            gw.add_running(crate::startup::state::RunningAgentInfo {
                 instance_id: INSTANCE_ARCHITECT.to_string(),
                 agent_id: "com.acowork.architect".to_string(),
                 pid: 0,
@@ -4098,7 +4098,7 @@ mod tests {
                 lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::SessionsReady,
                 lifecycle_detail: String::new(),
                 dev_mode: false,
-                debug_state: crate::gateway::state::DebugState::Disabled,
+                debug_state: crate::startup::state::DebugState::Disabled,
                 debug_port: None,
                 workspace_config_json: None,
                 current_embed_dim: None,

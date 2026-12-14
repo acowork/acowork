@@ -3,7 +3,7 @@
 //! Before the extraction, a test that needed an authenticated request built
 //! an `AuthService`, seeded an account, and called `login`. The Gateway no
 //! longer owns any of that: it verifies access tokens with the Ed25519
-//! public key the user service publishes ([`crate::lifecycle::user_supervisor`]).
+//! public key the user service publishes ([`crate::service::lifecycle::user_supervisor`]).
 //!
 //! So a test now needs a *key pair*, not an account store — and specifically
 //! the same key pair on both sides, or the token will not verify. Threading

@@ -18,7 +18,7 @@ use acowork_core::{StructuredErrorBody, StructuredErrorCode};
 use prost::Message as _;
 
 use crate::handlers::server::SharedState;
-use crate::bootstrap::{SharedSubsystemReadinessRegistry, SubsystemId};
+use crate::service::bootstrap::{SharedSubsystemReadinessRegistry, SubsystemId};
 use crate::http::proxy::SharedRuntimeHttpRegistry;
 use crate::mqtt::agent_registry::SharedAgentRegistry;
 use crate::mqtt::client::{GatewayMqttClient, MqttQoS};
@@ -28,7 +28,7 @@ use crate::mqtt::enrollment::{
 };
 use crate::mqtt::node_control::NodeControlClient;
 use crate::mqtt::node_registry::SharedNodeRegistry;
-use crate::operation_store::SharedOperationStore;
+use crate::service::operation_store::SharedOperationStore;
 
 /// Window within which an offline signal (LWT `offline` status or an
 /// empty retained `NodeReady`) is treated as a stale retained replay
@@ -289,14 +289,14 @@ pub struct DispatchContext {
     pub node_tokens: Option<SharedNodeTokenStore>,
     /// ADR-087: node ownership table — the enroll accept path binds the
     /// enrollment token's creator as the node owner.
-    pub node_owners: Option<crate::gateway::ownership::SharedOwnershipStore>,
+    pub node_owners: Option<crate::startup::ownership::SharedOwnershipStore>,
     /// ADR-087: agent ownership table — the retained-inventory clear
     /// path prunes rows for instances that no longer exist anywhere.
-    pub agent_owners: Option<crate::gateway::ownership::SharedOwnershipStore>,
+    pub agent_owners: Option<crate::startup::ownership::SharedOwnershipStore>,
     /// ADR-087 D7 / review M4: pending installs — committed to
     /// `agent_owners` when the instance's retained inventory lands,
     /// dropped when the Node reports the operation failed.
-    pub pending_installs: Option<crate::gateway::ownership::SharedPendingInstalls>,
+    pub pending_installs: Option<crate::startup::ownership::SharedPendingInstalls>,
     /// Whether enrollment-token validation is enforced (ADR-055 Phase 5a).
     pub auth_enabled: bool,
     /// ADR-087: default owner for resources with no interactive owner —
@@ -337,7 +337,7 @@ impl Default for DispatchContext {
             node_registry: crate::mqtt::node_registry::new_shared_registry(),
             mqtt_client: None,
             state: Arc::new(tokio::sync::RwLock::new(
-                crate::gateway::state::GatewayState::new("/tmp/acowork-dispatch-default"),
+                crate::startup::state::GatewayState::new("/tmp/acowork-dispatch-default"),
             )),
             node_control: None,
             enrollment_tokens: None,
@@ -601,8 +601,8 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                     let subsystem = SubsystemId(format!("node.{}", node_id));
                     // Only demote when currently ready — a node that
                     // never announced NodeReady stays booting already.
-                    if registry.state(&subsystem) == Some(crate::bootstrap::SubsystemState::Ready) {
-                        let handle = registry.register(subsystem.clone(), crate::bootstrap::ReadinessKind::Optional);
+                    if registry.state(&subsystem) == Some(crate::service::bootstrap::SubsystemState::Ready) {
+                        let handle = registry.register(subsystem.clone(), crate::service::bootstrap::ReadinessKind::Optional);
                         handle.mark_booting(Some(format!("node '{node_id}' reported offline")));
                         // DEBUG: MQTT flaps demote/promote many times per
                         // minute; INFO here re-creates the log flood.
@@ -659,9 +659,9 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
             // ready (a never-ready node is already BOOTING; a Failed
             // node must not be resurrected by a replay).
             if !ctx.node_replay_guard.is_replay(&node_id)
-                && registry.state(&subsystem) == Some(crate::bootstrap::SubsystemState::Ready)
+                && registry.state(&subsystem) == Some(crate::service::bootstrap::SubsystemState::Ready)
             {
-                let handle = registry.register(subsystem.clone(), crate::bootstrap::ReadinessKind::Optional);
+                let handle = registry.register(subsystem.clone(), crate::service::bootstrap::ReadinessKind::Optional);
                 handle.mark_booting(Some(format!("node '{node_id}' cleared NodeReady (offline)")));
                 tracing::debug!(
                     node_id,
@@ -684,7 +684,7 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         // of which are kind-independent. Offline nodes still publish
         // a fresh bootstrap snapshot `version`, so clients refresh in
         // real time.
-        let handle = registry.register(subsystem.clone(), crate::bootstrap::ReadinessKind::Optional);
+        let handle = registry.register(subsystem.clone(), crate::service::bootstrap::ReadinessKind::Optional);
         let payload_owned = payload.to_vec();
         let node_id_owned = node_id.clone();
         // Autostart handles, cloned before the task below moves what it needs.
@@ -741,7 +741,7 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                     if autostart_ledger.claim_autostart_pass(&node_id_owned, ready.boot_epoch) {
                         let node_for_autostart = node_id_owned.clone();
                         tokio::spawn(async move {
-                            crate::lifecycle::agent_autostart::autostart_node_agents(
+                            crate::service::lifecycle::agent_autostart::autostart_node_agents(
                                 &autostart_state,
                                 autostart_owners,
                                 autostart_control.as_ref(),
@@ -852,7 +852,7 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                                     if let (Some(pending), Some(owners), Some(iid)) =
                                         (pending_installs.as_ref(), agent_owners_for_events.as_ref(), instance_id.as_ref())
                                     {
-                                        crate::gateway::ownership::commit_pending(pending, owners, iid);
+                                        crate::startup::ownership::commit_pending(pending, owners, iid);
                                     }
                                 }
                                 "error" => {
@@ -862,7 +862,7 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                                     if let (Some(pending), Some(iid)) =
                                         (pending_installs.as_ref(), instance_id.as_ref())
                                     {
-                                        crate::gateway::ownership::drop_pending(pending, iid);
+                                        crate::startup::ownership::drop_pending(pending, iid);
                                     }
                                     // Log the failure at WARN so a
                                     // failing install/upgrade is visible
@@ -1024,7 +1024,7 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                                 agent_owners_installed.as_ref(),
                             )
                         {
-                            crate::gateway::ownership::commit_pending(
+                            crate::startup::ownership::commit_pending(
                                 pending,
                                 owners,
                                 &info.instance_id,
@@ -1054,17 +1054,17 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                         if let (Some(owner), Some(owners)) =
                             (owner, agent_owners_installed.as_ref())
                         {
-                            let mut rec = crate::gateway::ownership::OwnerRecord::new(Some(owner))
+                            let mut rec = crate::startup::ownership::OwnerRecord::new(Some(owner))
                                 .with_node(Some(node_id_owned.clone()));
                             if info.agent_id
                                 == crate::http::permission::DEFAULT_SHARED_AGENT_PACKAGE
                             {
-                                rec.visibility = crate::gateway::ownership::Visibility::Shared;
+                                rec.visibility = crate::startup::ownership::Visibility::Shared;
                             }
                             // `put_if_absent` is the whole check: an existing
                             // row (staged, healed on a previous pass, or
                             // transferred by an admin) is never overwritten.
-                            crate::gateway::ownership::lock(owners)
+                            crate::startup::ownership::lock(owners)
                                 .put_if_absent(&info.instance_id, rec);
                         }
 
@@ -1078,7 +1078,7 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                             && let Ok(manifest) =
                                 acowork_core::AgentManifest::from_toml(&info.manifest_toml)
                         {
-                            crate::cron::register_agent_cron_triggers(
+                            crate::service::cron::register_agent_cron_triggers(
                                 &mut gw,
                                 &info.instance_id,
                                 &manifest,
@@ -1116,7 +1116,7 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         let version = String::from_utf8_lossy(payload).trim().to_string();
         tokio::spawn(async move {
             tracing::debug!(version, "user profile change signal received");
-            crate::lifecycle::user_profile_sync::refresh(&state).await;
+            crate::service::lifecycle::user_profile_sync::refresh(&state).await;
         });
     }
 }
@@ -1356,7 +1356,7 @@ pub async fn remove_node_records(ctx: &NodeCleanup, node_id: &str, scope: NodeRe
 /// gets a row so Desktop does not hide the agent.
 fn owner_for_installed_instance(
     default_owner: Option<&String>,
-    node_owners: Option<&crate::gateway::ownership::SharedOwnershipStore>,
+    node_owners: Option<&crate::startup::ownership::SharedOwnershipStore>,
     node_id: &str,
 ) -> Option<String> {
     if let Some(id) = default_owner.filter(|s| !s.is_empty()) {
@@ -1365,7 +1365,7 @@ fn owner_for_installed_instance(
     // One lock, taken and dropped here: the caller locks `agent_owners`
     // afterwards, so no two stores are ever held at once.
     let store = node_owners?;
-    let guard = crate::gateway::ownership::lock(store);
+    let guard = crate::startup::ownership::lock(store);
     guard.get(node_id).and_then(|r| r.owner_user_id.clone())
 }
 
@@ -1562,7 +1562,7 @@ async fn process_enroll_message(
     mqtt_client: Option<Arc<GatewayMqttClient>>,
     enrollment_tokens: Option<SharedEnrollmentTokenStore>,
     node_tokens: Option<SharedNodeTokenStore>,
-    node_owners: Option<crate::gateway::ownership::SharedOwnershipStore>,
+    node_owners: Option<crate::startup::ownership::SharedOwnershipStore>,
     auth_enabled: bool,
     default_owner: Option<String>,
 ) {
@@ -1678,7 +1678,7 @@ async fn process_enroll_message(
                             .unwrap_or_else(|e| e.into_inner())
                             .put_if_absent(
                                 &node_id,
-                                crate::gateway::ownership::OwnerRecord::new(Some(owner)),
+                                crate::startup::ownership::OwnerRecord::new(Some(owner)),
                             );
                     }
                     // Ownerless is correct only in Local mode, where no
@@ -1830,7 +1830,7 @@ async fn track_running_agent_for_status(state: &SharedState, agent_id: &str) {
             acowork_core::node::LOCAL_NODE_ID.to_string(),
         ),
     };
-    gw.add_running(crate::gateway::state::RunningAgentInfo {
+    gw.add_running(crate::startup::state::RunningAgentInfo {
         instance_id: agent_id.to_string(),
         agent_id: resolved_agent_id,
         // Node-hosted Runtimes are tracked with `pid = 0`; liveness
@@ -1852,7 +1852,7 @@ async fn track_running_agent_for_status(state: &SharedState, agent_id: &str) {
         // dev_mode / debug_state default to off until refined by the
         // start path / debug flow.
         dev_mode: false,
-        debug_state: crate::gateway::state::DebugState::Disabled,
+        debug_state: crate::startup::state::DebugState::Disabled,
         debug_port: None,
         workspace_config_json: None,
         current_embed_dim: None,
@@ -1916,7 +1916,7 @@ pub async fn reconcile_running_agents(state: &SharedState, agent_registry: &Shar
                 .installed(agent_id)
                 .map(|i| i.agent_id.clone())
                 .unwrap_or_else(|| agent_id.clone());
-            gw.add_running(crate::gateway::state::RunningAgentInfo {
+            gw.add_running(crate::startup::state::RunningAgentInfo {
                 instance_id: agent_id.clone(),
                 agent_id: resolved_agent_id,
                 pid: 0,
@@ -1927,7 +1927,7 @@ pub async fn reconcile_running_agents(state: &SharedState, agent_registry: &Shar
                 lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::Offline,
                 lifecycle_detail: String::new(),
                 dev_mode: false,
-                debug_state: crate::gateway::state::DebugState::Disabled,
+                debug_state: crate::startup::state::DebugState::Disabled,
                 debug_port: None,
                 workspace_config_json: None,
                 current_embed_dim: None,
@@ -2007,7 +2007,7 @@ pub async fn run_reconcile_loop(state: SharedState, agent_registry: SharedAgentR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use std::sync::Arc;
 
     /// Test-only instance identities (ADR-073: must be UUIDv4).
@@ -2026,7 +2026,7 @@ mod tests {
     /// (the replay guard must be shared across messages, so build one
     /// context per test rather than per call).
     fn ctx_with_registry(
-        registry: crate::bootstrap::SharedSubsystemReadinessRegistry,
+        registry: crate::service::bootstrap::SharedSubsystemReadinessRegistry,
     ) -> DispatchContext {
         DispatchContext {
             runtime_http_registry: crate::http::proxy::new_shared_registry(),
@@ -2154,7 +2154,7 @@ mod tests {
         //
         // The fixture node id is `nytb` to mirror the unified topology
         // where every node is identified by its machine slug.
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let ctx = ctx_with_registry(registry.clone());
         // The Gateway MQTT client (re)connected — this is what makes
         // later offline signals candidates for stale retained replays.
@@ -2169,7 +2169,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             registry.state(&SubsystemId("node.nytb".to_string())),
-            Some(crate::bootstrap::SubsystemState::Ready)
+            Some(crate::service::bootstrap::SubsystemState::Ready)
         );
 
         // Stale replay: empty retained snapshot delivered late.
@@ -2177,7 +2177,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             registry.state(&SubsystemId("node.nytb".to_string())),
-            Some(crate::bootstrap::SubsystemState::Ready),
+            Some(crate::service::bootstrap::SubsystemState::Ready),
             "stale empty NodeReady replay must not demote a reconnected node"
         );
 
@@ -2186,7 +2186,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             registry.state(&SubsystemId("node.nytb".to_string())),
-            Some(crate::bootstrap::SubsystemState::Ready),
+            Some(crate::service::bootstrap::SubsystemState::Ready),
             "stale offline replay must not demote a reconnected node"
         );
     }
@@ -2196,16 +2196,16 @@ mod tests {
         // A genuine offline signal (no recent live online signal) must
         // still demote a ready node — the replay guard only suppresses
         // the reconnect window, not real LWT offlines (ADR-059 §7.2).
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let ctx = ctx_with_registry(registry.clone());
-        let handle = registry.register("node.nytb", crate::bootstrap::ReadinessKind::Optional);
+        let handle = registry.register("node.nytb", crate::service::bootstrap::ReadinessKind::Optional);
         handle.mark_ready(None);
 
         handle_plaintext_message("acowork/nodes/nytb/status", b"offline", &ctx);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             registry.state(&SubsystemId("node.nytb".to_string())),
-            Some(crate::bootstrap::SubsystemState::Booting),
+            Some(crate::service::bootstrap::SubsystemState::Booting),
             "genuine offline must demote a ready node"
         );
     }
@@ -2216,17 +2216,17 @@ mod tests {
         // re-announced — its offline signal is genuine and must still
         // demote (the guard requires a node online signal AFTER the
         // gateway reconnect).
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let ctx = ctx_with_registry(registry.clone());
         ctx.node_replay_guard.mark_gateway_reconnect();
-        let handle = registry.register("node.nytb", crate::bootstrap::ReadinessKind::Optional);
+        let handle = registry.register("node.nytb", crate::service::bootstrap::ReadinessKind::Optional);
         handle.mark_ready(None);
 
         handle_plaintext_message("acowork/nodes/nytb/status", b"offline", &ctx);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             registry.state(&SubsystemId("node.nytb".to_string())),
-            Some(crate::bootstrap::SubsystemState::Booting),
+            Some(crate::service::bootstrap::SubsystemState::Booting),
             "offline must demote when the node never re-announced after the gateway reconnect"
         );
     }
@@ -2241,14 +2241,14 @@ mod tests {
         // are Optional now: the demotion must NOT move the aggregate
         // out of READY, while the snapshot keeps re-publishing (fresh
         // version) so clients refresh their node topology.
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let orchestrator =
-            crate::bootstrap::BootstrapOrchestrator::new("instance-A".into(), registry.clone());
+            crate::service::bootstrap::BootstrapOrchestrator::new("instance-A".into(), registry.clone());
         registry
-            .register("vault", crate::bootstrap::ReadinessKind::Required)
+            .register("vault", crate::service::bootstrap::ReadinessKind::Required)
             .mark_ready(None);
         registry
-            .register("publisher", crate::bootstrap::ReadinessKind::Required)
+            .register("publisher", crate::service::bootstrap::ReadinessKind::Required)
             .mark_ready(None);
         let ctx = ctx_with_registry(registry.clone());
 
@@ -2260,14 +2260,14 @@ mod tests {
             &ctx,
         );
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
-        while orchestrator.snapshot().phase != crate::bootstrap::orchestrator::BootstrapPhase::Ready
+        while orchestrator.snapshot().phase != crate::service::bootstrap::orchestrator::BootstrapPhase::Ready
             && tokio::time::Instant::now() < deadline
         {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert_eq!(
             orchestrator.snapshot().phase,
-            crate::bootstrap::orchestrator::BootstrapPhase::Ready
+            crate::service::bootstrap::orchestrator::BootstrapPhase::Ready
         );
 
         // Node is killed: the genuine offline demotes the node
@@ -2276,13 +2276,13 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             registry.state(&SubsystemId("node.nytb".to_string())),
-            Some(crate::bootstrap::SubsystemState::Booting),
+            Some(crate::service::bootstrap::SubsystemState::Booting),
             "offline must still demote the node subsystem itself"
         );
         // …but the aggregated phase must stay READY.
         assert_eq!(
             orchestrator.snapshot().phase,
-            crate::bootstrap::orchestrator::BootstrapPhase::Ready,
+            crate::service::bootstrap::orchestrator::BootstrapPhase::Ready,
             "an offline node must not drag the aggregate out of READY"
         );
     }
@@ -2294,7 +2294,7 @@ mod tests {
         // the broker used to wipe the PC fleet's inventory). Nothing is
         // deregistered and no record is dropped; the node re-announces
         // NodeReady on its next connect.
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let mut ctx = ctx_with_registry(registry.clone());
         let node_reg = crate::mqtt::node_registry::new_shared_registry();
         node_reg
@@ -2303,7 +2303,7 @@ mod tests {
             .update_status_from_mqtt("acowork/nodes/nytb/status", b"online");
         ctx.node_registry = node_reg.clone();
 
-        let handle = registry.register("node.nytb", crate::bootstrap::ReadinessKind::Optional);
+        let handle = registry.register("node.nytb", crate::service::bootstrap::ReadinessKind::Optional);
         handle.mark_ready(None);
 
         handle_plaintext_message("acowork/nodes/nytb/status", &[], &ctx);
@@ -2311,7 +2311,7 @@ mod tests {
 
         assert_eq!(
             registry.state(&SubsystemId("node.nytb".to_string())),
-            Some(crate::bootstrap::SubsystemState::Ready),
+            Some(crate::service::bootstrap::SubsystemState::Ready),
             "a cleared status is presence only — the node subsystem stays registered"
         );
         assert!(
@@ -2325,7 +2325,7 @@ mod tests {
         // The cleanup's own empty-ready publish must not re-create the
         // subsystem it just removed (no resurrection): an empty ready
         // for an unknown subsystem is a no-op.
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let ctx = ctx_with_registry(registry.clone());
 
         handle_plaintext_message("acowork/nodes/ghost/ready", &[], &ctx);
@@ -2344,7 +2344,7 @@ mod tests {
         // must leave it registered and ready. Since the clear is
         // presence-only (see above) the recovery path has nothing to undo
         // first — this pins that the reconnect still works end to end.
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let ctx = ctx_with_registry(registry.clone());
 
         handle_plaintext_message("acowork/nodes/nytb/status", &[], &ctx);
@@ -2363,7 +2363,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             registry.state(&SubsystemId("node.nytb".to_string())),
-            Some(crate::bootstrap::SubsystemState::Ready)
+            Some(crate::service::bootstrap::SubsystemState::Ready)
         );
     }
 
@@ -3110,7 +3110,7 @@ mod tests {
             let mut gw = state.write().await;
             gw.installed_agents.insert(
                 INSTANCE_ARCHITECT.to_string(),
-                crate::gateway::state::AgentInfo {
+                crate::startup::state::AgentInfo {
                     instance_id: INSTANCE_ARCHITECT.to_string(),
                     agent_id: "com.acowork.architect".to_string(),
                     version: "1.0.0".to_string(),
@@ -3167,8 +3167,8 @@ mod tests {
     }
 
     /// Minimal install record for `node_id` attribution tests.
-    fn installed_agent_info(node_id: &str) -> crate::gateway::state::AgentInfo {
-        crate::gateway::state::AgentInfo {
+    fn installed_agent_info(node_id: &str) -> crate::startup::state::AgentInfo {
+        crate::startup::state::AgentInfo {
             instance_id: INSTANCE_ARCHITECT.to_string(),
             agent_id: "com.acowork.architect".to_string(),
             version: "1.0.0".to_string(),
@@ -3301,7 +3301,7 @@ mod tests {
             let mut gw = state.write().await;
             gw.installed_agents.insert(
                 INSTANCE_ARCHITECT.to_string(),
-                crate::gateway::state::AgentInfo {
+                crate::startup::state::AgentInfo {
                     instance_id: INSTANCE_ARCHITECT.to_string(),
                     agent_id: "com.acowork.architect".to_string(),
                     version: "1.0.0".to_string(),
@@ -3397,7 +3397,7 @@ mod tests {
         // reconcile drop it.
         {
             let mut gw = state.write().await;
-            gw.add_running(crate::gateway::state::RunningAgentInfo {
+            gw.add_running(crate::startup::state::RunningAgentInfo {
                 instance_id: INSTANCE_STALE.to_string(),
                 agent_id: "com.acowork.stale".to_string(),
                 pid: 0,
@@ -3408,7 +3408,7 @@ mod tests {
                 lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::SessionsReady,
                 lifecycle_detail: String::new(),
                 dev_mode: false,
-                debug_state: crate::gateway::state::DebugState::Disabled,
+                debug_state: crate::startup::state::DebugState::Disabled,
                 debug_port: None,
                 workspace_config_json: None,
                 current_embed_dim: None,
@@ -3440,7 +3440,7 @@ mod tests {
         // than RECONCILE_STALE_GRACE_SECS.
         {
             let mut gw = state.write().await;
-            gw.add_running(crate::gateway::state::RunningAgentInfo {
+            gw.add_running(crate::startup::state::RunningAgentInfo {
                 instance_id: INSTANCE_BOOTING.to_string(),
                 agent_id: "com.acowork.booting".to_string(),
                 pid: 0,
@@ -3451,7 +3451,7 @@ mod tests {
                 lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::Offline,
                 lifecycle_detail: String::new(),
                 dev_mode: false,
-                debug_state: crate::gateway::state::DebugState::Disabled,
+                debug_state: crate::startup::state::DebugState::Disabled,
                 debug_port: None,
                 workspace_config_json: None,
                 current_embed_dim: None,
@@ -3556,7 +3556,7 @@ mod tests {
             }
         });
 
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let mut ctx = ctx_with_registry(registry);
         // Inject the trigger AFTER ctx_with_registry (which sets `..Default::default()`,
         // so inventory_trigger is None).
@@ -3654,12 +3654,12 @@ mod tests {
         });
 
         // Seed an installed entry so `remove_installed` has something to drop.
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let mut ctx = ctx_with_registry(registry);
         ctx.inventory_trigger = Some(inventory_trigger.clone());
         {
             let mut gw = ctx.state.write().await;
-            gw.add_installed(crate::gateway::state::AgentInfo {
+            gw.add_installed(crate::startup::state::AgentInfo {
                 instance_id: "1a1a1a1a-0000-4000-8000-000000000077".to_string(),
                 agent_id: "com.acowork.to-remove".to_string(),
                 version: "1.0.0".to_string(),
@@ -3743,7 +3743,7 @@ mod tests {
         let dir = temp_test_dir("enroll-default-owner");
         let tokens = crate::mqtt::new_shared_enrollment_store(&dir);
         let node_tokens = crate::mqtt::new_shared_node_token_store(&dir);
-        let owners = crate::gateway::ownership::new_shared_node_owners(&dir);
+        let owners = crate::startup::ownership::new_shared_node_owners(&dir);
         let token = tokens
             .lock()
             .unwrap()
@@ -3782,7 +3782,7 @@ mod tests {
         let dir = temp_test_dir("enroll-attr-no-auth");
         let tokens = crate::mqtt::new_shared_enrollment_store(&dir);
         let node_tokens = crate::mqtt::new_shared_node_token_store(&dir);
-        let owners = crate::gateway::ownership::new_shared_node_owners(&dir);
+        let owners = crate::startup::ownership::new_shared_node_owners(&dir);
         // What `POST /api/nodes/enrollment-tokens` mints for a signed-in
         // non-admin caller: the record carries its creator.
         let token = tokens
@@ -3815,10 +3815,10 @@ mod tests {
         // A CLI install bypasses the HTTP staging (no pending row). The
         // first inventory sighting must still mint an owner row for the
         // default owner, with the hosting node denormalized.
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let mut ctx = ctx_with_registry(registry);
         let dir = temp_test_dir("landing-default-owner");
-        ctx.agent_owners = Some(crate::gateway::ownership::new_shared_agent_owners(&dir));
+        ctx.agent_owners = Some(crate::startup::ownership::new_shared_agent_owners(&dir));
         ctx.default_owner = Some("admin-1".to_string());
         let info = acowork_core::mqtt_proto::InstalledAgentInfo {
             agent_id: "com.acowork.test".to_string(),
@@ -3865,10 +3865,10 @@ mod tests {
     async fn installed_landing_without_default_owner_stays_rowless() {
         // Local mode (default_owner None): no row is minted — ownerless
         // remains the correct "machine is the owner" semantics.
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let ctx = ctx_with_registry(registry);
         let dir = temp_test_dir("landing-no-default-owner");
-        let owners = crate::gateway::ownership::new_shared_agent_owners(&dir);
+        let owners = crate::startup::ownership::new_shared_agent_owners(&dir);
         // ctx is not mutated after construction in this harness; wire
         // the store by rebuilding the context fields directly.
         let mut ctx = ctx;
@@ -3909,13 +3909,13 @@ mod tests {
         const NODE_ID: &str = "1a1a1a1a-0000-4000-8000-00000000ab01";
         // Gateway restart with `user first-admin` unset used to leave
         // remote-node inventory ownerless; Desktop then hid the agents.
-        let registry = crate::bootstrap::SubsystemReadinessRegistry::new_shared();
+        let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let mut ctx = ctx_with_registry(registry);
         let dir = temp_test_dir("landing-node-owner");
-        ctx.agent_owners = Some(crate::gateway::ownership::new_shared_agent_owners(&dir));
+        ctx.agent_owners = Some(crate::startup::ownership::new_shared_agent_owners(&dir));
         let nodes_dir = dir.join("nodes");
         std::fs::create_dir_all(&nodes_dir).unwrap();
-        ctx.node_owners = Some(crate::gateway::ownership::new_shared_node_owners(&nodes_dir));
+        ctx.node_owners = Some(crate::startup::ownership::new_shared_node_owners(&nodes_dir));
         {
             // Same key and same shape the enroll handler writes
             // (`put_if_absent(&node_id, ...)` off the enroll topic), so this
@@ -3924,7 +3924,7 @@ mod tests {
             let mut nodes = ctx.node_owners.as_ref().unwrap().lock().unwrap();
             nodes.put(
                 NODE_ID,
-                crate::gateway::ownership::OwnerRecord::new(Some("node-owner-1".into())),
+                crate::startup::ownership::OwnerRecord::new(Some("node-owner-1".into())),
             );
         }
         let info = acowork_core::mqtt_proto::InstalledAgentInfo {

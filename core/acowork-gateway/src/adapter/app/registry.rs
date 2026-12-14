@@ -13,8 +13,8 @@ use acowork_core::app::{
 };
 use serde::Serialize;
 
-use crate::gateway::state::GatewayState;
-use crate::lifecycle::process::sibling_binary;
+use crate::startup::state::GatewayState;
+use crate::service::lifecycle::process::sibling_binary;
 
 /// Runtime state of one supervised app process (generic runtime only).
 #[derive(Debug, Clone)]

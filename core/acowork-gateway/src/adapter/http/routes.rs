@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 use crate::http::auth::HttpAuth;
 use acowork_core::StructuredErrorBody;
 use acowork_core::operation::{OperationId, OperationRecord, OperationState};
@@ -66,16 +66,16 @@ pub struct AppState {
     /// ADR-059 §7.2: subsystem readiness registry. Mutation handlers
     /// that depend on a Node's control plane (e.g. `/api/agents/install`)
     /// check `is_ready("node.{node_id}")` before dispatching.
-    pub bootstrap_registry: Option<crate::bootstrap::SharedSubsystemReadinessRegistry>,
+    pub bootstrap_registry: Option<crate::service::bootstrap::SharedSubsystemReadinessRegistry>,
     /// ADR-059 §6.2: operation store — tracks every accepted mutation
     /// (install / provider write / identity write) from `Accepted` to
     /// a terminal state, keyed by `operation_id`.
-    pub operation_store: Option<crate::operation_store::SharedOperationStore>,
+    pub operation_store: Option<crate::service::operation_store::SharedOperationStore>,
     /// Peer-IP allowlist (security backstop, `[security].allowed_node_ips`).
     /// Populated at boot from the Gateway config; empty = allow everyone.
     /// Enforced by the `ip_allowlist_middleware` for requests that carry a
     /// real `ConnectInfo` (i.e. every request that arrived over TCP).
-    pub ip_allowlist: crate::security::IpAllowlist,
+    pub ip_allowlist: crate::service::security::IpAllowlist,
     /// Design doc 24 §6.3: relay tunnel client — runtime enable/disable
     /// and status for the outbound WSS tunnel to an acowork-relay.
     pub relay_client: Option<std::sync::Arc<crate::relay::RelayClient>>,
@@ -90,13 +90,13 @@ pub struct AppState {
     pub node_replay_guard: Option<Arc<crate::mqtt::dispatch::NodeReplayGuard>>,
     /// ADR-087: node ownership table (`{data_dir}/node_owners.json`).
     /// Shared with the MQTT dispatch (enroll writes rows).
-    pub node_owners: Option<crate::gateway::ownership::SharedOwnershipStore>,
+    pub node_owners: Option<crate::startup::ownership::SharedOwnershipStore>,
     /// ADR-087: agent instance ownership table (`{data_dir}/agent_owners.json`).
-    pub agent_owners: Option<crate::gateway::ownership::SharedOwnershipStore>,
+    pub agent_owners: Option<crate::startup::ownership::SharedOwnershipStore>,
     /// ADR-087 D7 / review M4: installs dispatched but not yet confirmed
     /// by the node's retained inventory. The owner row is committed when
     /// the instance first appears, dropped when the Node reports failure.
-    pub pending_installs: Option<crate::gateway::ownership::SharedPendingInstalls>,
+    pub pending_installs: Option<crate::startup::ownership::SharedPendingInstalls>,
     /// ADR-087 D2: enrollment token store — `POST /api/nodes/enrollment-tokens`
     /// mints tokens bound to the caller. Shared with the MQTT dispatch
     /// (enroll consumes them).
@@ -105,7 +105,7 @@ pub struct AppState {
     /// `(provider, model, protocol)`. Kept off `GatewayState` because it is
     /// derived metadata with a TTL, not configuration: nothing here is
     /// persisted, and a restart simply re-probes.
-    pub probe_cache: Arc<crate::probe::ProbeCache>,
+    pub probe_cache: Arc<crate::service::probe::ProbeCache>,
     /// ADR-112: HMAC key for workspace preview tickets. Random per process
     /// and never persisted — a restart invalidates every outstanding preview
     /// link, which is the intended blast-radius bound for a capability URL.
@@ -135,7 +135,7 @@ impl AppState {
             node_registry: None,
             bootstrap_registry: None,
             operation_store: None,
-            ip_allowlist: crate::security::IpAllowlist::default(),
+            ip_allowlist: crate::service::security::IpAllowlist::default(),
             relay_client: None,
             node_tokens: None,
             node_replay_guard: None,
@@ -143,7 +143,7 @@ impl AppState {
             agent_owners: None,
             pending_installs: None,
             enrollment_tokens: None,
-            probe_cache: Arc::new(crate::probe::ProbeCache::new()),
+            probe_cache: Arc::new(crate::service::probe::ProbeCache::new()),
             workspace_preview_secret: Arc::new(
                 crate::http::workspace_preview::PreviewTicketSecret::random(),
             ),
@@ -398,7 +398,7 @@ pub fn build_router(state: AppState) -> Router {
         // Not-ready → 503 + `Retry-After`, same contract as `/api/pm`/`/api/doc`.
         .merge(crate::http::user_proxy::user_proxy_routes())
         .merge(crate::http::embedding_api::embedding_routes())
-        .merge(crate::embedding_providers::embedding_providers_routes())
+        .merge(crate::service::embedding_providers::embedding_providers_routes())
         .merge(crate::http::fs_browse::fs_routes())
         .merge(crate::http::global_resources_api::global_resources_routes())
         .merge(crate::http::proxy::proxy_routes())
@@ -1019,7 +1019,7 @@ mod tests {
     #[tokio::test]
     async fn allowlist_empty_passes_everything() {
         let mut state = test_app_state();
-        state.ip_allowlist = crate::security::IpAllowlist::default(); // empty
+        state.ip_allowlist = crate::service::security::IpAllowlist::default(); // empty
         let router = build_router(state);
 
         let request = Request::builder()
@@ -1035,8 +1035,8 @@ mod tests {
     #[tokio::test]
     async fn allowlist_allows_permitted_peer() {
         let mut state = test_app_state();
-        let entry = crate::security::AllowlistEntry::parse("192.168.1.20").unwrap();
-        state.ip_allowlist = crate::security::IpAllowlist::new(vec![entry]);
+        let entry = crate::service::security::AllowlistEntry::parse("192.168.1.20").unwrap();
+        state.ip_allowlist = crate::service::security::IpAllowlist::new(vec![entry]);
         let router = build_router(state);
 
         let request = Request::builder()
@@ -1057,8 +1057,8 @@ mod tests {
     #[tokio::test]
     async fn allowlist_blocks_disallowed_peer_with_403() {
         let mut state = test_app_state();
-        let entry = crate::security::AllowlistEntry::parse("192.168.1.20").unwrap();
-        state.ip_allowlist = crate::security::IpAllowlist::new(vec![entry]);
+        let entry = crate::service::security::AllowlistEntry::parse("192.168.1.20").unwrap();
+        state.ip_allowlist = crate::service::security::IpAllowlist::new(vec![entry]);
         let router = build_router(state);
 
         let request = Request::builder()
@@ -1080,8 +1080,8 @@ mod tests {
     #[tokio::test]
     async fn allowlist_always_allows_loopback() {
         let mut state = test_app_state();
-        let entry = crate::security::AllowlistEntry::parse("192.168.1.20").unwrap();
-        state.ip_allowlist = crate::security::IpAllowlist::new(vec![entry]);
+        let entry = crate::service::security::AllowlistEntry::parse("192.168.1.20").unwrap();
+        state.ip_allowlist = crate::service::security::IpAllowlist::new(vec![entry]);
         let router = build_router(state);
 
         let request = Request::builder()
@@ -1104,8 +1104,8 @@ mod tests {
     #[tokio::test]
     async fn allowlist_passes_request_without_connect_info() {
         let mut state = test_app_state();
-        let entry = crate::security::AllowlistEntry::parse("192.168.1.20").unwrap();
-        state.ip_allowlist = crate::security::IpAllowlist::new(vec![entry]);
+        let entry = crate::service::security::AllowlistEntry::parse("192.168.1.20").unwrap();
+        state.ip_allowlist = crate::service::security::IpAllowlist::new(vec![entry]);
         let router = build_router(state);
 
         let request = Request::builder()
@@ -1244,7 +1244,7 @@ mod tests {
     #[test]
     fn test_build_router_with_operation_store() {
         let mut state = test_app_state();
-        state.operation_store = Some(crate::operation_store::OperationStore::new_shared());
+        state.operation_store = Some(crate::service::operation_store::OperationStore::new_shared());
         let _router = build_router(state);
     }
 

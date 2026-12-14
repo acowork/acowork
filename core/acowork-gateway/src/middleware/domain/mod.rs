@@ -7,6 +7,7 @@ pub mod capability;
 pub mod cron;
 pub mod intent;
 pub mod lifecycle;
+pub mod mqtt_control;
 pub mod probe;
 pub mod storage_watch;
 pub mod vault;

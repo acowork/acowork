@@ -18,10 +18,10 @@ use axum::{
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 use crate::http::auth::HttpAuth;
 use crate::http::routes::{AppState, build_router};
-use crate::lifecycle::pm_supervisor::PmProcessState;
+use crate::service::lifecycle::pm_supervisor::PmProcessState;
 
 const SERVICE_TOKEN: &str = "test-svc-token";
 

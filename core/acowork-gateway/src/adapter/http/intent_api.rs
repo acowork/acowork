@@ -61,13 +61,13 @@ use acowork_core::protocol::{
 
 use crate::http::proxy::runtime_json_get;
 use crate::http::routes::{ApiError, AppState};
-use crate::intent::accept;
-use crate::intent::chat_client;
-use crate::intent::chat_turn;
-use crate::intent::gate::{
+use crate::service::intent::accept;
+use crate::service::intent::chat_client;
+use crate::service::intent::chat_turn;
+use crate::service::intent::gate::{
     attribute_sender, permission_denial, validate_repo, validate_session_config,
 };
-use crate::intent::delivery::{self, DeliveryContext};
+use crate::service::intent::delivery::{self, DeliveryContext};
 /// Ceilings on `attached_items`. An attachment list is ids plus metadata,
 /// and it rides the MQTT envelope, which the Runtime size-caps on arrival.
 /// Clamped here so an oversized send is a readable 400 rather than a turn
@@ -586,7 +586,7 @@ async fn dispatch_task(
     // wait below): a warm Runtime can answer within microseconds, and a
     // listener attached afterwards would miss it and degrade a good answer
     // into "no receipt".
-    let acceptance_waiter = crate::intent::accept::AcceptanceWaiter::register(&message_id);
+    let acceptance_waiter = crate::service::intent::accept::AcceptanceWaiter::register(&message_id);
     // A human-authored dispatch has no relay of its own: the answer's durable
     // home IS the block this group projects for the responder's round (design
     // 27 §9-8 — a task response is relayed, nobody is woken). So membership is
@@ -1202,7 +1202,7 @@ pub(crate) fn aware_users_seed(
         }
     };
     if let Some(store) = state.agent_owners.as_ref() {
-        let guard = crate::gateway::ownership::lock(store);
+        let guard = crate::startup::ownership::lock(store);
         for id in [sender, target] {
             if let Some(rec) = guard.get(id) {
                 push(rec.owner_user_id.clone());
@@ -1920,7 +1920,7 @@ async fn doc_review_receipt(
 
     // ── Owner 1:1 Chat notice (human-readable; no turn).
     let owner = state.agent_owners.as_ref().and_then(|store| {
-        crate::gateway::ownership::lock(store)
+        crate::startup::ownership::lock(store)
             .get(&req.submitted_by)
             .and_then(|r| r.owner_user_id.clone())
     });
@@ -4532,10 +4532,10 @@ mod chat_params_tests {
 #[cfg(test)]
 mod accept_route_tests {
     use super::*;
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
-    use crate::intent::accept::AcceptanceWaiter;
-    use crate::intent::mailbox::IntentMailbox;
+    use crate::service::intent::accept::AcceptanceWaiter;
+    use crate::service::intent::mailbox::IntentMailbox;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use std::sync::Arc;
@@ -4561,7 +4561,7 @@ mod accept_route_tests {
         for (instance, agent_id) in [(TARGET, "com.test.target"), (OTHER, "com.test.other")] {
             gw.installed_agents.insert(
                 instance.to_string(),
-                crate::gateway::state::AgentInfo {
+                crate::startup::state::AgentInfo {
                     instance_id: instance.to_string(),
                     agent_id: agent_id.to_string(),
                     version: "1.0.0".to_string(),
@@ -4602,8 +4602,8 @@ mod accept_route_tests {
         state
     }
 
-    fn entry(message_id: &str) -> crate::intent::mailbox::MailboxEntry {
-        crate::intent::mailbox::MailboxEntry {
+    fn entry(message_id: &str) -> crate::service::intent::mailbox::MailboxEntry {
+        crate::service::intent::mailbox::MailboxEntry {
             message_id: message_id.to_string(),
             conversation_id: String::new(),
             from_instance: "owner".into(),
@@ -4749,7 +4749,7 @@ mod project_group_deleted_route_tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use tower::ServiceExt;
 
@@ -4762,7 +4762,7 @@ mod project_group_deleted_route_tests {
         // A configured service token fails closed on callers that present
         // nothing — local no-token mode would skip the check entirely.
         gw.internal_service_token = Some("svc-token".to_string());
-        gw.user_process = user_ready.then_some(crate::lifecycle::user_supervisor::UserProcessState {
+        gw.user_process = user_ready.then_some(crate::service::lifecycle::user_supervisor::UserProcessState {
             pid: 0,
             port: 1,
             ready: true,
@@ -4834,7 +4834,7 @@ mod task_dispatch_human_tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::response::IntoResponse;
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use std::sync::{Arc, Mutex};
     use tower::ServiceExt;
@@ -4887,7 +4887,7 @@ mod task_dispatch_human_tests {
         ));
         let mut gw = GatewayState::new(&dir.to_string_lossy());
         gw.internal_service_token = Some("svc-token".to_string());
-        gw.user_process = Some(crate::lifecycle::user_supervisor::UserProcessState {
+        gw.user_process = Some(crate::service::lifecycle::user_supervisor::UserProcessState {
             pid: 0,
             port,
             ready: true,
@@ -4993,7 +4993,7 @@ mod task_dispatch_human_tests {
         ));
         let mut gw = GatewayState::new(&dir.to_string_lossy());
         gw.internal_service_token = Some("svc-token".to_string());
-        gw.user_process = Some(crate::lifecycle::user_supervisor::UserProcessState {
+        gw.user_process = Some(crate::service::lifecycle::user_supervisor::UserProcessState {
             pid: 0,
             port,
             ready: true,
@@ -5331,7 +5331,7 @@ mod pin_reference_rounds_tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let gw_state = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         let mut state = crate::http::routes::AppState::new(
             Arc::new(RwLock::new(gw_state)),
             Arc::new(crate::http::auth::HttpAuth::new(false)),
@@ -5378,8 +5378,8 @@ mod pin_reference_rounds_tests {
 #[cfg(test)]
 mod aware_users_seed_tests {
     use super::*;
-    use crate::gateway::ownership::{self, OwnerRecord};
-    use crate::gateway::state::GatewayState;
+    use crate::startup::ownership::{self, OwnerRecord};
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
 
     /// Build an `AppState` whose agent-ownership table holds `rows`
@@ -5493,7 +5493,7 @@ mod aware_users_seed_tests {
 #[cfg(test)]
 mod task_review_receipt_tests {
     use super::*;
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use axum::body::Body;
     use axum::http::Request;
@@ -5585,7 +5585,7 @@ mod task_review_receipt_tests {
 #[cfg(test)]
 mod doc_review_receipt_tests {
     use super::*;
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use axum::http::StatusCode;
     use axum::http::Request;
@@ -5734,7 +5734,7 @@ mod doc_review_receipt_tests {
         let manifest = acowork_core::AgentManifest::from_toml(toml).expect("manifest");
         gw.installed_agents.insert(
             instance.to_string(),
-            crate::gateway::state::AgentInfo {
+            crate::startup::state::AgentInfo {
                 instance_id: instance.to_string(),
                 agent_id: "com.test.doc".to_string(),
                 version: "1.0.0".to_string(),

@@ -19,7 +19,7 @@ use acowork_core::mqtt_proto::{
     self, data_envelope, BootstrapState as BootstrapStateProto, DataEnvelope,
 };
 
-use crate::bootstrap::{BootstrapOrchestrator, BootstrapSnapshot};
+use crate::service::bootstrap::{BootstrapOrchestrator, BootstrapSnapshot};
 use crate::mqtt::client::{GatewayMqttClient, MqttQoS};
 use crate::mqtt::connection_driver::{ConnectionDriver, Drive};
 
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn envelope_propagates_phase_transitions() {
-        use crate::bootstrap::orchestrator::{BootstrapPhase, BootstrapSnapshot};
+        use crate::service::bootstrap::orchestrator::{BootstrapPhase, BootstrapSnapshot};
 
         let snap = BootstrapSnapshot {
             protocol_version: 1,
@@ -278,7 +278,7 @@ mod tests {
     /// from the reconnect hook.
     #[tokio::test]
     async fn reconnect_republishes_without_a_phase_change() {
-        use crate::bootstrap::registry::SubsystemReadinessRegistry;
+        use crate::service::bootstrap::registry::SubsystemReadinessRegistry;
         use rumqttc::{AsyncClient, MqttOptions, QoS};
 
         let port = crate::test_support::free_port();
@@ -359,7 +359,7 @@ mod tests {
     /// for a ConnAck.
     #[tokio::test]
     async fn seed_publish_is_carried_when_the_broker_starts_late() {
-        use crate::bootstrap::registry::SubsystemReadinessRegistry;
+        use crate::service::bootstrap::registry::SubsystemReadinessRegistry;
         use rumqttc::{AsyncClient, MqttOptions, QoS};
 
         let port = crate::test_support::free_port();

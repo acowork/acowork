@@ -42,7 +42,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use tokio_tungstenite::tungstenite;
 
-use crate::gateway::ownership::{self, OwnerRecord};
+use crate::startup::ownership::{self, OwnerRecord};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::lsp_proxy::{
     map_from_tungstenite, map_to_tungstenite, relay_proxy_client, ws_handshake_request,

@@ -82,7 +82,7 @@ use serde::Serialize;
 
 use acowork_core::mqtt_proto::{data_envelope::Payload, DataEnvelope};
 
-use crate::bootstrap::orchestrator::BootstrapPhase;
+use crate::service::bootstrap::orchestrator::BootstrapPhase;
 use crate::http::routes::AppState;
 use crate::mqtt::global_resources_builders::{
     build_available_embedding_models, build_available_mcps, build_available_providers,
@@ -372,9 +372,9 @@ mod tests {
 
     use acowork_core::mqtt_proto::DataEnvelope;
 
-    use crate::bootstrap::orchestrator::{BootstrapOrchestrator, BootstrapSnapshot};
-    use crate::bootstrap::registry::SubsystemReadinessRegistry;
-    use crate::gateway::state::GatewayState;
+    use crate::service::bootstrap::orchestrator::{BootstrapOrchestrator, BootstrapSnapshot};
+    use crate::service::bootstrap::registry::SubsystemReadinessRegistry;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
 
     /// Consume the response and parse its body as JSON `Value`. The wire

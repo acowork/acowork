@@ -15,7 +15,7 @@ use tokio::sync::RwLock;
 
 use crate::config::HttpConfig;
 use crate::error::GatewayError;
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 use crate::http::auth::HttpAuth;
 use crate::http::routes::{self, AppState};
 
@@ -136,10 +136,10 @@ pub(crate) async fn start_http_server(
     node_registry: Option<crate::mqtt::SharedNodeRegistry>,
     // ADR-059 §2.3: subsystem readiness registry — mutation handlers
     // gate on Node readiness before dispatching install commands.
-    bootstrap_registry: Option<crate::bootstrap::SharedSubsystemReadinessRegistry>,
+    bootstrap_registry: Option<crate::service::bootstrap::SharedSubsystemReadinessRegistry>,
     // ADR-059 §6.2: operation store — mutation handlers open records
     // here and the dispatch layer transitions them.
-    operation_store: Option<crate::operation_store::SharedOperationStore>,
+    operation_store: Option<crate::service::operation_store::SharedOperationStore>,
     // ADR-055 Phase 5a: HttpAuth is created by the caller so the MQTT
     // broker CONNECT handler can share the same token (Desktop MQTT
     // password). Its `enabled` flag may be `http.auth_enabled ||
@@ -155,13 +155,13 @@ pub(crate) async fn start_http_server(
     remote_listener: Option<RemoteListenerParams>,
     // ADR-087: ownership policy tables (created in `Gateway::run` next to
     // the token stores; shared with the MQTT dispatch).
-    node_owners: crate::gateway::ownership::SharedOwnershipStore,
-    agent_owners: crate::gateway::ownership::SharedOwnershipStore,
+    node_owners: crate::startup::ownership::SharedOwnershipStore,
+    agent_owners: crate::startup::ownership::SharedOwnershipStore,
     // ADR-087 D2: enrollment token store (HTTP mints, MQTT dispatch consumes).
     enrollment_tokens: crate::mqtt::SharedEnrollmentTokenStore,
     // ADR-087 D7 / review M4: staged installs (HTTP stages, MQTT dispatch
     // commits on inventory / drops on failure).
-    pending_installs: crate::gateway::ownership::SharedPendingInstalls,
+    pending_installs: crate::startup::ownership::SharedPendingInstalls,
     // ADR-055 Phase 5a: the node credential store. `DELETE /api/nodes/{id}`
     // revokes through it; without it a deleted node keeps a valid token.
     node_tokens: crate::mqtt::SharedNodeTokenStore,
@@ -264,7 +264,7 @@ pub(crate) async fn start_http_server(
 
     // Design 27 §7.1 / plan §10-1: crash-fallback receipt sweeper —
     // closes delivered requests whose responder never wrote back (§13-12).
-    crate::intent::sweeper::spawn(app_state_for_remote.clone());
+    crate::service::intent::sweeper::spawn(app_state_for_remote.clone());
 
     // Build router — PM routes are reverse-proxied to the standalone
     // acowork-pm process (ADR-064); no in-process PM handle needed.
@@ -384,7 +384,7 @@ async fn backfill_agent_owner_node_ids(state: &AppState) {
     // worker).
     let pending: Vec<(String, String)> = {
         let gw = state.gateway_state.read().await;
-        let guard = crate::gateway::ownership::lock(&store);
+        let guard = crate::startup::ownership::lock(&store);
         guard
             .iter()
             .filter(|(_, rec)| rec.node_id.is_none())
@@ -399,7 +399,7 @@ async fn backfill_agent_owner_node_ids(state: &AppState) {
         return;
     }
     let count = pending.len();
-    let mut guard = crate::gateway::ownership::lock(&store);
+    let mut guard = crate::startup::ownership::lock(&store);
     let mut filled = 0usize;
     for (id, node_id) in pending {
         // `update` runs `f` then persists — the per-row write is the

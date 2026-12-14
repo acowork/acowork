@@ -20,7 +20,7 @@ use acowork_core::health::supervisor_defaults;
 use acowork_core::supervisor::{RestartHistory, backoff_with_jitter};
 
 use crate::app::registry::{resolve_app_binary, AppProcessState};
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 
 pub type SharedState = Arc<RwLock<GatewayState>>;
 
@@ -99,10 +99,10 @@ async fn reap_previous_instance(cfg: &GenericAppConfig) {
         .and_then(|n| n.to_str())
         .unwrap_or_default()
         .to_string();
-    match crate::lifecycle::process::process_image_name(pid).await {
+    match crate::service::lifecycle::process::process_image_name(pid).await {
         Some(name) if name.eq_ignore_ascii_case(&expected) => {
             tracing::warn!(app = %cfg.app_id, pid, "reaping an app left running by a previous Gateway");
-            let _ = crate::lifecycle::process::kill_agent_process(pid).await;
+            let _ = crate::service::lifecycle::process::kill_agent_process(pid).await;
         }
         Some(name) => {
             tracing::debug!(app = %cfg.app_id, pid, image = %name, "stale PID record now names another process");
@@ -127,7 +127,7 @@ pub async fn stop_app(app_id: &str, state: &SharedState) -> Option<u32> {
         gw.app_processes.remove(app_id).map(|p| p.pid)
     };
     if let Some(pid) = pid {
-        let _ = crate::lifecycle::process::kill_agent_process(pid).await;
+        let _ = crate::service::lifecycle::process::kill_agent_process(pid).await;
     }
     pid
 }
@@ -137,7 +137,7 @@ pub async fn stop_app(app_id: &str, state: &SharedState) -> Option<u32> {
 pub async fn wait_process_gone(pid: u32, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if !crate::lifecycle::process::check_health(pid).await {
+        if !crate::service::lifecycle::process::check_health(pid).await {
             return;
         }
         sleep(Duration::from_millis(50)).await;
@@ -224,7 +224,7 @@ async fn run_supervisor(
                         let mut gw = state.write().await;
                         gw.app_processes.remove(&cfg.app_id)
                     } {
-                        let _ = crate::lifecycle::process::kill_agent_process(proc.pid).await;
+                        let _ = crate::service::lifecycle::process::kill_agent_process(proc.pid).await;
                     }
                     return;
                 }
@@ -287,7 +287,7 @@ async fn spawn_and_monitor(cfg: &GenericAppConfig, state: &SharedState) {
         Some(p) => p,
         None => {
             tracing::warn!(app = %cfg.app_id, pid, "app did not become ready within startup grace");
-            let _ = crate::lifecycle::process::kill_agent_process(pid).await;
+            let _ = crate::service::lifecycle::process::kill_agent_process(pid).await;
             return;
         }
     };
@@ -313,7 +313,7 @@ async fn spawn_and_monitor(cfg: &GenericAppConfig, state: &SharedState) {
                     last_healthy = Instant::now();
                 } else if last_healthy.elapsed() > supervisor_defaults::HEARTBEAT_TIMEOUT {
                     tracing::warn!(app = %cfg.app_id, pid, "app health failing — killing and restarting");
-                    let _ = crate::lifecycle::process::kill_agent_process(pid).await;
+                    let _ = crate::service::lifecycle::process::kill_agent_process(pid).await;
                     clear_state(&cfg.app_id, state).await;
                     return;
                 }
@@ -337,14 +337,14 @@ async fn wait_for_ready(cfg: &GenericAppConfig, pid: u32) -> Option<u16> {
         {
             return Some(port);
         }
-        if !crate::lifecycle::process::check_health(pid).await {
+        if !crate::service::lifecycle::process::check_health(pid).await {
             return None;
         }
         if Instant::now() >= deadline {
             tracing::warn!(
                 app_id = %cfg.app_id,
                 grace_secs = grace.as_secs(),
-                child_log = %crate::lifecycle::child_log_tail(
+                child_log = %crate::service::lifecycle::child_log_tail(
                     &cfg.log_dir.join(format!("{}.log", cfg.app_id)),
                     20
                 ),

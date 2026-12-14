@@ -34,7 +34,7 @@
 
 use acowork_mqtt_session::{SessionState, SessionStateRx};
 
-use crate::bootstrap::{SubsystemHandle, SubsystemState};
+use crate::service::bootstrap::{SubsystemHandle, SubsystemState};
 
 /// The readiness verdict for one session state.
 ///
@@ -133,7 +133,7 @@ fn apply(handle: &SubsystemHandle, state: SubsystemState, detail: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bootstrap::{ReadinessKind, SubsystemReadinessRegistry};
+    use crate::service::bootstrap::{ReadinessKind, SubsystemReadinessRegistry};
     use std::time::Duration;
 
     /// Every session state must have a verdict, and the verdict must

@@ -20,7 +20,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::cron::{CronEntry, CronEntryPatch};
+use crate::service::cron::{CronEntry, CronEntryPatch};
 use crate::http::routes::{ApiError, AppState};
 
 /// Build the cron management router
@@ -82,7 +82,7 @@ pub struct CronListResponse {
 
 /// Add cron request
 ///
-/// `timezone` follows [`crate::cron`]'s rules: `None`/`"utc"` matches UTC (what
+/// `timezone` follows [`crate::service::cron`]'s rules: `None`/`"utc"` matches UTC (what
 /// legacy entries and manifest triggers always did), `"local"` matches the
 /// Gateway host's wall clock — which is what the Desktop sends, because a user
 /// typing `0 9 * * *` means their 9 a.m.

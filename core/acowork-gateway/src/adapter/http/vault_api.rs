@@ -9,7 +9,7 @@
 //!   again and trigger a global-resources republish so Runtimes
 //!   receive the decrypted keys.
 //!
-//! Both paths share [`crate::vault::unlock_vault_and_mark_ready`] with
+//! Both paths share [`crate::service::vault::unlock_vault_and_mark_ready`] with
 //! the dev-mode cold-start auto-unlock — the relock recovery path is
 //! the same code, not a duplicate implementation (ADR-059 Phase 5.4).
 
@@ -77,7 +77,7 @@ pub async fn lock_vault(
 /// async context), then reuses the exact cold-start unlock sequence
 /// (mark vault ready → republish global resources → raise publisher
 /// barrier if still pending) via
-/// [`crate::vault::unlock_vault_and_mark_ready`].
+/// [`crate::service::vault::unlock_vault_and_mark_ready`].
 pub async fn unlock_vault(
     State(state): State<AppState>,
     Json(body): Json<UnlockVaultRequest>,
@@ -104,7 +104,7 @@ pub async fn unlock_vault(
         ));
     };
     let trigger = state.mqtt_publisher_trigger.clone();
-    crate::vault::unlock_vault_and_mark_ready(
+    crate::service::vault::unlock_vault_and_mark_ready(
         gateway_state,
         handle,
         trigger,
@@ -119,8 +119,8 @@ pub async fn unlock_vault(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bootstrap::SubsystemReadinessRegistry;
-    use crate::gateway::state::GatewayState;
+    use crate::service::bootstrap::SubsystemReadinessRegistry;
+    use crate::startup::state::GatewayState;
     use std::sync::Arc;
     use tokio::sync::RwLock;
 
@@ -129,7 +129,7 @@ mod tests {
     fn test_app_state(dir: &str) -> AppState {
         let gateway_state = Arc::new(RwLock::new(GatewayState::new(dir)));
         let registry = SubsystemReadinessRegistry::new_shared();
-        let handle = registry.register("vault", crate::bootstrap::ReadinessKind::Required);
+        let handle = registry.register("vault", crate::service::bootstrap::ReadinessKind::Required);
         // Runtime registration happens in `Gateway::run`; mirror it here.
         gateway_state.blocking_write().bootstrap.vault_readiness_handle = Some(handle);
         AppState::new(gateway_state, Arc::new(crate::http::auth::HttpAuth::new(false)))

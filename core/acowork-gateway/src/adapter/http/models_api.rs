@@ -745,7 +745,7 @@ async fn resync_configured_capabilities(state: &AppState) -> usize {
     );
     if updated > 0 {
         let data_dir = crate::http::provider_api::get_data_dir_from_gw(&gw);
-        crate::resource_cache::persist_provider_cache(&mut gw, &data_dir);
+        crate::service::resource_cache::persist_provider_cache(&mut gw, &data_dir);
     }
     updated
 }
@@ -1941,7 +1941,7 @@ pub fn resolve_effective_protocol(
             // them through the compatible adapters, and there is no new
             // route to ask about. Gating them anyway would make the override
             // *permanently* unreachable — a silent fallback the ADR forbids.
-            if !crate::probe::is_probeable(other) {
+            if !crate::service::probe::is_probeable(other) {
                 return other.clone();
             }
 

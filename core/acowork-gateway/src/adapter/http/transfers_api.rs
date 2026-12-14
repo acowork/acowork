@@ -262,7 +262,7 @@ mod tests {
     /// attribute — no identity, no forwarding. (The happy path needs a live
     /// user service and is covered by the e2e suite.)
     fn test_state() -> AppState {
-        use crate::gateway::state::GatewayState;
+        use crate::startup::state::GatewayState;
         use crate::http::auth::HttpAuth;
         use std::sync::Arc;
         use tokio::sync::RwLock;

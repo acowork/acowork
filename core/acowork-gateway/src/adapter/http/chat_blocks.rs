@@ -47,7 +47,7 @@ use std::collections::HashMap;
 
 use crate::http::auth_middleware::{AuthContext, SCOPE_ALL, runtime_scope_headers};
 use crate::http::routes::{AppState, ApiError};
-use crate::intent::chat_client;
+use crate::service::intent::chat_client;
 
 /// Most refs one render may name. Mirrors the user service's `MAX_REFS`: the
 /// two sides must agree, or a request is half-served at one end and
@@ -1242,7 +1242,7 @@ mod tests {
     fn test_state() -> AppState {
         let dir = crate::test_support::unique_temp_dir("chatblocks");
         let _ = std::fs::create_dir_all(&dir);
-        let gw = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         AppState::new(
             std::sync::Arc::new(tokio::sync::RwLock::new(gw)),
             std::sync::Arc::new(crate::http::auth::HttpAuth::new(false)),
@@ -1460,7 +1460,7 @@ mod tests {
             .register(INSTANCE, &format!("http://127.0.0.1:{}", backend.runtime_port));
         state.runtime_http_registry = Some(registry);
         let mut gw = state.gateway_state.write().await;
-        gw.user_process = Some(crate::lifecycle::user_supervisor::UserProcessState {
+        gw.user_process = Some(crate::service::lifecycle::user_supervisor::UserProcessState {
             pid: 0,
             port: backend.user_port,
             ready: true,

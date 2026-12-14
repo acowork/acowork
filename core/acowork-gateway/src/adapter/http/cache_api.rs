@@ -23,7 +23,7 @@
 //! 3. It carries no "how much" semantics: [`CleanupBody::ids`] names categories
 //!    and nothing else; the retention policy lives in the owner.
 //! 4. It takes no business action of its own — it aggregates, forwards, and
-//!    alarms (the alarm is `crate::storage_watch`).
+//!    alarms (the alarm is `crate::service::storage_watch`).
 //!
 //! ## Which services participate
 //!
@@ -62,7 +62,7 @@ use acowork_core::storage::{
 use crate::config::GatewayConfig;
 use crate::http::proxy::{node_http_endpoint, node_token_for, runtime_http_client};
 use crate::http::routes::{ApiError, AppState};
-use crate::storage_watch::sample_watermark;
+use crate::service::storage_watch::sample_watermark;
 
 /// Per-service budget for one report fetch. A wedged service must not hang the
 /// card: its row comes back `reachable: false` and the user still sees the rest.
@@ -476,7 +476,7 @@ mod tests {
             apps_dir: Some(dir.join("apps-root").to_string_lossy().to_string()),
             ..Default::default()
         };
-        let mut gw = crate::gateway::state::GatewayState::new(&config.data_dir.clone());
+        let mut gw = crate::startup::state::GatewayState::new(&config.data_dir.clone());
         gw.config = Some(config);
 
         let state = AppState::new(

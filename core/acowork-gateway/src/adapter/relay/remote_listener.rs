@@ -185,13 +185,13 @@ async fn bridge_mqtt(ws: WebSocket, target: SocketAddr) {
 // ── LAN MQTT-over-WebSocket bridge ──────────────────────────────────
 
 /// Peer-IP gate for the LAN bridge: an empty allowlist allows every peer
-/// (same rule as [`crate::security::IpAllowlist::allows`]), otherwise the
+/// (same rule as [`crate::service::security::IpAllowlist::allows`]), otherwise the
 /// peer must match one entry.
 ///
 /// Kept out of the handler so the deny path is unit-testable — the
 /// allowlist admits loopback unconditionally, so a loopback test
 /// connection can never exercise it.
-fn lan_bridge_allowed(allowlist: &crate::security::IpAllowlist, peer: SocketAddr) -> bool {
+fn lan_bridge_allowed(allowlist: &crate::service::security::IpAllowlist, peer: SocketAddr) -> bool {
     allowlist.is_empty() || allowlist.allows_socket(peer)
 }
 
@@ -216,7 +216,7 @@ pub(crate) async fn lan_mqtt_bridge(
     ws: WebSocketUpgrade,
     peer: SocketAddr,
     target_port: u16,
-    allowlist: crate::security::IpAllowlist,
+    allowlist: crate::service::security::IpAllowlist,
 ) -> Response {
     if !lan_bridge_allowed(&allowlist, peer) {
         tracing::warn!(
@@ -427,7 +427,7 @@ mod tests {
 
     #[test]
     fn lan_bridge_gate_denies_only_peers_outside_a_non_empty_allowlist() {
-        use crate::security::{AllowlistEntry, IpAllowlist};
+        use crate::service::security::{AllowlistEntry, IpAllowlist};
         let outside: std::net::Ipv4Addr = "203.0.113.9".parse().unwrap();
         let inside: std::net::Ipv4Addr = "198.51.100.7".parse().unwrap();
         let allowlist = IpAllowlist::new(
@@ -560,7 +560,7 @@ mod e2e_tests {
         let ports = crate::test_support::free_ports(3);
         let (main_port, remote_port, http_port) = (ports[0], ports[1], ports[2]);
         let dir = tempfile::tempdir().unwrap();
-        let mut gw = crate::gateway::state::GatewayState::new(&dir.path().to_string_lossy());
+        let mut gw = crate::startup::state::GatewayState::new(&dir.path().to_string_lossy());
         gw.user_verifier = Some(crate::http::test_support::verifier());
         let gateway_state = Arc::new(tokio::sync::RwLock::new(gw));
 
@@ -706,7 +706,7 @@ mod e2e_tests {
         let (main_port, strict_port) = (ports[0], ports[1]);
 
         let dir = tempfile::tempdir().unwrap();
-        let mut gw = crate::gateway::state::GatewayState::new(&dir.path().to_string_lossy());
+        let mut gw = crate::startup::state::GatewayState::new(&dir.path().to_string_lossy());
         gw.user_verifier = Some(crate::http::test_support::verifier());
         let gateway_state = Arc::new(tokio::sync::RwLock::new(gw));
 
@@ -763,7 +763,7 @@ mod e2e_tests {
         let (main_port, strict_port, lan_http_port) = (ports[0], ports[1], ports[2]);
 
         let dir = tempfile::tempdir().unwrap();
-        let mut gw = crate::gateway::state::GatewayState::new(&dir.path().to_string_lossy());
+        let mut gw = crate::startup::state::GatewayState::new(&dir.path().to_string_lossy());
         gw.user_verifier = Some(crate::http::test_support::verifier());
         let gateway_state = Arc::new(tokio::sync::RwLock::new(gw));
 
@@ -782,7 +782,7 @@ mod e2e_tests {
         .expect("broker with strict listener starts");
         wait_listening(strict_port).await;
 
-        let allowlist = crate::security::IpAllowlist::default();
+        let allowlist = crate::service::security::IpAllowlist::default();
         let app = axum::Router::new().route(
             "/mqtt",
             get(

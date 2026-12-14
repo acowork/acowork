@@ -606,7 +606,7 @@ mod tests {
 
         let dir = crate::test_support::unique_temp_dir("preview");
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let mut gw = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let mut gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         // ADR-114: even anonymous requests traverse the auth middleware,
         // which answers 503 while no user-service verifier is published
         // (the "service still starting" window). Tests simulate a healthy

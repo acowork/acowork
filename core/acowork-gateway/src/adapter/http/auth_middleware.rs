@@ -27,7 +27,7 @@ use acowork_core::auth::TokenKind;
 
 use serde_json::json;
 
-use crate::auth::token::now_unix;
+use crate::service::auth::token::now_unix;
 use crate::http::routes::AppState;
 
 /// The authenticated identity of a request (ADR-076 §决策 3).
@@ -511,9 +511,9 @@ pub async fn auth_middleware(
     // (the Gateway is already the only writer of those).
     let membership_uid = ctx.effective_user_id();
     if req.uri().path().starts_with("/api/agents/")
-        && let Some(port) = crate::intent::chat_client::service_port(&state.gateway_state).await
+        && let Some(port) = crate::service::intent::chat_client::service_port(&state.gateway_state).await
     {
-        match crate::intent::chat_client::list_session_ids(port, membership_uid).await {
+        match crate::service::intent::chat_client::list_session_ids(port, membership_uid).await {
             Ok(ids) => {
                 if let Ok(v) = HeaderValue::from_str(&ids.join(",")) {
                     req.headers_mut().insert(CHAT_SCOPE_HEADER, v);
@@ -735,7 +735,7 @@ mod tests {
 
         const SERVICE_TOKEN: &str = "svc-token-abc";
         let app = |token: Option<&'static str>| {
-            let mut gw = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+            let mut gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
             gw.user_verifier = Some(crate::http::test_support::verifier());
             gw.internal_service_token = token.map(str::to_string);
             let st = crate::http::routes::AppState::new(
@@ -815,7 +815,7 @@ mod tests {
         let admin_token = crate::http::test_support::access_token("root", "admin");
 
         let state = || {
-            let mut gw = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+            let mut gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
             gw.user_verifier = Some(crate::http::test_support::verifier());
             crate::http::routes::AppState::new(
                 Arc::new(tokio::sync::RwLock::new(gw)),
@@ -932,7 +932,7 @@ mod tests {
 
         let user_token = crate::http::test_support::access_token("u-alice", "user");
 
-        let mut gw = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let mut gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         gw.user_verifier = Some(crate::http::test_support::verifier());
         let st = crate::http::routes::AppState::new(
             Arc::new(tokio::sync::RwLock::new(gw)),

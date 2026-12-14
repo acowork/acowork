@@ -30,7 +30,7 @@ use axum::routing::any;
 use axum::{Json, Router};
 use reqwest::header::HeaderValue;
 
-use crate::gateway::ownership::{self, OwnerRecord};
+use crate::startup::ownership::{self, OwnerRecord};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::nodes_api::node_owner_rec;
 use crate::http::proxy::{is_hop_by_hop_header, node_token_for};

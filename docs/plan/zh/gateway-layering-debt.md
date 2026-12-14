@@ -2,7 +2,7 @@
 
 **用途**：路径搬迁 / 薄 service 封装时**只记录、不顺手改业务**。  
 **原则**：本文件不是设计稿；条目写清「现状 / 为何别扭 / 建议方向」。  
-**状态**：S0 起记；路径债随阶段消化。
+**状态**：S0–S3 路径 + S2 adapter→service 门面已落地；下方为仍开放项。
 
 ---
 
@@ -16,47 +16,42 @@
 
 ## 仍开放
 
-### G-001 — Adapter 直调 domain（S2 主债）
+### G-001 — Service 仍是门面 re-export，非 trait + DI
 
-- **现状**：`adapter/http` / `adapter/mqtt` 经 crate 根 re-export 仍可 `crate::intent` / `lifecycle` / `vault` 等
-- **为何别扭**：终态要求只经 `service`
-- **建议方向**：按能力补 trait，逐路由改接线；红线逐步去掉 legacy allow
+- **现状**：`service::*` 以 `pub use domain::*` 门面挡住 adapter 直调；尚无普遍的 `async_trait` + `AppState` 槽位
+- **为何别扭**：终态更接近 runtime 的 trait 注入，便于单测假实现
+- **建议方向**：按热点（Intent / Vault / Bootstrap / Lifecycle）逐个抽 trait，不改行为
 
 ### G-002 — `AppState` / `GatewayState` 黑板
 
-- **现状**：HTTP `AppState` 与 `startup` 状态聚合持有 vault/budget/cron/MQTT 句柄等
-- **为何别扭**：handler 锁字段直取，无法按能力注入
-- **建议方向**：S2 起改为 `Arc<dyn …>` 槽位；聚合只留接线
+- **现状**：HTTP `AppState` 与 `startup` 状态聚合仍持有 vault/budget/cron/MQTT 句柄等
+- **为何别扭**：handler 锁字段直取
+- **建议方向**：随 G-001 trait 化改为 `Arc<dyn …>` 槽位
 
-### G-003 — `handlers/` 非 service
+### G-003 — `handlers/` 非独立 service
 
-- **现状**：原 transport-agnostic handler 仍碰 state 字段，DTO 偏协议形
-- **为何别扭**：不是 trait 边界
-- **建议方向**：拆成 service + adapter 薄壳，或并入对应 service 模块
-
-### G-004 — MQTT 模块内 adapter/domain 残留耦合
-
-- **现状**：broker/client 与 enrollment / node_control / registries 同树迁入 `adapter/mqtt` 后，domain 向控制面仍可能混在一起
-- **为何别扭**：协议边与控制业务同目录
-- **建议方向**：S3 后把 enrollment/node_control/registries 再迁 `middleware/domain/mqtt_control`
-
-### G-005 — module-design `03-gateway.md` 过时
-
-- **现状**：仍写 `package_manager/` / gRPC `ipc/` 等
-- **建议方向**：S4 按 ADR-133 目标树重写
+- **现状**：仍在 `adapter/handlers`，经 `service` 碰 vault/budget 等，但 DTO 偏协议形
+- **建议方向**：并入对应 service 或拆薄壳
 
 ### G-006 — `adapter/app` 仍混 domain（hosted-app）
 
-- **现状**：ADR-116 `app/` 整包在 `adapter/`（含 registry/supervisor），因 api/proxy 带 axum，S3 不能进 domain
-- **为何别扭**：监督/安装本属 domain
-- **建议方向**：S2 拆：HTTP 留 adapter，registry/supervisor/install → domain + AppFrameworkService
+- **现状**：ADR-116 `app/` 整包在 `adapter/`（registry/supervisor + axum）
+- **建议方向**：HTTP 留 adapter；registry/supervisor/install → domain + AppFrameworkService
 
 ---
 
 ## 已消化
 
+### G-004 — MQTT 控制面迁出 adapter
+
+- enrollment / node_control / agent_registry / node_registry / acl → `middleware/domain/mqtt_control`，经 `service::mqtt_control` 再由 `adapter/mqtt` re-export
+
+### G-005 — module-design `03-gateway.md` 按 ADR-133 重写
+
 ### G-010 — S1：`http`/`mqtt`/`cli`/`handlers`/`relay` → `adapter/`
 
 ### G-011 — S3：intent/lifecycle/vault/… → `middleware/domain`；util/stores → `common`；config/error → `model`；`gateway` → `startup`
 
-### G-012 — S0：ADR-133 + `run_gateway_layer_redline` + debt 清单 + module-design 分层 stub
+### G-012 — S0：ADR-133 + `run_gateway_layer_redline` + debt 清单
+
+### G-013 — S2：adapter 业务 import 改经 `crate::service::*`；红线禁止 domain 直调

@@ -17,7 +17,7 @@ use axum::{extract::State, routing::get, Json, Router};
 use axum::http::StatusCode;
 use serde::Serialize;
 
-use crate::bootstrap::orchestrator::BootstrapPhase;
+use crate::service::bootstrap::orchestrator::BootstrapPhase;
 use crate::http::routes::{ApiError, AppState};
 
 /// Proto-name of a phase, e.g. `BOOTING`, `SHUTTING_DOWN`.
@@ -92,9 +92,9 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::RwLock;
 
-    use crate::bootstrap::{ReadinessKind, SubsystemReadinessRegistry};
-    use crate::bootstrap::orchestrator::BootstrapSnapshot;
-    use crate::gateway::state::GatewayState;
+    use crate::service::bootstrap::{ReadinessKind, SubsystemReadinessRegistry};
+    use crate::service::bootstrap::orchestrator::BootstrapSnapshot;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
 
     /// Unique temp dir per test — the shared helper's sequence number keeps
@@ -113,7 +113,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let gw_state = Arc::new(RwLock::new(GatewayState::new(&dir.to_string_lossy())));
         let registry = SubsystemReadinessRegistry::new_shared();
-        let orch = crate::bootstrap::BootstrapOrchestrator::new(
+        let orch = crate::service::bootstrap::BootstrapOrchestrator::new(
             "instance-test".to_string(),
             registry.clone(),
         );

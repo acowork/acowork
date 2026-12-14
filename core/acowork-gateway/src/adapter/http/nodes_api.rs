@@ -20,7 +20,7 @@ use axum::{
 
 use serde::Serialize;
 
-use crate::gateway::ownership::{self, Visibility};
+use crate::startup::ownership::{self, Visibility};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::permission;
 use crate::http::routes::{ApiError, AppState};
@@ -240,7 +240,7 @@ pub async fn list_nodes(
             // exactly this configuration, so a hard `false` here would
             // have the node list and the install gate disagree.
             let control_ready = state.bootstrap_registry.as_ref().map(|reg| {
-                reg.is_ready(&crate::bootstrap::SubsystemId(format!("node.{}", n.node_id)))
+                reg.is_ready(&crate::service::bootstrap::SubsystemId(format!("node.{}", n.node_id)))
             });
             Some(NodeResponse {
                 node_id: n.node_id,
@@ -283,7 +283,7 @@ pub async fn list_nodes(
 pub(crate) fn node_owner_rec(
     state: &AppState,
     node_id: &str,
-) -> Option<crate::gateway::ownership::OwnerRecord> {
+) -> Option<crate::startup::ownership::OwnerRecord> {
     ownership::lock_shared(&state.node_owners)
         .as_ref()
         .and_then(|store| store.get(node_id).cloned())
@@ -756,7 +756,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let gw_state = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         let mut state = AppState::new(
             Arc::new(RwLock::new(gw_state)),
             Arc::new(crate::http::auth::HttpAuth::new(false)),
@@ -1348,7 +1348,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_nodes_projects_node_ready_from_the_bootstrap_registry() {
-        use crate::bootstrap::{ReadinessKind, SubsystemReadinessRegistry};
+        use crate::service::bootstrap::{ReadinessKind, SubsystemReadinessRegistry};
 
         let mut state = test_app_state();
         let registry = SubsystemReadinessRegistry::new_shared();
@@ -1518,7 +1518,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         state.node_tokens = Some(crate::mqtt::new_shared_node_token_store(&dir));
-        state.agent_owners = Some(crate::gateway::ownership::new_shared_agent_owners(&dir));
+        state.agent_owners = Some(crate::startup::ownership::new_shared_agent_owners(&dir));
         state
     }
 

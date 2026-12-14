@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::http::models_api;
 use crate::http::routes::{ApiError, AppState, OperationAck};
-use crate::resource_cache;
+use crate::service::resource_cache;
 use acowork_core::operation::{OperationRecord, OperationState};
 use acowork_core::protocol::{ModelCapabilitiesInfo, ProtocolType};
 use std::collections::HashMap;
@@ -234,7 +234,7 @@ pub struct ProviderSaveResponse {
     #[serde(flatten)]
     pub ack: OperationAck,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub probes: Vec<crate::probe::ProbeReport>,
+    pub probes: Vec<crate::service::probe::ProbeReport>,
 }
 
 /// Response for `PUT /api/providers/{provider}` (see [`ProviderSaveResponse`]).
@@ -242,7 +242,7 @@ pub struct ProviderSaveResponse {
 pub struct ProviderUpdateResponse {
     pub message: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub probes: Vec<crate::probe::ProbeReport>,
+    pub probes: Vec<crate::service::probe::ProbeReport>,
 }
 
 /// Request body for `POST /api/providers/{provider}/probe` (ADR-103 D10.1).
@@ -259,7 +259,7 @@ pub struct ProbeProviderRequest {
     /// (D10.2); the field is accepted for forward compatibility and echoed back
     /// in the response.
     #[serde(default)]
-    pub tier: Option<crate::probe::ProbeTier>,
+    pub tier: Option<crate::service::probe::ProbeTier>,
 }
 
 /// Query string for the probe endpoint.
@@ -276,7 +276,7 @@ pub struct ProbeResponse {
     pub provider: String,
     pub model: String,
     pub protocol: String,
-    pub tier: crate::probe::ProbeTier,
+    pub tier: crate::service::probe::ProbeTier,
     /// D10.6 verdict: `verified` / `degraded` / `failed`.
     pub state: acowork_core::protocol::ProbeState,
     /// The full probe outcome, flattened into this response — including
@@ -284,7 +284,7 @@ pub struct ProbeResponse {
     /// `degraded`). Deliberately not duplicated as its own field: one source of
     /// truth, no chance of the two disagreeing on the wire.
     #[serde(flatten)]
-    pub outcome: crate::probe::ProbeOutcome,
+    pub outcome: crate::service::probe::ProbeOutcome,
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────
@@ -648,7 +648,7 @@ pub async fn add_provider(
     //     introduced, and persist the verdicts. Runs after the save is
     //     durable (D12.5 — a probe can never fail the save) and outside the
     //     state lock, because probing is network I/O.
-    let probes = crate::probe::run_save_time_probes(&state, &body.provider, None, false).await;
+    let probes = crate::service::probe::run_save_time_probes(&state, &body.provider, None, false).await;
 
     // 6. Hot-push to running agents — handled by MQTT publisher trigger below.
     // ADR-033: Trigger MQTT global resource republish after resource change.
@@ -963,7 +963,7 @@ pub async fn update_provider(
     let key_changed = has_legacy_key_change || body.keys.iter().any(|k| !k.key.trim().is_empty());
     let probe_inputs_changed = previous_entry
         .as_ref()
-        .is_some_and(|prev| crate::probe::service::probe_inputs_changed(prev, &item, key_changed));
+        .is_some_and(|prev| crate::service::probe::service::probe_inputs_changed(prev, &item, key_changed));
 
     // 6. Replace in in-memory list.
     resource_cache::remove_provider_from_memory(&mut gw, &provider);
@@ -980,7 +980,7 @@ pub async fn update_provider(
     // 7b. ADR-103 D12: probe only the changed `responses` rows, then persist
     //     the verdicts. Already durable at this point, so a probe failure can
     //     never fail the save (D12.5).
-    let probes = crate::probe::run_save_time_probes(
+    let probes = crate::service::probe::run_save_time_probes(
         &state,
         &provider,
         previous_entry,
@@ -1131,7 +1131,7 @@ fn merge_user_capabilities(
 /// Probes one configured model and writes the verdict back, so the D1 gate and
 /// the D11 badge both reflect it. Independent of any platform switch — there is
 /// none (ADR-103 §4.3): the probe is the only thing that turns a hand-picked
-/// `responses` row into live traffic (see [`crate::probe::service`]).
+/// `responses` row into live traffic (see [`crate::service::probe::service`]).
 ///
 /// Probing a failing endpoint is a **200 with `success: false`**, not an HTTP
 /// error: "this endpoint does not speak Responses" is the answer the caller
@@ -1151,17 +1151,17 @@ pub async fn probe_provider(
     // L3 is the minimum for a verdict (D10.2), so a user-initiated probe never
     // runs the cheap tier: the whole point of clicking "verify" is the positive
     // verdict that unlocks the `R` badge.
-    let mut tier = body.tier.unwrap_or(crate::probe::ProbeTier::Deep);
-    if tier != crate::probe::ProbeTier::Deep {
+    let mut tier = body.tier.unwrap_or(crate::service::probe::ProbeTier::Deep);
+    if tier != crate::service::probe::ProbeTier::Deep {
         tracing::debug!(
             provider_id = %provider,
             model = %body.model,
             "explicit probe upgraded to the deep tier: L3 is required for a verdict"
         );
-        tier = crate::probe::ProbeTier::Deep;
+        tier = crate::service::probe::ProbeTier::Deep;
     }
 
-    let outcome = crate::probe::probe_one(
+    let outcome = crate::service::probe::probe_one(
         &state,
         &provider,
         &body.model,
@@ -1182,7 +1182,7 @@ pub async fn probe_provider(
 }
 
 /// Get data_dir from GatewayState config.
-pub(crate) fn get_data_dir_from_gw(gw: &crate::gateway::state::GatewayState) -> PathBuf {
+pub(crate) fn get_data_dir_from_gw(gw: &crate::startup::state::GatewayState) -> PathBuf {
     gw.config
         .as_ref()
         .map(|c| PathBuf::from(&c.data_dir))

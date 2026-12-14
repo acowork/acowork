@@ -43,7 +43,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 use crate::http::auth_middleware::{AuthContext, trusted_rest_actor};
 use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
 use crate::http::routes::AppState;
@@ -235,10 +235,10 @@ mod tests {
     use tokio::sync::RwLock;
     use tower::ServiceExt;
 
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use crate::http::routes::{AppState, build_router};
-    use crate::lifecycle::doc_supervisor::DocProcessState;
+    use crate::service::lifecycle::doc_supervisor::DocProcessState;
 
     /// Build a minimal `AppState` (same as `routes.rs::tests::test_app_state`).
     fn test_app_state() -> AppState {
@@ -545,7 +545,7 @@ mod tests {
         ))
         .expect("manifest parses");
         let mut gw = state.gateway_state.write().await;
-        gw.add_installed(crate::gateway::state::AgentInfo {
+        gw.add_installed(crate::startup::state::AgentInfo {
             instance_id: instance_id.to_string(),
             agent_id: package_id.to_string(),
             version: "1.0.0".to_string(),

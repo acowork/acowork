@@ -27,7 +27,7 @@ use crate::http::provider_api::{
     probe_provider, update_provider,
 };
 use crate::http::routes::AppState;
-use crate::probe::ProbeTier;
+use crate::service::probe::ProbeTier;
 use acowork_core::protocol::{ProbeState, ProtocolType};
 
 const PROVIDER: &str = "acme-gw";
@@ -47,7 +47,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 /// Gateway state whose `config.data_dir` is a temp dir.
 async fn state_with(dir: &std::path::Path) -> AppState {
-    let mut gw = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+    let mut gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
     // Provider writes store API keys, which needs an unlocked vault.
     gw.vault.unlock("probe-test-password").expect("vault unlock");
     let state = AppState::new(Arc::new(RwLock::new(gw)), Arc::new(HttpAuth::new(false)));

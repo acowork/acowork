@@ -53,7 +53,7 @@ use axum::routing::any;
 use crate::http::auth_middleware::AuthContext;
 use crate::http::proxy::{is_hop_by_hop_header, resolve_node_token, runtime_http_client};
 use crate::http::routes::AppState;
-use crate::intent::chat_client;
+use crate::service::intent::chat_client;
 
 /// The user service's public surface, all of it proxy-owned.
 ///
@@ -374,14 +374,14 @@ mod tests {
 
     use acowork_core::account::Role;
 
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use super::{
         build_trusted_headers, chat_session_delete_id, forwardable_response_headers, AuthContext,
     };
     use crate::http::auth_middleware::{AUTH_AS_USER_HEADER, AUTH_ROLE_HEADER, AUTH_USER_HEADER};
     use crate::http::routes::{AppState, build_router};
-    use crate::lifecycle::user_supervisor::UserProcessState;
+    use crate::service::lifecycle::user_supervisor::UserProcessState;
 
     fn temp_dir() -> std::path::PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -320,13 +320,24 @@ run_gateway_layer_redline() {
 
     if [ -d "$root/adapter" ]; then
         local adapter_violations
-        # S2 clearing bypasses will remove the legacy domain-root allows.
+        # S2: adapters call service (and peer adapter / model / startup).
+        # Legacy domain-root aliases and middleware::domain are forbidden.
+        # Crate-root http/mqtt/app/… remain as public adapter re-exports.
         adapter_violations=$(grep -rn "crate::" "$root/adapter" --include="*.rs" 2>/dev/null \
             | grep -v ":[0-9]*:[[:space:]]*//" \
-            | grep -vE "crate::(adapter|service|model|middleware|startup|gateway|http|mqtt|handlers|cli|relay|app|intent|lifecycle|bootstrap|budget|capability|cron|vault|auth|probe|storage_watch|rate|resource_cache|interaction_store|operation_store|security|embedding_providers|util|config|error|test_support|LogReloadHandle)" || true)
+            | grep -vE "crate::(adapter|service|model|startup|http|mqtt|handlers|cli|relay|app|config|error|test_support|LogReloadHandle)" || true)
         if [ -n "$adapter_violations" ]; then
-            echo "ERROR: acowork-gateway adapter/ references a forbidden crate path"
+            echo "ERROR: acowork-gateway adapter/ must go through service (or peer adapter/model/startup); no domain bypass"
             echo "$adapter_violations"
+            exit 1
+        fi
+        local bypass
+        bypass=$(grep -rnE "crate::(intent|lifecycle|vault|budget|cron|bootstrap|capability|auth|probe|storage_watch|middleware::domain)::" \
+            "$root/adapter" --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" || true)
+        if [ -n "$bypass" ]; then
+            echo "ERROR: acowork-gateway adapter/ bypasses service (legacy domain root or middleware::domain)"
+            echo "$bypass"
             exit 1
         fi
     fi

@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::http::routes::{ApiError, AppState, OperationAck};
-use crate::resource_cache;
+use crate::service::resource_cache;
 use acowork_core::operation::{OperationRecord, OperationState};
 use acowork_core::protocol::McpServerConfigDef;
 
@@ -729,7 +729,7 @@ mod tests {
 
     fn state_with_data_dir(dir: &std::path::Path) -> AppState {
         let gw = Arc::new(tokio::sync::RwLock::new(
-            crate::gateway::state::GatewayState::new(&dir.join("vault").to_string_lossy()),
+            crate::startup::state::GatewayState::new(&dir.join("vault").to_string_lossy()),
         ));
         {
             let mut g = gw.try_write().expect("fresh state");

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 use acowork_core::protocol::GatewayResponse;
 
 /// Shared state type: Arc<RwLock<GatewayState>> for concurrent read/write access.
@@ -504,7 +504,7 @@ mod tests {
                     model = "gpt-4"
                 "#;
                 let manifest = acowork_core::AgentManifest::from_toml(toml_str).unwrap();
-                guard.add_installed(crate::gateway::state::AgentInfo {
+                guard.add_installed(crate::startup::state::AgentInfo {
                     instance_id: format!("com.test.{}", i),
                     agent_id: format!("com.test.{}", i),
                     version: "1.0.0".to_string(),

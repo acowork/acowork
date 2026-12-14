@@ -371,7 +371,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn test_publisher_publishes_retained_snapshot() {
-        use crate::gateway::state::GatewayState;
+        use crate::startup::state::GatewayState;
         use crate::http::routes::SharedHttpState;
         use std::sync::Arc;
         use tokio::sync::RwLock;

@@ -319,7 +319,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let gw_state = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         AppState::new(
             Arc::new(RwLock::new(gw_state)),
             Arc::new(crate::http::auth::HttpAuth::new(false)),
@@ -379,7 +379,7 @@ mod tests {
         let state = test_app_state();
         {
             let mut gw = state.gateway_state.write().await;
-            gw.embed_process = Some(crate::lifecycle::embed::EmbedProcessState {
+            gw.embed_process = Some(crate::service::lifecycle::embed::EmbedProcessState {
                 pid: 4242,
                 port: 19901,
                 active_model_id: Some("bge-small-zh-v1.5".to_string()),
@@ -405,7 +405,7 @@ mod tests {
         let state = test_app_state();
         {
             let mut gw = state.gateway_state.write().await;
-            gw.user_process = Some(crate::lifecycle::user_supervisor::UserProcessState {
+            gw.user_process = Some(crate::service::lifecycle::user_supervisor::UserProcessState {
                 pid: 5150,
                 port: 18085,
                 ready: true,

@@ -79,7 +79,7 @@ pub struct ConnectAuthContext<'a> {
 pub struct RemoteMqttAuth {
     /// Shared Gateway state — read on every CONNECT for the current
     /// `user_verifier`.
-    pub gateway_state: std::sync::Arc<tokio::sync::RwLock<crate::gateway::state::GatewayState>>,
+    pub gateway_state: std::sync::Arc<tokio::sync::RwLock<crate::startup::state::GatewayState>>,
 }
 
 /// Admissible remote client-id shape (§7.2): `user:{name}:desktop:{id}`
@@ -1351,7 +1351,7 @@ mod tests {
         let main_port = crate::test_support::free_ports(1)[0];
         let (_remote_blocker, remote_port) = hold_port();
         let dir = tempfile::tempdir().expect("tempdir");
-        let gw = crate::gateway::state::GatewayState::new(&dir.path().to_string_lossy());
+        let gw = crate::startup::state::GatewayState::new(&dir.path().to_string_lossy());
         let remote = RemoteMqttListener {
             host: "127.0.0.1".to_string(),
             port: remote_port,

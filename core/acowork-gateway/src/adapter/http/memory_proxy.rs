@@ -44,7 +44,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 
-use crate::gateway::state::GatewayState;
+use crate::startup::state::GatewayState;
 use crate::http::acl::{self, Op, Resource};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
@@ -335,10 +335,10 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::gateway::state::GatewayState;
+    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use crate::http::routes::{AppState, build_router};
-    use crate::lifecycle::memory_supervisor::MemoryProcessState;
+    use crate::service::lifecycle::memory_supervisor::MemoryProcessState;
 
     fn test_app_state() -> AppState {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -706,7 +706,7 @@ mod tests {
         )
         .expect("manifest parses");
         let mut gw = state.gateway_state.write().await;
-        gw.add_installed(crate::gateway::state::AgentInfo {
+        gw.add_installed(crate::startup::state::AgentInfo {
             instance_id: instance_id.to_string(),
             agent_id: "com.acowork.architect".to_string(),
             version: "1.0.0".to_string(),

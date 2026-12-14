@@ -19,7 +19,7 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 
 use crate::http::routes::AppState;
-use crate::lifecycle::embed;
+use crate::service::lifecycle::embed;
 
 // ── Response types ─────────────────────────────────────────────────────
 
@@ -354,7 +354,7 @@ pub async fn add_embedding_model(
     // disk, so the cache can be older than what the user has; writing the
     // cache back would silently revert a hand edit. Reading the file here also
     // refreshes the cache below with whatever the user added by hand.
-    let mut list = crate::resource_cache::load_embedding_models(std::path::Path::new(&data_dir));
+    let mut list = crate::service::resource_cache::load_embedding_models(std::path::Path::new(&data_dir));
     if list.models.iter().any(|m| m.id == id) {
         return (
             StatusCode::CONFLICT,
@@ -388,7 +388,7 @@ pub async fn add_embedding_model(
     });
     list.version = list.version.wrapping_add(1);
 
-    if let Err(message) = crate::resource_cache::save_embedding_models(
+    if let Err(message) = crate::service::resource_cache::save_embedding_models(
         std::path::Path::new(&data_dir),
         &list,
     ) {
@@ -1194,7 +1194,7 @@ pub async fn start_migration(
                     // completed migration is how a partial one gets retried.
                     let in_flight = info.migration.as_ref().is_some_and(|m| !m.done);
                     if !in_flight {
-                        info.migration = Some(crate::gateway::state::AgentMigrationState {
+                        info.migration = Some(crate::startup::state::AgentMigrationState {
                             request_id: request_id.clone(),
                             target_model_id: embed_model_id.clone(),
                             target_dimension: embed_dimension,
@@ -1615,8 +1615,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let mut gw_state =
-            crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
-        gw_state.embed_process = Some(crate::lifecycle::embed::EmbedProcessState {
+            crate::startup::state::GatewayState::new(&dir.to_string_lossy());
+        gw_state.embed_process = Some(crate::service::lifecycle::embed::EmbedProcessState {
             pid: 0,
             port: 18080,
             active_model_id: Some("bge-small-zh-v1.5".to_string()),
@@ -1626,14 +1626,14 @@ mod tests {
         // ADR-101: the rebuild endpoints live in the memory service, so
         // `memory_proxy` needs a port to forward to — point it at the mock.
         gw_state.memory_process =
-            Some(crate::lifecycle::memory_supervisor::MemoryProcessState {
+            Some(crate::service::lifecycle::memory_supervisor::MemoryProcessState {
                 pid: 0,
                 port: mock_port,
                 ready: true,
             });
         gw_state.running_agents.insert(
             "com.test.architect".to_string(),
-            crate::gateway::state::RunningAgentInfo {
+            crate::startup::state::RunningAgentInfo {
                 instance_id: "3d4e5f6a-7b8c-4d9d-8e0e-bf1f2a3b4c5d".to_string(),
                 agent_id: "com.test.architect".to_string(),
                 pid: 9999,
@@ -1643,7 +1643,7 @@ mod tests {
                 lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::SessionsReady,
                 lifecycle_detail: String::new(),
                 dev_mode: false,
-                debug_state: crate::gateway::state::DebugState::Disabled,
+                debug_state: crate::startup::state::DebugState::Disabled,
                 debug_port: None,
                 workspace_config_json: None,
                 current_embed_dim: Some(384), // stale → triggers migration path
@@ -1882,9 +1882,9 @@ mod tests {
     #[tokio::test]
     async fn start_migration_refuses_to_stack_on_a_running_migration() {
         fn agent_with(
-            migration: Option<crate::gateway::state::AgentMigrationState>,
-        ) -> crate::gateway::state::RunningAgentInfo {
-            crate::gateway::state::RunningAgentInfo {
+            migration: Option<crate::startup::state::AgentMigrationState>,
+        ) -> crate::startup::state::RunningAgentInfo {
+            crate::startup::state::RunningAgentInfo {
                 instance_id: "3d4e5f6a-7b8c-4d9d-8e0e-bf1f2a3b4c5d".to_string(),
                 agent_id: "com.test.architect".to_string(),
                 pid: 9999,
@@ -1894,7 +1894,7 @@ mod tests {
                 lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::SessionsReady,
                 lifecycle_detail: String::new(),
                 dev_mode: false,
-                debug_state: crate::gateway::state::DebugState::Disabled,
+                debug_state: crate::startup::state::DebugState::Disabled,
                 debug_port: None,
                 workspace_config_json: None,
                 current_embed_dim: Some(1024),
@@ -1902,7 +1902,7 @@ mod tests {
             }
         }
 
-        let in_flight = crate::gateway::state::AgentMigrationState {
+        let in_flight = crate::startup::state::AgentMigrationState {
             request_id: "orig-request-id".to_string(),
             target_model_id: "bge-m3".to_string(),
             target_dimension: 1024,
@@ -1918,8 +1918,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let mut gw_state = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
-        gw_state.embed_process = Some(crate::lifecycle::embed::EmbedProcessState {
+        let mut gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
+        gw_state.embed_process = Some(crate::service::lifecycle::embed::EmbedProcessState {
             pid: 0,
             port: 18080,
             active_model_id: Some("bge-m3".to_string()),
@@ -2061,12 +2061,12 @@ mod tests {
         )
         .unwrap();
 
-        let mut gw_state = crate::gateway::state::GatewayState::new(&dir.to_string_lossy());
+        let mut gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         gw_state.config = Some(crate::config::GatewayConfig {
             data_dir: dir.to_string_lossy().to_string(),
             ..Default::default()
         });
-        gw_state.resource_cache = crate::resource_cache::ResourceCache {
+        gw_state.resource_cache = crate::service::resource_cache::ResourceCache {
             embedding_models: list,
             ..gw_state.resource_cache
         };
