@@ -781,6 +781,10 @@ pub fn run() {
             // Connectivity guard: this machine's own IPv4 addresses, and the
             // default-route interface's address (phone-reachable, unlike
             // virtual adapters that sort first in enumeration).
+            // First-run wizard completion — a marker file beside the
+            // executable, so uninstall clears it (see commands::settings).
+            commands::settings::onboarding_completed,
+            commands::settings::set_onboarding_completed,
             commands::netinfo::get_local_ipv4_addresses,
             commands::netinfo::get_default_route_ipv4,
             commands::platform::get_current_platform_token,

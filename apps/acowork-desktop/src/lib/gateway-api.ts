@@ -41,6 +41,7 @@ import type {
   ShellAccess,
 } from "./types";
 import { getGatewayUrl } from "./config";
+import { clearOnboardingCompleted } from "./onboardingFlag";
 import { httpApiError } from "./api-error";
 
 // ── LSP Relay endpoint cache ───────────────────────────────────────────
@@ -273,9 +274,13 @@ export async function activateUser(
   return resp.json();
 }
 
-/** Reset onboarding wizard state. */
+/** Reset onboarding wizard state.
+ *
+ * The completion flag is a marker file beside the executable (see
+ * `lib/onboardingFlag.ts`), so clearing it is a machine-local operation and
+ * the wizard returns on the next launch. */
 export async function resetOnboarding(): Promise<{ status: string; source: string }> {
-  localStorage.removeItem("acowork_onboarding");
+  await clearOnboardingCompleted();
   return { status: "frontend_only", source: "local" };
 }
 

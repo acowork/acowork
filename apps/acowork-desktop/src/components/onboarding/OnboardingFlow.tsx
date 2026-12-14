@@ -25,6 +25,7 @@ import { ProviderPicker } from "../harness/ProviderPicker";
 import { AddProviderFlow } from "../harness/AddProviderFlow";
 import brandMark from "../../../../../assets/brand-mark.svg";
 import { log } from "../../lib/logger";
+import { markOnboardingCompleted } from "../../lib/onboardingFlag";
 
 const TOTAL_STEPS = 5;
 
@@ -90,14 +91,6 @@ export function OnboardingFlow({ onComplete }: { onComplete?: () => void }) {
     occupation: "",
   });
 
-  // Check if onboarding was already completed
-  useEffect(() => {
-    const saved = localStorage.getItem("acowork_onboarding");
-    if (saved === "completed") {
-      setState((prev) => ({ ...prev, completed: true }));
-    }
-  }, []);
-
   // Prefill the identity step from the signed-in account.
   //
   // The wizard *patches* the logged-in account
@@ -153,7 +146,10 @@ export function OnboardingFlow({ onComplete }: { onComplete?: () => void }) {
     // so the freshly-onboarded user shows a real icon (not the legacy
     // letter/gradient fallback) from the very first session.
     useUserProfileStore.getState().assignRandomAvatarIfMissing();
-    localStorage.setItem("acowork_onboarding", "completed");
+    // Machine-local marker beside the executable (lib/onboardingFlag.ts) —
+    // NOT localStorage, which survived an uninstall and silently skipped the
+    // wizard on the next install.
+    void markOnboardingCompleted();
     setState((prev) => ({ ...prev, completed: true }));
     onComplete?.();
   }, [onComplete, state.name, state.language, state.timezone, state.city, state.occupation]);

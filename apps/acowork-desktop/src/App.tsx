@@ -19,6 +19,7 @@ import { useConnectionStore } from "./stores/connectionStore";
 import { log } from "./lib/logger";
 import { isRecoveryReload, clearRecoveryReload } from "./lib/recoveryReload";
 import { initGatewayConnectivity } from "./lib/connectivity/gatewayConnectivity";
+import { isOnboardingCompleted } from "./lib/onboardingFlag";
 
 function App() {
   // On sleep-recovery reload, skip splash screen — gateway is already running
@@ -28,9 +29,19 @@ function App() {
   // re-read the flag after the effect below clears it.
   log.debug("[App] boot branch selection", { isRecoveryReload });
 
-  const [onboardingDone, setOnboardingDone] = useState(() => {
-    return localStorage.getItem("acowork_onboarding") === "completed";
-  });
+  // `null` = not read yet. The flag is a marker file beside the executable
+  // (see lib/onboardingFlag.ts) — it used to be localStorage, which the
+  // uninstaller does not clear, so a reinstall skipped the wizard entirely.
+  const [onboardingDone, setOnboardingDone] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    void isOnboardingCompleted().then((done) => {
+      if (live) setOnboardingDone(done);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   // ADR-115: the boot gate lives in a store, not local state. Changing the
   // server address from the login / setup screen calls `restart()`, which
@@ -159,15 +170,16 @@ function App() {
           <LoginView />
         ) : authStatus === "setup_required" ? (
           <SetupRequiredView />
-        ) : authStatus === "unknown" && !authProbed ? (
-          // Auth probe in flight: the deployment mode has not resolved, or a
-          // stored session's `/api/auth/me` has not answered yet. Show a bare
-          // surface rather than flashing the main UI before LoginView. Once
-          // the probe settles, an `unknown` status can only mean the Gateway
-          // never answered `/api/status` — that falls through below instead of
-          // hanging on a blank screen.
+        ) : (authStatus === "unknown" && !authProbed) || onboardingDone === null ? (
+          // Auth probe in flight (the deployment mode has not resolved, or a
+          // stored session's `/api/auth/me` has not answered yet) or the
+          // onboarding marker has not been read off disk yet. Show a bare
+          // surface rather than flashing the main UI — or the wizard — before
+          // either settles. Once the probe settles, an `unknown` status can
+          // only mean the Gateway never answered `/api/status`: that falls
+          // through below instead of hanging on a blank screen.
           <div className="flex h-screen w-screen items-center justify-center bg-page-bg" />
-        ) : !onboardingDone ? (
+        ) : onboardingDone === false ? (
           // ADR-076 §决策 7: the account comes first — with the always-on account system the
           // wizard PATCHES the signed-in account, so it must not run before
           // the login gate.
