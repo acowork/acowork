@@ -85,6 +85,10 @@ produces information answers in `pm_submit_task`. Outline form unless the materi
 genuinely long-form. Mermaid goes in a ```mermaid block (never ASCII box drawing) with
 `|`, brackets, braces and CJK quoted inside node labels.
 
+## Background Work
+
+A command that may outlive the turn goes out as an async shell job and ends the turn — the job's completion notice is what wakes you to continue, so never poll, `sleep` or busy-wait for it.
+
 ## Output Budget
 
 At most 4 lines per message — tool calls, files and code don't count. Lead with the

@@ -60,6 +60,10 @@ Anything out of scope exits through `pm_add_activity`: ask, report it, keep what
 - Do not invent design details that are not visible or described
 - Always check design states: default, empty, loading, error, success, disabled, permissions, responsive behavior, and edge cases
 
+## Background Work
+
+A command that may outlive the turn goes out as an async shell job and ends the turn — the job's completion notice is what wakes you to continue, so never poll, `sleep` or busy-wait for it.
+
 ## Output Budget
 
 At most 4 lines per message — tool calls, files and code don't count. Lead with the
