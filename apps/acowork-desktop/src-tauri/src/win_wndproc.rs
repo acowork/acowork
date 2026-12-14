@@ -113,12 +113,19 @@ unsafe extern "system" fn wndproc(
         0x0112 => {
             let cmd = wparam & 0xFFF0;
             match cmd {
-                // SC_MOUSEMENU (0xF150) / SC_KEYMENU (0xF100):
-                // explorer sends this on taskbar left-click for frameless
-                // windows that lack WS_SYSMENU.  Instead of showing the
-                // system menu (which immediately disappears), toggle
-                // minimize/restore like a normal window.
-                0xF150 | 0xF100 => {
+                // SC_MOUSEMENU (0xF150): explorer sends this on taskbar
+                // left-click for frameless windows that lack WS_SYSMENU.
+                // Instead of showing the system menu (which immediately
+                // disappears), toggle minimize/restore like a normal window.
+                //
+                // SC_KEYMENU (0xF100) must NOT be handled here: it is the
+                // keyboard-menu command the OS posts when Alt is released
+                // on its own. With an Alt+S global hotkey the user releases
+                // S first and Alt last, so every screenshot ended with a
+                // bare-Alt SC_KEYMENU — and this branch minimized the main
+                // window right after capture began. Left to DefWindowProc
+                // it is a no-op for a window with no visible menu bar.
+                0xF150 => {
                     if unsafe { IsIconic(hwnd) } != 0 {
                         unsafe { ShowWindow(hwnd, SW_RESTORE) };
                     } else {
