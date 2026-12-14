@@ -103,7 +103,7 @@ Each phase is independently mergeable; red lines only tighten.
 
 ## 6. Out of scope
 
-- No Gateway / Desktop changes.
+- No Desktop changes. Gateway layering is [ADR-133](./ADR-133-gateway-layering-align-node.md) (this ADR’s original “no Gateway” is superseded there).
 - No new crate, no CQRS.
 - No MQTT/HTTP wire-protocol changes.
 - S2 completes when adapters stop bypassing services; S3 finishes physical moves.

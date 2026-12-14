@@ -690,10 +690,22 @@ async fn model_list_projects_selection_verdict_and_active_protocol() {
 #[test]
 fn probe_modules_do_not_touch_usage_accounting() {
     for (name, source) in [
-        ("service", include_str!("../probe/service.rs")),
-        ("runner", include_str!("../probe/runner.rs")),
-        ("store", include_str!("../probe/store.rs")),
-        ("wire", include_str!("../probe/wire.rs")),
+        (
+            "service",
+            include_str!("../../middleware/domain/probe/service.rs"),
+        ),
+        (
+            "runner",
+            include_str!("../../middleware/domain/probe/runner.rs"),
+        ),
+        (
+            "store",
+            include_str!("../../middleware/domain/probe/store.rs"),
+        ),
+        (
+            "wire",
+            include_str!("../../middleware/domain/probe/wire.rs"),
+        ),
     ] {
         for forbidden in [
             "BudgetTracker",

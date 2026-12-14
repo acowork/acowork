@@ -1,0 +1,12 @@
+//! Domain implementations of Gateway capabilities (ADR-133).
+
+pub mod auth;
+pub mod bootstrap;
+pub mod budget;
+pub mod capability;
+pub mod cron;
+pub mod intent;
+pub mod lifecycle;
+pub mod probe;
+pub mod storage_watch;
+pub mod vault;

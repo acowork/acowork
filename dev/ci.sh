@@ -270,6 +270,81 @@ run_runtime_layer_redline() {
     echo "acowork-runtime layer red lines: OK"
 }
 
+# ADR-133: acowork-gateway layering aligned with node/runtime.
+# Transitional allows (legacy crate-root names + startup aggregates) shrink
+# only — see docs/plan/zh/gateway-layering-debt.md G-001.
+run_gateway_layer_redline() {
+    echo "Checking acowork-gateway layer red lines (ADR-133)..."
+    local root="acowork-gateway/src"
+    local violations
+
+    if [ -d "$root/model" ] || [ -d "$root/middleware/common" ]; then
+        violations=$(grep -rn "crate::" "$root/model" "$root/middleware/common" --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -vE "crate::(model|middleware::common|test_support)" || true)
+        # During S3 landing, common still reaches transitional crate-root
+        # aliases (config/error/resource_cache/…). Allow those names until
+        # internal paths are rewritten; forbid adapter/service/startup only.
+        violations=$(echo "$violations" | grep -E "crate::(adapter|service|startup|middleware::domain)" || true)
+        if [ -n "$violations" ]; then
+            echo "ERROR: acowork-gateway model/ and middleware/common/ reference a forbidden upward path"
+            echo "$violations"
+            exit 1
+        fi
+    fi
+
+    if [ -d "$root/service" ]; then
+        local service_violations
+        service_violations=$(grep -rn "crate::" "$root/service" --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -vE "crate::(model|service|middleware|adapter|startup|test_support)" || true)
+        # Also forbid reaching legacy domain roots that should go through model/service.
+        if [ -n "$service_violations" ]; then
+            echo "ERROR: acowork-gateway service/ references a forbidden crate path"
+            echo "$service_violations"
+            exit 1
+        fi
+    fi
+
+    if [ -d "$root/middleware/domain" ]; then
+        local domain_violations
+        domain_violations=$(grep -rn "crate::" "$root/middleware/domain" --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -vE "crate::(model|middleware|service|startup|adapter|gateway|http|mqtt|handlers|cli|relay|intent|lifecycle|app|bootstrap|budget|capability|cron|vault|auth|probe|storage_watch|rate|resource_cache|interaction_store|operation_store|security|embedding_providers|util|config|error|test_support)" || true)
+        if [ -n "$domain_violations" ]; then
+            echo "ERROR: acowork-gateway middleware/domain/ references a forbidden crate path"
+            echo "$domain_violations"
+            exit 1
+        fi
+    fi
+
+    if [ -d "$root/adapter" ]; then
+        local adapter_violations
+        # S2 clearing bypasses will remove the legacy domain-root allows.
+        adapter_violations=$(grep -rn "crate::" "$root/adapter" --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -vE "crate::(adapter|service|model|middleware|startup|gateway|http|mqtt|handlers|cli|relay|app|intent|lifecycle|bootstrap|budget|capability|cron|vault|auth|probe|storage_watch|rate|resource_cache|interaction_store|operation_store|security|embedding_providers|util|config|error|test_support|LogReloadHandle)" || true)
+        if [ -n "$adapter_violations" ]; then
+            echo "ERROR: acowork-gateway adapter/ references a forbidden crate path"
+            echo "$adapter_violations"
+            exit 1
+        fi
+    fi
+
+    local protocol_violations
+    protocol_violations=$(for f in $(find "$root/model" "$root/service" \
+            "$root/middleware/domain" -name "*.rs" 2>/dev/null); do
+        awk '/#\[cfg\(test\)\]/{exit} /(^|[^a-z_])(axum|tower)::/ && $0 !~ /^[[:space:]]*\/\// {print FILENAME":"FNR": "$0}' "$f"
+    done || true)
+    if [ -n "$protocol_violations" ]; then
+        echo "ERROR: axum/tower types must stay in the adapter layer (acowork-gateway model / service / middleware-domain)"
+        echo "$protocol_violations"
+        exit 1
+    fi
+
+    echo "acowork-gateway layer red lines: OK"
+}
+
 # ADR-065 §7 #1 red line: ErrorKind::MqttState MUST NOT appear outside
 # acowork-mqtt-session. Reintroducing this literal in any consumer
 # crate (Node / Gateway / Desktop / Runtime) recreates the original
@@ -308,9 +383,9 @@ run_mqtt_redline() {
 # in a file that is not listed here, the boundary has been re-crossed.
 # Lower a number in the same commit that removes a call site.
 ADR009_FS_CEILING="
-gateway/mod.rs:2
-http/agents.rs:4
-mqtt/dispatch.rs:3
+startup/mod.rs:2
+adapter/http/agents.rs:4
+adapter/mqtt/dispatch.rs:3
 "
 run_gateway_fs_redline() {
     echo "Checking ADR-009 Gateway filesystem-isolation red line..."
@@ -358,9 +433,9 @@ run_gateway_fs_redline() {
     if [ "$failed" -ne 0 ]; then
         echo ""
         echo "Agent-private data must be proxied through the Runtime, not read by the Gateway:"
-        echo "  core/acowork-gateway/src/http/proxy.rs  ->  core/acowork-runtime/src/adapter/http/"
+        echo "  core/acowork-gateway/src/adapter/http/proxy.rs  ->  core/acowork-runtime/src/adapter/http/"
         echo "User-domain data must be proxied through acowork-user, not read by the Gateway:"
-        echo "  core/acowork-gateway/src/http/user_proxy.rs  ->  core/acowork-user/"
+        echo "  core/acowork-gateway/src/adapter/http/user_proxy.rs  ->  core/acowork-user/"
         exit 1
     fi
     echo "Gateway filesystem red line: OK"
@@ -1844,8 +1919,8 @@ run_shell_redline() {
     # builder) is evidence the design holds, not a way around it - so
     # `*.test.ts(x)` files and everything under a Rust `#[cfg(test)]` module
     # are out of scope for assertion 1.
-    local allow="core/acowork-gateway/src/http/shell_proxy.rs
-core/acowork-gateway/src/http/shell_proxy_bridge_e2e.rs
+    local allow="core/acowork-gateway/src/adapter/http/shell_proxy.rs
+core/acowork-gateway/src/adapter/http/shell_proxy_bridge_e2e.rs
 core/acowork-node/src/shell/
 apps/acowork-desktop/src/components/shell/
 apps/acowork-desktop/src/lib/shellConnection.ts
@@ -1919,6 +1994,7 @@ run_all_redlines() {
     run_node_redline
     run_node_layer_redline
     run_runtime_layer_redline
+    run_gateway_layer_redline
     run_mqtt_redline
     run_gateway_fs_redline
     run_user_boundary_redline

@@ -101,7 +101,7 @@ ADR-040 的「UseCase」概念并入本分层的 `service`；**禁止再新增 `
 
 ## 6. 明确不做
 
-- 不改 Gateway / Desktop。
+- 不改 Desktop。Gateway 分层见 [ADR-133](./ADR-133-gateway-layering-align-node.md)（本 ADR 原「不改 Gateway」已由 133 承接）。
 - 不引入新 crate、不 CQRS。
 - 不改 MQTT/HTTP 对外协议语义。
 - S2 以「adapter 不再直调」为完成标准；S3 再完成物理目录搬迁。

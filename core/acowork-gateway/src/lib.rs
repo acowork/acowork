@@ -1,35 +1,53 @@
 //! acowork-gateway — Gateway library
 //!
-//! Long-running system process: manages Agent lifecycle, Intent routing, key distribution, budget coordination.
+//! Long-running system process: manages Agent lifecycle, Intent routing, key
+//! distribution, budget coordination.
+//!
+//! ## Layering (ADR-133)
+//!
+//! `adapter` → `service` ← `middleware/domain` → `middleware/common` → `model`,
+//! with `startup` as the composition root (former `gateway/`). Crate-root
+//! aliases below keep external and in-tree `acowork_gateway::http` / `::mqtt`
+//! / … paths compiling during the transitional window.
 
-pub mod app;
-pub mod auth;
-pub mod bootstrap;
-pub mod budget;
-pub mod capability;
-pub mod cli;
-pub mod config;
-pub mod cron;
-pub mod embedding_providers;
-pub mod error;
-pub mod gateway;
-pub mod http;
-pub mod intent;
-pub mod interaction_store;
-pub mod handlers;
-pub mod lifecycle;
-pub mod mqtt;
-pub mod operation_store;
-pub mod probe;
-pub mod rate;
-pub mod relay;
-pub mod resource_cache;
-pub mod security;
-// ADR-123 D5/D7: the volume watermark watcher (retained publish on
-// `acowork/desktop/storage`).
-pub mod storage_watch;
-pub mod util;
-pub mod vault;
+pub mod adapter;
+pub mod middleware;
+pub mod model;
+pub mod service;
+pub mod startup;
+
+// ── Transitional crate-root aliases (ADR-133 S1/S3; shrink in S4) ─────────
+pub use adapter::app;
+pub use adapter::cli;
+pub use adapter::handlers;
+pub use adapter::http;
+pub use adapter::mqtt;
+pub use adapter::relay;
+
+pub use middleware::domain::auth;
+pub use middleware::domain::bootstrap;
+pub use middleware::domain::budget;
+pub use middleware::domain::capability;
+pub use middleware::domain::cron;
+pub use middleware::domain::intent;
+pub use middleware::domain::lifecycle;
+pub use middleware::domain::probe;
+pub use middleware::domain::storage_watch;
+pub use middleware::domain::vault;
+
+pub use middleware::common::embedding_providers;
+pub use middleware::common::interaction_store;
+pub use middleware::common::operation_store;
+pub use middleware::common::rate;
+pub use middleware::common::resource_cache;
+pub use middleware::common::security;
+pub use middleware::common::util;
+
+pub use model::config;
+pub use model::error;
+
+/// Former `gateway/` composition root — prefer `startup` in new code.
+pub use startup as gateway;
 
 /// Test-only helpers (loopback ports / clients) shared by the in-tree test
 /// modules, so a port is never hand-picked twice. See the module docs.

@@ -45,6 +45,7 @@ ADRs are not a sequence to be read front to back. Suggested entry points:
 | Who may open an interactive shell on a device's node, and why the relay path is deliberately left open | [ADR-130](./ADR-130-device-node-remote-shell.md) |
 | How compaction keeps a contiguous tail instead of scattered fragments, and why the summary request replays the real one | [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) |
 | How Runtime layers match Node (`adapter` / `service` / `middleware` / `model`) | [ADR-132](./ADR-132-runtime-layering-align-node.md) |
+| How Gateway layers match Node/Runtime | [ADR-133](./ADR-133-gateway-layering-align-node.md) |
 
 ## Index
 
@@ -174,6 +175,7 @@ ADRs are not a sequence to be read front to back. Suggested entry points:
 | 130 | [ADR-130](./ADR-130-device-node-remote-shell.md) | Device-Node Remote Shell — owner ∨ admin, Explicitly Allowed Through the Relay — `can_shell` is its own predicate (admin ∨ owner) decided only in the Gateway, `shell_access` is server-computed, the Gateway stays stateless and never parses frames, and `remote_origin_policy` allows the path on purpose | Accepted (2026-12-07; admin allowed, relay allowed, `portable-pty` approved) | [zh](../zh/ADR-130-device-node-remote-shell.md) |
 | 131 | [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) | Compaction Keeps One Contiguous Tail; the Summary Request Reuses the Real Request — `tail_budget = overflow + headroom` replaces the non-contiguous level picking, the level ladder becomes rising headroom (10K → 20K → 40K) + an L5 floor, the summary request replays system + tools + structured messages with one instruction appended, and `max-tokens` / `tool_calls` / missing `<summary>` all become failures | Proposed (2026-12-10; partially supersedes ADR-061 §3.3 and its retention shape) | [zh](../zh/ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) |
 | 132 | [ADR-132](./ADR-132-runtime-layering-align-node.md) | Runtime Strict Layering Aligned with acowork-node — `adapter` / `service` / `middleware/{domain,common}` / `model`; ADR-040 usecases rename; CI layer red lines | Accepted (2026-12-12) | [zh](../zh/ADR-132-runtime-layering-align-node.md) |
+| 133 | [ADR-133](./ADR-133-gateway-layering-align-node.md) | Gateway Strict Layering Aligned with acowork-node / runtime — same `adapter` / `service` / `middleware` / `model` shape; CI layer red lines | Accepted (2026-12-14) | [zh](../zh/ADR-133-gateway-layering-align-node.md) |
 
 ---
 
