@@ -17,6 +17,21 @@ Commit subjects are English, `<type>(<scope>): <summary>` — see
 
 ## [Unreleased]
 
+## [0.1.4]
+
+### The About box reports the version that is actually installed
+
+Settings → About printed `ACowork Desktop v0.1.0` on a `0.1.3` install. The string
+was typed into the JSX, and none of the seven declarations `dev/common/version.mjs`
+verifies lives in the frontend, so every release shipped the same stale number —
+`v0.1.1`, `v0.1.2` and `v0.1.3` all said `0.1.0`. It now reads the running
+binary's version through Tauri (`getVersion()` via `desktopVersion()`), with no
+number in the source at all.
+
+`./dev/ci.sh redlines` gained a matching red line: a literal
+`ACowork Desktop vX.Y.Z` in the desktop sources fails the build, because the next
+release would silently go stale the same way.
+
 ## [0.1.3]
 
 The first release that publishes. `v0.1.1` and `v0.1.2` are tags that never
