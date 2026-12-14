@@ -81,6 +81,12 @@ async function postJson(url: string, body: unknown, accessToken?: string): Promi
  * `requiresSetup` is derived from the state rather than being a second
  * wire field — one source of truth, so the two can never disagree.
  *
+ * `userServiceReported` is the Gateway's own word for "the account snapshot
+ * has landed". Until it does, `account_state` is fail-CLOSED (`uninitialized`)
+ * — an honest default for authorization, a lie for the UI: it means "not yet",
+ * not "nobody can log in". `authStore.init()` waits it out instead of showing
+ * a first-boot setup form that disappears again a few seconds later.
+ *
  * Bounded by `AUTH_POLICY_TIMEOUT_MS`: a black-holed gateway URL (stale
  * LAN IP after a Wi-Fi hop) makes the raw fetch hang on the OS TCP
  * retransmit schedule (~21s on Windows). The AbortSignal turns that
@@ -93,6 +99,10 @@ export async function fetchAuthPolicy(
   accountState: AccountSystemState;
   registrationOpen: boolean;
   requiresSetup: boolean;
+  /** `false` only while the Gateway's user service has not reported yet.
+   *  Absent (an older Gateway) reads as reported — never make a client wait
+   *  on a field that does not exist. */
+  userServiceReported: boolean;
 }> {
   const resp = await fetch(`${gatewayUrl}/api/status`, {
     signal: AbortSignal.timeout(AUTH_POLICY_TIMEOUT_MS),
@@ -101,6 +111,7 @@ export async function fetchAuthPolicy(
   const data = (await resp.json()) as {
     account_state?: string;
     registration_open?: boolean;
+    user_service_reported?: boolean;
   };
   const accountState: AccountSystemState =
     data.account_state === "uninitialized"
@@ -112,6 +123,7 @@ export async function fetchAuthPolicy(
     accountState,
     registrationOpen: data.registration_open === true,
     requiresSetup: accountState !== "ready",
+    userServiceReported: data.user_service_reported !== false,
   };
 }
 

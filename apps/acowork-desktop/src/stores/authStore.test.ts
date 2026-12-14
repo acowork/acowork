@@ -112,6 +112,30 @@ describe("authStore.init", () => {
     expect(useAuthStore.getState().status).toBe("logged_out");
   });
 
+  it("waits out the Gateway startup window instead of flashing the setup form", async () => {
+    // Cold start that auto-spawned a Gateway: the user service has not
+    // reported yet, so `/api/status` answers the fail-CLOSED
+    // `uninitialized`/`user_service_reported:false`. Reading that as
+    // "create an administrator" painted the first-boot form for a machine
+    // that has had one all along.
+    let calls = 0;
+    const spy = stubFetch({
+      "/api/status": () => {
+        calls += 1;
+        return calls === 1
+          ? json({ account_state: "uninitialized", user_service_reported: false })
+          : json({ account_state: "ready", user_service_reported: true });
+      },
+    });
+
+    await useAuthStore.getState().init();
+
+    const state = useAuthStore.getState();
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(state.status).toBe("logged_out");
+    expect(state.setupRequired).toBe(false);
+  });
+
   it("enters setup_required when account_state is needs_setup", async () => {
     stubFetch({ "/api/status": () => json({ account_state: "needs_setup" }) });
 

@@ -46,6 +46,36 @@ import { useUserProfileStore } from "./userProfileStore";
 import { setPrefScope } from "../lib/prefsScope";
 import { RECOVERY_RELOAD_FLAG } from "../lib/recoveryReload";
 
+/** How long the boot probe waits for the Gateway's user service to report,
+ *  and how often it re-asks. The window is the Gateway's own startup: the
+ *  supervisor publishes its first `/health` snapshot a moment after the HTTP
+ *  server is up. 10s is far beyond that, and the cap only matters when the
+ *  snapshot never arrives at all (a deployment with a broken user service),
+ *  where falling through to the setup form is the honest answer. */
+const USER_SERVICE_WAIT_MS = 10_000;
+const USER_SERVICE_POLL_MS = 300;
+
+/**
+ * `/api/status` until the user service has reported, or the budget runs out.
+ *
+ * `account_state` is fail-CLOSED while the snapshot is missing, so a cold
+ * start that auto-spawned a Gateway used to read `uninitialized` and paint the
+ * first-boot "create the administrator" form — for a machine that has had an
+ * administrator all along — until a poll cleared it. Waiting here keeps the
+ * boot on its existing "probe in flight" surface instead.
+ */
+async function awaitUserServiceReported(
+  url: string,
+): Promise<Awaited<ReturnType<typeof fetchAuthPolicy>>> {
+  const deadline = Date.now() + USER_SERVICE_WAIT_MS;
+  for (;;) {
+    const policy = await fetchAuthPolicy(url);
+    // `!== false` (not `=== true`): an absent field means reported.
+    if (policy.userServiceReported !== false || Date.now() >= deadline) return policy;
+    await new Promise((resolve) => setTimeout(resolve, USER_SERVICE_POLL_MS));
+  }
+}
+
 /** Reload the webview so every store + MQTT listener reboots clean (§决策 7).
  *  Sets the `acowork_recovery_reload` flag so `App.tsx` skips the
  *  SplashScreen: the Gateway process is per-machine, not per-account, so
@@ -208,7 +238,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
   init: async () => {
     const url = getGatewayUrl();
     try {
-      const policy = await fetchAuthPolicy(url);
+      const policy = await awaitUserServiceReported(url);
       set({
         accountState: policy.accountState,
         registrationOpen: policy.registrationOpen,
