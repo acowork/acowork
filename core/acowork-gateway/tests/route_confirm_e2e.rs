@@ -53,7 +53,7 @@ use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS};
 #[path = "support/proc.rs"]
 mod proc;
 
-const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+const BOOT_TIMEOUT: Duration = Duration::from_secs(150);
 /// The execution session id the click chooses to continue. The Gateway never
 /// resolves it (addressing is the Runtime's business); it must travel verbatim.
 const EXEC: &str = "exec-session-1";
@@ -194,6 +194,7 @@ display_name = "Root"
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     proc::group_leader(&mut cmd);
+    proc::test_readiness_budget(&mut cmd);
     let mut child = cmd.spawn().expect("spawn acowork-gateway");
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(pipe) = child.stderr.take() {

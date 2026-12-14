@@ -96,6 +96,7 @@ import {
   type VirtualRowListHandle,
 } from "../common/VirtualRowList";
 import { ModelMenu } from "./ChatPanel";
+import { ConfigureModelButton } from "./ConfigureModelButton";
 import { defaultEffortOf } from "../../lib/modelCapabilities";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
@@ -1746,7 +1747,12 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                   execution session on send (design 27 §4.5). The depth lives
                   inside this menu as a second-level row, so the composer row
                   carries one control instead of two. */}
-              {availableModels.length > 0 && (
+              {availableModels.length === 0 ? (
+                // Nothing to pick means no provider is configured — say so
+                // instead of leaving the slot empty (same reason as the
+                // execution composer's pill).
+                <ConfigureModelButton />
+              ) : (
                 <ModelMenu
                   models={availableModels}
                   accountsByProvider={providerAccounts}

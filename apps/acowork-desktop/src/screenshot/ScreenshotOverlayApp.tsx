@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,6 +14,8 @@ import { composeSelectionPng } from "./compose";
 import {
   COLOR_PRESETS,
   STROKE_PRESETS,
+  clampToolbar,
+  toolbarAnchor,
   type AnnotTool,
   type Annotation,
   type FramePayload,
@@ -789,14 +792,62 @@ function Toolbar({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const top = selection.y + selection.h + 8;
-  const left = Math.max(8, selection.x);
+  // The banner is content-wide (one row) and clamped by its MEASURED size: a
+  // fixed max-width cap either forced a wrap or let the bar run off the right
+  // edge. The measurement settles in one extra render after mount; until then
+  // `0` simply leaves the bar at the selection's x.
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const [box, setBox] = useState({ width: 0, height: 0 });
+  // deps-less-ok: measures the banner so the anchor can clamp by its real size;
+  // the size follows any content change (error text, tool state), and `setBox`
+  // is equality-guarded, so this settles after one extra render.
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const { width, height } = el.getBoundingClientRect();
+    setBox((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+  });
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  const anchor = toolbarAnchor(selection, box, viewport);
+
+  // Dragging: the bar follows the pointer from wherever it was dropped, so it
+  // can be moved off the region about to be annotated. Only the bar's own
+  // surface starts a drag — a press on a button stays a click.
+  const dragRef = useRef<{ px: number; py: number; left: number; top: number } | null>(null);
+  const [dragPos, setDragPos] = useState<{ left: number; top: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const { left, top } = dragPos ? clampToolbar(dragPos, box, viewport) : anchor;
+
+  const startDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if ((e.target as HTMLElement).closest("button")) return;
+    dragRef.current = { px: e.clientX, py: e.clientY, left, top };
+    setDragging(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const moveDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    setDragPos({ left: d.left + (e.clientX - d.px), top: d.top + (e.clientY - d.py) });
+  };
+  const endDrag = () => {
+    dragRef.current = null;
+    setDragging(false);
+  };
+
   return (
     <div
+      ref={boxRef}
+      role="toolbar"
+      aria-label="Annotation tools — drag to move"
+      onPointerDown={startDrag}
+      onPointerMove={moveDrag}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
       style={{
         position: "absolute",
         left,
-        top: Math.min(top, window.innerHeight - 72),
+        top,
         display: "flex",
         flexDirection: "column",
         gap: 4,
@@ -808,9 +859,13 @@ function Toolbar({
         fontFamily: "system-ui, sans-serif",
         zIndex: 10,
         pointerEvents: "auto",
-        maxWidth: "min(420px, calc(100vw - 16px))",
+        // Safety net only: the row wraps if the viewport is narrower than the
+        // bar's content, instead of spilling buttons outside the dark panel.
+        maxWidth: "calc(100vw - 16px)",
+        cursor: dragging ? "grabbing" : "grab",
+        userSelect: "none",
+        touchAction: "none",
       }}
-      onPointerDown={(e) => e.stopPropagation()}
     >
       {error && (
         <div
@@ -825,7 +880,7 @@ function Toolbar({
           {error}
         </div>
       )}
-      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
       {(["rect", "arrow", "text"] as AnnotTool[]).map((t) => (
         <button
           key={t}

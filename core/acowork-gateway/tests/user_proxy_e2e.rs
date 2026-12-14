@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 #[path = "support/proc.rs"]
 mod proc;
 
-const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+const BOOT_TIMEOUT: Duration = Duration::from_secs(150);
 
 fn free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
@@ -114,6 +114,7 @@ fn spawn(home: &Path, http_port: u16, mqtt_port: u16, extra: &[&str]) -> Gateway
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     proc::group_leader(&mut cmd);
+    proc::test_readiness_budget(&mut cmd);
     let mut child = cmd.spawn().expect("spawn acowork-gateway");
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(pipe) = child.stderr.take() {

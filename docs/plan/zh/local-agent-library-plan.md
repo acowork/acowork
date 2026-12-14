@@ -42,9 +42,9 @@ T1 单独合入即可交付价值（用户能看到并安装 7 个内置 bot）�
 /// 库目录：app_local_data_dir()/agent-library
 pub(crate) fn library_dir(app: &AppHandle) -> Result<PathBuf>;
 
-/// 首次启动播种：resource_dir/agent-packages/*.agent → 库目录。
-/// 幂等：目标文件已存在即跳过（不比字节、不覆盖）。F14
-pub(crate) fn seed_if_missing(app: &AppHandle) -> Result<usize /* copied */>;
+/// 每次列表前播种：resource_dir/agent-packages/*.agent → 库目录。
+/// 规则：同名覆盖，只碰内置包自己那批文件名。F14
+pub(crate) fn sync_from_bundled(app: &AppHandle) -> Result<usize /* copied */>;
 
 /// T2 复用：把一个 .agent 复制进库（同名覆盖）
 pub(crate) fn copy_into_library(app: &AppHandle, src: &Path) -> Result<PathBuf>;
@@ -72,7 +72,7 @@ pub(crate) fn copy_into_library(app: &AppHandle, src: &Path) -> Result<PathBuf>;
 
 - **一次批量读**：`list_local_agent_packages` 内部循环读 N 个 zip，前端只 invoke 一次（F13）。不要前端 N 次调用。
 - **枚举不猜身份**：以目录里的实际文件为准，不维护"名字→文件"映射表（F12 的硬编码 match 就死在这里）。
-- **播种时机**：`list_local_agent_packages` 入口处调 `seed_if_missing`，失败不 panic——返回空列表 + 让前端显示 REQ-028 空态。
+- **播种时机**：`list_local_agent_packages` 入口处调 `sync_from_bundled`，失败不 panic——返回空列表 + 让前端显示 REQ-028 空态。覆盖而非跳过，理由见 PRD D10（否则升级后的机器永远用上一个安装包带的 bot）。
 - **`ensure_local_agent`**：读文件字节 → `GatewayClient::ensure_agent(&bytes, node_id)`（[`gateway_client.rs:558`](../../../apps/acowork-desktop/src-tauri/src/gateway_client.rs#L558) 已有）→ 用 `ack.instance_id` 走已有的 `wait_for_agent_installed`。**不要用 `install_agent`**（那会每次多一个实例，违反 D11/REQ-026）。
 - 注册到 [`lib.rs`](../../../apps/acowork-desktop/src-tauri/src/lib.rs) 的 `invoke_handler`。
 
@@ -102,7 +102,7 @@ pub(crate) fn copy_into_library(app: &AppHandle, src: &Path) -> Result<PathBuf>;
 
 ### 2.4 地雷（PRD §14.5）
 
-F12 硬编码 match 必须死 ｜ F13 批量命令、前端一次调用 ｜ F14 播种幂等且不覆盖 ｜ F15 禁止按 `agent_id` 去重。
+F12 硬编码 match 必须死 ｜ F13 批量命令、前端一次调用 ｜ F14 播种覆盖同名内置包、不碰其它文件 ｜ F15 禁止按 `agent_id` 去重。
 
 ### 2.5 提交粒度建议
 

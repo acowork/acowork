@@ -34,14 +34,34 @@ mod proc;
 
 /// How long a *successful* boot may take before we call it a hang. Generous:
 /// the point is to catch "never binds", not to benchmark startup.
-const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+const BOOT_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// Pick a free TCP port. The listener is dropped immediately, so the port is
-/// only *probably* free — hence a fresh pair per test and a retry-free design
-/// (a collision surfaces as a boot failure with stderr attached).
+/// only *probably* free — and the four tests in this file ask for their ports
+/// concurrently, where the kernel can hand the same just-released port to two
+/// of them. Each Gateway then races for the bind: one wins the socket, while
+/// the other one *looks* served because the winner is answering on that very
+/// port; when the winner's test finishes and kills its child, the loser's next
+/// request is answered `ConnectionRefused` by a port it never owned.
+///
+/// So remember what this process has already handed out and keep drawing until
+/// the port is new. Ports are never returned to the pool here: a test only
+/// needs a pair, and the alternative (trusting `bind(0)` to be unique across
+/// threads) is exactly the race this exists to remove.
 fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().unwrap().port()
+    static HANDED_OUT: Mutex<Option<Vec<u16>>> = Mutex::new(None);
+    for _ in 0..64 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut taken = HANDED_OUT.lock().unwrap_or_else(|e| e.into_inner());
+        let taken = taken.get_or_insert_with(Vec::new);
+        if !taken.contains(&port) {
+            taken.push(port);
+            return port;
+        }
+    }
+    panic!("could not draw a port this process has not already handed out");
 }
 
 /// The Gateway binary for this test. Cargo builds it and hands us the
@@ -55,6 +75,9 @@ fn gateway_binary() -> PathBuf {
 struct Gateway {
     child: Child,
     http_port: u16,
+    /// Needed by [`Gateway::diagnostics`]: `--daemon` sends its tracing output
+    /// to `<home>/data/logs`, not to the stderr pipe.
+    home: PathBuf,
     /// Drained by a reader thread, so the child can never block on a full
     /// pipe and a panic can still show what it said before dying.
     stderr: Arc<Mutex<String>>,
@@ -63,6 +86,30 @@ struct Gateway {
 impl Gateway {
     fn stderr(&self) -> String {
         self.stderr.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Everything an operator needs when a phase never arrives: what the child
+    /// said on the pipe *and* the structured log it wrote under
+    /// `<home>/data/logs` (`--daemon` keeps its tracing output there, so the
+    /// pipe alone can be empty on exactly the run that failed).
+    fn diagnostics(&self) -> String {
+        let mut out = self.stderr();
+        out.push_str("\n--- gateway log tail ---\n");
+        out.push_str(&log_tail(&self.home, 120));
+        out
+    }
+
+    /// The child's exit status, if it has already left. Polled by the HTTP
+    /// loops so a Gateway that died during boot fails with its own log instead
+    /// of idling out the whole budget and reporting "never observed".
+    fn exited(&mut self) -> Option<String> {
+        match self.child.try_wait() {
+            Ok(Some(status)) => Some(format!(
+                "gateway exited ({status}); diagnostics:\n{}",
+                self.diagnostics()
+            )),
+            _ => None,
+        }
     }
 
     /// Wait for the HTTP port to accept a connection — proof the binary
@@ -150,6 +197,7 @@ fn spawn_on(
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     proc::group_leader(&mut cmd);
+    proc::test_readiness_budget(&mut cmd);
     let mut child = cmd.spawn().expect("spawn acowork-gateway");
     let stderr = Arc::new(Mutex::new(String::new()));
     if let Some(pipe) = child.stderr.take() {
@@ -171,6 +219,7 @@ fn spawn_on(
     Gateway {
         child,
         http_port,
+        home: home.to_path_buf(),
         stderr,
     }
 }
@@ -182,17 +231,56 @@ fn write_config(home: &Path, body: &str) -> PathBuf {
     path
 }
 
+/// Last `lines` lines of the newest file under `<home>/data/logs`.
+///
+/// `--daemon` points tracing at that directory, so this is where a boot that
+/// never reached a phase explains itself — a refused bind, a supervised service
+/// that failed to spawn, a health probe that never passed.
+fn log_tail(home: &Path, lines: usize) -> String {
+    let dir = home.join("data").join("logs");
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return format!("(no log directory at {})", dir.display());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata()
+            && let Ok(modified) = meta.modified()
+            && newest.as_ref().is_none_or(|(t, _)| modified > *t)
+        {
+            newest = Some((modified, path));
+        }
+    }
+    let Some((_, path)) = newest else {
+        return format!("(no log files under {})", dir.display());
+    };
+    let Ok(body) = fs::read_to_string(&path) else {
+        return format!("(unreadable {})", path.display());
+    };
+    let all: Vec<&str> = body.lines().collect();
+    let start = all.len().saturating_sub(lines);
+    format!("{:?}\n{}", path, all[start..].join("\n"))
+}
+
 // ── Raw-socket HTTP/1.1 (dependency-free on purpose) ───────────────────
 
-fn http_request(
+/// `None` means the connection itself could not be established. While a
+/// Gateway is booting that is a *timing* answer, not a verdict: the port may
+/// belong to a bind that is not finished yet, or to a listener that is already
+/// being torn down. The polling helpers retry it and report the full
+/// [`Gateway::diagnostics`] only when the budget is spent.
+fn try_http_request(
     port: u16,
     method: &str,
     path: &str,
     body: Option<&str>,
     token: Option<&str>,
-) -> (u16, String) {
+) -> Option<(u16, String)> {
     use std::io::{Read, Write};
-    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("set read timeout");
@@ -210,7 +298,7 @@ fn http_request(
     if let Some(b) = body {
         req.push_str(b);
     }
-    stream.write_all(req.as_bytes()).expect("send request");
+    stream.write_all(req.as_bytes()).ok()?;
     let mut raw = String::new();
     let _ = stream.read_to_string(&mut raw); // the peer closes; the timeout is a backstop
     let code = raw
@@ -222,11 +310,11 @@ fn http_request(
         .split_once("\r\n\r\n")
         .map(|(_, b)| b.to_string())
         .unwrap_or_default();
-    (code, body)
+    Some((code, body))
 }
 
-fn http_get(port: u16, path: &str) -> (u16, String) {
-    http_request(port, "GET", path, None, None)
+fn try_http_get(port: u16, path: &str) -> Option<(u16, String)> {
+    try_http_request(port, "GET", path, None, None)
 }
 
 /// Pull a string field out of a compact JSON body without a JSON crate.
@@ -248,7 +336,7 @@ fn json_string(body: &str, key: &str) -> Option<String> {
 /// service is spawned asynchronously after the Gateway binds. Waiting for the
 /// socket is therefore no longer enough to observe a settled state.
 fn wait_for_status(
-    gw: &Gateway,
+    gw: &mut Gateway,
     port: u16,
     pred: impl Fn(&str) -> bool,
     what: &str,
@@ -256,7 +344,13 @@ fn wait_for_status(
     let deadline = Instant::now() + BOOT_TIMEOUT;
     let mut last = String::new();
     while Instant::now() < deadline {
-        let (code, body) = http_get(port, "/api/status");
+        if let Some(exit) = gw.exited() {
+            panic!("{what}: {exit}");
+        }
+        let Some((code, body)) = try_http_get(port, "/api/status") else {
+            sleep(Duration::from_millis(100));
+            continue;
+        };
         if code == 200 && pred(&body) {
             return body;
         }
@@ -264,8 +358,8 @@ fn wait_for_status(
         sleep(Duration::from_millis(100));
     }
     panic!(
-        "{what} was not observed within {BOOT_TIMEOUT:?}; last /api/status body:\n{last}\n--- gateway stderr ---\n{}",
-        gw.stderr()
+        "{what} was not observed within {BOOT_TIMEOUT:?}; last /api/status body:\n{last}\n--- gateway diagnostics ---\n{}",
+        gw.diagnostics()
     );
 }
 
@@ -278,7 +372,7 @@ fn wait_for_status(
 /// contract the Desktop's `with503Retry` absorbs. A test that asserts on the
 /// first attempt is asserting on that race rather than on behaviour, and it
 /// loses whenever the runner is busy.
-fn post_until_ready(gw: &Gateway, port: u16, path: &str, json: &str) -> (u16, String) {
+fn post_until_ready(gw: &mut Gateway, port: u16, path: &str, json: &str) -> (u16, String) {
     request_until_ready(gw, port, "POST", path, Some(json), None)
 }
 
@@ -286,7 +380,7 @@ fn post_until_ready(gw: &Gateway, port: u16, path: &str, json: &str) -> (u16, St
 /// the Gateway can make, but a 503 from the not-yet-published user service
 /// arrives first and is not an answer about the gate.
 fn request_until_ready(
-    gw: &Gateway,
+    gw: &mut Gateway,
     port: u16,
     method: &str,
     path: &str,
@@ -296,21 +390,24 @@ fn request_until_ready(
     let deadline = Instant::now() + BOOT_TIMEOUT;
     let mut last = (0u16, String::new());
     while Instant::now() < deadline {
-        last = http_request(port, method, path, body, token);
+        if let Some(exit) = gw.exited() {
+            panic!("{method} {path}: {exit}");
+        }
+        let Some((code, body)) = try_http_request(port, method, path, body, token) else {
+            sleep(Duration::from_millis(100));
+            continue;
+        };
+        last = (code, body);
         if last.0 != 503 {
             return last;
         }
         sleep(Duration::from_millis(100));
     }
     panic!(
-        "{method} {path} kept answering {} within {:?}; last body:
-{}
---- gateway stderr ---
-{}",
+        "{method} {path} kept answering {} within {BOOT_TIMEOUT:?}; last body:\n{}\n--- gateway diagnostics ---\n{}",
         last.0,
-        BOOT_TIMEOUT,
         last.1,
-        gw.stderr()
+        gw.diagnostics()
     );
 }
 
@@ -321,7 +418,12 @@ fn wait_for_authenticated_api(port: u16, token: &str) -> (u16, String) {
     let deadline = Instant::now() + BOOT_TIMEOUT;
     let mut last = (0, String::new());
     while Instant::now() < deadline {
-        last = http_request(port, "GET", "/api/users", None, Some(token));
+        let Some((code, body)) = try_http_request(port, "GET", "/api/users", None, Some(token))
+        else {
+            sleep(Duration::from_millis(100));
+            continue;
+        };
+        last = (code, body);
         if last.0 == 200 {
             return last;
         }
@@ -380,13 +482,13 @@ fn a_fresh_install_is_restricted_until_setup_completes_over_http() {
     let mut gw = spawn(&home, http, mqtt, &[]);
     gw.wait_until_serving();
 
-    let status = wait_for_status(&gw, http, is_first_boot_status, "a first-boot account_state");
+    let status = wait_for_status(&mut gw, http, is_first_boot_status, "a first-boot account_state");
     assert!(
         !status.contains("\"account_state\":\"ready\""),
         "a fresh install must not advertise a usable admin"
     );
 
-    let (code, body) = request_until_ready(&gw, http, "GET", "/api/users", None, None);
+    let (code, body) = request_until_ready(&mut gw, http, "GET", "/api/users", None, None);
     assert_eq!(
         code, 403,
         "a token-less /api/users must be 403 setup_required, never 401; body:\n{body}"
@@ -421,7 +523,7 @@ fn a_fresh_install_is_restricted_until_setup_completes_over_http() {
     // admin through `POST /api/auth/setup`, gets a token pair back, and the
     // Gateway lifts the gate on its next health poll.
     let (code, body) = post_until_ready(
-        &gw,
+        &mut gw,
         http,
         "/api/auth/setup",
         r#"{"username":"owner","password":"ownerpass1","display_name":"Owner"}"#,
@@ -432,7 +534,7 @@ fn a_fresh_install_is_restricted_until_setup_completes_over_http() {
     assert!(!access.is_empty());
 
     wait_for_status(
-        &gw,
+        &mut gw,
         http,
         |body| body.contains("\"account_state\":\"ready\""),
         "the ready state after setup",
@@ -444,7 +546,7 @@ fn a_fresh_install_is_restricted_until_setup_completes_over_http() {
     // One-shot: a second setup is 409 even while the Gateway's health
     // snapshot still says "needs setup" — the user service is the authority.
     let (code, body) = post_until_ready(
-        &gw,
+        &mut gw,
         http,
         "/api/auth/setup",
         r#"{"username":"attacker","password":"hacked123"}"#,
@@ -517,7 +619,7 @@ display_name = "Root"
     );
 
     wait_for_status(
-        &gw,
+        &mut gw,
         http,
         |body| body.contains("\"account_state\":\"ready\""),
         "the ready state from a configured bootstrap admin",
@@ -528,7 +630,7 @@ display_name = "Root"
     // the same `Retry-After: 2` contract the Desktop's `with503Retry` uses.
     // Once the proxy is live, the user service itself answers 409.
     let (code, body) = post_until_ready(
-        &gw,
+        &mut gw,
         http,
         "/api/auth/setup",
         r#"{"username":"intruder","password":"hacked123"}"#,
@@ -553,7 +655,7 @@ fn a_loopback_bind_still_has_the_full_account_system() {
         home.join("acowork-user").join("auth").exists(),
         "the signing-key directory must exist on every deployment"
     );
-    wait_for_status(&gw, http, is_first_boot_status, "the first-boot state on a loopback bind");
+    wait_for_status(&mut gw, http, is_first_boot_status, "the first-boot state on a loopback bind");
 }
 
 /// The regression that motivated ADR-114: binding `0.0.0.0` used to flip the
@@ -574,11 +676,11 @@ fn a_public_bind_changes_nothing_about_the_account_state() {
     // `127.0.0.1:<port>` still connects when the listener is on `0.0.0.0`.
     gw.wait_until_serving();
 
-    wait_for_status(&gw, http, is_first_boot_status, "the first-boot state on a public bind");
+    wait_for_status(&mut gw, http, is_first_boot_status, "the first-boot state on a public bind");
     wait_for_file(&gw, &account_store(&home), "the account store on a public bind");
 
     let (code, body) = post_until_ready(
-        &gw,
+        &mut gw,
         http,
         "/api/auth/setup",
         r#"{"username":"owner","password":"ownerpass1"}"#,
@@ -588,7 +690,7 @@ fn a_public_bind_changes_nothing_about_the_account_state() {
         "a loopback peer must be able to bootstrap a publicly-bound Gateway; body:\n{body}"
     );
     wait_for_status(
-        &gw,
+        &mut gw,
         http,
         |body| body.contains("\"account_state\":\"ready\""),
         "the ready state on a public bind",

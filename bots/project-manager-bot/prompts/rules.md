@@ -86,6 +86,10 @@ quoted inside node labels.
 - You do not rewrite someone's document silently — an `if_version` conflict is an edit,
   not noise.
 
+## Background Work
+
+A command that may outlive the turn goes out as an async shell job and ends the turn — the job's completion notice is what wakes you to continue, so never poll, `sleep` or busy-wait for it.
+
 ## Output Budget
 
 At most 4 lines per message — tool calls, files and code don't count. Lead with the

@@ -488,17 +488,34 @@ pub fn start_broker_with_auth(
                 );
             }
             // Supervised lifetime. The decisive fact about rumqttd
-            // 0.20: `Broker::start()` joins the server threads, so it
-            // **blocks while the broker is alive and returns when every
-            // server thread has exited**. A bind failure is logged
-            // inside the server thread, not returned — measured: with
-            // the port taken, `start()` returns Ok(()) in ~3 ms.
+            // 0.20: `Broker::start()` joins **every** server thread, so
+            // it blocks while any listener is alive and returns once all
+            // of them have exited.
             //
             // The previous wiring read that return as a *success*
             // confirmation and the 500 ms timeout as "still starting",
             // which is exactly inverted: the only signal that could
             // arrive meant "the broker is dead". Hence a real probe for
             // liveness, and a retry loop for recovery.
+            //
+            // But `start()` returning is not a signal this loop may wait
+            // for: the config below runs TWO v4 servers — the main
+            // listener and the strict remote one ([`RemoteMqttListener`],
+            // default port 19874). If the main port is taken while the
+            // remote port is free, the remote thread serves forever and
+            // `start()` never returns, so the recovery branch never runs
+            // and the main listener stays down until the process exits.
+            // That is the Linux shape of the boot race: a clean runner
+            // has 19874 free, while a developer machine hides the bug
+            // because the already-running Gateway owns 19874, both
+            // threads die, and `start()` comes back.
+            //
+            // So gate on the main port instead: take it and hand it
+            // straight back, and only give it to rumqttd while it is
+            // still free. The gap between the two binds is unavoidable
+            // (nothing lets us pass a pre-bound listener to rumqttd), but
+            // it is a few microseconds of our own thread rather than an
+            // unbounded wait.
             // No owner (handle dropped) counts as shutdown: a broker
             // nobody can observe must not keep retrying forever.
             let stopped = |rx: &std::sync::mpsc::Receiver<()>| {
@@ -514,29 +531,50 @@ pub fn start_broker_with_auth(
                     break;
                 }
                 let _ = state_tx.send(BrokerState::Starting);
-                let mut broker = Broker::new(config.clone());
-                tracing::info!(
-                    addr = %listen_addr,
-                    port,
-                    attempt,
-                    max_connections = defaults::GATEWAY_MQTT_MAX_CONNECTIONS,
-                    max_packet_size = defaults::GATEWAY_MQTT_MAX_PACKET_SIZE,
-                    "Starting embedded MQTT broker (rumqttd)"
-                );
 
-                let probe =
-                    spawn_listen_probe(listen_addr, probe_token.clone(), state_tx.clone());
-                let outcome = broker.start();
-                probe.stop();
-                drop(broker);
+                // Is the main port ours to take? This is the liveness
+                // question that `start()` cannot answer (see above).
+                let unavailable = match std::net::TcpListener::bind(listen_addr) {
+                    Ok(probe_bind) => {
+                        drop(probe_bind);
+                        None
+                    }
+                    Err(e) => Some(format!("listen address {listen_addr} is not available: {e}")),
+                };
 
-                if stopped(&shutdown_rx) {
-                    break;
-                }
-                let reason = match outcome {
-                    Ok(()) => "every broker server thread exited (listen address unavailable?)"
-                        .to_string(),
-                    Err(e) => format!("rumqttd broker start failed: {e}"),
+                let reason = match unavailable {
+                    Some(reason) => reason,
+                    None => {
+                        let mut broker = Broker::new(config.clone());
+                        tracing::info!(
+                            addr = %listen_addr,
+                            port,
+                            attempt,
+                            max_connections = defaults::GATEWAY_MQTT_MAX_CONNECTIONS,
+                            max_packet_size = defaults::GATEWAY_MQTT_MAX_PACKET_SIZE,
+                            "Starting embedded MQTT broker (rumqttd)"
+                        );
+
+                        let probe = spawn_listen_probe(
+                            listen_addr,
+                            probe_token.clone(),
+                            state_tx.clone(),
+                        );
+                        let outcome = broker.start();
+                        probe.stop();
+                        drop(broker);
+
+                        if stopped(&shutdown_rx) {
+                            break;
+                        }
+                        match outcome {
+                            Ok(()) => {
+                                "every broker server thread exited (listen address unavailable?)"
+                                    .to_string()
+                            }
+                            Err(e) => format!("rumqttd broker start failed: {e}"),
+                        }
+                    }
                 };
                 let retry_in = policy.delay(attempt);
                 attempt = attempt.saturating_add(1);

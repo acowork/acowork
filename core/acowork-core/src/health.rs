@@ -56,6 +56,36 @@ pub mod supervisor_defaults {
     pub const STARTUP_GRACE: Duration = Duration::from_secs(10);
     /// Poll interval during startup grace.
     pub const STARTUP_POLL: Duration = Duration::from_secs(2);
+
+    /// Environment variable that overrides [`STARTUP_GRACE`], in whole seconds.
+    pub const STARTUP_GRACE_ENV: &str = "ACOWORK_STARTUP_GRACE_SECS";
+
+    /// The startup grace this process actually uses.
+    ///
+    /// [`STARTUP_GRACE`] is sized for a laptop where the box is idle and a
+    /// managed service needs a couple of seconds to migrate its database and
+    /// write its port file. It is *not* sized for a loaded machine: on a
+    /// 4-vCPU CI runner running several Gateway e2e suites at once, `acowork-user`
+    /// routinely needs more than 10s, and the supervisor kills it mid-boot,
+    /// restarts it, and the restarts queue up behind each other — a restart
+    /// storm that no amount of patience on the *caller* side can outwait.
+    ///
+    /// Only the readiness budget is overridable, and only through the
+    /// environment, so production behaviour stays pinned to the constant:
+    /// e2e harnesses export `ACOWORK_STARTUP_GRACE_SECS` on the Gateway they
+    /// spawn, and nothing else sets it.
+    pub fn startup_grace() -> Duration {
+        use std::sync::OnceLock;
+        static GRACE: OnceLock<Duration> = OnceLock::new();
+        *GRACE.get_or_init(|| {
+            std::env::var(STARTUP_GRACE_ENV)
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs)
+                .unwrap_or(STARTUP_GRACE)
+        })
+    }
     /// Minimum backoff between restart attempts.
     pub const RESTART_BACKOFF_MIN: Duration = Duration::from_secs(1);
     /// Maximum backoff between restart attempts.

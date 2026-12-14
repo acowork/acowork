@@ -73,3 +73,40 @@ export const COLOR_PRESETS = [
 export const STROKE_PRESETS = [2, 4, 6] as const;
 
 export const SCREENSHOT_HOTKEY_HINT = "Alt+S";
+
+/** Measured size of the annotation toolbar, in CSS px. */
+export interface ToolbarSize {
+  width: number;
+  height: number;
+}
+
+/** Keep the toolbar inside the viewport, `gap` px off every edge. */
+export function clampToolbar(
+  pos: { left: number; top: number },
+  toolbar: ToolbarSize,
+  viewport: { width: number; height: number },
+): { left: number; top: number } {
+  const gap = 8;
+  return {
+    left: Math.max(gap, Math.min(pos.left, viewport.width - toolbar.width - gap)),
+    top: Math.max(gap, Math.min(pos.top, viewport.height - toolbar.height - gap)),
+  };
+}
+
+/**
+ * Place the annotation toolbar just below the selection but inside the
+ * viewport. Both axes clamp against the toolbar's real (measured) size: a
+ * selection hugging the right or bottom edge used to push the banner — and the
+ * Done button — off-screen.
+ */
+export function toolbarAnchor(
+  selection: SelectionRect,
+  toolbar: ToolbarSize,
+  viewport: { width: number; height: number },
+): { left: number; top: number } {
+  return clampToolbar(
+    { left: selection.x, top: selection.y + selection.h + 8 },
+    toolbar,
+    viewport,
+  );
+}

@@ -42,6 +42,32 @@ use crate::config::PmConfig;
 use crate::mcp::AgentDirectory;
 use crate::store::contract::PmStore;
 
+/// The caller's identity: the trustworthy `x-actor` / `x-actor-admin` pair
+/// injected by the Gateway reverse proxy.
+///
+/// Only these two headers are read, because whatever the client claims is
+/// dropped at the Gateway hop (`acowork-gateway/src/http/pm_proxy.rs`), and PM
+/// has no account store of its own — this is the only identity it can trust.
+///
+/// A missing `x-actor` becomes `"unknown"`: an identity that owns no project
+/// and may govern none, so every gate answers no (fail-closed). That is
+/// **deliberately** different from [`crate::types::MemberKind::from_actor`],
+/// which folds an unresolved actor into the human bucket in order to *record*
+/// a membership; visibility and governance must not inherit that leniency.
+///
+/// It lives here so "where the trusted identity is read from" has exactly one
+/// definition. Every handler used to spell out its own
+/// `headers.get("x-actor")`, so each new gate added another copy of the
+/// semantics to drift.
+pub(crate) fn caller(headers: &axum::http::HeaderMap) -> (&str, bool) {
+    let actor = headers
+        .get("x-actor")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("unknown");
+    let is_admin = headers.get("x-actor-admin").and_then(|v| v.to_str().ok()) == Some("true");
+    (actor, is_admin)
+}
+
 /// API 层共享状态（axum `State<ApiState>`）。
 ///
 /// 由 [`crate::api::routes::pm_router`] 在构造时用 `.with_state(state)` 注入到 router。

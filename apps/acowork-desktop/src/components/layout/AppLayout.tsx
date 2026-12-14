@@ -77,6 +77,7 @@ import { DocSaveAsHost } from "../doc/DocSaveAsHost";
 import { watchShellTabs } from "../../lib/shellTabs";
 import { SaveAsDialog } from "../apps/SaveAsDialog";
 import { DiskAlarmDialog } from "../common/DiskAlarmDialog";
+import { ScreenPermissionDialog } from "../common/ScreenPermissionDialog";
 
 const MIN_SIDEBAR_WIDTH = 100;
 const AVATAR_SIDEBAR_WIDTH = 64;
@@ -1515,6 +1516,10 @@ export function AppLayout() {
           AppLayout owns the view/tab state the "go clean" button has to
           switch — the dialog itself only reacts to the Gateway's event. */}
       <DiskAlarmDialog onOpenStorage={handleOpenGatewaySettings} />
+
+      {/* Design doc 38 §5.5: macOS screen-recording guidance. Mounted once —
+          Rust pushes the event whenever a screenshot was blocked. */}
+      <ScreenPermissionDialog />
 
       {/* clean-style: settings as modal over the shell (not a NavView). */}
       <SettingsDialog

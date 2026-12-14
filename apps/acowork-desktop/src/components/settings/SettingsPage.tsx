@@ -1278,6 +1278,12 @@ function GeneralTab() {
   // Upload ceiling is edited locally and committed on blur: typing "1" on the
   // way to "1024" would otherwise PUT a 1 MB ceiling on every keystroke.
   const [uploadLimitMb, setUploadLimitMb] = useState("1024");
+  // The shell's own version, read from the running binary. The About box used
+  // to hardcode it and said "v0.1.0" through three releases.
+  const [shellVersion, setShellVersion] = useState<string | null>(null);
+  useEffect(() => {
+    void desktopVersion().then(setShellVersion);
+  }, []);
   const { logLevel, setLogLevel, logFileSizeMb, setLogFileSizeMb, logFileCount, setLogFileCount, frontendLogLevel, setFrontendLogLevel } = useSettingsStore();
 
   useEffect(() => {
@@ -1517,7 +1523,15 @@ function GeneralTab() {
       <SettingsSection title={t("settings.about")}>
         <SettingsBlock>
           <div className="text-xs text-text-tertiary">
-            <p>ACowork Desktop v0.1.0</p>
+            {/* The shell's real version, read from Tauri at runtime. Never
+                hardcode it here: this line said "v0.1.0" through three
+                releases because the number was typed in by hand and no gate
+                compared it with VERSION. */}
+            <p>
+              {shellVersion
+                ? `ACowork Desktop v${shellVersion}`
+                : "ACowork Desktop"}
+            </p>
             <p className="mt-1">Built with Tauri v2 + React 19</p>
           </div>
         </SettingsBlock>

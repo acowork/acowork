@@ -234,12 +234,11 @@ impl AclService {
         // `Projects` / `Workflows` keep `acl = []` (Edit stays admin-only) but
         // every authenticated caller may open the shelf so children nest under
         // it instead of being synthesised onto the doc root.
-        if need == AclRole::View {
-            if let AclTarget::Dir(id) = target {
-                if self.is_shared_shelf_dir(id).await? {
-                    return Ok(());
-                }
-            }
+        if need == AclRole::View
+            && let AclTarget::Dir(id) = target
+            && self.is_shared_shelf_dir(id).await?
+        {
+            return Ok(());
         }
         Err(DocError::AclDenied {
             actor: actor.id_str().to_string(),

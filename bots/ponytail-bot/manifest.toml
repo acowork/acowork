@@ -5,7 +5,7 @@
 # for provenance, the upstream license and what was changed here.
 
 agent_id = "github.ponytail"
-version = "1.1.0"
+version = "1.1.1"
 name = "Ponytail"
 role = "Senior Software Engineer"
 description = "Senior engineer agent for code review, legacy audits and debt triage — it proposes the smallest safe change instead of a rewrite."

@@ -6,7 +6,7 @@ import { invalidateWorkspaceFileBlob } from "../lib/workspaceFileBlob";
 import { HOSTED_PREVIEW_EXT_RE } from "../components/editor/filePreview";
 import { log } from "../lib/logger";
 import { DocApiError, getDoc, updateDoc } from "../lib/doc-api";
-import { docFileRef } from "../lib/docFileBlob";
+import { invalidateDocFileBlob } from "../lib/docFileBlob";
 import {
     docEntryFileName,
     docEntryFromRead,
@@ -1444,8 +1444,7 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
         if (!file || file.kind !== "doc" || !file.docId || file.loading) return;
         const entry = file.docEntry;
         if (entry && isImportedEntry(entry)) {
-            const ref = docFileRef(entry);
-            invalidateWorkspaceFileBlob(ref.agentId, ref.workspaceId, ref.relPath);
+            invalidateDocFileBlob(entry);
             set((state) => ({
                 openFiles: state.openFiles.map((f) =>
                     f.id === fileId ? { ...f, previewSeq: (f.previewSeq ?? 0) + 1 } : f,

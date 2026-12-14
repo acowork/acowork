@@ -64,7 +64,9 @@
 /// pure best-effort signal source.
 pub async fn install() -> Result<(), String> {
     use tokio_stream::StreamExt;
-    use zbus::message::MessageType;
+    // zbus 5 renamed the message-type enum: `MessageType` -> `message::Type`.
+    // Aliased here so the call sites keep reading as D-Bus terminology.
+    use zbus::message::Type as MessageType;
     use zbus::{Connection, MatchRule, MessageStream};
 
     let conn = Connection::session()

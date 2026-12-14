@@ -17,10 +17,129 @@ Commit subjects are English, `<type>(<scope>): <summary>` — see
 
 ## [Unreleased]
 
+## [0.1.4]
+
+### Release artifacts are named after their platform
+
+The `v0.1.3` release page carried `ACowork_0.1.3_x64-setup.exe`,
+`ACowork_0.1.3_x64_en-US.msi`, `ACowork_0.1.3_aarch64.dmg`,
+`ACowork_0.1.3_amd64.AppImage`, `ACowork_0.1.3_amd64.deb`,
+`ACowork-0.1.3-1.x86_64.rpm` and an unversioned `ACowork.app.tar.gz` next to each
+other: three different arch spellings (`x64` / `aarch64` / `amd64`), one file
+with no version or arch at all, and nothing saying which OS any of them runs on.
+That is Tauri's own naming, and nothing in the pipeline had a reason to change
+it.
+
+`dev/common/release_assets.mjs` gained a `rename` mode that runs in the build job
+before the updater fragment is written:
+`acowork-desktop-0.1.4-windows-x86_64-setup.exe`,
+`acowork-desktop-0.1.4-windows-x86_64.msi`,
+`acowork-desktop-0.1.4-darwin-aarch64.dmg`,
+`acowork-desktop-0.1.4-darwin-aarch64.app.tar.gz`,
+`acowork-desktop-0.1.4-linux-x86_64.AppImage` / `.deb` / `.rpm`, each `.sig`
+beside it. The platform key is the same string `latest.json` uses, so a name and
+its manifest entry cannot drift — the fragment step reads the file name *after*
+the rename, so the updater's `url` follows automatically. `acowork-core-<os>-<arch>.tar.gz`
+was already platform-named and is unchanged.
+
+The updater reads only `latest.json`, so installed clients see nothing different
+except a different download URL.
+
+### Upgrading now updates the bundled agents
+
+`v0.1.3` shipped `com.acowork.senior-engineer.bot` 1.3.6 while the Hub already
+served 1.3.7, and an installed `0.1.3` stayed on 1.3.6 forever: the Local tab
+seeded its library from the installer's `bot-packages/` **once**, and skipped any
+file that already existed (`agent_library.rs`, PRD F14 "target exists → skip").
+The bots in an installer only ever get newer, so the seed rule made every
+upgraded machine a frozen snapshot of the first installer it ever ran — the
+window is `resource_dir`, which the next installer replaces wholesale anyway.
+
+The library is now mirrored on every Local-tab load: same-named bundled files are
+overwritten, so a new installer's bots reach an existing installation, and the
+row's 升级 button (`upgrade_local_agent`) has the new version to move instances
+onto. Files the bundle does not ship — the user's own packages, and publish
+artifacts, which are named `{agent_id}-{version}.bot` (D12) — are left untouched.
+
+Accepted consequence: a bundled package deleted by hand comes back on the next
+launch. The Local tab has no delete action (PRD §14.6 lists it as P2), so this is
+only reachable by deleting files in the file manager.
+
+### The About box reports the version that is actually installed
+
+Settings → About printed `ACowork Desktop v0.1.0` on a `0.1.3` install. The string
+was typed into the JSX, and none of the seven declarations `dev/common/version.mjs`
+verifies lives in the frontend, so every release shipped the same stale number —
+`v0.1.1`, `v0.1.2` and `v0.1.3` all said `0.1.0`. It now reads the running
+binary's version through Tauri (`getVersion()` via `desktopVersion()`), with no
+number in the source at all.
+
+`./dev/ci.sh redlines` gained a matching red line: a literal
+`ACowork Desktop vX.Y.Z` in the desktop sources fails the build, because the next
+release would silently go stale the same way.
+
+## [0.1.3]
+
+The first release that publishes. `v0.1.1` and `v0.1.2` are tags that never
+produced a release: under `v0.1.1` all three installer jobs failed, and under
+`v0.1.2` Windows and Linux went green but macOS did not, so the `Draft GitHub
+Release` step never ran and neither tag has a single artifact. Neither tag is
+moved or reused.
+
+### macOS: the frontend build gets more heap
+
+`npm run build` (vite) aborted on the macOS arm64 runner with exit 134 and
+`FATAL ERROR: Reached heap limit` at 2052 MB — Node 24's default old-space cap
+on a runner with that much RAM. The production bundle legitimately needs more
+than 2 GB: measured locally, `--max-old-space-size=2048` reproduces the abort
+and `4096` builds clean in about ninety seconds. The packaging step now exports
+`NODE_OPTIONS=--max-old-space-size=4096` for every platform. The shipped bundle
+is unchanged; the previous attempt never got as far as producing one.
+
+## [0.1.2]
+
+Never published, see [0.1.3](#013). Everything below is nonetheless what the
+release would have carried, and it is what `v0.1.3` ships.
+
+### Release builds work on all three platforms
+
+`v0.1.1` proved the packaging path only by failing — one bug per platform, each
+in code no earlier gate had compiled or run.
+
+- **macOS**: `dev/common/setup_ort.sh` normalised `uname -m` to the Linux
+  spelling `aarch64` and then asked GitHub for
+  `onnxruntime-osx-aarch64-1.22.0.tgz`. Microsoft publishes Apple Silicon as
+  `osx-arm64`, so the download 404'd before the build started.
+- **Linux**: the desktop crate did not compile at all. `linux_logind.rs` and
+  `linux_screensaver.rs` still imported `zbus::message::MessageType`, which
+  zbus 5 renamed to `zbus::message::Type`. The CI `desktop` job runs tsc and
+  vitest only, so the release build was the first thing ever to compile that
+  module.
+- **Windows**: `bundle.targets` is `all`, so the build emits an NSIS
+  `-setup.exe` and an MSI, each with its own `.sig`. `release_assets.mjs`
+  required exactly one signature and aborted after a successful 40-minute
+  build. It now picks the artifact the in-app updater can install — NSIS on
+  Windows, AppImage on Linux, `.app.tar.gz` on macOS — and still refuses to
+  guess when two unknown signatures are present.
+
+### The e2e suites fit a 4-vCPU runner
+
+`Rust workspace / Tests` failed on master with "user service never became
+ready". A 10s startup grace — a production value, sized for an idle laptop —
+was applied to fifteen Gateway e2e suites that each boot five services, four at
+a time on a four-core runner, and the supervisor's own retry turned a slow boot
+into a restart storm. The grace is now overridable with
+`ACOWORK_STARTUP_GRACE_SECS` (production still uses the constant, and only the
+e2e harnesses set the variable), and a grace timeout now carries the supervised
+child's log tail into the Gateway log, which is what identified the second
+cause: four services scanning twenty ports each from four fixed base ports
+(18081-18084) exhausted the range and died with `Address already in use`. The
+scan window is now 200 (`acowork_core::addr::PORT_SCAN_WINDOW`).
+
 ## [0.1.1]
 
-The first published release. `v0.1.0` was never cut — the tag and the release
-did not exist, so this release carries everything since the tree's first
+The first tag. It never published either — the three installer jobs failed, so
+`v0.1.0` was never cut and the tag carries everything since the tree's first
 `VERSION` declaration.
 
 ### Updates happen in the app, from the GitHub release

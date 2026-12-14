@@ -437,6 +437,27 @@ run_meta_layout_redline() {
 # sidecar / meta loaders that legitimately read a whole (small) file once;
 # shrinking it is fine, growing it on a request path is the violation.
 SESSION_FULL_READ_WHITELIST='^(reconcile|calibrate|migrate|scan_all_sessions|load_sidecar|rebuild|backfill|read_index|read_participants_index|read_projects_index|load)'
+run_desktop_version_redline() {
+    echo "Checking desktop version display red line..."
+    local root="$SCRIPT_DIR/../apps/acowork-desktop/src"
+    local hits
+    hits=$(grep -rnE 'ACowork (Desktop )?v[0-9]+\.[0-9]+\.[0-9]+' --include='*.tsx' --include='*.ts' "$root" \
+        | grep -vE '\.test\.' \
+        || true)
+
+    if [ -n "$hits" ]; then
+        echo "$hits"
+        echo ""
+        echo "ERROR: the shell's version must be read from the running binary, not"
+        echo "typed into JSX. The About box said \"ACowork Desktop v0.1.0\" while the"
+        echo "installers were 0.1.3 — no bump touched the string and no gate compared"
+        echo "it with VERSION. Use desktopVersion():"
+        echo "  apps/acowork-desktop/src/lib/updatesApi.ts"
+        exit 1
+    fi
+    echo "Desktop version display red line: OK"
+}
+
 run_session_full_read_redline() {
     echo "Checking session full-read red line (ADR-096)..."
     local root="$SCRIPT_DIR/../core"
@@ -1876,12 +1897,16 @@ $hits
         exit 1
     fi
 
-    if cd "$root" && grep -qE 'use (super::pty|axum)' core/acowork-node/src/shell/protocol.rs 2>/dev/null; then
+    # The `cd` must be inside a subshell: this script runs cargo from `core/`
+    # (line 12), and an un-restored `cd` leaves `run_check` in a directory with
+    # no Cargo.toml — which is exactly how CI's `cargo check --all` failed with
+    # "could not find `Cargo.toml` in /home/runner/work/acowork/acowork".
+    if (cd "$root" && grep -qE 'use (super::pty|axum)' core/acowork-node/src/shell/protocol.rs 2>/dev/null); then
         echo "ERROR: core/acowork-node/src/shell/protocol.rs must stay pure data"
         echo "       (no pty, no axum) - it is the module the frame tests own."
         exit 1
     fi
-    if cd "$root" && grep -rn 'new WebSocket' apps/acowork-desktop/src/components/shell 2>/dev/null         | grep -v '\.test\.' | grep -q .; then
+    if (cd "$root" && grep -rn 'new WebSocket' apps/acowork-desktop/src/components/shell 2>/dev/null         | grep -v '\.test\.' | grep -q .); then
         echo "ERROR: a shell component opened its own socket (ADR-130 §7.4)."
         echo "       Transport belongs to lib/shellConnection.ts, behind shellStore."
         exit 1
@@ -1898,6 +1923,7 @@ run_all_redlines() {
     run_gateway_fs_redline
     run_user_boundary_redline
     run_meta_layout_redline
+    run_desktop_version_redline
     run_session_full_read_redline
     run_gateway_auth_scope_redline
     # ADR-114: the deployment auth mode is gone; the successor redline

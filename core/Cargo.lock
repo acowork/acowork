@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acowork-core"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-doc"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "acowork-mqtt-session",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-embed"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "async-stream",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-eval"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-gateway"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "acowork-mcp",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-lsp-relay"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "anyhow",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-mcp"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "anyhow",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-memory"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "acowork-eval",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-mqtt-session"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "async-trait",
  "libc",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-node"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "acowork-memory",
@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-pm"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "acowork-doc",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-relay"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "anyhow",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-runtime"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "acowork-eval",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-sign"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "chrono",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-sqlite"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "acowork-memory",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-tool-sdk"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -449,7 +449,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-user"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "acowork-mqtt-session",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "acowork-vault"
-version = "0.1.1"
+version = "0.1.4"
 dependencies = [
  "acowork-core",
  "acowork-vault",

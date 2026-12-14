@@ -72,7 +72,7 @@ impl DocService {
     pub async fn serve(self: Arc<Self>, bind: SocketAddr) -> Result<SocketAddr> {
         let host = bind.ip();
         let mut port = bind.port();
-        let max_port = port.saturating_add(20);
+        let max_port = port.saturating_add(acowork_core::addr::PORT_SCAN_WINDOW);
 
         loop {
             match tokio::net::TcpListener::bind(SocketAddr::new(host, port)).await {

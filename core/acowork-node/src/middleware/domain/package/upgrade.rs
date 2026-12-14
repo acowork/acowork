@@ -999,7 +999,7 @@ mod tests {
 
         let healed = std::fs::read_to_string(
             acowork_core::workspace::workspace_dir(
-                &install_dir.join("com.test.weather").join(instance_id),
+                install_dir.join("com.test.weather").join(instance_id),
             )
             .join("config")
             .join("agent_config.json"),
@@ -1069,7 +1069,7 @@ mod tests {
 
         let healed = std::fs::read_to_string(
             acowork_core::workspace::workspace_dir(
-                &install_dir.join("com.test.weather").join(instance_id),
+                install_dir.join("com.test.weather").join(instance_id),
             )
             .join("config")
             .join("agent_config.json"),
@@ -1139,7 +1139,7 @@ mod tests {
 
         let healed = std::fs::read_to_string(
             acowork_core::workspace::workspace_dir(
-                &install_dir.join("com.test.weather").join(instance_id),
+                install_dir.join("com.test.weather").join(instance_id),
             )
             .join("config")
             .join("agent_config.json"),

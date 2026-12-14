@@ -1121,23 +1121,23 @@ impl AgentLoop {
                         // Persist folded ids whenever anything changed so
                         // restore can re-apply placeholders (JSONL still
                         // holds the full tool bodies).
-                        if report.rounds_folded > 0 {
-                            if let Some(ref conversation) = self.session.conversation {
-                                conversation.set_history_anchor(report.after_tokens);
-                                let meta = crate::middleware::domain::conversation::CompactionEventMeta {
-                                    compacted_from_id: String::new(),
-                                    compacted_to_id: String::new(),
-                                    level: 0,
-                                    model: targets[0].model_id.clone(),
-                                    before_tokens: report.before_tokens,
-                                    after_tokens: report.after_tokens,
-                                    llm_rounds: 0,
-                                    mode: crate::middleware::domain::conversation::CompactionMode::ToolFold,
-                                    rounds_folded: report.rounds_folded,
-                                    folded_tool_ids: report.folded_tool_ids.clone(),
-                                };
-                                conversation.append_tool_fold_compaction_event(meta);
-                            }
+                        if report.rounds_folded > 0
+                            && let Some(ref conversation) = self.session.conversation
+                        {
+                            conversation.set_history_anchor(report.after_tokens);
+                            let meta = crate::middleware::domain::conversation::CompactionEventMeta {
+                                compacted_from_id: String::new(),
+                                compacted_to_id: String::new(),
+                                level: 0,
+                                model: targets[0].model_id.clone(),
+                                before_tokens: report.before_tokens,
+                                after_tokens: report.after_tokens,
+                                llm_rounds: 0,
+                                mode: crate::middleware::domain::conversation::CompactionMode::ToolFold,
+                                rounds_folded: report.rounds_folded,
+                                folded_tool_ids: report.folded_tool_ids.clone(),
+                            };
+                            conversation.append_tool_fold_compaction_event(meta);
                         }
                         if report.reached_target {
                             tracing::warn!(

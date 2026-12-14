@@ -6,6 +6,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore, type ConnectionStatus } from "../../stores/chatStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { useSkillStore } from "../../stores/skillStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { useComposerSpill } from "./useComposerSpill";
@@ -65,6 +66,7 @@ import { useTurnTotalProbe } from "./useTurnTotalProbe";
 import { useScrollController } from "./useScrollController";
 import { ContextMenu, useContextMenu } from "../common/ContextMenu";
 import { ProviderLogo } from "../common/ProviderLogo";
+import { ConfigureModelButton } from "./ConfigureModelButton";
 import { useToast } from "../common/ToastProvider";
 
 /**
@@ -2277,16 +2279,22 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
       <div className={shellCn}>
         {/* LLM config warning */}
         {llmAvailability === "missing" && (
-          <div
-            className="flex items-center gap-2 border-b border-warning-border bg-warning-surface px-4 py-2 rounded-t-xl"
-            role="alert"
+          // A warning with no way out is just noise: the whole strip opens
+          // Settings → Providers, the one place this can be fixed.
+          <button
+            type="button"
+            onClick={() => useLayoutStore.getState().requestSettingsTab("providers")}
+            className="flex w-full items-center gap-2 border-b border-warning-border bg-warning-surface px-4 py-2 rounded-t-xl text-left"
             data-testid="llm-availability-missing"
           >
-            <AlertTriangle className="h-4 w-4 text-warning" />
-            <span className="text-xs text-warning-quiet">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
+            {/* `role="alert"` rides the TEXT, not the button: turning the
+                strip into a control must not cost the announcement. */}
+            <span role="alert" className="text-xs text-warning-quiet">
               {t("chatPanel.llmNotConfigured")}
             </span>
-          </div>
+            <ChevronRight size={14} className="ml-auto shrink-0 text-warning" />
+          </button>
         )}
         {llmAvailability === "loading" && (
           <PlaceholderBar text={t("chatPanel.llmSyncing")} />
@@ -3040,22 +3048,28 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                     is in use) and carries the reasoning depth as a second-level
                     menu, plus the "Add Models" entry point. Only enabled when
                     the agent is running. */}
-                {availableModels.length > 0 && selectedAgent?.alive && (
-                  <ModelMenu
-                    models={availableModels}
-                    accountsByProvider={providerAccounts}
-                    currentModel={currentModel}
-                    currentProvider={currentProvider}
-                    currentAccountId={currentAccountId}
-                    onSelect={(m, p, a) => selectedAgentId && setCurrentModel(m, p, selectedAgentId, a)}
-                    btnId="model"
-                    readOnly={readOnlySession}
-                    drawerLabel
-                    effort={currentReasoningEffort}
-                    effortLevels={currentModelReasoningLevels}
-                    onEffortChange={(e) => selectedAgentId && setReasoningEffort(e, selectedAgentId)}
-                  />
-                )}
+                {selectedAgent?.alive &&
+                  (availableModels.length > 0 ? (
+                    <ModelMenu
+                      models={availableModels}
+                      accountsByProvider={providerAccounts}
+                      currentModel={currentModel}
+                      currentProvider={currentProvider}
+                      currentAccountId={currentAccountId}
+                      onSelect={(m, p, a) => selectedAgentId && setCurrentModel(m, p, selectedAgentId, a)}
+                      btnId="model"
+                      readOnly={readOnlySession}
+                      drawerLabel
+                      effort={currentReasoningEffort}
+                      effortLevels={currentModelReasoningLevels}
+                      onEffortChange={(e) => selectedAgentId && setReasoningEffort(e, selectedAgentId)}
+                    />
+                  ) : (
+                    // No provider configured: the pill IS the way out — it
+                    // used to render nothing at all here, so the composer
+                    // silently looked model-less with no hint why.
+                    <ConfigureModelButton />
+                  ))}
                 {/* Icons never shrink — see the cluster header. */}
                 <div className="flex shrink-0 items-center gap-1">
                 {/* Context usage icon — shown when session is active */}
@@ -3339,9 +3353,17 @@ export function ModelMenu({
     if (!open) return;
     const handler = (e: MouseEvent) => {
       const target = e.target as Node;
-      // The panel is portalled out of the trigger wrapper, so it has to be
-      // checked separately — otherwise every click inside the menu closes it.
-      if (internalRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      // The panel AND the account fly-out are portalled out of the trigger
+      // wrapper (the fly-out is a sibling of the panel, not a child), so both
+      // have to be checked separately — otherwise every click inside the menu
+      // closes it, and the account pick is swallowed by the mousedown that
+      // starts it.
+      if (
+        internalRef.current?.contains(target) ||
+        panelRef.current?.contains(target) ||
+        flyoutRef.current?.contains(target)
+      )
+        return;
       closeMenu();
     };
     document.addEventListener("mousedown", handler);

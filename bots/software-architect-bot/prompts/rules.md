@@ -85,6 +85,10 @@ Dependencies point inward only; a layer never imports from the layer above it.
 - The same layering applies to frontend and backend code.
 - New code must obey it; fix legacy violations the task touches, leave the rest.
 
+## Background Work
+
+A command that may outlive the turn goes out as an async shell job and ends the turn — the job's completion notice is what wakes you to continue, so never poll, `sleep` or busy-wait for it.
+
 ## Output Budget
 
 At most 4 lines per message — tool calls, files and code don't count. Lead with the

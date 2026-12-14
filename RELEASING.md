@@ -90,6 +90,13 @@ node dev/common/version.mjs assert v0.1.0
 git add -A && git commit -m "chore(release): prepare v0.1.0"
 #    Open PR → CI green → maintainer merges into master
 git checkout master && git pull github master
+# Dry run BEFORE tagging: builds all three installers on the branch and creates
+# no release. Tag only when this run is green. A tag is the LAST step of a
+# release, never the way to find out that a platform does not build: a tag that
+# failed to build cannot be moved or reused, it only burns the next version
+# number (v0.1.1 and v0.1.2 were spent like that and had to be deleted).
+gh workflow run release.yml --ref master
+gh run watch
 git tag -a v0.1.0 -m "ACowork v0.1.0"
 git push github v0.1.0
 ```
@@ -106,8 +113,21 @@ Pushing the tag starts
 | Job | What it does |
 |---|---|
 | `verify` | Tag matches `VERSION`, declarations agree, 14 architecture red lines. |
-| `build` | Windows / macOS / Ubuntu: nine core binaries → `tauri build` → signed installers + `acowork-core-<os>-<arch>.tar.gz`. |
+| `build` | Windows / macOS / Ubuntu: nine core binaries → `tauri build` → signed installers (renamed `acowork-desktop-<version>-<os>-<arch><kind>`) + `acowork-core-<os>-<arch>.tar.gz`. |
 | `publish` | `latest.json` (updater manifest), `SHA256SUMS.txt`, Conventional-Commit release notes, **draft** Release. |
+
+Every artifact name carries the platform, because Tauri's own names do not:
+`ACowork_0.1.3_x64-setup.exe`, `ACowork_0.1.3_aarch64.dmg`, `ACowork_0.1.3_amd64.AppImage`
+and an unversioned `ACowork.app.tar.gz` spell the arch three different ways and
+never name the OS. `release_assets.mjs rename` rewrites them to
+`acowork-desktop-<version>-<os>-<arch><kind>`
+(`acowork-desktop-0.1.4-windows-x86_64-setup.exe`,
+`acowork-desktop-0.1.4-darwin-aarch64.app.tar.gz`,
+`acowork-desktop-0.1.4-linux-x86_64.AppImage`, …) and the `.sig` files follow
+their artifact. It runs before the fragment step, so `latest.json`'s `url` — the
+same string — cannot point at a name that no longer exists. The updater itself
+reads only `latest.json`, so the change is invisible to clients except in the
+release page and inside the download URL.
 
 Then: verify the asset list and one SHA256, install fresh, press **Publish**,
 mirror the tag to Gitee (`git push origin v0.1.0`), and confirm the hub mirror

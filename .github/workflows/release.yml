@@ -11,6 +11,17 @@ on:
   push:
     tags:
       - 'v*'
+  # Dry run: build all three installers from a branch WITHOUT tagging or
+  # publishing. A tag is the last step of a release, not the way to discover
+  # that a platform does not build — the first three tags here were spent
+  # learning exactly that. Push a branch, dispatch this on it, and tag only
+  # once every installer is green.
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Also create the draft Release (normally left false)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,7 +41,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # On a dry run there is no tag to assert against; the declaration check
+      # below still runs, so a branch build cannot hide a version mismatch.
       - name: Tag matches VERSION
+        if: github.event_name == 'push'
         run: node dev/common/version.mjs assert "$GITHUB_REF_NAME"
       - name: All version declarations agree
         run: node dev/common/version.mjs check
@@ -56,13 +70,17 @@ jobs:
       # the npm core:build:* scripts run cargo with --manifest-path core/. Pin
       # the target dir so both agree; Tauri's bundle output follows it too.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      # Optional: set only if Tauri cannot infer the identity from the .p12.
-      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      # Apple code signing is opt-in, through vars.MACOS_SIGN == 'true'.
+      #
+      # It cannot be expressed as `APPLE_CERTIFICATE: ${{ ... || '' }}` here:
+      # Tauri tests for these with `env::var(...).ok()`, so an EMPTY STRING
+      # counts as "a certificate was provided" — it then runs `security import`
+      # on an empty base64 blob and aborts the bundle with
+      # "SecKeychainItemImport: One or more parameters passed to a function were
+      # not valid / failed to import keychain certificate". That is what killed
+      # v0.1.3 after the app had already been built and what the previous gate
+      # still reproduced. The variables must be ABSENT, so they live on the
+      # packaging step below instead of in this job-wide env.
       WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
       WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
       # Reserved until createUpdaterArtifacts is enabled (RELEASING.md §4).
@@ -136,7 +154,28 @@ jobs:
       # This script stages the nine sidecar binaries + ORT dll, then invokes
       # `npm run tauri build` (whose beforeBuildCommand rebuilds core and the
       # frontend incrementally).
+      # Vite's production build is this job's memory high-water mark. On a 7 GB
+      # macOS arm64 runner it filled Node's default old-space cap (2052 MB)
+      # mid-transform and aborted with exit 134 before tauri had bundled
+      # anything: "FATAL ERROR: Reached heap limit". 4 GB sits above what the
+      # transform actually needs and still inside the runner's RAM, so raise the
+      # cap here rather than discovering it again per platform.
+      - name: Stage sidecars and bundle installers (signed macOS)
+        if: runner.os == 'macOS' && vars.MACOS_SIGN == 'true'
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: ${{ matrix.pack }}
+
       - name: Stage sidecars and bundle installers
+        if: runner.os != 'macOS' || vars.MACOS_SIGN != 'true'
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: ${{ matrix.pack }}
 
       # PFX path: only valid when the private key is
@@ -178,6 +217,17 @@ jobs:
           done
           ls -lh release-assets
 
+      # Tauri names an installer after the product and its own arch spelling, so
+      # the release page had `ACowork_0.1.3_x64-setup.exe`,
+      # `ACowork_0.1.3_aarch64.dmg` and a bare `ACowork.app.tar.gz` side by side
+      # - three arch spellings, one of them missing, and nothing naming the OS.
+      # Renaming must happen BEFORE the fragment step: the fragment writes the
+      # artifact's file name into `latest.json`'s `url` (the same variable), so
+      # a later rename would 404 every updater.
+      - name: Name installers by platform
+        shell: bash
+        run: node dev/common/release_assets.mjs rename
+
       # Two artifacts the installers cannot provide: the per-OS/arch core bundle
       # (a remote Gateway / Node machine has no installer to run) and this
       # platform's entry for the updater manifest. Both are named from
@@ -198,6 +248,9 @@ jobs:
   publish:
     name: Draft GitHub Release
     needs: [verify, build]
+    # Drafts are cut from tags only. A dispatch run must never leave a release
+    # behind unless someone explicitly asked for one.
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write

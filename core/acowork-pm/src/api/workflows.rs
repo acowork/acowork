@@ -14,8 +14,16 @@ use super::ApiState;
 #[tracing::instrument(skip(state))]
 pub async fn list(
     State(state): State<ApiState>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<Vec<Workflow>>, crate::error::PmError> {
-    Ok(Json(state.store.list_workflows().await?))
+    let workflows = state.store.list_workflows().await?;
+    let (actor, is_admin) = super::caller(&headers);
+    Ok(Json(
+        workflows
+            .into_iter()
+            .filter(|w| w.is_visible_to(actor, is_admin))
+            .collect(),
+    ))
 }
 
 #[tracing::instrument(skip(state))]
@@ -90,11 +98,7 @@ fn require_governance(
     workflow: &Workflow,
     action: &str,
 ) -> Result<(), crate::error::PmError> {
-    let actor = headers
-        .get("x-actor")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("unknown");
-    let is_admin = headers.get("x-actor-admin").and_then(|v| v.to_str().ok()) == Some("true");
+    let (actor, is_admin) = super::caller(headers);
     if workflow.can_govern(actor, is_admin) {
         return Ok(());
     }

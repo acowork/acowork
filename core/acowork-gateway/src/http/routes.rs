@@ -547,6 +547,16 @@ pub struct SystemStatusResponse {
     /// `/api/status` is on the auth middleware's public whitelist, so this
     /// is reachable before any login.
     pub account_state: &'static str,
+    /// Whether the user service has reported a snapshot yet.
+    ///
+    /// `account_state` above is fail-CLOSED (`uninitialized`) while the
+    /// supervisor has no `/health` snapshot to report, which during the
+    /// Gateway's own startup window is a lie of the "not yet" kind, not one of
+    /// the "no administrator" kind. It has its own name here so a client can
+    /// tell the two apart and wait, instead of painting a first-boot setup
+    /// form that vanishes a few seconds later (the Desktop did exactly that on
+    /// every cold start that auto-spawned a Gateway).
+    pub user_service_reported: bool,
     /// ADR-076 §决策 6: whether a non-admin may create accounts
     /// (`[multi_user].registration_open`). Always `false` unless the account
     /// system is actually running — the Desktop offers the invite
@@ -644,6 +654,7 @@ pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatusRe
         // setup-completion poll re-runs `init()` the moment the snapshot
         // reports `ready` — a false positive self-heals within one poll
         // period instead of dead-ending the first boot.
+        user_service_reported: gw.user_snapshot.is_some(),
         account_state: gw
             .user_snapshot
             .as_ref()

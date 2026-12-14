@@ -20,9 +20,9 @@
 ---
 
 <p align="center">
-  <img src="assets/collab-map.svg" alt="ACowork collaboration map: a human steers bots through APP, Chat, PM and Doc, while the bots run on PCs, phones and embedded devices." width="100%" />
+  <img src="assets/collab-map.svg" alt="ACowork collaboration map: people and bots share one project plan, one workflow and one document, while the bots run on PCs, phones and embedded devices." width="100%" />
   <br />
-  <em>One workspace, two sides — you steer bots through the app, chat, PM and docs; the bots themselves run on your own devices.</em>
+  <em>One workspace, one project plan — people and bots work the same plan, the same workflow, the same document. The bots take the grind; you keep the decisions and the approvals.</em>
 </p>
 
 ---
@@ -36,8 +36,9 @@
 ## ✨ Highlights
 
 ACowork is a **multi-user, distributed, AI-native collaboration platform**. People, AI bots, projects, and
-documents share one runtime — so a team can plan work, write specs, review code, and ship features alongside
-their bots the same way they would alongside a human teammate.
+documents share one runtime — the same project plan, the same workflow, the same document. The bots take the
+grind (the reading, the drafting, the slow repetitive steps); you keep the decisions, the approvals, and the
+final say, and work alongside your bots the way you would alongside a human teammate.
 
 | | |
 |---|---|
@@ -45,7 +46,7 @@ their bots the same way they would alongside a human teammate.
 | 🌐 **Distributed bots, one control plane** | Gateway brokers MQTT + HTTP reverse proxy; Node Services run on every host that hosts Runtimes (GPU box / workstation / cloud VM) — single-host and multi-host share one protocol path. |
 | 🗂️ **AI-native project & document management** | `acowork-pm` and `acowork-doc` are first-class services; bots read, write, and collaborate on tasks and documents through REST + MCP — including real-time multi-user editing (Yjs CRDT). |
 | 🚀 **One binary, one machine or many** | Start a single host for personal use; enroll `acowork-node` on more machines and the same binary spans your team. No local-vs-remote code branches in Gateway. |
-| 🧩 **Two-stage sessions** | Chat to shape the plan, Execute to run it end-to-end. The chat stage holds no execution tools — it can only talk, read, and hand off. |
+| 🤝 **Same plan, same workflow, same document** | People and bots work one shared set of artefacts. Chat shapes the plan and Execute runs it end-to-end — the chat stage holds no execution tools, so it can only talk, read, and hand off. |
 | ⚙️ **Universal protocol** | One contract for runtimes, nodes, and devices. PC, phone, pad, or embedded devices — anything that speaks it joins the network. |
 | 🔒 **Process-level isolation** | Every Bot runs as an independent OS process with its own filesystem, memory database, and sandboxed tool execution. |
 | 🧠 **Biomimetic memory** | Layered memory on a per-Bot SQLite store — episodic / knowledge / procedural / autobiographical, retrieved by vector + FTS5 hybrid search. |

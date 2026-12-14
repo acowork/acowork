@@ -106,3 +106,36 @@ impl Grouped for Command {
         self
     }
 }
+
+/// Environment variable the Gateway reads to size its startup grace.
+pub(crate) const STARTUP_GRACE_ENV: &str = "ACOWORK_STARTUP_GRACE_SECS";
+
+/// The startup grace an e2e Gateway gives each service it supervises.
+///
+/// The shipping default is 10s (`supervisor_defaults::STARTUP_GRACE`), sized
+/// for an idle machine. An e2e suite is not an idle machine: `cargo test` runs
+/// one thread per core, every one of those threads boots a Gateway, and every
+/// Gateway boots five services plus an MQTT broker. On a 4-vCPU runner that is
+/// ~20 processes over 4 cores, and `acowork-user` (which migrates its SQLite
+/// database before it binds) misses 10s, gets killed, restarted, misses again —
+/// the supervisor's own backoff turns a slow start into a restart storm, and
+/// the suite fails with "user service never became ready" while the service was
+/// in fact starting fine, just slowly.
+///
+/// 60s is chosen to be comfortably past the slowest observed boot under that
+/// contention while still failing a genuinely broken service within one grace.
+/// Production is untouched: nothing sets the variable outside these suites.
+pub(crate) const TEST_STARTUP_GRACE_SECS: u64 = 60;
+
+/// Widen the spawned Gateway's startup grace for this suite.
+///
+/// Call it on the command that launches the Gateway; the Gateway propagates
+/// nothing, it reads the variable itself at first use. An explicit value in the
+/// environment wins, so a developer can reproduce the shipping 10s behaviour
+/// (or squeeze a slow box further) without editing the test.
+#[allow(dead_code)]
+pub(crate) fn test_readiness_budget(cmd: &mut Command) {
+    if std::env::var_os(STARTUP_GRACE_ENV).is_none() {
+        cmd.env(STARTUP_GRACE_ENV, TEST_STARTUP_GRACE_SECS.to_string());
+    }
+}

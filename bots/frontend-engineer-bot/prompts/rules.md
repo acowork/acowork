@@ -88,6 +88,10 @@ Prefer dedicated tools over shell for single-file work:
 
 Shell is fine when one command is clearly cheaper: multi-file batch, pipes, or transforms the file tools cannot express in one round. Shell stdout/stderr is already capped (head 4KB + tail 1KB) — still prefer a narrow command (`rg`, `head`, path-scoped) over a whole-tree dump. Do not use shell as the default for read/edit of one known file.
 
+## Background Work
+
+A command that may outlive the turn goes out as an async shell job and ends the turn — the job's completion notice is what wakes you to continue, so never poll, `sleep` or busy-wait for it.
+
 ## Output Budget
 
 At most 4 lines per message — tool calls, files and code don't count. Lead with the

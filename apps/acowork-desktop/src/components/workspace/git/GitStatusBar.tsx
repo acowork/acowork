@@ -158,7 +158,15 @@ export function GitStatusBar({ agentId, workspaceId }: GitStatusBarProps) {
           // it. This strip uses the same two numbers, so the git icon
           // lines up under the folder icon and the three icons on the
           // right line up with the three above them.
-          "flex min-h-[2.5rem] w-full shrink-0 items-center gap-1 pl-3.5 pr-2.5 text-left",
+          // Capsule, inset like the file-search pill below: the expanded
+          // highlight used to be a hard-edged rectangle spanning the whole
+          // row, which read as a different control family from the pill
+          // above/below it. `mx-2` (8px, the search row's wrapper padding) +
+          // `pl-1.5 pr-0.5` keeps the icons on the same x as before
+          // (14px / 10px from the panel edge) while the wash itself insets.
+          // No `w-full`: the column parent stretches the button, so the
+          // margins take effect instead of overflowing.
+          "mx-2 flex min-h-[2.5rem] shrink-0 items-center gap-1 rounded-full pl-1.5 pr-0.5 text-left",
           // Sized to the rows it labels: `.file-tree-row` in globals.css sets
           // the tree and the status list below to `--ui-text-size` (12px at
           // the default base), so the banner takes the same step rather than
@@ -172,7 +180,7 @@ export function GitStatusBar({ agentId, workspaceId }: GitStatusBarProps) {
           // clean-style: no hard rule — ws-head above already dropped its
           // border-b; a lone divider here would read as a leftover hairline.
           // Expanded wash only (soft homes/settings body grammar).
-          isExpanded && "bg-black/[0.04] dark:bg-white/[0.07]",
+          isExpanded && "bg-black/[0.045] dark:bg-white/[0.08]",
         )}
       >
       {/* The git icon takes the folder icon's slot (14px, `gap-1`), so the

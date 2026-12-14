@@ -367,6 +367,8 @@
     "readOnlySessionPlaceholder": "読み取り専用セッション — 他のアカウントが共有",
     "startAgent": "Start Bot",
     "startingAgent": "{{name}} を起動しています…",
+    "configureModel": "モデルを設定",
+    "configureModelTip": "モデルプロバイダーが未設定です。「設定 → プロバイダー」で API キーを追加してください。",
     "llmNotConfigured": "LLM プロバイダーが設定されていません。Harness → Providers で API キーを追加してください。",
     "llmSyncing": "LLM 構成を同期中…",
     "thinking": "思考中...",
@@ -2714,5 +2716,18 @@
     "paletteKindWorkflow": "ワークフロー",
     "paletteKindApp": "アプリ",
     "palettePickProject": "新しいタスクのプロジェクトを選択…"
+  },
+  "screenshot": {
+    "permission": {
+      "title": "「画面収録」の権限が必要です",
+      "body": "macOS が画面収録の許可を求めるのは一度だけです。拒否した、または閉じてしまった場合、システムは以後なにも表示しません。手動でスイッチを入れる必要があります。",
+      "steps": "1. 「システム設定を開く」→ プライバシーとセキュリティ → 画面収録 を開きます。\n2. ACowork のスイッチをオンにします。\n3. ACowork を完全に終了して開き直します —— 許可は再起動したプロセスにのみ反映されます。",
+      "openSettings": "システム設定を開く",
+      "recheck": "オンにしました",
+      "stillBlocked": "権限がまだ検出されません。「画面収録」で ACowork のスイッチがオンか確認してください。",
+      "grantedBody": "画面収録は有効です。ACowork を完全に終了して開き直してから、スクリーンショットを撮ってください。",
+      "ok": "OK",
+      "cancel": "キャンセル"
+    }
   }
 }

@@ -306,7 +306,7 @@ stateDiagram-v2
 
 | 方法 | 路径 | 说明 | 鉴权 |
 |------|------|------|------|
-| GET | `/api/pm/projects` | 项目列表（名称/描述/进度概要） | Desktop |
+| GET | `/api/pm/projects` | **调用者可见**的项目列表（名称/描述/进度概要）。可见性 = 成员身份（`Project::is_visible_to`：创建者/成员可见；`human` 本地身份与 admin 见全部）。非成员不仅无权治理，连项目都不该出现在列表里 —— 成员名单里的 Bot 实例对非成员不可见，放出来只会是一屏「未找到该 Bot 实例」 | Desktop |
 | POST | `/api/pm/projects` | 新建项目 | Desktop |
 | GET | `/api/pm/projects/:id` | 项目详情 | Desktop |
 | PATCH | `/api/pm/projects/:id` | 编辑项目（标题/描述） | Desktop |
