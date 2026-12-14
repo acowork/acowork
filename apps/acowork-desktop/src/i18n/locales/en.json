@@ -373,6 +373,8 @@
     "selectReasoningEffort": "Reasoning effort",
     "startAgent": "Start Bot",
     "startingAgent": "Starting {{name}}…",
+    "configureModel": "Configure model",
+    "configureModelTip": "No model provider is configured. Opens Settings → Providers so you can add an API key.",
     "llmNotConfigured": "No LLM provider configured. Please add an API key in Harness → Providers.",
     "llmSyncing": "Syncing LLM configuration…",
     "thinking": "Thinking...",

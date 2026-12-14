@@ -367,6 +367,8 @@
     "readOnlySessionPlaceholder": "読み取り専用セッション — 他のアカウントが共有",
     "startAgent": "Start Bot",
     "startingAgent": "{{name}} を起動しています…",
+    "configureModel": "モデルを設定",
+    "configureModelTip": "モデルプロバイダーが未設定です。「設定 → プロバイダー」で API キーを追加してください。",
     "llmNotConfigured": "LLM プロバイダーが設定されていません。Harness → Providers で API キーを追加してください。",
     "llmSyncing": "LLM 構成を同期中…",
     "thinking": "思考中...",

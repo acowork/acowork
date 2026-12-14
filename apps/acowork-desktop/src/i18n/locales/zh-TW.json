@@ -364,6 +364,8 @@
     "selectReasoningEffort": "思考深度",
     "startAgent": "啟動 Bot",
     "startingAgent": "正在啟動 {{name}}…",
+    "configureModel": "設定模型",
+    "configureModelTip": "尚未設定模型服務商。點擊開啟「設定 → 模型服務商」新增 API 金鑰。",
     "llmNotConfigured": "未設定 LLM 服務商。請在 Harness → 模型服務商 中新增 API 金鑰。",
     "llmSyncing": "正在同步 LLM 設定…",
     "thinking": "正在思考...",

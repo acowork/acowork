@@ -364,6 +364,8 @@
     "selectReasoningEffort": "思考深度",
     "startAgent": "Bot 시작",
     "startingAgent": "{{name}} 시작 중…",
+    "configureModel": "모델 설정",
+    "configureModelTip": "모델 공급자가 설정되지 않았습니다. 설정 → 공급자에서 API 키를 추가하세요.",
     "llmNotConfigured": "LLM 공급자가 설정되지 않았습니다. Harness → Providers에서 API 키를 추가하세요.",
     "llmSyncing": "LLM 구성 동기화 중…",
     "thinking": "생각 중...",
