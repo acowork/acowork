@@ -1,13 +1,15 @@
 #!/usr/bin/env node
-// Release assets that are not Tauri installers: the per-OS/arch core bundle
-// (for remote Gateway / Node machines, which have no installer) and the
-// `latest.json` the Desktop updater reads.
+// Everything about a release that is decided by the platform: the installer
+// names, the per-OS/arch core bundle (for remote Gateway / Node machines, which
+// have no installer) and the `latest.json` the Desktop updater reads.
 //
-// Why one script with three modes instead of three scripts: the platform key
-// (`windows-x86_64`, `darwin-aarch64`, ...) is the one piece of knowledge all
-// three need, and a second copy of it is how a release ends up with a package
+// Why one script with four modes instead of four scripts: the platform key
+// (`windows-x86_64`, `darwin-aarch64`, ...) is the one piece of knowledge all of
+// them need, and a second copy of it is how a release ends up with a package
 // nobody can download. Tauri accepts no other key spelling.
 //
+//   rename   — give every collected installer a platform-prefixed name, so the
+//              release page says which OS an artifact is for
 //   core     — tar.gz the staged sidecars (release job, after `package_desktop_*`)
 //   fragment — one `latest-fragment-<platform>.json` per updater `.sig` (.sig
 //              content, not its URL — the single most common mistake)
@@ -39,11 +41,71 @@ const REQUIRED = [
 
 // Tauri's updater target names. Anything else and the platform is silently
 // ignored by the client, which looks exactly like "no update available".
+//
+// `ACOWORK_PLATFORM` overrides the detected key. The release matrix runs one job
+// per OS, so CI never needs it; it exists so a developer can replay another
+// platform's artifact set on their own machine (`ACOWORK_PLATFORM=darwin-aarch64
+// node dev/common/release_assets.mjs rename`) instead of discovering a broken
+// name mapping in a 40-minute release run.
 function platformKey() {
+  const override = process.env.ACOWORK_PLATFORM;
+  if (override) {
+    if (!/^(windows|darwin|linux)-(x86_64|aarch64)$/.test(override)) {
+      throw new Error(`ACOWORK_PLATFORM must look like darwin-aarch64, got ${override}`);
+    }
+    return override;
+  }
   const os = { win32: 'windows', darwin: 'darwin', linux: 'linux' }[process.platform];
   const arch = { x64: 'x86_64', arm64: 'aarch64' }[process.arch];
   if (!os || !arch) throw new Error(`unsupported platform ${process.platform}/${process.arch}`);
   return `${os}-${arch}`;
+}
+
+/// Tauri names an installer after the product and its own arch spelling, which
+/// is how a release page ends up with `ACowork_0.1.3_x64-setup.exe`,
+/// `ACowork_0.1.3_aarch64.dmg`, `ACowork_0.1.3_amd64.AppImage` and a bare
+/// `ACowork.app.tar.gz` side by side: three different arch spellings, one of
+/// them absent, and nothing that says which OS a file is for. The updater does
+/// not read these names (it reads `latest.json`), so the shape is ours to pick.
+///
+/// Order matters: `-setup.exe` before any bare `.exe`, `.app.tar.gz` before
+/// `.tar.gz`. The suffix is kept verbatim — it *is* the artifact kind, dots and
+/// case included, which is what keeps `.AppImage` and `.app.tar.gz` still
+/// recognisable to `UPDATER_TARGET` below after the rename.
+const INSTALLER_SUFFIX = ['-setup.exe', '.msi', '.dmg', '.app.tar.gz', '.AppImage', '.deb', '.rpm'];
+
+/// `acowork-desktop-0.1.4-windows-x86_64-setup.exe` — product, version,
+/// platform key, artifact kind. The platform key is the same string as the
+/// `latest.json` platform entry, so the file name and the manifest cannot drift.
+function desktopName(version, key, suffix) {
+  return `acowork-desktop-${version}-${key}${suffix}`;
+}
+
+function rename() {
+  const key = platformKey();
+  const version = fs.readFileSync('VERSION', 'utf8').trim();
+  if (!fs.existsSync(OUT)) throw new Error(`${OUT} missing — nothing was downloaded`);
+  let renamed = 0;
+  for (const name of fs.readdirSync(OUT)) {
+    // A `.sig` travels with its artifact and is renamed in the same step.
+    if (name.endsWith('.sig')) continue;
+    const suffix = INSTALLER_SUFFIX.find((s) => name.endsWith(s));
+    if (!suffix) continue;
+    const target = desktopName(version, key, suffix);
+    if (name === target) continue; // idempotent: an already-renamed artifact
+    if (fs.existsSync(path.join(OUT, target))) {
+      // Two bundle dirs with the same artifact (the packaging script copies
+      // sidecars into both) — identical content, so dropping the duplicate is
+      // right; a *different* artifact mapping onto one name is a bug.
+      throw new Error(`refusing to overwrite ${target} while renaming ${name}`);
+    }
+    fs.renameSync(path.join(OUT, name), path.join(OUT, target));
+    const sig = `${name}.sig`;
+    if (fs.existsSync(path.join(OUT, sig))) fs.renameSync(path.join(OUT, sig), path.join(OUT, `${target}.sig`));
+    console.log(`rename: ${name} -> ${target}`);
+    renamed += 1;
+  }
+  console.log(`renamed ${renamed} installer(s) for ${key} ${version}`);
 }
 
 function core() {
@@ -147,10 +209,11 @@ function merge() {
 }
 
 const mode = process.argv[2];
-if (mode === 'core') core();
+if (mode === 'rename') rename();
+else if (mode === 'core') core();
 else if (mode === 'fragment') fragment();
 else if (mode === 'merge') merge();
 else {
-  console.error('usage: release_assets.mjs core|fragment|merge');
+  console.error('usage: release_assets.mjs rename|core|fragment|merge');
   process.exit(2);
 }

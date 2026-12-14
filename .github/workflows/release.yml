@@ -217,6 +217,17 @@ jobs:
           done
           ls -lh release-assets
 
+      # Tauri names an installer after the product and its own arch spelling, so
+      # the release page had `ACowork_0.1.3_x64-setup.exe`,
+      # `ACowork_0.1.3_aarch64.dmg` and a bare `ACowork.app.tar.gz` side by side
+      # - three arch spellings, one of them missing, and nothing naming the OS.
+      # Renaming must happen BEFORE the fragment step: the fragment writes the
+      # artifact's file name into `latest.json`'s `url` (the same variable), so
+      # a later rename would 404 every updater.
+      - name: Name installers by platform
+        shell: bash
+        run: node dev/common/release_assets.mjs rename
+
       # Two artifacts the installers cannot provide: the per-OS/arch core bundle
       # (a remote Gateway / Node machine has no installer to run) and this
       # platform's entry for the updater manifest. Both are named from

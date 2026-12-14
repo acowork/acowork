@@ -19,6 +19,32 @@ Commit subjects are English, `<type>(<scope>): <summary>` — see
 
 ## [0.1.4]
 
+### Release artifacts are named after their platform
+
+The `v0.1.3` release page carried `ACowork_0.1.3_x64-setup.exe`,
+`ACowork_0.1.3_x64_en-US.msi`, `ACowork_0.1.3_aarch64.dmg`,
+`ACowork_0.1.3_amd64.AppImage`, `ACowork_0.1.3_amd64.deb`,
+`ACowork-0.1.3-1.x86_64.rpm` and an unversioned `ACowork.app.tar.gz` next to each
+other: three different arch spellings (`x64` / `aarch64` / `amd64`), one file
+with no version or arch at all, and nothing saying which OS any of them runs on.
+That is Tauri's own naming, and nothing in the pipeline had a reason to change
+it.
+
+`dev/common/release_assets.mjs` gained a `rename` mode that runs in the build job
+before the updater fragment is written:
+`acowork-desktop-0.1.4-windows-x86_64-setup.exe`,
+`acowork-desktop-0.1.4-windows-x86_64.msi`,
+`acowork-desktop-0.1.4-darwin-aarch64.dmg`,
+`acowork-desktop-0.1.4-darwin-aarch64.app.tar.gz`,
+`acowork-desktop-0.1.4-linux-x86_64.AppImage` / `.deb` / `.rpm`, each `.sig`
+beside it. The platform key is the same string `latest.json` uses, so a name and
+its manifest entry cannot drift — the fragment step reads the file name *after*
+the rename, so the updater's `url` follows automatically. `acowork-core-<os>-<arch>.tar.gz`
+was already platform-named and is unchanged.
+
+The updater reads only `latest.json`, so installed clients see nothing different
+except a different download URL.
+
 ### Upgrading now updates the bundled agents
 
 `v0.1.3` shipped `com.acowork.senior-engineer.bot` 1.3.6 while the Hub already
