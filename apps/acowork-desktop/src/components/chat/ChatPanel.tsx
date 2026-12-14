@@ -3353,9 +3353,17 @@ export function ModelMenu({
     if (!open) return;
     const handler = (e: MouseEvent) => {
       const target = e.target as Node;
-      // The panel is portalled out of the trigger wrapper, so it has to be
-      // checked separately — otherwise every click inside the menu closes it.
-      if (internalRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      // The panel AND the account fly-out are portalled out of the trigger
+      // wrapper (the fly-out is a sibling of the panel, not a child), so both
+      // have to be checked separately — otherwise every click inside the menu
+      // closes it, and the account pick is swallowed by the mousedown that
+      // starts it.
+      if (
+        internalRef.current?.contains(target) ||
+        panelRef.current?.contains(target) ||
+        flyoutRef.current?.contains(target)
+      )
+        return;
       closeMenu();
     };
     document.addEventListener("mousedown", handler);
