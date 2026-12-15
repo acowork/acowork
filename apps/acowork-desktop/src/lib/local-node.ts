@@ -18,6 +18,9 @@ export interface LocalNodeStatus {
   enrolled: boolean;
   /** A node process for this machine's identity is alive. */
   running: boolean;
+  /** This machine's node id (`identity.json`), `null` before first enroll.
+   *  The session bootstrap claims it (ADR-087 D7). */
+  node_id?: string | null;
 }
 
 export interface CreateLocalNodeResult {

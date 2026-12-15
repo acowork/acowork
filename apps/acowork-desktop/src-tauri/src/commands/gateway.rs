@@ -1218,13 +1218,15 @@ pub async fn create_local_node(
 }
 
 /// ADR-087 follow-up: read-only local-node state for the Desktop launch
-/// prompt (`LocalNodeLaunchPrompt`).
+/// prompt (`LocalNodeLaunchPrompt`) and the session bootstrap.
 ///
 /// `enrolled` — this machine has an identity bound to an account
 /// (`identity.json` carries a `node_token`). `running` — a node process
 /// for this machine's identity is alive (proxy `/health` or Gateway
-/// node-list reconciliation). Deliberately does NOT touch the bundled
-/// binary: the banner needs the state before any spawn decision.
+/// node-list reconciliation). `node_id` — this machine's routing key, the
+/// id the session bootstrap claims (ADR-087 D7). Deliberately does NOT
+/// touch the bundled binary: the banner needs the state before any spawn
+/// decision.
 #[tauri::command]
 pub async fn local_node_status(
     state: tauri::State<'_, AppState>,
@@ -1234,7 +1236,10 @@ pub async fn local_node_status(
     let client = state.gateway.read().await;
     let base_url = client.base_url().to_string();
     let running = local_node_running(&client, &base_url, local_node_id.as_deref()).await;
-    Ok(serde_json::json!({ "enrolled": enrolled, "running": running }))
+    // `node_id` is what the session bootstrap claims (ADR-087 D7): the
+    // Gateway spawns this node before anyone signs in, so it enrolls
+    // ownerless and stays admin-only until an account takes it.
+    Ok(serde_json::json!({ "enrolled": enrolled, "running": running, "node_id": local_node_id }))
 }
 
 /// One-shot health probe used inside `spawn_gateway` to detect a Gateway

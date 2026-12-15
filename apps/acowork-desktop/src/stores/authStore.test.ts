@@ -13,6 +13,11 @@ vi.mock("../lib/config", () => ({ getGatewayUrl: () => "http://gw.test" }));
 vi.mock("../lib/logger", () => ({
   log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
 }));
+// `claimLocalNode` reads this machine's node id through the Tauri IPC
+// adapter; the default (`node_id: null`) keeps every other test from
+// firing a claim request.
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 
 import { useAuthStore } from "./authStore";
 import { __resetForTests, adopt, current } from "../lib/session/tokens";
@@ -55,6 +60,8 @@ function stubFetch(routes: Record<string, () => Response>) {
 beforeEach(() => {
   localStorage.clear();
   __resetForTests();
+  invokeMock.mockReset();
+  invokeMock.mockResolvedValue({ enrolled: true, running: true, node_id: null });
   useAuthStore.setState({
     accountState: "unknown",
     status: "unknown",
@@ -380,5 +387,55 @@ describe("authStore.onGatewayUrlChanged", () => {
       .onGatewayUrlChanged("http://new-gw:19876", "http://old-gw:19876");
 
     expect(useAuthStore.getState().status).toBe("logged_out");
+  });
+});
+
+// ADR-087 D7: the Gateway spawns this machine's node before anyone signs
+// in, so it enrolls ownerless — and an ownerless node is admin-only, i.e.
+// invisible to every other account. The session bootstrap claims it for
+// whoever signs in first.
+describe("authStore claims the ownerless local node on session bootstrap", () => {
+  const pair = () =>
+    json({ access_token: "at", refresh_token: "rt", token_type: "Bearer", expires_in: 900 });
+
+  it("claims this machine's node before the session is announced", async () => {
+    invokeMock.mockResolvedValue({ enrolled: true, running: true, node_id: "local-1" });
+    const fetchSpy = stubFetch({
+      "/api/auth/login": pair,
+      "/api/auth/me": () => json(acct),
+      "/api/nodes/local-1/claim": () => json({ owner_user_id: "u-1" }),
+    });
+
+    await useAuthStore.getState().login("alice", "pw");
+
+    // Ordering is the contract: the claim must land before the shell
+    // mounts and fetches the node list, or the node stays invisible.
+    const urls = fetchSpy.mock.calls.map(([u]) => String(u));
+    const claimAt = urls.findIndex((u) => u.includes("/api/nodes/local-1/claim"));
+    const meAt = urls.findIndex((u) => u.includes("/api/auth/me"));
+    expect(claimAt).toBeGreaterThanOrEqual(0);
+    expect(claimAt).toBeLessThan(meAt);
+  });
+
+  it("swallows the 409 an already-owned node answers", async () => {
+    invokeMock.mockResolvedValue({ enrolled: true, running: true, node_id: "local-1" });
+    stubFetch({
+      "/api/auth/login": pair,
+      "/api/auth/me": () => json(acct),
+      "/api/nodes/local-1/claim": () => json({ error: "node already has an owner" }, 409),
+    });
+
+    await expect(useAuthStore.getState().login("alice", "pw")).resolves.toBeUndefined();
+  });
+
+  it("does nothing when this machine has no node identity yet", async () => {
+    const fetchSpy = stubFetch({
+      "/api/auth/login": pair,
+      "/api/auth/me": () => json(acct),
+    });
+
+    await useAuthStore.getState().login("alice", "pw");
+
+    expect(fetchSpy.mock.calls.some(([u]) => String(u).includes("/claim"))).toBe(false);
   });
 });

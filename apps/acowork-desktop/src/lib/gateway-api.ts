@@ -1224,6 +1224,28 @@ export const patchNodeOwner = (id: string, ownerUserId: string | null) =>
   patchPermissions("nodes", id, "owner", { owner_user_id: ownerUserId });
 
 /**
+ * `POST /api/nodes/{id}/claim` — take ownership of an ownerless node
+ * (ADR-087 D7). Any logged-in user may claim the Gateway's own-machine
+ * node; only admins may claim a remote one; an already-owned node answers
+ * 409.
+ *
+ * This is the "first login claims the local node" path. The Gateway spawns
+ * the local node before anyone has signed in, so it enrolls ownerless —
+ * and an ownerless node is admin-only, i.e. invisible to every other
+ * account. The session bootstrap awaits this before announcing the
+ * session, so 409 (already claimed) and 404 (remote Gateway, no such
+ * local node) are both ordinary outcomes rather than errors.
+ */
+export const claimNode = async (id: string): Promise<void> => {
+  const resp = await fetch(`${getGatewayUrl()}/api/nodes/${encodeURIComponent(id)}/claim`, {
+    method: "POST",
+  });
+  if (!resp.ok) {
+    throw await httpApiError(resp);
+  }
+};
+
+/**
  * `PATCH /api/nodes/{id}` — change a node's DISPLAY name (ADR-075 D4).
  *
  * Only `node_name` moves: `node_id` is a UUID routing key and is never
