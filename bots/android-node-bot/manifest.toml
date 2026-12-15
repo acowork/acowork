@@ -2,7 +2,7 @@
 # The phone-side agent for ACowork on Android: remote phone control — observe the screen, act on it, manage apps, capture media and sensor data, and talk to BLE/USB peripherals. Everything it produces goes back to the chat, because the user is not holding the phone.
 
 agent_id = "com.acowork.android-node"
-version = "0.1.11"
+version = "0.1.12"
 name = "AndroidNode"
 role = "Phone Remote Operator"
 description = "Operates an Android phone on the user's behalf from a distance: screen observation and automation, app install and launch, media and sensor capture, location, speech, clipboard, notifications, and BLE/USB peripherals. All results are delivered through chat."
@@ -149,22 +149,22 @@ name = "load_skill"
 [llm]
 temperature = 0.3
 max_tokens = 32768
-context_window = 200000
+context_window = 232000
 
 [llm.routing]
 strategy = "quality_priority"
 fallback_order = ["claude", "openai"]
 
 [llm.budget]
-max_output_tokens = 8192
+max_output_tokens = 32000
 exceeded_action = "warn"
 
 # Behaviour defaults for agent_config.json.
 [config]
 temperature = 0.3
-context_window = 160000
-max_output_tokens = 8192
-max_iterations = 60
+context_window = 232000
+max_output_tokens = 32000
+max_iterations = 500
 
 # The five android skills are the agent's procedure library; the model must
 # see they exist to route a "connect this sensor to the phone" request into

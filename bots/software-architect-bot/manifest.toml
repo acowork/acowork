@@ -2,7 +2,7 @@
 # A principal-level architect for system design, architecture review, technical planning, and risk assessment.
 
 agent_id = "com.acowork.software-architect"
-version = "1.2.7"
+version = "1.2.8"
 name = "Architect"
 role = "Software Architect"
 description = "A principal-level software architect skilled in requirements analysis, system design, architecture review, module boundaries, interface contracts, scalability, security, and technical planning."
@@ -97,14 +97,14 @@ name = "load_skill"
 [llm]
 temperature = 0.25
 max_tokens = 32768
-context_window = 200000
+context_window = 232000
 
 [llm.routing]
 strategy = "quality_priority"
 fallback_order = ["claude", "openai"]
 
 [llm.budget]
-max_output_tokens = 8192
+max_output_tokens = 32000
 exceeded_action = "warn"
 
 
@@ -112,9 +112,9 @@ exceeded_action = "warn"
 # has not set; never overwrites a user value.
 [config]
 temperature = 0.4
-context_window = 200000
-max_output_tokens = 8192
-max_iterations = 40
+context_window = 232000
+max_output_tokens = 32000
+max_iterations = 500
 
 [memory]
 enabled = true
