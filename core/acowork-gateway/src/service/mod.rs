@@ -42,6 +42,9 @@ pub use vault::VaultService;
 pub mod mqtt_control {
     pub use crate::middleware::domain::mqtt_control::*;
 }
+pub mod hosted_app {
+    pub use crate::middleware::domain::hosted_app::*;
+}
 
 // Common mechanisms the edge still needs (rate / caches / stores). Kept under
 // `service` so adapters never name `middleware::common` for business wiring.

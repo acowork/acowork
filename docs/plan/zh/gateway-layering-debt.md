@@ -33,10 +33,11 @@
 - **现状**：仍在 `adapter/handlers`，经 `service` 碰 vault/budget 等，但 DTO 偏协议形
 - **建议方向**：并入对应 service 或拆薄壳
 
-### G-006 — `adapter/app` 仍混 domain（hosted-app）
+### G-006 — Hosted-app 尚无 AppFrameworkService trait
 
-- **现状**：ADR-116 `app/` 整包在 `adapter/`（registry/supervisor + axum）
-- **建议方向**：HTTP 留 adapter；registry/supervisor/install → domain + AppFrameworkService
+- **现状**：registry/supervisor/install/install_jobs 已在 `middleware/domain/hosted_app`；HTTP/ticket 留 adapter
+- **为何别扭**：adapter 仍经 `crate::app::*` re-export 调 domain，无 DI trait
+- **建议方向**：补 `AppFrameworkService` 覆盖 install/start/stop/status
 
 ---
 
@@ -57,3 +58,5 @@
 ### G-013 — S2：adapter 业务 import 改经 `crate::service::*`；红线禁止 domain 直调
 
 ### G-014 — VaultService / CronService trait + AppState 槽位；HTTP vault/cron 经 DI
+
+### G-015 — hosted-app registry/supervisor/install → `middleware/domain/hosted_app`

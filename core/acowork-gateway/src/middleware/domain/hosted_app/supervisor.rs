@@ -19,7 +19,7 @@ use tokio::time::sleep;
 use acowork_core::health::supervisor_defaults;
 use acowork_core::supervisor::{RestartHistory, backoff_with_jitter};
 
-use crate::app::registry::{resolve_app_binary, AppProcessState};
+use super::registry::{resolve_app_binary, AppProcessState};
 use crate::startup::state::GatewayState;
 
 pub type SharedState = Arc<RwLock<GatewayState>>;
