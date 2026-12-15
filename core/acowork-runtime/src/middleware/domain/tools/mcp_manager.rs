@@ -13,7 +13,7 @@ use acowork_mcp::client::McpRegistry;
 use acowork_mcp::wrapper::McpToolWrapper;
 use indexmap::IndexMap;
 
-use crate::middleware::domain::agent_config::{AgentMcpToolsConfig, McpToolDescriptor, tool_enabled_in};
+use crate::middleware::domain::agent::agent_config::{AgentMcpToolsConfig, McpToolDescriptor, tool_enabled_in};
 
 /// Re-export from acowork-mcp so SessionManager can reference it.
 pub use acowork_mcp::client::McpConnectionFailure;
@@ -24,11 +24,11 @@ pub use acowork_mcp::client::McpConnectionFailure;
 /// Passes overlap (the startup pass is still handshaking when the MQTT
 /// catalogue triggers a hot-reload pass), and results come back over one
 /// channel with no ordering guarantee, so `id` — issued when the pass *starts*
-/// by [`crate::middleware::domain::mcp_retry::next_pass_id`] — is what lets the consumer drop a
+/// by [`crate::middleware::domain::tools::mcp::mcp_retry::next_pass_id`] — is what lets the consumer drop a
 /// stale result instead of letting it overwrite newer state. See
-/// [`crate::middleware::domain::mcp_retry::RetrySupervisor::admit`].
+/// [`crate::middleware::domain::tools::mcp::mcp_retry::RetrySupervisor::admit`].
 pub struct McpPass {
-    pub id: crate::middleware::domain::mcp_retry::PassId,
+    pub id: crate::middleware::domain::tools::mcp::mcp_retry::PassId,
     pub registry: Arc<McpRegistry>,
     pub wrappers: Vec<McpToolWrapper>,
     pub specs: Vec<(String, serde_json::Value)>,
@@ -197,7 +197,7 @@ pub fn reconcile_and_persist_mcp_tools(
     registry: &McpRegistry,
 ) -> AgentMcpToolsConfig {
     let server_tools = collect_server_tools_from_registry(registry);
-    let persisted = crate::middleware::domain::agent_config::load_agent_mcp_tools_config(work_dir)
+    let persisted = crate::middleware::domain::agent::agent_config::load_agent_mcp_tools_config(work_dir)
         .unwrap_or_else(|e| {
             tracing::warn!(error = %e, "reconcile: failed to load persisted");
             None
@@ -206,7 +206,7 @@ pub fn reconcile_and_persist_mcp_tools(
     // ADR-104: the default-enabled subset per server comes from the
     // package's `[[mcp_servers]].tools` whitelist, projected into
     // `agent_mcp.json`'s `recommended` list at startup.
-    let recommended_tools = crate::middleware::domain::agent_config::load_agent_mcp_config(work_dir)
+    let recommended_tools = crate::middleware::domain::agent::agent_config::load_agent_mcp_config(work_dir)
         .unwrap_or_else(|e| {
             tracing::warn!(error = %e, "reconcile: failed to load agent_mcp.json");
             None
@@ -214,8 +214,8 @@ pub fn reconcile_and_persist_mcp_tools(
         .map(|cfg| cfg.recommended_tools_map())
         .unwrap_or_default();
     let merged =
-        crate::middleware::domain::agent_config::merge_mcp_tools_config(&persisted, &server_tools, &recommended_tools);
-    if let Err(e) = crate::middleware::domain::agent_config::save_agent_mcp_tools_config(work_dir, &merged) {
+        crate::middleware::domain::agent::agent_config::merge_mcp_tools_config(&persisted, &server_tools, &recommended_tools);
+    if let Err(e) = crate::middleware::domain::agent::agent_config::save_agent_mcp_tools_config(work_dir, &merged) {
         tracing::warn!(
             error = %e,
             "reconcile: failed to persist merged config; using in-memory copy"
@@ -296,7 +296,7 @@ fn resolve_node_token_template(
     // so leaking it to a user-chosen URL is privilege escalation.
     // Matching on name AND url also defeats a `local` entry shadowing a
     // catalog name with a different endpoint.
-    let catalog: Vec<McpServerConfigDef> = crate::middleware::domain::agent_config::load_agent_mcp_config(work_dir)
+    let catalog: Vec<McpServerConfigDef> = crate::middleware::domain::agent::agent_config::load_agent_mcp_config(work_dir)
         .ok()
         .flatten()
         .map(|c| c.catalog)
@@ -343,11 +343,11 @@ pub async fn connect_mcp_with_reconcile_and_filter(
     // Identity is taken *before* the I/O so it orders the pass by when it
     // started: a pass launched at a later instant carries the newer id, which
     // is what makes a stale result droppable.
-    let id = crate::middleware::domain::mcp_retry::next_pass_id();
+    let id = crate::middleware::domain::tools::mcp::mcp_retry::next_pass_id();
     let configs = resolve_node_token_template(work_dir, configs, node_token);
     // Report the pass as in flight before the I/O: a handshake that hangs for
     // seconds is a state the Tools panel must be able to name.
-    crate::middleware::domain::mcp_status::begin_attempt(&configs);
+    crate::middleware::domain::tools::mcp::mcp_status::begin_attempt(&configs);
     let (registry, failures) = McpRegistry::connect_all(&configs)
         .await
         .expect("connect_all is non-fatal and should never fail");
@@ -393,7 +393,7 @@ pub async fn connect_mcp_with_reconcile_and_filter(
     // all pass through here.
     // Recorded with this pass's id: a late result from an older pass must not
     // overwrite what a newer one already reported (see `mcp_status`).
-    let outcome_applied = crate::middleware::domain::mcp_status::record_outcome(&configs, &failures, id);
+    let outcome_applied = crate::middleware::domain::tools::mcp::mcp_status::record_outcome(&configs, &failures, id);
 
     tracing::info!(
         pass_id = id,
@@ -417,7 +417,7 @@ pub async fn connect_mcp_with_reconcile_and_filter(
 #[cfg(test)]
 mod filter_tests {
     use super::*;
-    use crate::middleware::domain::agent_config::AgentMcpToolItem;
+    use crate::middleware::domain::agent::agent_config::AgentMcpToolItem;
     use acowork_core::protocol::McpTransportDef;
 
     #[test]
@@ -491,14 +491,14 @@ mod filter_tests {
     /// the MQTT handler writes when it persists `acowork/global/mcps`.
     fn work_dir_with_catalog(catalog: Vec<McpServerConfigDef>) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cfg = crate::middleware::domain::agent_config::AgentMcpConfig {
+        let cfg = crate::middleware::domain::agent::agent_config::AgentMcpConfig {
             catalog,
             local: vec![],
             active_names: None,
             recommended: Vec::new(),
             dismissed: Vec::new(),
         };
-        crate::middleware::domain::agent_config::save_agent_mcp_config(dir.path(), &cfg).expect("save catalog");
+        crate::middleware::domain::agent::agent_config::save_agent_mcp_config(dir.path(), &cfg).expect("save catalog");
         dir
     }
 

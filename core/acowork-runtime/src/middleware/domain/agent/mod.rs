@@ -1,9 +1,14 @@
 //! Agent module
 
 pub mod agent_core;
+pub mod agent_config;
+pub mod agent_config_impl;
+pub mod agent_status_impl;
+pub mod agent_tools_impl;
 pub mod artifact_facts;
 pub mod attachment_to_document;
 pub mod attachment_to_image;
+pub mod avatar_config_impl;
 pub mod bootstrap_autobio;
 pub mod budget_guard;
 pub mod chat_router;
@@ -42,3 +47,4 @@ pub mod session_core;
 pub mod session_state;
 pub mod turn_deliverables;
 pub mod doc_deliverables;
+pub mod working_stats_impl;

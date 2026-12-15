@@ -12,7 +12,11 @@
 //! watcher only hooks into their call sites (see ADR-058 §3.6).
 
 pub mod fs_watcher;
+pub mod git_query_impl;
 pub mod watcher_set;
+pub mod workspace_mutation_impl;
+pub mod workspace_query_impl;
+pub mod workspace_watch_impl;
 
 pub use fs_watcher::{WorkspaceFsEventSink, WorkspaceFsWatcher, WorkspaceFsWatcherError};
 pub use watcher_set::{SharedWorkspaceWatcherSet, WorkspaceWatcherSet};

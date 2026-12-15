@@ -531,7 +531,7 @@ pub fn compute_skill_instructions_payload(
     let manifest = crate::middleware::domain::package::loader::load_manifest(layers.package_dir())
         .map_err(|e| format!("manifest load failed: {e}"))?;
     let skill_mode =
-        crate::middleware::domain::skill_catalog_impl::resolve_skill_mode(&manifest, &layers.work_dir().to_string_lossy());
+        crate::middleware::domain::skills::skill_catalog_impl::resolve_skill_mode(&manifest, &layers.work_dir().to_string_lossy());
     let prompt_parts = build_system_prompt_with_mode(layers, skill_mode)
         .map_err(|e| format!("prompt build failed: {e}"))?;
     Ok(prompt_parts.skills_summary)

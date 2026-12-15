@@ -151,7 +151,7 @@ pub enum SessionMessage {
     /// Refreshes `AgentCore.all_tools` so LLM injection picks up
     /// toggled tools.
     UpdateBuiltinTools {
-        entries: Vec<crate::middleware::domain::agent_config::AgentToolEntry>,
+        entries: Vec<crate::middleware::domain::agent::agent_config::AgentToolEntry>,
     },
     /// Per-session tool narrowing changed (`PUT /sessions/{sid}/tool-policy`).
     ///
@@ -1319,7 +1319,7 @@ impl SessionTask {
                         .conversation
                         .as_ref()
                         .and_then(|conv| {
-                            crate::middleware::domain::rounds::fold_or_rebuild(
+                            crate::middleware::domain::conversation::rounds::fold_or_rebuild(
                                 conv.rounds_index_path(),
                                 conv.session_path(),
                             )
@@ -2692,7 +2692,7 @@ fn rebuild_context_tool_definitions(
 ) {
     let new_tool_definitions: Vec<serde_json::Value> = builtin_tools
         .iter()
-        .filter(|e| e.enabled || crate::middleware::domain::agent_config::is_protected_tool(&e.name()))
+        .filter(|e| e.enabled || crate::middleware::domain::agent::agent_config::is_protected_tool(&e.name()))
         .map(|e| {
             let spec = e.tool.spec();
             serde_json::to_value(&spec).unwrap_or_default()
@@ -2728,7 +2728,7 @@ fn rebuild_context_tool_definitions(
 fn apply_builtin_tools_update(
     core: &mut AgentCore,
     context_builder: &mut ContextBuilder,
-    entries: Vec<crate::middleware::domain::agent_config::AgentToolEntry>,
+    entries: Vec<crate::middleware::domain::agent::agent_config::AgentToolEntry>,
 ) {
     // Re-resolve through the shared policy (the empty patch drops
     // unregistered slots, so this stays correct even if the incoming

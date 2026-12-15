@@ -151,6 +151,27 @@ describe("ComposerPlusMenu", () => {
     expect(screen.queryByText("chatPanel.plusAttachments")).toBeNull();
   });
 
+  it("scope=message keeps only the content rows", () => {
+    stubFetch();
+    render(
+      <ComposerPlusMenu
+        scope="message"
+        readOnly={false}
+        onPickAttachments={vi.fn()}
+        onPickScreenshot={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText("chatPanel.plusMenu"));
+    // A group turn carries no execution config: no layer to switch, so no row
+    // that would pretend there is one.
+    expect(screen.queryByText("chatPanel.plusSkills")).toBeNull();
+    expect(screen.queryByText("chatPanel.plusMcp")).toBeNull();
+    expect(screen.queryByText("chatPanel.plusBuiltinTools")).toBeNull();
+    expect(screen.queryByText("agentSetup.shellCommandApproval")).toBeNull();
+    expect(screen.getByText("chatPanel.plusAttachments")).toBeTruthy();
+    expect(screen.getByText("chatPanel.plusScreenshot")).toBeTruthy();
+  });
+
   it("offers the new-session row only when the caller supplies it", () => {
     stubFetch();
     renderMenu();

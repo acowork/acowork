@@ -1431,6 +1431,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                             showChatPane();
                             selectAgent(id);
                           }}
+                          // The strip is the same list in a denser form, so it
+                          // gets the same menu as the full row (the node
+                          // group's): one agent menu, one set of items, no
+                          // second copy to drift.
+                          onContextMenu={(e) => handleContextMenu(e, id)}
                           className="relative inline-flex shrink-0 items-center justify-center rounded-full"
                         >
                           {/* Working = the avatar turns. `motion-reduce` keeps it

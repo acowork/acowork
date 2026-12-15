@@ -24,7 +24,10 @@
 //! `MemoryQuery` fields — a data flow, not a dependency edge.
 
 pub mod analyzer;
+pub mod global_search_impl;
 pub mod policy;
+pub mod rag_query_impl;
+pub mod search_summary_impl;
 
 pub use analyzer::{AnalyzerConfig, AnalyzerMode, CjkStrategy, DualQuery, analyze};
 pub use policy::SearchPolicyConfig;

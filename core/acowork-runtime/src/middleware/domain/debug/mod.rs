@@ -26,6 +26,8 @@ use tokio::sync::Notify;
 use crate::middleware::domain::debug::controller::DebugController;
 
 pub mod controller;
+pub mod debug_mode_impl;
+pub mod debug_service_impl;
 pub mod events;
 pub mod handlers;
 pub mod observer;

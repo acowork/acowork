@@ -11,6 +11,7 @@
 
 pub mod merged;
 pub mod parser;
+pub mod skill_catalog_impl;
 
 pub use merged::{MergedSkillRegistry, SkillLayers, SkillOrigin, load_merged};
 pub use parser::{

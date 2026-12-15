@@ -44,8 +44,8 @@ use std::sync::{Mutex, OnceLock};
 use acowork_core::process::OutputStream;
 use acowork_core::protocol::{McpServerConfigDef, McpTransportDef};
 
-use crate::middleware::domain::agent_config;
-use crate::middleware::domain::mcp_notify::McpNotifyRef;
+use crate::middleware::domain::agent::agent_config;
+use crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef;
 
 /// One entry in the ensure registry.
 #[derive(Debug, Clone, serde::Serialize)]

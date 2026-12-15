@@ -966,7 +966,7 @@ impl AgentLoop {
                 .filter(|s| !s.is_empty());
             let round_id = match (continuing, conv.active_round_id(), inbound) {
                 (true, Some(id), _) => Some(id),
-                (_, _, Some(raw)) => Some(crate::middleware::domain::rounds::mint_round_id(raw)),
+                (_, _, Some(raw)) => Some(crate::middleware::domain::conversation::rounds::mint_round_id(raw)),
                 // A turn with no inbound id and no round to continue has nothing
                 // to be named after. `mint_round_id` would fall back to a random
                 // UUID; a round nobody can re-address (and no chat row can ever
@@ -1374,7 +1374,7 @@ impl AgentLoop {
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(crate::middleware::domain::rounds::round_id_of)
+                    .map(crate::middleware::domain::conversation::rounds::round_id_of)
             }) {
                 Some(id) => {
                     self.open_round(&id).await?;
@@ -1702,7 +1702,7 @@ impl AgentLoop {
                     // budget and would silently cap LLM output for Chinese
                     // sessions, leaving our display truncation with a
                     // half-sentence title.
-                    match crate::middleware::domain::episode_distill::compact_session_title_with_llm(
+                    match crate::middleware::domain::memory::episode_distill::compact_session_title_with_llm(
                         &prompt,
                         provider.as_ref(),
                         &title_model,
@@ -3440,11 +3440,11 @@ mod tests {
     fn round_record(
         conv: &crate::middleware::domain::conversation::ConversationSession,
         round_id: &str,
-        until: impl Fn(&crate::middleware::domain::rounds::RoundRecord) -> bool,
-    ) -> crate::middleware::domain::rounds::RoundRecord {
+        until: impl Fn(&crate::middleware::domain::conversation::rounds::RoundRecord) -> bool,
+    ) -> crate::middleware::domain::conversation::rounds::RoundRecord {
         let path = conv.rounds_index_path().to_path_buf();
         for _ in 0..100 {
-            if let Ok(Some(rec)) = crate::middleware::domain::rounds::read_record(&path, round_id)
+            if let Ok(Some(rec)) = crate::middleware::domain::conversation::rounds::read_record(&path, round_id)
                 && until(&rec)
             {
                 return rec;
@@ -3556,7 +3556,7 @@ mod tests {
 
         // …and the terminal record was ALREADY durable when it fired. The flush
         // barrier is what makes this deterministic rather than a race.
-        let rec = crate::middleware::domain::rounds::read_record(conv.rounds_index_path(), "r:1")
+        let rec = crate::middleware::domain::conversation::rounds::read_record(conv.rounds_index_path(), "r:1")
             .expect("side table readable")
             .expect("terminal record durable before the doorbell — no writer race");
         assert!(rec.terminal, "the closed round is terminal (D4)");

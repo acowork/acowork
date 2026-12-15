@@ -38,5 +38,5 @@ pub(crate) use subsystems::phase_c_spawn_subsystems;
 pub(crate) mod super_mod {
     // ADR-094: skill-mode resolution lives on `SkillCatalogService`.
     // The name stays so `agent_init` does not change its call.
-    pub(crate) use crate::middleware::domain::skill_catalog_impl::resolve_skill_mode;
+    pub(crate) use crate::middleware::domain::skills::skill_catalog_impl::resolve_skill_mode;
 }

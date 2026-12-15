@@ -7,7 +7,7 @@ use acowork_core::retrieval::{LexicalQuery, RetrievalEvidence};
 use serde_json::{json, Map, Value};
 
 use crate::middleware::domain::agent::level_config::SharedAgentCore;
-use crate::middleware::domain::conversation_index::ConversationIndex;
+use crate::middleware::domain::conversation::conversation_index::ConversationIndex;
 use crate::middleware::domain::search::analyzer::AnalyzerMode;
 use crate::service::git_query::{GitCommitDto, GitLogParams};
 use crate::service::global_search::{
@@ -101,7 +101,7 @@ pub fn git_scope_hits(commits: Vec<GitCommitDto>, q: &str, limit: usize) -> Vec<
 }
 
 pub fn conversation_hits_to_search_hits(
-    hits: Vec<crate::middleware::domain::conversation_index::ConversationHit>,
+    hits: Vec<crate::middleware::domain::conversation::conversation_index::ConversationHit>,
     titles: &std::collections::HashMap<String, Option<String>>,
 ) -> Vec<SearchHit> {
     hits.into_iter()

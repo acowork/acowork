@@ -202,11 +202,11 @@ fn validate_summary_request(req: &SearchSummaryRequest) -> Result<(), Error> {
 /// session identity (`Language` field) exactly as context compaction
 /// decides it — see [`build_system_prompt`].
 #[cfg(test)]
-pub(crate) use crate::middleware::domain::search_summary_impl::SEARCH_SUMMARY_SYSTEM_PROMPT;
+pub(crate) use crate::middleware::domain::search::search_summary_impl::SEARCH_SUMMARY_SYSTEM_PROMPT;
 
 #[cfg(test)]
 fn build_system_prompt(identity_context: Option<&str>) -> String {
-    crate::middleware::domain::search_summary_impl::build_system_prompt(identity_context)
+    crate::middleware::domain::search::search_summary_impl::build_system_prompt(identity_context)
 }
 
 /// Structured candidate block. JSON keeps titles/snippets visually
@@ -230,7 +230,7 @@ fn build_user_prompt(req: &SearchSummaryRequest) -> String {
         timed_out_scopes: req.timed_out_scopes.clone(),
         failed_scopes: req.failed_scopes.clone(),
     };
-    crate::middleware::domain::search_summary_impl::build_user_prompt(&job)
+    crate::middleware::domain::search::search_summary_impl::build_user_prompt(&job)
 }
 
 /// Extract citation ids from `[[id]]` markers. Unknown ids are demoted:

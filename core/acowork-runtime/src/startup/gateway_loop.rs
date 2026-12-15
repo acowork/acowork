@@ -5,7 +5,7 @@
 //! ADR-034 §8 Phase 2-2: gRPC path removed.
 
 use crate::adapter::cli::LogReloadHandle;
-use crate::middleware::domain::mcp_retry::RetryTick;
+use crate::middleware::domain::tools::mcp::mcp_retry::RetryTick;
 use crate::model::config::RuntimeConfig;
 use crate::model::error::Result;
 use crate::startup::context::{AgentBootContext, SessionBootContext};
@@ -187,7 +187,7 @@ pub(crate) async fn phase_d_run(
 /// Both result branches — startup and every later pass — go through here, so
 /// the schedule sees each admitted pass exactly once.
 async fn apply_mcp_pass(
-    supervisor: &mut crate::middleware::domain::mcp_retry::RetrySupervisor,
+    supervisor: &mut crate::middleware::domain::tools::mcp::mcp_retry::RetrySupervisor,
     session_manager: &Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
     pass: crate::middleware::domain::tools::mcp_manager::McpPass,
 ) {
@@ -227,7 +227,7 @@ async fn apply_mcp_pass(
                 "MCP servers failed to connect — automatic retry armed"
             );
         }
-        crate::middleware::domain::mcp_status::mark_retry_scheduled(
+        crate::middleware::domain::tools::mcp::mcp_status::mark_retry_scheduled(
             &failures,
             id,
             scheduled.attempt,
@@ -248,7 +248,7 @@ fn spawn_mcp_connect(
     work_dir: &std::path::Path,
     node_token: Option<&str>,
 ) {
-    let merged = crate::middleware::domain::agent_config::load_active_mcp_configs(work_dir);
+    let merged = crate::middleware::domain::agent::agent_config::load_active_mcp_configs(work_dir);
     let tx = tx.clone();
     let reload_work_dir = work_dir.to_path_buf();
     // Owned so the spawned task outlives the `&str` borrow.
@@ -366,7 +366,7 @@ async fn republish_retained_config(
     work_dir: &std::path::Path,
     what: &str,
 ) {
-    match crate::middleware::domain::agent_config::load_agent_config(work_dir) {
+    match crate::middleware::domain::agent::agent_config::load_agent_config(work_dir) {
         Ok(Some(cfg)) => {
             let config_json = serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string());
             config_publisher.publish(config_json).await;
@@ -474,7 +474,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
     // the seconds after a wake sees a network that does not exist yet, and
     // nothing used to retry it — the panel stayed dead until a human pressed
     // 连接 (2026-12-06, 3.5h). The startup pass is already in flight.
-    let mut mcp_retry = crate::middleware::domain::mcp_retry::RetrySupervisor::new();
+    let mut mcp_retry = crate::middleware::domain::tools::mcp::mcp_retry::RetrySupervisor::new();
     mcp_retry.note_pass_started();
 
     loop {
@@ -496,7 +496,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
                         let outcome = {
                             use crate::service::inbound_dispatch::InboundDispatchService;
                             InboundDispatchService::dispatch(
-                                &crate::middleware::domain::inbound_dispatch::RuntimeInboundDispatch,
+                                &crate::middleware::domain::dispatch::inbound_dispatch::RuntimeInboundDispatch,
                                 session_manager,
                                 chat_sessions,
                                 lifecycle_publisher,
@@ -559,7 +559,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
             // An automatic retry of the last failed pass is due (mcp_retry).
             // With nothing armed this future is permanently pending, so the
             // branch costs one poll and nothing else.
-            _ = crate::middleware::domain::mcp_retry::wait_until(mcp_retry.deadline()) => {
+            _ = crate::middleware::domain::tools::mcp::mcp_retry::wait_until(mcp_retry.deadline()) => {
                 match mcp_retry.take_due(tokio::time::Instant::now()) {
                     RetryTick::Start(attempt) => {
                         tracing::info!(
@@ -573,7 +573,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
                     // its late result is stale and gets dropped.
                     RetryTick::Abandoned => {
                         tracing::warn!(
-                            since_ms = crate::middleware::domain::mcp_retry::PASS_ABANDON_MS,
+                            since_ms = crate::middleware::domain::tools::mcp::mcp_retry::PASS_ABANDON_MS,
                             "Previous MCP connect pass never returned — starting a new one"
                         );
                         spawn_mcp_connect(&mcp_runtime_tx, &work_dir, node_token);
@@ -705,7 +705,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::middleware::domain::inbound_dispatch::{
+    use crate::middleware::domain::dispatch::inbound_dispatch::{
         context_refs_with_material, finish_chat_turn, route_intent_inbound,
     };
     use crate::middleware::domain::agent::inbound::InboundMessage;
@@ -1129,7 +1129,7 @@ mod tests {
             role: role.to_string(),
             content: content.to_string(),
             metadata: Some(serde_json::json!({
-                crate::middleware::domain::rounds::META_KEY_ROUND_ID: "r:m-2"
+                crate::middleware::domain::conversation::rounds::META_KEY_ROUND_ID: "r:m-2"
             })),
             kind: None,
         };
@@ -1141,9 +1141,9 @@ mod tests {
         .map(|e| serde_json::to_string(e).unwrap())
         .collect();
         std::fs::write(conv.join("sess-a.jsonl"), lines.join("\n") + "\n").unwrap();
-        crate::middleware::domain::rounds::append_record(
-            &crate::middleware::domain::rounds::rounds_path(&conv, "sess-a"),
-            &crate::middleware::domain::rounds::RoundRecord {
+        crate::middleware::domain::conversation::rounds::append_record(
+            &crate::middleware::domain::conversation::rounds::rounds_path(&conv, "sess-a"),
+            &crate::middleware::domain::conversation::rounds::RoundRecord {
                 round_id: "r:m-2".into(),
                 user: Some(0),
                 answer: Some(1),

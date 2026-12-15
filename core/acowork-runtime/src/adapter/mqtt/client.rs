@@ -382,7 +382,7 @@ pub struct MqttConnectConfig<'a> {
     /// instead of waiting for the next `PUT /mcp-servers` or restart.
     /// Optional: when None, the catalog is still persisted (startup
     /// reads it from disk; hot reload simply doesn't trigger).
-    pub mcp_notifier: crate::middleware::domain::mcp_notify::McpNotifyRef,
+    pub mcp_notifier: crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef,
     /// Sink for provider list updates. The MQTT event loop sends
     /// `ProviderUpdate` here whenever `acowork/global/providers` retained
     /// is received. The receiver (held by `agent_init.rs` → `gateway_loop`)
@@ -603,7 +603,7 @@ struct RuntimeHandler {
         Option<tokio::sync::mpsc::UnboundedSender<acowork_core::protocol::UserProfile>>,
     /// Shared MCP config notifier — fired after `acowork/global/mcps`
     /// persists a new catalog so gateway_loop hot-reloads MCP servers.
-    mcp_notifier: crate::middleware::domain::mcp_notify::McpNotifyRef,
+    mcp_notifier: crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef,
     /// Sink for provider list updates.
     provider_update_tx: Option<tokio::sync::mpsc::UnboundedSender<ProviderUpdate>>,
     /// Sink for embedding-model updates.

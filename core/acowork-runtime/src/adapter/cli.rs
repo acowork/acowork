@@ -419,7 +419,7 @@ async fn async_main(
 
 // ADR-035 D9.2 used to own a local `truncate_tool_result_for_display`
 // here. ADR-040 moved the canonical implementation to
-// `crate::middleware::domain::session_metadata_impl::truncate_tool_result` so
+// `crate::middleware::domain::session::session_metadata_impl::truncate_tool_result` so
 // the HTTP layer (`GET /sessions/{sid}/messages`) can route through
 // `SessionMetadataService::get_messages` without depending on `cli`.
 //
@@ -431,7 +431,7 @@ async fn async_main(
 #[cfg(test)]
 mod resolve_skill_mode_tests {
     //! Priority tests for
-    //! [`crate::middleware::domain::skill_catalog_impl::resolve_skill_mode`].
+    //! [`crate::middleware::domain::skills::skill_catalog_impl::resolve_skill_mode`].
     //!
     //! The function resolves the effective `SkillMode` from three
     //! sources in priority order:
@@ -444,7 +444,7 @@ mod resolve_skill_mode_tests {
     //! (`load_skill` Some/None × enabled true/false) so a future
     //! refactor can't silently break the precedence.
 
-    use crate::middleware::domain::skill_catalog_impl::resolve_skill_mode;
+    use crate::middleware::domain::skills::skill_catalog_impl::resolve_skill_mode;
     use acowork_core::SkillMode;
     use std::path::Path;
 

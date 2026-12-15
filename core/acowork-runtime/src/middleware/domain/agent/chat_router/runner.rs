@@ -59,7 +59,7 @@ use crate::middleware::domain::agent::session::chat_candidates::{
 };
 use crate::middleware::domain::agent::session::intent_routing::SessionSeed;
 use crate::middleware::domain::agent::session::{RoutedIntent, SessionManager, SessionMessage};
-use crate::middleware::domain::agent_config::ChatRouterConfig;
+use crate::middleware::domain::agent::agent_config::ChatRouterConfig;
 
 /// Per-result ceiling for an information tool fed back to the model. Generous
 /// (a whole page of search hits or recalled memories), yet bounded: one
@@ -289,7 +289,7 @@ pub fn router_enabled(work_dir: &std::path::Path) -> bool {
 /// This agent's router config, or the default (enabled) when `agent_config.json`
 /// is missing or unreadable — the same fallback the Setup tab reads.
 fn router_config(work_dir: &str) -> ChatRouterConfig {
-    crate::middleware::domain::agent_config::load_agent_config(std::path::Path::new(work_dir))
+    crate::middleware::domain::agent::agent_config::load_agent_config(std::path::Path::new(work_dir))
         .ok()
         .flatten()
         .map(|c| c.chat_router_config())
@@ -485,8 +485,8 @@ pub(crate) fn render_pinned_rounds(
 
 fn render_one_pinned_round(conversations_dir: &std::path::Path, r: &PinnedChatRef) -> String {
     let jsonl = conversations_dir.join(format!("{}.jsonl", r.session_id));
-    let rounds_path = crate::middleware::domain::rounds::rounds_path(conversations_dir, &r.session_id);
-    let index = match crate::middleware::domain::rounds::fold_or_rebuild(&rounds_path, &jsonl) {
+    let rounds_path = crate::middleware::domain::conversation::rounds::rounds_path(conversations_dir, &r.session_id);
+    let index = match crate::middleware::domain::conversation::rounds::fold_or_rebuild(&rounds_path, &jsonl) {
         Ok(m) => m,
         Err(e) => {
             return format!(
@@ -501,7 +501,7 @@ fn render_one_pinned_round(conversations_dir: &std::path::Path, r: &PinnedChatRe
             r.session_id, r.round_id
         );
     };
-    match crate::middleware::domain::rounds::project(&jsonl, rec) {
+    match crate::middleware::domain::conversation::rounds::project(&jsonl, rec) {
         Ok(Some(p)) => {
             let mut out = format!(
                 "session {} · round {} · {}{}\n",
@@ -1808,8 +1808,8 @@ fn read_round_result(
 ) -> String {
     use super::context::truncate_body;
     let jsonl = conversations_dir.join(format!("{session_id}.jsonl"));
-    let rounds_path = crate::middleware::domain::rounds::rounds_path(conversations_dir, session_id);
-    let index = match crate::middleware::domain::rounds::fold_or_rebuild(&rounds_path, &jsonl) {
+    let rounds_path = crate::middleware::domain::conversation::rounds::rounds_path(conversations_dir, session_id);
+    let index = match crate::middleware::domain::conversation::rounds::fold_or_rebuild(&rounds_path, &jsonl) {
         Ok(m) => m,
         Err(e) => return format!("Error: could not read the round index: {e}"),
     };
@@ -1821,7 +1821,7 @@ fn read_round_result(
     }
     // Newest N by commit time: `ts` is ISO-8601, so the lexical order is the
     // time order, and `round_id` breaks ties deterministically.
-    let mut recs: Vec<&crate::middleware::domain::rounds::RoundRecord> = index.values().collect();
+    let mut recs: Vec<&crate::middleware::domain::conversation::rounds::RoundRecord> = index.values().collect();
     recs.sort_by(|a, b| (&a.ts, &a.round_id).cmp(&(&b.ts, &b.round_id)));
     let mut picked: Vec<_> = recs.into_iter().rev().take(rounds as usize).collect();
     // Oldest of the picked first: the model reads the tail of the story in
@@ -1829,7 +1829,7 @@ fn read_round_result(
     picked.reverse();
     let mut out = String::new();
     for rec in picked {
-        match crate::middleware::domain::rounds::project(&jsonl, rec) {
+        match crate::middleware::domain::conversation::rounds::project(&jsonl, rec) {
             Ok(Some(p)) => {
                 out.push_str(&format!(
                     "round {} · {}{}\n",
@@ -3042,7 +3042,7 @@ mod tests {
             ts: "2026-11-03T00:00:00.000Z".to_string(),
             role: role.to_string(),
             content: content.to_string(),
-            metadata: Some(serde_json::json!({ crate::middleware::domain::rounds::META_KEY_ROUND_ID: round_id })),
+            metadata: Some(serde_json::json!({ crate::middleware::domain::conversation::rounds::META_KEY_ROUND_ID: round_id })),
             kind: None,
         }
     }
@@ -3052,8 +3052,8 @@ mod tests {
         std::fs::write(dir.join(format!("{sid}.jsonl")), lines.join("\n") + "\n").unwrap();
     }
 
-    fn fixture_record(round_id: &str, user: u64, answer: Option<u64>, ts: &str) -> crate::middleware::domain::rounds::RoundRecord {
-        crate::middleware::domain::rounds::RoundRecord {
+    fn fixture_record(round_id: &str, user: u64, answer: Option<u64>, ts: &str) -> crate::middleware::domain::conversation::rounds::RoundRecord {
+        crate::middleware::domain::conversation::rounds::RoundRecord {
             round_id: round_id.to_string(),
             user: Some(user),
             answer,
@@ -3081,9 +3081,9 @@ mod tests {
                 round_entry("assistant", "second answer", "r:2"),
             ],
         );
-        let rounds = crate::middleware::domain::rounds::rounds_path(conv, "sess-1");
-        crate::middleware::domain::rounds::append_record(&rounds, &fixture_record("r:1", 0, Some(1), "2026-11-03T00:00:01.000Z")).unwrap();
-        crate::middleware::domain::rounds::append_record(&rounds, &fixture_record("r:2", 2, Some(3), "2026-11-03T00:00:02.000Z")).unwrap();
+        let rounds = crate::middleware::domain::conversation::rounds::rounds_path(conv, "sess-1");
+        crate::middleware::domain::conversation::rounds::append_record(&rounds, &fixture_record("r:1", 0, Some(1), "2026-11-03T00:00:01.000Z")).unwrap();
+        crate::middleware::domain::conversation::rounds::append_record(&rounds, &fixture_record("r:2", 2, Some(3), "2026-11-03T00:00:02.000Z")).unwrap();
 
         let all = read_round_result(conv, "sess-1", "S1", 3);
         assert!(all.contains("second ask"), "{all}");
@@ -3120,8 +3120,8 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let conv = dir.path();
         write_fixture_transcript(conv, "sess-2", &[round_entry("user", "only row", "r:1")]);
-        let rounds = crate::middleware::domain::rounds::rounds_path(conv, "sess-2");
-        crate::middleware::domain::rounds::append_record(&rounds, &fixture_record("r:1", 40, None, "2026-11-03T00:00:01.000Z")).unwrap();
+        let rounds = crate::middleware::domain::conversation::rounds::rounds_path(conv, "sess-2");
+        crate::middleware::domain::conversation::rounds::append_record(&rounds, &fixture_record("r:1", 40, None, "2026-11-03T00:00:01.000Z")).unwrap();
 
         let text = read_round_result(conv, "sess-2", "S1", 1);
         assert!(text.contains("content unavailable"), "{text}");
@@ -3293,8 +3293,8 @@ mod tests {
                 round_entry("assistant", &format!("answer A {}", "x".repeat(4000)), "r:1"),
             ],
         );
-        crate::middleware::domain::rounds::append_record(
-            &crate::middleware::domain::rounds::rounds_path(conv, "sess-a"),
+        crate::middleware::domain::conversation::rounds::append_record(
+            &crate::middleware::domain::conversation::rounds::rounds_path(conv, "sess-a"),
             &fixture_record("r:1", 0, Some(1), "2026-11-04T00:00:01.000Z"),
         )
         .unwrap();
@@ -3302,7 +3302,7 @@ mod tests {
         let mut running = fixture_record("r:2", 0, None, "2026-11-04T00:00:02.000Z");
         running.terminal = false;
         running.status = Some("working".to_string());
-        crate::middleware::domain::rounds::append_record(&crate::middleware::domain::rounds::rounds_path(conv, "sess-b"), &running)
+        crate::middleware::domain::conversation::rounds::append_record(&crate::middleware::domain::conversation::rounds::rounds_path(conv, "sess-b"), &running)
             .unwrap();
 
         let pin = |session_id: &str, round_id: &str, terminal: bool| PinnedChatRef {
@@ -3398,7 +3398,7 @@ mod tests {
             node_token: String::new(),
             work_dir: ".".into(),
             resolver: None,
-            chat_usage: Arc::new(crate::middleware::domain::chat_usage_impl::NoopChatUsageService),
+            chat_usage: Arc::new(crate::middleware::domain::chat::chat_usage_impl::NoopChatUsageService),
         }
     }
 

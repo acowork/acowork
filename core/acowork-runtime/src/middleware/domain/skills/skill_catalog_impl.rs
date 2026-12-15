@@ -29,7 +29,7 @@ pub fn resolve_skill_mode(
     manifest: &acowork_core::AgentManifest,
     work_dir: &str,
 ) -> acowork_core::SkillMode {
-    use crate::middleware::domain::agent_config::load_agent_tools_config;
+    use crate::middleware::domain::agent::agent_config::load_agent_tools_config;
 
     let manifest_default = manifest.skills.progressive;
     let work_path = Path::new(work_dir);

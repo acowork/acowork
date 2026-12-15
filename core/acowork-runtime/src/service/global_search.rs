@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::middleware::domain::agent::level_config::SharedAgentCore;
-use crate::middleware::domain::conversation_index::ConversationIndex;
+use crate::middleware::domain::conversation::conversation_index::ConversationIndex;
 use crate::middleware::domain::search::policy::SearchPolicyConfig;
 use crate::service::{AgentConfigService, GitQueryService, WorkspaceQueryService};
 

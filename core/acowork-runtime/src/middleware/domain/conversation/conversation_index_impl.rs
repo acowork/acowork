@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use crate::middleware::domain::conversation_index::ConversationIndex;
+use crate::middleware::domain::conversation::conversation_index::ConversationIndex;
 use crate::service::conversation_index::{
     ConversationIndexRebuild, ConversationIndexService,
 };

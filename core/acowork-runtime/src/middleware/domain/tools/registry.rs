@@ -73,7 +73,7 @@ impl ToolRegistry {
     /// Steps:
     /// 1. Build a name -> enabled map from `enabled_entries` (which
     ///    already excludes platform-protected tools — see
-    ///    [`crate::middleware::domain::agent_config::merge_tools_config`]).
+    ///    [`crate::middleware::domain::agent::agent_config::merge_tools_config`]).
     /// 2. Decide `enabled` via
     ///    [`BuiltinToolEntry::with_resolved_enabled`]; the caller's
     ///    persisted preference wins verbatim (no platform-protection
@@ -87,7 +87,7 @@ impl ToolRegistry {
         _manifest: &AgentManifest,
         resolver: &SharedResolver,
         max_calls_per_minute: u32,
-        enabled_entries: &[crate::middleware::domain::agent_config::AgentToolEntry],
+        enabled_entries: &[crate::middleware::domain::agent::agent_config::AgentToolEntry],
     ) -> Vec<BuiltinToolEntry> {
         // Build a name -> enabled map from user-persisted state.
         // Tools not present in the map default to disabled (opt-in).
@@ -232,10 +232,10 @@ mod tests {
         let resolver: SharedResolver =
             Arc::new(std::sync::RwLock::new(WorkspaceResolver::new("/tmp/test")));
         let enabled = vec![
-            crate::middleware::domain::agent_config::AgentToolEntry::new("shell", true),
-            crate::middleware::domain::agent_config::AgentToolEntry::new("calculator", true),
-            crate::middleware::domain::agent_config::AgentToolEntry::new("weather", true),
-            crate::middleware::domain::agent_config::AgentToolEntry::new("memory_store", true),
+            crate::middleware::domain::agent::agent_config::AgentToolEntry::new("shell", true),
+            crate::middleware::domain::agent::agent_config::AgentToolEntry::new("calculator", true),
+            crate::middleware::domain::agent::agent_config::AgentToolEntry::new("weather", true),
+            crate::middleware::domain::agent::agent_config::AgentToolEntry::new("memory_store", true),
         ];
         let activated = reg.activate(&manifest, &resolver, 60, &enabled);
         assert_eq!(activated.len(), 4);
@@ -251,10 +251,10 @@ mod tests {
             Arc::new(std::sync::RwLock::new(WorkspaceResolver::new("/tmp/test")));
         // Only enable two tools
         let enabled = vec![
-            crate::middleware::domain::agent_config::AgentToolEntry::new("shell", true),
-            crate::middleware::domain::agent_config::AgentToolEntry::new("weather", true),
-            crate::middleware::domain::agent_config::AgentToolEntry::new("calculator", false),
-            crate::middleware::domain::agent_config::AgentToolEntry::new("memory_store", false),
+            crate::middleware::domain::agent::agent_config::AgentToolEntry::new("shell", true),
+            crate::middleware::domain::agent::agent_config::AgentToolEntry::new("weather", true),
+            crate::middleware::domain::agent::agent_config::AgentToolEntry::new("calculator", false),
+            crate::middleware::domain::agent::agent_config::AgentToolEntry::new("memory_store", false),
         ];
         let activated = reg.activate(&manifest, &resolver, 60, &enabled);
         assert_eq!(

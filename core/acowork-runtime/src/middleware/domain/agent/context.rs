@@ -1158,8 +1158,8 @@ static CACHED_ENV_TEXT: OnceLock<String> = OnceLock::new();
 /// first call formats the text, subsequent calls return the cached `&str`.
 pub fn detect_environment_text() -> &'static str {
     CACHED_ENV_TEXT.get_or_init(|| {
-        let shell_info = crate::middleware::domain::platform::detected_shell();
-        let available_shells = crate::middleware::domain::platform::detected_shells();
+        let shell_info = crate::middleware::domain::dispatch::platform::detected_shell();
+        let available_shells = crate::middleware::domain::dispatch::platform::detected_shells();
         let shell_tools_desc: Vec<String> = available_shells
             .iter()
             .map(|s| {

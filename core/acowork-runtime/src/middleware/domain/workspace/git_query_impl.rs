@@ -31,7 +31,7 @@ use crate::service::git_query::{
     GitIndexStatus, GitLogPagination, GitLogParams, GitLogResponse, GitQueryService,
     GitRevertParams, GitRevertResponse, GitStatusParams, GitStatusResponse, GitWorktreeStatus,
 };
-use crate::middleware::domain::workspace_mutation_impl::{resolve_within_static, resolve_workspace_root};
+use crate::middleware::domain::workspace::workspace_mutation_impl::{resolve_within_static, resolve_workspace_root};
 
 /// Max levels to walk up from the workspace root looking for `.git`
 /// (ADR-078 decision 3 — covers the "workspace is a repo subdirectory"

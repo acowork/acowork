@@ -66,7 +66,7 @@ pub mod web_fetch;
 /// At startup (`agent_init.rs`) these tools can be absent from the code
 /// registry even though the user has a persisted entry for them in
 /// `agent_tools.json`. The persistence layer
-/// ([`crate::middleware::domain::agent_config::merge_tools_config`]) must NOT treat such an
+/// ([`crate::middleware::domain::agent::agent_config::merge_tools_config`]) must NOT treat such an
 /// entry as "removed by a Runtime upgrade" and drop it — dropping (and
 /// then writing the merge result back to disk) would erase the user's
 /// enable/disable preference. This constant is the single source of
@@ -140,7 +140,7 @@ pub fn all_builtin_tools(
     shell_jobs: Arc<crate::middleware::domain::tools::shell_jobs::ShellJobManager>,
 ) -> Vec<Arc<dyn Tool>> {
     // Register shell tools based on platform detection
-    let shell_tools: Vec<Arc<dyn Tool>> = crate::middleware::domain::platform::detected_shells()
+    let shell_tools: Vec<Arc<dyn Tool>> = crate::middleware::domain::dispatch::platform::detected_shells()
         .into_iter()
         .map(|s| {
             Arc::new(shell::ShellTool::new(

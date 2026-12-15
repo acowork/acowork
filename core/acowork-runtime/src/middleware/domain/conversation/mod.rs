@@ -5,6 +5,12 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, Write};
+
+pub mod conversation_index;
+pub mod conversation_index_impl;
+pub mod message_view;
+pub mod round_read_impl;
+pub mod rounds;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
@@ -800,7 +806,7 @@ pub struct ConversationWriter {
     rounds_path: PathBuf,
     /// ADR-106 D2: the round currently being appended, shared with
     /// [`ConversationSession`] so the turn code can read back what the writer saw.
-    active_round: Arc<Mutex<crate::middleware::domain::rounds::ActiveRound>>,
+    active_round: Arc<Mutex<crate::middleware::domain::conversation::rounds::ActiveRound>>,
 }
 
 impl ConversationWriter {
@@ -814,7 +820,7 @@ impl ConversationWriter {
         log_path: PathBuf,
         log: Arc<Mutex<LogIndex>>,
         rounds_path: PathBuf,
-        active_round: Arc<Mutex<crate::middleware::domain::rounds::ActiveRound>>,
+        active_round: Arc<Mutex<crate::middleware::domain::conversation::rounds::ActiveRound>>,
     ) -> Self {
         Self {
             file,
@@ -891,7 +897,7 @@ impl ConversationWriter {
         if entry
             .metadata
             .as_ref()
-            .and_then(|m| m.get(crate::middleware::domain::rounds::META_KEY_ROUND_ID))
+            .and_then(|m| m.get(crate::middleware::domain::conversation::rounds::META_KEY_ROUND_ID))
             .is_none()
         {
             return;
@@ -903,7 +909,7 @@ impl ConversationWriter {
         let records = guard.note_entry(entry, data_index);
         drop(guard);
         for rec in records {
-            if let Err(e) = crate::middleware::domain::rounds::append_record(&self.rounds_path, &rec) {
+            if let Err(e) = crate::middleware::domain::conversation::rounds::append_record(&self.rounds_path, &rec) {
                 tracing::warn!(
                     path = %self.rounds_path.display(),
                     round_id = %rec.round_id,
@@ -927,10 +933,10 @@ impl ConversationWriter {
     /// round the index already knows is resumed *as recorded*, so a turn that writes no
     /// user row cannot erase the coordinate the transcript still has.
     fn announce_round(&mut self, round_id: &str) {
-        let ts = crate::middleware::domain::rounds::now_ts();
+        let ts = crate::middleware::domain::conversation::rounds::now_ts();
         // Index first: the marker only says "this round exists", so it is safe even if
         // the tracker transition below turns out to be a continuation.
-        let known = crate::middleware::domain::rounds::announce_round(&self.rounds_path, round_id, &ts);
+        let known = crate::middleware::domain::conversation::rounds::announce_round(&self.rounds_path, round_id, &ts);
         let mut guard = match self.active_round.lock() {
             Ok(g) => g,
             Err(_) => return,
@@ -941,7 +947,7 @@ impl ConversationWriter {
         // The round this writer was holding is not coming back: close it before the
         // slot is reused, exactly as a first stamped entry of another round would.
         if let Some(closed) = guard.forced_closure(&ts)
-            && let Err(e) = crate::middleware::domain::rounds::append_record(&self.rounds_path, &closed)
+            && let Err(e) = crate::middleware::domain::conversation::rounds::append_record(&self.rounds_path, &closed)
         {
             tracing::warn!(
                 path = %self.rounds_path.display(),
@@ -955,7 +961,7 @@ impl ConversationWriter {
 // inherit its status, and the new turn's own rows/`end_round` describe what
 // this attempt did.
         let resumed = known.as_ref().filter(|rec| !rec.terminal);
-        *guard = crate::middleware::domain::rounds::ActiveRound {
+        *guard = crate::middleware::domain::conversation::rounds::ActiveRound {
             round_id: round_id.to_string(),
             // With nothing to resume the first user row this turn writes supplies the
             // coordinate; until then the round is recorded with none, which the
@@ -1105,7 +1111,7 @@ impl ConversationWriter {
                                 terminal,
                                 card.clone(),
                                 status.clone(),
-                                &crate::middleware::domain::rounds::now_ts(),
+                                &crate::middleware::domain::conversation::rounds::now_ts(),
                             );
                             if terminal && card.is_none() {
                                 // An explicit close means nothing is pending: the card a
@@ -1133,7 +1139,7 @@ impl ConversationWriter {
                             continue;
                         }
                     };
-                    if let Err(e) = crate::middleware::domain::rounds::append_record(&self.rounds_path, &rec) {
+                    if let Err(e) = crate::middleware::domain::conversation::rounds::append_record(&self.rounds_path, &rec) {
                         tracing::warn!(
                             path = %self.rounds_path.display(),
                             round_id = %round_id,
@@ -1151,7 +1157,7 @@ impl ConversationWriter {
                         if let Ok(mut guard) = self.active_round.lock()
                             && guard.round_id == rec.round_id
                         {
-                            *guard = crate::middleware::domain::rounds::ActiveRound::default();
+                            *guard = crate::middleware::domain::conversation::rounds::ActiveRound::default();
                         }
                     }
                 }
@@ -1711,7 +1717,7 @@ pub struct ConversationSession {
     round_stamp: std::sync::Mutex<Option<String>>,
     /// ADR-106 D4: the writer's live view of the round being appended. Shared
     /// handle — the writer owns the coordinates, readers only observe them.
-    active_round: Arc<Mutex<crate::middleware::domain::rounds::ActiveRound>>,
+    active_round: Arc<Mutex<crate::middleware::domain::conversation::rounds::ActiveRound>>,
     /// Channel for emitting config-change notifications.
     ///
     /// Config mutators send a `ConfigChange` snapshot through this channel
@@ -2229,9 +2235,9 @@ impl ConversationSession {
         // truncate above invalidated every coordinate a previous holder of this
         // path may have recorded, and a stale side table would project the wrong
         // lines.
-        let rounds_path = crate::middleware::domain::rounds::rounds_path(&conversations_dir, session_id);
+        let rounds_path = crate::middleware::domain::conversation::rounds::rounds_path(&conversations_dir, session_id);
         let _ = std::fs::remove_file(&rounds_path);
-        let active_round = Arc::new(Mutex::new(crate::middleware::domain::rounds::ActiveRound::default()));
+        let active_round = Arc::new(Mutex::new(crate::middleware::domain::conversation::rounds::ActiveRound::default()));
 
         // ADR-024: no JSONL header — file starts at line 0.
         let (tx, rx) = mpsc::unbounded_channel::<WriterCommand>();
@@ -2368,8 +2374,8 @@ impl ConversationSession {
         // left open. Runs while the log index is warm (the calibration above built
         // it) and before the writer starts appending, so a rebuilt coordinate can
         // never be stale by the time the first new entry lands.
-        let rounds_path = crate::middleware::domain::rounds::rounds_path(&conversations_dir, session_id);
-        crate::middleware::domain::rounds::repair_on_open(&rounds_path, &file_path);
+        let rounds_path = crate::middleware::domain::conversation::rounds::rounds_path(&conversations_dir, session_id);
+        crate::middleware::domain::conversation::rounds::repair_on_open(&rounds_path, &file_path);
 
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -2387,7 +2393,7 @@ impl ConversationSession {
         // value instead of starting from `None`.
         let last_compaction_offset = Arc::new(std::sync::Mutex::new(meta.last_compaction_offset));
 
-        let active_round = Arc::new(Mutex::new(crate::middleware::domain::rounds::ActiveRound::default()));
+        let active_round = Arc::new(Mutex::new(crate::middleware::domain::conversation::rounds::ActiveRound::default()));
 
         let (tx, rx) = mpsc::unbounded_channel::<WriterCommand>();
         let writer = ConversationWriter::new(
@@ -2615,7 +2621,7 @@ impl ConversationSession {
             None => serde_json::Map::new(),
         };
         meta.insert(
-            crate::middleware::domain::rounds::META_KEY_ROUND_ID.to_string(),
+            crate::middleware::domain::conversation::rounds::META_KEY_ROUND_ID.to_string(),
             serde_json::Value::String(round_id),
         );
         Some(serde_json::Value::Object(meta))
@@ -4465,7 +4471,7 @@ pub(crate) fn prune_excess_sessions(conversations_dir: &Path, max_sessions: usiz
         // orphaned side table is left naming a session the list no longer has.
         // Best-effort: a session older than ADR-106 has no such file, and its
         // rounds are re-derivable from the archived transcript anyway.
-        let rounds_path = crate::middleware::domain::rounds::rounds_path(conversations_dir, session_id);
+        let rounds_path = crate::middleware::domain::conversation::rounds::rounds_path(conversations_dir, session_id);
         match std::fs::rename(&rounds_path, format!("{}.archive", rounds_path.display())) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -6613,9 +6619,9 @@ mod tests {
         std::fs::write(conv.join(format!("{}.jsonl", sid)), "").unwrap();
         // ADR-106 D4: a session's round side table sits next to its transcript,
         // so the prune path has one to carry along.
-        crate::middleware::domain::rounds::append_record(
-            &crate::middleware::domain::rounds::rounds_path(conv, sid),
-            &crate::middleware::domain::rounds::RoundRecord {
+        crate::middleware::domain::conversation::rounds::append_record(
+            &crate::middleware::domain::conversation::rounds::rounds_path(conv, sid),
+            &crate::middleware::domain::conversation::rounds::RoundRecord {
                 round_id: format!("r:{sid}"),
                 user: Some(1),
                 answer: Some(1),
@@ -6686,8 +6692,8 @@ mod tests {
         // so no orphaned round index is left naming a session the list no longer
         // has — and the surviving session keeps its own.
         assert!(conv.join("bob_0.jsonl.rounds.archive").exists());
-        assert!(!crate::middleware::domain::rounds::rounds_path(&conv, "bob_0").exists());
-        assert!(crate::middleware::domain::rounds::rounds_path(&conv, "bob_1").exists());
+        assert!(!crate::middleware::domain::conversation::rounds::rounds_path(&conv, "bob_0").exists());
+        assert!(crate::middleware::domain::conversation::rounds::rounds_path(&conv, "bob_1").exists());
         for i in 1..3 {
             assert!(conv.join(format!("bob_{i}.jsonl")).exists());
             assert!(session_meta_exists(&conv, &format!("bob_{i}")));
@@ -10981,7 +10987,7 @@ mod tests {
             page.messages[i]
                 .metadata
                 .as_ref()
-                .and_then(|m| m.get(crate::middleware::domain::rounds::META_KEY_ROUND_ID))
+                .and_then(|m| m.get(crate::middleware::domain::conversation::rounds::META_KEY_ROUND_ID))
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
         };
@@ -10989,7 +10995,7 @@ mod tests {
         assert_eq!(round_of(1).as_deref(), Some("r:round-1"), "assistant row");
         assert_eq!(round_of(2), None, "row written outside the turn is unstamped");
 
-        let rec = crate::middleware::domain::rounds::read_record(session.rounds_index_path(), "r:round-1")
+        let rec = crate::middleware::domain::conversation::rounds::read_record(session.rounds_index_path(), "r:round-1")
             .unwrap()
             .expect("the round the turn produced");
         assert_eq!((rec.user, rec.answer), (Some(0), Some(1)));
@@ -10998,7 +11004,7 @@ mod tests {
         assert_eq!(rec.card.as_ref().unwrap()["request_id"], "q1");
 
         // D4: the projection resolves those two coordinates out of the transcript.
-        let p = crate::middleware::domain::rounds::project(session.session_path(), &rec)
+        let p = crate::middleware::domain::conversation::rounds::project(session.session_path(), &rec)
             .unwrap()
             .expect("round is projectable");
         assert_eq!(p.user.as_ref().unwrap().body, "hello");
@@ -11017,7 +11023,7 @@ mod tests {
         let session = make_test_session();
         session.announce_round("r:m-9");
 
-        let rec = crate::middleware::domain::rounds::read_record(session.rounds_index_path(), "r:m-9")
+        let rec = crate::middleware::domain::conversation::rounds::read_record(session.rounds_index_path(), "r:m-9")
             .unwrap()
             .expect("the round is in the index before any row exists");
         assert_eq!(rec.user, None, "no coordinate: the opener is not written yet");
@@ -11028,12 +11034,12 @@ mod tests {
             "the writer tracks the announced round, so its outcome can still land"
         );
 
-        let p = crate::middleware::domain::rounds::project(session.session_path(), &rec)
+        let p = crate::middleware::domain::conversation::rounds::project(session.session_path(), &rec)
             .unwrap()
             .expect("an announced round is not a hole");
         assert!(p.user.is_none() && p.answer.is_none());
         assert!(!p.terminal, "open ⇒ the surface reads it as pending and re-reads");
-        assert_eq!(p.status, crate::middleware::domain::rounds::STATUS_IN_PROGRESS);
+        assert_eq!(p.status, crate::middleware::domain::conversation::rounds::STATUS_IN_PROGRESS);
 
         // A turn that dies before writing its opener still owes the Chat the outcome.
         // The snapshot used to be refused as "for a round the writer does not hold",
@@ -11042,12 +11048,12 @@ mod tests {
         session.end_round("failed", None);
         session.flush_pending().await.unwrap();
 
-        let rec = crate::middleware::domain::rounds::read_record(session.rounds_index_path(), "r:m-9")
+        let rec = crate::middleware::domain::conversation::rounds::read_record(session.rounds_index_path(), "r:m-9")
             .unwrap()
             .unwrap();
         assert!(rec.terminal, "the round settles even with no rows");
         assert_eq!(rec.status.as_deref(), Some("failed"));
-        let p = crate::middleware::domain::rounds::project(session.session_path(), &rec)
+        let p = crate::middleware::domain::conversation::rounds::project(session.session_path(), &rec)
             .unwrap()
             .expect("a recorded round is never a hole");
         assert!(p.user.is_none());
@@ -11067,7 +11073,7 @@ mod tests {
 
         session.announce_round("r:m-1");
 
-        let rec = crate::middleware::domain::rounds::read_record(session.rounds_index_path(), "r:m-1")
+        let rec = crate::middleware::domain::conversation::rounds::read_record(session.rounds_index_path(), "r:m-1")
             .unwrap()
             .unwrap();
         assert_eq!(rec.user, Some(0), "the recorded opener survives the re-delivery");
@@ -11087,11 +11093,11 @@ mod tests {
         session.announce_round("r:a");
         session.announce_round("r:b");
 
-        let a = crate::middleware::domain::rounds::read_record(session.rounds_index_path(), "r:a")
+        let a = crate::middleware::domain::conversation::rounds::read_record(session.rounds_index_path(), "r:a")
             .unwrap()
             .unwrap();
         assert!(a.terminal);
-        assert_eq!(a.status.as_deref(), Some(crate::middleware::domain::rounds::STATUS_INTERRUPTED));
+        assert_eq!(a.status.as_deref(), Some(crate::middleware::domain::conversation::rounds::STATUS_INTERRUPTED));
         assert_eq!(a.user, None);
         assert_eq!(session.active_round_id().as_deref(), Some("r:b"));
     }
@@ -11110,12 +11116,12 @@ mod tests {
         session.end_round("aborted", None);
         session.flush_pending().await.unwrap();
 
-        let first = crate::middleware::domain::rounds::read_record(session.rounds_index_path(), "r:round-1")
+        let first = crate::middleware::domain::conversation::rounds::read_record(session.rounds_index_path(), "r:round-1")
             .unwrap()
             .unwrap();
         assert_eq!(first.status.as_deref(), Some("completed"));
-        assert_ne!(first.status.as_deref(), Some(crate::middleware::domain::rounds::STATUS_INTERRUPTED));
-        let second = crate::middleware::domain::rounds::read_record(session.rounds_index_path(), "r:round-2")
+        assert_ne!(first.status.as_deref(), Some(crate::middleware::domain::conversation::rounds::STATUS_INTERRUPTED));
+        let second = crate::middleware::domain::conversation::rounds::read_record(session.rounds_index_path(), "r:round-2")
             .unwrap()
             .unwrap();
         assert_eq!((second.user, second.status), (Some(1), Some("aborted".to_string())));
@@ -11139,7 +11145,7 @@ mod tests {
         );
         session.flush_pending().await.unwrap();
 
-        let rec = crate::middleware::domain::rounds::read_record(session.rounds_index_path(), "r:m-1")
+        let rec = crate::middleware::domain::conversation::rounds::read_record(session.rounds_index_path(), "r:m-1")
             .unwrap()
             .expect("the parked round is described");
         assert!(!rec.terminal, "a parked round is not closed");
@@ -11157,7 +11163,7 @@ mod tests {
         session.end_round("completed", None);
         session.flush_pending().await.unwrap();
 
-        let rec = crate::middleware::domain::rounds::read_record(session.rounds_index_path(), "r:m-1")
+        let rec = crate::middleware::domain::conversation::rounds::read_record(session.rounds_index_path(), "r:m-1")
             .unwrap()
             .expect("the round survives its own answer");
         assert!(rec.terminal);
@@ -11181,7 +11187,7 @@ mod tests {
         session.flush_pending().await.unwrap();
 
         assert!(
-            crate::middleware::domain::rounds::fold(session.rounds_index_path())
+            crate::middleware::domain::conversation::rounds::fold(session.rounds_index_path())
                 .unwrap()
                 .is_empty(),
             "a turn outside a round must not invent one"
@@ -11191,7 +11197,7 @@ mod tests {
 
     /// How many rounds the side table describes.
     fn fold_round_count(path: &Path) -> usize {
-        crate::middleware::domain::rounds::fold(path).unwrap().len()
+        crate::middleware::domain::conversation::rounds::fold(path).unwrap().len()
     }
 
     // ── t-01412679: explore-stub projection ──────────────────────────

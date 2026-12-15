@@ -129,7 +129,7 @@ impl AgentLoop {
         let round_id = match card {
             Some(c) => conv.note_round_state("waiting", Some(c)),
             None => conv.note_round_state(
-                crate::middleware::domain::rounds::STATUS_IN_PROGRESS,
+                crate::middleware::domain::conversation::rounds::STATUS_IN_PROGRESS,
                 Some(serde_json::Value::Null),
             ),
         };
