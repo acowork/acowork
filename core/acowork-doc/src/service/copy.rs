@@ -138,6 +138,7 @@ mod tests {
                 .iter()
                 .map(|n| DirMeta::new("dir-x".into(), (*n).to_string(), now, None))
                 .collect(),
+            ..Default::default()
         }
     }
 

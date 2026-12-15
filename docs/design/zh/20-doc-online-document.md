@@ -478,3 +478,17 @@ graph LR
 | D4 Bot 接口 + 远程 | doc MCP HTTP（8 工具）、Gateway catalog 注入、advertise endpoint 下发、远程 e2e | ✅ 已交付（remote_e2e 2 场景） |
 
 > 注：实施顺序为 D0 → D1 → D3（MCP 服务端先行，与 D2 并行无冲突）→ D2（Desktop）→ D4（远程验证）。全套测试 114+ 全绿，clippy 0 warning。
+
+## 14. 收藏夹（链接式虚拟目录）
+
+每个账号有一个收藏夹 `Documents/<user>/Favorites`，`kind = user_favorites`。它是**真实目录节点 + 虚拟内容**：`Favorites/library.json` 的 `files[]` 恒为空，真正的条目是该文件里的 `favorites[]` 索引（`doc_id` + `dir_id` 提示位 + `added_at`）。收藏是**链接不是副本** —— 不复制字节、不改文档、文档移动后链接跟着走、文档被删后下一次列举自动掉出。
+
+| 接口 | 语义 |
+|------|------|
+| `PUT /docs/{id}/favorite`、`DELETE /docs/{id}/favorite` | 收藏 / 取消，两向幂等，返回 `{ favorited }` |
+| `GET /tree?dir_id=<fav>&offset=&limit=` | 分页列举（`limit` 默认 20、钳到 100），应答带 `total`；其余目录忽略这两个参数 |
+| `GET /docs/{id}` | 多一个 `favorited`（per-caller 读取投影，不落盘） |
+
+成本契约：一页的解析 = 1 次索引读 + 页内各条所在目录的 `library.json` 读（≤ limit 次）+ 提示位失效时**一次**批量 `locate_docs` 全库扫描（批量，不是每条一次）；`total` 取索引长度 O(1)，精确可见数要全量解析，故不取。可见性按**父目录**去重后过一次 `file_visible`，绝不对每条调 `doc_effective`（那是每条一次树走）。上限 500 条，撞上限时先清一次死链再决定是否拒绝。
+
+平台节点语义照旧：改名 / 移动 / 复制 / 删除一律 403，`path_of` / `/tree` / 面包屑无需特殊分支。设计与成本模型全文见 [docs/plan/zh/doc-favorites-plan.md](../../plan/zh/doc-favorites-plan.md)。

@@ -109,6 +109,11 @@ pub enum LibraryKind {
     WorkflowDocs,
     /// One workflow's directory inside it, named by the `workflow_id`.
     WorkflowDir,
+    /// One account's favorites directory inside its personal home
+    /// (`Documents/u-alice/Favorites`, [`acowork_core::doc_layout::FAVORITES_DIR_NAME`]).
+    /// A virtual directory: its `library.json` carries the favorites index and
+    /// it never holds document files.
+    UserFavorites,
 }
 
 impl LibraryKind {
@@ -178,6 +183,35 @@ pub struct LibraryIndex {
     /// field stays out of the JSON they already have on disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// One account's favorites **index** — links, not copies.
+    ///
+    /// Only a `LibraryKind::UserFavorites` directory fills this; every other
+    /// `library.json` stays byte-identical (`skip_serializing_if` empty), which
+    /// is the invariant this file's format has had from the start. Deliberately
+    /// *not* part of `files[]`: startup reconciliation marks `files[]` entries
+    /// whose file is missing as `deleted`, which would silently destroy links.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub favorites: Vec<FavoriteLink>,
+}
+
+/// One entry of the favorites index: a link to a document, resolved at read
+/// time (never a copy of it).
+///
+/// `doc_id` is stable across rename and move (`DocumentService::move_doc`
+/// keeps it), which is exactly what makes this a link. `dir_id` is the
+/// directory the document lived in when it was favorited — a read shortcut,
+/// not an authority: a stale pointer costs one batched re-resolve, and a
+/// missing document is told apart from a moved one by still being present in
+/// that directory's index (with `deleted = true`).
+///
+/// The name and timestamps are deliberately **not** stored: they must be the
+/// current truth, or a rename would leave a stale title in the favorites list.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FavoriteLink {
+    pub doc_id: DocId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir_id: Option<DirId>,
+    pub added_at: DateTime<Utc>,
 }
 
 impl LibraryIndex {
@@ -194,6 +228,7 @@ impl LibraryIndex {
             description: None,
             kind: LibraryKind::Standard,
             display_name: None,
+            favorites: Vec::new(),
         }
     }
 }
@@ -234,6 +269,22 @@ pub struct DocMeta {
     /// value can never be older than the response carrying it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_size_bytes: Option<u64>,
+    /// Human path of this document (`研发/纪要.md`) — another read-time
+    /// projection, filled only where the response carries entries from
+    /// *different* directories and the client has no tree context to derive it
+    /// from: the favorites listing. Normal listings leave it `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Whether **the caller** has this document in their favorites.
+    ///
+    /// Per-caller, therefore another read-time projection: `library.json` never
+    /// stores it (skipped while `false`, and the only writers of an index load
+    /// it fresh from disk, where it is always `false`). Listings fill it from
+    /// the caller's favorites index so a row can paint its heart without a
+    /// request per row; the favorites listing itself sets it on everything it
+    /// returns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorited: bool,
 }
 
 impl DocMeta {
@@ -255,6 +306,8 @@ impl DocMeta {
             acl: None,
             ext: None,
             file_size_bytes: None,
+            path: None,
+            favorited: false,
         }
     }
 
@@ -449,15 +502,34 @@ pub struct DocRead {
     pub meta: DocMeta,
     pub content: String,
     pub path: String,
+    /// Whether the calling actor has this document in their favorites.
+    ///
+    /// A read-time projection like `DocMeta::file_size_bytes`: the document
+    /// service never sets it (it does not know the caller), the REST handler
+    /// fills it from the favorites index of the actor's own directory. `false`
+    /// when the caller has no favorites directory yet, which is also the
+    /// correct answer.
+    #[serde(default)]
+    pub favorited: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TreeNode {
     pub dir_id: DirId,
     pub name: String,
     pub path: String,
     pub files: Vec<DocMeta>,
     pub dirs: Vec<DirMeta>,
+    /// Platform role of the listed node itself — lets a caller branch on "this
+    /// is a favorites directory" without a second index read. `Standard` (the
+    /// absent value) for every ordinary directory.
+    #[serde(default, skip_serializing_if = "LibraryKind::is_standard")]
+    pub kind: LibraryKind,
+    /// Total entry count behind a **windowed** listing, filled only by the
+    /// favorites directory (page size × page count). `None` everywhere else:
+    /// a normal listing returns the whole level, so there is nothing to count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
 }
 
 // ── Trash (design §3.3 "30 天后清理") ───────────────────────────────────
@@ -579,6 +651,7 @@ mod tests {
     fn library_metadata_roundtrips_and_is_optional() {
         let now = fixed_now();
         let mut idx = LibraryIndex {
+            favorites: Vec::new(),
             dir_id: "dir-2001".into(),
             parent: Some(ROOT_DIR_ID.into()),
             files: vec![],
@@ -639,6 +712,7 @@ mod tests {
             description: None,
             kind: LibraryKind::Standard,
             display_name: None,
+            favorites: Vec::new(),
         };
         let json = serde_json::to_string(&idx).unwrap();
         let back: LibraryIndex = serde_json::from_str(&json).unwrap();
@@ -805,6 +879,7 @@ mod tests {
     fn doc_read_and_tree_node_roundtrip() {
         let now = fixed_now();
         let dr = DocRead {
+            favorited: false,
             meta: DocMeta::new("doc-1".into(), "t".into(), None, now),
             content: "body".into(),
             path: "t.md".into(),
@@ -818,6 +893,7 @@ mod tests {
             path: "n".into(),
             files: vec![],
             dirs: vec![],
+            ..Default::default()
         };
         let json = serde_json::to_string(&tn).unwrap();
         assert_eq!(tn, serde_json::from_str::<TreeNode>(&json).unwrap());

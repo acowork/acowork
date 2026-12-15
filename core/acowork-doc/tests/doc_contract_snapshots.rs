@@ -219,7 +219,12 @@ async fn rest_document_response_shape_is_pinned() {
     let (status, body) = srv.get(&format!("/docs/{doc_id}")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    assert_eq!(keys(&body), vec!["content", "meta", "path"], "DocRead 顶层键");
+    // `favorited` 是 per-caller 的读取投影（红心状态），不落盘。
+    assert_eq!(
+        keys(&body),
+        vec!["content", "favorited", "meta", "path"],
+        "DocRead 顶层键"
+    );
     assert_eq!(
         keys(&body["meta"]),
         vec![

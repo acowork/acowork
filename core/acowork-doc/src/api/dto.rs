@@ -166,6 +166,14 @@ impl From<DirMeta> for DirMetaDto {
     }
 }
 
+
+/// `PUT`/`DELETE /docs/{id}/favorite` response — the state after the call, so
+/// an optimistic client can reconcile without a second request.
+#[derive(Debug, Serialize)]
+pub struct FavoriteDto {
+    pub favorited: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct TreeNodeDto(pub TreeNode);
 
