@@ -1114,7 +1114,7 @@ pub async fn build_remote_node_command(
 /// machine returns `skipped_not_enrolled` instead of minting a token:
 /// first-time enrollment binds an account-level resource and leaves a
 /// persistent daemon on the machine — that stays an explicit user action
-/// (the AgentList banner / menu button).
+/// (the launch dialog / menu button).
 #[tauri::command]
 pub async fn create_local_node(
     state: tauri::State<'_, AppState>,
@@ -1217,14 +1217,16 @@ pub async fn create_local_node(
     Ok(serde_json::json!({ "pid": pid, "was_enrolled": enrolled }))
 }
 
-/// ADR-087 follow-up: read-only local-node state for the Desktop startup
-/// hook and the AgentList banner.
+/// ADR-087 follow-up: read-only local-node state for the Desktop launch
+/// prompt (`LocalNodeLaunchPrompt`) and the session bootstrap.
 ///
 /// `enrolled` — this machine has an identity bound to an account
 /// (`identity.json` carries a `node_token`). `running` — a node process
 /// for this machine's identity is alive (proxy `/health` or Gateway
-/// node-list reconciliation). Deliberately does NOT touch the bundled
-/// binary: the banner needs the state before any spawn decision.
+/// node-list reconciliation). `node_id` — this machine's routing key, the
+/// id the session bootstrap claims (ADR-087 D7). Deliberately does NOT
+/// touch the bundled binary: the banner needs the state before any spawn
+/// decision.
 #[tauri::command]
 pub async fn local_node_status(
     state: tauri::State<'_, AppState>,
@@ -1234,7 +1236,10 @@ pub async fn local_node_status(
     let client = state.gateway.read().await;
     let base_url = client.base_url().to_string();
     let running = local_node_running(&client, &base_url, local_node_id.as_deref()).await;
-    Ok(serde_json::json!({ "enrolled": enrolled, "running": running }))
+    // `node_id` is what the session bootstrap claims (ADR-087 D7): the
+    // Gateway spawns this node before anyone signs in, so it enrolls
+    // ownerless and stays admin-only until an account takes it.
+    Ok(serde_json::json!({ "enrolled": enrolled, "running": running, "node_id": local_node_id }))
 }
 
 /// One-shot health probe used inside `spawn_gateway` to detect a Gateway

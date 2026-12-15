@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
 import { BUILTIN_ICONS } from "./UserAvatar";
-import { AuthedImage } from "./AuthedImage";
+import { AuthedImage, peekAuthedImage } from "./AuthedImage";
 import {
   pickDeterministicBuiltinIconId,
   resolveAgentAvatarFileUrl,
 } from "../../lib/avatar";
+import { useAgentStore } from "../../stores/agentStore";
 
 // ── Built-in icon wrapper ────────────────────────────────────────────────
 
@@ -101,12 +102,29 @@ function CustomAgentAvatar({
   size: number;
   className?: string;
 }) {
+  // The bytes are served by the Agent's own Runtime (through its Node),
+  // so until the Runtime is up the endpoint has nothing to give — a fetch
+  // in that window answers 503 and the surface would show a wrong builtin
+  // icon for the whole restart. `/avatar-file` is not addressable while
+  // the agent is down: render the loading placeholder instead of trying.
+  // This is the liveness fact the sidebar row already shows; it is keyed by
+  // the same instance id this component resolves the avatar for. A cached
+  // image (this session already fetched it) still renders while the agent
+  // is down — history must not blink when its author stops.
+  const agentOnline = useAgentStore(
+    (s) => s.agents[agentId]?.meta.alive === true,
+  );
+
   // Build the avatar-file URL. The `version` parameter is appended for
   // cache busting when the package is re-installed.
   const url = useMemo(() => {
     const base = resolveAgentAvatarFileUrl(agentId, avatarPath);
     return version ? `${base}&v=${encodeURIComponent(version)}` : base;
   }, [agentId, avatarPath, version]);
+
+  if (!agentOnline && !peekAuthedImage(url)) {
+    return <PendingAvatar size={size} className={className} />;
+  }
 
   // The bytes need the bearer token, so they are fetched rather than
   // handed to `<img src>` directly (see `AuthedImage`). A failed fetch
@@ -120,6 +138,20 @@ function CustomAgentAvatar({
       fallback={
         <DeterministicBuiltinAvatar seed={fallbackSeed} size={size} className={className} />
       }
+    />
+  );
+}
+
+// ── Internal: pending placeholder (Runtime not serving yet) ─────────────
+
+/** A neutral disc shown while the Agent's Runtime is not serving. */
+function PendingAvatar({ size, className }: { size: number; className?: string }) {
+  return (
+    <div
+      role="img"
+      aria-label="avatar pending"
+      className={`shrink-0 animate-pulse rounded-full bg-surface-hover ring-1 ring-border-strong/60 ${className ?? ""}`}
+      style={{ width: size, height: size }}
     />
   );
 }

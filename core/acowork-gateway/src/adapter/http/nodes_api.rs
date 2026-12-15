@@ -534,8 +534,10 @@ async fn patch_node_owner(
 
 /// `POST /api/nodes/{id}/claim` — take ownership of an ownerless node
 /// (ADR-087 D7, revised). The last-resort path for nodes that landed
-/// ownerless (created before any admin account existed). Rules, enforced
-/// here (the middleware declares `Tier::Claim` and passes through):
+/// ownerless (created before any admin account existed), and the path the
+/// Desktop fires on session bootstrap so the local node is owned by the
+/// first account that signs in. Rules, enforced here (the middleware
+/// declares `Tier::Claim` and passes through):
 /// - only ownerless nodes are claimable — already-owned answers 409;
 /// - admins may claim any ownerless node; any other logged-in user may
 ///   claim only the Gateway's own-machine node (the Desktop "first login

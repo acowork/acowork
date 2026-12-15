@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Loader } from "lucide-react";
 import { useChatStore, STUCK_FORCE_RECONNECT_MS } from "../../stores/chatStore";
+import { useGatewayStore } from "../../stores/gatewayStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { log } from "../../lib/logger";
 import { cn } from "../../lib/utils";
@@ -37,16 +38,28 @@ export function ConnectionStatusPill(): React.ReactElement | null {
   const { addToast } = useToast();
   const effectiveConnection = useChatStore((s) => s.effectiveConnection);
   const staleSince = useChatStore((s) => s.staleSince);
+  const gatewayStatus = useGatewayStore((s) => s.status);
 
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  // `idle` means "no Rust MQTT client exists". When the Gateway itself
+  // answers (SplashScreen already probed it), that is the boot window
+  // before the MQTT client is created — a millisecond-scale race that
+  // used to flash "MQTT not initialised" on every Desktop start. The
+  // Gateway is the thing the user cares about and it is up: no banner.
+  // A genuine `idle` with the Gateway down still shows (the connect
+  // button is the right fix there).
+  const isBootRace =
+    effectiveConnection === "idle" && gatewayStatus === "connected";
+
   const isBannerWorthy =
-    effectiveConnection === "connecting" ||
-    effectiveConnection === "reconnecting" ||
-    effectiveConnection === "stale" ||
-    effectiveConnection === "disconnected" ||
-    effectiveConnection === "idle";
+    !isBootRace &&
+    (effectiveConnection === "connecting" ||
+      effectiveConnection === "reconnecting" ||
+      effectiveConnection === "stale" ||
+      effectiveConnection === "disconnected" ||
+      effectiveConnection === "idle");
 
   useEffect(() => {
     if (!isBannerWorthy) return;

@@ -42,7 +42,10 @@ function fail(lines) {
 
 function gitFiles(...pathspecs) {
     return execFileSync('git', ['-C', ROOT, 'ls-files', '-z', '--', ...pathspecs], { maxBuffer: 64 * 1024 * 1024 })
-        .toString('utf8').split('\0').filter(Boolean);
+        .toString('utf8').split('\0').filter(Boolean)
+        // A path deleted in the worktree but not yet staged is still in the
+        // index; reading it would crash the whole redline with ENOENT.
+        .filter((p) => existsSync(join(ROOT, p)));
 }
 
 // ─────────────────────────────────────────────────────────────────────────

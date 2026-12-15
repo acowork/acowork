@@ -131,30 +131,35 @@ fn extract_title(html: &str) -> Option<String> {
 fn strip_html_tags(html: &str) -> String {
     let mut result = String::new();
     let mut in_tag = false;
-    let mut in_script = false;
+    // Tag name of the tag currently being read, accumulated char by char so a
+    // `<script>` / `<style>` opener can be recognised — the body of either is
+    // code (CSS / JS), never page text.
+    let mut tag = String::new();
+    let mut skip = false;
     for ch in html.chars() {
         match ch {
             '<' => {
                 in_tag = true;
+                tag.clear();
                 if !result.is_empty() && !result.ends_with(' ') && !result.ends_with('\n') {
                     result.push(' ');
                 }
             }
             '>' => {
                 in_tag = false;
-                // Skip script/style content
-                if result.to_lowercase().ends_with("<script")
-                    || result.to_lowercase().ends_with("<style")
-                {
-                    in_script = true;
+                let name = tag
+                    .trim_start_matches('/')
+                    .split(|c: char| c.is_whitespace() || c == '/')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if name == "script" || name == "style" {
+                    skip = !tag.starts_with('/');
                 }
             }
-            _ if in_tag => {}
-            _ if in_script => {}
+            _ if in_tag => tag.push(ch),
+            _ if skip => {}
             _ => result.push(ch),
-        }
-        if in_script && result.to_lowercase().ends_with("</script>") {
-            in_script = false;
         }
     }
     // Collapse whitespace
@@ -180,6 +185,18 @@ mod tests {
         // A pathological title must not dominate the preamble.
         let long = format!("<title>{}</title>", "字".repeat(500));
         assert_eq!(extract_title(&long).unwrap().chars().count(), 200);
+    }
+
+    #[test]
+    fn script_and_style_bodies_are_dropped_not_leaked() {
+        // Regression: the old detector checked the *output* for a trailing
+        // "<script", which could never be true (tags are stripped), so a page's
+        // CSS and JS were returned as its text.
+        let html = "<html><head><style>.a{color:red}</style><script>\
+                    if(a<b){var s='</div>'}</script></head>\
+                    <body><p>Hello</p><p>World</p></body></html>";
+        let text = strip_html_tags(html);
+        assert_eq!(text, "Hello World", "got: {text}");
     }
 
     #[test]

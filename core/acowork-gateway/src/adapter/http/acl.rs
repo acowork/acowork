@@ -110,8 +110,10 @@ impl Op {
 /// upward through [`Resource::parent`] on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resource {
-    /// A machine. `None` = the Gateway's own machine, which ADR-087 D2.4
-    /// declares ownerless (admin-only).
+    /// A machine. `None` = a machine with no ownership row to read — only a
+    /// deployment with no node service never resolves one (the Gateway's own
+    /// machine resolves to its local node id, ADR-113) — so it stays
+    /// admin-only, the ownerless fail-closed arm.
     Node(Option<String>),
     /// An agent instance (ADR-073 `instance_id`, never a package id).
     Agent(String),

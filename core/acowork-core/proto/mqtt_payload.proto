@@ -499,11 +499,12 @@ enum AgentLifecycleState {
 message AgentMeta {
   /// Package identity (from manifest).
   string agent_id = 1;
-  /// **Package** name (from `manifest.name`), not the instance's name.
-  /// An instance's name is user-owned and lives in its
-  /// `agent_config.json`, published to the Gateway through
-  /// `InstalledAgentInfo.identity` — deliberately NOT duplicated here:
-  /// two carriers for one fact is how the two names drifted apart.
+  /// Deprecated — always empty. The instance's name is user-owned and
+  /// lives in its `agent_config.json`, published to the Gateway through
+  /// `InstalledAgentInfo.identity`. This field used to carry the *package*
+  /// name as a "default", and the Desktop patched it over the instance
+  /// name on every Runtime start, reverting renames (ADR-111: one name,
+  /// one carrier). The number is kept for wire compatibility.
   string name = 2;
   string version = 3;
   // Fields 4/5 (avatar, builtin_avatar) are unused since ADR-009

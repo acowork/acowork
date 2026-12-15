@@ -112,7 +112,7 @@ describe("auto-start-Node toggle label typography", () => {
     await waitFor(() => expect(autoStartLabel()).toBeTruthy());
 
     expect(
-      screen.getByRole("button", { name: /resume this machine's enrolled Node/i }),
+      screen.getByRole("button", { name: /ask once per Desktop launch/i }),
     ).toBeTruthy();
   });
 });

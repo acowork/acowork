@@ -1622,8 +1622,51 @@ describe("ADR-009 §V-Q: agent_meta must not clobber the server-resolved avatar"
     expect(meta.avatar).toBe("assets/avatar-01.jpg");
     expect(meta.builtin_avatar).toBe("icon-05");
     expect(meta.display_name).toBe("My Rename");
-    // Fields the meta payload *does* carry still flow through.
     expect(meta.version).toBe("2.0.0");
+
+    useAgentStore.setState({ agents: {} } as never);
+  });
+
+  // ADR-111 regression: the instance's name (`agent_config.json` →
+  // Node `identity` → `GET /api/agents`) was patched over with the
+  // Runtime meta's *package* name on every Runtime start, so a rename
+  // looked lost after the next restart. The field is no longer produced
+  // nor forwarded; the handler must ignore it even if an older Tauri
+  // bridge still sends it.
+  it("does not let the Runtime meta's package name overwrite the instance name", () => {
+    const id = "11111111-2222-4333-8444-555555555555";
+    useAgentStore.setState({
+      agents: {
+        [id]: {
+          meta: {
+            instance_id: id,
+            agent_id: "github.ponytail",
+            name: "Ponytail.Rel",
+            version: "1.1.0",
+            running: true,
+            connected: true,
+            ready: true,
+            dev_mode: false,
+          },
+        },
+      },
+    } as never);
+
+    handleMessageEvent(
+      {
+        type: "agent_meta",
+        instance_id: id,
+        name: "Ponytail",
+        version: "1.1.1",
+      },
+      () => {},
+      (() => ({})) as never,
+      id,
+    );
+
+    const meta = useAgentStore.getState().agents[id]!.meta;
+    expect(meta.name).toBe("Ponytail.Rel");
+    expect(meta.version).toBe("1.1.1");
 
     useAgentStore.setState({ agents: {} } as never);
   });

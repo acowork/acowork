@@ -9,7 +9,7 @@ import { StyledInput } from "../common/StyledInput";
 import { Dropdown } from "../common/Dropdown";
 import { RemoteFolderPicker } from "./RemoteFolderPicker";
 import { useTranslation } from "../../i18n/useTranslation";
-import { nodeNeedsRemoteBrowse } from "./nodeNeedsRemoteBrowse";
+import { browseTargetFor, browseUsesOsDialog } from "./workspaceBrowse";
 import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { cn } from "../../lib/utils";
 
@@ -273,9 +273,11 @@ function AddWorkspaceDialog({ agentId, onClose, onAdd, recentPaths: _recentPaths
   const { gatewayMode } = useSettingsStore();
   const agentNodeId = useAgentStore((s) => s.agents[agentId]?.meta?.node_id);
   const nodes = useAgentStore((s) => s.nodes);
-  // Only forward `?target=` when the agent runs on another machine.
-  const browseTargetNodeId =
-    agentNodeId && nodeNeedsRemoteBrowse(agentNodeId, nodes) ? agentNodeId : undefined;
+  // Same rule as WorkspaceSelector (workspaceBrowse.ts): the picker names the
+  // agent's node, and only "the path is on this machine" may choose the OS
+  // dialog.
+  const browseTargetNodeId = browseTargetFor(agentNodeId);
+  const browsePicksOnThisMachine = browseUsesOsDialog(gatewayMode, agentNodeId, nodes);
   const [path, setPath] = useState("");
   const [alias, setAlias] = useState("");
   const [access, setAccess] = useState<"read-only" | "read-write">("read-only");
@@ -288,9 +290,9 @@ function AddWorkspaceDialog({ agentId, onClose, onAdd, recentPaths: _recentPaths
     if (gatewayMode === "relay") {
       return;
     }
-    // Same rule as WorkspaceSelector: agent node_id ⇒ remote picker,
-    // even when Gateway itself is running in local mode on this Desktop.
-    if (gatewayMode === "remote" || browseTargetNodeId) {
+    // Same rule as WorkspaceSelector: the picker names the agent's node,
+    // even when the Gateway itself runs in local mode on this Desktop.
+    if (!browsePicksOnThisMachine) {
       setShowRemotePicker(true);
       return;
     }
@@ -340,7 +342,7 @@ function AddWorkspaceDialog({ agentId, onClose, onAdd, recentPaths: _recentPaths
                 disabled={gatewayMode === "relay"}
                 className="rounded-md border border-border-strong px-3 py-2 text-sm hover:bg-[var(--color-accent)]/10 disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
               >
-                {gatewayMode === "remote" || browseTargetNodeId
+                {!browsePicksOnThisMachine
                   ? t("workspace.remoteBrowseBtn")
                   : t("workspace.buttonBrowse")}
               </button>

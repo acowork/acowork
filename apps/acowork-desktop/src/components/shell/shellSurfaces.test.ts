@@ -141,20 +141,28 @@ describe("TerminalPane", () => {
   });
 
   /**
-   * The pasted-twice bug: xterm registers its own `paste` DOM listener on the
-   * terminal element, and that listener fires independently of
-   * `attachCustomKeyEventHandler`. A Ctrl+V branch that pasted as well
-   * delivered every paste twice — a token pasted into the shell arrived as
-   * `TOKENTOKEN`, so `gh auth login` rejected a token that never existed
-   * while the same token pasted into the Windows console worked.
+   * Ctrl+V, twice-moved target.
    *
-   * The pane must therefore not paste on its own: xterm's listener is the one
-   * delivery, and it also normalises `\r?\n` to `\r`, which a console
-   * application (a raw-mode password prompt) needs to end a line.
+   * First it was a pane paste *in addition to* xterm's own `paste` DOM
+   * listener, so every paste arrived twice — a token pasted into the shell
+   * became `TOKENTOKEN` and `gh auth login` rejected a token that never
+   * existed, while the same token pasted into the Windows console worked.
+   * Then the pane stopped pasting at all, which was only half a fix: xterm
+   * maps Ctrl+V to 0x16 and sends it *first*, so a bash node ran readline's
+   * quoted-insert, echoed `^V` and swallowed the text. It looked fine on a
+   * Windows node purely because PSReadLine binds ^V to Paste.
+   *
+   * The one delivery that works on both is: preventDefault (no native `paste`
+   * event, no 0x16) + `term.paste()` (xterm's pipeline keeps bracketed paste
+   * and the `\r?\n -> \r` normalisation a raw-mode password prompt needs).
    */
-  it("never pastes on its own, so a paste is delivered exactly once", () => {
+  it("delivers a paste exactly once, through xterm's own pipeline", () => {
     const src = read("./TerminalPane.tsx");
-    expect(src).not.toContain('key === "v"');
-    expect(src).not.toContain("navigator.clipboard?.readText");
+    expect(src).toContain('key === "v"');
+    expect(src).toContain("event.preventDefault()");
+    expect(src).toContain("term.paste(");
+    // `writeShellInput` here would skip bracketed paste and the `\r`
+    // normalisation; it is the pane's key path, not its paste path.
+    expect(src).not.toContain("writeShellInput(nodeId, encoder.encode(text");
   });
 });

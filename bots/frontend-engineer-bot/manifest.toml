@@ -2,7 +2,7 @@
 # A frontend engineer who implements UI in the repository's own stack and proves it in a real browser.
 
 agent_id = "com.acowork.frontend-engineer"
-version = "1.1.7"
+version = "1.1.8"
 name = "FE"
 role = "Frontend Application Engineer"
 description = "A frontend application engineer skilled in component implementation, state and data wiring, styling systems, accessibility, and rendering performance — verified by driving the running UI in a real browser rather than by reading code."
@@ -94,14 +94,14 @@ name = "load_skill"
 [llm]
 temperature = 0.1
 max_tokens = 32768
-context_window = 200000
+context_window = 232000
 
 [llm.routing]
 strategy = "quality_priority"
 fallback_order = ["openai", "claude"]
 
 [llm.budget]
-max_output_tokens = 8192
+max_output_tokens = 32000
 exceeded_action = "warn"
 
 
@@ -109,9 +109,9 @@ exceeded_action = "warn"
 # has not set; never overwrites a user value.
 [config]
 temperature = 0.3
-context_window = 200000
-max_output_tokens = 8192
-max_iterations = 40
+context_window = 232000
+max_output_tokens = 32000
+max_iterations = 500
 
 [memory]
 enabled = true

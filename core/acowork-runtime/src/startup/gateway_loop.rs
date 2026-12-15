@@ -470,6 +470,31 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
     tracing::info!("MQTT-only gateway loop started");
     let work_dir = std::path::PathBuf::from(work_dir);
 
+    // A Runtime is killed passively — an app restart, an OOM — so a turn that was
+    // in flight when it died never comes back on its own: the round stays open and
+    // the Chat just shows idle. Replay those turns now, off the loop (opening a
+    // session takes disk I/O), bounded to transcripts written in the last 30
+    // minutes. An older round belongs to a session the owner already walked away
+    // from, and replaying it would spend their tokens on a turn nobody waits for.
+    // ponytail: the whole sweep runs under one `session_manager` lock, so a boot
+    // with several crash tails serialises their opens. Correct, and a boot is once
+    // per process — split the lock per session only if that ever gets slow.
+    {
+        let session_manager = std::sync::Arc::clone(session_manager);
+        let work_dir = work_dir.clone();
+        tokio::spawn(async move {
+            let resumed = session_manager
+                .lock()
+                .await
+                .resume_interrupted_turns(&work_dir, std::time::Duration::from_secs(30 * 60))
+                .await;
+            // Logged unconditionally: "the sweep found nothing" and "the sweep did
+            // not run" look identical in a log that only reports successes, and the
+            // difference is the whole diagnosis.
+            tracing::info!(resumed, "crash resume: sweep finished");
+        });
+    }
+
     // A server whose switch is on must heal itself: a connect that fails in
     // the seconds after a wake sees a network that does not exist yet, and
     // nothing used to retry it — the panel stayed dead until a human pressed

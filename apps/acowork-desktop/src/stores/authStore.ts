@@ -42,6 +42,9 @@ import {
   signOut,
 } from "../lib/session/tokens";
 import type { AccountSystemState, AuthState, TokenPair, UserAccount } from "../lib/types";
+import { claimNode } from "../lib/gateway-api";
+import { HttpApiError } from "../lib/api-error";
+import { fetchLocalNodeStatus } from "../lib/local-node";
 import { useUserProfileStore } from "./userProfileStore";
 import { setPrefScope } from "../lib/prefsScope";
 import { RECOVERY_RELOAD_FLAG } from "../lib/recoveryReload";
@@ -224,6 +227,39 @@ function app(account: UserAccount | null): void {
   });
 }
 
+/**
+ * ADR-087 D7: the Gateway spawns this machine's node before anyone signs
+ * in, so it enrolls ownerless — and an ownerless node is admin-only, i.e.
+ * absent from `GET /api/nodes` for every other account. Claim it for the
+ * account that just signed in.
+ *
+ * `POST /api/nodes/{id}/claim` is the same call the permission dialog's
+ * claim button makes: the Gateway owns the policy (ownerless ⇒ claimable,
+ * the local node ⇒ claimable by any account), this only fires it on the
+ * user's behalf. 409 (already owned) and 404 (remote Gateway, no such
+ * local node) are ordinary outcomes, not errors.
+ *
+ * Awaited by every session-bootstrap path *before* the session is
+ * announced: the app shell fetches the node list on mount, so a claim that
+ * landed afterwards would leave the node invisible until the next refetch.
+ */
+async function claimLocalNode(): Promise<void> {
+  try {
+    const { node_id } = await fetchLocalNodeStatus();
+    if (node_id) await claimNode(node_id);
+  } catch (err) {
+    // 409 (already owned) and 404 (remote Gateway, no local node) are the
+    // ordinary outcomes. Anything else is worth a warning: the symptom is
+    // a node that stays invisible to the account that should own it.
+    const status = err instanceof HttpApiError ? err.status : 0;
+    if (status === 409 || status === 404) {
+      log.debug("[authStore] local node claim skipped:", err);
+    } else {
+      log.warn("[authStore] local node claim failed:", err);
+    }
+  }
+}
+
 export const useAuthStore = create<AuthStore>((set, get) => ({
   accountState: "unknown",
   registrationOpen: false,
@@ -278,6 +314,9 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
 
     try {
       const account = await fetchMe(url, token);
+      // ADR-087 D7: claim this machine's node for the restored session,
+      // before the shell mounts and fetches the node list.
+      await claimLocalNode();
       set({ account, status: "logged_in" });
       app(account);
     } catch (err) {
@@ -286,6 +325,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         if (!fresh) return; // the module ended the session; see below
         try {
           const account = await fetchMe(url, fresh);
+          await claimLocalNode();
           set({ account, status: "logged_in" });
           app(account);
         } catch (retryErr) {
@@ -402,6 +442,10 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     }
 
     if (account) {
+      // ADR-087 D7: claim this machine's node for the administrator who
+      // just created the account, before the shell mounts and fetches the
+      // node list.
+      await claimLocalNode();
       set({
         accountState: "ready",
         setupRequired: false,
@@ -467,6 +511,9 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     // Hand the pair to the module; `accessToken` below is only the mirror
     // that `onTokenChange` keeps in sync.
     adopt(pair);
+    // ADR-087 D7: claim this machine's node for the account that just
+    // signed in, before the shell mounts and fetches the node list.
+    await claimLocalNode();
     set({ accountState: "ready", status: "logged_in", error: null });
     try {
       const account = await fetchMe(url, pair.access_token);
@@ -507,6 +554,9 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       throw err;
     }
     adopt(pair);
+    // ADR-087 D7: claim this machine's node for the account that just
+    // signed in, before the shell mounts and fetches the node list.
+    await claimLocalNode();
     set({ accountState: "ready", status: "logged_in", error: null });
     try {
       const account = await fetchMe(url, pair.access_token);

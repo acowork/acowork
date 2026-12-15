@@ -103,10 +103,31 @@ interface CacheEntry {
 /** Insertion-ordered: re-inserting on hit makes this LRU. */
 const blobUrlCache = new Map<string, CacheEntry>();
 
+/**
+ * A failed fetch is retried before the surface settles for its fallback:
+ * `/avatar-file` is proxied through the Agent's host Node, so a Node restart
+ * answers 503 for a few seconds. Surfaces that mounted inside that window
+ * used to keep the fallback icon for the rest of the session while every
+ * surface mounted afterwards showed the real avatar — the "same agent, two
+ * avatars" report. Three attempts cover a Node restart.
+ */
+const RETRY_DELAY_MS = 1500;
+const MAX_ATTEMPTS = 3;
+
 /** The cached object URL for `url`, readable during render. */
 function peekCached(url: string | null): string | null {
   if (!url) return null;
   return blobUrlCache.get(url)?.objectUrl ?? null;
+}
+
+/**
+ * Public read of the cache: does this url already have bytes in hand?
+ * `AgentAvatar` uses it to keep rendering a known image while the Agent's
+ * Runtime is down (history must not blink when its author stops) and to
+ * show a placeholder — not a wrong builtin icon — when it has none.
+ */
+export function peekAuthedImage(url: string | null): string | null {
+  return peekCached(url);
 }
 
 function fetchBlobUrl(url: string): Promise<string | null> {
@@ -242,20 +263,37 @@ export function useAuthedImageSrc(url: string | null): string | null {
 
   useEffect(() => {
     if (!url) return;
-    const entry = acquire(url);
     let cancelled = false;
-    entry.promise.then((resolvedUrl) => {
-      if (cancelled) return;
-      if (resolvedUrl === null) {
-        // Failures must not be cached — a later mount has to be able to
-        // retry (a re-login restores the token a 401 was missing).
-        if (blobUrlCache.get(url) === entry) blobUrlCache.delete(url);
-      }
-      setState({ url, objectUrl: resolvedUrl });
-    });
+    let attempt = 0;
+    let live: CacheEntry | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const load = (): void => {
+      attempt += 1;
+      const entry = acquire(url);
+      live = entry;
+      entry.promise.then((resolvedUrl) => {
+        if (cancelled) return;
+        if (resolvedUrl === null) {
+          // Failures must not be cached — a later mount has to be able to
+          // retry (a re-login restores the token a 401 was missing).
+          if (blobUrlCache.get(url) === entry) blobUrlCache.delete(url);
+          if (attempt < MAX_ATTEMPTS) {
+            release(entry);
+            timer = setTimeout(load, RETRY_DELAY_MS);
+            return;
+          }
+        }
+        setState({ url, objectUrl: resolvedUrl });
+      });
+    };
+
+    load();
+
     return () => {
       cancelled = true;
-      release(entry);
+      if (timer) clearTimeout(timer);
+      if (live) release(live);
     };
   }, [url]);
 

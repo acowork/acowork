@@ -620,8 +620,9 @@ pub struct AgentConfig {
 /// Chat Router configuration (ADR-099 / design 29).
 ///
 /// Model resolution chain: `model` when set, otherwise the session's current
-/// model; the user's `default_fallback_models` chain is appended as the last
-/// resort (capped at 3 candidates). `enabled = false` is the kill switch: a Chat message is
+/// model; the session's model again as the first fallback when `model` is
+/// pinned, then the user's `default_fallback_models` chain as the last resort
+/// (capped at 3 candidates). `enabled = false` is the kill switch: a Chat message is
 /// routed by the deterministic rule of ADR-098 §6.1 (registry key → mapped
 /// session → create-on-miss) inline on the inbound task, never queued, which
 /// is what the E2E suites rely on. It is not byte-identical to that era:

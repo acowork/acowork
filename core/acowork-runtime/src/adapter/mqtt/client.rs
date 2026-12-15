@@ -358,7 +358,6 @@ pub struct MqttConnectConfig<'a> {
     /// `acowork/agents/{instance_id}/...` topic and the broker
     /// client id. Required — no fallback to `agent_id`.
     pub instance_id: &'a str,
-    pub agent_name: &'a str,
     pub agent_version: &'a str,
     pub config_json: &'a str,
     pub available_cache: SharedAvailableCache,
@@ -536,7 +535,6 @@ struct BootstrapData {
     /// ADR-073: current location (node hosting this Runtime). Empty for
     /// standalone / Gateway-spawned runtimes. Populated from `--node-id`.
     node_id: Option<String>,
-    agent_name: String,
     agent_version: String,
     config_json: String,
     status_topic: String,
@@ -1011,7 +1009,6 @@ impl RuntimeMqttClient {
             agent_id: cfg.agent_id.to_string(),
             instance_id: instance_id.to_string(),
             node_id: cfg.node_id.map(|s| s.to_string()),
-            agent_name: cfg.agent_name.to_string(),
             agent_version: cfg.agent_version.to_string(),
             config_json: cfg.config_json.to_string(),
             status_topic: format!("acowork/agents/{}/status", instance_id),
@@ -1247,7 +1244,13 @@ impl RuntimeMqttClient {
         // Step 2: PUBLISH meta (Retained).
         let meta = AgentMeta {
             agent_id: data.agent_id.clone(),
-            name: data.agent_name.clone(),
+            // ADR-111: the instance's name has exactly one carrier — the
+            // Node's retained inventory `identity`, projected from
+            // `agent_config.json`. This field used to carry the *package*
+            // name and the Desktop patched it over the instance name on
+            // every Runtime start, reverting renames. Left empty (reserved
+            // in the proto) so nobody can consume it again.
+            name: String::new(),
             version: data.agent_version.clone(),
             // ADR-009 §V-Q: the avatar / display name are resolved
             // server-side (Gateway `list_agents` merges the Runtime's
@@ -2619,7 +2622,6 @@ mod tests {
             port,
             agent_id: "com.test.agent",
             instance_id: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-            agent_name: "Test Agent",
             agent_version: "1.0.0",
             config_json: "{}",
             available_cache: cache,
@@ -2910,7 +2912,6 @@ mod tests {
             // ADR-073: broker client id + topics are keyed on the
             // instance id (two instances of one package may coexist).
             instance_id: "aa11bb22-cc33-4dd4-8e5e-6f7f8a9b0c1d",
-            agent_name: "Test Agent",
             agent_version: "1.0.0",
             config_json: "{}",
             available_cache: cache,
@@ -3014,7 +3015,6 @@ mod tests {
             port,
             agent_id: "com.test.agent",
             instance_id,
-            agent_name: "Test Agent",
             agent_version: "1.0.0",
             config_json: "{}",
             available_cache: cache,
@@ -3132,7 +3132,6 @@ mod tests {
             agent_id: "com.test.bootstrap",
             // ADR-073: instance-scoped identity (see first test).
             instance_id: "0a0b0c0d-1e2f-4a3b-8c7d-9e8f7a6b5c4d",
-            agent_name: "Bootstrap Test",
             agent_version: "1.0.0",
             config_json: "{}",
             available_cache: cache,

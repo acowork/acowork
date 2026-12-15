@@ -2,7 +2,7 @@
 # A professional project manager for requirements, planning, tracking, risk, and communication.
 
 agent_id = "com.acowork.project-manager"
-version = "1.6.1"
+version = "1.6.2"
 name = "PM"
 role = "Project Manager"
 description = "A professional project manager skilled in requirements analysis, task decomposition, progress tracking, risk assessment, and team coordination."
@@ -80,14 +80,14 @@ name = "load_skill"
 [llm]
 temperature = 0.5
 max_tokens = 32768
-context_window = 200000
+context_window = 232000
 
 [llm.routing]
 strategy = "quality_priority"
 fallback_order = ["openai", "claude"]
 
 [llm.budget]
-max_output_tokens = 8192
+max_output_tokens = 32000
 exceeded_action = "warn"
 
 
@@ -95,9 +95,9 @@ exceeded_action = "warn"
 # has not set; never overwrites a user value.
 [config]
 temperature = 0.5
-context_window = 200000
-max_output_tokens = 8192
-max_iterations = 40
+context_window = 232000
+max_output_tokens = 32000
+max_iterations = 500
 
 [memory]
 enabled = true

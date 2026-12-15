@@ -682,6 +682,10 @@ pub async fn connect_mqtt(app: tauri::AppHandle, state: tauri::State<'_, AppStat
                 let _ = app_handle.emit("agent-event", event);
             }
             data_envelope::Payload::AgentMeta(meta) => {
+                // ADR-111: `AgentMeta.name` is not forwarded. It is a
+                // deprecated, always-empty field; the instance's name has
+                // exactly one carrier (the Node's retained inventory
+                // `identity`, surfaced by `GET /api/agents`).
                 let event = serde_json::json!({
                     "type": "agent_meta",
                     "instance_id": if meta.instance_id.is_empty() {
@@ -689,7 +693,6 @@ pub async fn connect_mqtt(app: tauri::AppHandle, state: tauri::State<'_, AppStat
                     } else {
                         meta.instance_id.clone()
                     },
-                    "name": meta.name,
                     "version": meta.version,
                 });
                 let _ = app_handle.emit("agent-event", event);

@@ -52,16 +52,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Loader2, Search, ShieldAlert, X } from "lucide-react";
 import { open as openFilePicker } from "@tauri-apps/plugin-dialog";
-import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { cn } from "../../lib/utils";
 import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_STD_MAX_CLASS } from "../../lib/dialogChrome";
-import { log } from "../../lib/logger";
 import { sameCatalog } from "../../lib/catalogCache";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useAgentStore } from "../../stores/agentStore";
 import { useToast } from "../common/ToastProvider";
 import { useEscapeClose } from "../../hooks/useEscapeClose";
+import { useStartLocalNode } from "../../hooks/useStartLocalNode";
 import { StyledInput } from "../common/StyledInput";
 import { Dropdown } from "../common/Dropdown";
 import { ConfirmDialog } from "../common/ConfirmDialog";
@@ -159,10 +158,6 @@ export function AgentLibraryDialog({ open, initialNodeId, onClose }: AgentLibrar
     catalogRef.current = catalog;
   }, [catalog]);
 
-  // Recovery action for "no usable node". The guide's open/closed state
-  // lives inside the banner so it resets whenever the banner unmounts.
-  const [startingNode, setStartingNode] = useState(false);
-
   const [busy, setBusy] = useState(false);
   // Which action `busy` belongs to. Install is serialized (REQ-014), but the
   // in-flight label has to stay on the button the user pressed — painting every
@@ -237,7 +232,6 @@ export function AgentLibraryDialog({ open, initialNodeId, onClose }: AgentLibrar
     setInstallingAction(null);
     setConfirmTarget(null);
     setInstallingId(null);
-    setStartingNode(false);
     // The pin is per VISIT: a fresh visit may install the same package
     // again, and the primary button starts from the node's real instance
     // count (REQ-005).
@@ -440,36 +434,7 @@ export function AgentLibraryDialog({ open, initialNodeId, onClose }: AgentLibrar
   // a Desktop capability (ADR-087), not a Local-mode feature; the guide
   // explains how to start one elsewhere. This dialog never waits for the
   // node to come online and never chains an install after it.
-  const startLocalNode = useCallback(async () => {
-    if (startingNode) return;
-    setStartingNode(true);
-    try {
-      // Idempotent: `already_running` means no spawn happened at all. Its
-      // result says nothing about whether a node has enrolled yet.
-      const res = await invoke<{ already_running?: boolean }>("create_local_node");
-      addToast({
-        type: "info",
-        message: res.already_running
-          ? t("agentHub.startLocalNodeAlreadyRunning")
-          : t("agentHub.startLocalNodeStarted"),
-      });
-      // One immediate reconcile; later topology changes reach the store
-      // through the bootstrap-driven node refetch (AgentList). A refresh
-      // failure is not a start failure — log it, do not block.
-      void useAgentStore.getState().fetchNodes().catch((e) => {
-        log.warn("[agentLibrary] node list refresh failed:", e);
-      });
-    } catch (e) {
-      // Recovering a node is separate from a failed install, so this never
-      // overwrites `actionError`.
-      addToast({
-        type: "error",
-        message: t("agentHub.startLocalNodeFailed", { error: String(e) }),
-      });
-    } finally {
-      setStartingNode(false);
-    }
-  }, [addToast, startingNode, t]);
+  const { starting: startingNode, start: startLocalNode } = useStartLocalNode();
 
   // ── Install ───────────────────────────────────────────────────────────
   const finishInstall = useCallback(

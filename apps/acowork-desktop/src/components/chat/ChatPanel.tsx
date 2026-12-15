@@ -312,7 +312,7 @@ type InputPlaceholderKey =
   | "inputMessageInterrupt"
   | "inputGatewayDisconnected";
 
-function getInputPlaceholderKey(
+export function getInputPlaceholderKey(
   gatewayStatus: string,
   effective: ConnectionStatus,
   activeSkill: boolean,
@@ -322,6 +322,12 @@ function getInputPlaceholderKey(
   // turn (one-step send). Say so up-front: the click is not a no-op and it is
   // not "wait your turn" either.
   if (sending) return activeSkill ? "inputParamsInterrupt" : "inputMessageInterrupt";
+  // `idle` = no Rust MQTT client yet. With the Gateway answering that is
+  // the boot race before the client is created (same rule as the title-bar
+  // pill), not an outage — the normal placeholder is the honest one.
+  if (effective === "idle" && gatewayStatus === "connected") {
+    return activeSkill ? "inputParams" : "inputMessage";
+  }
   if (gatewayStatus !== "connected") return "inputGatewayDisconnected";
   switch (effective) {
     case "connecting":

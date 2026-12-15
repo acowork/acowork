@@ -35,8 +35,8 @@ import {
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
 import { Play, Square, Trash2, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
-import { invoke } from "@tauri-apps/api/core";
 import { instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type ShellAccess, type Theme } from "../../lib/types";
+import { useStartLocalNode } from "../../hooks/useStartLocalNode";
 import { openNodeShellTab } from "../../lib/shellTabs";
 import { gatewayAddressOptions } from "../../lib/gatewayUrl";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
@@ -187,10 +187,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const agentsList = useMemo(() => Object.values(agentsMap).map((s) => s.meta), [agentsMap]);
   const unreadAgentIds = useAgentInboxStore((s) => s.unread);
   const setVisibleAgent = useAgentInboxStore((s) => s.setVisibleAgent);
-
-  // Connection mode still controls the local-node enrollment prompt.
-  const gatewayMode = useSettingsStore((s) => s.gatewayMode);
-  const isRemoteMode = gatewayMode !== "local";
 
   // Node topology snapshot — owned by `agentStore` so the Gateway
   // connection lifecycle (drop → markNodesOffline, rise → fetchNodes)
@@ -385,52 +381,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // ADR-087: "Create local Node" — spawns the bundled acowork-node on this
   // machine, bound to the signed-in account. The enrollment token is minted
   // and consumed inside the command; it never surfaces in the UI.
-  const [creatingNode, setCreatingNode] = useState(false);
-
-  // ADR-087 follow-up: first-run banner. In remote mode the Desktop
-  // auto-start path deliberately only RESUMES an existing enrollment and
-  // skips first-time enrollment silently — so when this machine has no
-  // enrolled node, prompt for the explicit action here. The state is read
-  // from the Rust side (identity.json + Gateway node-list reconciliation),
-  // not from the node list, because an unenrolled machine has no row to
-  // look up. Amber banner style mirrors the app's reminder language (translucent bg +
-  // 1px border) — the app's shared non-modal reminder language.
-  const [localNode, setLocalNode] = useState<{ enrolled: boolean; running: boolean } | null>(null);
-  const refreshLocalNode = useCallback(() => {
-    if (!isRemoteMode || !selfAccount) {
-      setLocalNode(null);
-      return;
-    }
-    invoke<{ enrolled: boolean; running: boolean }>("local_node_status")
-      .then(setLocalNode)
-      .catch(() => setLocalNode(null));
-  }, [isRemoteMode, selfAccount]);
-  useEffect(() => {
-    refreshLocalNode();
-  }, [refreshLocalNode]);
-
-  const handleCreateLocalNode = async () => {
-    setCreatingNode(true);
-    try {
-      const res = await invoke<{ pid?: number; was_enrolled?: boolean; already_running?: boolean }>(
-        "create_local_node",
-      );
-      if (res.already_running) {
-        addToast({ type: "info", message: t("agentList.localNodeAlreadyRunning") });
-        return;
-      }
-      addToast({
-        type: "success",
-        message: res.was_enrolled ? t("agentList.localNodeStarted") : t("agentList.localNodeCreated"),
-      });
-      await useAgentStore.getState().fetchNodes();
-      refreshLocalNode();
-    } catch (e) {
-      addToast({ type: "error", message: t("agentList.errorCreateLocalNode", { error: String(e) }) });
-    } finally {
-      setCreatingNode(false);
-    }
-  };
+  const { starting: creatingNode, start: handleCreateLocalNode } = useStartLocalNode();
 
   const handleStart = async (agentId: string) => {
     // tryStartAgent is the dedup gate — a second click inside the
@@ -1332,24 +1283,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       className={cn(CAPSULE_PANE_CN, "shrink-0 bg-nav-surface")}
       style={{ width: width ?? 240 }}
     >
-      {/* ADR-087 follow-up: remote mode + signed-in + machine not enrolled
-          → ask for the one explicit action that starts everything. Hides
-          itself the moment enrollment lands (refreshLocalNode after
-          create); no dismiss control — a closable first-run reminder
-          would just re-appear every launch. */}
-      {!isCollapsed && localNode && !localNode.enrolled && (
-        <div className="flex items-start gap-2 border-b border-warning-border/60 bg-warning-surface/80 px-3 py-2 text-xs text-warning-quiet backdrop-blur-sm">
-          <Server className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
-          <span className="min-w-0 flex-1">{t("agentList.localNodeBanner")}</span>
-          <button
-            onClick={() => void handleCreateLocalNode()}
-            disabled={creatingNode}
-            className="shrink-0 rounded-md px-2 py-0.5 text-xs font-medium transition-colors hover:bg-warning-surface-hover/60 disabled:opacity-50"
-          >
-            {t("agentList.createLocalNode")}
-          </button>
-        </div>
-      )}
       {/* No header row: the Search / + pair moved up into the title bar's
           left zone (`TitleBar`), which let the L1 roots (Chat / Bots / …)
           start one row higher. */}

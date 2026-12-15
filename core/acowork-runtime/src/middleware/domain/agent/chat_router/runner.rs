@@ -698,7 +698,11 @@ async fn run_turn(
                 cfg.max_candidates(),
             )
         };
-        let models = router_llm_candidates(&core, cfg);
+        let models = router_llm_candidates(
+            &core,
+            cfg,
+            SessionSeed::from_json(&envelope.session_config_json).as_ref(),
+        );
         // The router only ever runs the two read-only lookups, resolved by
         // name off the enabled dispatch list. A disabled or missing tool is
         // neither exposed nor executed.
@@ -1517,8 +1521,8 @@ async fn read_history(
     Ok((rows, truncated))
 }
 
-/// Model resolution (ADR-099 D)-3): explicit `chat_router.model` first, then
-/// the user's fallback chain.
+/// Model resolution (ADR-099 D)-3): explicit `chat_router.model`, then the
+/// session's own model, then the user's fallback chain.
 ///
 /// The chain exists because a router model can be *temporarily* unusable while
 /// the agent is perfectly fine: a 429 "token plan exhausted" is a routine,
@@ -1532,6 +1536,7 @@ const MAX_ROUTER_CANDIDATES: usize = 3;
 fn router_llm_candidates(
     core: &AgentCore,
     cfg: &ChatRouterConfig,
+    seed: Option<&SessionSeed>,
 ) -> Vec<(Arc<dyn Provider>, String)> {
     let mut chain: Vec<(Arc<dyn Provider>, String)> = Vec::new();
     if let Some(model) = cfg
@@ -1551,6 +1556,31 @@ fn router_llm_candidates(
         // it is routing (the ADR-056 distillation chain is gone).
         let (provider, model) = core.session_llm_snapshot(None, None);
         chain.push((provider, model));
+    }
+    // The turn's own model is the first thing to fall back to: it is the model
+    // this chat is running (the `session_config` the Gateway declared for the
+    // turn), so it is the cheapest thing that can still decide. Same target the
+    // compaction ladder settled on and for the same reason (ADR-131 §3.3.4: no
+    // separate router tier — the session's own model). Without this rung a
+    // pinned router model that answers with something the OpenAI shape cannot
+    // carry left the chain at ONE entry whenever the user's
+    // `default_fallback_models` resolve to nothing on this machine:
+    // `fallback_model_candidates` silently drops a candidate whose provider has
+    // no key or whose model is absent from the local capabilities catalog
+    // (2026-12-15: custom-minimax/MiniMax-M3.1-Flash returned an undecodable
+    // body, no second candidate existed, and every Chat message degraded into a
+    // fresh execution session). Skipped when it is the entry already in the
+    // chain: the same model twice buys another timeout, not another answer.
+    let (session_provider, session_model) = match seed.and_then(|s| s.model.as_deref()) {
+        Some(model) => {
+            core.session_llm_snapshot(seed.and_then(|s| s.provider.as_deref()), Some(model))
+        }
+        // Nothing declared for this turn: the agent's active provider and no
+        // pinned id — the pair the branch above already sends.
+        None => core.session_llm_snapshot(None, None),
+    };
+    if !chain.iter().any(|(_, model)| model == &session_model) {
+        chain.push((session_provider, session_model));
     }
     for (pid, mid) in core.fallback_model_candidates() {
         if chain.len() >= MAX_ROUTER_CANDIDATES {
@@ -3787,6 +3817,78 @@ mod tests {
         assert!(!looks_like_tool_call_envelope(
             "I can look that up if you want."
         ));
+    }
+
+    /// A pinned router model whose call fails must not collapse the chain to a
+    /// single entry: the session's own model is the first fallback (same
+    /// reasoning the compaction ladder settled on, ADR-131 §3.3.4), and it is
+    /// not tried twice when it already leads the chain.
+    #[test]
+    fn the_router_chain_falls_back_to_the_session_model() {
+        let manifest = acowork_core::AgentManifest::from_toml(
+            r#"
+            agent_id = "com.test.cw"
+            version = "1.0.0"
+            name = "Test CW"
+            description = "router chain test"
+            author = "test"
+            runtime_version = "0.1.0"
+
+            [llm]
+            provider = "mock"
+            model = "test-model"
+            "#,
+        )
+        .unwrap();
+        let core = AgentCore::new(
+            crate::model::config::RuntimeConfig::default(),
+            manifest,
+            Arc::new(MockProvider::new(vec![])),
+            vec![],
+        );
+        let session_model = core.session_llm_snapshot(None, None).1;
+
+        let pinned = ChatRouterConfig {
+            model: Some("pinned-router-model".to_string()),
+            ..Default::default()
+        };
+        let models: Vec<String> = router_llm_candidates(&core, &pinned, None)
+            .into_iter()
+            .map(|(_, model)| model)
+            .collect();
+        assert_eq!(
+            models,
+            vec!["pinned-router-model".to_string(), session_model.clone()]
+        );
+
+        // Unpinned: the session's model already leads, so the chain stays at
+        // one entry instead of calling the same model twice.
+        let models: Vec<String> = router_llm_candidates(&core, &ChatRouterConfig::default(), None)
+            .into_iter()
+            .map(|(_, model)| model)
+            .collect();
+        assert_eq!(models, vec![session_model]);
+
+        // A turn that declared the chat's model falls back to THAT model, not
+        // to the anonymous default: the declared id is the one the execution
+        // session is actually running.
+        let seed = SessionSeed {
+            model: Some("declared-chat-model".to_string()),
+            provider: Some("custom-minimax".to_string()),
+            workspace: None,
+            reasoning_effort: None,
+        };
+        let models: Vec<String> = router_llm_candidates(&core, &pinned, Some(&seed))
+            .into_iter()
+            .map(|(_, model)| model)
+            .collect();
+        assert_eq!(
+            models,
+            vec![
+                "pinned-router-model".to_string(),
+                "declared-chat-model".to_string()
+            ]
+        );
     }
 }
 
