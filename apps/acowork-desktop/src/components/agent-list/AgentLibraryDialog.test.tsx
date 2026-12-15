@@ -625,8 +625,10 @@ describe("install target (REQ-008 / REQ-009)", () => {
     await waitFor(() => {
       expect(h.invoke).toHaveBeenCalledWith("create_local_node");
       expect(h.agent.fetchNodes).toHaveBeenCalled();
+      // This machine had no node at all, so the answer is "created", not
+      // "started" — the launch dialog's wording, now shared by every surface.
       expect(h.addToast).toHaveBeenCalledWith(
-        expect.objectContaining({ message: "agentHub.startLocalNodeStarted" }),
+        expect.objectContaining({ message: "agentList.localNodeCreated" }),
       );
     });
     expect(h.invoke).not.toHaveBeenCalledWith("install_from_hub", expect.anything());
@@ -647,7 +649,7 @@ describe("install target (REQ-008 / REQ-009)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "agentHub.startLocalNode" }));
     await waitFor(() =>
       expect(h.addToast).toHaveBeenCalledWith(
-        expect.objectContaining({ message: "agentHub.startLocalNodeAlreadyRunning" }),
+        expect.objectContaining({ message: "agentList.localNodeAlreadyRunning" }),
       ),
     );
     expect(h.agent.fetchNodes).toHaveBeenCalled();
@@ -668,7 +670,7 @@ describe("install target (REQ-008 / REQ-009)", () => {
     await waitFor(() =>
       expect(h.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" })),
     );
-    expect(screen.queryByText("agentHub.startLocalNodeFailed")).toBeNull();
+    expect(screen.queryByText("agentList.errorCreateLocalNode")).toBeNull();
   });
 
   it("builds a real, copyable remote command without executing anything", async () => {

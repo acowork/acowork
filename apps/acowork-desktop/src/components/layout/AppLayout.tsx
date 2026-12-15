@@ -50,7 +50,7 @@ import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useStatusBarStore } from "../../stores/statusBarStore";
 import { cn } from "../../lib/utils";
 import { SettingsDialog } from "../settings/SettingsDialog";
-import { useLocalNodeAutoStart } from "../../hooks/useLocalNodeAutoStart";
+import { LocalNodeLaunchPrompt } from "../nodes/LocalNodeLaunchPrompt";
 import { ProjectsView } from "../../views/ProjectsView";
 import { PmSettingsPanel } from "../../views/pm/PmSettingsPanel";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
@@ -112,11 +112,6 @@ function readStoredFileWidth(): number | null {
 }
 
 export function AppLayout() {
-  // ADR-087 follow-up: remote mode — resume this machine's enrolled local
-  // Node on launch (silent; first-time enrollment stays an explicit
-  // action via the AgentList banner).
-  useLocalNodeAutoStart();
-
   // Editor panel load failures stay local: a failed dynamic import used to
   // reject through the app-level ErrorBoundary (App.tsx) and blank the whole
   // window. Bumping the attempt builds a fresh lazy component and remounts
@@ -1527,6 +1522,10 @@ export function AppLayout() {
         initialTab={settingsInitialTab}
         onClose={() => setSettingsOpen(false)}
       />
+
+      {/* ADR-087 follow-up: "start a local Node?" — asked once per launch,
+          answered once, then gone (no banner lifetime to maintain). */}
+      <LocalNodeLaunchPrompt />
 
     </div>
   );

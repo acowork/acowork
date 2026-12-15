@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { useStartLocalNode } from "../../hooks/useStartLocalNode";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
@@ -17,7 +18,6 @@ import { ErrorBox } from "../common/ErrorBox";
 import { NoNodeBanner } from "../nodes/NoNodeBanner";
 import { useNodeTopologyRefresh } from "../nodes/useNodeTopologyRefresh";
 import { usableNodesOf, noNodeDetailOf, noNodeDetailKey } from "../nodes/nodeAvailability";
-import { useToast } from "../common/ToastProvider";
 import { Dropdown } from "../common/Dropdown";
 import { ProviderLogo } from "../common/ProviderLogo";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -616,8 +616,7 @@ function InstallAgentStep({ onComplete, onPrev }: { onComplete: () => void; onPr
   // Gateway-mode default. Both this step and the Agent library dialog use
   // the same `usableNodesOf` predicate and the same empty-state banner.
   const nodes = useAgentStore((st) => st.nodes);
-  const [startingNode, setStartingNode] = useState(false);
-  const { addToast } = useToast();
+  const { starting: startingNode, start: startLocalNode } = useStartLocalNode();
   const usableNodes = useMemo(() => usableNodesOf(nodes), [nodes]);
   const noAvailableNode = usableNodes.length === 0;
   // The node shown to the user must be the one the click targets. Pin it so
@@ -632,30 +631,6 @@ function InstallAgentStep({ onComplete, onPrev }: { onComplete: () => void; onPr
   // ADR-113 D6: shared replayable topology subscription. Onboarding runs
   // before the main layout is mounted, so it owns this while it is visible.
   useNodeTopologyRefresh(true);
-
-  const startLocalNode = useCallback(async () => {
-    if (startingNode) return;
-    setStartingNode(true);
-    try {
-      const res = await invoke<{ already_running?: boolean }>("create_local_node");
-      addToast({
-        type: "info",
-        message: res.already_running
-          ? t("agentHub.startLocalNodeAlreadyRunning")
-          : t("agentHub.startLocalNodeStarted"),
-      });
-      void useAgentStore.getState().fetchNodes().catch((e) => {
-        log.warn("[onboarding] node list refresh failed:", e);
-      });
-    } catch (e) {
-      addToast({
-        type: "error",
-        message: t("agentHub.startLocalNodeFailed", { error: String(e) }),
-      });
-    } finally {
-      setStartingNode(false);
-    }
-  }, [addToast, startingNode, t]);
 
   /** Resolve an explicit node_id right before submitting. Never infers a
    *  default; if the topology changed under us, briefly re-read it. */

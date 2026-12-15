@@ -1114,7 +1114,7 @@ pub async fn build_remote_node_command(
 /// machine returns `skipped_not_enrolled` instead of minting a token:
 /// first-time enrollment binds an account-level resource and leaves a
 /// persistent daemon on the machine — that stays an explicit user action
-/// (the AgentList banner / menu button).
+/// (the launch dialog / menu button).
 #[tauri::command]
 pub async fn create_local_node(
     state: tauri::State<'_, AppState>,
@@ -1217,8 +1217,8 @@ pub async fn create_local_node(
     Ok(serde_json::json!({ "pid": pid, "was_enrolled": enrolled }))
 }
 
-/// ADR-087 follow-up: read-only local-node state for the Desktop startup
-/// hook and the AgentList banner.
+/// ADR-087 follow-up: read-only local-node state for the Desktop launch
+/// prompt (`LocalNodeLaunchPrompt`).
 ///
 /// `enrolled` — this machine has an identity bound to an account
 /// (`identity.json` carries a `node_token`). `running` — a node process

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import {
   DIALOG_BACKDROP_CLASS,
@@ -16,7 +16,10 @@ interface ConfirmDialogProps {
   title: string;
   message: string;
   confirmLabel?: string;
+  cancelLabel?: string;
   destructive?: boolean;
+  /** Extra body content (a checkbox, a hint) rendered under the message. */
+  children?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -26,7 +29,9 @@ export function ConfirmDialog({
   title,
   message,
   confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
   destructive: _destructive = false, // accepted for API back-compat; currently both branches use primary CTA
+  children,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -62,13 +67,14 @@ export function ConfirmDialog({
           {title}
         </h3>
 
-        <p id="confirm-desc" className={cn(DIALOG_BODY_CLASS, "px-5 py-4")}>
-          {message}
-        </p>
+        <div className={cn(DIALOG_BODY_CLASS, "px-5 py-4")}>
+          <p id="confirm-desc">{message}</p>
+          {children}
+        </div>
 
         <div className={DIALOG_ZONE_FOOTER_CLASS}>
           <button ref={cancelRef} onClick={onCancel} className={DIALOG_GHOST_BTN_CLASS}>
-            Cancel
+            {cancelLabel}
           </button>
           <button onClick={onConfirm} className={DIALOG_PRIMARY_BTN_CLASS}>
             {confirmLabel}
