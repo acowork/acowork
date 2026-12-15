@@ -234,8 +234,17 @@ export const composerModelPillDrawer =
  * `mx-6`). Visual retunes of this surface are out of scope for the shell
  * polish; the field's + / send alignment depends on this geometry.
  */
+/** The bar every surface ends on — the composer shell and the sidebar's
+ *  account row are read as ONE line across the window.
+ *
+ *  `py-[6px]`, not `py-[5px]`: the row inside is 32px (the buttons' height),
+ *  so 6 + 32 + 6 = 44 exactly and the `+` circle is centred in the bar instead
+ *  of sitting 1px low inside the `min-h` slack. With the account avatar centred
+ *  in a bar of this height, the two centres coincide by construction — the old
+ *  `pb-3.5` + `py-1` account row derived its centre from the *avatar's* size,
+ *  which is why that avatar drifted up when the avatar token grew. */
 export const COMPOSER_SHELL_CN =
-  "min-h-[44px] rounded-[22px] border border-chat-input-border bg-chat-input-top px-[5px] py-[5px]";
+  "min-h-[44px] rounded-[22px] border border-chat-input-border bg-chat-input-top px-[5px] py-[6px]";
 
 /** Outer composer column — same inset as the execution / chat surfaces. */
 export const COMPOSER_WRAP_CN = "relative mx-6 mb-2";
@@ -350,8 +359,25 @@ export const sidebarRowCn =
 export const sidebarRowSelectedCn =
   "bg-black/[0.08] text-text-primary dark:bg-white/10";
 
-/** Avatar (or icon tile) edge, in px, for a `sidebarRowCn` row. */
-export const SIDEBAR_ROW_AVATAR_PX = 28;
+/** The one avatar size in the app: `--avatar-size` in globals.css. Every face
+ *  — sidebar row, chat strip, account row, chat transcript — draws at it; the
+ *  only exception is the height-constrained top context capsule. */
+export const AVATAR_CSS = "var(--avatar-size)";
+
+/** The knob in px, for the few places that need a NUMBER rather than a CSS
+ *  length: an avatar stack's tile math, a glyph scaled to its face. Same knob,
+ *  so a stylesheet edit moves them too. The literal only covers "no stylesheet
+ *  at all" (jsdom, first paint) — keep it in step with `--avatar-size` by hand;
+ *  a *tested* mirror would fail on every knob tweak, which is the point of the
+ *  knob. In the app the value always comes from the CSS. */
+export function getAvatarPx(): number {
+  if (typeof window === "undefined") return 32;
+  const raw = getComputedStyle(document.documentElement)
+    .getPropertyValue("--avatar-size")
+    .trim();
+  const px = parseFloat(raw);
+  return Number.isFinite(px) ? px : 32;
+}
 
 /**
  * Line 1 — the entity's name (13px at the default base).

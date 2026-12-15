@@ -21,6 +21,8 @@ import { memo } from "react";
 import type { ChatMessage } from "../../lib/types";
 import { useInitiatorIdentity } from "../../lib/sessionInitiator";
 import { AgentAvatar } from "../common/AgentAvatar";
+import { AVATAR_CSS } from "../../lib/ui-styles";
+import { CHAT_INDENT_CSS } from "./blockLayout";
 import { IntentDisplayBody } from "./IntentDisplayBody";
 import { formatBubbleTime } from "../../lib/formatTime";
 import { bubbleShapeClass } from "./bubbleShape";
@@ -51,12 +53,12 @@ export const PeerAgentBubble = memo(function PeerAgentBubble({
           avatarUrl={identity?.avatarUrl ?? null}
           version={identity?.version ?? null}
           builtinAvatarId={identity?.builtinAvatarId ?? null}
-          size={40}
+          size={AVATAR_CSS}
           className="shrink-0"
         />
         <span className="text-xs font-medium text-text-tertiary">{name}</span>
       </div>
-      <div className="group ml-12 flex flex-col items-start">
+      <div className="group flex flex-col items-start" style={{ marginLeft: CHAT_INDENT_CSS }}>
         <div
           className={`max-w-[var(--content-max-width)] ${bubbleShapeClass("peer")} bg-chat-bubble px-4 py-2.5 select-text break-words`}
           style={fontSizeStyle}

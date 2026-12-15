@@ -14,6 +14,7 @@ import type { BackgroundShellJob } from "../../stores/chatStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useEscapeClose } from "../../hooks/useEscapeClose";
 import { cn } from "../../lib/utils";
+import { CHAT_INDENT_CSS } from "./blockLayout";
 import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS } from "../../lib/dialogChrome";
 
 export interface ChatPendingJobsRowProps {
@@ -37,7 +38,7 @@ export function ChatPendingJobsRow({ jobs }: ChatPendingJobsRowProps) {
     <>
       {/* select-none: clicking a chip must not drag-select the chat row —
           that native selection shows as a black block behind the dialog. */}
-      <div className="mb-2 ml-12 mt-1 select-none" data-pending-jobs>
+      <div className="mb-2 mt-1 select-none" style={{ marginLeft: CHAT_INDENT_CSS }} data-pending-jobs>
         <div className="flex items-center gap-1.5 text-xs text-text-tertiary">
           <span
             className="dot-breathing h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-accent)]"

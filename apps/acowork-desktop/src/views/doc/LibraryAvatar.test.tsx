@@ -10,7 +10,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { LibraryAvatar } from "./LibraryAvatar";
-import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
+import { getAvatarPx } from "../../lib/ui-styles";
 
 beforeEach(() => cleanup());
 
@@ -20,8 +20,8 @@ describe("LibraryAvatar", () => {
     const img = container.querySelector("img")!;
     // the img IS the avatar — nothing wraps it
     expect(img).toBe(container.firstChild);
-    expect(img.style.width).toBe(`${SIDEBAR_ROW_AVATAR_PX}px`);
-    expect(img.style.height).toBe(`${SIDEBAR_ROW_AVATAR_PX}px`);
+    expect(img.style.width).toBe(`${getAvatarPx()}px`);
+    expect(img.style.height).toBe(`${getAvatarPx()}px`);
     // no tile chrome: no ring, no surface background on an ancestor
     expect(container.querySelector(".ring-1")).toBeNull();
     expect(container.firstChild!.className).not.toContain("bg-surface-strong");
@@ -33,7 +33,7 @@ describe("LibraryAvatar", () => {
     expect(tile.className).toContain("bg-surface-strong");
     expect(tile.className).toContain("ring-1");
     const glyph = tile.querySelector("svg")!;
-    expect(glyph.style.width).toBe(`${Math.round(SIDEBAR_ROW_AVATAR_PX * 0.55)}px`);
+    expect(glyph.style.width).toBe(`${Math.round(getAvatarPx() * 0.55)}px`);
   });
 
   it("scales the same rule down to the picker size", () => {

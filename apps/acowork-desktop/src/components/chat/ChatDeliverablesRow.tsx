@@ -66,6 +66,7 @@ import { getFileIcon } from "../workspace/FileTree/fileIcons";
 import { SetiIcon } from "../common/SetiIcon";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { CHAT_INDENT_CSS } from "./blockLayout";
 
 /** Shared empties: a row with no payload must not allocate a new array on every
  *  render (the transcript keeps rows `React.memo`-stable). */
@@ -140,7 +141,7 @@ export function ChatDeliverablesRow({ message, agentId }: ChatDeliverablesRowPro
   if (total === 0) return null;
 
   return (
-    <div className="mb-2 ml-12 mt-1" data-deliverables-row="true">
+    <div className="mb-2 mt-1" style={{ marginLeft: CHAT_INDENT_CSS }} data-deliverables-row="true">
       <div className="flex items-center gap-1.5 text-xs text-text-tertiary">
         <PackageOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>

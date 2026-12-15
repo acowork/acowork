@@ -68,6 +68,7 @@ import type { DirectoryUser } from "../../lib/types";
 import { useStickToBottom } from "../../lib/stickToBottom";
 import { Tooltip } from "../common/Tooltip";
 import { AgentAvatar } from "../common/AgentAvatar";
+import { AVATAR_CSS } from "../../lib/ui-styles";
 import { UserAvatar } from "../common/UserAvatar";
 import { OverlayScrollbar, OverlayScrollTarget } from "../common/OverlayScrollbar";
 import { OVERLAY_SCROLL_HOST_CLASS, OVERLAY_SCROLL_VIEWPORT_CLASS } from "../common/overlayScrollThumb";
@@ -435,7 +436,7 @@ const GroupRowView = memo(function GroupRowView({
         avatarUrl={agentMeta?.avatar}
         version={agentMeta?.version}
         builtinAvatarId={agentMeta?.builtin_avatar ?? null}
-        size={40}
+        size={AVATAR_CSS}
         className="mt-1 shrink-0"
       />
     </span>
@@ -444,7 +445,7 @@ const GroupRowView = memo(function GroupRowView({
       displayName={profile.displayName}
       avatarUrl={profile.backendAvatarUrl ?? null}
       builtinAvatarId={profile.backendBuiltinAvatarId ?? undefined}
-      size={40}
+      size={AVATAR_CSS}
       className="mt-1 shrink-0"
     />
   ) : (
@@ -453,7 +454,7 @@ const GroupRowView = memo(function GroupRowView({
         displayName={who.name}
         avatarUrl={who.avatarUrl}
         builtinAvatarId={who.builtinAvatarId}
-        size={40}
+        size={AVATAR_CSS}
         className="mt-1 shrink-0"
       />
     </span>

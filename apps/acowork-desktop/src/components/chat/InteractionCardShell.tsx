@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import { chatCardBody, chatCardShell, chatCardTitleBar } from "../../lib/ui-styles";
 
@@ -29,6 +29,9 @@ interface InteractionCardShellProps {
   /** The surface's width wrapper (the execution card clamps to the content
    *  column; a card inside a block fills the block). */
   className?: string;
+  /** The surface's placement (the transcript indent) — the shell owns the
+   *  outermost node, so the offset has to come in from here. */
+  style?: CSSProperties;
   /** Body surface override. Default is the agent-bubble fill with padding;
    *  a card whose body is a full-width ruled list passes its own surface
    *  instead. Replaces, not merges — the two families must not fight. */
@@ -41,10 +44,11 @@ export function InteractionCardShell({
   headerRight,
   children,
   className,
+  style,
   bodyClassName,
 }: InteractionCardShellProps) {
   return (
-    <div className={className}>
+    <div className={className} style={style}>
       {/* A card is a BOX, not a bubble: the neutral 6px radius (the shell
           itself no longer carries one — the execution block next door wears the
           bubble grammar instead). */}

@@ -43,7 +43,7 @@ describe("sidebar entity row geometry", () => {
     // Row box, avatar edge and the two text lines.
     expect(styles).toContain("px-2 py-1");
     expect(styles).toContain("gap-2");
-    expect(styles).toContain("SIDEBAR_ROW_AVATAR_PX = 28");
+    expect(styles).toContain('AVATAR_CSS = "var(--avatar-size)"');
     expect(styles).toContain("SIDEBAR_ROW_META_MIN_HEIGHT");
   });
 

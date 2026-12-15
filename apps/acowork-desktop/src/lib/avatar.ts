@@ -33,6 +33,13 @@ import type {
 
 // ── ADR-017: Avatar config API helpers ──────────────────────────────────
 
+/**
+ * The width/height an avatar is drawn at: a number of px, or any CSS length —
+ * `var(--avatar-size)` (globals.css) for the app-wide size, so one face is not
+ * a different size from surface to surface.
+ */
+export type AvatarSize = number | string;
+
 /** Build URL for a custom avatar file in the agent's install directory. */
 export function resolveAgentAvatarFileUrl(agentId: string, relativePath: string): string {
   return `${getGatewayUrl()}/api/agents/${encodeURIComponent(agentId)}/avatar-file?path=${encodeURIComponent(relativePath)}`;

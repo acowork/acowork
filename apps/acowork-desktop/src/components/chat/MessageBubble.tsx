@@ -16,6 +16,8 @@ import {
 } from "./ShellJobCompletedCard";
 import { UserAvatar } from "../common/UserAvatar";
 import { AgentAvatar } from "../common/AgentAvatar";
+import { AVATAR_CSS } from "../../lib/ui-styles";
+import { CHAT_INDENT_CSS } from "./blockLayout";
 import { AttachmentChipRow } from "./AttachmentChipRow";
 import { openAttachedRef } from "../../lib/openWorkspaceRef";
 import { markdownUrlTransform } from "../editor/markdownLinkResolver";
@@ -459,7 +461,7 @@ const MessageBubble = React.memo(function MessageBubble({
               avatarUrl={liveUserAvatarUrl ?? null}
               version={senderAgentVersion}
               builtinAvatarId={liveUserBuiltinAvatarId ?? null}
-              size={40}
+              size={AVATAR_CSS}
               className="shrink-0 mt-1"
             />
           ) : (
@@ -471,7 +473,7 @@ const MessageBubble = React.memo(function MessageBubble({
               // would fall back to the *viewer's* profile icon on their bubble
               // (regression t-9764c5fa, ADR-076 §决策 4).
               builtinAvatarId={liveUserBuiltinAvatarId}
-              size={40}
+              size={AVATAR_CSS}
               className="shrink-0 mt-1"
             />
           )}
@@ -493,7 +495,7 @@ const MessageBubble = React.memo(function MessageBubble({
     if (!displayContent) return null;
     return (
       <>
-        <div className="min-w-0 flex flex-col ml-12" onContextMenu={onContextMenu}>
+        <div className="min-w-0 flex flex-col" style={{ marginLeft: CHAT_INDENT_CSS }} onContextMenu={onContextMenu}>
           {/* Hover-revealed timestamp. `relative` is on the bubble
              div itself so `absolute right-0` anchors to the bubble's
              own right edge (right edge faces screen center for a
@@ -528,7 +530,7 @@ const MessageBubble = React.memo(function MessageBubble({
   if (message.type === "thought") {
     return (
       <>
-        <div className="min-w-0 flex flex-col ml-12" onContextMenu={onContextMenu}>
+        <div className="min-w-0 flex flex-col" style={{ marginLeft: CHAT_INDENT_CSS }} onContextMenu={onContextMenu}>
           <div className={`max-w-[var(--content-max-width)] ${bubbleShapeClass("peer")} bg-chat-bubble px-4 py-2.5  select-text break-words`} style={fontSizeStyle}>
             <ThinkBlock
               content={message.content}
@@ -553,7 +555,7 @@ const MessageBubble = React.memo(function MessageBubble({
   if (message.type === "error") {
     return (
       <>
-        <div className="min-w-0 flex flex-col ml-12" onContextMenu={onContextMenu}>
+        <div className="min-w-0 flex flex-col" style={{ marginLeft: CHAT_INDENT_CSS }} onContextMenu={onContextMenu}>
           <div className={`max-w-[var(--content-max-width)] ${bubbleShapeClass("peer")} bg-chat-bubble px-4 py-2.5  select-text break-words overflow-hidden`} style={fontSizeStyle}>
             <div className="flex items-start gap-2 min-w-0">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
@@ -805,7 +807,7 @@ const MessageBubble = React.memo(function MessageBubble({
   if (message.type === "compaction") {
     return (
       <>
-        <div className="ml-12" onContextMenu={onContextMenu}>
+        <div style={{ marginLeft: CHAT_INDENT_CSS }} onContextMenu={onContextMenu}>
           <CompactionCard
             summary={message.content}
             meta={message.compactionMeta}

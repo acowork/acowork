@@ -72,6 +72,7 @@ import { deriveSessionTitle } from "../../lib/sessionConfigMapper";
 import { isProcessing, type SessionStatus } from "../../lib/types";
 import { agentActivity, statusKey } from "../../lib/agentActivity";
 import { AgentAvatar } from "../common/AgentAvatar";
+import { AVATAR_CSS } from "../../lib/ui-styles";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { RunBlockActionRow } from "./RunBlockActionRow";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -470,7 +471,7 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
               avatarUrl={meta?.avatar ?? null}
               version={meta?.version}
               builtinAvatarId={meta?.builtin_avatar ?? null}
-              size={40}
+              size={AVATAR_CSS}
               className="shrink-0"
             />
           </span>
@@ -489,7 +490,7 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
       <div className="flex items-start gap-2">
         {/* The same 40px gutter the agent bubble uses, so the block and the
             reply under it start on one line. */}
-        <div className="w-10 shrink-0" />
+        <div className="shrink-0" style={{ width: AVATAR_CSS }} />
         <div className="flex min-w-0 flex-1 flex-col items-start">
           <div className="flex min-w-0 max-w-[var(--content-max-width)] flex-col items-start">
             {/* The drill keeps its own chrome and sits ABOVE the block: it opens

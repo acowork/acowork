@@ -29,7 +29,7 @@ import {
 } from "../../lib/hostedNavApps";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
-import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
+import { AVATAR_CSS } from "../../lib/ui-styles";
 import { TREE_NEST_CN } from "../common/sidebarGroupBanner";
 import { SidebarEntityRow } from "../common/SidebarEntityRow";
 import { RemoteArtwork } from "../common/RemoteArtwork";
@@ -136,8 +136,8 @@ export function AppsTreeLeaves({
               <span
                 className="flex shrink-0 items-center justify-center overflow-hidden rounded-md bg-black/[0.06] text-11 font-semibold text-text-tertiary dark:bg-white/10"
                 style={{
-                  width: SIDEBAR_ROW_AVATAR_PX,
-                  height: SIDEBAR_ROW_AVATAR_PX,
+                  width: AVATAR_CSS,
+                  height: AVATAR_CSS,
                 }}
               >
                 {iconSrc ? (
@@ -170,8 +170,8 @@ export function AppsTreeLeaves({
           <span
             className="flex shrink-0 items-center justify-center rounded-md bg-black/[0.06] text-text-tertiary dark:bg-white/10"
             style={{
-              width: SIDEBAR_ROW_AVATAR_PX,
-              height: SIDEBAR_ROW_AVATAR_PX,
+              width: AVATAR_CSS,
+              height: AVATAR_CSS,
             }}
           >
             <PackagePlus className="h-3.5 w-3.5" />

@@ -1,6 +1,11 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatView } from "./AgentChatView";
+import { AVATAR_CSS } from "../../lib/ui-styles";
+
+// The gutter spacer carries the shared avatar token as an inline width, so the
+// selector follows the token instead of pinning a class no one would update.
+const GUTTER_SEL = `[style*="width: ${AVATAR_CSS}"]`;
 import type { ChatDeliveryView, ChatMessageRow } from "../../stores/chatSessionStore";
 import type { RunBlock } from "../../lib/chatTranscript";
 import { openAttachedRef } from "../../lib/openWorkspaceRef";
@@ -835,7 +840,7 @@ describe("AgentChatView event-log wiring", () => {
     // The dock is not a transcript line: it names the agent asking, but wears
     // no 40px gutter of its own.
     expect(dock.querySelector('[data-testid="chat-card-author"]')).not.toBeNull();
-    expect(dock.querySelector(".w-10")).toBeNull();
+    expect(dock.querySelector(GUTTER_SEL)).toBeNull();
     // The run is the question's subject and knows the question is docked.
     expect(screen.getByTestId("exec-block").getAttribute("data-docked")).toBe("yes");
   });

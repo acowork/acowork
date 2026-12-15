@@ -4,7 +4,7 @@
  *
  * A group has no single face, so the row shows its members tiled into a
  * square of `size` px — the same footprint as the agent / user avatar beside
- * it (`SIDEBAR_ROW_AVATAR_PX` = 28 on the inbox rows), but deliberately
+ * it (`--avatar-size`, the one app-wide knob), but deliberately
  * **square**: those single avatars are circles, and a composite stays a
  * rounded square the way a group icon does in every messenger. The tile layout
  * follows WeChat's group-icon rules:
@@ -25,7 +25,7 @@
 
 import { useMemo } from "react";
 import { cn } from "../../lib/utils";
-import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
+import { getAvatarPx } from "../../lib/ui-styles";
 import { MemberAvatar, useResolvedMembers } from "../../views/pm/pmMembers";
 import type { PmProjectMember } from "../../lib/pm-types";
 
@@ -41,7 +41,7 @@ interface ParticipantRef {
  *  (≤4 / 5–6 / >6) and the size fit are pinned by a unit test. */
 export function gridFor(
   count: number,
-  size: number = SIDEBAR_ROW_AVATAR_PX,
+  size: number = getAvatarPx(),
 ): { cols: number; cells: number; tile: number; gap: number; pad: number } {
   const cols = count <= 4 ? 2 : 3;
   const cells = count <= 4 ? 4 : count <= 6 ? 6 : 9;
@@ -58,7 +58,7 @@ export function gridFor(
 
 export function GroupAvatarStack({
   participants,
-  size = SIDEBAR_ROW_AVATAR_PX,
+  size = getAvatarPx(),
   className,
 }: {
   participants: ParticipantRef[] | undefined;

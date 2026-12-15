@@ -121,7 +121,7 @@ describe("group composite stays square", () => {
   it("keeps the container square and its member tiles square", () => {
     const src = read("components/chat/GroupAvatarStack.tsx");
     expect(src).toContain("overflow-hidden rounded-lg");
-    expect(src).toContain("SIDEBAR_ROW_AVATAR_PX");
+    expect(src).toContain("getAvatarPx");
     expect(src).not.toContain("rounded-full");
   });
 });

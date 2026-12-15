@@ -16,7 +16,7 @@
  * line it replaced.
  *
  * Shape follows the block header it hands over to (`ChatExecutionBlock`):
- * same gutter, same 40px avatar, same name tier, same role tier under it —
+ * same gutter, same avatar size (`AVATAR_CSS`), same name tier, same role tier under it —
  * the takeover happens at the same anchor, so "content overwrites the state"
  * reads as one column that stops shimmering, not as a jump. Multiple
  * responders (a fan-out) wear ONE stacked header: one send is one fact.
@@ -29,6 +29,7 @@
  */
 import { cn } from "../../lib/utils";
 import { AgentAvatar } from "../common/AgentAvatar";
+import { AVATAR_CSS } from "../../lib/ui-styles";
 import { useTranslation } from "../../i18n/useTranslation";
 
 /** One expected responder, resolved by the surface through the same lookups
@@ -89,7 +90,7 @@ export function ChatTurnHeader({ identities, text, className }: ChatTurnHeaderPr
             avatarUrl={identities[0].avatarUrl ?? null}
             version={identities[0].version ?? null}
             builtinAvatarId={identities[0].builtinAvatarId ?? null}
-            size={40}
+            size={AVATAR_CSS}
             className="shrink-0"
           />
         ) : (
@@ -107,7 +108,7 @@ export function ChatTurnHeader({ identities, text, className }: ChatTurnHeaderPr
               <span
                 key={p.id}
                 className="relative"
-                style={{ zIndex: identities.length - i, marginLeft: i === 0 ? 0 : -24 }}
+                style={{ zIndex: identities.length - i, marginLeft: i === 0 ? 0 : "calc(16px - var(--avatar-size))" }}
               >
                 <AgentAvatar
                   agentId={p.id}
@@ -115,7 +116,7 @@ export function ChatTurnHeader({ identities, text, className }: ChatTurnHeaderPr
                   avatarUrl={p.avatarUrl ?? null}
                   version={p.version ?? null}
                   builtinAvatarId={p.builtinAvatarId ?? null}
-                  size={40}
+                  size={AVATAR_CSS}
                 />
               </span>
             ))}
@@ -153,7 +154,7 @@ export function ChatTurnHeader({ identities, text, className }: ChatTurnHeaderPr
           asserts a send the transcript has not answered yet, not a phase the
           run reported (that word arrives with the block). */}
       <div className="flex items-start gap-2">
-        <div className="w-10 shrink-0" />
+        <div className="shrink-0" style={{ width: AVATAR_CSS }} />
         <span className="flex items-center gap-1.5">
           <span className="shrink-0 h-1.5 w-1.5 rounded-full bg-loading animate-pulse" />
           <span

@@ -2,6 +2,11 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
+import { AVATAR_CSS } from "../../lib/ui-styles";
+
+// The gutter spacer carries the shared avatar token as an inline width, so the
+// selector follows the token instead of pinning a class no one would update.
+const GUTTER_SEL = `[style*="width: ${AVATAR_CSS}"]`;
 
 // `t` echoes the key (plus its interpolated params) so assertions read against
 // the i18n vocabulary directly.
@@ -298,13 +303,16 @@ describe("ChatNoticeEventRow", () => {
     );
     expect(screen.getByText("SSE")).toBeTruthy();
     // An avatar, in the header, before the card.
-    const avatar = container.querySelector("img, span.rounded-full, div[style*='40px']");
+    const avatar = container.querySelector(
+      `img, span.rounded-full, div[style*='${AVATAR_CSS}']`,
+    );
     expect(avatar).toBeTruthy();
     expect(screen.getByTestId("chat-card-author")).toBeTruthy();
     const card = screen.getByTestId("chat-card-options");
-    // The card sits in the same 40px gutter the agent bubble and the execution
-    // block use, so the question and the run that follows start on one line.
-    expect(card.querySelector(".w-10")).toBeTruthy();
+    // The card sits in the same avatar gutter the agent bubble and the
+    // execution block use, so the question and the run that follows start on
+    // one line.
+    expect(card.querySelector(GUTTER_SEL)).toBeTruthy();
     // The author is the row's `from` — the agent instance the projection named.
     expect(container.textContent).toContain("SSE");
   });
@@ -329,7 +337,7 @@ describe("ChatNoticeEventRow", () => {
     const card = screen.getByTestId("chat-card-options");
     expect(card.textContent).not.toContain("SSE");
     // No gutter of its own: the host's column already positioned the card.
-    expect(card.querySelector(".w-10")).toBeNull();
+    expect(card.querySelector(GUTTER_SEL)).toBeNull();
     // ...and no horizontal column padding either — the block's `px-4` is the
     // one gutter both the card and the rounds share.
     expect(card.className).not.toContain("px-4");
