@@ -118,7 +118,7 @@ impl SearchSummaryService for RuntimeSearchSummaryService {
             max_tokens: Some(SUMMARY_MAX_TOKENS),
             tools: None,
             reasoning_effort: None,
-            thinking_mode: crate::middleware::domain::episode_distill::aux_thinking_mode(),
+            thinking_mode: crate::middleware::domain::memory::episode_distill::aux_thinking_mode(),
         };
         let response = match tokio::time::timeout(PROVIDER_DEADLINE, provider.chat(request)).await
         {

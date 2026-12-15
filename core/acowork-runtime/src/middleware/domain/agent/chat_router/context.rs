@@ -152,7 +152,7 @@ impl Default for WindowBudget {
             // The single source of the default budget lives on the config
             // type — the panel, the wire doc and this fallback must never
             // disagree about what "default" means.
-            max_tokens: crate::middleware::domain::agent_config::ChatRouterConfig::DEFAULT_HISTORY_MAX_TOKENS,
+            max_tokens: crate::middleware::domain::agent::agent_config::ChatRouterConfig::DEFAULT_HISTORY_MAX_TOKENS,
             max_rows: PAGE_ROWS,
         }
     }

@@ -15,7 +15,7 @@
 //!   `agent_mcp_tools.json`);
 //! - **connecting** — a pass is running right now;
 //! - **failed** — the last pass could not connect; carries the error;
-//! - **retrying** — that failure is not the end: [`crate::middleware::domain::mcp_retry`] has
+//! - **retrying** — that failure is not the end: [`crate::middleware::domain::tools::mcp::mcp_retry`] has
 //!   armed an automatic retry, and this carries the error, the retry number
 //!   and its delay. A `failed` entry with no retry armed is a real dead end,
 //!   and the panel says something different for it.
@@ -24,7 +24,7 @@
 //!
 //! Connect passes overlap (startup vs. the MQTT catalogue's hot reload) and
 //! their results come back unordered, so every pass carries an id — see
-//! [`crate::middleware::domain::mcp_retry::PassId`]. The registry keeps the newest id it has
+//! [`crate::middleware::domain::tools::mcp::mcp_retry::PassId`]. The registry keeps the newest id it has
 //! recorded and **refuses anything older**: otherwise a late result would
 //! resurrect a failure the newer pass already resolved, which is the exact
 //! panel-visible lie this module exists to prevent. The same id gates
@@ -87,7 +87,7 @@ impl ServerStatus {
 struct State {
     servers: HashMap<String, ServerStatus>,
     /// Newest pass id whose outcome has been recorded (0 = none yet).
-    last_pass: crate::middleware::domain::mcp_retry::PassId,
+    last_pass: crate::middleware::domain::tools::mcp::mcp_retry::PassId,
 }
 
 fn registry() -> &'static Mutex<State> {
@@ -116,7 +116,7 @@ pub fn begin_attempt(configs: &[McpServerConfigDef]) {
 pub fn record_outcome(
     configs: &[McpServerConfigDef],
     failures: &[McpConnectionFailure],
-    pass_id: crate::middleware::domain::mcp_retry::PassId,
+    pass_id: crate::middleware::domain::tools::mcp::mcp_retry::PassId,
 ) -> bool {
     let attempted: Vec<&str> = configs.iter().map(|c| c.name.as_str()).collect();
     let failed = failed_pairs(failures);
@@ -124,7 +124,7 @@ pub fn record_outcome(
     apply_outcome_for_pass(&mut state, &attempted, &failed, pass_id)
 }
 
-/// Upgrade this pass's failures to **retrying** once [`crate::middleware::domain::mcp_retry`] has
+/// Upgrade this pass's failures to **retrying** once [`crate::middleware::domain::tools::mcp::mcp_retry`] has
 /// armed the next automatic pass.
 ///
 /// Called by the scheduler, not by the connect funnel: "a retry is coming" is
@@ -133,7 +133,7 @@ pub fn record_outcome(
 /// which is true for that instant.
 pub fn mark_retry_scheduled(
     failures: &[McpConnectionFailure],
-    pass_id: crate::middleware::domain::mcp_retry::PassId,
+    pass_id: crate::middleware::domain::tools::mcp::mcp_retry::PassId,
     attempt: u32,
     next_retry_in_ms: u64,
 ) {
@@ -148,7 +148,7 @@ pub fn mark_retry_scheduled(
 fn apply_retry_for_pass(
     state: &mut State,
     failed: &[(String, String)],
-    pass_id: crate::middleware::domain::mcp_retry::PassId,
+    pass_id: crate::middleware::domain::tools::mcp::mcp_retry::PassId,
     attempt: u32,
     next_retry_in_ms: u64,
 ) {
@@ -164,7 +164,7 @@ fn apply_outcome_for_pass(
     state: &mut State,
     attempted: &[&str],
     failed: &[(String, String)],
-    pass_id: crate::middleware::domain::mcp_retry::PassId,
+    pass_id: crate::middleware::domain::tools::mcp::mcp_retry::PassId,
 ) -> bool {
     if pass_id < state.last_pass {
         return false;

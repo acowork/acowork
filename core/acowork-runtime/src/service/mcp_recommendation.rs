@@ -6,7 +6,7 @@
 //! contract between the Runtime and every client (Desktop tools tab,
 //! mobile), so it must be testable without a filesystem or an HTTP server.
 
-use crate::middleware::domain::agent_config::AgentMcpConfig;
+use crate::middleware::domain::agent::agent_config::AgentMcpConfig;
 use crate::service::agent_tools::{McpRecommendationState, McpRecommendationView};
 use acowork_core::manifest::{McpServerDecl, McpSourceKind};
 

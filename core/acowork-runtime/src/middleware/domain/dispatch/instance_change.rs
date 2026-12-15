@@ -25,12 +25,12 @@
 //! # Mechanism
 //!
 //! The watch channel and its coalescing semantics are
-//! [`crate::middleware::domain::runtime_signal::Signal`]; this type only names the meaning.
+//! [`crate::middleware::domain::dispatch::runtime_signal::Signal`]; this type only names the meaning.
 
 use std::sync::Arc;
 use tokio::sync::watch;
 
-use crate::middleware::domain::runtime_signal::Signal;
+use crate::middleware::domain::dispatch::runtime_signal::Signal;
 
 /// Lightweight shared notifier for instance-state changes.
 #[derive(Clone, Default)]
@@ -65,7 +65,7 @@ impl std::fmt::Debug for InstanceChangeNotifier {
 
 
 /// Type-erased shared reference, so tool construction takes one parameter
-/// instead of one per consequence (mirrors [`crate::middleware::domain::mcp_notify::McpNotifyRef`]).
+/// instead of one per consequence (mirrors [`crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef`]).
 ///
 /// `None` is a real mode, not a degraded one: a standalone/unit-test runtime
 /// has nobody to tell, and the on-disk file stays authoritative.

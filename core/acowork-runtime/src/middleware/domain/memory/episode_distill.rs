@@ -390,7 +390,7 @@ pub fn model_cost_score(model: &ModelCapabilitiesInfo) -> f64 {
 /// ## Role label convention
 ///
 /// Derived from [`acowork_core::message_origin::MessageOrigin`] — see
-/// [`crate::middleware::domain::message_view::transcript_label`]:
+/// [`crate::middleware::domain::conversation::message_view::transcript_label`]:
 ///
 /// | Origin                              | Emitted label                                   |
 /// |-------------------------------------|-------------------------------------------------|
@@ -415,7 +415,7 @@ pub(crate) fn format_messages(messages: &[ChatMessage]) -> String {
         .map(|msg| {
             format!(
                 "[{}]: {}",
-                crate::middleware::domain::message_view::transcript_label(msg),
+                crate::middleware::domain::conversation::message_view::transcript_label(msg),
                 msg.content
             )
         })

@@ -3,6 +3,8 @@
 //! All hardcoded prompt strings that appear in production code should be
 //! defined here as named constants to ensure consistency and ease of maintenance.
 
+pub mod prompt_ops_impl;
+
 /// Default system prompt when no prompt files are found in the package.
 pub const PROMPT_BUILDER_FALLBACK: &str = "You are a helpful AI assistant.";
 
@@ -161,7 +163,7 @@ Rules:
 /// new compaction path.
 ///
 /// `{messages_text}` is substituted by
-/// [`crate::middleware::domain::episode_distill::EpisodeDistiller::compact_full_context`].
+/// [`crate::middleware::domain::memory::episode_distill::EpisodeDistiller::compact_full_context`].
 pub const DISTILL_PROMPT: &str = r#"<conversation>
 {messages_text}
 </conversation>"#;

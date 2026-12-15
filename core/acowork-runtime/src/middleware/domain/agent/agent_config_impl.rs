@@ -38,7 +38,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use crate::middleware::domain::agent::session::session_manager::RuntimeConfigOverrides;
-use crate::middleware::domain::agent_config::{self, AgentConfig};
+use crate::middleware::domain::agent::agent_config::{self, AgentConfig};
 use crate::service::agent_config::{
     AgentConfigError, AgentConfigService, ConfigField, ConfigFieldPatch, FieldPatch,
     GetAgentConfigResponse, PutAgentConfigBody, PutAgentConfigResult,
@@ -264,7 +264,7 @@ fn apply_field_patch(
 /// Get-or-create the nested `chat_router` block for a sub-field patch.
 fn chat_router(
     cfg: &mut AgentConfig,
-) -> &mut crate::middleware::domain::agent_config::ChatRouterConfig {
+) -> &mut crate::middleware::domain::agent::agent_config::ChatRouterConfig {
     cfg.chat_router.get_or_insert_with(Default::default)
 }
 
@@ -462,7 +462,7 @@ mod tests {
         assert_eq!(router.history_max_tokens, None);
         assert_eq!(
             router.history_max_tokens(),
-            crate::middleware::domain::agent_config::ChatRouterConfig::DEFAULT_HISTORY_MAX_TOKENS
+            crate::middleware::domain::agent::agent_config::ChatRouterConfig::DEFAULT_HISTORY_MAX_TOKENS
         );
     }
 

@@ -110,7 +110,7 @@ impl TurnSurface {
             // hand the surface a round the loop never opens.
             round_id: match inbound_message_id.trim() {
                 "" => String::new(),
-                raw => crate::middleware::domain::rounds::mint_round_id(raw),
+                raw => crate::middleware::domain::conversation::rounds::mint_round_id(raw),
             },
             answerable_by: (!from.is_empty()).then(|| from.to_string()),
             has_human,

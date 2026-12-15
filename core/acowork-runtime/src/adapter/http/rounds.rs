@@ -239,7 +239,7 @@ async fn latest_round(
     })?;
     // `ts` is ISO-8601 so the lexical order is the time order; `round_id`
     // breaks ties deterministically (same rule as `exec_session_read_round`).
-    let newest = |a: &&crate::middleware::domain::rounds::RoundRecord, b: &&crate::middleware::domain::rounds::RoundRecord| {
+    let newest = |a: &&crate::middleware::domain::conversation::rounds::RoundRecord, b: &&crate::middleware::domain::conversation::rounds::RoundRecord| {
         (&a.ts, &a.round_id).cmp(&(&b.ts, &b.round_id))
     };
     let picked = index
@@ -279,7 +279,7 @@ fn read_round(
     rounds: &FsPath,
     jsonl: &FsPath,
     round_id: &str,
-) -> Result<Option<crate::middleware::domain::rounds::RoundRecord>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Option<crate::middleware::domain::conversation::rounds::RoundRecord>, (StatusCode, Json<serde_json::Value>)> {
     use crate::service::RoundReadService;
     let mut index = crate::middleware::domain::RuntimeRoundReadService
         .fold(rounds, jsonl)
@@ -305,7 +305,7 @@ fn valid_session_id(sid: &str) -> bool {
 /// `round_id` is `r:{inbound message id}` (ADR-106 D2), so it carries a colon the
 /// session id never may. The character set is the Runtime's own minting predicate —
 /// addressing and minting must be the same test or a round can be born unreadable.
-/// Bounded by [`crate::middleware::domain::rounds::ROUND_ID_MAX_BYTES`], with headroom for a caller-named
+/// Bounded by [`crate::middleware::domain::conversation::rounds::ROUND_ID_MAX_BYTES`], with headroom for a caller-named
 /// id; a hash-folded oversized id stays inside it by construction.
 fn valid_round_id(id: &str) -> bool {
     use crate::service::RoundReadService;
@@ -340,7 +340,7 @@ fn ser_err(e: serde_json::Error) -> (StatusCode, Json<serde_json::Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::middleware::domain::rounds::{append_record, read_record, RoundRecord};
+    use crate::middleware::domain::conversation::rounds::{append_record, read_record, RoundRecord};
 
     fn rec(round_id: &str, user: u64, answer: Option<u64>, terminal: bool) -> RoundRecord {
         RoundRecord {
@@ -362,7 +362,7 @@ mod tests {
             content: content.to_string(),
             // ADR-106 D2: membership is a stamp on the row, so a projection can prove
             // the coordinate it was given still names this round.
-            metadata: Some(serde_json::json!({ crate::middleware::domain::rounds::META_KEY_ROUND_ID: "r:1" })),
+            metadata: Some(serde_json::json!({ crate::middleware::domain::conversation::rounds::META_KEY_ROUND_ID: "r:1" })),
             kind: None,
         }
     }
@@ -387,7 +387,7 @@ mod tests {
     fn round_id_shape_allows_the_derived_form() {
         assert!(valid_round_id("r:msg-1"));
         assert!(valid_round_id("r:2026-11-02T00:00:00.000Z:user"));
-        assert!(valid_round_id(&crate::middleware::domain::rounds::mint_round_id(&"x".repeat(400))));
+        assert!(valid_round_id(&crate::middleware::domain::conversation::rounds::mint_round_id(&"x".repeat(400))));
         for bad in ["", "r:with space", "r:with#hash", "r:with\\backslash"] {
             assert!(!valid_round_id(bad), "must reject {bad:?}");
         }
@@ -424,7 +424,7 @@ mod tests {
         append_record(&rounds, &rec("r:1", 0, Some(2), true)).unwrap();
 
         let rec = read_record(&rounds, "r:1").unwrap().unwrap();
-        let p = crate::middleware::domain::rounds::project(&jsonl, &rec)
+        let p = crate::middleware::domain::conversation::rounds::project(&jsonl, &rec)
             .unwrap()
             .expect("round is projectable");
         assert_eq!(p.user.as_ref().unwrap().body, "hello");
@@ -446,11 +446,11 @@ mod tests {
         let jsonl = dir.path().join("s.jsonl");
         let rounds = dir.path().join("s.jsonl.rounds");
         std::fs::write(&jsonl, "").unwrap();
-        crate::middleware::domain::rounds::announce_round(&rounds, "r:1", "2026-11-05T00:00:00.000Z").unwrap();
+        crate::middleware::domain::conversation::rounds::announce_round(&rounds, "r:1", "2026-11-05T00:00:00.000Z").unwrap();
 
-        let index = crate::middleware::domain::rounds::fold_or_rebuild(&rounds, &jsonl).unwrap();
+        let index = crate::middleware::domain::conversation::rounds::fold_or_rebuild(&rounds, &jsonl).unwrap();
         let rec = index.get("r:1").expect("the announced round is in the index");
-        let p = crate::middleware::domain::rounds::project(&jsonl, rec)
+        let p = crate::middleware::domain::conversation::rounds::project(&jsonl, rec)
             .unwrap()
             .expect("an announced round is not a hole");
         assert!(!p.terminal, "open ⇒ pending, not not_found");

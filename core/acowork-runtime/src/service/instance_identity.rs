@@ -50,7 +50,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::middleware::domain::agent_config::update_agent_config;
+use crate::middleware::domain::agent::agent_config::update_agent_config;
 use crate::adapter::http::SharedAgentCore;
 
 /// Reject absurd names at the trust boundary. Generous enough for any real
@@ -381,7 +381,7 @@ mod tests {
     }
 
     fn stored_name(work_dir: &Path) -> Option<String> {
-        crate::middleware::domain::agent_config::load_agent_config(work_dir)
+        crate::middleware::domain::agent::agent_config::load_agent_config(work_dir)
             .unwrap()
             .and_then(|c| c.name)
     }

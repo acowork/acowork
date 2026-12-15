@@ -706,7 +706,7 @@ mod tests {
     #[tokio::test]
     async fn test_valid_command_executes() {
         // Use detected_shells() which provides the fully-resolved path
-        let shells = crate::middleware::domain::platform::detected_shells();
+        let shells = crate::middleware::domain::dispatch::platform::detected_shells();
         let primary = shells
             .first()
             .expect("Should have at least one available shell");
@@ -747,7 +747,7 @@ mod tests {
     /// with a clear message if no shell is available (which is itself a
     /// CI-environment bug worth surfacing).
     fn real_shell() -> ShellTool {
-        let shells = crate::middleware::domain::platform::detected_shells();
+        let shells = crate::middleware::domain::dispatch::platform::detected_shells();
         let primary = shells
             .first()
             .expect("E2E shell test requires at least one shell on PATH");

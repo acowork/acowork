@@ -12,16 +12,16 @@
 //! # Mechanism
 //!
 //! The watch channel and its coalescing semantics are
-//! [`crate::middleware::domain::runtime_signal::Signal`]; this type only names the meaning. It is
+//! [`crate::middleware::domain::dispatch::runtime_signal::Signal`]; this type only names the meaning. It is
 //! deliberately *not* the same bell as
-//! [`crate::middleware::domain::instance_change::InstanceChangeNotifier`]: this one costs a
+//! [`crate::middleware::domain::dispatch::instance_change::InstanceChangeNotifier`]: this one costs a
 //! reconnect of every MCP server, that one costs a re-publish of the config
 //! snapshot.
 
 use std::sync::Arc;
 use tokio::sync::watch;
 
-use crate::middleware::domain::runtime_signal::Signal;
+use crate::middleware::domain::dispatch::runtime_signal::Signal;
 
 /// Lightweight shared notifier for MCP config changes.
 ///

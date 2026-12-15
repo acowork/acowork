@@ -597,7 +597,7 @@ impl AgentCore {
         let mut merged: Vec<Arc<dyn Tool>> = self
             .builtin_tools
             .iter()
-            .filter(|e| e.enabled || crate::middleware::domain::agent_config::is_protected_tool(&e.name()))
+            .filter(|e| e.enabled || crate::middleware::domain::agent::agent_config::is_protected_tool(&e.name()))
             .map(|e| e.tool.clone())
             .collect();
         if let Some(ref mcp) = self.mcp_tools {
@@ -613,7 +613,7 @@ impl AgentCore {
     /// `apply_builtin_tools_enabled`).
     ///
     /// Policy (all of it delegated to
-    /// [`crate::middleware::domain::agent_config::apply_builtin_tools_patch`] with an empty
+    /// [`crate::middleware::domain::agent::agent_config::apply_builtin_tools_patch`] with an empty
     /// patch, so the persistence layer and the in-memory layer can
     /// never diverge):
     /// - Names not currently registered are dropped (defensive against
@@ -627,9 +627,9 @@ impl AgentCore {
     /// per layer - see `session_task::refresh_builtin_tools_dependents`).
     pub(crate) fn apply_builtin_enabled_entries(
         &mut self,
-        entries: &[crate::middleware::domain::agent_config::AgentToolEntry],
+        entries: &[crate::middleware::domain::agent::agent_config::AgentToolEntry],
     ) {
-        let resolved = crate::middleware::domain::agent_config::apply_builtin_tools_patch(entries, &[]);
+        let resolved = crate::middleware::domain::agent::agent_config::apply_builtin_tools_patch(entries, &[]);
         let resolved_map: std::collections::HashMap<String, bool> = resolved
             .iter()
             .map(|e| (e.name.clone(), e.enabled))
@@ -1360,7 +1360,7 @@ impl AgentCore {
         // The agent's own preference, read from the same file the session seed
         // reads (ADR-110) rather than from a second cache that could drift.
         // Only reached on a failure, so the read is rare by construction.
-        let defaults = crate::middleware::domain::agent_config::AgentSessionDefaults::load(
+        let defaults = crate::middleware::domain::agent::agent_config::AgentSessionDefaults::load(
             std::path::Path::new(&self.config.work_dir),
         );
         let Some(default_model) = defaults.model.clone() else {
@@ -2113,7 +2113,7 @@ mod tests {
     // Without these, the two paths could drift silently and reintroduce
     // the "registry vs persistence" bug 2 regression.
 
-    use crate::middleware::domain::agent_config::AgentToolEntry;
+    use crate::middleware::domain::agent::agent_config::AgentToolEntry;
 
     #[test]
     fn apply_builtin_enabled_entries_drops_unknown_names() {

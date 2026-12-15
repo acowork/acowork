@@ -3,15 +3,15 @@
 //! Two tools need to tell the Runtime's main loop that they have changed a file
 //! the loop is responsible for announcing to the outside world:
 //!
-//! - [`crate::middleware::domain::mcp_notify::McpConfigNotifier`] — "reconnect the MCP servers"
+//! - [`crate::middleware::domain::tools::mcp::mcp_notify::McpConfigNotifier`] — "reconnect the MCP servers"
 //!   (`agent_mcp.json` changed);
-//! - [`crate::middleware::domain::instance_change::InstanceChangeNotifier`] — "re-publish the
+//! - [`crate::middleware::domain::dispatch::instance_change::InstanceChangeNotifier`] — "re-publish the
 //!   retained config snapshot" (`self_evolve` wrote instance state).
 //!
 //! They are two consequences of the *same* mechanism, so the mechanism lives
 //! here once and each notifier is a named newtype over it. The names stay
 //! separate on purpose: they mean different things to the subscriber, and one
-//! must never be silently wired to the other's branch ([`crate::middleware::domain::instance_change`]
+//! must never be silently wired to the other's branch ([`crate::middleware::domain::dispatch::instance_change`]
 //! §"Why not reuse `mcp_notify`").
 //!
 //! # Semantics

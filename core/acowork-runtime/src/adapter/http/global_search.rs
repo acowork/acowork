@@ -71,7 +71,7 @@ pub struct GlobalSearchResponse {
 }
 
 #[cfg(test)]
-pub(crate) use crate::middleware::domain::global_search_impl::{
+pub(crate) use crate::middleware::domain::search::global_search_impl::{
     conversation_hits_to_search_hits, embed_within_budget, git_scope_hits, within_scope_budget,
     CONVERSATION_SCOPE_BUDGET, QUERY_EMBED_BUDGET,
 };
@@ -155,7 +155,7 @@ pub(crate) async fn global_search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::middleware::domain::conversation_index::ConversationHit;
+    use crate::middleware::domain::conversation::conversation_index::ConversationHit;
 
     use crate::service::git_query::GitCommitDto;
 

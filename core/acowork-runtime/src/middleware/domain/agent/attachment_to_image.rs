@@ -106,7 +106,7 @@ pub const ATTACHMENT_MAX_SIDE_PX: u32 = crate::middleware::common::util::image_r
 
 /// Map a user-supplied `format` (lowercased extension — e.g. `"png"`,
 /// `"jpeg"`, `"gif"`) to an `image/<subtype>` MIME. Whitelisted rather
-/// than pass-through, mirroring [`crate::middleware::domain::attachment_impl`]:
+/// than pass-through, mirroring [`crate::middleware::domain::chat::attachment_impl`]:
 /// we never trust the raw `format` string to be a real image MIME.
 ///
 /// Returns `None` for non-image formats (e.g. `pdf`, `bin`, `""`,

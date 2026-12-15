@@ -572,7 +572,7 @@ impl AgentLoop {
                 // costs output tokens, not the transcript.
                 let mut request = compaction_request.clone();
                 request.model = compact_model.clone();
-                let call = crate::middleware::domain::episode_distill::compact_request_with_llm(
+                let call = crate::middleware::domain::memory::episode_distill::compact_request_with_llm(
                     request,
                     compact_provider.as_ref(),
                 );
@@ -650,7 +650,7 @@ impl AgentLoop {
                             tier_budget_ms = tier_budget.as_millis() as u64,
                             "ADR-083: compaction deadline expired — history untouched"
                         );
-                        last_err = Some(crate::middleware::domain::episode_distill::SummaryError::Timeout.into());
+                        last_err = Some(crate::middleware::domain::memory::episode_distill::SummaryError::Timeout.into());
                     }
                 }
             }
@@ -1105,8 +1105,8 @@ impl AgentLoop {
                             matches!(
                                 e,
                                 crate::model::error::RuntimeError::Summary(
-                                    crate::middleware::domain::episode_distill::SummaryError::Empty(_)
-                                        | crate::middleware::domain::episode_distill::SummaryError::Truncated
+                                    crate::middleware::domain::memory::episode_distill::SummaryError::Empty(_)
+                                        | crate::middleware::domain::memory::episode_distill::SummaryError::Truncated
                                 )
                             )
                         });

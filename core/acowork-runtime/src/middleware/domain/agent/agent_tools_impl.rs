@@ -19,7 +19,7 @@
 //!
 //! ## File layout
 //!
-//! All disk I/O goes through [`crate::middleware::domain::agent_config`] module functions
+//! All disk I/O goes through [`crate::middleware::domain::agent::agent_config`] module functions
 //! (`load_agent_mcp_config` / `save_agent_mcp_config` and
 //! `load_agent_tools_config` / `save_agent_tools_config` for
 //! builtin tools). This service is the **single audit point** for the
@@ -47,7 +47,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 
-use crate::middleware::domain::agent_config;
+use crate::middleware::domain::agent::agent_config;
 use crate::service::agent_tools::{
     AgentToolsError, AgentToolsService, BuiltinToolsResponse, McpSelectionApplied,
     McpServersResponse, McpToolsResponse, MergedToolsResponse, PutBuiltinToolsBody,
@@ -386,7 +386,7 @@ impl AgentToolsService for RuntimeAgentToolsService {
     }
 
     fn mcp_ensure_status(&self, name: &str) -> Option<serde_json::Value> {
-        crate::middleware::domain::mcp_ensure::ensure_status(name)
+        crate::middleware::domain::tools::mcp::mcp_ensure::ensure_status(name)
             .map(|status| serde_json::to_value(status).unwrap_or_else(|_| serde_json::json!({"state": "failed"})))
     }
 
@@ -395,7 +395,7 @@ impl AgentToolsService for RuntimeAgentToolsService {
         agent_id: &str,
         work_dir: &std::path::Path,
         body: PutMcpServersBody,
-        notifier: crate::middleware::domain::mcp_notify::McpNotifyRef,
+        notifier: crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef,
     ) -> Result<McpSelectionApplied, AgentToolsError> {
         // Diff before `put_mcp_servers` overwrites `active_names`. Names
         // that disappeared drop their registry entry even if the later
@@ -415,7 +415,7 @@ impl AgentToolsService for RuntimeAgentToolsService {
             .iter()
             .filter(|n| !body.servers.iter().any(|s| s == *n))
         {
-            crate::middleware::domain::mcp_ensure::clear_status(gone);
+            crate::middleware::domain::tools::mcp::mcp_ensure::clear_status(gone);
         }
         let response = self.put_mcp_servers(agent_id, body).await?;
         if let Some(n) = &notifier {
@@ -428,7 +428,7 @@ impl AgentToolsService for RuntimeAgentToolsService {
         let ensuring = if newly_enabled.is_empty() {
             Vec::new()
         } else {
-            crate::middleware::domain::mcp_ensure::ensure_newly_enabled(work_dir, &newly_enabled, notifier)
+            crate::middleware::domain::tools::mcp::mcp_ensure::ensure_newly_enabled(work_dir, &newly_enabled, notifier)
         };
         Ok(McpSelectionApplied { response, ensuring })
     }

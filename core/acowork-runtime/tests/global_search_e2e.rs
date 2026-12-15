@@ -58,7 +58,7 @@ use acowork_eval::{
     VariantReport,
 };
 use acowork_runtime::middleware::domain::agent::session_state::{SharedLatestSession, SharedSessionSnapshots};
-use acowork_runtime::middleware::domain::conversation_index::ConversationIndex;
+use acowork_runtime::middleware::domain::conversation::conversation_index::ConversationIndex;
 use acowork_runtime::middleware::domain::embedding::remote::RemoteEmbeddingProvider;
 use acowork_runtime::middleware::domain::embedding::EmbeddingProvider;
 use acowork_runtime::adapter::http::server::RuntimeHttpServer;

@@ -121,12 +121,12 @@ pub use crate::middleware::domain::agent::level_config::{SharedAgentCore, Shared
 ///
 /// Late-bind from Phase B: `ConversationIndex` is built on the Runtime's
 /// local SQLite store once it is open, and a
-/// [`crate::middleware::domain::conversation_index::ConversationIndexer`] task tails the
+/// [`crate::middleware::domain::conversation::conversation_index::ConversationIndexer`] task tails the
 /// JSONL conversation logs. `None` until then — the `/search`
 /// conversation scope reports `not_indexed` and search degrades to the
 /// other scopes.
 pub type SharedConversationIndex =
-    Arc<std::sync::RwLock<Option<Arc<crate::middleware::domain::conversation_index::ConversationIndex>>>>;
+    Arc<std::sync::RwLock<Option<Arc<crate::middleware::domain::conversation::conversation_index::ConversationIndex>>>>;
 
 /// Shared slot for the RAG provider (late-bind from AgentCore).
 /// Used by `GET /agents/{id}/rag/status` and `POST /agents/{id}/rag/query`.
@@ -368,7 +368,7 @@ pub(crate) struct HttpState {
     /// this, enabling a server (e.g. `playwright`) never connects it,
     /// so its tool list never materialises and the Tools panel shows an
     /// empty expansion.
-    pub(crate) mcp_notifier: crate::middleware::domain::mcp_notify::McpNotifyRef,
+    pub(crate) mcp_notifier: crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef,
     /// ADR-058: workspace FS watcher set. Created empty in Phase A,
     /// populated by Phase C (`start_workspace_watchers`) and reconciled
     /// after every workspace CRUD mutation (see
@@ -393,7 +393,7 @@ pub struct RuntimeHttpServer {
     /// handle is dropped) so the builtin MCP tools and the gateway loop
     /// subscribe to the notifier that the HTTP `PUT /mcp-servers` /
     /// `PUT /mcp-tools` handlers fire.
-    pub mcp_notifier: crate::middleware::domain::mcp_notify::McpNotifyRef,
+    pub mcp_notifier: crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef,
     /// ChatUsage late-bind slot — the **same** Arc stored on `HttpState`.
     /// `agent_init` clones it into `AgentBootContext` so Phase B can fill
     /// it without threading another `start` argument (debt D-006).
@@ -580,8 +580,8 @@ impl RuntimeHttpServer {
         // including 27+ tests — need no new argument. The handle exposes
         // the same Arc so `agent_init` can clone it out for the tools
         // and boot context.
-        let mcp_notifier: crate::middleware::domain::mcp_notify::McpNotifyRef =
-            Some(Arc::new(crate::middleware::domain::mcp_notify::McpConfigNotifier::default()));
+        let mcp_notifier: crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef =
+            Some(Arc::new(crate::middleware::domain::tools::mcp::mcp_notify::McpConfigNotifier::default()));
         // D-006 / D-011: create late-bind slots here (like `mcp_notifier`) so
         // the ~27 `start` test call sites need no new argument. Phase B fills
         // them through the Arcs cloned onto the returned handle.
@@ -604,7 +604,7 @@ impl RuntimeHttpServer {
         // D-005: same `dispatch_tx` Arc the gateway loop fills later — no
         // Option slot; the sender itself is already late-bound.
         let session_action: Arc<dyn crate::service::SessionActionService> =
-            crate::middleware::domain::session_action_impl::arc_session_action(
+            crate::middleware::domain::session::session_action_impl::arc_session_action(
                 agent_id.clone(),
                 dispatch_tx.clone(),
             );
@@ -3031,7 +3031,7 @@ async fn get_agent_config(
 ///   3. broadcasts the returned `RuntimeConfigOverrides` to active
 ///      sessions via the existing dispatch channel,
 ///   4. re-PUBLISHes the retained `acowork/agents/{id}/config`
-///      snapshot using the returned [`crate::middleware::domain::agent_config::AgentConfig`].
+///      snapshot using the returned [`crate::middleware::domain::agent::agent_config::AgentConfig`].
 ///
 /// **`builtin_tools` no longer lives here** — it was misleadingly
 /// bundled into this endpoint in the original implementation, but it
@@ -3457,7 +3457,7 @@ async fn broadcast_runtime_overrides(state: &HttpState, overrides: &RuntimeConfi
 /// inherit them.
 async fn broadcast_builtin_tools_update(
     state: &HttpState,
-    entries: &[crate::middleware::domain::agent_config::AgentToolEntry],
+    entries: &[crate::middleware::domain::agent::agent_config::AgentToolEntry],
 ) {
     use crate::service::PromptOpsService;
     let rt = crate::service::PromptRuntime {
@@ -3796,7 +3796,7 @@ async fn get_agent_mcp_ensure(
 /// same watcher a `PUT /mcp-servers` signals, which re-runs
 /// [`crate::middleware::domain::tools::mcp_manager::connect_mcp_with_reconcile_and_filter`] in the
 /// background — the single funnel that also records
-/// [`crate::middleware::domain::mcp_status`] for the next `/mcp-tools` read.
+/// [`crate::middleware::domain::tools::mcp::mcp_status`] for the next `/mcp-tools` read.
 ///
 /// A whole-pass reconnect, not a per-server one: the registry rebuilds its
 /// tool index on connect, so a single server cannot be swapped in without
@@ -3875,7 +3875,7 @@ async fn get_agent_mcp_tools(
         // `failed{error}`. Absent means "connected on the last pass". The
         // Tools panel renders it instead of showing an enabled switch with an
         // empty body and no reason.
-        "server_status": crate::middleware::domain::mcp_status::snapshot(),
+        "server_status": crate::middleware::domain::tools::mcp::mcp_status::snapshot(),
     })))
 }
 
@@ -3960,7 +3960,7 @@ async fn put_agent_mcp_tools(
 // Read-through endpoint that returns the content of `agent_provider.json`
 // — the provider catalog pushed by Gateway via MQTT
 // (acowork/global/providers) and persisted by the MQTT handler in
-// [`crate::middleware::domain::agent_config::save_agent_provider_config_from_available`].
+// [`crate::middleware::domain::agent::agent_config::save_agent_provider_config_from_available`].
 //
 // Unlike MCP / builtin-tools, there is no user-authorable subset
 // of the provider list; the entire file is Gateway-authored. The endpoint
@@ -4501,8 +4501,8 @@ mod tests {
     ) -> Arc<dyn crate::service::SessionMetadataService> {
         Arc::new(crate::middleware::domain::RuntimeSessionMetadataService::new(
             work_dir.to_path_buf(),
-            Arc::new(crate::middleware::domain::agent_token_impl::NoopAgentTokenService),
-            Arc::new(crate::middleware::domain::chat_usage_impl::NoopChatUsageService),
+            Arc::new(crate::middleware::domain::token::agent_token_impl::NoopAgentTokenService),
+            Arc::new(crate::middleware::domain::chat::chat_usage_impl::NoopChatUsageService),
             snapshots,
             latest,
         ))
@@ -4760,7 +4760,7 @@ runtime_version = \"0.1.0\"
         assert_eq!(body["name"], "Nova");
 
         // The fact source and the route's own read agree, immediately.
-        let cfg = crate::middleware::domain::agent_config::load_agent_config(&temp_dir)
+        let cfg = crate::middleware::domain::agent::agent_config::load_agent_config(&temp_dir)
             .unwrap()
             .expect("agent_config.json must exist after a rename");
         assert_eq!(cfg.name.as_deref(), Some("Nova"));
@@ -4778,7 +4778,7 @@ name"] {
                 .unwrap();
             assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "name {bad:?}");
         }
-        let cfg = crate::middleware::domain::agent_config::load_agent_config(&temp_dir).unwrap().unwrap();
+        let cfg = crate::middleware::domain::agent::agent_config::load_agent_config(&temp_dir).unwrap().unwrap();
         assert_eq!(cfg.name.as_deref(), Some("Nova"));
 
         // A config this process cannot parse is reported as a 500 and **left
@@ -5669,13 +5669,13 @@ name"] {
         // `temperature` and `shell_approval_threshold` will be
         // overwritten by the PUT; `max_iterations` will be preserved
         // because the PUT doesn't mention it.
-        let initial = crate::middleware::domain::agent_config::AgentConfig {
+        let initial = crate::middleware::domain::agent::agent_config::AgentConfig {
             temperature: Some(0.3),
             max_iterations: Some(50),
             shell_approval_threshold: Some("medium".to_string()),
             ..Default::default()
         };
-        crate::middleware::domain::agent_config::save_agent_config(std::path::Path::new(&temp_dir), &initial).unwrap();
+        crate::middleware::domain::agent::agent_config::save_agent_config(std::path::Path::new(&temp_dir), &initial).unwrap();
 
         let snapshots: SharedSessionSnapshots =
             std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
@@ -5747,7 +5747,7 @@ name"] {
 
         // Verify the on-disk file carries every pushed field and that
         // the untouched field is still there.
-        let reloaded = crate::middleware::domain::agent_config::load_agent_config(std::path::Path::new(&temp_dir))
+        let reloaded = crate::middleware::domain::agent::agent_config::load_agent_config(std::path::Path::new(&temp_dir))
             .unwrap()
             .expect("agent_config.json should exist after PUT");
 
@@ -5894,7 +5894,7 @@ name"] {
         assert!(resp.status().is_success(), "PUT got {}", resp.status());
 
         // 2. The flat wire collapsed into the nested on-disk block.
-        let reloaded = crate::middleware::domain::agent_config::load_agent_config(std::path::Path::new(&temp_dir))
+        let reloaded = crate::middleware::domain::agent::agent_config::load_agent_config(std::path::Path::new(&temp_dir))
             .expect("load ok")
             .expect("config exists");
         let router = reloaded
@@ -5941,7 +5941,7 @@ name"] {
             "PUT clear got {}",
             resp.status()
         );
-        let reloaded = crate::middleware::domain::agent_config::load_agent_config(std::path::Path::new(&temp_dir))
+        let reloaded = crate::middleware::domain::agent::agent_config::load_agent_config(std::path::Path::new(&temp_dir))
             .expect("load ok")
             .expect("config exists");
         let router = reloaded
@@ -5994,9 +5994,9 @@ name"] {
         ));
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(temp_dir.join("config")).unwrap();
-        crate::middleware::domain::agent_config::save_agent_config(
+        crate::middleware::domain::agent::agent_config::save_agent_config(
             std::path::Path::new(&temp_dir),
-            &crate::middleware::domain::agent_config::AgentConfig::default(),
+            &crate::middleware::domain::agent::agent_config::AgentConfig::default(),
         )
         .unwrap();
 
@@ -6224,7 +6224,7 @@ name"] {
         // handler has something valid to accept. (Without catalog entries,
         // every name in `servers` would fail the "unknown name" 400 guard
         // — that is the correct behaviour, just not what this test wants.)
-        let initial_mcp = crate::middleware::domain::agent_config::AgentMcpConfig {
+        let initial_mcp = crate::middleware::domain::agent::agent_config::AgentMcpConfig {
             catalog: vec![
                 McpServerConfigDefStub::context7(),
                 McpServerConfigDefStub::search(),
@@ -6241,7 +6241,7 @@ name"] {
             }],
             dismissed: Vec::new(),
         };
-        crate::middleware::domain::agent_config::save_agent_mcp_config(std::path::Path::new(&temp_dir), &initial_mcp)
+        crate::middleware::domain::agent::agent_config::save_agent_mcp_config(std::path::Path::new(&temp_dir), &initial_mcp)
             .unwrap();
 
         let snapshots: SharedSessionSnapshots =
@@ -6563,7 +6563,7 @@ name"] {
         // done via `save_agent_mcp_config_catalog` in the poll loop.
         // Without this, `merged()` is empty and PUT /mcp-servers returns
         // 400 "unknown MCP server names" — the exact bug we fixed.
-        crate::middleware::domain::agent_config::save_agent_mcp_config_catalog(
+        crate::middleware::domain::agent::agent_config::save_agent_mcp_config_catalog(
             &temp_dir,
             &[acowork_core::protocol::McpServerConfigDef {
                 name: "context7".into(),

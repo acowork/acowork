@@ -2769,21 +2769,21 @@ mod tests {
     fn activate_mcp_name_initializes_and_dedupes() {
         // Unset → initializes to Some([name]).
         let mut active = None;
-        crate::middleware::domain::agent_config::activate_mcp_name(&mut active, "docling");
+        crate::middleware::domain::agent::agent_config::activate_mcp_name(&mut active, "docling");
         assert_eq!(active, Some(vec!["docling".to_string()]));
 
         // Already present → no duplicate.
-        crate::middleware::domain::agent_config::activate_mcp_name(&mut active, "docling");
+        crate::middleware::domain::agent::agent_config::activate_mcp_name(&mut active, "docling");
         assert_eq!(active, Some(vec!["docling".to_string()]));
 
         // Second name appends; existing choice preserved.
-        crate::middleware::domain::agent_config::activate_mcp_name(&mut active, "pm");
+        crate::middleware::domain::agent::agent_config::activate_mcp_name(&mut active, "pm");
         assert_eq!(active, Some(vec!["docling".to_string(), "pm".to_string()]));
 
         // User explicitly turned everything off → a fresh install still
         // activates (installing implies intent to use).
         let mut off = Some(vec![]);
-        crate::middleware::domain::agent_config::activate_mcp_name(&mut off, "docling");
+        crate::middleware::domain::agent::agent_config::activate_mcp_name(&mut off, "docling");
         assert_eq!(off, Some(vec!["docling".to_string()]));
     }
 

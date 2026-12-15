@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::middleware::domain::agent::agent_core::AgentCore;
 use crate::middleware::domain::agent::level_config::SharedDispatchSender;
-use crate::middleware::domain::agent_config::AgentToolEntry;
+use crate::middleware::domain::agent::agent_config::AgentToolEntry;
 
 #[derive(Debug)]
 pub struct PromptRuntime {

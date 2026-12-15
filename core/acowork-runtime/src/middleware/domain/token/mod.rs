@@ -11,6 +11,7 @@
 //! **All** token counting in ACowork MUST go through [`count_text`].
 //! Do NOT use `content.len() / 4` or any other ad-hoc heuristic —
 //! they cause the debug panel and status panel to show contradictory numbers.
+pub mod agent_token_impl;
 pub mod counter;
 
 pub use counter::{TokenCounter, estimate_image_tokens, provider_input_dimensions};

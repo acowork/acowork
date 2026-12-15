@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use acowork_runtime::middleware::domain::conversation_index::ConversationIndex;
+use acowork_runtime::middleware::domain::conversation::conversation_index::ConversationIndex;
 use acowork_sqlite::SqliteStore;
 
 const DIM: usize = 8;

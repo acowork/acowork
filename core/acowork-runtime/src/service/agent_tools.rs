@@ -217,8 +217,8 @@ pub struct BuiltinToolsResponse {
     /// Echo of the requested `agent_id` for client-side routing.
     pub agent_id: String,
     /// Per-tool entries with their enabled flag — same shape as
-    /// [`crate::middleware::domain::agent_config::AgentToolsConfig::tools`].
-    pub tools: Vec<crate::middleware::domain::agent_config::AgentToolEntry>,
+    /// [`crate::middleware::domain::agent::agent_config::AgentToolsConfig::tools`].
+    pub tools: Vec<crate::middleware::domain::agent::agent_config::AgentToolEntry>,
 }
 
 /// Per-agent MCP server view for the Tools panel.
@@ -249,7 +249,7 @@ pub struct McpServerView {
 #[derive(Debug, Clone, Serialize)]
 pub struct MergedToolsResponse {
     pub agent_id: String,
-    pub tools: Vec<crate::middleware::domain::agent_config::AgentToolEntry>,
+    pub tools: Vec<crate::middleware::domain::agent::agent_config::AgentToolEntry>,
     pub mcp_servers: Vec<String>,
     pub mcp_servers_defs: Vec<McpServerView>,
     /// ADR-104: same derivation as [`McpServersResponse::recommended`],
@@ -314,7 +314,7 @@ pub trait AgentToolsService: Send + Sync {
     /// `PUT /agents/{id}/builtin-tools` — persist the **complete**
     /// enabled-set for builtin tools. Performs the standard
     /// read-modify-write cycle via
-    /// [`crate::middleware::domain::agent_config::apply_builtin_tools_patch`], which:
+    /// [`crate::middleware::domain::agent::agent_config::apply_builtin_tools_patch`], which:
     ///   - flips every listed name to `enabled = true`,
     ///   - flips every **other** currently-persisted tool to
     ///     `enabled = false`,
@@ -355,7 +355,7 @@ pub trait AgentToolsService: Send + Sync {
     ) -> Result<McpToolsResponse, AgentToolsError>;
 
     /// MQTT `acowork/global/mcps` catalog persist.
-    /// Thin wrap of [`crate::middleware::domain::agent_config::save_agent_mcp_config_catalog`].
+    /// Thin wrap of [`crate::middleware::domain::agent::agent_config::save_agent_mcp_config_catalog`].
     async fn save_mcp_catalog(
         &self,
         catalog_servers: &[acowork_core::protocol::McpServerConfigDef],
@@ -369,7 +369,7 @@ pub trait AgentToolsService: Send + Sync {
     ) -> bool;
 
     /// `GET /agents/{id}/mcp-ensure/{name}` — thin wrap of
-    /// [`crate::middleware::domain::mcp_ensure::ensure_status`].
+    /// [`crate::middleware::domain::tools::mcp::mcp_ensure::ensure_status`].
     fn mcp_ensure_status(&self, name: &str) -> Option<serde_json::Value>;
 
     /// `PUT /agents/{id}/mcp-servers` plus the enable/disable side effects
@@ -385,7 +385,7 @@ pub trait AgentToolsService: Send + Sync {
         agent_id: &str,
         work_dir: &std::path::Path,
         body: PutMcpServersBody,
-        notifier: crate::middleware::domain::mcp_notify::McpNotifyRef,
+        notifier: crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef,
     ) -> Result<McpSelectionApplied, AgentToolsError>;
 }
 
@@ -398,11 +398,11 @@ pub trait AgentToolsService: Send + Sync {
 /// body. Each per-server entry is a flat array of every tool the
 /// server advertises, each carrying its own `enabled` flag and
 /// `description` (sourced from the live MCP `tools/list`).
-pub type PutMcpToolsBody = crate::middleware::domain::agent_config::AgentMcpToolsConfig;
+pub type PutMcpToolsBody = crate::middleware::domain::agent::agent_config::AgentMcpToolsConfig;
 
 /// Response for `GET /agents/{id}/mcp-tools`.
 #[derive(Debug, Clone, Serialize)]
 pub struct McpToolsResponse {
     pub agent_id: String,
-    pub servers: indexmap::IndexMap<String, Vec<crate::middleware::domain::agent_config::AgentMcpToolItem>>,
+    pub servers: indexmap::IndexMap<String, Vec<crate::middleware::domain::agent::agent_config::AgentMcpToolItem>>,
 }

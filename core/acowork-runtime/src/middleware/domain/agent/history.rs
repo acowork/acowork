@@ -1959,7 +1959,7 @@ impl HistoryManager {
         // and the alternative is that an image-editing session compacted itself
         // blind and spent its first post-compaction move re-reading the file).
         if level == 5 {
-            let last_user = crate::middleware::domain::message_view::last_user_authored_index(msgs);
+            let last_user = crate::middleware::domain::conversation::message_view::last_user_authored_index(msgs);
             let mut keep: Vec<usize> = [last_user, newest_image_index].into_iter().flatten().collect();
             keep.sort_unstable();
             keep.dedup();
