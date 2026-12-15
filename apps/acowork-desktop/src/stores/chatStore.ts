@@ -5835,14 +5835,16 @@ export function handleMessageEvent(
     case "agent_meta": {
       const aid = data.instance_id as string | undefined;
       if (aid) {
-        // ADR-009 §V-Q: avatar / display name are resolved server-side
-        // (Gateway `list_agents` merges the Runtime's per-instance
-        // overrides). The Runtime meta payload carries no avatar, so
-        // patching it here would clobber the effective value.
-        useAgentStore.getState().patchAgentMeta(aid, {
-          name: data.name as string | undefined,
-          version: data.version as string | undefined,
-        });
+        // ADR-111: the instance's name has exactly one carrier — the Node's
+        // retained inventory `identity`, surfaced by `GET /api/agents`.
+        // This boot-time snapshot used to carry the *package* name and
+        // patching it here reverted every rename on the next Runtime or
+        // Desktop start. `version` is the one field only the Runtime knows.
+        const version = data.version;
+        useAgentStore.getState().patchAgentMeta(
+          aid,
+          typeof version === "string" ? { version } : {},
+        );
       }
       break;
     }

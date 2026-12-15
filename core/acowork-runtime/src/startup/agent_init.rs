@@ -396,7 +396,6 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             // ADR-073: instance identity (required — injected by the
             // Node at spawn time via --agent-instance-id).
             instance_id: config.instance_id(),
-            agent_name: &loaded.manifest.name,
             agent_version: &loaded.manifest.version,
             config_json: &config_json,
             available_cache: cache.clone(),

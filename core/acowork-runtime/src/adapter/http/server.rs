@@ -6009,7 +6009,6 @@ name"] {
             agent_id: "com.test.agent",
             // ADR-073: instance key for broker client id + config topic.
             instance_id: "5f4e3d2c-1b0a-4a98-8765-4321fedcba09",
-            agent_name: "Test Agent",
             agent_version: "1.0.0",
             config_json: "{}",
             available_cache: cache,
