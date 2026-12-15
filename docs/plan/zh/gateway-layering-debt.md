@@ -16,17 +16,17 @@
 
 ## 仍开放
 
-### G-001 — Service 仍是门面 re-export，非 trait + DI
+### G-001 — Service trait 覆盖仍不全
 
-- **现状**：`service::*` 以 `pub use domain::*` 门面挡住 adapter 直调；尚无普遍的 `async_trait` + `AppState` 槽位
-- **为何别扭**：终态更接近 runtime 的 trait 注入，便于单测假实现
-- **建议方向**：按热点（Intent / Vault / Bootstrap / Lifecycle）逐个抽 trait，不改行为
+- **现状**：`VaultService` / `CronService` 已有 trait + `AppState` 槽位；其余能力仍是门面 re-export
+- **为何别扭**：Intent / Lifecycle / Bootstrap / Probe 等热点仍无 DI
+- **建议方向**：按同样模式继续抽 trait，不改行为
 
 ### G-002 — `AppState` / `GatewayState` 黑板
 
-- **现状**：HTTP `AppState` 与 `startup` 状态聚合仍持有 vault/budget/cron/MQTT 句柄等
-- **为何别扭**：handler 锁字段直取
-- **建议方向**：随 G-001 trait 化改为 `Arc<dyn …>` 槽位
+- **现状**：vault/cron 已走 `Arc<dyn …>`；其余字段仍是直接句柄
+- **为何别扭**：handler 仍锁黑板取 MQTT / ownership 等
+- **建议方向**：随 G-001 继续迁槽位
 
 ### G-003 — `handlers/` 非独立 service
 
@@ -55,3 +55,5 @@
 ### G-012 — S0：ADR-133 + `run_gateway_layer_redline` + debt 清单
 
 ### G-013 — S2：adapter 业务 import 改经 `crate::service::*`；红线禁止 domain 直调
+
+### G-014 — VaultService / CronService trait + AppState 槽位；HTTP vault/cron 经 DI

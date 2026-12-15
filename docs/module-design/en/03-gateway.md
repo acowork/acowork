@@ -26,11 +26,11 @@ Dependencies point inward: `adapter → service ← domain → common → model`
 
 | Capability | service façade | domain |
 |------------|----------------|--------|
-| Intent delivery / mailbox | `service::intent` | `middleware/domain/intent` |
-| Process supervision | `service::lifecycle` | `middleware/domain/lifecycle` |
-| Vault unlock | `service::vault` | `middleware/domain/vault` |
-| Bootstrap readiness | `service::bootstrap` | `middleware/domain/bootstrap` |
-| Cron | `service::cron` | `middleware/domain/cron` |
+| Intent delivery / mailbox | `service::intent` (façade) | `middleware/domain/intent` |
+| Process supervision | `service::lifecycle` (façade) | `middleware/domain/lifecycle` |
+| Vault unlock | `VaultService` trait + DI | `GatewayVaultService` |
+| Bootstrap readiness | `service::bootstrap` (façade) | `middleware/domain/bootstrap` |
+| Cron | `CronService` trait + DI | `GatewayCronService` |
 | MQTT control plane | `service::mqtt_control` | `middleware/domain/mqtt_control` |
 | Provider probe | `service::probe` | `middleware/domain/probe` |
 | Hosted app | (transitional `adapter/app`) | see G-006 |

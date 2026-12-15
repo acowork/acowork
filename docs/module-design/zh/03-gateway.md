@@ -26,11 +26,11 @@ core/acowork-gateway/src/
 
 | 能力 | service 门面 | domain |
 |------|-------------|--------|
-| Intent 投递 / mailbox | `service::intent` | `middleware/domain/intent` |
-| 子进程监督 | `service::lifecycle` | `middleware/domain/lifecycle` |
-| Vault unlock | `service::vault` | `middleware/domain/vault` |
-| Bootstrap 就绪 | `service::bootstrap` | `middleware/domain/bootstrap` |
-| Cron | `service::cron` | `middleware/domain/cron` |
+| Intent 投递 / mailbox | `service::intent`（门面） | `middleware/domain/intent` |
+| 子进程监督 | `service::lifecycle`（门面） | `middleware/domain/lifecycle` |
+| Vault unlock | `VaultService` trait + DI | `GatewayVaultService` |
+| Bootstrap 就绪 | `service::bootstrap`（门面） | `middleware/domain/bootstrap` |
+| Cron | `CronService` trait + DI | `GatewayCronService` |
 | MQTT 控制面 | `service::mqtt_control` | `middleware/domain/mqtt_control` |
 | Provider probe | `service::probe` | `middleware/domain/probe` |
 | Hosted app | （过渡在 `adapter/app`） | 见 G-006 |

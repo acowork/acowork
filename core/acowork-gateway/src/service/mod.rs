@@ -22,9 +22,8 @@ pub mod budget {
 pub mod capability {
     pub use crate::middleware::domain::capability::*;
 }
-pub mod cron {
-    pub use crate::middleware::domain::cron::*;
-}
+pub mod cron;
+pub use cron::CronService;
 pub mod intent {
     pub use crate::middleware::domain::intent::*;
 }
@@ -37,9 +36,9 @@ pub mod probe {
 pub mod storage_watch {
     pub use crate::middleware::domain::storage_watch::*;
 }
-pub mod vault {
-    pub use crate::middleware::domain::vault::*;
-}
+pub mod vault;
+pub use vault::VaultService;
+
 pub mod mqtt_control {
     pub use crate::middleware::domain::mqtt_control::*;
 }

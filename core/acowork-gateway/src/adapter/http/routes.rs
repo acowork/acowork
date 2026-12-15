@@ -117,11 +117,18 @@ pub struct AppState {
     /// restart forgets them and the Desktop offers Install again, which is the
     /// honest state (nothing survives to resume a half-downloaded package).
     pub app_install_jobs: crate::app::install_jobs::SharedInstallJobs,
+    /// ADR-133: vault lock/unlock — adapters call this instead of poking
+    /// `GatewayState.vault` / the domain helper directly.
+    pub vault: Arc<dyn crate::service::VaultService>,
+    /// ADR-133: agent cron CRUD.
+    pub cron: Arc<dyn crate::service::CronService>,
 }
 
 impl AppState {
     /// Create a new AppState with default models cache
     pub fn new(gateway_state: SharedHttpState, auth: Arc<HttpAuth>) -> Self {
+        let vault = crate::service::vault::new_gateway_vault_service(gateway_state.clone());
+        let cron = crate::service::cron::new_gateway_cron_service(gateway_state.clone());
         Self {
             gateway_state,
             auth,
@@ -149,6 +156,8 @@ impl AppState {
             ),
             app_session_secret: Arc::new(crate::app::ticket::AppSessionSecret::random()),
             app_install_jobs: crate::app::install_jobs::InstallJobs::new_shared(),
+            vault,
+            cron,
         }
     }
 }

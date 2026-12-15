@@ -134,8 +134,7 @@ pub struct MessageResponse {
 // ── Handlers ──────────────────────────────────────────────────────────
 
 async fn require_installed(state: &AppState, agent_id: &str) -> Result<(), ApiError> {
-    let gw = state.gateway_state.read().await;
-    if gw.is_installed(agent_id) {
+    if state.cron.agent_installed(agent_id).await {
         Ok(())
     } else {
         Err(ApiError::not_found(&format!(
@@ -143,26 +142,6 @@ async fn require_installed(state: &AppState, agent_id: &str) -> Result<(), ApiEr
             agent_id
         )))
     }
-}
-
-/// Persist one entry (best-effort — the in-memory scheduler is the live copy).
-async fn persist(state: &AppState, entry: &CronEntry) {
-    let store = {
-        let gw = state.gateway_state.read().await;
-        gw.cron_store.clone()
-    };
-    let Some(store) = store else {
-        return;
-    };
-    let stored = entry.to_stored();
-    let id = stored.id.clone();
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = store.upsert(&stored) {
-            tracing::warn!("Failed to persist cron entry {}: {}", id, e);
-        }
-    })
-    .await
-    .ok();
 }
 
 /// `GET /api/agents/:id/cron` — list cron entries for an agent
@@ -173,14 +152,13 @@ pub async fn list_crons(
     require_installed(&state, &agent_id).await?;
 
     let now = Utc::now();
-    let entries = {
-        let gw = state.gateway_state.read().await;
-        gw.cron_scheduler
-            .entries_for_agent(&agent_id)
-            .into_iter()
-            .map(|e| CronEntryResponse::from_entry(e, now))
-            .collect()
-    };
+    let entries = state
+        .cron
+        .list_for_agent(&agent_id)
+        .await
+        .iter()
+        .map(|e| CronEntryResponse::from_entry(e, now))
+        .collect();
 
     Ok(Json(CronListResponse { agent_id, entries }))
 }
@@ -193,32 +171,27 @@ pub async fn add_cron(
 ) -> Result<Json<CronEntryResponse>, ApiError> {
     require_installed(&state, &agent_id).await?;
 
-    let entry = {
-        let mut gw = state.gateway_state.write().await;
-        let cron_id = gw
-            .cron_scheduler
-            .register_full(
-                &agent_id,
-                &body.schedule,
-                &body.action,
-                body.params.clone(),
-                body.timezone.clone(),
-                0,
-                60,
-                body.max_runs,
-                body.expires_at,
-            )
-            .map_err(|e| ApiError::bad_request(&format!("Invalid cron schedule: {}", e)))?;
-        if !body.enabled {
-            gw.cron_scheduler.set_enabled(&cron_id, false);
-        }
-        gw.cron_scheduler
-            .get(&cron_id)
-            .cloned()
-            .ok_or_else(|| ApiError::internal("registered cron entry vanished"))?
-    };
+    let entry = state
+        .cron
+        .add(
+            &agent_id,
+            &body.schedule,
+            &body.action,
+            body.params.clone(),
+            body.timezone.clone(),
+            body.enabled,
+            body.max_runs,
+            body.expires_at,
+        )
+        .await
+        .map_err(|e| {
+            if e.contains("vanished") {
+                ApiError::internal(&e)
+            } else {
+                ApiError::bad_request(&e)
+            }
+        })?;
 
-    persist(&state, &entry).await;
     tracing::info!(
         "Cron registered via HTTP API: agent={} cron_id={} schedule={}",
         agent_id,
@@ -237,36 +210,27 @@ pub async fn patch_cron(
 ) -> Result<Json<CronEntryResponse>, ApiError> {
     require_installed(&state, &agent_id).await?;
 
-    let entry = {
-        let mut gw = state.gateway_state.write().await;
-        // Ownership check before any write: the id is global, the path is
-        // scoped, and a mismatched pair must not edit someone else's entry.
-        match gw.cron_scheduler.get(&cron_id) {
-            Some(e) if e.agent_id == agent_id => {}
-            // Someone else's entry is reported as absent, not as forbidden:
-            // a 403 here would confirm that id exists on another agent.
-            Some(_) | None => {
-                return Err(ApiError::not_found(&format!(
-                    "Cron entry not found: {}",
-                    cron_id
-                )));
+    let entry = state
+        .cron
+        .patch(
+            &agent_id,
+            &cron_id,
+            CronEntryPatch {
+                schedule: body.schedule,
+                action: body.action,
+                params: body.params,
+                enabled: body.enabled,
+            },
+        )
+        .await
+        .map_err(|e| {
+            if e.contains("not found") {
+                ApiError::not_found(&e)
+            } else {
+                ApiError::bad_request(&e)
             }
-        }
-        gw.cron_scheduler
-            .update_entry(
-                &cron_id,
-                CronEntryPatch {
-                    schedule: body.schedule,
-                    action: body.action,
-                    params: body.params,
-                    enabled: body.enabled,
-                },
-            )
-            .map_err(|e| ApiError::bad_request(&format!("Invalid cron schedule: {}", e)))?
-            .ok_or_else(|| ApiError::not_found(&format!("Cron entry not found: {}", cron_id)))?
-    };
+        })?;
 
-    persist(&state, &entry).await;
     Ok(Json(CronEntryResponse::from_entry(&entry, Utc::now())))
 }
 
@@ -277,44 +241,11 @@ pub async fn remove_cron(
 ) -> Result<Json<MessageResponse>, ApiError> {
     require_installed(&state, &agent_id).await?;
 
-    // Remove from scheduler (ownership-checked: an entry belonging to another
-    // agent keeps its id and answers 404 here rather than being deleted).
-    let removed = {
-        let mut gw = state.gateway_state.write().await;
-        match gw.cron_scheduler.get(&cron_id) {
-            Some(e) if e.agent_id == agent_id => gw.cron_scheduler.unregister(&cron_id),
-            _ => false,
-        }
-    };
-
-    if !removed {
-        return Err(ApiError::not_found(&format!(
-            "Cron entry not found: {}",
-            cron_id
-        )));
-    }
-
-    // Remove from CronStore (P1-9 fix: spawn_blocking)
-    {
-        let store_opt = {
-            let gw = state.gateway_state.read().await;
-            gw.cron_store.clone()
-        };
-        if let Some(store) = store_opt {
-            let cron_id_clone = cron_id.clone();
-            tokio::task::spawn_blocking(move || {
-                if let Err(e) = store.delete(&cron_id_clone) {
-                    tracing::warn!(
-                        "Failed to delete cron entry {} from store: {}",
-                        cron_id_clone,
-                        e
-                    );
-                }
-            })
-            .await
-            .ok();
-        }
-    }
+    state
+        .cron
+        .remove(&agent_id, &cron_id)
+        .await
+        .map_err(|e| ApiError::not_found(&e))?;
 
     tracing::info!(
         "Cron removed via HTTP API: agent={} cron_id={}",

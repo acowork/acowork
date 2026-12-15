@@ -780,7 +780,7 @@ impl VaultFacade {
 /// to mark the subsystem Failed (dev-mode auto-unlock) or surface an
 /// HTTP error (lock/unlock API).
 pub async fn unlock_vault_and_mark_ready(
-    state: std::sync::Arc<tokio::sync::RwLock<crate::gateway::state::GatewayState>>,
+    state: std::sync::Arc<tokio::sync::RwLock<crate::startup::state::GatewayState>>,
     handle: crate::bootstrap::SubsystemHandle,
     trigger: Option<crate::mqtt::MqttPublisherTrigger>,
     password: String,
@@ -815,6 +815,63 @@ pub async fn unlock_vault_and_mark_ready(
         }
         Ok(Err(e)) => Err(format!("Failed to unlock vault: {e}")),
         Err(e) => Err(format!("Vault unlock task panicked: {e}")),
+    }
+}
+
+/// Production [`crate::service::VaultService`] — holds the shared gateway
+/// state and delegates lock/unlock to the façade + readiness helper.
+pub struct GatewayVaultService {
+    state: std::sync::Arc<tokio::sync::RwLock<crate::startup::state::GatewayState>>,
+}
+
+impl GatewayVaultService {
+    pub fn new(
+        state: std::sync::Arc<tokio::sync::RwLock<crate::startup::state::GatewayState>>,
+    ) -> Self {
+        Self { state }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::service::VaultService for GatewayVaultService {
+    async fn is_unlocked(&self) -> bool {
+        self.state.read().await.vault.is_unlocked()
+    }
+
+    async fn lock(&self) -> Result<(), String> {
+        let mut gw = self.state.write().await;
+        if !gw.vault.is_unlocked() {
+            return Err("Vault is already locked".to_string());
+        }
+        gw.vault.lock();
+        if let Some(ref h) = gw.bootstrap.vault_readiness_handle {
+            h.mark_booting(Some("vault locked by user".to_string()));
+        } else {
+            tracing::warn!("Vault readiness handle not registered; lock without readiness demotion");
+        }
+        tracing::info!("Vault locked by user request");
+        Ok(())
+    }
+
+    async fn unlock(
+        &self,
+        password: String,
+        detail: String,
+        republish: Option<crate::mqtt::MqttPublisherTrigger>,
+    ) -> Result<(), String> {
+        if self.is_unlocked().await {
+            return Ok(());
+        }
+        let handle = {
+            let gw = self.state.read().await;
+            gw.bootstrap.vault_readiness_handle.clone()
+        };
+        let Some(handle) = handle else {
+            return Err(
+                "vault readiness handle not registered — cannot restore readiness".to_string(),
+            );
+        };
+        unlock_vault_and_mark_ready(self.state.clone(), handle, republish, password, detail).await
     }
 }
 

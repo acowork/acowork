@@ -57,17 +57,11 @@ pub struct VaultStatusResponse {
 pub async fn lock_vault(
     State(state): State<AppState>,
 ) -> Result<Json<VaultStatusResponse>, ApiError> {
-    let mut gw = state.gateway_state.write().await;
-    if !gw.vault.is_unlocked() {
-        return Err(ApiError::bad_request("Vault is already locked"));
-    }
-    gw.vault.lock();
-    if let Some(ref h) = gw.bootstrap.vault_readiness_handle {
-        h.mark_booting(Some("vault locked by user".to_string()));
-    } else {
-        tracing::warn!("Vault readiness handle not registered; lock without readiness demotion");
-    }
-    tracing::info!("Vault locked by user request");
+    state
+        .vault
+        .lock()
+        .await
+        .map_err(|e| ApiError::bad_request(&e))?;
     Ok(Json(VaultStatusResponse { unlocked: false }))
 }
 
@@ -87,32 +81,26 @@ pub async fn unlock_vault(
     }
     // Idempotent fast path: an already-unlocked vault has nothing to
     // re-derive; skip the ~1 s KDF.
-    let gateway_state = state.gateway_state.clone();
-    {
-        let gw = gateway_state.read().await;
-        if gw.vault.is_unlocked() {
-            return Ok(Json(VaultStatusResponse { unlocked: true }));
-        }
+    if state.vault.is_unlocked().await {
+        return Ok(Json(VaultStatusResponse { unlocked: true }));
     }
-    let handle = {
-        let gw = gateway_state.read().await;
-        gw.bootstrap.vault_readiness_handle.clone()
-    };
-    let Some(handle) = handle else {
-        return Err(ApiError::internal(
-            "vault readiness handle not registered — cannot restore readiness",
-        ));
-    };
-    let trigger = state.mqtt_publisher_trigger.clone();
-    crate::service::vault::unlock_vault_and_mark_ready(
-        gateway_state,
-        handle,
-        trigger,
-        body.password,
-        "vault unlocked via HTTP".to_string(),
-    )
-    .await
-    .map_err(|e| ApiError::bad_request(&e))?;
+    state
+        .vault
+        .unlock(
+            body.password,
+            "vault unlocked via HTTP".to_string(),
+            state.mqtt_publisher_trigger.clone(),
+        )
+        .await
+        .map_err(|e| {
+            // Missing readiness handle is an internal wiring fault; wrong
+            // password / already-locked wording stays a 400.
+            if e.contains("readiness handle not registered") {
+                ApiError::internal(&e)
+            } else {
+                ApiError::bad_request(&e)
+            }
+        })?;
     Ok(Json(VaultStatusResponse { unlocked: true }))
 }
 

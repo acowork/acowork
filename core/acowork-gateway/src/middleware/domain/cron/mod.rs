@@ -751,6 +751,150 @@ pub async fn run_cron_scheduler(
     }
 }
 
+/// Production [`crate::service::CronService`] bound to shared gateway state.
+pub struct GatewayCronService {
+    state: std::sync::Arc<tokio::sync::RwLock<crate::startup::state::GatewayState>>,
+}
+
+impl GatewayCronService {
+    pub fn new(
+        state: std::sync::Arc<tokio::sync::RwLock<crate::startup::state::GatewayState>>,
+    ) -> Self {
+        Self { state }
+    }
+
+    async fn persist(&self, entry: &CronEntry) {
+        let store = {
+            let gw = self.state.read().await;
+            gw.cron_store.clone()
+        };
+        let Some(store) = store else {
+            return;
+        };
+        let stored = entry.to_stored();
+        let id = stored.id.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = store.upsert(&stored) {
+                tracing::warn!("Failed to persist cron entry {}: {}", id, e);
+            }
+        })
+        .await
+        .ok();
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::service::CronService for GatewayCronService {
+    async fn agent_installed(&self, agent_id: &str) -> bool {
+        self.state.read().await.is_installed(agent_id)
+    }
+
+    async fn list_for_agent(&self, agent_id: &str) -> Vec<CronEntry> {
+        self.state
+            .read()
+            .await
+            .cron_scheduler
+            .entries_for_agent(agent_id)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    async fn add(
+        &self,
+        agent_id: &str,
+        schedule: &str,
+        action: &str,
+        params: serde_json::Value,
+        timezone: Option<String>,
+        enabled: bool,
+        max_runs: Option<u32>,
+        expires_at: Option<i64>,
+    ) -> Result<CronEntry, String> {
+        let entry = {
+            let mut gw = self.state.write().await;
+            let cron_id = gw
+                .cron_scheduler
+                .register_full(
+                    agent_id,
+                    schedule,
+                    action,
+                    params,
+                    timezone,
+                    0,
+                    60,
+                    max_runs,
+                    expires_at,
+                )
+                .map_err(|e| format!("Invalid cron schedule: {e}"))?;
+            if !enabled {
+                gw.cron_scheduler.set_enabled(&cron_id, false);
+            }
+            gw.cron_scheduler
+                .get(&cron_id)
+                .cloned()
+                .ok_or_else(|| "registered cron entry vanished".to_string())?
+        };
+        self.persist(&entry).await;
+        Ok(entry)
+    }
+
+    async fn patch(
+        &self,
+        agent_id: &str,
+        cron_id: &str,
+        patch: CronEntryPatch,
+    ) -> Result<CronEntry, String> {
+        let entry = {
+            let mut gw = self.state.write().await;
+            match gw.cron_scheduler.get(cron_id) {
+                Some(e) if e.agent_id == agent_id => {}
+                Some(_) | None => {
+                    return Err(format!("Cron entry not found: {cron_id}"));
+                }
+            }
+            gw.cron_scheduler
+                .update_entry(cron_id, patch)
+                .map_err(|e| format!("Invalid cron schedule: {e}"))?
+                .ok_or_else(|| format!("Cron entry not found: {cron_id}"))?
+        };
+        self.persist(&entry).await;
+        Ok(entry)
+    }
+
+    async fn remove(&self, agent_id: &str, cron_id: &str) -> Result<(), String> {
+        let removed = {
+            let mut gw = self.state.write().await;
+            match gw.cron_scheduler.get(cron_id) {
+                Some(e) if e.agent_id == agent_id => gw.cron_scheduler.unregister(cron_id),
+                _ => false,
+            }
+        };
+        if !removed {
+            return Err(format!("Cron entry not found: {cron_id}"));
+        }
+        let store_opt = {
+            let gw = self.state.read().await;
+            gw.cron_store.clone()
+        };
+        if let Some(store) = store_opt {
+            let cron_id_clone = cron_id.to_string();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = store.delete(&cron_id_clone) {
+                    tracing::warn!(
+                        "Failed to delete cron entry {} from store: {}",
+                        cron_id_clone,
+                        e
+                    );
+                }
+            })
+            .await
+            .ok();
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
