@@ -1,3 +1,4 @@
+import { Check, Undo2, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -67,6 +68,18 @@ export function ScreenshotOverlayApp() {
   const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string } | null>(
     null,
   );
+  const textInputRef = useRef<HTMLInputElement | null>(null);
+  const textOpen = textDraft !== null;
+  // Focus the editor ourselves instead of relying on `autoFocus`. The input
+  // mounts under a live pointer in a window that has just been shown, and a
+  // focus() issued during that event is what WebView2 loses; one frame later
+  // the click is fully dispatched and the focus sticks. Keyed on the editor
+  // OPENING, so typing does not re-run it.
+  useEffect(() => {
+    if (!textOpen) return;
+    const id = requestAnimationFrame(() => textInputRef.current?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [textOpen]);
   const [annotPreview, setAnnotPreview] = useState<{
     x1: number;
     y1: number;
@@ -346,10 +359,11 @@ export function ScreenshotOverlayApp() {
     }
 
     // annotate mode
-    if (tool === "text") {
-      setTextDraft({ x, y, value: "" });
-      return;
-    }
+    // The text tool places its caret on RELEASE (`onPointerUp`), not here: the
+    // editor mounts focused, and mounting it during the press races the
+    // mousedown default action, which retargets focus to whatever now sits
+    // under the pointer — the box blurred shut the instant it appeared.
+    if (tool === "text") return;
     dragRef.current = {
       kind: "annot",
       startX: x,
@@ -397,11 +411,20 @@ export function ScreenshotOverlayApp() {
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     dragRef.current = null;
-    if (!drag) return;
 
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+
+    if (!drag) {
+      // A click with the text tool (no drag was started on the press) drops a
+      // fresh editor here. A click elsewhere also MOVES an empty one, because
+      // this line runs after its blur closed the previous, empty editor.
+      if (tool === "text" && mode === "annotate" && e.button === 0) {
+        setTextDraft({ x, y, value: "" });
+      }
+      return;
+    }
 
     if (drag.kind === "select") {
       const sel = normalizeRect(drag.startX, drag.startY, x, y);
@@ -497,7 +520,7 @@ export function ScreenshotOverlayApp() {
       <div style={fullscreenCenter} onClick={cancel} onContextMenu={(e) => e.preventDefault()}>
         <div style={{ color: "#fff", fontSize: 13, textAlign: "center", maxWidth: 360 }}>
           <div style={{ marginBottom: 8 }}>{error ?? "Screenshot failed"}</div>
-          <button type="button" onClick={cancel} style={btnStyle}>
+          <button type="button" onClick={cancel} className="acw-btn acw-btn--primary">
             Close
           </button>
         </div>
@@ -635,10 +658,12 @@ export function ScreenshotOverlayApp() {
         />
       )}
 
-      {/* Inline text editor */}
+      {/* Inline text editor — chrome loud enough to find on a dimmed capture. */}
       {textDraft && (
         <input
-          autoFocus
+          ref={textInputRef}
+          placeholder="Text"
+          spellCheck={false}
           value={textDraft.value}
           onChange={(e) => setTextDraft({ ...textDraft, value: e.target.value })}
           onBlur={commitText}
@@ -655,14 +680,19 @@ export function ScreenshotOverlayApp() {
             position: "absolute",
             left: textDraft.x,
             top: textDraft.y,
-            minWidth: 120,
-            background: "rgba(0,0,0,0.55)",
+            minWidth: 160,
+            background: "rgba(0,0,0,0.72)",
             color,
+            caretColor: color,
             border: `1px solid ${color}`,
-            outline: "none",
+            borderRadius: 4,
+            outline: `2px solid rgba(255,255,255,0.35)`,
             fontSize: Math.max(14, stroke * 5),
-            padding: "2px 4px",
+            padding: "4px 6px",
             fontFamily: "system-ui, sans-serif",
+            // Above the toolbar (z-index 10) so a caret dropped near it is
+            // never hidden under the banner.
+            zIndex: 11,
           }}
         />
       )}
@@ -850,10 +880,10 @@ function Toolbar({
         top,
         display: "flex",
         flexDirection: "column",
-        gap: 4,
-        padding: "6px 8px",
+        gap: 6,
+        padding: 8,
         background: "rgba(28,28,30,0.92)",
-        borderRadius: 8,
+        borderRadius: 14,
         border: "1px solid rgba(255,255,255,0.12)",
         boxShadow: "0 4px 16px rgba(0,0,0,0.35)",
         fontFamily: "system-ui, sans-serif",
@@ -888,10 +918,8 @@ function Toolbar({
           disabled={busy}
           onClick={() => onTool(t)}
           title={t}
-          style={{
-            ...toolBtn,
-            background: tool === t ? "rgba(255,255,255,0.18)" : "transparent",
-          }}
+          aria-pressed={tool === t}
+          className="acw-btn acw-btn--icon"
         >
           {t === "rect" ? "▭" : t === "arrow" ? "→" : "A"}
         </button>
@@ -904,21 +932,23 @@ function Toolbar({
           disabled={busy}
           onClick={() => onColor(c)}
           aria-label={c}
-          style={{
-            width: 16,
-            height: 16,
-            minWidth: 16,
-            minHeight: 16,
-            flexShrink: 0,
-            aspectRatio: "1",
-            borderRadius: "50%",
-            boxSizing: "border-box",
-            background: c,
-            border: color === c ? "2px solid #fff" : "1px solid rgba(255,255,255,0.35)",
-            padding: 0,
-            cursor: "pointer",
-          }}
-        />
+          aria-pressed={color === c}
+          className="acw-btn acw-btn--swatch"
+        >
+          {/* Ring in the swatch's own color, offset from the panel the way
+              `AccentSwatches` marks the active accent — drawn on the disc, not
+              on the 32px target, so a selected disc keeps a margin. */}
+          <span
+            className="acw-swatch-disc"
+            style={{
+              background: c,
+              boxShadow:
+                color === c
+                  ? `0 0 0 2px rgba(28,28,30,0.92), 0 0 0 4px ${c}`
+                  : "inset 0 0 0 1px rgba(255,255,255,0.35)",
+            }}
+          />
+        </button>
       ))}
       <Sep />
       {STROKE_PRESETS.map((s) => (
@@ -927,34 +957,46 @@ function Toolbar({
           type="button"
           disabled={busy}
           onClick={() => onStroke(s)}
-          style={{
-            ...toolBtn,
-            fontSize: 10,
-            background: stroke === s ? "rgba(255,255,255,0.18)" : "transparent",
-          }}
+          aria-pressed={stroke === s}
+          className="acw-btn"
+          style={{ padding: "0 10px" }}
         >
           {s}px
         </button>
       ))}
       <Sep />
-      <button type="button" disabled={busy} onClick={onUndo} style={toolBtn}>
-        Undo
+      {/* Icon-only, the way the WeChat capture bar ends: undo, a red ✕, a
+          green ✓ — glyphs, so no label is translated or truncated. The
+          accessible name lives on `aria-label`; `title` is the hover hint. */}
+      <button
+        type="button"
+        disabled={busy}
+        onClick={onUndo}
+        aria-label="Undo"
+        title="Undo"
+        className="acw-btn acw-btn--icon"
+      >
+        <Undo2 size={18} strokeWidth={1.75} aria-hidden="true" />
       </button>
-      <button type="button" disabled={busy} onClick={onCancel} style={toolBtn}>
-        Esc
+      <button
+        type="button"
+        disabled={busy}
+        onClick={onCancel}
+        aria-label="Cancel"
+        title="Cancel"
+        className="acw-btn acw-btn--icon acw-btn--danger"
+      >
+        <X size={18} strokeWidth={1.75} aria-hidden="true" />
       </button>
       <button
         type="button"
         disabled={busy}
         onClick={onConfirm}
-        style={{
-          ...toolBtn,
-          background: "#007aff",
-          color: "#fff",
-          padding: "4px 10px",
-        }}
+        aria-label="Done"
+        title="Done"
+        className="acw-btn acw-btn--icon acw-btn--ok"
       >
-        Done
+        <Check size={18} strokeWidth={2} aria-hidden="true" />
       </button>
       </div>
     </div>
@@ -966,9 +1008,9 @@ function Sep() {
     <div
       style={{
         width: 1,
-        height: 18,
+        height: 20,
         background: "rgba(255,255,255,0.15)",
-        margin: "0 2px",
+        margin: "0 4px",
       }}
     />
   );
@@ -1022,21 +1064,3 @@ const fullscreenCenter: CSSProperties = {
   fontFamily: "system-ui, sans-serif",
 };
 
-const btnStyle: CSSProperties = {
-  background: "#007aff",
-  color: "#fff",
-  border: "none",
-  borderRadius: 6,
-  padding: "6px 12px",
-  cursor: "pointer",
-};
-
-const toolBtn: CSSProperties = {
-  background: "transparent",
-  color: "#eee",
-  border: "none",
-  borderRadius: 4,
-  padding: "4px 6px",
-  cursor: "pointer",
-  fontSize: 12,
-};

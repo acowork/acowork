@@ -17,6 +17,95 @@
         user-select: none;
         cursor: crosshair;
       }
+      /* Capsule buttons — the app's composer grammar (rounded-full, 32px tall,
+         a surface fill that tints on hover, a filled primary). The overlay runs
+         in its own webview with none of the app's stylesheet, so the recipe is
+         restated here rather than imported; nothing else in this window is
+         themed. Hover / disabled states live here because inline styles cannot
+         express them, which is also why the buttons were flat before. */
+      .acw-btn {
+        box-sizing: border-box;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 32px;
+        min-width: 32px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        color: #f5f5f7;
+        font: 500 13px/1 system-ui, -apple-system, sans-serif;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+      }
+      .acw-btn:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.16);
+      }
+      .acw-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .acw-btn[aria-pressed="true"] {
+        background: rgba(255, 255, 255, 0.22);
+        color: #fff;
+      }
+      .acw-btn--icon {
+        width: 32px;
+        padding: 0;
+        font-size: 15px;
+      }
+      /* A swatch IS the color, so the BUTTON is an empty 32px target and the
+         color is a smaller disc inside it: at full button size the selected
+         ring ran into the banner's edges and the row read as one block of
+         color. The ring therefore lives on the disc, with room to spare. */
+      .acw-btn--swatch {
+        width: 32px;
+        padding: 0;
+        background: none;
+      }
+      .acw-btn--swatch:hover:not(:disabled) {
+        background: none;
+      }
+      .acw-btn--swatch[aria-pressed="true"] {
+        background: none;
+      }
+      .acw-swatch-disc {
+        box-sizing: border-box;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        transition: box-shadow 0.15s ease, transform 0.15s ease;
+      }
+      .acw-btn--swatch:hover:not(:disabled) .acw-swatch-disc {
+        transform: scale(1.08);
+      }
+      .acw-btn--primary {
+        padding: 0 16px;
+        background: #0a84ff;
+        color: #fff;
+        font-weight: 600;
+      }
+      .acw-btn--primary:hover:not(:disabled) {
+        background: #3d9bff;
+      }
+      /* The two verdict glyphs carry their meaning in their color, the way the
+         WeChat capture bar does: a red ✕ and a green ✓ on the SAME surface as
+         the rest of the row. No filled button here — a solid disc would be a
+         second, louder emphasis on top of a glyph that already reads as one. */
+      .acw-btn--danger {
+        color: #ff4d4f;
+      }
+      .acw-btn--danger:hover:not(:disabled) {
+        color: #ff7875;
+      }
+      .acw-btn--ok {
+        color: #52d76b;
+      }
+      .acw-btn--ok:hover:not(:disabled) {
+        color: #7ce38f;
+      }
     </style>
   </head>
   <body>
