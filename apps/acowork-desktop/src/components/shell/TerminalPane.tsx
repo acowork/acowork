@@ -11,10 +11,10 @@
  * `while true` into an OOM. It is asserted by source scan in the test file.
  *
  * Keyboard policy (ADR-130 §7.3): `Ctrl+C` copies when there is a selection
- * and sends `0x03` (SIGINT) when there is not. `Ctrl+V` is left to xterm's
- * own `paste` listener — handling it here as well would paste twice.
- * Everything else is left to xterm, so the shell's own line editor keeps
- * working.
+ * and sends `0x03` (SIGINT) when there is not. `Ctrl+V` is taken over and
+ * pasted once, through `term.paste()` — see the handler below for why leaving
+ * it to xterm is not an option. Everything else is left to xterm, so the
+ * shell's own line editor keeps working.
  */
 
 import { useEffect, useRef } from "react";
@@ -214,15 +214,23 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
 
     // Ctrl+C: copy when there is a selection, SIGINT when there is not.
     //
-    // Ctrl+V is deliberately NOT handled here. xterm registers its own `paste`
-    // DOM listener on the terminal element, and that listener fires
-    // independently of this keydown handler: a branch that also pasted would
-    // deliver every paste twice. It did — a token pasted into the shell
-    // arrived as `TOKENTOKEN`, so `gh auth login` validated a token that never
-    // existed ("HTTP 401: Bad credentials") while the very same token pasted
-    // into the Windows console worked. Letting xterm's listener be the only
-    // delivery also keeps its `\r?\n -> \r` normalisation, which a console
-    // application (a raw-mode password prompt) needs to end a line.
+    // Ctrl+V is handled here, and it must be. Left alone, xterm treats it as an
+    // ordinary chord (`keyCode - 64`) and sends 0x16 to the PTY *before* the
+    // browser's paste: on a bash node that is readline's quoted-insert, which
+    // echoed `^V` and ate the text, so Ctrl+V looked dead on every Linux node.
+    // It only seemed to work on a Windows node because PSReadLine binds ^V to
+    // Paste and pasted the far-end clipboard itself.
+    //
+    // Pastes go through `term.paste()` — xterm's own pipeline, so bracketed
+    // paste wrapping and `\r?\n -> \r` normalisation are kept (a raw-mode
+    // password prompt needs the `\r`). `preventDefault()` is what makes the
+    // delivery exactly one: it kills the native `paste` event that xterm's DOM
+    // listener would turn into a second delivery (`TOKENTOKEN`, ADR-130 §7.3)
+    // together with the 0x16.
+    //
+    // ponytail: a refused clipboard read pastes nothing — the same as before
+    // this branch existed. Re-reading through the Tauri clipboard command is
+    // the upgrade path if a host ever denies `navigator.clipboard.readText`.
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
@@ -232,6 +240,15 @@ export function TerminalPane({ nodeId, sessionKey }: TerminalPaneProps) {
         void navigator.clipboard?.writeText(term.getSelection());
         term.clearSelection();
         return false; // copy, do not interrupt the foreground job
+      }
+      if (key === "v") {
+        event.preventDefault();
+        void Promise.resolve(navigator.clipboard?.readText?.())
+          .then((text) => {
+            if (text) term.paste(text);
+          })
+          .catch((e) => log.warn("[shell] clipboard read refused", { nodeId, e: String(e) }));
+        return false; // no 0x16, no second paste
       }
       return true;
     });
