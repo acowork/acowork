@@ -722,33 +722,34 @@ pub async fn run_cron_scheduler(
             }
         }
     }
+}
+
 /// Persist one entry's current state (fire accounting or an edit).
-    ///
-    /// Best-effort by contract: the in-memory scheduler is the live copy and
-    /// the store is what survives a restart, so a failed write must not take
-    /// the fire loop down (one disk error would otherwise stop every
-    /// schedule on the machine).
-    pub(crate) async fn persist_cron_entry(
-        gateway_state: &crate::handlers::server::SharedState,
-        entry: &CronEntry,
-    ) {
-        let store = {
-            let gw = gateway_state.read().await;
-            gw.cron_store.clone()
-        };
-        let Some(store) = store else {
-            return;
-        };
-        let stored = entry.to_stored();
-        let id = stored.id.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Err(e) = store.upsert(&stored) {
-                tracing::warn!("Failed to persist cron entry {}: {}", id, e);
-            }
-        })
-        .await
-        .ok();
-    }
+///
+/// Best-effort by contract: the in-memory scheduler is the live copy and
+/// the store is what survives a restart, so a failed write must not take
+/// the fire loop down (one disk error would otherwise stop every
+/// schedule on the machine).
+pub(crate) async fn persist_cron_entry(
+    gateway_state: &crate::handlers::server::SharedState,
+    entry: &CronEntry,
+) {
+    let store = {
+        let gw = gateway_state.read().await;
+        gw.cron_store.clone()
+    };
+    let Some(store) = store else {
+        return;
+    };
+    let stored = entry.to_stored();
+    let id = stored.id.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = store.upsert(&stored) {
+            tracing::warn!("Failed to persist cron entry {}: {}", id, e);
+        }
+    })
+    .await
+    .ok();
 }
 
 /// Production [`crate::service::CronService`] bound to shared gateway state.

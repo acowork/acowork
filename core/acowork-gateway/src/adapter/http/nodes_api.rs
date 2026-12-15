@@ -1588,6 +1588,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delete_deregisters_node_readiness_when_bootstrap_is_attached() {
+        // `delete_node` pulls the registry from `state.bootstrap.registry()`.
+        // Without attach, cleanup silently skips readiness teardown — this
+        // test pins the late-bind path so a missed attach cannot stay green.
+        use crate::service::bootstrap::{ReadinessKind, SubsystemId, SubsystemReadinessRegistry};
+
+        let state = delete_state("gpu-1", Some("alice"));
+        mark_offline(&state, "gpu-1").await;
+        let registry = SubsystemReadinessRegistry::new_shared();
+        registry
+            .register("node.gpu-1", ReadinessKind::Optional)
+            .mark_ready(None);
+        state.bootstrap.attach_registry(registry);
+        let id = SubsystemId("node.gpu-1".into());
+        assert_eq!(state.bootstrap.is_ready(&id), Some(true));
+
+        let _ = delete_node(
+            State(state.clone()),
+            Path("gpu-1".to_string()),
+            Some(user_ctx("alice")),
+        )
+        .await
+        .expect("delete with attached bootstrap");
+
+        assert_eq!(
+            state.bootstrap.is_ready(&id),
+            Some(false),
+            "deregister drops the subsystem so is_ready is false (slot still attached)"
+        );
+        assert!(
+            state
+                .bootstrap
+                .registry()
+                .expect("still attached")
+                .state(&id)
+                .is_none(),
+            "subsystem record must be gone after delete"
+        );
+    }
+
+    #[tokio::test]
     async fn delete_rejects_unknown_node() {
         let state = delete_state("gpu-1", Some("alice"));
         let err = delete_node(

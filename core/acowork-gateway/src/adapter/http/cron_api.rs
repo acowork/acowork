@@ -261,6 +261,102 @@ pub async fn remove_cron(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::auth::HttpAuth;
+    use crate::startup::state::{AgentInfo, GatewayState};
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    /// AppState with one installed instance so `require_installed` + DI cron pass.
+    async fn state_with_agent(instance_id: &str) -> AppState {
+        let dir = crate::test_support::unique_temp_dir("cron-api-di");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let gw = Arc::new(RwLock::new(GatewayState::new(&dir.to_string_lossy())));
+        let toml = r#"
+            agent_id = "com.example.weather"
+            version = "1.0.0"
+            name = "Weather"
+            description = "t"
+            author = "t"
+            runtime_version = "0.1.0"
+            [llm]
+            provider = "openai"
+            model = "gpt-4"
+        "#;
+        let manifest = acowork_core::AgentManifest::from_toml(toml).unwrap();
+        gw.write().await.add_installed(AgentInfo {
+            instance_id: instance_id.to_string(),
+            agent_id: "com.example.weather".to_string(),
+            version: "1.0.0".to_string(),
+            name: "Weather".to_string(),
+            install_path: "/tmp/weather".to_string(),
+            manifest,
+            node_id: "local".to_string(),
+        });
+        AppState::new(gw, Arc::new(HttpAuth::new(false)))
+    }
+
+    #[tokio::test]
+    async fn cron_http_handlers_roundtrip_through_cron_service_slot() {
+        let instance = "1f0c9a5e-7d2b-4c6a-8e31-0b6c5d4e3f21";
+        let state = state_with_agent(instance).await;
+
+        let missing = list_crons(State(state.clone()), Path("unknown".into())).await;
+        assert!(missing.is_err(), "unknown agent must 404 via CronService");
+
+        let added = add_cron(
+            State(state.clone()),
+            Path(instance.into()),
+            Json(AddCronRequest {
+                schedule: "0 * * * *".into(),
+                action: "hourly".into(),
+                params: serde_json::json!({}),
+                enabled: true,
+                max_runs: None,
+                expires_at: None,
+                timezone: None,
+            }),
+        )
+        .await
+        .expect("add via DI")
+        .0;
+        assert_eq!(added.action, "hourly");
+        assert!(added.enabled);
+
+        let listed = list_crons(State(state.clone()), Path(instance.into()))
+            .await
+            .expect("list via DI")
+            .0;
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].id, added.id);
+
+        let patched = patch_cron(
+            State(state.clone()),
+            Path((instance.into(), added.id.clone())),
+            Json(UpdateCronRequest {
+                schedule: None,
+                action: None,
+                params: None,
+                enabled: Some(false),
+            }),
+        )
+        .await
+        .expect("patch via DI")
+        .0;
+        assert!(!patched.enabled);
+
+        remove_cron(
+            State(state.clone()),
+            Path((instance.into(), added.id.clone())),
+        )
+        .await
+        .expect("remove via DI");
+        let empty = list_crons(State(state), Path(instance.into()))
+            .await
+            .expect("list after remove")
+            .0;
+        assert!(empty.entries.is_empty());
+    }
 
     #[test]
     fn test_add_cron_request_deserialization() {
