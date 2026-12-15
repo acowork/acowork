@@ -2624,6 +2624,67 @@ impl SessionManager {
         Ok(SessionOpenOutcome::ResumedFromDisk)
     }
 
+    /// Replay the turns a crash left in flight; returns how many were replayed.
+    ///
+    /// A Runtime is killed *passively* — an app restart, an OOM — so the turn the
+    /// user is waiting for is not "finished", it is gone, and it used to stay
+    /// gone: `rounds::repair_on_open` closed the round as `interrupted` and stopped
+    /// there, leaving a Chat that looks idle and a user who has to notice it
+    /// themselves. Opening the session here runs that repair, then
+    /// [`SessionMessage::RetryTurn`] replays the round from the transcript — same
+    /// round, no duplicate user row, no human in the loop.
+    ///
+    /// Bounded twice, because both bounds are somebody's tokens: `max_age`
+    /// skips turns the owner already walked away from, and
+    /// [`claim_resume_attempt`](crate::middleware::domain::conversation::rounds::claim_resume_attempt)
+    /// refuses a replay that wrote nothing and caps a round at
+    /// [`MAX_RESUME_ATTEMPTS`](crate::middleware::domain::conversation::rounds::MAX_RESUME_ATTEMPTS)
+    /// — a long turn is one round, so the gate is progress, not attempt count.
+    pub async fn resume_interrupted_turns(
+        &mut self,
+        work_dir: &Path,
+        max_age: std::time::Duration,
+    ) -> usize {
+        use crate::middleware::domain::conversation::rounds;
+        let conversations_dir = work_dir.join("conversations");
+        let mut resumed = 0;
+        for (session_id, round_id) in rounds::crash_resume_candidates(&conversations_dir, max_age) {
+            if let Err(e) = self.open(&session_id, work_dir).await {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = %e,
+                    "crash resume: session could not be opened"
+                );
+                continue;
+            }
+            // Open first, then claim: the row count is the progress signal the
+            // next boot measures against, and the opened session has the log
+            // index warm already. The budget still lands on disk before any
+            // work that could crash (the replay).
+            let budget = rounds::resume_budget_path(&conversations_dir, &session_id);
+            let jsonl = rounds::transcript_path(&conversations_dir, &session_id);
+            if !rounds::claim_resume_attempt(&budget, &round_id, &jsonl) {
+                continue;
+            }
+            match self.send_to_session(&session_id, SessionMessage::RetryTurn) {
+                Ok(()) => {
+                    resumed += 1;
+                    tracing::info!(
+                        session_id = %session_id,
+                        round_id = %round_id,
+                        "crash resume: replaying the interrupted turn"
+                    );
+                }
+                Err(e) => tracing::warn!(
+                    session_id = %session_id,
+                    error = %e,
+                    "crash resume: retry dispatch failed"
+                ),
+            }
+        }
+        resumed
+    }
+
     /// Read `(model, provider, last_active_at_iso)` for a session from its meta file.
     ///
     /// `last_active_at_iso` is the raw ISO-8601 string from the meta file (the

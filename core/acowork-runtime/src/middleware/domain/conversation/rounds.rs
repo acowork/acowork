@@ -171,6 +171,110 @@ pub fn rounds_path(conversations_dir: &Path, session_id: &str) -> PathBuf {
     conversations_dir.join(format!("{session_id}.jsonl.rounds"))
 }
 
+/// Path of one session's transcript — the file the round side table describes.
+pub fn transcript_path(conversations_dir: &Path, session_id: &str) -> PathBuf {
+    conversations_dir.join(format!("{session_id}.jsonl"))
+}
+
+/// Path of one session's crash-resume budget (see [`claim_resume_attempt`]).
+///
+/// Same namespace rule as [`rounds_path`]: derived state must not end in
+/// `.jsonl`, or the conversation index would adopt it as a session.
+///
+/// ponytail: never deleted — ~90 bytes per session that ever crashed. Upgrade:
+/// reap the file when its round closes, if the directory listing ever matters.
+pub fn resume_budget_path(conversations_dir: &Path, session_id: &str) -> PathBuf {
+    conversations_dir.join(format!("{session_id}.jsonl.resume"))
+}
+
+/// Ceiling on how many times the crash-resume sweep may replay one round.
+///
+/// Not one: a long turn is one round, so "one replay per round" would abandon a
+/// three-hour task on its first crash. Progress is the real gate
+/// ([`claim_resume_attempt`] refuses a replay that wrote nothing); this ceiling
+/// only bounds the *other* pathological shape — a task that keeps making a little
+/// progress and keeps dying, each replay re-sending the whole context.
+pub const MAX_RESUME_ATTEMPTS: u32 = 3;
+
+/// The sweep's budget for a session, written *before* the replay starts so a
+/// crash during the replay is already counted on the next boot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ResumeBudget {
+    round_id: String,
+    attempts: u32,
+    /// Committed data rows in the transcript when the replay was claimed, i.e.
+    /// the progress line the *next* boot measures against.
+    entries: u64,
+}
+
+/// Claim one auto-resume for `round_id`; `false` means this round is left to the
+/// human retry button instead of the next boot.
+///
+/// Two gates, both about somebody's token bill:
+/// - **No progress** — the same round was already claimed and its transcript has
+///   not grown a single row since: the previous replay died before it wrote
+///   anything, so this one would die the same way.
+/// - **Ceiling** — [`MAX_RESUME_ATTEMPTS`] replays, for a task that keeps
+///   advancing a row at a time and keeps crashing.
+///
+/// The progress measure is the transcript's committed row count (`total` off the
+/// log index, so the cost follows the appended rows, not the conversation), and it
+/// is taken *here* rather than by the caller: the number only ever means one thing,
+/// and a half-written tail line — which `calibrate_open` truncates — must not read
+/// as progress.
+///
+/// A write failure refuses the resume rather than allowing an uncounted one: this
+/// file is the only thing between a crash loop and unbounded token spend.
+pub fn claim_resume_attempt(path: &Path, round_id: &str, jsonl: &Path) -> bool {
+    let Ok(page) = read_messages_paginated(jsonl, 0, 1, false) else {
+        tracing::warn!(
+            path = %jsonl.display(),
+            "crash resume: transcript unreadable — not replaying"
+        );
+        return false;
+    };
+    let entries = page.total;
+    let previous = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ResumeBudget>(&bytes).ok())
+        .filter(|b| b.round_id == round_id);
+    let attempts = previous.as_ref().map_or(0, |b| b.attempts);
+    let refusal = if previous.as_ref().is_some_and(|b| b.entries >= entries) {
+        Some("the previous replay wrote nothing")
+    } else if attempts >= MAX_RESUME_ATTEMPTS {
+        Some("ceiling reached")
+    } else {
+        None
+    };
+    if let Some(refusal) = refusal {
+        tracing::info!(
+            round_id = %round_id,
+            attempts,
+            entries,
+            refusal,
+            "crash resume: leaving this round to the retry button"
+        );
+        return false;
+    }
+    let next = ResumeBudget {
+        round_id: round_id.to_string(),
+        attempts: attempts + 1,
+        entries,
+    };
+    let Ok(bytes) = serde_json::to_vec(&next) else {
+        return false;
+    };
+    if let Err(e) = std::fs::write(path, bytes) {
+        tracing::warn!(
+            path = %path.display(),
+            error = %e,
+            "crash resume: budget not written — refusing to resume"
+        );
+        return false;
+    }
+    true
+}
+
 /// One line of the side table: the full snapshot of a round at the moment it was
 /// appended. Fold-on-read takes the **last** line per `round_id`, so an update is an
 /// append rather than a rewrite — and the single writer thread is the only party
@@ -610,6 +714,80 @@ pub fn repair_on_open(path: &Path, jsonl: &Path) -> usize {
         );
     }
     closed
+}
+
+/// Sessions holding a turn a *crash* took away, with the round to replay.
+///
+/// A Runtime killed mid-turn (an app restart, an OOM) leaves that turn's round
+/// behind, and nothing else was going to run it again. Two shapes name it:
+///
+/// - `terminal: false` — the crash tail, when nobody has opened the session since.
+/// - `interrupted` and stamped inside the window — the *same* crash tail after this
+///   boot's own [`repair_on_open`] closed it. That branch is not optional: startup
+///   resumes the latest conversation in Phase B, which repairs the crash tail before
+///   the sweep runs in Phase D, and the session that just crashed is always the
+///   latest one — so "open round" alone would never match the case that matters.
+///
+/// `interrupted` also covers a turn pre-empted by a newer user message (ADR-044);
+/// the newest round wins below, and the per-round budget in
+/// [`claim_resume_attempt`] is what keeps either shape from being replayed twice.
+///
+/// A round parked on an approval card also reads as non-terminal here: replaying
+/// it re-asks the question, which is the outcome a killed Runtime left undecided.
+///
+/// Bounded by `max_age` on the transcript's mtime: a round from a session the
+/// owner walked away from is left as history. Wake rounds (`shell-wake-*`) are
+/// never candidates — they continue the round named by the job that woke them, so
+/// replaying one would re-ask the previous question instead of finishing the work.
+pub fn crash_resume_candidates(
+    conversations_dir: &Path,
+    max_age: std::time::Duration,
+) -> Vec<(String, String)> {
+    let Ok(dir) = std::fs::read_dir(conversations_dir) else {
+        return Vec::new();
+    };
+    let mut sessions: Vec<(String, String)> = dir
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let session_id = path.file_name()?.to_str()?.strip_suffix(".jsonl.rounds")?;
+            if !modified_within(&transcript_path(conversations_dir, session_id), max_age) {
+                return None;
+            }
+            let newest = fold(&path)
+                .ok()?
+                .into_values()
+                .filter(|r| !is_wake_round(&r.round_id))
+                .filter(|r| {
+                    !r.terminal
+                        || (r.status.as_deref() == Some(STATUS_INTERRUPTED)
+                            && stamped_within(&r.ts, max_age))
+                })
+                .max_by(|a, b| a.ts.cmp(&b.ts))?;
+            Some((session_id.to_string(), newest.round_id))
+        })
+        .collect();
+    sessions.sort();
+    sessions
+}
+
+/// `true` when `path` was written within `max_age`. A file that is missing or
+/// whose mtime is unreadable is not recent.
+fn modified_within(path: &Path, max_age: std::time::Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age <= max_age)
+}
+
+/// `true` when the RFC-3339 stamp `ts` is inside `max_age`. Unparseable is not
+/// recent.
+fn stamped_within(ts: &str, max_age: std::time::Duration) -> bool {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .and_then(|t| (chrono::Utc::now() - t.to_utc()).to_std().ok())
+        .is_some_and(|age| age <= max_age)
 }
 
 /// Look up one round. `Ok(None)` means "this session has no such round" — the honest
@@ -1154,6 +1332,116 @@ mod tests {
             open.card.is_none(),
             "the repaired round must not keep a question nobody can answer"
         );
+    }
+
+    #[test]
+    fn only_a_fresh_advancing_round_is_resumed() {
+        let dir = TempDir::new().unwrap();
+        let conversations = dir.path();
+        let seed = |session_id: &str, rows: usize, records: &[(&str, bool)]| {
+            let jsonl = transcript_path(conversations, session_id);
+            std::fs::write(&jsonl, "").unwrap();
+            append_rows(&jsonl, rows);
+            for (round_id, terminal) in records {
+                append_record(
+                    &rounds_path(conversations, session_id),
+                    &rec(round_id, 0, *terminal),
+                )
+                .unwrap();
+            }
+        };
+        seed("sess-open", 10, &[("r:m-1", true), ("r:m-2", false)]);
+        seed("sess-done", 10, &[("r:m-1", true)]);
+        seed("sess-wake", 10, &[("r:shell-wake-1", false)]);
+
+        assert_eq!(
+            crash_resume_candidates(conversations, std::time::Duration::from_secs(30 * 60)),
+            vec![("sess-open".to_string(), "r:m-2".to_string())],
+            "only the session with an open, non-wake round is resumed"
+        );
+        assert!(
+            crash_resume_candidates(conversations, std::time::Duration::ZERO).is_empty(),
+            "a transcript older than the window is never resumed"
+        );
+
+        // The shape startup actually leaves behind: it opens the latest
+        // conversation before the sweep runs, so `repair_on_open` has already
+        // moved the crash tail from `open` to `interrupted`.
+        let jsonl = transcript_path(conversations, "sess-repaired");
+        std::fs::write(&jsonl, "").unwrap();
+        append_rows(&jsonl, 10);
+        let mut repaired = rec("r:m-9", 0, true);
+        repaired.status = Some(STATUS_INTERRUPTED.to_string());
+        repaired.ts = now_ts();
+        append_record(&rounds_path(conversations, "sess-repaired"), &repaired).unwrap();
+        assert!(
+            crash_resume_candidates(conversations, std::time::Duration::from_secs(30 * 60))
+                .contains(&("sess-repaired".to_string(), "r:m-9".to_string())),
+            "a crash tail this boot already repaired is still a candidate"
+        );
+
+        // The same record with a stale stamp is history: the owner has seen it.
+        let mut old_repair = rec("r:m-8", 0, true);
+        old_repair.status = Some(STATUS_INTERRUPTED.to_string());
+        let stale = transcript_path(conversations, "sess-stale");
+        std::fs::write(&stale, "").unwrap();
+        append_rows(&stale, 10);
+        append_record(&rounds_path(conversations, "sess-stale"), &old_repair).unwrap();
+        assert!(
+            !crash_resume_candidates(conversations, std::time::Duration::from_secs(30 * 60))
+                .iter()
+                .any(|(sid, _)| sid == "sess-stale"),
+            "an interruption from an earlier boot is not replayed"
+        );
+
+        let budget = resume_budget_path(conversations, "sess-open");
+        let jsonl = transcript_path(conversations, "sess-open");
+        assert!(
+            claim_resume_attempt(&budget, "r:m-2", &jsonl),
+            "the first replay is free"
+        );
+        assert!(
+            !claim_resume_attempt(&budget, "r:m-2", &jsonl),
+            "a replay that wrote nothing must not run again — that is a boot loop"
+        );
+        append_rows(&jsonl, 4);
+        assert!(
+            claim_resume_attempt(&budget, "r:m-2", &jsonl),
+            "a long turn that advanced past the crash is replayed again"
+        );
+        append_rows(&jsonl, 6);
+        assert!(
+            claim_resume_attempt(&budget, "r:m-2", &jsonl),
+            "attempt 3 of 3"
+        );
+        append_rows(&jsonl, 6);
+        assert!(
+            !claim_resume_attempt(&budget, "r:m-2", &jsonl),
+            "the ceiling bounds a task that keeps advancing and keeps dying"
+        );
+        assert!(
+            claim_resume_attempt(&budget, "r:m-3", &jsonl),
+            "a newer round has its own budget"
+        );
+        std::fs::remove_file(&jsonl).unwrap();
+        assert!(
+            !claim_resume_attempt(&budget, "r:m-3", &jsonl),
+            "an unreadable transcript is never resumed"
+        );
+    }
+
+    /// Append `n` committed transcript rows — the sweep's progress signal.
+    fn append_rows(jsonl: &Path, n: usize) {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(jsonl)
+            .unwrap();
+        for i in 0..n {
+            let entry = entry("user", &format!("row-{i}"), None);
+            writeln!(file, "{}", serde_json::to_string(&entry).unwrap()).unwrap();
+        }
     }
 
     #[test]
