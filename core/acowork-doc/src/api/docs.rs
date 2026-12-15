@@ -16,8 +16,8 @@ use crate::limit;
 use serde::Deserialize;
 
 use crate::api::dto::{
-    CopyBody, CreateDocBody, DocMetaDto, DocReadDto, EditDocBody, MoveDocBody, RenameDocBody,
-    UpdateDocBody,
+    CopyBody, CreateDocBody, DocMetaDto, DocReadDto, EditDocBody, FavoriteDto, MoveDocBody,
+    RenameDocBody, UpdateDocBody,
 };
 use crate::api::{ApiError, ApiResult, ApiState, actor_from};
 use crate::error::DocError;
@@ -85,6 +85,13 @@ pub async fn read_doc(
     // refs 由同一个 `DocPathRenderer` 渲染。
     read.path = DocPathRenderer::new(state.dirs.as_ref())
         .humanize(&read.path)
+        .await
+        .map_err(ApiError::from)?;
+    // Read-time projection of the caller's own favorites index (one small
+    // JSON read, no tree walk) — the heart in the editor header reads it.
+    read.favorited = state
+        .favorites
+        .is_favorited(&actor, &doc_id)
         .await
         .map_err(ApiError::from)?;
     Ok(Json(DocReadDto::from(read)))
@@ -244,6 +251,47 @@ pub async fn copy_doc(
         .await
         .map_err(ApiError::from)?;
     Ok(Json(DocMetaDto::from(meta)))
+}
+
+
+/// `PUT /api/docs/:doc_id/favorite` — add the document to the caller's
+/// favorites.
+///
+/// Idempotent, and deliberately *not* a document write: it never touches the
+/// body, the version or the review policy. The only requirement is that the
+/// caller may view the document (plus `edit` on their own favorites directory,
+/// which they always have).
+pub async fn favorite_doc(
+    state: ApiState,
+    headers: HeaderMap,
+    Path(doc_id): Path<String>,
+) -> ApiResult<Json<FavoriteDto>> {
+    set_favorite(state, headers, doc_id, true).await
+}
+
+/// `DELETE /api/docs/:doc_id/favorite` — remove it (also idempotent).
+pub async fn unfavorite_doc(
+    state: ApiState,
+    headers: HeaderMap,
+    Path(doc_id): Path<String>,
+) -> ApiResult<Json<FavoriteDto>> {
+    set_favorite(state, headers, doc_id, false).await
+}
+
+async fn set_favorite(
+    state: ApiState,
+    headers: HeaderMap,
+    doc_id: String,
+    favorite: bool,
+) -> ApiResult<Json<FavoriteDto>> {
+    validate_doc_id(&doc_id)?;
+    let actor = actor_from(&headers);
+    let favorited = state
+        .favorites
+        .set(&actor, &doc_id, favorite)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(FavoriteDto { favorited }))
 }
 
 /// `DELETE /api/docs/:doc_id` — soft-delete (moves to `.trash/`).

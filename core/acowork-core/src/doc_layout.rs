@@ -35,6 +35,18 @@
 /// (design 20 §6.1). Display label is frontend i18n, not this string.
 pub const USER_DOC_ROOT: &str = "Documents";
 
+/// One account's favorites directory inside its personal home
+/// (`Documents/u-alice/Favorites`).
+///
+/// A **virtual directory**: it exists on disk (so it is a normal platform
+/// node with a real `dir_id`, refused for rename/move/copy/delete) but it
+/// never holds document files. Its `library.json` carries the `favorites`
+/// index — links (`doc_id` + the directory it lived in + `added_at`), never
+/// copies. See `docs/plan/zh/doc-favorites-plan.md`.
+///
+/// The label rendered in the UI is frontend i18n, not this string.
+pub const FAVORITES_DIR_NAME: &str = "Favorites";
+
 /// Root directory of every project's deliverables inside the document
 /// library. The vocabulary of file names under it is closed and specified in
 /// design 32 §5.5; agents must not invent new names.

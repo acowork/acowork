@@ -22,7 +22,7 @@ use tokio::fs;
 use crate::error::{DocError, Result};
 use crate::path::validate_dir_id;
 use crate::store::atomic::{atomic_write_json, read_json};
-use crate::types::{DirId, LibraryIndex, ROOT_DIR_ID};
+use crate::types::{DirId, DocId, DocMeta, LibraryIndex, ROOT_DIR_ID};
 
 /// Owns the library root and brokers all `library.json` reads / writes.
 #[derive(Debug, Clone)]
@@ -117,13 +117,47 @@ impl LibraryStore {
     /// Look up the `dir_id` containing the given `doc_id`, by scanning
     /// every `library.json`. O(N) — service layer should cache.
     pub async fn locate_doc(&self, doc_id: &str) -> Result<(DirId, LibraryIndex)> {
+        let mut found = self.locate_docs(std::slice::from_ref(&doc_id.to_string())).await?;
+        found
+            .remove(doc_id)
+            .map(|(dir_id, _, idx)| (dir_id, idx))
+            .ok_or_else(|| DocError::DocNotFound(doc_id.into()))
+    }
+
+    /// Batch form of [`Self::locate_doc`]: one tree walk resolves **all** the
+    /// requested ids, returning `doc_id → (dir_id, entry, dir index)`.
+    ///
+    /// The shared function underneath `locate_doc` for the same reason a batch
+    /// exists at all: the walk is O(directories), so per-id lookups turn "n
+    /// favorites on one page" into n walks. Ids that resolve to nothing are
+    /// simply absent from the map — the caller decides whether that means
+    /// "deleted" or "gone".
+    pub async fn locate_docs(
+        &self,
+        doc_ids: &[String],
+    ) -> Result<std::collections::HashMap<DocId, (DirId, DocMeta, LibraryIndex)>> {
+        let mut want: std::collections::HashSet<&str> =
+            doc_ids.iter().map(String::as_str).collect();
+        let mut out = std::collections::HashMap::new();
+        if want.is_empty() {
+            return Ok(out);
+        }
         for (_path, idx) in self.list_all_indexes().await? {
-            if idx.files.iter().any(|f| f.doc_id == doc_id) {
-                let parent = idx.dir_id.clone();
-                return Ok((parent, idx));
+            if !idx.files.iter().any(|f| want.contains(f.doc_id.as_str())) {
+                continue;
+            }
+            // Clone the index once per hit; its `dirs` list is what a caller
+            // needs to render a path, so a bare entry would not be enough.
+            for f in &idx.files {
+                if want.remove(f.doc_id.as_str()) {
+                    out.insert(f.doc_id.clone(), (idx.dir_id.clone(), f.clone(), idx.clone()));
+                }
+            }
+            if want.is_empty() {
+                break;
             }
         }
-        Err(DocError::DocNotFound(doc_id.into()))
+        Ok(out)
     }
 
     // ── Library custom icons ──────────────────────────────────────────
@@ -303,6 +337,7 @@ mod tests {
             description: None,
             kind: crate::types::LibraryKind::Standard,
             display_name: None,
+            favorites: Vec::new(),
         };
         sub_idx.files.push(crate::types::DocMeta::new(
             "doc-111111111111".into(),
@@ -364,6 +399,7 @@ mod tests {
             description: None,
             kind: crate::types::LibraryKind::Standard,
             display_name: None,
+            favorites: Vec::new(),
         };
         store.save(&sub_idx).await.unwrap();
 

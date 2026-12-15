@@ -2890,7 +2890,12 @@
       "mine": "我的文档",
       "userDocs": "用户文档",
       "projects": "项目管理",
-      "workflows": "工作流"
+      "workflows": "工作流",
+      "favorites": "收藏夹"
+    },
+    "favorite": {
+      "add": "收藏",
+      "remove": "取消收藏"
     },
     "nav": {
       "breadcrumb": "文档位置",

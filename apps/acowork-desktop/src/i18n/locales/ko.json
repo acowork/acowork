@@ -2342,7 +2342,12 @@
       "mine": "내 문서",
       "userDocs": "사용자 문서",
       "projects": "프로젝트",
-      "workflows": "워크플로우"
+      "workflows": "워크플로우",
+      "favorites": "즐겨찾기"
+    },
+    "favorite": {
+      "add": "즐겨찾기 추가",
+      "remove": "즐겨찾기 해제"
     },
     "nav": {
       "breadcrumb": "문서 위치",

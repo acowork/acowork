@@ -2341,7 +2341,12 @@
       "mine": "マイドキュメント",
       "userDocs": "ユーザードキュメント",
       "projects": "プロジェクト",
-      "workflows": "ワークフロー"
+      "workflows": "ワークフロー",
+      "favorites": "お気に入り"
+    },
+    "favorite": {
+      "add": "お気に入りに追加",
+      "remove": "お気に入りから削除"
     },
     "nav": {
       "breadcrumb": "ドキュメントの場所",

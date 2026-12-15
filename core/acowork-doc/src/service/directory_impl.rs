@@ -164,6 +164,7 @@ impl DirectoryService for LibraryDirectoryService {
             // Same rule as `kind`: a display label is a provisioning stamp,
             // never something `POST /dirs` may choose.
             display_name: None,
+            favorites: Vec::new(),
         };
         self.store.save(&fresh).await?;
         // Patch parent.
@@ -236,6 +237,8 @@ impl DirectoryService for LibraryDirectoryService {
             path,
             files: idx.files.into_iter().filter(|f| !f.deleted).collect(),
             dirs: idx.dirs.into_iter().filter(|d| !d.deleted).collect(),
+            kind: idx.kind,
+            total: None,
         })
     }
 

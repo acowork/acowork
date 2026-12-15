@@ -89,6 +89,10 @@ pub fn doc_router(state: DocState) -> Router {
         .route("/docs/{doc_id}/content", patch(c::edit_doc))
         .route("/docs/{doc_id}/move", post(c::move_doc))
         .route("/docs/{doc_id}/copy", post(c::copy_doc))
+        // Favorites: a personal link to the document, never a copy and never a
+        // write to it. Idempotent both directions.
+        .route("/docs/{doc_id}/favorite", put(c::favorite_doc))
+        .route("/docs/{doc_id}/favorite", delete(c::unfavorite_doc))
         .route(
             "/docs/{doc_id}/file",
             get(c::doc_file)

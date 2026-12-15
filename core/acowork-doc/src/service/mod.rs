@@ -46,6 +46,7 @@ pub mod directory_impl;
 pub mod doc_locks;
 pub mod document;
 pub mod document_impl;
+pub mod favorites;
 pub mod grep;
 pub mod path_renderer;
 pub mod policy;
@@ -69,6 +70,7 @@ pub use document::{
     EditOutcome, EditPreview, UpdateDocumentInput,
 };
 pub use document_impl::LibraryDocumentService;
+pub use favorites::FavoritesService;
 pub use path_renderer::DocPathRenderer;
 pub use policy::{OwnerGate, WriteGate, gate_owner, gate_write};
 pub use project_docs::{ProjectDocsService, ProjectDocsView, ProjectEntry, ProjectSpec};

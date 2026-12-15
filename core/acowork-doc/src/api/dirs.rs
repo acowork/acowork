@@ -22,6 +22,12 @@ use crate::types::{AclRole, DirMeta};
 pub struct TreeQuery {
     /// Empty / absent → root tree.
     pub dir_id: Option<String>,
+    /// Favorites only: window start (stored index). Ignored elsewhere — every
+    /// other level is returned whole.
+    pub offset: Option<usize>,
+    /// Favorites only: window size (`DEFAULT_PAGE` when absent, clamped to
+    /// `MAX_PAGE`).
+    pub limit: Option<usize>,
 }
 
 /// `POST /api/dirs` — create a subdirectory.
@@ -89,12 +95,48 @@ pub async fn list_tree(
         .list_tree(&dir_id)
         .await
         .map_err(ApiError::from)?;
+    // A favorites directory has **virtual** contents: its `files[]` is empty on
+    // disk, the entries are links resolved from the index. One page of them,
+    // plus the total the client turns into a page count.
+    if tree.kind == crate::types::LibraryKind::UserFavorites {
+        // Window size / page ceiling are the service's policy: forward what the
+        // query carried and let `FavoritesService::page` default and clamp it.
+        let page = state
+            .favorites
+            .page(&actor, &dir_id, q.offset.unwrap_or(0), q.limit)
+            .await
+            .map_err(ApiError::from)?;
+        // Everything here *is* a favorite — the heart on each row is filled.
+        tree.files = page
+            .files
+            .into_iter()
+            .map(|mut f| {
+                f.favorited = true;
+                f
+            })
+            .collect();
+        tree.total = Some(page.total);
+        return Ok(Json(TreeNodeDto::from(tree)));
+    }
     // Children the actor cannot `view` never reach the UI (design §9).
     state
         .acl
         .filter_tree(&actor, &mut tree)
         .await
         .map_err(ApiError::from)?;
+    // Hearts on the rows: one index read answers the whole level, which is why
+    // this is here and not a request per row (or a `favorited` on every stored
+    // entry, which could only go stale).
+    let favorites = state
+        .favorites
+        .favorite_ids(&actor)
+        .await
+        .map_err(ApiError::from)?;
+    if !favorites.is_empty() {
+        for f in tree.files.iter_mut() {
+            f.favorited = favorites.contains(&f.doc_id);
+        }
+    }
     Ok(Json(TreeNodeDto::from(tree)))
 }
 

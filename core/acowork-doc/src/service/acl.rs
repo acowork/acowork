@@ -498,7 +498,7 @@ impl AclService {
 /// File visibility: an explicit ACL on the file fully replaces the
 /// inherited one (creators still pass); without one, the parent dir's
 /// effective ACL decides.
-fn file_visible(f: &DocMeta, dir_eff: &Effective, actor: &ActorCtx) -> bool {
+pub(crate) fn file_visible(f: &DocMeta, dir_eff: &Effective, actor: &ActorCtx) -> bool {
     match &f.acl {
         Some(_) => {
             let eff = Effective {
@@ -820,6 +820,7 @@ mod tests {
             path: String::new(),
             files: h.docs.list(ROOT_DIR_ID).await.unwrap(),
             dirs: h.dirs.list_tree(ROOT_DIR_ID).await.unwrap().dirs,
+            ..Default::default()
         };
         assert_eq!(tree.files.len(), 1);
         assert_eq!(tree.dirs.len(), 2);
@@ -838,6 +839,7 @@ mod tests {
                 path: String::new(),
                 files: h.docs.list(ROOT_DIR_ID).await.unwrap(),
                 dirs: h.dirs.list_tree(ROOT_DIR_ID).await.unwrap().dirs,
+                ..Default::default()
             };
             h.acl.filter_tree(&actor(Some(who), false), &mut t2).await.unwrap();
             assert_eq!(t2.files.len(), 1, "{who} should see secret-doc");
@@ -870,6 +872,7 @@ mod tests {
             path: "研发".into(),
             files: h.docs.list(&lib).await.unwrap(),
             dirs: h.dirs.list_tree(&lib).await.unwrap().dirs,
+            ..Default::default()
         };
         h.acl
             .filter_tree(&actor(Some("u-owner"), false), &mut tree)
@@ -891,6 +894,7 @@ mod tests {
             path: "研发".into(),
             files: h.docs.list(&lib).await.unwrap(),
             dirs: h.dirs.list_tree(&lib).await.unwrap().dirs,
+            ..Default::default()
         };
         h.acl
             .filter_tree(&actor(Some("u-guest"), false), &mut guest_tree)
@@ -905,6 +909,7 @@ mod tests {
             path: "研发".into(),
             files: h.docs.list(&lib).await.unwrap(),
             dirs: h.dirs.list_tree(&lib).await.unwrap().dirs,
+            ..Default::default()
         };
         h.acl
             .filter_tree(&actor(Some("u-stranger"), false), &mut stranger)

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::config::DocConfig;
 use crate::error::Result;
 use crate::service::{
-    AclService, DirectoryService, DocumentService, LibraryDirectoryService,
+    AclService, DirectoryService, DocumentService, FavoritesService, LibraryDirectoryService,
     LibraryDocumentService,
     LibraryRequestService, LibrarySearchService, LibraryTrashService,
     ProjectDocsService, TrashService, UserDocsService, WorkflowDocsService,
@@ -51,6 +51,8 @@ pub struct DocState {
     pub project_docs: Arc<ProjectDocsService>,
     /// Platform-owned `Workflows` library + one directory per workflow.
     pub workflow_docs: Arc<WorkflowDocsService>,
+    /// One account's favorites index (links to documents, never copies).
+    pub favorites: Arc<FavoritesService>,
     /// Gateway HTTP endpoint for the review receipt push (plan §7 G5).
     /// `None` = standalone doc without a Gateway — receipts are dropped
     /// (warn-logged), the `doc_check_request` poll remains the fallback.
@@ -114,6 +116,14 @@ impl DocState {
             dirs.clone() as Arc<dyn DirectoryService>,
             acl.clone(),
         ));
+        // Favorites reuse the personal-home policy (`user_docs`) to find *where*
+        // the index lives, and the store to read/write it.
+        let favorites = Arc::new(FavoritesService::new(
+            user_docs.clone(),
+            dirs.clone() as Arc<dyn DirectoryService>,
+            acl.clone(),
+            store.clone(),
+        ));
         trash.purge_expired().await?;
         // Gateway HTTP endpoint for the review receipt push (plan §7 G5).
         // The token arrives via env `ACOWORK_DOC_GATEWAY_TOKEN` (never
@@ -139,6 +149,7 @@ impl DocState {
             user_docs,
             project_docs,
             workflow_docs,
+            favorites,
             gateway,
         })
     }

@@ -51,7 +51,19 @@ export interface DocMeta {
    * 拿不到（文件被外部删掉、索引与磁盘不一致），UI 渲染「未知」。
    */
   file_size_bytes?: number | null;
+  /**
+   * 当前调用者是否收藏了它 —— per-caller 读取投影（`library.json` 里不存，
+   * 只在为 true 时出现在线上）。列表行 / 路径栏靠它画红心。
+   */
+  favorited?: boolean;
+  /**
+   * 人读路径（`研发/纪要.md`）—— 同样是读取时投影，只有**收藏夹**列举会填：
+   * 那里的条目来自不同目录，前端没有树上下文可以自己推导。普通列举恒为
+   * undefined。
+   */
+  path?: string | null;
 }
+
 
 export interface DirMeta {
   dir_id: string;
@@ -94,6 +106,7 @@ export interface DirMeta {
     | "project_dir"
     | "workflow_docs"
     | "workflow_dir"
+    | "user_favorites"
     | null;
   /**
    * **合成条目的真实人读路径**（`Projects/p-1a2b3c` / `Workflows/w-…`）——
@@ -234,6 +247,8 @@ export interface DocRead {
   content: string;
   /** 相对库根路径，如 `项目A/PRD.md` */
   path: string;
+  /** 当前调用者是否收藏了它（红心状态，per-caller 读取投影，不落盘） */
+  favorited: boolean;
 }
 
 /**
@@ -267,6 +282,13 @@ export interface DocTreeNode {
   path: string;
   files: DocMeta[];
   dirs: DirMeta[];
+  /** 这个节点的平台角色（见 `DirMeta.kind`）；普通目录 = undefined */
+  kind?: DirMeta["kind"];
+  /**
+   * 收藏夹分页专用：索引里**共存了多少条**（不是本页条数，也不是本页可见
+   * 条数 —— 精确可见数要全量解析，正是分页要避免的）。其余节点不返回。
+   */
+  total?: number;
 }
 
 // ── 更新请求（PR 式审核流，设计 §5）──────────────────────────────────

@@ -187,6 +187,9 @@ export interface OpenFile {
     docEntry?: DocEntryRef;
     /** Document version last loaded (only for kind === "doc"). */
     docVersion?: number;
+    /** 是否已被当前调用者收藏（`kind === "doc"`）：来自 `GET /docs/{id}` 的
+     *  per-caller 投影，跟着 `docReadPatch` 一起进 tab（红心要能画在工具条上）。 */
+    favorited?: boolean;
     /** The device node this terminal is attached to (only for kind ===
      *  "shell"). The tab id is `shell:${nodeId}`, so one node has at most one
      *  shell tab — the same singleton rule the node's own 4-session ceiling
@@ -360,6 +363,10 @@ interface FileEditorState {
         docId: string,
         patch: { name: string; path?: string; version?: number },
     ) => void;
+    /** 文档 tab 的红心（`kind === "doc"`）——收藏 / 取消后在原地翻，不重开
+     *  那个 tab（重开会把没保存的正文丢掉）。右侧面板的文档没有路径栏，
+     *  这颗心是它唯一的状态显示。 */
+    setDocTabFavorited: (docId: string, favorited: boolean) => void;
     /** Close all tabs except the one with `keepFileId`.
      *  Returns `false` if any non-kept file is dirty and `force` is not set. */
     closeOthers: (keepFileId: string, force?: boolean) => boolean;
@@ -562,6 +569,7 @@ function docReadPatch(read: DocRead): Partial<OpenFile> {
         loading: false,
         docEntry: entry,
         docVersion: read.meta.version,
+        favorited: read.favorited,
         relPath: `doc:${read.path}`,
         fileName: docEntryFileName(entry),
     };
@@ -1051,6 +1059,18 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
                     ...(patch.version !== undefined ? { docVersion: patch.version } : {}),
                 };
             }),
+        }));
+    },
+
+    setDocTabFavorited: (docId, favorited) => {
+        const fileId = `doc:${docId}`;
+        const target = get().openFiles.find((f) => f.id === fileId && f.kind === "doc");
+        // 没开这个 tab / 状态已经一致：不写，zustand 不通知，面板不重渲染。
+        if (!target || (target.favorited ?? false) === favorited) return;
+        set((state) => ({
+            openFiles: state.openFiles.map((f) =>
+                f.id === fileId && f.kind === "doc" ? { ...f, favorited } : f,
+            ),
         }));
     },
 

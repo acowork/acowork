@@ -193,6 +193,7 @@ impl DocumentService for LibraryDocumentService {
             },
             content,
             path,
+            favorited: false,
         })
     }
 

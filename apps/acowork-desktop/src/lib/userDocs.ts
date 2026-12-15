@@ -31,6 +31,7 @@ import type {
 
 /** 平台容器 kind → i18n key（显示标签，不写进路径 / display_name）。 */
 export const LIBRARY_LABEL_KEYS = {
+    user_favorites: "doc.library.favorites",
     user_docs: "doc.library.userDocs",
     project_docs: "doc.library.projects",
     workflow_docs: "doc.library.workflows",
@@ -47,6 +48,7 @@ export type LibraryLabelMap = Partial<Record<PlatformLibraryKind, string>>;
 /** 用 `t()` 解出平台容器标签表（纯数据，可测）。 */
 export function libraryLabelsFrom(t: (key: string) => string): Record<PlatformLibraryKind, string> {
     return {
+        user_favorites: t(LIBRARY_LABEL_KEYS.user_favorites),
         user_docs: t(LIBRARY_LABEL_KEYS.user_docs),
         project_docs: t(LIBRARY_LABEL_KEYS.project_docs),
         workflow_docs: t(LIBRARY_LABEL_KEYS.workflow_docs),
@@ -95,7 +97,10 @@ export function dirLabel(
     if (kind === "user_home" && mineLabel) return mineLabel;
     if (
         labels &&
-        (kind === "user_docs" || kind === "project_docs" || kind === "workflow_docs")
+        (kind === "user_docs" ||
+            kind === "user_favorites" ||
+            kind === "project_docs" ||
+            kind === "workflow_docs")
     ) {
         const mapped = labels[kind];
         if (mapped) return mapped;
@@ -244,6 +249,7 @@ export function isPlatformNode(meta: Pick<DirMeta, "kind"> | null | undefined): 
     return (
         kind === "user_docs" ||
         kind === "user_home" ||
+        kind === "user_favorites" ||
         kind === "project_docs" ||
         kind === "project_dir" ||
         kind === "workflow_docs" ||

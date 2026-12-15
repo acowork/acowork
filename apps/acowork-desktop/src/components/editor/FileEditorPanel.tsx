@@ -73,6 +73,7 @@ import {
 // PDF engine), but the shape of the hand-off the panel builds is shared.
 import type { PdfChatProps } from "./PdfViewer";
 import { renderDocumentViewer } from "./documentViewer";
+import { FavoriteButton } from "../doc/FavoriteButton";
 
 /**
  * Encode a UTF-8 text string to base64 in a way that survives non-ASCII
@@ -2033,6 +2034,15 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                                 )}
                             </button>
                         </Tooltip>
+                    )}
+
+                    {/* 收藏 — 文档 tab 专属（工作区文件没有 doc_id）。右侧面板
+                        里的文档没有路径栏，这是它们唯一的红心入口。 */}
+                    {activeFile?.kind === "doc" && activeFile.docId && (
+                        <FavoriteButton
+                            docId={activeFile.docId}
+                            favorited={activeFile.favorited}
+                        />
                     )}
                 </div>
             </div>
