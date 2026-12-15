@@ -71,8 +71,10 @@ pub enum Target<'a> {
     /// No ownership-gated resource involved.
     None,
     Agent(&'a str),
-    /// Node addressed by id (path segment or `?target=`). The Gateway's
-    /// own machine is `Node("")` — ownerless by ADR-087 D2.4 → admin-only.
+    /// Node addressed by id (path segment or `?target=`). `Node("")` is
+    /// "the Gateway's own machine", resolved in [`route_requirement`] to that
+    /// machine's real node id so its ownership row decides (ADR-113); only a
+    /// deployment with no node service falls back to the ownerless row.
     Node(&'a str),
 }
 
@@ -494,11 +496,28 @@ async fn route_requirement(
         }
         Target::Node(node_id) => {
             // `/api/fs/browse` addresses the node via `?target=`; empty /
-            // "local" = the Gateway's own machine → ownerless (D2.4).
+            // "local" = the Gateway's own machine.
             let resolved = if node_id.is_empty() {
                 match query_target(query) {
                     Some(t) if !t.is_empty() && t != "local" => Some(t.to_string()),
-                    _ => None,
+                    // No target names *this* machine — and this machine has a
+                    // node id of its own. Authorize against that node's row
+                    // instead of the ownerless `Node(None)` resource: ADR-113
+                    // makes `node_owners.json` the only source of node
+                    // ownership, and the local-node claim (ADR-087 D7) hands
+                    // this very machine to an ordinary user. Answering `None`
+                    // here discarded the row they had just written, so the
+                    // owner of the machine could not browse its filesystem
+                    // until an admin did it on their behalf (403 `forbidden`
+                    // from the ownerless fail-closed arm).
+                    //
+                    // `None` remains the answer when the deployment has no node
+                    // service (nothing to resolve): no row exists, so admin-only
+                    // is the honest verdict rather than a widened one.
+                    _ => match state.node_registry.as_ref() {
+                        Some(reg) => crate::mqtt::node_registry::local_node_id(reg).await,
+                        None => None,
+                    },
                 }
             } else {
                 Some(node_id.to_string())
@@ -1314,6 +1333,72 @@ mod tests {
                 get(router, "GET", "/api/fs/browse?target=n-1").await,
                 StatusCode::OK,
                 "node owner may browse"
+            );
+        }
+
+        /// Stub `/api/fs/browse` behind the real middleware, called by `caller`.
+        fn browse_router(state: AppState, caller: Option<AuthContext>) -> Router {
+            let router = Router::new()
+                .route("/api/fs/browse", any(reached))
+                .layer(from_fn_with_state(state.clone(), permission_middleware));
+            let inject = move |req: Request<Body>, next: Next| {
+                let caller = caller.clone();
+                async move {
+                    let mut req = req;
+                    if let Some(ctx) = caller {
+                        req.extensions_mut().insert(ctx);
+                    }
+                    next.run(req).await
+                }
+            };
+            router.layer(from_fn(inject)).with_state(state)
+        }
+
+        /// Make `local_node_id()` resolve `node_id`: an online registry entry
+        /// plus the anchor — the two inputs its fast path reads.
+        async fn seed_local_node(state: &mut AppState, node_id: &str) {
+            let reg = crate::mqtt::node_registry::new_shared_registry();
+            {
+                let mut w = reg.write().await;
+                w.update_status_from_mqtt(&format!("acowork/nodes/{node_id}/status"), b"online");
+                w.set_local_node_anchor(node_id);
+            }
+            state.node_registry = Some(reg);
+        }
+
+        // A targetless browse means "the Gateway's own machine" — and that
+        // machine has a node id (ADR-113). Its ownership row is the answer,
+        // the same one `?target=<local node id>` gets, instead of the
+        // ownerless `Node(None)` arm that admits nobody but an admin.
+        #[tokio::test]
+        async fn fs_browse_without_target_authorizes_against_the_local_node_row() {
+            let mut state = base_state();
+            seed_installed(&state, "i-1").await;
+            let store = state.node_owners.clone().unwrap();
+            ownership::lock(&store).put("n-local", owned("alice", Visibility::Private));
+            seed_local_node(&mut state, "n-local").await;
+
+            assert_eq!(
+                get(browse_router(state.clone(), Some(user("alice", false))), "GET", "/api/fs/browse").await,
+                StatusCode::OK,
+                "the machine's owner browses it without naming a target"
+            );
+            assert_eq!(
+                get(browse_router(state.clone(), Some(user("mallory", false))), "GET", "/api/fs/browse").await,
+                StatusCode::FORBIDDEN,
+                "a stranger does not inherit the machine's row"
+            );
+
+            // No node service at all (a pre-ADR-113 deployment): nothing
+            // resolves, no row exists, and admin-only stays the verdict.
+            let bare = base_state();
+            seed_installed(&bare, "i-1").await;
+            let store = bare.node_owners.clone().unwrap();
+            ownership::lock(&store).put("n-local", owned("alice", Visibility::Private));
+            assert_eq!(
+                get(browse_router(bare, Some(user("alice", false))), "GET", "/api/fs/browse").await,
+                StatusCode::FORBIDDEN,
+                "no registry -> nothing to consult -> ownerless"
             );
         }
     }
