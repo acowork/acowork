@@ -426,4 +426,22 @@ describe("AgentList chat strip group activity", () => {
     expect(row.querySelectorAll("[data-testid^='chat-strip-row-']")).toHaveLength(0);
     expect(bot.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
+
+  it("right-clicking a strip bot opens the same menu as its full row", () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: { Alice: storage(agent("Alice", "Workstation")) },
+    });
+    useChatStore.getState().updateSessionStatus("Alice", "s1", { status: "thinking" });
+    render(<AgentList currentView="chat" />);
+
+    fireEvent.contextMenu(
+      within(screen.getByTestId("chat-strip-row")).getByTestId("chat-strip-bot"),
+    );
+    // One `agentMenu` for the whole sidebar: the item set the node group's
+    // full rows show must be the one the strip shows.
+    expect(screen.getByText("agentList.contextSetup")).toBeTruthy();
+    expect(screen.getByText("agentList.contextUninstall")).toBeTruthy();
+  });
 });
