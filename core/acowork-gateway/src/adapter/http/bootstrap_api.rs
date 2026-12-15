@@ -69,13 +69,11 @@ pub fn bootstrap_routes() -> Router<AppState> {
 pub async fn get_bootstrap(
     State(state): State<AppState>,
 ) -> Result<Json<BootstrapStateView>, ApiError> {
-    let gw = state.gateway_state.read().await;
-    let Some(orchestrator) = gw.bootstrap.orchestrator.clone() else {
+    let Some(snap) = state.bootstrap.snapshot().await else {
         return Err(ApiError::service_unavailable(
             "bootstrap orchestrator not initialised",
         ));
     };
-    let snap = orchestrator.snapshot();
     Ok(Json(BootstrapStateView {
         protocol_version: snap.protocol_version,
         instance_id: snap.instance_id,

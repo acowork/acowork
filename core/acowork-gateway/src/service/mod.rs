@@ -13,9 +13,8 @@
 pub mod auth {
     pub use crate::middleware::domain::auth::*;
 }
-pub mod bootstrap {
-    pub use crate::middleware::domain::bootstrap::*;
-}
+pub mod bootstrap;
+pub use bootstrap::BootstrapReadinessService;
 pub mod budget {
     pub use crate::middleware::domain::budget::*;
 }
@@ -42,9 +41,8 @@ pub use vault::VaultService;
 pub mod mqtt_control {
     pub use crate::middleware::domain::mqtt_control::*;
 }
-pub mod hosted_app {
-    pub use crate::middleware::domain::hosted_app::*;
-}
+pub mod hosted_app;
+pub use hosted_app::AppFrameworkService;
 
 // Common mechanisms the edge still needs (rate / caches / stores). Kept under
 // `service` so adapters never name `middleware::common` for business wiring.

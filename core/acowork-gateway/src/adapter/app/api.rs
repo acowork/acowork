@@ -17,10 +17,7 @@ use axum::{
 use acowork_core::app::MAX_APP_PACKAGE_BYTES;
 use serde::{Deserialize, Serialize};
 
-use crate::app::install::{
-    InstallOptions, install_app_package, list_versions, rollback_app, uninstall_app,
-    write_upload_with_limit,
-};
+use crate::app::install::InstallOptions;
 use crate::app::registry::{app_mcp_url, app_status, resolve_app_port};
 use crate::app::ticket::{SESSION_TTL_SECS, mint_session_ticket};
 use crate::http::auth_middleware::{AuthContext, trusted_rest_actor};
@@ -239,16 +236,10 @@ async fn reload_and_maybe_start(state: &AppState, app_id: &str) {
     let (token, http_port) = tokens;
     let gateway_url = format!("http://127.0.0.1:{http_port}");
     let health = format!("{gateway_url}/health");
-    if let Err(e) = crate::app::supervisor::restart_app(
-        &dir,
-        &manifest,
-        state.gateway_state.clone(),
-        gateway_url,
-        health,
-        token,
-        None,
-    )
-    .await
+    if let Err(e) = state
+        .app_framework
+        .restart_app(&dir, &manifest, gateway_url, health, token, None)
+        .await
     {
         tracing::error!(app = %manifest.id, error = %e, "installed app failed to start");
     }
@@ -385,7 +376,7 @@ async fn install_upload(
     if let Some(job_id) = existing_job(&state, &query.hint_id) {
         return job_accepted(&state, &job_id);
     }
-    let staging = match write_upload_with_limit(&dir, body.as_ref()) {
+    let staging = match state.app_framework.write_upload_with_limit(&dir, body.as_ref()) {
         Ok(p) => p,
         Err(e) => return install_err_response(e),
     };
@@ -402,12 +393,13 @@ async fn install_upload(
         });
         let allow_unsigned = allow_unsigned(&task_state).await;
         let install_dir = dir.clone();
+        let framework = task_state.app_framework.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             let opts = InstallOptions {
                 allow_unsigned,
                 origin: "upload".into(),
             };
-            let outcome = install_app_package(&install_dir, &staging, &opts);
+            let outcome = framework.install_package(&install_dir, &staging, &opts);
             let _ = std::fs::remove_file(&staging);
             outcome
         })
@@ -607,13 +599,14 @@ async fn download_and_install(
     jobs.update(job_id, |j| j.phase = InstallPhase::Install);
     let allow_unsigned = allow_unsigned(state).await;
     let install_dir = dir.clone();
+    let framework = state.app_framework.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        let staging = write_upload_with_limit(&install_dir, body.as_slice())?;
+        let staging = framework.write_upload_with_limit(&install_dir, body.as_slice())?;
         let opts = InstallOptions {
             allow_unsigned,
             origin: "url".into(),
         };
-        let outcome = install_app_package(&install_dir, &staging, &opts);
+        let outcome = framework.install_package(&install_dir, &staging, &opts);
         let _ = std::fs::remove_file(&staging);
         outcome
     })
@@ -641,7 +634,7 @@ async fn get_versions(
         )
             .into_response();
     };
-    match list_versions(&dir, &id) {
+    match state.app_framework.list_versions(&dir, &id) {
         Ok((current, versions)) => Json(serde_json::json!({
             "current": current,
             "versions": versions,
@@ -668,7 +661,7 @@ async fn rollback(
         )
             .into_response();
     };
-    match rollback_app(&dir, &id, &body.version) {
+    match state.app_framework.rollback_app(&dir, &id, &body.version) {
         Ok(st) => {
             reload_and_maybe_start(&state, &id).await;
             Json(serde_json::json!({
@@ -699,11 +692,14 @@ async fn delete_app(
         )
             .into_response();
     };
-    let pid = crate::app::supervisor::stop_app(&id, &state.gateway_state).await;
+    let pid = state.app_framework.stop_app(&id).await;
     if let Some(pid) = pid {
-        crate::app::supervisor::wait_process_gone(pid, std::time::Duration::from_secs(5)).await;
+        state
+            .app_framework
+            .wait_process_gone(pid, std::time::Duration::from_secs(5))
+            .await;
     }
-    if let Err(e) = uninstall_app(&dir, &id, q.purge_data) {
+    if let Err(e) = state.app_framework.uninstall_app(&dir, &id, q.purge_data) {
         return install_err_response(e);
     }
     {

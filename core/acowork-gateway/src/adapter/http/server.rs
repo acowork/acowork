@@ -191,7 +191,9 @@ pub(crate) async fn start_http_server(
     app_state.agent_registry = agent_registry;
     app_state.node_control = node_control;
     app_state.node_registry = node_registry;
-    app_state.bootstrap_registry = bootstrap_registry;
+    if let Some(registry) = bootstrap_registry {
+        app_state.bootstrap.attach_registry(registry);
+    }
     app_state.operation_store = operation_store;
     app_state.relay_client = relay_client;
     app_state.node_owners = Some(node_owners);

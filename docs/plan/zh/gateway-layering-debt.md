@@ -2,7 +2,7 @@
 
 **用途**：路径搬迁 / 薄 service 封装时**只记录、不顺手改业务**。  
 **原则**：本文件不是设计稿；条目写清「现状 / 为何别扭 / 建议方向」。  
-**状态**：S0–S3 路径 + S2 adapter→service 门面已落地；下方为仍开放项。
+**状态**：S0–S3 路径 + S2 门面 + 清晰 DI 热点（Vault/Cron/Bootstrap/AppFramework）已落地；下方「仍开放」为残余业务形债。
 
 ---
 
@@ -14,30 +14,24 @@
 
 ---
 
-## 仍开放
+## 仍开放（业务形残余，非路径债）
 
-### G-001 — Service trait 覆盖仍不全
+### G-001 — Intent / Lifecycle / Probe 未再抽 trait
 
-- **现状**：`VaultService` / `CronService` 已有 trait + `AppState` 槽位；其余能力仍是门面 re-export
-- **为何别扭**：Intent / Lifecycle / Bootstrap / Probe 等热点仍无 DI
-- **建议方向**：按同样模式继续抽 trait，不改行为
+- **现状**：HTTP 已经 `service::*` 门面；Vault / Cron / BootstrapReadiness / AppFramework 有 trait + `AppState` 槽
+- **为何别扭**：Intent 投递面过宽（accept/delivery/gate/chat_*），Lifecycle 是多监督进程，Probe 入口已吃 `AppState` — 再包一层无清晰 CRUD 边界
+- **建议方向**：有独立可测写路径时再按 vault/cron 模式抽；不阻塞分层收口
 
-### G-002 — `AppState` / `GatewayState` 黑板
+### G-002 — `AppState` 其余黑板字段
 
-- **现状**：vault/cron 已走 `Arc<dyn …>`；其余字段仍是直接句柄
-- **为何别扭**：handler 仍锁黑板取 MQTT / ownership 等
-- **建议方向**：随 G-001 继续迁槽位
+- **现状**：vault / cron / bootstrap / app_framework 已 `Arc<dyn …>`；MQTT client / ownership / node_* 仍是直接句柄
+- **为何别扭**：handler 仍锁黑板取控制面句柄
+- **建议方向**：随具体写路径出现再迁，勿为 DI 而 DI
 
 ### G-003 — `handlers/` 非独立 service
 
 - **现状**：仍在 `adapter/handlers`，经 `service` 碰 vault/budget 等，但 DTO 偏协议形
-- **建议方向**：并入对应 service 或拆薄壳
-
-### G-006 — Hosted-app 尚无 AppFrameworkService trait
-
-- **现状**：registry/supervisor/install/install_jobs 已在 `middleware/domain/hosted_app`；HTTP/ticket 留 adapter
-- **为何别扭**：adapter 仍经 `crate::app::*` re-export 调 domain，无 DI trait
-- **建议方向**：补 `AppFrameworkService` 覆盖 install/start/stop/status
+- **建议方向**：并入对应 service 或拆薄壳（行为变更另开）
 
 ---
 
@@ -48,6 +42,8 @@
 - enrollment / node_control / agent_registry / node_registry / acl → `middleware/domain/mqtt_control`，经 `service::mqtt_control` 再由 `adapter/mqtt` re-export
 
 ### G-005 — module-design `03-gateway.md` 按 ADR-133 重写
+
+### G-006 — Hosted-app `AppFrameworkService` trait + `AppState.app_framework`；domain 在 `middleware/domain/hosted_app`
 
 ### G-010 — S1：`http`/`mqtt`/`cli`/`handlers`/`relay` → `adapter/`
 
@@ -60,3 +56,5 @@
 ### G-014 — VaultService / CronService trait + AppState 槽位；HTTP vault/cron 经 DI
 
 ### G-015 — hosted-app registry/supervisor/install → `middleware/domain/hosted_app`
+
+### G-016 — BootstrapReadinessService + AppState.bootstrap；HTTP bootstrap/nodes/agents 经 DI

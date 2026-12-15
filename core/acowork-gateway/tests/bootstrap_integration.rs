@@ -392,7 +392,7 @@ async fn build_surface(port: u16, instance_id: &str) -> TestSurface {
 
     let node_control = NodeControlClient::new(Arc::new(gw_client.clone()));
     let mut app_state = AppState::new(gw_state.clone(), Arc::new(HttpAuth::new(false)));
-    app_state.bootstrap_registry = Some(registry.clone());
+    app_state.bootstrap.attach_registry(registry.clone());
     app_state.operation_store = Some(operation_store.clone());
     app_state.node_control = Some(node_control);
 

@@ -239,9 +239,9 @@ pub async fn list_nodes(
             // absent on the wire: `ensure_node_ready()` is fail-open in
             // exactly this configuration, so a hard `false` here would
             // have the node list and the install gate disagree.
-            let control_ready = state.bootstrap_registry.as_ref().map(|reg| {
-                reg.is_ready(&crate::service::bootstrap::SubsystemId(format!("node.{}", n.node_id)))
-            });
+            let control_ready = state.bootstrap.is_ready(
+                &crate::service::bootstrap::SubsystemId(format!("node.{}", n.node_id)),
+            );
             Some(NodeResponse {
                 node_id: n.node_id,
                 online: n.online,
@@ -672,7 +672,7 @@ async fn delete_node(
         node_registry: registry.clone(),
         mqtt_client: state.mqtt_gateway_client.clone(),
         state: state.gateway_state.clone(),
-        bootstrap_registry: state.bootstrap_registry.clone(),
+        bootstrap_registry: state.bootstrap.registry(),
         node_replay_guard: state
             .node_replay_guard
             .clone()
@@ -1339,7 +1339,7 @@ mod tests {
             let mut reg = state.node_registry.as_ref().unwrap().write().await;
             reg.update_status_from_mqtt("acowork/nodes/alpha/status", b"online");
         }
-        assert!(state.bootstrap_registry.is_none());
+        assert!(state.bootstrap.registry().is_none());
 
         let resp = list_nodes(State(state), None).await;
         assert_eq!(resp.0.len(), 1);
@@ -1350,12 +1350,12 @@ mod tests {
     async fn list_nodes_projects_node_ready_from_the_bootstrap_registry() {
         use crate::service::bootstrap::{ReadinessKind, SubsystemReadinessRegistry};
 
-        let mut state = test_app_state();
+        let state = test_app_state();
         let registry = SubsystemReadinessRegistry::new_shared();
         registry
             .register("node.alpha", ReadinessKind::Optional)
             .mark_ready(None);
-        state.bootstrap_registry = Some(registry);
+        state.bootstrap.attach_registry(registry);
         {
             let mut reg = state.node_registry.as_ref().unwrap().write().await;
             reg.update_status_from_mqtt("acowork/nodes/alpha/status", b"online");

@@ -63,10 +63,9 @@ pub struct AppState {
     /// snapshots). Used by handlers that route to node-local HTTP
     /// services (e.g. `/api/fs/browse?target={node_id}`, L7-1).
     pub node_registry: Option<crate::mqtt::SharedNodeRegistry>,
-    /// ADR-059 §7.2: subsystem readiness registry. Mutation handlers
-    /// that depend on a Node's control plane (e.g. `/api/agents/install`)
-    /// check `is_ready("node.{node_id}")` before dispatching.
-    pub bootstrap_registry: Option<crate::service::bootstrap::SharedSubsystemReadinessRegistry>,
+    /// ADR-059 / ADR-133: bootstrap readiness (is_ready + snapshot).
+    /// Registry is late-bound via [`BootstrapReadinessService::attach_registry`].
+    pub bootstrap: Arc<dyn crate::service::BootstrapReadinessService>,
     /// ADR-059 §6.2: operation store — tracks every accepted mutation
     /// (install / provider write / identity write) from `Accepted` to
     /// a terminal state, keyed by `operation_id`.
@@ -122,6 +121,8 @@ pub struct AppState {
     pub vault: Arc<dyn crate::service::VaultService>,
     /// ADR-133: agent cron CRUD.
     pub cron: Arc<dyn crate::service::CronService>,
+    /// ADR-133 / G-006: hosted-app install / start / stop / status.
+    pub app_framework: Arc<dyn crate::service::AppFrameworkService>,
 }
 
 impl AppState {
@@ -129,6 +130,10 @@ impl AppState {
     pub fn new(gateway_state: SharedHttpState, auth: Arc<HttpAuth>) -> Self {
         let vault = crate::service::vault::new_gateway_vault_service(gateway_state.clone());
         let cron = crate::service::cron::new_gateway_cron_service(gateway_state.clone());
+        let bootstrap =
+            crate::service::bootstrap::new_gateway_bootstrap_readiness(gateway_state.clone());
+        let app_framework =
+            crate::service::hosted_app::new_gateway_app_framework(gateway_state.clone());
         Self {
             gateway_state,
             auth,
@@ -140,7 +145,7 @@ impl AppState {
             agent_registry: None,
             node_control: None,
             node_registry: None,
-            bootstrap_registry: None,
+            bootstrap,
             operation_store: None,
             ip_allowlist: crate::service::security::IpAllowlist::default(),
             relay_client: None,
@@ -158,6 +163,7 @@ impl AppState {
             app_install_jobs: crate::app::install_jobs::InstallJobs::new_shared(),
             vault,
             cron,
+            app_framework,
         }
     }
 }

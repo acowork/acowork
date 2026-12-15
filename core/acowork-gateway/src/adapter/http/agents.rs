@@ -1328,23 +1328,19 @@ fn node_control_client(state: &AppState) -> Result<NodeControlClient, ApiError> 
 /// `node.{id}` cannot be ready while the node is unknown to the
 /// registry.
 pub(crate) async fn ensure_node_ready(state: &AppState, node_id: &str) -> Result<(), ApiError> {
-    let Some(registry) = state.bootstrap_registry.as_ref() else {
+    let id = crate::service::bootstrap::SubsystemId(format!("node.{}", node_id));
+    match state.bootstrap.is_ready(&id) {
         // No bootstrap registry (MQTT disabled) — the dispatch path fails
         // later with a clearer error.
-        return Ok(());
-    };
-    if registry.is_ready(&crate::service::bootstrap::SubsystemId(format!("node.{}", node_id))) {
-        return Ok(());
+        None => return Ok(()),
+        Some(true) => return Ok(()),
+        Some(false) => {}
     }
     let (phase, phase_detail) = state
-        .gateway_state
-        .read()
-        .await
         .bootstrap
-        .orchestrator
-        .as_ref()
-        .map(|o| {
-            let s = o.snapshot();
+        .snapshot()
+        .await
+        .map(|s| {
             // SCREAMING_SNAKE_CASE serde name — the same string the HTTP
             // projection uses (`BOOTING`, `READY`, …).
             let phase = serde_json::to_string(&s.phase)
