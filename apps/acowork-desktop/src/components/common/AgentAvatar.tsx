@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { BUILTIN_ICONS } from "./UserAvatar";
+import type { AvatarSize } from "../../lib/avatar";
 import { AuthedImage, peekAuthedImage } from "./AuthedImage";
 import {
   pickDeterministicBuiltinIconId,
@@ -9,7 +10,7 @@ import { useAgentStore } from "../../stores/agentStore";
 
 // ── Built-in icon wrapper ────────────────────────────────────────────────
 
-function BuiltinIconAvatar({ iconId, size, className }: { iconId: string; size: number; className?: string }) {
+function BuiltinIconAvatar({ iconId, size, className }: { iconId: string; size: AvatarSize; className?: string }) {
   const src = BUILTIN_ICONS[iconId] ?? BUILTIN_ICONS["icon-01"];
   return (
     <img
@@ -46,7 +47,7 @@ export interface AgentAvatarProps {
    */
   builtinAvatarId?: string | null;
   /** Size in pixels */
-  size?: number;
+  size?: AvatarSize;
   /** Additional CSS classes */
   className?: string;
 }
@@ -99,7 +100,7 @@ function CustomAgentAvatar({
   avatarPath: string;
   version?: string | null;
   fallbackSeed: string;
-  size: number;
+  size: AvatarSize;
   className?: string;
 }) {
   // The bytes are served by the Agent's own Runtime (through its Node),
@@ -145,7 +146,7 @@ function CustomAgentAvatar({
 // ── Internal: pending placeholder (Runtime not serving yet) ─────────────
 
 /** A neutral disc shown while the Agent's Runtime is not serving. */
-function PendingAvatar({ size, className }: { size: number; className?: string }) {
+function PendingAvatar({ size, className }: { size: AvatarSize; className?: string }) {
   return (
     <div
       role="img"
@@ -164,7 +165,7 @@ function DeterministicBuiltinAvatar({
   className,
 }: {
   seed: string;
-  size: number;
+  size: AvatarSize;
   className?: string;
 }) {
   const fallbackIconId = useMemo(() => pickDeterministicBuiltinIconId(seed), [seed]);
@@ -206,7 +207,7 @@ export function InlinedAgentAvatar({
   dataUrl?: string | null;
   /** Builtin icon id from the manifest, e.g. `icon-15`. */
   builtinAvatarId?: string | null;
-  size?: number;
+  size?: AvatarSize;
   className?: string;
 }) {
   // A corrupt/undecodable image must fall through to the next step of the

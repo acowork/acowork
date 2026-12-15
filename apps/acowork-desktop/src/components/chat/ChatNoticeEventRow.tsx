@@ -56,6 +56,7 @@ import {
 import { ChatEventText } from "./ChatEventText";
 import { InteractionCardShell } from "./InteractionCardShell";
 import { AgentAvatar } from "../common/AgentAvatar";
+import { AVATAR_CSS } from "../../lib/ui-styles";
 import { useTranslation } from "../../i18n/useTranslation";
 import { RETIRED_NOTICES } from "../../lib/retiredNotices";
 import { isCardNotice } from "../../lib/chatCardAnswer";
@@ -370,7 +371,7 @@ export function ChatNoticeEventRow({
               avatarUrl={author?.avatar ?? null}
               version={author?.version}
               builtinAvatarId={author?.builtin_avatar ?? null}
-              size={40}
+              size={AVATAR_CSS}
               className="shrink-0"
             />
             <div className="flex flex-col">
@@ -389,7 +390,7 @@ export function ChatNoticeEventRow({
           // The same 40px gutter the agent bubble and the execution block use,
           // so the question and the run that follows start on one line.
           <div className="flex items-start gap-2">
-            <div className="w-10 shrink-0" />
+            <div className="shrink-0" style={{ width: AVATAR_CSS }} />
             <div className="flex min-w-0 flex-1 flex-col items-start">
               {cardBody}
             </div>

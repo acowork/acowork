@@ -74,6 +74,7 @@ import { useStickToBottom } from "../../lib/stickToBottom";
 import { Tooltip } from "../common/Tooltip";
 import { UserAvatar } from "../common/UserAvatar";
 import { AgentAvatar } from "../common/AgentAvatar";
+import { AVATAR_CSS } from "../../lib/ui-styles";
 import { OverlayScrollbar, OverlayScrollTarget } from "../common/OverlayScrollbar";
 import { OVERLAY_SCROLL_HOST_CLASS, OVERLAY_SCROLL_VIEWPORT_CLASS } from "../common/overlayScrollThumb";
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
@@ -263,7 +264,7 @@ const RowView = memo(function RowView({
               avatarUrl={agent?.avatar}
               version={agent?.version}
               builtinAvatarId={agent?.builtin_avatar ?? null}
-              size={40}
+              size={AVATAR_CSS}
               className="shrink-0"
           />
             <div className="flex flex-col">
@@ -279,7 +280,7 @@ const RowView = memo(function RowView({
           </div>
         )}
         <div className="flex items-start gap-2">
-          <div className="w-10 shrink-0" />
+          <div className="shrink-0" style={{ width: AVATAR_CSS }} />
           {/* Content column mirroring GroupChatPanel's grammar: the percentage
             line-length clamp resolves against the column (row minus the avatar
             gutter), so the bubble hugs the gutter and stops at the same line
@@ -460,7 +461,7 @@ const RowView = memo(function RowView({
           displayName={profile.displayName}
           avatarUrl={profile.backendAvatarUrl ?? null}
           builtinAvatarId={profile.backendBuiltinAvatarId ?? undefined}
-          size={40}
+          size={AVATAR_CSS}
           className="shrink-0 mt-1"
         />
       </div>

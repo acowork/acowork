@@ -38,6 +38,34 @@ describe("fixed-size avatars opt out of the preflight width cap", () => {
   );
 });
 
+describe("sidebar footer stands on the composer's bar", () => {
+  // The account row and the composer's `+` circle are read as ONE line across
+  // the window. The composer shell is 44px tall with `py-[6px]` around its
+  // 32px controls — exactly 44, so the `+` is centred in the bar. The footer
+  // must therefore centre its avatar in a bar of the same height, and stay 8px
+  // (`pb-2`, the composer's `mb-2`) off the pane's bottom edge.
+  //
+  // It used to be `pb-3.5` + an 8px-padded avatar, i.e. the centre was derived
+  // from the AVATAR's own height: growing the avatar moved its centre up and
+  // off the composer's line. Any assertion here that reads pixels would pass
+  // for the wrong reason — so this pins the two class recipes against each
+  // other instead.
+  const styles = read("lib/ui-styles.ts");
+  const agentList = read("components/agent-list/AgentList.tsx");
+
+  it("sizes the composer bar to its controls, not to slack", () => {
+    expect(styles).toContain("min-h-[44px]");
+    // 6 + 32 + 6 = 44: no `min-h` slack under the `+` circle.
+    expect(styles).toContain("px-[5px] py-[6px]");
+    expect(styles).toContain("h-[32px] w-[32px] rounded-full bg-chat-input-bg");
+  });
+
+  it("gives the account row the same bar and the same gap under it", () => {
+    expect(agentList).toContain('"relative flex items-center gap-1 pb-2 pt-1"');
+    expect(agentList).toContain('"flex min-h-[44px] items-center gap-2 rounded-md');
+  });
+});
+
 describe("collapsed sidebar account row", () => {
   const src = read("components/agent-list/AgentList.tsx");
 

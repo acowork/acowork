@@ -74,7 +74,6 @@ import {
   USER_NAME_LINE_HEIGHT_PX,
   USER_NAME_TOP_GAP_PX,
   USER_NAME_TO_BUBBLE_GAP_PX,
-  USER_AVATAR_SIZE_PX,
   USER_AVATAR_TOP_OFFSET_PX,
   DOCUMENT_CHIP_HEIGHT,
   EXPLORE_HEADER_HEIGHT,
@@ -86,6 +85,7 @@ import {
   getContentMaxWidthPct,
   getFontSizePx,
 } from "./blockLayout";
+import { getAvatarPx } from "../../lib/ui-styles";
 
 // ── Attachment system entry heights (ADR-046 §2.5) ──────────────────
 // These were previously exported from blockLayout.ts but are now local
@@ -221,8 +221,8 @@ export function estimateBlockHeight(
         (hasName ? USER_NAME_TOP_GAP_PX + USER_NAME_LINE_HEIGHT_PX : 0)
         + USER_NAME_TO_BUBBLE_GAP_PX
         + bubbleHeight;
-      // Left column (avatar side): mt-1 + 40px avatar.
-      const leftColumn = USER_AVATAR_TOP_OFFSET_PX + USER_AVATAR_SIZE_PX;
+      // Left column (avatar side): mt-1 + the chat avatar token.
+      const leftColumn = USER_AVATAR_TOP_OFFSET_PX + getAvatarPx();
       // The flex container is `items-start`, so total height = max of the
       // two columns.  This mirrors the actual rendered DOM.
       return Math.max(rightColumn, leftColumn);
@@ -279,7 +279,7 @@ export function estimateBlockHeight(
         + (chipRows > 0 ? ATTACHMENT_ROW_TO_BUBBLE_GAP_PX + chipRowHeight : 0)
         + USER_NAME_TO_BUBBLE_GAP_PX
         + bubbleHeight;
-      const leftColumn = USER_AVATAR_TOP_OFFSET_PX + USER_AVATAR_SIZE_PX;
+      const leftColumn = USER_AVATAR_TOP_OFFSET_PX + getAvatarPx();
       return Math.max(rightColumn, leftColumn);
     }
     case "assistant":

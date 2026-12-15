@@ -386,6 +386,26 @@
      `em` ratios of this, so the whole app's text moves together. */
   --ui-font-size: 0.875rem;
 
+  /* The avatar size — the ONE knob behind every face in the app: the chat
+     transcript (agent header, execution block, a card's author, the reader's
+     own avatar, the group chat's side column), the sidebar rows, the chat
+     strip and the account row at the bottom of the sidebar. The same bot must
+     be the same object wherever it appears, so there is one number, not one
+     per surface.
+
+     The ONLY face that does not follow it is the top context capsule
+     (`TopContextCapsule`): that bar is height-constrained, so its avatar keeps
+     a fixed 24px.
+
+     Everything else is derived: a transcript gutter spacer is `--avatar-size`
+     wide, a wrapped body row starts at the sum (avatar + the `gap-2` beside
+     it), and the fan-out stack steps off it. Change these two lines and the
+     whole window follows; `chatAvatarToken.test.ts` fails if a surface
+     hard-codes a size instead. The places that need a number (avatar-stack
+     tile math, glyph scaling) read `getAvatarPx()` — same knob, read back. */
+  --avatar-size: 32px;
+  --avatar-gap: 8px;
+
   /* The app's list / chrome text step — 12px at the default base, i.e. the
      same size as `text-xs`. Used by list rows (file tree, git status), panel
      tab titles, toolbars and form inputs.

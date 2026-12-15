@@ -10,6 +10,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
+import { AVATAR_CSS } from "../../lib/ui-styles";
 
 // The component reads the locale for its name list, nothing else from i18n.
 vi.mock("../../i18n/useTranslation", () => ({
@@ -53,7 +54,9 @@ describe("ChatTurnHeader", () => {
     // header takes over.
     const first = screen.getByTestId("avatar-agent-a").parentElement as HTMLElement;
     const second = screen.getByTestId("avatar-agent-b").parentElement as HTMLElement;
-    expect(second.style.marginLeft).toBe("-24px");
+    // The overlap is the 16px step minus the token, so the stack grows by a
+    // step per extra responder whatever the face size is.
+    expect(second.style.marginLeft).toBe("calc(16px - var(--avatar-size))");
     expect(Number(first.style.zIndex)).toBeGreaterThan(Number(second.style.zIndex));
   });
 
@@ -123,12 +126,12 @@ describe("ChatTurnHeader", () => {
     expect(identityColumn.textContent).not.toContain("working");
 
     // 2. The word starts on the block's own content column: a row whose first
-    //    child is the same 40px spacer `ChatExecutionBlock` pads its body
-    //    with, and the word row is a SIBLING of the identity row rather than
-    //    a child of it.
+    //    child is the avatar gutter spacer (`AVATAR_CSS` wide)
+    //    `ChatExecutionBlock` pads its body with, and the word row is a
+    //    SIBLING of the identity row rather than a child of it.
     const wordRow = word.parentElement!.parentElement!;
     const spacer = wordRow.firstElementChild as HTMLElement;
-    expect(spacer.className).toContain("w-10");
+    expect(spacer.style.width).toBe(AVATAR_CSS);
     expect(spacer.nextElementSibling?.contains(word)).toBe(true);
     expect(identityColumn.contains(wordRow)).toBe(false);
     expect(header.contains(wordRow)).toBe(true);

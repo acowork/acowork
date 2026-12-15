@@ -19,7 +19,8 @@ import { Tooltip } from "../common/Tooltip";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 import {
-  SIDEBAR_ROW_AVATAR_PX,
+  AVATAR_CSS,
+  getAvatarPx,
   SIDEBAR_ROW_META_MIN_HEIGHT,
   listRowHover,
   sidebarRowCn,
@@ -974,7 +975,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
               avatarUrl={agent.avatar}
               version={agent.version}
               builtinAvatarId={agent.builtin_avatar}
-              size={SIDEBAR_ROW_AVATAR_PX}
+              size={AVATAR_CSS}
               className={isCollapsed ? "mx-auto" : ""}
             />
           </Tooltip>
@@ -1084,7 +1085,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           <span className={cn("relative shrink-0", isCollapsed && "mx-auto")}>
             <GroupAvatarStack
               participants={g.participants}
-              size={SIDEBAR_ROW_AVATAR_PX}
+              size={getAvatarPx()}
             />
             {/* Unread count on the avatar's top-right corner, the IM
                 position the user rows use for the same signal. */}
@@ -1386,7 +1387,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                               avatarUrl={agent.avatar}
                               version={agent.version}
                               builtinAvatarId={agent.builtin_avatar}
-                              size={SIDEBAR_ROW_AVATAR_PX}
+                              size={AVATAR_CSS}
                             />
                           </span>
                           {hasUnread && (
@@ -1423,7 +1424,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                           }}
                           className="relative inline-flex shrink-0 items-center justify-center rounded-full"
                         >
-                          <GroupAvatarStack participants={g.participants} size={SIDEBAR_ROW_AVATAR_PX} />
+                          <GroupAvatarStack participants={g.participants} size={getAvatarPx()} />
                           {hasUnread && (
                             <span
                               aria-hidden
@@ -1595,7 +1596,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                     avatar={
                       <ProjectAvatar
                         project={p}
-                        size={SIDEBAR_ROW_AVATAR_PX}
+                        size={getAvatarPx()}
                         selected={selected}
                       />
                     }
@@ -1651,7 +1652,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                       <ProjectAvatar
                         project={w}
                         scope="workflow"
-                        size={SIDEBAR_ROW_AVATAR_PX}
+                        size={getAvatarPx()}
                         selected={selected}
                       />
                     }
@@ -1720,7 +1721,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           answers lived behind the same gesture. */}
       <div
         className={cn(
-          "relative flex items-center gap-1 pb-3.5 pt-1",
+          // `pb-2` + a 44px row = the composer shell's bar (8px under it,
+          // 44 tall), so the account avatar's centre sits on the composer's
+          // `+` centre. Derived from the bar, never from the avatar's own
+          // size: `pb-3.5` + `py-1` moved the avatar up as soon as it grew.
+          "relative flex items-center gap-1 pb-2 pt-1",
           // Collapsed rail (64px) fits avatar + gear only — the 6px side
           // padding came out of the avatar's own width.
           isCollapsed ? "px-1" : "px-1.5",
@@ -1743,7 +1748,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             );
           }}
           className={cn(
-            "flex items-center gap-2 rounded-md py-1 text-left transition-colors hover:bg-[var(--color-accent)]/10",
+            "flex min-h-[44px] items-center gap-2 rounded-md text-left transition-colors hover:bg-[var(--color-accent)]/10",
             // Expanded: the button grows and the name truncates inside it.
             // Collapsed rail (64px): the row's own padding plus the button's
             // padding left the avatar ~10px of box, and Tailwind's preflight
@@ -1759,7 +1764,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             displayName={account?.display_name ?? profile.displayName}
             avatarUrl={profile.backendAvatarUrl ?? null}
             builtinAvatarId={profile.backendBuiltinAvatarId ?? undefined}
-            size={26}
+            size={AVATAR_CSS}
             className="shrink-0"
           />
           {/* Same SIZE step as every other sidebar name (13px), but quiet:

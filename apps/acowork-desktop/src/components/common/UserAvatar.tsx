@@ -4,13 +4,14 @@ import { pickDeterministicBuiltinIconId, pickRandomBuiltinIconId, resolveUserAva
 import { AuthedImage } from "./AuthedImage";
 import { BUILTIN_ICONS } from "../../lib/builtinIcons";
 import type { BoringAvatarVariant } from "../../lib/types";
+import type { AvatarSize } from "../../lib/avatar";
 
 // ── Re-exports for back-compat ──────────────────────────────────────────
 export { BUILTIN_ICONS, BUILTIN_ICON_IDS, AGENT_DEFAULT_PALETTE } from "../../lib/builtinIcons";
 
 // ── Built-in icon wrapper ────────────────────────────────────────────────
 
-function BuiltinIconAvatar({ iconId, size, className }: { iconId: string; size: number; className?: string }) {
+function BuiltinIconAvatar({ iconId, size, className }: { iconId: string; size: AvatarSize; className?: string }) {
   const src = BUILTIN_ICONS[iconId] ?? BUILTIN_ICONS["icon-01"];
   return (
     <img
@@ -39,7 +40,7 @@ function CustomFileAvatar({
   fallbackIconId,
 }: {
   path: string;
-  size: number;
+  size: AvatarSize;
   className?: string;
   fallbackIconId: string;
 }) {
@@ -65,7 +66,7 @@ export interface UserAvatarProps {
   avatarVariant?: BoringAvatarVariant;
   avatarIcon?: string;
   avatarColors?: string[];
-  size?: number;
+  size?: AvatarSize;
   className?: string;
   /** Custom avatar file path (from backend user profile, e.g. "assets/avatar-01.png"). */
   avatarUrl?: string | null;

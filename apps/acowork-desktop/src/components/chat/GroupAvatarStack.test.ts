@@ -16,7 +16,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(() => Promise.resolve(() => {})),
 }));
 
-import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
+import { getAvatarPx } from "../../lib/ui-styles";
 import { gridFor } from "./GroupAvatarStack";
 
 describe("gridFor — WeChat group-avatar tiers", () => {
@@ -38,7 +38,7 @@ describe("gridFor — WeChat group-avatar tiers", () => {
     }
   });
 
-  it.each([SIDEBAR_ROW_AVATAR_PX, 40])(
+  it.each([getAvatarPx(), 40])(
     "fills the %spx footprint: cols×tile + gaps + padding ≤ size",
     (size) => {
       for (const n of [4, 6, 9]) {
@@ -53,6 +53,6 @@ describe("gridFor — WeChat group-avatar tiers", () => {
   );
 
   it("defaults to the sidebar entity-row avatar size", () => {
-    expect(gridFor(4).tile).toBe(gridFor(4, SIDEBAR_ROW_AVATAR_PX).tile);
+    expect(gridFor(4).tile).toBe(gridFor(4, getAvatarPx()).tile);
   });
 });

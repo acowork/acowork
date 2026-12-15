@@ -56,7 +56,7 @@ import { SIDEBAR_GROUP_BANNER_CN } from "../../components/common/sidebarGroupBan
 import { COUNT_BADGE_NEUTRAL_CN } from "../../components/common/sidebarCountBadge";
 import { cn } from "../../lib/utils";
 import { myActorId } from "../../lib/pm-actor";
-import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
+import { getAvatarPx } from "../../lib/ui-styles";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { PmProject, PmWorkflow } from "../../lib/pm-types";
@@ -316,7 +316,7 @@ export function PmSidebar({ width }: { width?: number }) {
                   avatar={
                     <ProjectAvatar
                       project={p}
-                      size={SIDEBAR_ROW_AVATAR_PX}
+                      size={getAvatarPx()}
                       selected={active}
                     />
                   }
@@ -426,7 +426,7 @@ export function PmSidebar({ width }: { width?: number }) {
                     <ProjectAvatar
                       project={w}
                       scope="workflow"
-                      size={SIDEBAR_ROW_AVATAR_PX}
+                      size={getAvatarPx()}
                       selected={active}
                     />
                   }

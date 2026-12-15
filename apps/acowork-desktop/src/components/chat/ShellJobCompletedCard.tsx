@@ -11,6 +11,7 @@ import { ChevronDown, ChevronRight, Terminal } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { cn } from "../../lib/utils";
+import { CHAT_INDENT_CSS } from "./blockLayout";
 
 const CARD_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.9)";
 const DETAIL_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.8)";
@@ -21,7 +22,7 @@ export interface ShellJobCompletedCardProps {
   exitCode: number | null;
   command: string;
   summary: string;
-  /** When true, omit the transcript `ml-12` — ExploreBlock is already indented. */
+  /** When true, omit the transcript indent (`CHAT_INDENT_CSS`) — ExploreBlock is already indented. */
   nested?: boolean;
 }
 
@@ -42,7 +43,10 @@ export function ShellJobCompletedCard({
       : t("pendingJobs.completedExit", { code: exitCode, reason });
 
   return (
-    <div className={cn(!nested && "ml-12")} data-shell-job-completed>
+    <div
+      style={nested ? undefined : { marginLeft: CHAT_INDENT_CSS }}
+      data-shell-job-completed
+    >
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}

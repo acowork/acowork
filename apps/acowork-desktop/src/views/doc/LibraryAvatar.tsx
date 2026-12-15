@@ -20,7 +20,7 @@
  */
 
 import { cn } from "../../lib/utils";
-import { SIDEBAR_ROW_AVATAR_PX } from "../../lib/ui-styles";
+import { getAvatarPx } from "../../lib/ui-styles";
 import { LibraryIcon, libraryIconIsGlyph } from "./LibraryIcon";
 
 export interface LibraryAvatarProps {
@@ -28,7 +28,7 @@ export interface LibraryAvatarProps {
   icon?: string | null;
   /** 底色/字形跟随选中态刷白（侧栏行的 accent 底上）。 */
   selected?: boolean;
-  /** 边长（px）。默认与侧栏行行高绑定（`SIDEBAR_ROW_AVATAR_PX`）。 */
+  /** 边长（px）。默认跟随全局头像 token（`--avatar-size`，`getAvatarPx()`）。 */
   size?: number;
   className?: string;
 }
@@ -36,7 +36,7 @@ export interface LibraryAvatarProps {
 export function LibraryAvatar({
   icon,
   selected = false,
-  size = SIDEBAR_ROW_AVATAR_PX,
+  size = getAvatarPx(),
   className,
 }: LibraryAvatarProps) {
   // 自带形状的成品图（缺省的 docs 产品图）铺满整格：它本身就是一个圆角方块，

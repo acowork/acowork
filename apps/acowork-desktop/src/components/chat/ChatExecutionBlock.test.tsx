@@ -25,9 +25,14 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { ChatExecutionBlock } from "./ChatExecutionBlock";
+import { AVATAR_CSS } from "../../lib/ui-styles";
+
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
 import type { RoundItem, RunBlock } from "../../lib/chatTranscript";
+// The gutter spacer carries the shared avatar token as an inline width, so the
+// selector follows the token instead of pinning a class no one would update.
+const GUTTER_SEL = `[style*="width: ${AVATAR_CSS}"]`;
 
 const reload = vi.fn();
 const useChatBlocks = vi.fn();
@@ -1393,7 +1398,7 @@ describe("ChatExecutionBlock action row", () => {
     );
     expect(document.querySelector('[data-testid="chat-card-author"]')).toBeNull();
     const card = screen.getByTestId("chat-card-options");
-    expect(card.querySelector(".w-10")).toBeNull();
+    expect(card.querySelector(GUTTER_SEL)).toBeNull();
     expect(card.className).not.toContain("px-4");
     // The question itself is still there, and still answerable from here.
     expect(screen.getByRole("button", { name: /fix pagination/ })).toBeTruthy();

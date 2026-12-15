@@ -46,7 +46,7 @@ import type { DirectoryUser, UserAccount } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
   listRowHover,
-  SIDEBAR_ROW_AVATAR_PX,
+  AVATAR_CSS,
   sidebarRowCn,
   sidebarRowSelectedCn,
   sidebarRowTitleCn,
@@ -524,7 +524,7 @@ function UserRow({
           displayName={account.display_name}
           avatarUrl={account.avatar ?? null}
           builtinAvatarId={account.builtin_avatar ?? null}
-          size={SIDEBAR_ROW_AVATAR_PX}
+          size={AVATAR_CSS}
         />
         {unread > 0 && (
           <span

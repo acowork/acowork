@@ -11,6 +11,7 @@
 import { memo, useCallback } from "react";
 import { UserAvatar } from "../common/UserAvatar";
 import { AgentAvatar } from "../common/AgentAvatar";
+import { AVATAR_CSS } from "../../lib/ui-styles";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {
   speakerBubbleClass,
@@ -333,7 +334,7 @@ export const UserWithAttachmentsBubble = memo(function UserWithAttachmentsBubble
           avatarUrl={liveUserAvatarUrl ?? null}
           version={senderAgentVersion}
           builtinAvatarId={liveUserBuiltinAvatarId ?? null}
-          size={40}
+          size={AVATAR_CSS}
           className="shrink-0 mt-1"
         />
       ) : (
@@ -342,7 +343,7 @@ export const UserWithAttachmentsBubble = memo(function UserWithAttachmentsBubble
           avatarUrl={liveUserAvatarUrl ?? null}
           // Tri-state passthrough — `null` must stay `null` (see MessageBubble).
           builtinAvatarId={liveUserBuiltinAvatarId}
-          size={40}
+          size={AVATAR_CSS}
           className="shrink-0 mt-1"
         />
       )}

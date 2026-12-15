@@ -222,16 +222,22 @@ function deliverablesLines(chips: DeliverablesRowChips, containerWidth: number):
  */
 export const REPLYING_INDICATOR_HEIGHT = 178;
 
-// ── Agent header (rendered in VirtualMessageList above agent block) ──
-/** Avatar rendered at size=40 + `mb-2 mt-1` between header and bubble. */
-export const AGENT_HEADER_AVATAR_PX = 40;
-export const AGENT_HEADER_VERTICAL_GAP = 8; // mb-2 (mt-1 already implicit)
-export const AGENT_HEADER_HEIGHT =
-  AGENT_HEADER_AVATAR_PX + AGENT_HEADER_VERTICAL_GAP;
+// ── Transcript avatar column (ONE size for the whole chat pane) ─────
+/**
+ * The transcript's column geometry. The FACE itself is the app-wide token
+ * (`AVATAR_CSS` / `--avatar-size`, lib/ui-styles.ts) — a chat avatar is not a
+ * different object from a sidebar avatar, so it is not a different size here.
+ *
+ * What is chat-specific is only where a body row starts: the face plus the
+ * `gap-2` beside it, so a name and the bubble under it share one left edge.
+ * Derived, not spelled: `ml-12` next to a 28 in three files is exactly the
+ * drift that produced two avatar sizes in one window. The gutter spacer and
+ * this indent are the two places that follow from the knob; editing
+ * `--avatar-size` moves the whole column.
+ */
+export const CHAT_INDENT_CSS = "calc(var(--avatar-size) + var(--avatar-gap))";
 
 // ── UserMessage chrome (MessageBubble.tsx user branch) ─────────────
-/** UserAvatar size=40 on the right side of user message. */
-export const USER_AVATAR_SIZE_PX = 40;
 /** `mt-1` on UserAvatar (`shrink-0 mt-1`). */
 export const USER_AVATAR_TOP_OFFSET_PX = 4;
 /** `mt-[2px]` on the liveUserName span. */

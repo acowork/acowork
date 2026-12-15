@@ -16,6 +16,7 @@ import { isProcessing, getProcessingPhase, type ProcessingPhase } from "../../li
 import { agentActivity } from "../../lib/agentActivity";
 import { contentBottomGap } from "../../lib/transcriptBottomSpace";
 import { cn } from "../../lib/utils";
+import { CHAT_INDENT_CSS } from "./blockLayout";
 import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { reasoningLevelsFor } from "../../lib/reasoningEfforts";
 import { CAPSULE_PANE_CN } from "../common/capsule";
@@ -2472,7 +2473,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 compaction the phase indicators are suppressed so the two
                 never stack. */}
             {isCompacting && (
-              <div className="mt-1 ml-12 flex items-center gap-1.5" role="status">
+              <div className="mt-1 flex items-center gap-1.5" style={{ marginLeft: CHAT_INDENT_CSS }} role="status">
                 <span className="shrink-0 h-1.5 w-1.5 rounded-full bg-warning-solid animate-pulse" />
                 <span className="thinking-shimmer text-text-tertiary " style={{ fontSize: "var(--ui-font-size, 0.875rem)" }}>
                   {t("chatPanel.compacting")}
@@ -2502,7 +2503,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 Paused.detail) cover all paths, and the map carries no entry
                 for it. */}
             {!isCompacting && PHASE_DOTS[phase] && (
-              <div className="mt-1 ml-12 flex items-center gap-1.5">
+              <div className="mt-1 flex items-center gap-1.5" style={{ marginLeft: CHAT_INDENT_CSS }}>
                 <span className={cn("shrink-0 h-1.5 w-1.5 rounded-full animate-pulse", PHASE_DOTS[phase])} />
                 <span className="thinking-shimmer text-text-tertiary " style={{ fontSize: "var(--ui-font-size, 0.875rem)" }}>
                   {agentActivity(sessionStatus, t).text}

@@ -4,6 +4,7 @@ import type { AskQuestionEvent } from "../../lib/types";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useChatStore } from "../../stores/chatStore";
 import { InteractionCardShell } from "./InteractionCardShell";
+import { CHAT_INDENT_CSS } from "./blockLayout";
 import { QuestionAnswerForm } from "./QuestionAnswerForm";
 import { ChatMarkdown } from "./ChatMarkdown";
 
@@ -20,7 +21,7 @@ interface AskQuestionCardProps {
  * The chrome is `InteractionCardShell` + `QuestionAnswerForm` — the same
  * components the Chat execution block wears for the same question, so one
  * question never changes costume between the execution surface and the
- * transcript. Layout strategy matches agent messages (ml-12 +
+ * transcript. Layout strategy matches agent messages (`CHAT_INDENT_CSS` +
  * content-max-width clamp).
  */
 export function AskQuestionCard({ event, agentId, sessionId, onAnswer }: AskQuestionCardProps) {
@@ -52,7 +53,8 @@ export function AskQuestionCard({ event, agentId, sessionId, onAnswer }: AskQues
     <InteractionCardShell
       icon={MessageCircleQuestion}
       title={t("chatView.cardAsk")}
-      className="ml-12 my-1.5 max-w-[var(--content-max-width)] w-fit"
+      className="my-1.5 max-w-[var(--content-max-width)] w-fit"
+      style={{ marginLeft: CHAT_INDENT_CSS }}
       headerRight={
         countdownLabel ? (
           countdownLabel !== "expired" ? (

@@ -32,7 +32,7 @@ import {
 } from "../../lib/ui-styles";
 
 export interface SidebarEntityRowProps {
-  /** Left slot — a `SIDEBAR_ROW_AVATAR_PX` avatar or icon tile. */
+  /** Left slot — an `AVATAR_CSS` avatar or an icon tile of the same edge. */
   avatar: ReactNode;
   /** Line 1 — the entity's name. */
   title: ReactNode;

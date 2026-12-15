@@ -5,6 +5,8 @@ import { firstVisibleIndexAt, lastVisibleIndexAt, spansOf, visibleSpanOverlaps, 
 import { clampedScrollToFn } from "../common/VirtualRowList";
 import type { ChatMessage, ExploreStubMeta, ToolApprovalNeededEvent } from "../../lib/types";
 import { AgentAvatar } from "../common/AgentAvatar";
+import { AVATAR_CSS } from "../../lib/ui-styles";
+import { CHAT_INDENT_CSS } from "./blockLayout";
 import { ExploreBlock } from "./ExploreBlock";
 import { MessageBubble } from "./MessageBubble";
 import { UserWithAttachmentsBubble } from "./UserWithAttachmentsBubble";
@@ -800,7 +802,7 @@ export const VirtualMessageList = React.forwardRef<
                       avatarUrl={selectedAgent?.avatar}
                       version={selectedAgent?.version}
                       builtinAvatarId={selectedAgent?.builtin_avatar ?? null}
-                      size={40}
+                      size={AVATAR_CSS}
                       className="shrink-0"
                     />
                     <div className="flex flex-col">
@@ -840,7 +842,7 @@ export const VirtualMessageList = React.forwardRef<
                   // ExploreBlock cannot regress this scope again.
                   const liveThoughtAttaches = isThinking && isLastGroup;
                   return (
-                    <div className="ml-12">
+                    <div style={{ marginLeft: CHAT_INDENT_CSS }}>
                       <ExploreBlock
                         items={item.items}
                         isStreaming={isStreamingGroup}
@@ -942,7 +944,7 @@ export const VirtualMessageList = React.forwardRef<
                   if (item.isLive && msg.type === "assistant") {
                     return (
                       <>
-                        <div className="ml-12">
+                        <div style={{ marginLeft: CHAT_INDENT_CSS }}>
                           <StreamingSourceBlock
                             content={msg.content}
                             isStreaming={true}
@@ -1007,7 +1009,7 @@ export const VirtualMessageList = React.forwardRef<
                       avatarUrl={selectedAgent?.avatar}
                       version={selectedAgent?.version}
                       builtinAvatarId={selectedAgent?.builtin_avatar ?? null}
-                      size={40}
+                      size={AVATAR_CSS}
                       className="shrink-0"
                     />
                     <div className="flex flex-col">
