@@ -15,7 +15,7 @@ import { menuItemHover, menuItemSelected } from "../../lib/ui-styles";
 import { ToolbarDropdownTrigger } from "../common/ToolbarDropdown";
 import { Tooltip } from "../common/Tooltip";
 import { RemoteFolderPicker } from "./RemoteFolderPicker";
-import { nodeNeedsRemoteBrowse } from "./nodeNeedsRemoteBrowse";
+import { browseTargetFor, browseUsesOsDialog } from "./workspaceBrowse";
 
 /** Stable empty list for the "this array is not ours" case (see the
  *  `workspaces` selector below) — a fresh `[]` per render would churn. */
@@ -42,10 +42,11 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
     selectedAgentId ? Boolean(s.agents[selectedAgentId]?.meta?.alive) : false,
   );
   const nodes = useAgentStore((s) => s.nodes);
-  // Only forward `?target=` when the agent runs on another machine; a
-  // loopback Node on this Desktop keeps the Tauri folder dialog.
-  const browseTargetNodeId =
-    agentNodeId && nodeNeedsRemoteBrowse(agentNodeId, nodes) ? agentNodeId : undefined;
+  // `?target=` names the machine a picked path belongs to — the agent's node,
+  // whenever it has one (see workspaceBrowse.ts: reachability must never pick
+  // the machine). `browsePicksOnThisMachine` is the *only* thing an endpoint
+  // decides: whether Browse may open the OS folder dialog.
+  const browseTargetNodeId = browseTargetFor(agentNodeId);
   // Note: we intentionally do NOT gate `fetchWorkspaces` on
   // `s.agents[selectedAgentId]?.meta?.lifecycle` here (ADR-085;
   // formerly `meta.ready`). Bug B v3 fix — the lifecycle push arrives
@@ -60,6 +61,7 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
   // Runtime HTTP endpoint, so `with503Retry` would spin ~60s of 503s and
   // pin the dropdown on "Loading…". Clear the slot and wait for start.
   const { gatewayUrl, gatewayMode } = useSettingsStore();
+  const browsePicksOnThisMachine = browseUsesOsDialog(gatewayMode, agentNodeId, nodes);
   const { addToast } = useToast();
   const { sessionWorkspaceMap, loading, deniedReason: deniedReasonRaw, fetchWorkspaces, setSessionWorkspace, workspacesAgentId } =
     useWorkspaceStore();
@@ -232,14 +234,12 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
     if (gatewayMode === "relay") {
       return;
     }
-    // Browse the filesystem where the agent actually runs (ADR-055 L7-1):
-    // - Gateway in remote mode → RemoteFolderPicker (Gateway host)
-    // - Agent has a node_id (e.g. phone Node while Gateway is local) →
-    //   RemoteFolderPicker with `?target=<node_id>` so paths are on that
-    //   machine, not the Desktop
-    // Only fall back to the Tauri dialog when the agent is Gateway-local
-    // with no node_id — same machine as this Desktop.
-    if (gatewayMode === "remote" || browseTargetNodeId) {
+    // Browse the filesystem the picked path will live on (ADR-055 L7-1): the
+    // in-app picker names the agent's node via `?target=`, so it works for a
+    // LAN node, a relay/loopback-advertising remote node, and a Gateway on
+    // another machine alike. The OS dialog is only valid when the path is on
+    // *this* machine — see workspaceBrowse.ts.
+    if (!browsePicksOnThisMachine) {
       setShowRemotePicker(true);
       return;
     }
