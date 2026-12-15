@@ -232,8 +232,13 @@ export function ComposerPlusMenu({
    *  settings cards make (`agent-tools.json` / `agent-mcp.json` /
    *  `agent_mcp_tools.json`). Every switch is operable, no "follow the agent
    *  default" reset exists (there is nothing above to reset to), and the Skills
-   *  row is off regardless of `showSkills` — skills have no agent-level setting. */
-  scope?: "session" | "agent";
+   *  row is off regardless of `showSkills` — skills have no agent-level setting.
+   *
+   *  `"message"` is the group chat composer: a group turn's execution config
+   *  comes from the mentioned participant's own session, so there is no layer
+   *  here to write — every config row drops out and only the content rows
+   *  (attachments, screenshot, new session) remain. */
+  scope?: "session" | "agent" | "message";
   /** Which side the panel opens on. The composer strip opens upward ("top");
    *  the block's action row sits above its transcript, so it opens downward. */
   placement?: "top" | "bottom";
@@ -295,6 +300,9 @@ export function ComposerPlusMenu({
     selectPolicyEntry(s, targetAgentId, targetSessionId),
   );
   const agentScope = scope === "agent";
+  /** A message-only surface has no layer to write, so no row is offered and
+   *  the inventory / policy / shell reads below never run. */
+  const configRows = scope !== "message";
   const policy: SessionToolPolicy = agentScope
     ? EMPTY_POLICY_AGENT_SCOPE
     : policyEntry.policy;
@@ -403,7 +411,7 @@ export function ComposerPlusMenu({
   // previous copy visible while the refresh is in flight, so this costs no
   // flicker.
   useEffect(() => {
-    if (!open || !targetAgentId) return;
+    if (!open || !targetAgentId || !configRows) return;
     void loadInventory(targetAgentId, { force: true });
     // No session layer on a Chat surface: there is no policy to read, and
     // reading one for the Chat session id would be a request about nothing.
@@ -411,7 +419,7 @@ export function ComposerPlusMenu({
       void loadPolicy(targetAgentId, targetSessionId, { force: true });
       void loadShell();
     }
-  }, [open, targetAgentId, targetSessionId, agentScope, loadInventory, loadPolicy, loadShell]);
+  }, [open, targetAgentId, targetSessionId, agentScope, configRows, loadInventory, loadPolicy, loadShell]);
 
   // Closing resets the depth, so reopening always starts at level 1 — and drops
   // the last write's error, which is about a row the user has stopped looking at.
@@ -602,7 +610,7 @@ export function ComposerPlusMenu({
               {/* Emphatically not `showSkills` alone: the agent scope has no
                   skill setting to write, so a caller that forgets to pass
                   `showSkills={false}` must not get a row that writes nothing. */}
-              {showSkills && !agentScope && (
+              {configRows && showSkills && !agentScope && (
                 <RootRow
                   icon={<Sparkles className="h-3.5 w-3.5" />}
                   label={t("chatPanel.plusSkills")}
@@ -610,28 +618,32 @@ export function ComposerPlusMenu({
                   onClick={() => setView({ kind: "skills" })}
                 />
               )}
-              <RootRow
-                icon={<Plug className="h-3.5 w-3.5" />}
-                label={t("chatPanel.plusMcp")}
-                submenu
-                value={
-                  inventory ? `${counts.serversOn}/${counts.serversTotal}` : undefined
-                }
-                onClick={() => setView({ kind: "mcp" })}
-              />
-              <RootRow
-                icon={<Wrench className="h-3.5 w-3.5" />}
-                label={t("chatPanel.plusBuiltinTools")}
-                submenu
-                value={
-                  inventory ? `${counts.builtinOn}/${counts.builtinTotal}` : undefined
-                }
-                onClick={() => setView({ kind: "builtin" })}
-              />
+              {configRows && (
+                <RootRow
+                  icon={<Plug className="h-3.5 w-3.5" />}
+                  label={t("chatPanel.plusMcp")}
+                  submenu
+                  value={
+                    inventory ? `${counts.serversOn}/${counts.serversTotal}` : undefined
+                  }
+                  onClick={() => setView({ kind: "mcp" })}
+                />
+              )}
+              {configRows && (
+                <RootRow
+                  icon={<Wrench className="h-3.5 w-3.5" />}
+                  label={t("chatPanel.plusBuiltinTools")}
+                  submenu
+                  value={
+                    inventory ? `${counts.builtinOn}/${counts.builtinTotal}` : undefined
+                  }
+                  onClick={() => setView({ kind: "builtin" })}
+                />
+              )}
               {/* Session-only: the agent layer already has this setting in the
                   Bot Setup panel, and a Chat surface has no session config row
                   to write. */}
-              {!agentScope && (
+              {configRows && !agentScope && (
                 <RootRow
                   icon={<ShieldCheck className="h-3.5 w-3.5" />}
                   label={t("agentSetup.shellCommandApproval")}

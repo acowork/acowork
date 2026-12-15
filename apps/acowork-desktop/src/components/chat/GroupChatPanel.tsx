@@ -22,8 +22,8 @@
  * `ponytail:` ceilings vs the 1:1 surface — no model/workspace seed
  * toolbar (group turns are seeded by the mentioned agent's defaults),
  * no scroll-anchored pagination (a "load earlier" button instead). The
- * composer matches the 1:1 chat surface's attachment abilities: Paperclip
- * upload + Ctrl+V paste into the session's `files/` dir, ids forwarded on
+ * composer matches the 1:1 chat surface's attachment abilities: `+` menu
+ * attach + Ctrl+V paste into the session's `files/` dir, ids forwarded on
  * the mention/archive send. Upgrade path: fold in the seed chips once the
  * mentions channel carries `session_config`.
  */
@@ -42,8 +42,6 @@ import {
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   Send,
-  Paperclip,
-  Crop,
   Loader2,
   ChevronDown,
   ChevronsDown,
@@ -55,11 +53,13 @@ import { useTranslation } from "../../i18n/useTranslation";
 import type { Components } from "react-markdown";
 import { formatBubbleTime } from "../../lib/formatTime";
 import { BubbleMetaActions } from "./BubbleMetaActions";
+import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { contentBottomGap } from "../../lib/transcriptBottomSpace";
 import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { COMPOSER_FIELD_ONE_LINE_PX, useAutoGrowTextarea } from "../../hooks/useAutoGrowTextarea";
 import { useComposerAutofocus } from "../../hooks/useComposerAutofocus";
+import { useChatComposerBridge } from "../../hooks/useChatComposerBridge";
 import { usePersistedChatComposerDraft } from "../../hooks/usePersistedChatComposerDraft";
 import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerPlusButton, composerSendButton, listRowSelected, toolbarIconButton } from "../../lib/ui-styles";
 import { getGatewayUrl } from "../../lib/config";
@@ -1515,6 +1515,19 @@ export function GroupChatPanel({
     [syncMention],
   );
 
+  // Everything outside the pane that hands this composer something to say:
+  // the screenshot overlay (the `+` menu and the global Alt+S hotkey both end
+  // there), the workspace panel's crop/send-point, a PDF "attach whole". No
+  // session id: only one composer is on screen. Same route as a paste — bytes
+  // straight into the group's `files/` dir, no temp-file roundtrip.
+  useChatComposerBridge((request) => {
+    if (request.kind === "text") {
+      insertTextAtCaret(request.text);
+      return;
+    }
+    void uploadFiles([request.file]);
+  });
+
   // Ctrl+V parity with the 1:1 chat surface: files, images and OS screenshots
   // paste into the attachment tray; plain text inserts at the caret. Shared
   // classification (`pasteDetect.ts`); preventDefault always runs so the
@@ -2137,10 +2150,9 @@ export function GroupChatPanel({
                 />
               </div>
             )}
-            {/* Text row — the 1:1 chat composer's grammar: paperclip on the
-                left (this surface has no `+` menu, so it IS the leftmost
-                compose action), the field between, ledger read + send on the
-                right. One line tall until the draft wraps, then it grows to
+            {/* Text row — the 1:1 chat composer's grammar: `+` on the
+                left (attach and screenshot inside it), the field between,
+                ledger read + send on the right. One line tall until the draft wraps, then it grows to
                 six lines and scrolls (`useAutoGrowTextarea`).
 
                 Unlike the 1:1 composer there is no strip below the card: group
@@ -2148,26 +2160,17 @@ export function GroupChatPanel({
                 there (the turn's execution config comes from the participant's
                 own session), so the card is the whole composer. */}
             <div className="flex items-end gap-1.5 p-0">
-              <Tooltip content={t("chatPanel.attach")} variant="plain">
-                <button
-                  className={cn(toolbarIconButton, composerPlusButton, uploading && "opacity-50")}
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={uploading || sending}
-                  aria-label={t("chatPanel.attach")}
-                >
-                  <Paperclip size={16} />
-                </button>
-              </Tooltip>
-              <Tooltip content={t("chatPanel.plusScreenshot")} variant="plain">
-                <button
-                  className={cn(toolbarIconButton, composerPlusButton, uploading && "opacity-50")}
-                  onClick={() => void startScreenshot()}
-                  disabled={uploading || sending}
-                  aria-label={t("chatPanel.plusScreenshot")}
-                >
-                  <Crop size={16} />
-                </button>
-              </Tooltip>
+              {/* The 1:1 composer's `+` menu, message-only: attach and
+                  screenshot live one click apart instead of eating two circles
+                  of a narrow strip. A group turn carries no execution config to
+                  switch (`scope="message"`), so the config rows drop out. */}
+              <ComposerPlusMenu
+                scope="message"
+                disabled={uploading || sending}
+                onPickAttachments={() => fileInputRef.current?.click()}
+                onPickScreenshot={() => void startScreenshot()}
+                buttonClassName={cn(toolbarIconButton, composerPlusButton)}
+              />
               {/* The textarea is a flex item here, so the overlay host takes
                   over its flex sizing (`min-w-0 flex-1`) — a bare `relative`
                   div would shrink the composer to its content width. */}

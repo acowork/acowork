@@ -19,6 +19,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GroupChatPanel } from "./GroupChatPanel";
+import { attachImageToChatComposer } from "../../lib/chatComposerBridge";
+import { useChatSessionStore } from "../../stores/chatSessionStore";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
 
 const AGENT = "agent-1";
@@ -196,6 +198,25 @@ describe("GroupChatPanel row memo (render-perf L1)", () => {
     expect(ta.value).toBe("t");
     // …no row re-rendered.
     expect(rowRenders.n).toBe(0);
+  });
+
+  it("a screenshot handed to the bridge uploads into this group", async () => {
+    // The panel is the second composer on the bridge: the overlay and the
+    // global hotkey land here, and without the subscription the image only
+    // reached the clipboard.
+    render(<GroupChatPanel />);
+    await act(async () => {});
+    const file = new File([new Uint8Array([1])], "screenshot-1.png", {
+      type: "image/png",
+    });
+    act(() => attachImageToChatComposer(file));
+    await act(async () => {});
+    expect(useChatSessionStore.getState().upload).toHaveBeenCalledWith(
+      GROUP,
+      file,
+      expect.any(Function),
+      expect.anything(),
+    );
   });
 
   it("a changed row body still repaints (memo must not swallow updates)", async () => {
