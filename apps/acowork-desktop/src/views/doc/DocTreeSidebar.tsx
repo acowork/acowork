@@ -21,6 +21,7 @@ import {
   FolderPlus,
   FolderOpen,
   FolderInput,
+  Heart,
   Link2,
   Loader2,
   Pencil,
@@ -45,6 +46,7 @@ import { docEntryFromMeta } from "../../lib/docEntry";
 import { LibraryIcon } from "./LibraryIcon";
 import { LibraryAvatar } from "./LibraryAvatar";
 import { RowActionsMenu } from "./RowActionsMenu";
+import { FavoriteButton } from "../../components/doc/FavoriteButton";
 import {
   DocDownloadBar,
   DocTransferDialog,
@@ -982,6 +984,10 @@ function DirRow({
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-text-tertiary" aria-hidden />
           ) : isLibrary ? (
             <LibraryIcon icon={dir.icon} size={16} />
+          ) : dir.kind === "user_favorites" ? (
+            // 收藏夹是虚拟目录（内容是链接，不落文件）：用心形而不是文件夹，
+            // 否则它看起来像一个真能往里放东西的目录。
+            <Heart className="h-3.5 w-3.5 shrink-0 text-info" aria-hidden />
           ) : isOpen ? (
             <FolderOpen className="h-3.5 w-3.5 shrink-0 text-info" aria-hidden />
           ) : (
@@ -1284,6 +1290,11 @@ function DocRow({
             才出现的 `⋯` 会把 indicator 顶得左右横跳（SidebarEntityRow 的约定）。 */}
         <span className="flex shrink-0 items-center gap-0">
           <DocDownloadBar state={download.states[doc.doc_id]} />
+          <FavoriteButton
+            docId={doc.doc_id}
+            favorited={doc.favorited}
+            revealOnHover
+          />
           <span className="hidden items-center group-hover:flex group-focus-within:flex has-[.row-menu-open]:flex">
             <RowActionsMenu
               actions={[

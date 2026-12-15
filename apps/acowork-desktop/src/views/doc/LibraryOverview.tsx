@@ -51,6 +51,7 @@ import type { TransferTarget } from "./docTransfer";
 import { ReviewQueue } from "./ReviewQueue";
 import { LibraryIcon } from "./LibraryIcon";
 import { RowActionsMenu } from "./RowActionsMenu";
+import { FavoriteButton } from "../../components/doc/FavoriteButton";
 import {
   dirBreadcrumbPath,
   enterFolder,
@@ -122,10 +123,6 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
   }, [atLibraryRoot, crumbs, viewDirId]);
 
   useEffect(() => {
-    void loadDir(viewDirId);
-  }, [viewDirId, loadDir]);
-
-  useEffect(() => {
     setPage(1);
     setRenaming(null);
     setDeleteTarget(null);
@@ -158,22 +155,55 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
     const docs = node.files
       .filter((f) => !f.deleted)
       .slice()
-      .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))
+      // 收藏夹保持服务端顺序（最近收藏在前）：窗口只有一页，本地再排一次
+      // 会让「第 1 页最新」这个约定在页内失真。
+      .sort((a, b) =>
+        node.kind === "user_favorites"
+          ? 0
+          : (b.updated_at ?? "").localeCompare(a.updated_at ?? ""),
+      )
       .map((doc) => ({ kind: "doc" as const, doc }));
     return [...dirs, ...docs];
   }, [node]);
 
-  const totalCount = entries.length;
+  // 收藏夹是**虚拟目录**：条目是服务端按收藏索引解析出来的链接，且它是分页
+  // 返回的（`node.files` 只有当前窗口，`node.total` 是索引里的总条数）。所以
+  // 这一层的分页归服务端，前端的 `page` 只是窗口起点；其余目录照旧客户端切页。
+  //
+  // kind 从**父层**的 dirs 里读，不等收藏夹自己的节点加载完才认出它是收藏夹
+  // （否则第一次进入会先整层拉一次、再按窗口重拉一次）。
+  const serverPaged =
+    (nodes[libraryId]?.dirs.find((d) => d.dir_id === viewDirId)?.kind ??
+      node?.kind) === "user_favorites";
+  const totalCount = serverPaged ? (node?.total ?? 0) : entries.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
-  const pageEntries = entries.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE,
-  );
+  const pageEntries = serverPaged
+    ? entries
+    : entries.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const rangeStart = totalCount === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1;
   const rangeEnd = Math.min(currentPage * PAGE_SIZE, totalCount);
 
-  const docCount = node?.files.filter((f) => !f.deleted).length ?? 0;
+  useEffect(() => {
+    if (serverPaged) {
+      // 窗口由服务端切：offset 跟着页码走。`page` 越界时下面的 clamp 会把它
+      // 拉回最后一页，不停在空窗口上。
+      void loadDir(viewDirId, { offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE });
+      return;
+    }
+    void loadDir(viewDirId);
+  }, [viewDirId, page, serverPaged, loadDir]);
+
+  // 收藏夹的页数来自服务端的 `total`：删掉最后几条后当前页可能已经不存在。
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  // 收藏夹的「N 篇文档」必须是索引总数（`total`），不是这一页的条数 —— 否则
+  // 头部会写「20 篇文档」而翻页显示 3 页。
+  const docCount = serverPaged
+    ? totalCount
+    : (node?.files.filter((f) => !f.deleted).length ?? 0);
   const dirCount = node?.dirs.filter((d) => !d.deleted).length ?? 0;
   const empty = !loading && totalCount === 0;
 
@@ -522,6 +552,14 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                               </span>
                             )}
                           </button>
+                          {/* 收藏：已收藏恒显（长列表要能扫），未收藏 hover 才出现。
+                              导入文件（pdf/docx/…）打开即移交托管应用、没有路径栏，
+                              这颗心是它们唯一的收藏入口。 */}
+                          <FavoriteButton
+                            docId={doc.doc_id}
+                            favorited={doc.favorited}
+                            revealOnHover
+                          />
                           <div className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                             <RowActionsMenu
                               disabled={healthy === false}

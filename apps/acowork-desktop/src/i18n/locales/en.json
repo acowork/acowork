@@ -2879,7 +2879,12 @@
       "mine": "My Documents",
       "userDocs": "User Documents",
       "projects": "Projects",
-      "workflows": "Workflows"
+      "workflows": "Workflows",
+      "favorites": "Favorites"
+    },
+    "favorite": {
+      "add": "Favorite",
+      "remove": "Unfavorite"
     },
     "nav": {
       "breadcrumb": "Document location",

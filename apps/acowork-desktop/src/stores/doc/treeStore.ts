@@ -14,6 +14,7 @@
 import { create } from "zustand";
 import * as docApi from "../../lib/doc-api";
 import { log } from "../../lib/logger";
+import { mergeIfChanged } from "../../lib/identityPatch";
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type {
   CreateLibraryInput,
@@ -95,7 +96,7 @@ interface DocTreeState {
   setFocusedLibrary: (libraryId: string | null) => void;
   setFocusedDir: (dirId: string | null) => void;
 
-  loadDir: (dirId: string, opts?: { force?: boolean }) => Promise<boolean>;
+  loadDir: (dirId: string, opts?: { force?: boolean; offset?: number; limit?: number }) => Promise<boolean>;
   /**
    * 拉取 `/user-docs` 并把 `我的文档` 合成进根节点。
    *
@@ -156,6 +157,12 @@ interface DocTreeState {
   renameDoc: (docId: string, parentDirId: string, baseVersion: number, newTitle: string) => Promise<boolean>;
   deleteDoc: (docId: string, parentDirId: string) => Promise<boolean>;
   /**
+   * 收藏 / 取消收藏（两向幂等）。成功后：编辑器里的红心状态跟着翻，并把已
+   * 缓存的收藏夹节点丢掉 —— 下次进收藏夹重新分页拉取，计数与列表都是服务端
+   * 的真相（收藏是链接，本地没有可乐观 patch 的副本）。
+   */
+  toggleFavorite: (docId: string, favorite: boolean) => Promise<boolean>;
+  /**
    * 复制一个条目（文档 / 文件 / 目录连子树）到 `targetDirId`，`suffix` 是撞名时
    * 追加的词（由界面给，见 `doc-api.copyDoc`）。
    *
@@ -203,13 +210,19 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
   setFocusedLibrary: (libraryId) => set({ focusedLibraryId: libraryId }),
   setFocusedDir: (dirId) => set({ focusedDirId: dirId }),
 
-  loadDir: async (dirId, { force = false } = {}): Promise<boolean> => {
+  loadDir: async (dirId, { force = false, offset, limit } = {}): Promise<boolean> => {
+    // 收藏夹是服务端分页的虚拟目录：窗口变了就必须重拉，缓存按 dir_id 存
+    // 一份「当前页」，不做多页缓存（切页本来就该看最新的收藏）。
+    const paged = offset !== undefined && limit !== undefined;
     const cached = get().nodes[dirId];
-    if (cached && !force) return true;
+    if (cached && !force && !paged) return true;
     if (get().loadingDirs[dirId]) return false;
     set((s) => ({ loadingDirs: { ...s.loadingDirs, [dirId]: true } }));
     try {
-      const fetched = await docApi.getTree(dirId);
+      const fetched = await docApi.getTree(
+        dirId,
+        paged ? { offset: offset!, limit: limit! } : undefined,
+      );
       set((s) => ({
         nodes: {
           ...s.nodes,
@@ -578,6 +591,59 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
       return true;
     } catch (e) {
       log.warn("[doc:tree] deleteDoc failed:", e);
+      set({ error: e instanceof Error ? e.message : String(e) });
+      return false;
+    }
+  },
+
+  toggleFavorite: async (docId, favorite) => {
+    try {
+      await docApi.setFavorite(docId, favorite);
+      // 红心状态跟着翻（三个可能正在显示这颗心的地方）：
+      //   1. Docs 视图打开着的那个文档（路径栏）；
+      //   2. 右侧工作区的文档 tab（FileEditorPanel 工具条）—— 它读自己的
+      //      `OpenFile.favorited`，漏了这里就是「点了没变化但确实收藏了」；
+      //   3. 已缓存的列表行（下面就地 patch）。
+      const ed = useDocEditorStore.getState();
+      if (ed.doc?.meta.doc_id === docId) {
+        useDocEditorStore.setState({ doc: { ...ed.doc, favorited: favorite } });
+      }
+      useFileEditorStore.getState().setDocTabFavorited(docId, favorite);
+      // 已缓存的列表行就地翻红心（`/tree` 每一行都带 per-caller `favorited`）：
+      // 不重拉整层，否则收藏一下就要把当前目录再读一遍。走 `mergeIfChanged`
+      // 保持对象标识，行组件不会因为无关字段的新对象而重渲染。
+      const cachedNodes = get().nodes;
+      let patched: Record<string, DocTreeNode> | null = null;
+      for (const [id, node] of Object.entries(cachedNodes)) {
+        let files = node.files;
+        for (let i = 0; i < files.length; i += 1) {
+          if (files[i].doc_id !== docId) continue;
+          if (files === node.files) files = files.slice();
+          files[i] = mergeIfChanged(files[i], { favorited: favorite });
+        }
+        if (files === node.files) continue;
+        patched = { ...(patched ?? cachedNodes), [id]: { ...node, files } };
+      }
+      if (patched) set({ nodes: patched });
+
+      // 收藏夹是链接列表：丢掉缓存并折叠，下次展开按新窗口重拉（计数也重新
+      // 问服务端）。展开着却把节点丢掉的目录会渲染成空白，所以一起折叠。
+      const nodes = get().nodes;
+      const stale = Object.keys(nodes).filter(
+        (id) => nodes[id].kind === "user_favorites",
+      );
+      if (stale.length > 0) {
+        const nextNodes = { ...nodes };
+        const expanded = { ...get().expanded };
+        for (const id of stale) {
+          delete nextNodes[id];
+          expanded[id] = false;
+        }
+        set({ nodes: nextNodes, expanded });
+      }
+      return true;
+    } catch (e) {
+      log.warn("[doc:tree] toggleFavorite failed:", e);
       set({ error: e instanceof Error ? e.message : String(e) });
       return false;
     }

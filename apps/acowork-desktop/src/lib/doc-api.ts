@@ -226,9 +226,37 @@ export function resolveLibraryIconUrl(dirId: string, relativePath: string): stri
 // ── 目录树 ────────────────────────────────────────────────────────────
 
 /** `GET /api/tree?dir_id=` — 取某目录直接子项（dir_id 缺省 = root） */
-export function getTree(dirId?: string): Promise<DocTreeNode> {
-  const q = dirId ? `?dir_id=${encodeURIComponent(dirId)}` : "";
-  return request<DocTreeNode>(`/tree${q}`);
+/**
+ * `GET /api/tree?dir_id=` — 直接子项（非递归）。
+ *
+ * `page` 只对**收藏夹**（`kind === "user_favorites"`）有意义：那一层是服务端
+ * 按收藏索引解析出来的虚拟条目，必须分页；应答里带 `total`（页数用它算）。
+ * 其余目录忽略这两个参数，整层返回。
+ */
+export function getTree(
+  dirId?: string,
+  page?: { offset: number; limit: number },
+): Promise<DocTreeNode> {
+  const params = new URLSearchParams();
+  if (dirId) params.set("dir_id", dirId);
+  if (page) {
+    params.set("offset", String(page.offset));
+    params.set("limit", String(page.limit));
+  }
+  const q = params.toString();
+  return request<DocTreeNode>(`/tree${q ? `?${q}` : ""}`);
+}
+
+/**
+ * `PUT` / `DELETE /api/docs/:doc_id/favorite` — 收藏 / 取消收藏（两向幂等）。
+ *
+ * 收藏是**链接不是副本**：不复制字节，不改文档本身；文档被移动时链接跟着
+ * 走，被删除时下一次列举自动掉出收藏夹。
+ */
+export function setFavorite(docId: string, favorite: boolean): Promise<void> {
+  return request<void>(`/docs/${encodeURIComponent(docId)}/favorite`, {
+    method: favorite ? "PUT" : "DELETE",
+  });
 }
 
 /** `POST /api/dirs` — 新建子目录 */

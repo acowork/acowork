@@ -2332,7 +2332,12 @@
       "mine": "我的文件",
       "userDocs": "使用者文件",
       "projects": "專案管理",
-      "workflows": "工作流"
+      "workflows": "工作流",
+      "favorites": "收藏夾"
+    },
+    "favorite": {
+      "add": "收藏",
+      "remove": "取消收藏"
     },
     "nav": {
       "breadcrumb": "文件位置",
