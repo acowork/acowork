@@ -18,6 +18,7 @@ import { dirname, resolve } from "node:path";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { AgentAvatar } from "./AgentAvatar";
 import { UserAvatar } from "./UserAvatar";
+import { useAgentStore } from "../../stores/agentStore";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(resolve(__dirname, "..", "..", rel), "utf8");
@@ -49,12 +50,20 @@ describe("AgentAvatar shape", () => {
       blob: async () => new Blob(["bytes"]),
     })) as unknown as typeof globalThis.fetch;
 
+    // The custom avatar is served by the Agent's Runtime; the component
+    // gates the fetch on liveness, so seed an online agent for the shape
+    // assertion (the gating itself is covered in AgentAvatar.test.tsx).
+    useAgentStore.setState({
+      agents: { a1: { meta: { instance_id: "a1", alive: true } } },
+    } as never);
+
     const { container } = render(<AgentAvatar agentId="a1" avatarUrl="assets/avatar-01.png" />);
 
     await waitFor(() => {
       expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:avatar");
     });
     expectCircle(classOf(container.querySelector("img")));
+    useAgentStore.setState({ agents: {} } as never);
   });
 });
 

@@ -12,6 +12,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ConnectionStatusPill } from "./ConnectionStatusPill";
 import { useChatStore } from "../../stores/chatStore";
+import { useGatewayStore } from "../../stores/gatewayStore";
 
 const invoke = vi.fn(async () => ({}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => invoke(...a) }));
@@ -32,6 +33,17 @@ describe("ConnectionStatusPill", () => {
     render(<ConnectionStatusPill />);
     fireEvent.click(screen.getByTestId("chat-connection-banner-connect"));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("connect_mqtt"));
+  });
+
+  it("stays silent on the boot race: idle MQTT while the Gateway is answering", () => {
+    // SplashScreen has already probed the Gateway; the Rust MQTT client is
+    // created a few milliseconds later. That window is not an outage and
+    // must not flash a banner on every start.
+    useGatewayStore.setState({ status: "connected" });
+    useChatStore.setState({ effectiveConnection: "idle" });
+    const { container } = render(<ConnectionStatusPill />);
+    expect(container.firstChild).toBeNull();
+    useGatewayStore.setState({ status: "disconnected" });
   });
 
   it("rebuilds the client on `disconnected` via force_reconnect_mqtt", async () => {

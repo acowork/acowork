@@ -191,6 +191,31 @@ describe("AuthedImage remount does not flash its fallback", () => {
     warnSpy.mockRestore();
   });
 
+  it("retries a transient 503 in place, so a Node restart does not pin the fallback", async () => {
+    // A Node restart makes the Gateway answer 503 on `/avatar-file` for a
+    // few seconds. A mounted surface has to recover on its own — otherwise
+    // it keeps the builtin icon for the rest of the session while surfaces
+    // mounted later show the real avatar.
+    const warnSpy = vi.spyOn(log, "warn").mockImplementation(() => {});
+    let calls = 0;
+    globalThis.fetch = vi.fn(async () => {
+      calls += 1;
+      return calls === 1
+        ? ({ ok: false, status: 503, blob: async () => new Blob([]) } as unknown as Response)
+        : okResponse();
+    }) as unknown as typeof globalThis.fetch;
+
+    const { container } = render(
+      <AuthedImage src={AVATAR_URL} fallback={<span>builtin</span>} />,
+    );
+    await waitFor(
+      () => expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:avatar"),
+      { timeout: 5000 },
+    );
+    expect(calls).toBe(2);
+    warnSpy.mockRestore();
+  });
+
   it("clearAuthedImageCache drops entries and revokes their object URLs", async () => {
     globalThis.fetch = vi.fn(async () => okResponse()) as unknown as typeof globalThis.fetch;
     const view = render(<AuthedImage src={AVATAR_URL} />);
