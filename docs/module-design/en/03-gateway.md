@@ -20,7 +20,7 @@ Dependencies point inward: `adapter → service ← domain → common → model`
 - Adapters **must not** call `crate::intent` / `lifecycle` / … or `middleware::domain` directly; use `crate::service::*`.
 - Crate root still `pub use adapter::http` / `mqtt` etc. for external tests and the binary.
 - CI: `run_gateway_layer_redline`; also ADR-009 fs / auth scope.
-- Debt: [gateway-layering-debt.md](../../plan/zh/gateway-layering-debt.md)
+- Debt: [gateway-layering-debt.md](../../plan/zh/gateway-layering-debt.md) (structural closed); follow-ups: [gateway-layering-followups.md](../../plan/zh/gateway-layering-followups.md)
 
 ## Capability map
 

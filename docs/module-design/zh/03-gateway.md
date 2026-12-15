@@ -20,7 +20,7 @@ core/acowork-gateway/src/
 - Adapter **禁止** `crate::intent` / `lifecycle` / … 与 `middleware::domain` 直调；经 `crate::service::*`。
 - Crate 根仍 `pub use adapter::http` / `mqtt` 等，供外部测试与二进制 import。
 - CI：`run_gateway_layer_redline`；另有 ADR-009 fs / auth scope。
-- 债务：[gateway-layering-debt.md](../../plan/zh/gateway-layering-debt.md)
+- 债务：[gateway-layering-debt.md](../../plan/zh/gateway-layering-debt.md)（结构已收口）；后续备忘：[gateway-layering-followups.md](../../plan/zh/gateway-layering-followups.md)
 
 ## 主要能力落点
 

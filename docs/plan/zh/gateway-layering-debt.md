@@ -2,7 +2,8 @@
 
 **用途**：路径搬迁 / 薄 service 封装时**只记录、不顺手改业务**。  
 **原则**：本文件不是设计稿；条目写清「现状 / 为何别扭 / 建议方向」。  
-**状态**：S0–S3 路径 + S2 门面 + 清晰 DI 热点（Vault/Cron/Bootstrap/AppFramework）已落地；下方「仍开放」为残余业务形债。
+**状态**：**ADR-133 结构债已收口**（S0–S3 + 门面 + Vault/Cron/Bootstrap/AppFramework DI）。  
+下方「仍开放」迁出本重构范围，说明与下手顺序见 [gateway-layering-followups.md](gateway-layering-followups.md)。
 
 ---
 
