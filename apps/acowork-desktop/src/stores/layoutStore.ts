@@ -281,44 +281,14 @@ interface LayoutState {
     pinConversation: (key: string) => void;
 }
 
-/** The Chat section's retention window — one number for both of its inputs:
- *  how long a conversation stays after it stops being busy / unread / on
- *  screen (a pin), and how recent its last message must be for the activity
- *  rule to carry it (see `activeRecently`). The user's number: long enough
- *  that a conversation touched today is still there tomorrow, so the strip
- *  doubles as a shelf of recent conversations rather than only "what needs
- *  me". Two windows would be two answers to the same question. */
-export const CONVERSATION_PIN_MS = 24 * 60 * 60 * 1000;
-
-/** Wire unit of a chat session's `last_active_at` (and of a message `ts`):
- *  the user service stamps both with `now_unix()`, i.e. unix **seconds**,
- *  while every clock on this side is milliseconds. The conversion lives here
- *  so no caller multiplies by a magic 1000. */
-export const SESSION_TS_MS = 1000;
-
-/**
- * Did this conversation speak recently enough to belong in the Chat section?
- *
- * `lastActiveAt` is the session row's `last_active_at` (unix seconds, see
- * {@link SESSION_TS_MS}); `nowMs` is `Date.now()`.
- *
- * This is the activity rule, and it is what makes "a message landed here" a
- * membership reason without the strip having to watch the doorbell itself:
- * the server bumps `last_active_at` on EVERY append (`chat_sessions::
- * append_message`), bookkeeping rows included. That last part matters — a
- * turn dispatched into a project group writes a `system_notice` /
- * `execution_round` reference row, and those are deliberately EXEMPT from
- * the unread counter (they are milestones, not new speech). Counting unread
- * alone therefore misses exactly the case that matters: a group where a bot
- * is working and has not answered yet.
- *
- * Absent (`0`) or garbage timestamps read as "no activity", never as "fresh":
- * a row that never spoke must not sit in the strip forever.
- */
-export function activeRecently(lastActiveAt: number, nowMs: number): boolean {
-    if (!Number.isFinite(lastActiveAt) || lastActiveAt <= 0) return false;
-    return nowMs - lastActiveAt * SESSION_TS_MS < CONVERSATION_PIN_MS;
-}
+/** How long a conversation stays in the Chat section after it stops being
+ *  busy / unread / on screen. The strip answers "anything for me?", so the
+ *  window only has to cover coming back to a conversation you just left — a
+ *  24h shelf of everything recently touched is what "Bots & Users" already is,
+ *  and it buried the working bots under everthing read. A conversation that is
+ *  in the foreground or working keeps refreshing its pin (see `liveKeys` in
+ *  AgentList), so the window only counts from the moment it leaves. */
+export const CONVERSATION_PIN_MS = 30 * 60 * 1000;
 
 /** How stale a pin may get before a keep-alive refreshes it. The pin of a
  *  conversation that is in the foreground or working must never expire, so
@@ -355,23 +325,26 @@ export interface ChatInboxAgent {
     instance_id: string;
 }
 
-/** What {@link selectChatInbox} needs from a group / DM chat row. */
+/** What {@link selectChatInbox} needs from a group / DM chat row. DMs and
+ *  project groups are the same row shape (a DM is a two-person session), so
+ *  both go through the same `groups` input. */
 export interface ChatInboxGroup {
     session_id: string;
     unread?: Record<string, number>;
-    last_active_at: number;
 }
 
 /**
  * Who belongs in the Chat section — THE rule, shared by the two surfaces that
  * draw it: the L1 avatar strip and the multi-chat grid.
  *
- * A conversation is in while any of four things holds, and each answers a
+ * A conversation is in while any of three things holds, and each answers a
  * different question: it is working (watch it), it has speech you have not seen
- * (read it), you pinned it (you chose it), or it spoke inside the retention
- * window (it is part of today). Bots then order working-before-the-rest so the
- * ones that will change on their own sit first; groups keep the caller's order
- * (`projectGroupStore` already sorts them by activity).
+ * (read it), or you pinned it (you were just in it). Nothing else — "recently
+ * active" used to be a fourth and it drowned the strip: a conversation you have
+ * read carries no obligation, and `Bots & Users` already lists every one of
+ * them. Bots then order working-before-the-rest so the ones that will change on
+ * their own sit first; groups keep the caller's order (`projectGroupStore`
+ * already sorts them by activity).
  *
  * The grid draws cards for exactly this list, which is why it lives here rather
  * than inline in the sidebar: the two lists are one fact, and a second copy of
@@ -388,9 +361,8 @@ export function selectChatInbox<
     pinnedAgentIds: ReadonlySet<string>;
     pinnedGroupIds: ReadonlySet<string>;
     selfUserId: string;
-    nowMs: number;
 }): { bots: A[]; groups: G[] } {
-    const { agents, groups, busyIds, unreadIds, pinnedAgentIds, pinnedGroupIds, selfUserId, nowMs } = input;
+    const { agents, groups, busyIds, unreadIds, pinnedAgentIds, pinnedGroupIds, selfUserId } = input;
     const shown = agents.filter(
         (a) =>
             busyIds.has(a.instance_id) ||
@@ -405,8 +377,7 @@ export function selectChatInbox<
         groups: groups.filter(
             (g) =>
                 (!!selfUserId && (g.unread?.[selfUserId] ?? 0) > 0) ||
-                pinnedGroupIds.has(g.session_id) ||
-                activeRecently(g.last_active_at, nowMs),
+                pinnedGroupIds.has(g.session_id),
         ),
     };
 }
@@ -476,7 +447,7 @@ function loadDockedAppIds(): string[] {
 }
 
 /** The pins still inside the TTL at `now`. One rule for both doors into the
- *  map — read at boot (a pin whose 24h ran out while the app was closed is
+ *  map — read at boot (a pin whose window ran out while the app was closed is
  *  gone, not resurrected) and rewrite on every pin (the map cannot grow for
  *  the lifetime of the window). */
 function livePins(pins: Record<string, number>, now: number): Record<string, number> {

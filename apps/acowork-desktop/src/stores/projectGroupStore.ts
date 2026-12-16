@@ -91,6 +91,17 @@ export function dmPeerOf(session: ChatSessionInfo, me: string): string | null {
 }
 
 /**
+ * 调用者全部「人对人」会话（群 + DM）的未读总数。rail 上的 Chat 红点和侧栏
+ * 「Bots & Users」L1 的红点是同一件事的两种落点，求和规则只留一处。
+ */
+export function useUnreadChatTotal(): number {
+  const me = useAuthStore((s) => s.account?.user_id);
+  return useProjectGroupStore((s) =>
+    [...s.groups, ...s.dms].reduce((n, g) => n + ((me ? g.unread?.[me] : 0) ?? 0), 0),
+  );
+}
+
+/**
  * 当前群聊背后的项目 id（DM / 没选中会话时为 `undefined`）—— 也就是群右侧
  * 任务面板的数据源。读它的人不用自己再找一遍群：面板（装载任务）和 rail 上的
  * 审批红点（`useTaskReviewBadge`）看的是同一个项目，这份"群 → 项目"的解析只

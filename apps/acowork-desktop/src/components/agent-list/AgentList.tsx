@@ -3,7 +3,7 @@ import { useEffect, useState, useRef, useMemo, useCallback, useSyncExternalStore
 import { useAgentStore } from "../../stores/agentStore";
 import { isStaleOfflineNode, usableNodesOf } from "../nodes/nodeAvailability";
 import { useChatStore } from "../../stores/chatStore";
-import { splitGroupsByKind, useProjectGroupStore, type GroupBucket } from "../../stores/projectGroupStore";
+import { splitGroupsByKind, useProjectGroupStore, useUnreadChatTotal, type GroupBucket } from "../../stores/projectGroupStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useToast } from "../common/ToastProvider";
 import { ConfirmDialog } from "../common/ConfirmDialog";
@@ -45,12 +45,13 @@ import { partitionAgentsByNode, nodeDisplayName } from "./partitionAgentsByNode"
 import { agentsMidTurn, attentionByAgent } from "../../lib/sessionAttention";
 import { UserList, type UserListHandle } from "../user-list/UserList";
 import { GroupAvatarStack } from "../chat/GroupAvatarStack";
+import { MemberAvatar, sessionMembers, useResolvedMembers } from "../../views/pm/pmMembers";
+import type { ChatSessionInfo } from "../../stores/chatSessionStore";
 import { NewGroupDialog } from "../chat/NewGroupDialog";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
 import {
   PIN_REFRESH_MS,
-  activeRecently,
   livePinnedIds,
   selectChatInbox,
   useLayoutStore,
@@ -573,6 +574,12 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // project, listed through the user service's chat surface. The section
   // hides itself when empty (local mode has no user service at all).
   const projectGroups = useProjectGroupStore((s) => s.groups);
+  const dms = useProjectGroupStore((s) => s.dms);
+  // Human conversations with speech nobody has read — the same number the nav
+  // rail badge shows, used here for the "Bots & Users" L1 dot: with the strip
+  // now only listing what needs the reader, an unread DM must still be visible
+  // while its section is folded.
+  const unreadChats = useUnreadChatTotal();
   const activeGroupId = useProjectGroupStore((s) => s.activeGroupId);
   const fetchGroups = useProjectGroupStore((s) => s.fetchGroups);
   const selectGroup = useProjectGroupStore((s) => s.selectGroup);
@@ -726,6 +733,15 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
     onViewChange?.("chat");
   }, [onViewChange]);
 
+  /** Open a group / DM session in the middle pane. Middle-pane exclusivity
+   *  (see projectGroupStore docs): `activeGroupId` is the single active chat
+   *  session, so an open bot chat is dropped first. */
+  const openGroupSession = useCallback((sessionId: string) => {
+    showChatPane();
+    if (selectedAgentId) selectAgent(null);
+    selectGroup(sessionId);
+  }, [showChatPane, selectedAgentId, selectAgent, selectGroup]);
+
   /** Docs-tree leaves (library / folder / doc) same contract as chat leaves. */
   const showDocsPane = useCallback(() => {
     onViewChange?.("docs");
@@ -745,6 +761,14 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       ? projectGroups.filter((g) => g.title.toLowerCase().includes(q))
       : projectGroups;
   }, [projectGroups, searchQuery]);
+  // DMs are the same session row as a group and belong in the same strip, so
+  // they take the same search pass. A DM has no title (the server never names
+  // a two-person chat), so a search hides them — matching on a peer's display
+  // name would need the directory this list does not hold.
+  const visibleDms = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return q ? dms.filter((d) => d.title.toLowerCase().includes(q)) : dms;
+  }, [dms, searchQuery]);
   // Three separate banners (自建群 / 项目群 / 工作流群) instead of one mixed
   // "Groups" band — they were indistinguishable to scan once a user had a few
   // of each. The bucket rule lives in `splitGroupsByKind`.
@@ -752,11 +776,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
 
   /** The top "Chat" L1 is an avatar strip, not a list: one circle per
    *  conversation that wants the reader right now — a bot mid-turn (its avatar
-   *  spins), a bot whose last turn ended out of view (red dot), a group that
-   *  spoke in the last `CONVERSATION_PIN_MS` (red dot when unread). Rows would
-   *  repeat identity the "Bots & Users" section below already lists in full;
-   *  the strip answers "anything for me?". Working bots come first: a turn in
-   *  flight is the one thing that cannot wait for a scroll.
+   *  spins), a bot whose last turn ended out of view (red dot), a group or DM
+   *  with speech you have not read (red dot). Rows would repeat identity the
+   *  "Bots & Users" section below already lists in full; the strip answers
+   *  "anything for me?". Working bots come first: a turn in flight is the one
+   *  thing that cannot wait for a scroll.
    *
    *  The bot and group circles share ONE row in DOM order bots-then-groups
    *  (`chat-strip-row`), so a wrap never leaves the two kinds in two columns
@@ -771,14 +795,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // A pin that expires while the app sits still must still leave the strip,
   // so a re-render has to be forced. 30s granularity against the TTL: the
   // worst case is a row lingering half a minute, and the timer only exists
-  // while something is actually held by a clock — a pin, or a group whose
-  // membership comes from its (expiring) last-activity stamp.
+  // while something is actually held by a clock — a pin.
   const [pinNow, setPinNow] = useState(() => Date.now());
-  const groupsOnClock = useMemo(
-    () => projectGroups.some((g) => activeRecently(g.last_active_at, Date.now())),
-    [projectGroups],
-  );
-  const onClock = Object.keys(conversationPins).length > 0 || groupsOnClock;
+  const onClock = Object.keys(conversationPins).length > 0;
   useEffect(() => {
     if (!onClock) return;
     setPinNow(Date.now());
@@ -828,22 +847,23 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
 
   const inbox = useMemo(() => selectChatInbox({
     agents: agentsList,
-    groups: visibleGroupsChats,
+    // DMs are the same session row as a group, so one input carries both —
+    // `kind` is what tells the two apart when drawing the circle.
+    groups: [...visibleGroupsChats, ...visibleDms],
     busyIds: busyAgentIds,
     unreadIds: unreadAgentIds,
     pinnedAgentIds,
     pinnedGroupIds,
     selfUserId,
-    nowMs: pinNow,
   }), [
     agentsList,
     visibleGroupsChats,
+    visibleDms,
     busyAgentIds,
     unreadAgentIds,
     pinnedAgentIds,
     pinnedGroupIds,
     selfUserId,
-    pinNow,
   ]);
   // An empty strip collapses to a bare header with no way in, so the
   // placeholder wins over the fold state: "add conversation" is always
@@ -1072,15 +1092,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         titleAttr={g.title}
         selected={active}
         className={isCollapsed ? "gap-0" : undefined}
-        onClick={() => {
-          // Middle-pane exclusivity (see projectGroupStore docs):
-          // drop any agent selection first — `activeGroupId` is the
-          // single active chat session (group or DM), so selecting a
-          // group replaces any open DM underneath it.
-          showChatPane();
-          if (selectedAgentId) selectAgent(null);
-          selectGroup(g.session_id);
-        }}
+        onClick={() => openGroupSession(g.session_id)}
         avatar={
           <span className={cn("relative shrink-0", isCollapsed && "mx-auto")}>
             <GroupAvatarStack
@@ -1402,7 +1414,8 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                   })}
                 </>
               )}
-              {/* Groups come after the bots in the same row. */}
+              {/* Groups and DMs come after the bots in the same row. A DM is
+                  the same session row, but one face instead of a member grid. */}
               {inbox.groups.length > 0 && (
                 <>
                   {inbox.groups.map((g) => {
@@ -1410,18 +1423,21 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                     const label = `${g.title || g.session_id.slice(0, 8)} — ${t(
                       hasUnread ? "navBar.unreadMessages" : "agentList.recent",
                     )}`;
-                    return (
+                    return g.kind === "user_user" ? (
+                      <DmStripCircle
+                        key={g.session_id}
+                        session={g}
+                        me={selfUserId}
+                        size={getAvatarPx()}
+                        onOpen={() => openGroupSession(g.session_id)}
+                      />
+                    ) : (
                       <Tooltip key={g.session_id} content={label} variant="plain" position="right" delayMs={0}>
                         <button
                           type="button"
                           data-testid="chat-strip-group"
                           aria-label={label}
-                          onClick={() => {
-                            showChatPane();
-                            // Middle-pane exclusivity (see projectGroupStore docs).
-                            if (selectedAgentId) selectAgent(null);
-                            selectGroup(g.session_id);
-                          }}
+                          onClick={() => openGroupSession(g.session_id)}
                           className="relative inline-flex shrink-0 items-center justify-center rounded-full"
                         >
                           <GroupAvatarStack participants={g.participants} size={getAvatarPx()} />
@@ -1450,6 +1466,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             collapsed={collapsedL1.chat}
             active={currentView === "chat"}
             onToggle={() => activateL1("chat")}
+            attention={unreadChats > 0}
+            attentionLabel={t("navBar.unreadMessages")}
+            attentionTestId="chat-unread-dot"
           />
           {!collapsedL1.chat && (
             <div className={TREE_NEST_CN}>
@@ -1968,6 +1987,58 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
  * native `title` tooltip so the dot's meaning is discoverable on hover.
  */
 
+/** One `user_user` circle in the Chat strip. A DM has ONE face — the peer —
+ *  so it cannot borrow the group's member grid; it resolves the peer through
+ *  the same directory resolver the chat header capsule uses
+ *  (`TopContextCapsule`), which is also the only place the peer's display name
+ *  can come from: the server never titles a two-person session. */
+function DmStripCircle({
+  session,
+  me,
+  size,
+  onOpen,
+}: {
+  session: ChatSessionInfo;
+  me: string;
+  size: number;
+  onOpen: () => void;
+}) {
+  const { t } = useTranslation();
+  const participants = session.participants;
+  const members = useMemo(() => sessionMembers(participants), [participants]);
+  const peer = useResolvedMembers(members).find((m) => m.instance_id !== me);
+  const hasUnread = (session.unread?.[me] ?? 0) > 0;
+  const label = `${session.title || peer?.displayName || session.session_id.slice(0, 8)} — ${t(
+    hasUnread ? "navBar.unreadMessages" : "agentList.recent",
+  )}`;
+  return (
+    <Tooltip content={label} variant="plain" position="right" delayMs={0}>
+      <button
+        type="button"
+        data-testid="chat-strip-dm"
+        aria-label={label}
+        onClick={onOpen}
+        className="relative inline-flex shrink-0 items-center justify-center rounded-full"
+      >
+        {peer ? (
+          <MemberAvatar member={peer} size={size} />
+        ) : (
+          // Unresolved (directory not loaded yet) — an id-less placeholder
+          // still keeps the slot's size, so the row does not jump when the
+          // face arrives.
+          <span className="rounded-full bg-surface-hover" style={{ width: size, height: size }} />
+        )}
+        {hasUnread && (
+          <span
+            aria-hidden
+            className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
+          />
+        )}
+      </button>
+    </Tooltip>
+  );
+}
+
 /** Prototype `tree-header`: circle icon + label + chevron + optional count. */
 function TreeSectionHeader({
   icon: Icon,
@@ -1979,6 +2050,7 @@ function TreeSectionHeader({
   leaf = false,
   attention = false,
   attentionLabel,
+  attentionTestId = "tree-dashboard-approval-dot",
 }: {
   icon: LucideIcon;
   label: string;
@@ -1991,6 +2063,9 @@ function TreeSectionHeader({
   /** Red attention dot (e.g. 工作台 has pending approvals). */
   attention?: boolean;
   attentionLabel?: string;
+  /** The dot answers two different questions ("approvals?" on 工作台, "unread
+   *  chat?" on Bots & Users), so the caller names it for the tests. */
+  attentionTestId?: string;
 }) {
   return (
     <button
@@ -2027,20 +2102,26 @@ function TreeSectionHeader({
           aria-hidden
         />
       )}
-      {attention ? (
-        <span
-          data-testid="tree-dashboard-approval-dot"
-          aria-label={attentionLabel}
-          className="ml-auto h-2 w-2 shrink-0 rounded-full bg-[var(--color-destructive)]"
-        />
-      ) : count != null ? (
+      {count != null && (
         // The shared number-pill (`COUNT_BADGE_NEUTRAL_CN`), same as the L2
         // group banners below — an L1 count rendered as bare dimmed text
         // read as a different kind of element than the pill beside it.
         <span className={cn("ml-auto leading-none", COUNT_BADGE_NEUTRAL_CN)}>
           {count}
         </span>
-      ) : null}
+      )}
+      {attention && (
+        // Beside the count, not instead of it: the dot says "something in
+        // here needs you", the count still says how much there is.
+        <span
+          data-testid={attentionTestId}
+          aria-label={attentionLabel}
+          className={cn(
+            "h-2 w-2 shrink-0 rounded-full bg-[var(--color-destructive)]",
+            count == null && "ml-auto",
+          )}
+        />
+      )}
     </button>
   );
 }

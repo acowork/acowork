@@ -18,8 +18,7 @@ import { openHostedAppGuarded } from "../../lib/ensureAppUi";
 import { NavButton } from "../common/NavButton";
 import { RemoteArtwork } from "../common/RemoteArtwork";
 import { AccountMenu } from "../account/AccountMenu";
-import { useAuthStore } from "../../stores/authStore";
-import { useProjectGroupStore } from "../../stores/projectGroupStore";
+import { useUnreadChatTotal } from "../../stores/projectGroupStore";
 import { useHostedAppDocumentStore } from "../../stores/hostedAppDocumentStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -108,11 +107,9 @@ export function NavBar({ currentView, onViewChange, onAvatarClick }: NavBarProps
   // The nav dot is the unified chat surface's unread total — DMs (`user_user`)
   // and project groups alike, read straight off their chat sessions. Kept live
   // by `AgentList`'s fetch + the `user-chat-changed` doorbell (see chatStore).
-  // Selector returns a number, so the re-render is reference-stable.
-  const me = useAuthStore((s) => s.account?.user_id);
-  const unreadChats = useProjectGroupStore((s) =>
-    [...s.groups, ...s.dms].reduce((n, g) => n + ((me ? g.unread?.[me] : 0) ?? 0), 0),
-  );
+  // Selector returns a number, so the re-render is reference-stable. The
+  // sidebar's "Bots & Users" L1 dot reads the same number.
+  const unreadChats = useUnreadChatTotal();
   const hostedAppId = useLayoutStore((s) => s.hostedAppId);
   const aliveHostedAppIds = useLayoutStore((s) => s.aliveHostedAppIds);
   const hostedAppsEpoch = useLayoutStore((s) => s.hostedAppsEpoch);

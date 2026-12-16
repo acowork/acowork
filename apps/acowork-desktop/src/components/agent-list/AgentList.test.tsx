@@ -22,6 +22,7 @@ import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import type { ChatSessionInfo } from "../../stores/chatSessionStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
+import { useAuthStore } from "../../stores/authStore";
 import { CONVERSATION_PIN_MS, useLayoutStore } from "../../stores/layoutStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
@@ -51,6 +52,8 @@ beforeEach(() => {
   useProjectGroupStore.setState({ fetchGroups: vi.fn().mockResolvedValue(undefined) });
   useChatStore.setState({ agentStates: {} });
   useAgentInboxStore.setState({ unread: {}, visibleAgentId: null });
+  // The strip's unread rules key on the signed-in user (`unread[self]`).
+  useAuthStore.setState({ account: { user_id: "u1" } as never });
   usePmApprovalStore.setState({
     approvals: [],
     reviewerId: null,
@@ -352,15 +355,15 @@ describe("AgentList PM root sections", () => {
   });
 });
 
-// ── Chat strip: groups are held by ACTIVITY ───────────────────────────────
+// ── Chat strip: who belongs in it (groups and DMs) ────────────────────────
 //
-// The reported miss: the PM dispatched a task, the project group got its
-// dispatch row and then a bot started working — and only the BOT showed up in
-// the Chat section. Reason: a group's membership was "unread or pinned", and
-// the rows a working turn writes into a chat (the dispatch notice, the round
-// references) are `system_notice` / `execution_round` — deliberately exempt
-// from the unread counter. The group's own `last_active_at` moves on every
-// append, so activity is the signal that sees it.
+// The strip answers "anything for me?" — working, unread, or a conversation
+// just left. "It spoke recently" is NOT a reason: with a 24h window a busy
+// deployment put every group it had read that day in the strip and the
+// working bots drowned. Recent conversations are what "Bots & Users" lists in
+// full.
+const selfId = "u1";
+
 const projectGroup = (
   sessionId: string,
   lastActiveAtSec: number,
@@ -372,39 +375,67 @@ const projectGroup = (
   created_at: lastActiveAtSec,
   last_active_at: lastActiveAtSec,
   message_count: 3,
-  participants: [{ id: "u1" }],
-  unread: unread > 0 ? { u1: unread } : {},
+  participants: [{ id: selfId }],
+  unread: unread > 0 ? { [selfId]: unread } : {},
+});
+
+/** A `user_user` pair session — the server never titles one, so the peer has
+ *  to be resolved from `participants` (that is what the circle draws). */
+const dmSession = (sessionId: string, unread = 0): ChatSessionInfo => ({
+  session_id: sessionId,
+  kind: "user_user",
+  title: "",
+  created_at: 1,
+  last_active_at: 1,
+  message_count: 1,
+  participants: [{ id: selfId, identity: "human" }, { id: "peer-1", identity: "human" }],
+  unread: unread > 0 ? { [selfId]: unread } : {},
 });
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
-describe("AgentList chat strip group activity", () => {
+describe("AgentList chat strip membership", () => {
   beforeEach(() => {
     useSettingsStore.setState({ gatewayMode: "local" });
     useLayoutStore.setState({ conversationPins: {} });
     useAgentStore.setState({ nodes: [node("Workstation")], agents: {} });
   });
 
-  it("puts a group in the strip on activity alone — unread stays 0 while a bot works", () => {
-    // No pin, no unread: the dispatch + round bookkeeping rows a working turn
-    // writes are the only trace the group has.
+  it("leaves out a group with nothing unread, however recently it spoke", () => {
     useProjectGroupStore.setState({ groups: [projectGroup("grp-1", nowSec())], dms: [] });
-    render(<AgentList currentView="chat" />);
-    const strip = screen.getByTestId("tree-section-running");
-    const groups = within(strip).getAllByTestId("chat-strip-group");
-    expect(groups).toHaveLength(1);
-    expect(groups[0]!.getAttribute("aria-label")).toContain("grp-1");
-    // Activity is not unread: the label and the dot must not claim otherwise.
-    expect(groups[0]!.getAttribute("aria-label")).toContain("agentList.recent");
-  });
-
-  it("drops the group once its last row is older than the window", () => {
-    const stale = nowSec() - Math.ceil(CONVERSATION_PIN_MS / 1000) - 60;
-    useProjectGroupStore.setState({ groups: [projectGroup("grp-old", stale)], dms: [] });
     render(<AgentList currentView="chat" />);
     expect(screen.queryAllByTestId("chat-strip-group")).toHaveLength(0);
     // Nothing left at all, so the way in comes back.
     expect(screen.getByTestId("chat-empty-add")).toBeTruthy();
+  });
+
+  it("lists a group with unread and says so", () => {
+    useProjectGroupStore.setState({ groups: [projectGroup("grp-1", nowSec(), 2)], dms: [] });
+    render(<AgentList currentView="chat" />);
+    const groups = within(screen.getByTestId("tree-section-running")).getAllByTestId("chat-strip-group");
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.getAttribute("aria-label")).toContain("grp-1");
+    expect(groups[0]!.getAttribute("aria-label")).toContain("navBar.unreadMessages");
+  });
+
+  it("keeps a pinned group in the strip with no unread of its own", () => {
+    // Picking a conversation from Bots & Users pins it — the strip must show
+    // what the reader is in, not only what is shouting.
+    useLayoutStore.setState({ conversationPins: { "group:grp-1": Date.now() } });
+    useProjectGroupStore.setState({ groups: [projectGroup("grp-1", 1)], dms: [] });
+    render(<AgentList currentView="chat" />);
+    expect(within(screen.getByTestId("tree-section-running")).getAllByTestId("chat-strip-group"))
+      .toHaveLength(1);
+  });
+
+  it("lists an unread DM as its own circle, not a member grid", () => {
+    useProjectGroupStore.setState({ groups: [], dms: [dmSession("dm-1", 3)] });
+    render(<AgentList currentView="chat" />);
+    const strip = screen.getByTestId("tree-section-running");
+    expect(within(strip).getAllByTestId("chat-strip-dm")).toHaveLength(1);
+    expect(within(strip).queryAllByTestId("chat-strip-group")).toHaveLength(0);
+    expect(within(strip).getByTestId("chat-strip-dm").getAttribute("aria-label"))
+      .toContain("navBar.unreadMessages");
   });
 
   it("keeps bots and groups in one row, bots first", () => {
@@ -413,7 +444,7 @@ describe("AgentList chat strip group activity", () => {
       agents: { Alice: storage(agent("Alice", "Workstation")) },
     });
     useChatStore.getState().updateSessionStatus("Alice", "s1", { status: "thinking" });
-    useProjectGroupStore.setState({ groups: [projectGroup("grp-1", nowSec())], dms: [] });
+    useProjectGroupStore.setState({ groups: [projectGroup("grp-1", nowSec(), 1)], dms: [] });
     render(<AgentList currentView="chat" />);
 
     const row = screen.getByTestId("chat-strip-row");

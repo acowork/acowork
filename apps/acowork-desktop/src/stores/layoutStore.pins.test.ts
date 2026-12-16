@@ -8,8 +8,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CONVERSATION_PIN_MS,
-  SESSION_TS_MS,
-  activeRecently,
   livePinnedIds,
   loadConversationPins,
   useLayoutStore,
@@ -17,30 +15,6 @@ import {
 
 const fresh = () => Date.now();
 const expired = () => Date.now() - CONVERSATION_PIN_MS - 1;
-
-describe("activeRecently", () => {
-  // The unit trap: session rows carry unix SECONDS, every clock here is
-  // milliseconds. Reading the raw value as ms would put every session in
-  // January 1970 (never active); multiplying twice would put it in the year
-  // 58000 (always active). Both fail silently, so pin both directions.
-  it("reads the wire stamp as seconds", () => {
-    const now = fresh();
-    expect(activeRecently(Math.floor(now / SESSION_TS_MS), now)).toBe(true);
-  });
-
-  it("drops a session whose last row is older than the window", () => {
-    const now = fresh();
-    const stale = Math.floor((now - CONVERSATION_PIN_MS - 1000) / SESSION_TS_MS);
-    expect(activeRecently(stale, now)).toBe(false);
-  });
-
-  it("treats a missing or unusable stamp as no activity", () => {
-    // 0 = "never spoke" (the backend's zero value), not "spoke in 1970".
-    expect(activeRecently(0, fresh())).toBe(false);
-    expect(activeRecently(Number.NaN, fresh())).toBe(false);
-    expect(activeRecently(-5, fresh())).toBe(false);
-  });
-});
 
 describe("livePinnedIds", () => {
   it("keeps a pin inside the TTL and drops it after", () => {
@@ -82,7 +56,7 @@ describe("pinConversation", () => {
 
 // The bug these cover: the strip's other two inputs (busy, unread) are live
 // only, so a memory-only pin meant a restart came back holding just the last
-// bot — the whole point of the 24h window is that it outlives the process.
+// bot — the whole point of the pin window is that it outlives the process.
 describe("pin persistence", () => {
   it("writes through, so a boot reads the same set back", () => {
     localStorage.clear();

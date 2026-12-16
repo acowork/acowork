@@ -34,8 +34,7 @@ import { interactiveHover } from "../../lib/ui-styles";
 import { usePendingReviewCount } from "./usePendingReviewCount";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { GroupAvatarStack } from "../chat/GroupAvatarStack";
-import { MemberAvatar, useResolvedMembers } from "../../views/pm/pmMembers";
-import type { PmProjectMember } from "../../lib/pm-types";
+import { MemberAvatar, sessionMembers, useResolvedMembers } from "../../views/pm/pmMembers";
 import type { ChatSessionInfo } from "../../stores/chatSessionStore";
 import type { NavView } from "../../lib/types";
 
@@ -261,15 +260,7 @@ function GroupCapsule({
   const me = useAuthStore((s) => s.account?.user_id ?? "");
   const isDm = group?.kind === "user_user";
   const participants = group?.participants;
-  const members = useMemo<PmProjectMember[]>(
-    () =>
-      (participants ?? []).map((p) => ({
-        instance_id: p.id,
-        kind: p.identity === "human" ? "user" : "agent",
-        added_at: "",
-      })),
-    [participants],
-  );
+  const members = useMemo(() => sessionMembers(participants), [participants]);
   const resolved = useResolvedMembers(members);
   const peer = isDm ? resolved.find((m) => m.instance_id !== me) : undefined;
   const label = group?.title || peer?.displayName || sessionId.slice(0, 8);

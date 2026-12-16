@@ -18,9 +18,10 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { useAgentStore } from "../../../stores/agentStore";
-import { useProjectGroupStore } from "../../../stores/projectGroupStore";
-import { useChatSessionStore } from "../../../stores/chatSessionStore";
+import { dmPeerOf, useProjectGroupStore } from "../../../stores/projectGroupStore";
+import { useChatSessionStore, type ChatSessionInfo } from "../../../stores/chatSessionStore";
 import { useAuthStore } from "../../../stores/authStore";
+import type { DirectoryUser } from "../../../lib/types";
 import { useChatStore } from "../../../stores/chatStore";
 import { useAgentInboxStore } from "../../../stores/agentInboxStore";
 import {
@@ -29,6 +30,7 @@ import {
   useLayoutStore,
 } from "../../../stores/layoutStore";
 import { agentsMidTurn } from "../../../lib/sessionAttention";
+import { usePmDirectoryUsers } from "../../../views/pm/pmMembers";
 
 /** One chat the grid draws a card for. */
 export interface ChatWorkspaceEntry {
@@ -55,12 +57,28 @@ export interface ChatWorkspaceEntry {
  *  is a card lingering half a minute. */
 const CLOCK_MS = 30_000;
 
+/** A DM has no title — the server never names a two-person session — so the
+ *  card is labelled with the peer, the same way the strip resolves its face.
+ *  `null` for anything that is not a DM. */
+function dmPeerName(
+  session: ChatSessionInfo,
+  me: string,
+  directory: ReadonlyArray<DirectoryUser>,
+): string | null {
+  if (session.kind !== "user_user") return null;
+  const peer = dmPeerOf(session, me);
+  const user = peer ? directory.find((u) => u.user_id === peer) : undefined;
+  return user?.display_name || user?.username || peer;
+}
+
 export function useChatWorkspaceEntries(): ChatWorkspaceEntry[] {
   const agentsMap = useAgentStore((s) => s.agents);
   const sessionStates = useChatStore((s) => s.agentStates);
   const unread = useAgentInboxStore((s) => s.unread);
   const conversationPins = useLayoutStore((s) => s.conversationPins);
   const groups = useProjectGroupStore((s) => s.groups);
+  const dms = useProjectGroupStore((s) => s.dms);
+  const directory = usePmDirectoryUsers();
   const selfUserId = useAuthStore((s) => s.account?.user_id ?? "");
   const byAgent = useChatSessionStore((s) => s.byAgent);
 
@@ -73,13 +91,14 @@ export function useChatWorkspaceEntries(): ChatWorkspaceEntry[] {
   return useMemo(() => {
     const inbox = selectChatInbox({
       agents: Object.values(agentsMap).map((s) => s.meta),
-      groups,
+      // A DM is the same session row as a group — the strip lists both, so
+      // the cards must too.
+      groups: [...groups, ...dms],
       busyIds: agentsMidTurn(sessionStates),
       unreadIds: unread,
       pinnedAgentIds: livePinnedIds(conversationPins, "agent:", now),
       pinnedGroupIds: livePinnedIds(conversationPins, "group:", now),
       selfUserId,
-      nowMs: now,
     });
 
     const agents: ChatWorkspaceEntry[] = inbox.bots.map((a) => {
@@ -102,10 +121,10 @@ export function useChatWorkspaceEntries(): ChatWorkspaceEntry[] {
     const chats: ChatWorkspaceEntry[] = inbox.groups.map((g) => ({
       kind: "group",
       id: g.session_id,
-      name: g.title || g.session_id,
+      name: g.title || dmPeerName(g, selfUserId, directory) || g.session_id,
       chatSessionId: g.session_id,
     }));
 
     return [...agents, ...chats];
-  }, [agentsMap, sessionStates, unread, conversationPins, groups, selfUserId, byAgent, now]);
+  }, [agentsMap, sessionStates, unread, conversationPins, groups, dms, directory, selfUserId, byAgent, now]);
 }

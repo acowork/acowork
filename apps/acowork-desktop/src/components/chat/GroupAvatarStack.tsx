@@ -29,8 +29,7 @@
 import { useMemo } from "react";
 import { cn } from "../../lib/utils";
 import { getAvatarPx } from "../../lib/ui-styles";
-import { MemberAvatar, useResolvedMembers } from "../../views/pm/pmMembers";
-import type { PmProjectMember } from "../../lib/pm-types";
+import { MemberAvatar, sessionMembers, useResolvedMembers } from "../../views/pm/pmMembers";
 
 /** A session participant as carried on `ChatSessionInfo.participants`. */
 interface ParticipantRef {
@@ -79,15 +78,7 @@ export function GroupAvatarStack({
   // else (including legacy untyped rows, which default to the agent side) →
   // resolve against `agentStore`. Same classification the group chat panel
   // uses for its participant namer.
-  const members = useMemo<PmProjectMember[]>(
-    () =>
-      (participants ?? []).map((p) => ({
-        instance_id: p.id,
-        kind: p.identity === "human" ? "user" : "agent",
-        added_at: "",
-      })),
-    [participants],
-  );
+  const members = useMemo(() => sessionMembers(participants), [participants]);
   const resolved = useResolvedMembers(members);
 
   const { cols, cells, tile, gap, pad } = gridFor(resolved.length, size);

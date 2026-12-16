@@ -6,8 +6,8 @@
  * so the grid showed 13 cards beside a sidebar that listed 8 bots and 1 group.
  * Membership is therefore pinned by the same rule the sidebar uses
  * (`selectChatInbox`), and this file is the check that the two cannot drift:
- * an agent that is neither working, unread nor pinned, and a group that has
- * been silent for a day, must NOT get a card.
+ * an agent that is neither working, unread nor pinned, and a group or DM
+ * nobody wrote to you in, must NOT get a card.
  */
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
@@ -18,7 +18,11 @@ import { useChatSessionStore } from "../../../stores/chatSessionStore";
 import { useChatStore } from "../../../stores/chatStore";
 import { useLayoutStore } from "../../../stores/layoutStore";
 import { useAgentInboxStore } from "../../../stores/agentInboxStore";
+import { useAuthStore } from "../../../stores/authStore";
 import type { AgentInfo, NodeInfo } from "../../../lib/types";
+
+/** The signed-in user: unread counts are keyed by participant id. */
+const ME = "u-me";
 
 function agent(id: string, name: string, nodeId: string): AgentInfo {
   return { instance_id: id, agent_id: `pkg.${id}`, name, node_id: nodeId } as AgentInfo;
@@ -55,6 +59,7 @@ function busyState(agentId: string) {
 
 describe("useChatWorkspaceEntries", () => {
   it("draws only chats the sidebar lists: working first, then the groups (A1)", () => {
+    useAuthStore.setState({ account: { user_id: ME } as never });
     // Installed ≠ listed: only one of these four bots is working.
     seedAgents(
       [agent("a2", "B", "n2"), agent("a1", "A", "n1"), agent("a3", "C", "n2"), agent("a4", "D", "n1")],
@@ -64,11 +69,26 @@ describe("useChatWorkspaceEntries", () => {
     busyState("a3");
     useProjectGroupStore.setState({
       groups: [
-        { session_id: "g1", title: "Project chat", last_active_at: Math.floor(Date.now() / 1000) },
-        // Silent for a day: it is not part of the Chat section any more.
+        // Unread is what puts a group in the Chat section — not activity.
+        {
+          session_id: "g1",
+          title: "Project chat",
+          last_active_at: Math.floor(Date.now() / 1000),
+          unread: { [ME]: 2 },
+        },
+        // Read and left: it is not part of the Chat section any more.
         { session_id: "g2", title: "Old chat", last_active_at: Math.floor(Date.now() / 1000) - 90000 },
       ] as never,
-      dms: [{ session_id: "d1", title: "DM", last_active_at: Math.floor(Date.now() / 1000) }] as never,
+      // A DM is the same row: unread puts it in too, one card like a group.
+      dms: [
+        {
+          session_id: "d1",
+          kind: "user_user",
+          title: "",
+          last_active_at: Math.floor(Date.now() / 1000),
+          unread: { [ME]: 1 },
+        },
+      ] as never,
     });
     useLayoutStore.setState({ conversationPins: {} });
     useChatSessionStore.setState({ byAgent: {} });
@@ -77,6 +97,7 @@ describe("useChatWorkspaceEntries", () => {
     expect(result.current.map((e) => `${e.kind}:${e.id}`)).toEqual([
       "agent:a3",
       "group:g1",
+      "group:d1",
     ]);
     // The session the card shows is the pair's Chat session from the shared
     // store — no second copy of it here.

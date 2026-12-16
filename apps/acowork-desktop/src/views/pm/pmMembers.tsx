@@ -371,6 +371,25 @@ export function usePmDirectoryUsers(): ReadonlyArray<DirectoryUser> {
 }
 
 /**
+ * A chat session's `participants` in the member shape `useResolvedMembers`
+ * takes. `identity === "human"` → the account directory; anything else
+ * (including legacy untyped rows, which default to the agent side) → the
+ * agent store. Three surfaces draw a session's faces (the group avatar grid,
+ * the chat header capsule, the sidebar's DM circle) and all three need this
+ * mapping — a second copy is how one of them ends up resolving humans as
+ * agents.
+ */
+export function sessionMembers(
+  participants: ReadonlyArray<{ id: string; identity?: string }> | undefined,
+): PmProjectMember[] {
+  return (participants ?? []).map((p) => ({
+    instance_id: p.id,
+    kind: p.identity === "human" ? "user" : "agent",
+    added_at: "",
+  }));
+}
+
+/**
  * 成员解析 hook：成员列表 + agentStore + 登录账号 + user directory + 本地 profile。
  */
 export function useResolvedMembers(
