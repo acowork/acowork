@@ -283,14 +283,18 @@ pub const DOC_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "doc_search",
-      "description": "Keyword search over titles and bodies across directories (titles rank higher). Filtered to documents you may view; paged.",
+      "description": "Search document titles/bodies (or vector/semantic). Scope with library_id; mode=title|content|both|vector. Filtered to documents you may view; content hits include line.",
       "inputSchema": {
         "type": "object",
         "required": ["keyword"],
         "properties": {
           "keyword": { "type": "string", "minLength": 1 },
           "offset": { "type": "integer", "minimum": 0, "default": 0 },
-          "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 10 }
+          "limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 10 },
+          "library_id": { "type": "string", "description": "Top-level library dir id to scope the search." },
+          "mode": { "type": "string", "enum": ["title", "content", "both", "vector"], "default": "both" },
+          "case_sensitive": { "type": "boolean", "default": false },
+          "whole_word": { "type": "boolean", "default": false }
         }
       }
     },

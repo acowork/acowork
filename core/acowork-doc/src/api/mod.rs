@@ -32,6 +32,7 @@ pub mod router;
 pub mod search;
 pub mod trash;
 pub mod user_docs;
+pub mod vector_index;
 
 /// Application-level error wrapping `DocError` with HTTP status + a
 /// stable JSON error code so the desktop UI / MCP clients can pattern-

@@ -58,6 +58,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rumqttc",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

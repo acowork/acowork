@@ -15,6 +15,7 @@ use crate::service::document::{
     DocumentService, EditDocumentInput, EditOutcome, EditPreview, UpdateDocumentInput,
 };
 use crate::service::grep::GrepQuery;
+use crate::service::vector_index::{library_id_for_dir, VectorIndex};
 use crate::store::library::LibraryStore;
 use crate::store::trash::TrashStore;
 use crate::types::{
@@ -36,6 +37,8 @@ pub struct LibraryDocumentService {
     /// mutation whose result size is only knowable here, so the ceiling has to
     /// travel with the service instead of staying at the transport boundary.
     max_doc_size_bytes: usize,
+    /// Optional vector index (ADR-081 P2). Embed failures never block writes.
+    vectors: Option<Arc<VectorIndex>>,
 }
 
 impl LibraryDocumentService {
@@ -48,6 +51,7 @@ impl LibraryDocumentService {
             clock,
             locks: DocLocks::new(),
             max_doc_size_bytes: crate::limit::DEFAULT_MAX_DOC_SIZE_BYTES,
+            vectors: None,
         }
     }
 
@@ -61,6 +65,36 @@ impl LibraryDocumentService {
     pub fn with_max_doc_size(mut self, max_doc_size_bytes: usize) -> Self {
         self.max_doc_size_bytes = max_doc_size_bytes;
         self
+    }
+
+    /// Attach the document embedding index (write-path upsert / invalidate).
+    pub fn with_vectors(mut self, vectors: Arc<VectorIndex>) -> Self {
+        self.vectors = Some(vectors);
+        self
+    }
+
+    /// Enqueue a background reindex after a markdown body write.
+    fn schedule_vector_upsert(&self, doc_id: String, parent_dir_id: String, body: String, updated_at: String) {
+        let Some(vectors) = self.vectors.clone() else {
+            return;
+        };
+        let store = self.store.clone();
+        tokio::spawn(async move {
+            let library_id = match library_id_for_dir(&store, &parent_dir_id).await {
+                Ok(id) => id,
+                Err(e) => {
+                    tracing::warn!(error = %e, doc_id = %doc_id, "vector upsert: library resolve failed");
+                    return;
+                }
+            };
+            vectors.enqueue_upsert(doc_id, library_id, body, updated_at);
+        });
+    }
+
+    fn schedule_vector_invalidate(&self, doc_id: &str) {
+        if let Some(vectors) = &self.vectors {
+            vectors.invalidate(doc_id);
+        }
     }
 
     fn now(&self) -> DateTime<Utc> {
@@ -254,6 +288,12 @@ impl DocumentService for LibraryDocumentService {
         meta.creator = input.creator.clone();
         idx.files.push(meta.clone());
         self.store.save(&idx).await?;
+        self.schedule_vector_upsert(
+            meta.doc_id.clone(),
+            input.parent_dir_id.clone(),
+            input.content.clone(),
+            meta.updated_at.to_rfc3339(),
+        );
         crate::mqtt_publisher::notify_tree_changed(vec![input.parent_dir_id]);
         Ok(meta)
     }
@@ -407,6 +447,12 @@ impl DocumentService for LibraryDocumentService {
             *slot = entry.clone();
         }
         self.store.save(&idx).await?;
+        self.schedule_vector_upsert(
+            doc_id.to_string(),
+            parent_dir_id.clone(),
+            input.content.clone(),
+            entry.updated_at.to_rfc3339(),
+        );
         // A title rename inside `update` changes what the tree displays —
         // publish so the Desktop refreshes (same as the dedicated `rename`
         // path). Content-only updates leave the tree untouched.
@@ -419,7 +465,7 @@ impl DocumentService for LibraryDocumentService {
     async fn append(&self, doc_id: &str, input: AppendDocumentInput) -> Result<DocMeta> {
         // See `edit`: this is a read-modify-write, so it takes the same lock.
         let _guard = self.locks.acquire(doc_id).await;
-        let (_parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
+        let (parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
         if entry.is_file() {
             return Err(DocError::BadRequest(format!(
                 "{} is an imported file, not an editable document",
@@ -447,6 +493,12 @@ impl DocumentService for LibraryDocumentService {
             *slot = entry.clone();
         }
         self.store.save(&idx).await?;
+        self.schedule_vector_upsert(
+            doc_id.to_string(),
+            parent_dir_id,
+            content,
+            entry.updated_at.to_rfc3339(),
+        );
         // Appending never changes the tree shape (name unchanged), so no
         // `notify_tree_changed` — same rule as a content-only `update`.
         Ok(entry)
@@ -474,7 +526,7 @@ impl DocumentService for LibraryDocumentService {
 
     async fn edit(&self, doc_id: &str, input: EditDocumentInput) -> Result<EditOutcome> {
         let _guard = self.locks.acquire(doc_id).await;
-        let (_parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
+        let (parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
         if entry.is_file() {
             return Err(DocError::BadRequest(format!(
                 "{} is an imported file, not an editable document",
@@ -500,6 +552,12 @@ impl DocumentService for LibraryDocumentService {
             *slot = entry.clone();
         }
         self.store.save(&idx).await?;
+        self.schedule_vector_upsert(
+            doc_id.to_string(),
+            parent_dir_id,
+            outcome.content.clone(),
+            entry.updated_at.to_rfc3339(),
+        );
         // A targeted edit never changes the tree shape (name unchanged), so no
         // `notify_tree_changed` — same rule as a content-only `update`.
         Ok(EditOutcome {
@@ -706,6 +764,22 @@ impl DocumentService for LibraryDocumentService {
                 return Err(e);
             }
         }
+        // Vector index: overwrite victim is gone from the live tree — drop
+        // its chunks. The moved doc keeps its id but may have a new library;
+        // re-queue with the body at the destination.
+        if let Some(meta) = &displaced {
+            self.schedule_vector_invalidate(&meta.doc_id);
+        }
+        if !entry.is_file()
+            && let Ok(body) = fs::read_to_string(&new_file_path).await
+        {
+            self.schedule_vector_upsert(
+                entry.doc_id.clone(),
+                target_dir_id.to_string(),
+                body,
+                entry.updated_at.to_rfc3339(),
+            );
+        }
         crate::mqtt_publisher::notify_tree_changed(vec![source_dir_id, target_dir_id.to_string()]);
         Ok(entry)
     }
@@ -741,6 +815,7 @@ impl DocumentService for LibraryDocumentService {
             *slot = entry;
         }
         self.store.save(&idx).await?;
+        self.schedule_vector_invalidate(doc_id);
         crate::mqtt_publisher::notify_tree_changed(vec![parent_dir_id]);
         Ok(())
     }

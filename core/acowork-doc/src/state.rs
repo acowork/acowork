@@ -16,7 +16,7 @@ use crate::service::{
     AclService, DirectoryService, DocumentService, FavoritesService, LibraryDirectoryService,
     LibraryDocumentService,
     LibraryRequestService, LibrarySearchService, LibraryTrashService,
-    ProjectDocsService, TrashService, UserDocsService, WorkflowDocsService,
+    ProjectDocsService, TrashService, UserDocsService, VectorIndex, WorkflowDocsService,
 };
 use crate::store::library::LibraryStore;
 use crate::store::requests::RequestsStore;
@@ -40,8 +40,12 @@ pub struct DocState {
     pub requests: Arc<LibraryRequestService>,
     /// Recycle bin (design §3.3 / §4 trash endpoints).
     pub trash: Arc<LibraryTrashService>,
-    /// Cross-directory keyword search (design §4 `GET /api/search`).
+    /// Cross-directory keyword / vector search (design §4 `GET /api/search`).
     pub search: Arc<LibrarySearchService>,
+    /// Optional embedding index for `mode=vector` (ADR-081 P2).
+    pub vectors: Arc<VectorIndex>,
+    /// Shared library filesystem root (vector status coverage counts).
+    pub store: LibraryStore,
     /// Node-level view/edit permissions + ACL management (design §9).
     pub acl: Arc<AclService>,
     /// The platform-owned `Documents` library + one personal home per account.
@@ -76,9 +80,14 @@ impl DocState {
     pub async fn new(config: DocConfig) -> Result<Self> {
         let store = LibraryStore::new(config.data_dir.clone());
         store.ensure_root().await?;
+        let vectors = VectorIndex::open(store.root(), None);
+        // Background single-flight indexer (write hooks + startup catch-up).
+        // Search never awaits this — it only reads what is already indexed.
+        vectors.start_background(store.clone());
         let docs = Arc::new(
             LibraryDocumentService::new(store.clone())
-                .with_max_doc_size(config.max_doc_size_bytes),
+                .with_max_doc_size(config.max_doc_size_bytes)
+                .with_vectors(vectors.clone()),
         );
         let dirs = Arc::new(LibraryDirectoryService::new(store.clone()));
         let docs_dyn = docs.clone() as Arc<dyn DocumentService>;
@@ -98,7 +107,9 @@ impl DocState {
             TrashStore::new(store.root().to_path_buf()),
             config.trash_retention_days,
         ));
-        let search = Arc::new(LibrarySearchService::new(store.clone()));
+        let search = Arc::new(
+            LibrarySearchService::new(store.clone()).with_vectors(vectors.clone()),
+        );
         let acl = Arc::new(AclService::new(store.clone()));
         // User-docs provisioning reuses the directory + ACL services; it owns
         // no storage of its own (see `service::user_docs`).
@@ -145,6 +156,8 @@ impl DocState {
             requests,
             trash,
             search,
+            vectors,
+            store,
             acl,
             user_docs,
             project_docs,

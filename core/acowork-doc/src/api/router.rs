@@ -34,6 +34,8 @@
 //! - `POST   /trash/{id}/restore`
 //! - `DELETE /trash/{id}`     purge forever
 //! - `GET    /search?keyword=` cross-directory search
+//! - `GET    /vector-index/status` background embed progress
+//! - `POST   /vector-index/catch-up` enqueue a catch-up pass
 //! - `POST   /refs/validate`  batch doc-reference validation (G4)
 //! - `GET    /permissions/{kind}/{id}` node ACL view (design §9)
 //! - `PUT    /permissions/{kind}/{id}` replace node ACL (creator/admin)
@@ -65,6 +67,7 @@ use crate::api::requests as r;
 use crate::api::search as s;
 use crate::api::trash as t;
 use crate::api::user_docs as ud;
+use crate::api::vector_index as vx;
 use crate::state::DocState;
 
 pub fn doc_router(state: DocState) -> Router {
@@ -152,6 +155,9 @@ pub fn doc_router(state: DocState) -> Router {
         .route("/trash/{trash_id}", delete(t::purge_trash))
         // ── search ──────────────────────────────────────────────────
         .route("/search", get(s::search))
+        // ── vector index (background catch-up status) ───────────────
+        .route("/vector-index/status", get(vx::status))
+        .route("/vector-index/catch-up", post(vx::catch_up))
         // ── reference validation (G4: `pm_submit_task` doc_refs) ───
         // The route comes from the shared constant: PM builds its Gateway
         // URL from the same one, so the two cannot drift apart (the bug

@@ -574,15 +574,32 @@ struct SearchArgs {
     limit: Option<usize>,
     #[serde(default)]
     offset: usize,
+    #[serde(default)]
+    library_id: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    case_sensitive: Option<bool>,
+    #[serde(default)]
+    whole_word: Option<bool>,
 }
 
-/// `doc_search` — 跨目录关键字检索。
+/// `doc_search` — 跨目录关键字 / 向量检索。
 async fn doc_search(state: &DocState, actor: Option<&str>, args: Value) -> Result<Value> {
+    use crate::service::search::{SearchMode, SearchQuery};
     let a: SearchArgs = parse_args("doc_search", args)?;
     let limit = page_limit(a.limit);
     // The service answers "the top N", it cannot count its whole match set, so
     // `total` is reported as null and paging is offset-based.
-    let hits = state.search.search(&a.keyword, a.offset + limit).await?;
+    let query = SearchQuery {
+        keyword: a.keyword.clone(),
+        limit: a.offset + limit,
+        library_id: a.library_id.filter(|s| !s.is_empty()),
+        mode: SearchMode::parse(a.mode.as_deref()),
+        case_sensitive: a.case_sensitive.unwrap_or(false),
+        whole_word: a.whole_word.unwrap_or(false),
+    };
+    let hits = state.search.search(&query).await?;
     // 检索是全库的：命中集必须按命中文档自身的 `view` 过滤，否则私有文档的
     // 正文片段会绕过 `doc_read` 的闸门从这里漏出去（`snippet` 就是正文）。
     // 分页口径不变：过滤发生在切片之前，翻页仍从原始排名继续。
@@ -608,13 +625,23 @@ async fn doc_search(state: &DocState, actor: Option<&str>, args: Value) -> Resul
             .humanize(&h.path)
             .await
             .unwrap_or_else(|_| h.path.clone());
-        items.push(json!({
+        let mut item = json!({
             "doc_id": h.doc_id,
             "name": h.name,
             "path": path,
             "snippet": h.snippet,
             "score": h.score,
-        }));
+        });
+        if let Some(line) = h.line {
+            item["line"] = json!(line);
+        }
+        if let Some(ref text) = h.match_text {
+            item["match_text"] = json!(text);
+        }
+        if let Some(ref kind) = h.match_kind {
+            item["match_kind"] = json!(kind);
+        }
+        items.push(item);
     }
     let base = json!({ "keyword": a.keyword });
     // `total: None` — a ranked search cannot count its matches; a full page
@@ -2673,7 +2700,15 @@ impl ReadArgs {
 
 #[cfg(test)]
 impl SearchArgs {
-    const FIELDS: &'static [&'static str] = &["keyword", "offset", "limit"];
+    const FIELDS: &'static [&'static str] = &[
+        "keyword",
+        "offset",
+        "limit",
+        "library_id",
+        "mode",
+        "case_sensitive",
+        "whole_word",
+    ];
 }
 
 #[cfg(test)]

@@ -585,11 +585,12 @@ pub fn generate_trash_id() -> String {
 
 // ── Search (design §4 `GET /api/search`) ────────────────────────────────
 
-/// One hit in a keyword search.
+/// One hit in a keyword / vector search.
 ///
 /// `score` is a coarse ranking: `title` match weights 10, each `content`
-/// occurrence weights 1. `snippet` is the first content match with a
-/// little surrounding context (UTF-8 safe — we slice on char boundaries).
+/// occurrence weights 1 (vector mode uses a scaled similarity). `snippet`
+/// is the first content match with a little surrounding context (UTF-8
+/// safe — we slice on char boundaries), or the matched chunk for vector.
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchHit {
     pub doc_id: String,
@@ -598,6 +599,15 @@ pub struct SearchHit {
     pub path: String,
     pub snippet: String,
     pub score: i32,
+    /// 1-based line of the match inside the markdown body (content / vector).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// Verbatim matched line (content / vector), no terminator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_text: Option<String>,
+    /// Which facet produced this hit: `title`, `content`, or `vector`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_kind: Option<String>,
 }
 
 // ── ID generators ────────────────────────────────────────────────────────
