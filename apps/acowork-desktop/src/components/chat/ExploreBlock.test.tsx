@@ -130,6 +130,30 @@ describe("ExploreBlock — folded by default", () => {
   });
 });
 
+describe("ExploreBlock — a nested scroller the reader can leave", () => {
+  it("passes the wheel on to the transcript once the block is at its own end", () => {
+    // The block is a scroll container INSIDE the transcript's. Containing the
+    // wheel (`overscroll-contain`) or stopping it unconditionally traps the
+    // cursor's whole gesture: the transcript stops scrolling until the pointer
+    // leaves the block. jsdom has no layout, so the block always reports
+    // "cannot scroll further" — exactly the reported state.
+    const reachedTranscript = vi.fn();
+    const { container } = render(
+      <div onWheel={reachedTranscript}>
+        <ExploreBlock items={[thought("t1"), toolCall("c1")]} isStreaming={false} />
+      </div>,
+    );
+    fireEvent.click(header(container));
+
+    const viewport = container.querySelector(".overlay-scrollbar-viewport") as HTMLElement;
+    expect(viewport).not.toBeNull();
+    expect(container.querySelector(".overscroll-contain")).toBeNull();
+
+    fireEvent.wheel(viewport, { deltaY: -120 });
+    expect(reachedTranscript).toHaveBeenCalled();
+  });
+});
+
 describe("ExploreBlock — the authorization opens the block", () => {
   it("opens when a tool authorization is pending, so the button is answerable", () => {
     const { container } = render(

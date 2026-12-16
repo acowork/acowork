@@ -662,10 +662,13 @@ export const ExploreBlock = React.memo(function ExploreBlock({ items, isStreamin
           ref={contentRef}
           maxHeight={288}
           containerClassName="flex-none max-h-72 ml-2 mt-1 rounded-md border-l-2 border-border-strong bg-transparent"
-          className="pl-3 pr-2 py-2 overscroll-contain"
-          onViewportWheel={(event) => {
-            if (event.deltaY !== 0) event.stopPropagation();
-          }}
+          /* No `overscroll-contain` and no wheel stopPropagation here: this is
+           * a NESTED scroller inside the transcript, so once it reaches its own
+           * end the wheel must chain outward. Containing it traps the cursor's
+           * whole gesture inside the block — `OverlayScrollbar` already stops
+           * propagation only while this viewport can still scroll in the
+           * wheel's direction, which is the guard that was meant. */
+          className="pl-3 pr-2 py-2"
         >
           <div className="flex flex-col gap-0.5">
             {/* t-01412679: expanded but the detail fetch is still in flight —

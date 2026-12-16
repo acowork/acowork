@@ -657,10 +657,11 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
                      *  the explore list's old 144px showed barely one row of. */
                     maxHeight={288}
                     containerClassName="flex-none ml-2 mt-1 mb-2 rounded-md border-l-2 border-border-strong bg-transparent"
-                    className="pl-3 pr-2 py-2 overscroll-contain"
-                    onViewportWheel={(event) => {
-                      if (event.deltaY !== 0) event.stopPropagation();
-                    }}
+                    /* Nested scroller inside the transcript — same rule as
+                     * `ExploreBlock`'s expanded pane: no `overscroll-contain`
+                     * and no wheel stopPropagation, or the block swallows the
+                     * gesture at its own end and the transcript stops. */
+                    className="pl-3 pr-2 py-2"
                   >
                     <div className="flex flex-col gap-0.5">
                       {shown.map((round, i) => (
