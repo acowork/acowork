@@ -8,21 +8,7 @@
 
 import type { AppDto } from "./apps-api";
 import { readCatalog, writeCatalog } from "./catalogCache";
-import pmAppIcon from "../assets/nav-icons/projects.png";
-import docAppIcon from "../assets/nav-icons/docs.png";
-
-/**
- * Artwork for the built-in apps.
- *
- * The gallery catalog only carries icons for published gallery entries. The
- * built-in PM/DOC apps are local-only, so they had no icon at all and fell
- * back to a one-letter tile ("项" / "文"). These are the SAME files the left
- * nav uses, so the two surfaces cannot drift apart.
- */
-const BUILTIN_APP_ICONS: Record<string, string> = {
-    pm: pmAppIcon,
-    doc: docAppIcon,
-};
+import { BUILTIN_APP_ICONS } from "./hostedNavApps";
 
 /**
  * The four document apps the Apps home recommends — preview + edit for

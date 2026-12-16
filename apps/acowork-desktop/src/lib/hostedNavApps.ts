@@ -18,6 +18,21 @@
  * `nav_order`, then id, to stay deterministic.
  */
 import type { AppDto } from "./apps-api";
+import pmAppIcon from "../assets/nav-icons/projects.png";
+import docAppIcon from "../assets/nav-icons/docs.png";
+
+/**
+ * Artwork for the built-in apps.
+ *
+ * The gallery catalog only carries icons for published gallery entries. The
+ * built-in PM/DOC apps are local-only, so they had no icon at all and fell
+ * back to a one-letter tile ("项" / "文"). These are the SAME files the left
+ * nav uses, so the two surfaces cannot drift apart.
+ */
+export const BUILTIN_APP_ICONS: Record<string, string> = {
+    pm: pmAppIcon,
+    doc: docAppIcon,
+};
 
 /**
  * Built-in apps that already have a dedicated left-tree L1 (Projects / Docs).
@@ -76,8 +91,9 @@ export function hostedNavApps(
  * Resolve a nav glyph.
  *
  * Order: absolute `nav_icon` / `icon` URL → local host-package data URL
- * (from `fetchHostedAppIconDataUrl`) → gallery catalog HTTPS. Manifests
- * often store only a short name (`"figcraft"`), which is not an `<img>` src.
+ * (from `fetchHostedAppIconDataUrl`) → gallery catalog HTTPS → the bundled
+ * artwork of a built-in app. Manifests often store only a short name
+ * (`"figcraft"`), which is not an `<img>` src.
  */
 export function hostedAppIconSrc(
     app: AppDto,
@@ -92,7 +108,8 @@ export function hostedAppIconSrc(
     if (local.startsWith("data:") || /^https?:\/\//i.test(local)) return local;
     const fromGallery = (galleryIcons?.[app.id] || "").trim();
     if (/^https?:\/\//i.test(fromGallery)) return fromGallery;
-    return null;
+    // Built-ins have no catalog entry — the bundled nav artwork is their icon.
+    return BUILTIN_APP_ICONS[app.id] ?? null;
 }
 
 export function hostedAppLetter(app: AppDto): string {

@@ -14,6 +14,7 @@
  */
 
 import { useDocEditorStore } from "../stores/doc/editorStore";
+import { useDocTreeStore } from "../stores/doc/treeStore";
 
 /** Mirrors `docEditorStore.requestOpen`: `blocked` means a dirty editor or a
  *  pending discard dialog held the open back; the user decides, not the caller. */
@@ -27,4 +28,17 @@ export type DocOpenResult = "opened" | "blocked" | "failed";
  */
 export function openDocInDocsView(docId: string): Promise<DocOpenResult> {
     return useDocEditorStore.getState().requestOpen(docId);
+}
+
+/**
+ * Focus the Docs home (the all-libraries grid) in the Docs view.
+ *
+ * Same shape as `openDocInDocsView`: business code outside the doc module
+ * asks for the doc home here, instead of reaching into the doc stores.
+ */
+export function goDocHomeInDocsView(): void {
+    useDocEditorStore.getState().focusExplorer();
+    const tree = useDocTreeStore.getState();
+    tree.setFocusedLibrary(null);
+    tree.setFocusedDir(null);
 }

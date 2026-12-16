@@ -50,7 +50,8 @@ import {
   loadCurrentPlatformToken,
   loadHostPlatformToken,
 } from "../../lib/appPlatform";
-import { installAppUiFromSource, openHostedAppGuarded, type AppUiSource } from "../../lib/ensureAppUi";
+import { installAppUiFromSource, type AppUiSource } from "../../lib/ensureAppUi";
+import { openApp } from "./openApp";
 import { waitForAppReady } from "../../lib/appStatusWait";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -272,7 +273,7 @@ export function BrowseGalleryDialog({ onClose }: { onClose: () => void }) {
 
   const onOpen = async (app: AppDto) => {
     try {
-      await openHostedAppGuarded(app);
+      await openApp(app);
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

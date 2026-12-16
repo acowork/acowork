@@ -150,4 +150,13 @@ describe("hosted app icon helpers", () => {
     it("letter comes from nav_label", () => {
         expect(hostedAppLetter(app({ id: "figcraft", nav_label: "FigCraft (ACowork)" }))).toBe("F");
     });
+
+    it("falls back to the bundled nav artwork for the built-in apps", () => {
+        // Built-ins have no catalog entry, so without this they render a
+        // one-letter tile instead of their real icon.
+        expect(hostedAppIconSrc(app({ id: "pm", icon: "kanban" }))).toBeTruthy();
+        expect(hostedAppIconSrc(app({ id: "doc", icon: "file-text" }))).toBeTruthy();
+        // A non-built-in without any icon still has no src → letter tile.
+        expect(hostedAppIconSrc(app({ id: "figcraft" }))).toBeNull();
+    });
 });

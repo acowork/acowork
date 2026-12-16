@@ -44,7 +44,8 @@ import { fetchDirectory } from "../../lib/auth-api";
 import { getGatewayUrl } from "../../lib/config";
 import { useAuthStore } from "../../stores/authStore";
 import type { DirectoryUser } from "../../lib/types";
-import { openHostedAppGuarded, resolveAppById } from "../../lib/ensureAppUi";
+import { resolveAppById } from "../../lib/ensureAppUi";
+import { openApp } from "../apps/openApp";
 
 export type { PaletteMode };
 
@@ -485,7 +486,7 @@ export function UnifiedCommandPalette({
             run: () => {
               void (async () => {
                 const full = (await resolveAppById(app.id)) ?? app;
-                await openHostedAppGuarded(full);
+                await openApp(full);
                 onClose();
               })();
             },

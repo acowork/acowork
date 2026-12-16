@@ -13,6 +13,7 @@
 
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type { DocTreeNode } from "../../lib/doc-types";
+import { goDocHomeInDocsView } from "../../lib/docOpen";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { dirLabel, type LibraryLabelMap } from "../../lib/userDocs";
@@ -123,10 +124,7 @@ async function expandAncestors(dirId: string): Promise<void> {
 
 function applyGoHome() {
   // Stash any open file tab — Explorer focus must not quit open docs.
-  useDocEditorStore.getState().focusExplorer();
-  const tree = useDocTreeStore.getState();
-  tree.setFocusedLibrary(null);
-  tree.setFocusedDir(null);
+  goDocHomeInDocsView();
 }
 
 function applyEnterLibrary(libraryId: string, name: string) {

@@ -69,8 +69,8 @@ import {
     uninstallAppUi,
     type AppUiStatus,
 } from "../lib/appUiCache";
-import { openHostedAppGuarded } from "../lib/ensureAppUi";
 import { useLayoutStore } from "../stores/layoutStore";
+import { openApp } from "../components/apps/openApp";
 import { useSettingsStore } from "../stores/settingsStore";
 import { cn } from "../lib/utils";
 import { useTranslation } from "../i18n/useTranslation";
@@ -748,14 +748,9 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
     };
 
     const openInstalled = (app: AppDto) => {
-        // Built-ins keep dedicated main-nav views (same as the left rail).
-        if (app.builtin) {
-            if (app.id === "pm") useLayoutStore.getState().requestNavView("projects");
-            else if (app.id === "doc") useLayoutStore.getState().requestNavView("docs");
-            return;
-        }
         // ADR-127: no local ui/ → prompt install; do not mount an empty canvas.
-        void openHostedAppGuarded(app);
+        // Built-ins route to their dedicated main-nav views (same as the left rail).
+        void openApp(app);
     };
 
     /**
