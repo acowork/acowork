@@ -2547,6 +2547,7 @@ mod tests {
             agent_count: 0,
             http_endpoint: "http://127.0.0.1:19900".to_string(),
             node_name: "gpu-1".to_string(),
+            ..Default::default()
         };
         let envelope = DataEnvelope {
             version: 1,
@@ -2674,6 +2675,7 @@ mod tests {
             agent_count: 0,
             http_endpoint: "http://127.0.0.1:19900".to_string(),
             node_name: "gpu-1".to_string(),
+            ..Default::default()
         };
         let envelope = DataEnvelope {
             version: 1,

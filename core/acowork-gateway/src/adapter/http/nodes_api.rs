@@ -84,6 +84,14 @@ pub struct NodeResponse {
     /// Node architecture (`std::env::consts::ARCH`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub arch: Option<String>,
+    /// OS release as the user reads it ("9" on Android). Absent when the
+    /// node does not report one (the desktop node never does) — the
+    /// Desktop then shows `os/arch` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os_version: Option<String>,
+    /// Physical device model ("BLA-AL00"). Absent on generic machines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_model: Option<String>,
     /// Version of the acowork-node binary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_version: Option<String>,
@@ -198,9 +206,13 @@ pub async fn list_nodes(
             // (node_version / protocol_version / capabilities / max_agents
             // / agent_count) are pruned too — they identify the machine
             // and its capacity just as concretely as the hostname.
+            // Empty proto string = "not reported"; the wire then omits the
+            // field instead of shipping "" and making the Desktop render a
+            // dangling separator.
+            let non_empty = |s: Option<String>| s.filter(|v| !v.is_empty());
             let (hostname, os, arch, http_endpoint, node_version,
                  protocol_version, capabilities, max_agents, agent_count,
-                 lsp_endpoint) =
+                 lsp_endpoint, os_version, device_model) =
                 if can_manage {
                     (
                         info.map(|i| i.hostname.clone()),
@@ -216,6 +228,8 @@ pub async fn list_nodes(
                         // the lsps topic is a separate envelope from the
                         // NodeInfo snapshot, and `n` is the live record.
                         n.lsp_endpoint.clone(),
+                        non_empty(info.map(|i| i.os_version.clone())),
+                        non_empty(info.map(|i| i.device_model.clone())),
                     )
                 } else {
                     (
@@ -226,6 +240,8 @@ pub async fn list_nodes(
                         None,
                         None,
                         Vec::new(),
+                        None,
+                        None,
                         None,
                         None,
                         None,
@@ -259,6 +275,8 @@ pub async fn list_nodes(
                 agent_count,
                 http_endpoint,
                 lsp_endpoint,
+                os_version,
+                device_model,
                 can_manage,
                 is_guest,
                 visibility: rec
@@ -780,6 +798,9 @@ mod tests {
             agent_count: 2,
             http_endpoint: "http://10.0.0.2:19900".to_string(),
             node_name: "gpu-1".to_string(),
+            os_version: "9".to_string(),
+            device_model: "BLA-AL00".to_string(),
+            ..Default::default()
         }
     }
 
@@ -834,6 +855,34 @@ mod tests {
         assert_eq!(node.max_agents, Some(16));
         assert_eq!(node.agent_count, Some(2));
         assert_eq!(node.http_endpoint.as_deref(), Some("http://10.0.0.2:19900"));
+        // Display-only platform detail: the Desktop dialog needs the device
+        // model + OS version to describe a phone node.
+        assert_eq!(node.os_version.as_deref(), Some("9"));
+        assert_eq!(node.device_model.as_deref(), Some("BLA-AL00"));
+    }
+
+    /// An empty proto string means "this node does not report it" and must
+    /// leave the field off the wire — the Desktop joins the description
+    /// parts with a separator, and a `""` would render a dangling one.
+    #[tokio::test]
+    async fn empty_platform_detail_is_omitted_not_sent_blank() {
+        let state = test_app_state();
+        {
+            let mut reg = state.node_registry.as_ref().unwrap().write().await;
+            let mut plain = info("gpu-1");
+            plain.os_version = String::new();
+            plain.device_model = String::new();
+            let envelope = acowork_core::mqtt_proto::DataEnvelope {
+                version: 1,
+                payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::NodeInfo(plain)),
+            };
+            let bytes = prost::Message::encode_to_vec(&envelope);
+            reg.update_info_from_mqtt("acowork/nodes/gpu-1/info", &bytes);
+        }
+        let resp = list_nodes(State(state), None).await;
+        let node = &resp.0[0];
+        assert!(node.os_version.is_none());
+        assert!(node.device_model.is_none());
     }
 
     /// Feed a node the retained `lsps` envelope (ADR-055 §6.7).
@@ -956,6 +1005,8 @@ mod tests {
         assert!(node.hostname.is_none());
         assert!(node.os.is_none());
         assert!(node.arch.is_none());
+        assert!(node.os_version.is_none());
+        assert!(node.device_model.is_none());
         assert!(node.http_endpoint.is_none());
         assert!(node.agent_count.is_none());
     }
@@ -1251,6 +1302,8 @@ mod tests {
             hostname: Some("NICHOLAS-PC".to_string()),
             os: Some("windows".to_string()),
             arch: Some("x86_64".to_string()),
+            os_version: Some("11".to_string()),
+            device_model: Some("ThinkPad X1".to_string()),
             node_version: Some("0.1.0".to_string()),
             protocol_version: Some(1),
             capabilities: vec!["control_plane".to_string()],
@@ -1289,6 +1342,8 @@ mod tests {
             "hostname",
             "os",
             "arch",
+            "os_version",
+            "device_model",
             "node_version",
             "protocol_version",
             "capabilities",

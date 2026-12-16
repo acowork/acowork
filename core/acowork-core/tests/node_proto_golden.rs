@@ -33,6 +33,7 @@ fn sample_node_info() -> NodeInfo {
         agent_count: 0,
         http_endpoint: "http://127.0.0.1:19900".to_string(),
         node_name: "nicholas-pc".to_string(),
+        ..Default::default()
     }
 }
 

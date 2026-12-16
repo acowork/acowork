@@ -2511,6 +2511,7 @@
     "displayName": "表示名",
     "displayNameHint": "サイドバーとログに表示されます。小文字・数字・ハイフンのみ。ノードの ID は変更されません。",
     "displayNameInvalid": "2-32 文字の a-z、0-9、重複しないハイフン。「local」は予約済みです。",
+    "platform": "デバイス",
     "ariaLabelClose": "閉じる",
     "owner": "所有者",
     "ownerUnassigned": "未設定（管理者のみ）",

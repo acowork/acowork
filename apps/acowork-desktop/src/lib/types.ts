@@ -147,6 +147,12 @@ export interface NodeInfo {
   hostname?: string;
   os?: string;
   arch?: string;
+  /** OS release as the user reads it ("9" on Android). Absent on Gateways
+   *  predating the field and on nodes that do not report one (the desktop
+   *  node never does) — display only. */
+  os_version?: string;
+  /** Physical device model ("BLA-AL00"). Absent on generic machines. */
+  device_model?: string;
   node_version?: string;
   protocol_version?: number;
   capabilities: string[];

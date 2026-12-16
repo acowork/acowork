@@ -109,6 +109,8 @@ vi.mock("../../stores/authStore", () => ({
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { PermissionDialog, type PermissionTarget } from "./PermissionDialog";
+import { useAgentStore } from "../../stores/agentStore";
+import type { NodeInfo } from "../../lib/types";
 import * as gatewayApi from "../../lib/gateway-api";
 import * as authApi from "../../lib/auth-api";
 
@@ -1035,5 +1037,34 @@ describe("PermissionDialog inline host", () => {
     // `py-1`, so a missing `px-4` here means labels on the border.
     const padded = sw.closest("[class*='px-4']");
     expect(padded).not.toBeNull();
+  });
+});
+
+describe("node platform line", () => {
+  // A node re-reports its platform detail whenever it reconnects (the phone
+  // re-installed its app) — that is not a Gateway transition, so nothing
+  // else refreshes the node list and a click-time snapshot goes stale. The
+  // line must therefore read the live store record.
+  it("names the device from the live node record", async () => {
+    useAgentStore.setState({
+      nodes: [
+        {
+          node_id: "n-1",
+          online: true,
+          os: "android",
+          os_version: "10",
+          arch: "aarch64",
+          device_model: "HUAWEI BLA-AL00",
+        } as unknown as NodeInfo,
+      ],
+    });
+    render(<PermissionDialog open target={NODE} onClose={() => {}} />);
+    const line = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-node-platform]");
+      if (!el) throw new Error("platform line not rendered");
+      return el;
+    });
+    expect(line.textContent).toBe("HUAWEI BLA-AL00 · Android 10 · aarch64");
+    useAgentStore.setState({ nodes: [] });
   });
 });

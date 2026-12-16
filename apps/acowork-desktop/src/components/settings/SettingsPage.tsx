@@ -6,6 +6,7 @@ import { useServicesStore } from "../../stores/servicesStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { AgentListResponse, GatewayConfig, NodeInfo } from "../../lib/types";
 import { fetchNodes } from "../../lib/gateway-api";
+import { nodePlatformSummary } from "../nodes/nodePlatform";
 import {
   checkDesktopUpdate,
   desktopVersion,
@@ -1073,10 +1074,15 @@ function buildNodeDescription(
 ) {
   if (!node) return t("settings.nodesUnassignedDesc");
   const parts: string[] = [];
-  if (node.hostname) parts.push(node.hostname);
-  if (node.os && node.arch) parts.push(`${node.os}/${node.arch}`);
-  else if (node.os) parts.push(node.os);
-  else if (node.arch) parts.push(node.arch);
+  // A phone has no meaningful hostname (the Android node reports its device
+  // model instead), so the hostname is only the identifier for a machine
+  // that has no model of its own.
+  if (node.hostname && !node.device_model) parts.push(node.hostname);
+  // Same string the node settings dialog shows (device model · OS version ·
+  // arch) — one helper, so the two surfaces cannot describe a node
+  // differently. Empty when the node reports no platform metadata.
+  const platform = nodePlatformSummary(node);
+  if (platform) parts.push(platform);
   if (node.node_version) parts.push(`v${node.node_version}`);
   if (updateTarget) parts.push(t("settings.updateAvailable", { version: updateTarget }));
   return parts.join(" · ") || "—";

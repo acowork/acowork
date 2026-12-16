@@ -1431,6 +1431,14 @@ message NodeInfo {
   // reserved so an old binary's field 12 can never be reinterpreted.
   reserved 12;
   reserved "gateway_managed";
+  /// OS release as the user would read it ("9" on Android, "14" on iOS,
+  /// "23H2" on Windows). Empty when the node cannot determine it — the
+  /// desktop node leaves it blank rather than ship a kernel version that
+  /// looks like an OS version. Display-only; never parsed.
+  string os_version = 13;
+  /// Physical device model ("BLA-AL00", "Pixel 8"). Empty on generic
+  /// machines (a desktop tower has no model worth showing).
+  string device_model = 14;
 }
 
 /// Node → Gateway installed-agent inventory entry (ADR-055 §6.5).

@@ -49,5 +49,12 @@ pub fn build_node_info(
         // ADR-055 §6.3 / L7-1: the reverse-proxy base URL the Gateway
         // uses to reach node-local HTTP services (fs_browse).
         http_endpoint: config.proxy_advertise_endpoint_for(advertise_host),
+        // Display-only platform detail (see the proto field comments). The
+        // desktop node has no single honest "OS version" to report —
+        // `uname -r` is a kernel string, COMPUTERNAME is a hostname — so it
+        // reports none and the UI shows only `os/arch`. The Android node
+        // fills both from system properties.
+        os_version: String::new(),
+        device_model: String::new(),
     }
 }

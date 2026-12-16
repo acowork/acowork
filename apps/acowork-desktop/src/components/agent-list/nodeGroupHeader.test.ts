@@ -55,17 +55,19 @@ describe("NodeGroupHeader", () => {
     expect(SIDEBAR_GROUP_HEADER_BTN_CN).toContain("flex-1");
   });
 
-  it("marks the row as a machine with a monitor glyph", () => {
+  it("marks the row as a machine with a platform glyph", () => {
     // The node band is the only place in the sidebar that labels a
-    // *device* rather than an agent/user. The Monitor icon leads so
-    // "device" reads before the host name; without it the band is just a
-    // divider line and the rows under it look like agents.
+    // *device* rather than an agent/user. The glyph leads so "device" reads
+    // before the host name; without it the band is just a divider line and
+    // the rows under it look like agents. Which glyph (monitor vs phone) is
+    // `nodePlatformIcon`'s call — `nodePlatform.test.ts` pins that mapping;
+    // this only pins that the band renders it, leading the name.
     const header = src.slice(src.indexOf("function NodeGroupHeader"));
-    expect(header).toContain("<Monitor className=");
+    expect(header).toContain("<PlatformIcon className=");
     // Anchor on the rendered name span: `{nodeName}` alone also matches the
     // aria-label on the toggle button, which sits earlier and would flip
     // every ordering assertion below.
-    const icon = header.indexOf("<Monitor");
+    const icon = header.indexOf("<PlatformIcon");
     const name = header.indexOf("min-w-0 truncate");
     expect(name).toBeGreaterThan(-1);
     expect(icon).toBeLessThan(name);

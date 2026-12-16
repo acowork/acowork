@@ -2857,6 +2857,7 @@ mod tests {
                 max_agents: 10,
                 agent_count: 0,
                 http_endpoint: http_endpoint.to_string(),
+                ..Default::default()
             })),
         };
         prost::Message::encode_to_vec(&envelope)

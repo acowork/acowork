@@ -2,6 +2,7 @@ import { useEffect, useState, useRef, useMemo, useCallback, useSyncExternalStore
 
 import { useAgentStore } from "../../stores/agentStore";
 import { isStaleOfflineNode, usableNodesOf } from "../nodes/nodeAvailability";
+import { nodePlatformIcon } from "../nodes/nodePlatform";
 import { useChatStore } from "../../stores/chatStore";
 import { splitGroupsByKind, useProjectGroupStore, useUnreadChatTotal, type GroupBucket } from "../../stores/projectGroupStore";
 import { useSettingsStore } from "../../stores/settingsStore";
@@ -1485,6 +1486,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                   <Fragment key={group.nodeId}>
                     <NodeGroupHeader
                       nodeName={nodeDisplayName(group)}
+                      os={group.node?.os}
                       online={nodeOnline}
                       statusLabel={t(
                         nodeOnline ? "settings.nodesOnline" : "settings.nodesOffline",
@@ -2128,6 +2130,10 @@ function TreeSectionHeader({
 
 interface NodeGroupHeaderProps {
   nodeName: string;
+  /** Node platform (`NodeInfo.os`) — picks the row glyph. Missing when the
+   *  caller may not see platform metadata (ADR-087 D5) or the Gateway
+   *  predates the field: the row falls back to the desktop monitor. */
+  os?: string;
   online: boolean;
   statusLabel: string;
   collapsed: boolean;
@@ -2154,6 +2160,7 @@ interface NodeGroupHeaderProps {
 
 function NodeGroupHeader({
   nodeName,
+  os,
   online,
   statusLabel,
   collapsed,
@@ -2166,6 +2173,7 @@ function NodeGroupHeader({
   onOpenShell,
   shellLabel,
 }: NodeGroupHeaderProps) {
+  const PlatformIcon = nodePlatformIcon(os);
   return (
     <div
       data-testid="node-group-header"
@@ -2186,7 +2194,7 @@ function NodeGroupHeader({
       >
         {!compact && (
           <span className={SIDEBAR_GROUP_HEADER_ICON_CN}>
-            <Monitor className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            <PlatformIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
           </span>
         )}
         {!compact && <span className="min-w-0 truncate leading-none">{nodeName}</span>}

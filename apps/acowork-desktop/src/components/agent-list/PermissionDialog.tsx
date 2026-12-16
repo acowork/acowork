@@ -23,6 +23,9 @@ import {
   deleteNode,
   type ResourcePermissions,
 } from "../../lib/gateway-api";
+import { useAgentStore } from "../../stores/agentStore";
+import { nodePlatformSummary } from "../nodes/nodePlatform";
+import { useNodeTopologyRefresh } from "../nodes/useNodeTopologyRefresh";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { ErrorBox } from "../common/ErrorBox";
 import { StyledInput } from "../common/StyledInput";
@@ -122,6 +125,17 @@ export function PermissionDialog({
   inline = false,
 }: PermissionDialogProps) {
   const { t } = useTranslation();
+  // Node platform detail (os / os_version / device_model) is re-reported
+  // whenever the node reconnects, which is not a Gateway transition, so
+  // nothing else refetches the node list after it changes. Read the live
+  // store record rather than a click-time snapshot, and keep re-reading
+  // while the dialog is on screen (ADR-113 D6).
+  const nodeId = target?.kind === "node" ? target.id : null;
+  const liveNode = useAgentStore((s) =>
+    nodeId ? s.nodes.find((n) => n.node_id === nodeId) : undefined,
+  );
+  const platform = nodePlatformSummary(liveNode);
+  useNodeTopologyRefresh(open && nodeId !== null);
   const [perms, setPerms] = useState<ResourcePermissions | null>(null);
   const [users, setUsers] = useState<DirectoryUser[]>([]);
   const [loading, setLoading] = useState(false);
@@ -683,6 +697,25 @@ export function PermissionDialog({
                       {t("permissionDialog.displayNameInvalid")}
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Read-only platform line — what this node runs on, so "which
+                  machine is this?" is answered where the node's settings are
+                  edited instead of only in the Settings page's node list. No
+                  `editable` gate: the node reports it, nobody sets it. */}
+              {target.kind === "node" && platform && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-text-tertiary">
+                    {t("permissionDialog.platform")}
+                  </span>
+                  <span
+                    data-node-platform
+                    className="min-w-0 truncate text-right text-text-secondary"
+                    title={platform}
+                  >
+                    {platform}
+                  </span>
                 </div>
               )}
 

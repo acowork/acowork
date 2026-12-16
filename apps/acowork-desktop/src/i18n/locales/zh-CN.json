@@ -3138,6 +3138,7 @@
     "displayName": "显示名称",
     "displayNameHint": "显示在侧边栏和日志中。只能是小写字母、数字和连字符；节点的 ID 不会改变。",
     "displayNameInvalid": "2-32 个字符，仅限 a-z、0-9 和不重复的连字符；“local”为保留字。",
+    "platform": "设备",
     "ariaLabelClose": "关闭",
     "owner": "所有者",
     "ownerUnassigned": "未指定（仅管理员）",
