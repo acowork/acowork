@@ -1894,11 +1894,18 @@ pub struct McpToolDescriptor {
 }
 
 /// Reconcile persisted MCP tool choices with the live `tools/list`
-/// from each connected server. Servers absent from `server_tools` are
-/// dropped. The persisted row's `enabled` flag wins when present;
-/// otherwise the package-declared whitelist (`recommended_tools`) decides;
-/// otherwise everything is enabled. `description` is always refreshed
-/// from the live `tools/list`.
+/// from each connected server. The persisted row's `enabled` flag wins
+/// when present; otherwise the package-declared whitelist
+/// (`recommended_tools`) decides; otherwise everything is enabled.
+/// `description` is always refreshed from the live `tools/list`.
+///
+/// A server absent from `server_tools` keeps its persisted rows verbatim:
+/// absent means "did not connect in this pass" at least as often as it
+/// means "gone" — the Gateway 503s every hosted MCP for the first second
+/// after boot, so the startup pass regularly reports a single server. The
+/// merged config is written back to disk, so dropping the rows here erased
+/// the user's per-tool choices and the next (successful) pass rebuilt them
+/// from the defaults ("every tool back on after a restart").
 pub fn merge_mcp_tools_config(
     persisted: &AgentMcpToolsConfig,
     server_tools: &IndexMap<String, Vec<McpToolDescriptor>>,
@@ -1933,6 +1940,20 @@ pub fn merge_mcp_tools_config(
         }
 
         merged.servers.insert(server_name.to_string(), items);
+    }
+
+    // Servers this pass could not reach keep what the user last chose — see
+    // the doc comment above. They are inert while disconnected (`tool_allowed`
+    // is only consulted for tools the registry actually exposes), and the
+    // desktop renders servers from `mcp_servers_defs`, so a row for a server
+    // that is really gone is invisible rather than a ghost card.
+    // ponytail: those rows linger in the file until the server connects
+    // again; prune them against `agent_mcp.json`'s catalog if that ever
+    // shows up in `get_agent_mcp_tools`.
+    for (server_name, rows) in &persisted.servers {
+        if !server_tools.contains_key(server_name) {
+            merged.servers.insert(server_name.clone(), rows.clone());
+        }
     }
 
     merged
@@ -3456,17 +3477,24 @@ mod tests {
         assert_eq!(pm[0].name, "pm_claim_task");
     }
 
-    /// Servers absent from the registry are removed from merged config.
+    /// A server the pass could not connect keeps its persisted rows: the
+    /// Gateway 503s hosted MCPs for the first second after boot, so the
+    /// startup pass regularly sees one server. Erasing the others there lost
+    /// the user's per-tool choices and the next pass rebuilt them from the
+    /// defaults (every tool back on after a restart).
     #[test]
-    fn merge_mcp_tools_config_drops_servers_absent_from_registry() {
+    fn merge_mcp_tools_config_keeps_servers_absent_from_registry() {
         let mut persisted = AgentMcpToolsConfig::default();
         persisted.servers.insert(
             "pm".to_string(),
             vec![AgentMcpToolItem::new("pm_claim_task", true)],
         );
         persisted.servers.insert(
-            "docling".to_string(),
-            vec![AgentMcpToolItem::new("parse_pdf", true)],
+            "doc".to_string(),
+            vec![
+                AgentMcpToolItem::new("doc_read", true),
+                AgentMcpToolItem::new("doc_move", false),
+            ],
         );
         let mut server_tools: IndexMap<String, Vec<McpToolDescriptor>> = IndexMap::new();
         server_tools.insert(
@@ -3479,7 +3507,30 @@ mod tests {
 
         let merged = merge_mcp_tools_config(&persisted, &server_tools, &IndexMap::new());
         assert!(merged.servers.contains_key("pm"));
-        assert!(!merged.servers.contains_key("docling"));
+        assert_eq!(
+            merged.servers.get("doc").cloned().unwrap_or_default(),
+            vec![
+                AgentMcpToolItem::new("doc_read", true),
+                AgentMcpToolItem::new("doc_move", false),
+            ],
+            "a failed connect must not reset the user's per-tool choices"
+        );
+
+        // The next pass connects `doc` again: the user's flags still win over
+        // the default ("no whitelist => everything on").
+        let mut second_pass: IndexMap<String, Vec<McpToolDescriptor>> = IndexMap::new();
+        second_pass.insert(
+            "doc".to_string(),
+            vec![
+                McpToolDescriptor { name: "doc_read".into(), description: None },
+                McpToolDescriptor { name: "doc_move".into(), description: None },
+            ],
+        );
+        let merged = merge_mcp_tools_config(&merged, &second_pass, &IndexMap::new());
+        let doc = merged.servers.get("doc").cloned().unwrap_or_default();
+        assert_eq!(doc.len(), 2);
+        assert!(doc[0].enabled);
+        assert!(!doc[1].enabled, "doc_move must stay off after the reconnect");
     }
 
     /// Full persistence round-trip: merge -> save -> load.
