@@ -6,7 +6,7 @@ import { useServicesStore } from "../../stores/servicesStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { AgentListResponse, GatewayConfig, NodeInfo } from "../../lib/types";
 import { fetchNodes } from "../../lib/gateway-api";
-import { nodePlatformSummary } from "../nodes/nodePlatform";
+import { nodePlatformIcon, nodePlatformSummary } from "../nodes/nodePlatform";
 import {
   checkDesktopUpdate,
   desktopVersion,
@@ -26,7 +26,7 @@ import { RadioGroup } from "../common/RadioGroup";
 import { Switch } from "../common/Switch";
 import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_ACCENT_COLOR, DEFAULT_CONTROL_RADIUS } from "../../lib/config";
 import { AccentSwatches } from "../common/AccentSwatches";
-import { Bug, HelpCircle, Monitor, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces, X } from "lucide-react";
+import { Bug, HelpCircle, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces, X } from "lucide-react";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
 import { inputReadonly, interactiveHover, listRowSelectedTint } from "../../lib/ui-styles";
 import { StyledInput } from "../common/StyledInput";
@@ -1043,7 +1043,12 @@ function NodesTree({
             ) : (
               <ListBox variant="plain">
                 {nodeAgents.map((agent) => (
-                  <RuntimeRow key={agent.instance_id} agent={agent} padding="nested" />
+                  <RuntimeRow
+                    key={agent.instance_id}
+                    agent={agent}
+                    padding="nested"
+                    os={node?.os}
+                  />
                 ))}
               </ListBox>
             )}
@@ -1089,7 +1094,17 @@ function buildNodeDescription(
 }
 
 /** Single runtime row component — fetches model info independently */
-function RuntimeRow({ agent, padding }: { agent: AgentListResponse; padding?: "default" | "nested" }) {
+function RuntimeRow({
+  agent,
+  padding,
+  os,
+}: {
+  agent: AgentListResponse;
+  padding?: "default" | "nested";
+  /** Owning node's platform — an agent inherits the glyph of the device it
+   *  runs on, so a phone's agents do not draw a desktop monitor. */
+  os?: string;
+}) {
   const { t } = useTranslation();
   const [modelInfo, setModelInfo] = useState<{ provider: string; model: string } | null>(null);
 
@@ -1108,11 +1123,13 @@ function RuntimeRow({ agent, padding }: { agent: AgentListResponse; padding?: "d
     return () => { cancelled = true; };
   }, [agent.instance_id]);
 
+  const AgentIcon = nodePlatformIcon(os);
+
   return (
     <ListRow
       surface="inset"
       padding={padding ?? "default"}
-      leading={<Monitor className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />}
+      leading={<AgentIcon className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />}
       trailing={
         <div className="flex items-center gap-2 shrink-0">
           {modelInfo ? (

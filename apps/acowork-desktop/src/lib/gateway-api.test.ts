@@ -318,6 +318,31 @@ describe("fetchNodes field normalization", () => {
         expect(nodes[2].shell_access).toBeUndefined();
     });
 
+    it("carries the node's platform detail — the device name and OS release", async () => {
+        // Regression, same trap as shell_access above: the Gateway sent
+        // os_version / device_model but this whitelist dropped them, so a
+        // phone read as "Android · aarch64" everywhere in the Desktop.
+        mockFetchOnce([
+            {
+                node_id: "phone-1",
+                online: true,
+                os: "android",
+                arch: "aarch64",
+                os_version: "10",
+                device_model: "HUAWEI BLA-AL00",
+            },
+            // Pre-field Gateway (and the desktop node, which reports neither).
+            { node_id: "pc-1", online: true, os: "windows", arch: "x86_64" },
+        ]);
+
+        const nodes = await fetchNodes("http://gw");
+
+        expect(nodes[0].os_version).toBe("10");
+        expect(nodes[0].device_model).toBe("HUAWEI BLA-AL00");
+        expect(nodes[1].os_version).toBeUndefined();
+        expect(nodes[1].device_model).toBeUndefined();
+    });
+
     it("ignores a shell_access value this build cannot interpret", async () => {
         mockFetchOnce([
             { node_id: "n-1", online: true, shell_access: "granted_for_someone_else" },

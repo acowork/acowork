@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { Monitor, Smartphone } from "lucide-react";
 import { nodePlatformIcon, nodePlatformSummary } from "./nodePlatform";
@@ -39,5 +42,23 @@ describe("nodePlatformSummary", () => {
     expect(nodePlatformSummary(node({ os: "android" }))).toBe("Android");
     expect(nodePlatformSummary(node({}))).toBe("");
     expect(nodePlatformSummary(undefined)).toBe("");
+  });
+});
+
+describe("the settings node list", () => {
+  // Source scan, same trade-off as nodeGroupHeader.test.ts: SettingsPage pulls
+  // in every store and the Tauri bridge, so the markup IS the spec. An agent
+  // row that hardcodes the monitor draws a desktop for a phone's agents.
+  const src = readFileSync(
+    resolve(dirname(fileURLToPath(import.meta.url)), "..", "settings", "SettingsPage.tsx"),
+    "utf8",
+  );
+
+  it("glyphs an agent row by the node it runs on", () => {
+    const tree = src.slice(src.indexOf("function NodesTree"), src.indexOf("function RuntimeRow"));
+    expect(tree).toContain("os={node?.os}");
+    const row = src.slice(src.indexOf("function RuntimeRow"));
+    expect(row).toContain("nodePlatformIcon(os)");
+    expect(row).not.toMatch(/leading=\{<Monitor/);
   });
 });

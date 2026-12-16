@@ -1036,6 +1036,12 @@ function normalizeNode(raw: Record<string, unknown>): NodeInfo {
     hostname: raw.hostname as string | undefined,
     os: raw.os as string | undefined,
     arch: raw.arch as string | undefined,
+    // Display-only platform detail (proto 13/14). Whitelisted like every
+    // other field: without them the node dialog and the settings node list
+    // describe a phone as "Android · aarch64" with no device name, no matter
+    // what the Gateway sent.
+    os_version: snakeOrCamel("os_version", "osVersion") as string | undefined,
+    device_model: snakeOrCamel("device_model", "deviceModel") as string | undefined,
     node_version: snakeOrCamel("node_version", "nodeVersion") as string | undefined,
     protocol_version: snakeOrCamel("protocol_version", "protocolVersion") as number | undefined,
     capabilities: (raw.capabilities ?? []) as string[],
