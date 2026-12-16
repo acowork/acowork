@@ -10,9 +10,19 @@ $ErrorActionPreference = "Stop"
 $WorkspaceRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 $DesktopDir = Join-Path $WorkspaceRoot "apps\acowork-desktop"
 $OrtVersion = "1.22.0"
-$OrtDir = Join-Path $WorkspaceRoot ".ort\onnxruntime-win-x64-$OrtVersion"
-$OrtLibDir = Join-Path $OrtDir "lib"
-$OrtDll = Join-Path $OrtLibDir "onnxruntime.dll"
+# setup_ort.ps1 names the install dir after the EP it installs
+# (onnxruntime-win-x64-directml-<ver>), so look the library up the way
+# build_core.ps1 does instead of pinning one spelling.
+function Find-OrtDll {
+    $ortRoot = Join-Path $WorkspaceRoot ".ort"
+    if (-not (Test-Path $ortRoot)) { return $null }
+    Get-ChildItem -Path $ortRoot -Directory |
+        Sort-Object @{ Expression = { if ($_.Name -like "*directml*") { 0 } else { 1 } } }, Name -Descending |
+        ForEach-Object { Join-Path $_.FullName "lib\onnxruntime.dll" } |
+        Where-Object { Test-Path $_ } |
+        Select-Object -First 1
+}
+$OrtDll = Find-OrtDll
 $BinDir = Join-Path $DesktopDir "src-tauri\bin"
 
 Write-Host "========================================" -ForegroundColor Cyan
@@ -20,17 +30,22 @@ Write-Host "ACowork Desktop Package (Windows)" -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host ""
 
-if (-not (Test-Path $OrtDll) -or $ReinstallOrt) {
-    $setupArgs = @("-Version", $OrtVersion)
-    if ($ReinstallOrt) { $setupArgs += "-Reinstall" }
-    if ($NoMirror) { $setupArgs += "-NoMirror" }
+if (-not $OrtDll -or $ReinstallOrt) {
+    # A hashtable, not an array: array splatting passes "-Version" as a
+    # positional VALUE, which is how $Version became the literal string
+    # "-Version" and the NuGet URL 404'd.
+    $setupArgs = @{ Version = $OrtVersion }
+    if ($ReinstallOrt) { $setupArgs.Reinstall = $true }
+    if ($NoMirror) { $setupArgs.NoMirror = $true }
     & (Join-Path $PSScriptRoot "..\..\common\setup_ort.ps1") @setupArgs
+    $OrtDll = Find-OrtDll
 }
 
-if (-not (Test-Path $OrtDll)) {
-    Write-Host "ONNX Runtime DLL not found: $OrtDll" -ForegroundColor Red
+if (-not $OrtDll) {
+    Write-Host "ONNX Runtime DLL not found under $(Join-Path $WorkspaceRoot '.ort')" -ForegroundColor Red
     exit 1
 }
+$OrtLibDir = Split-Path -Parent $OrtDll
 
 $env:ORT_LIB_LOCATION = $OrtLibDir
 $env:ORT_DYLIB_PATH = $OrtDll
