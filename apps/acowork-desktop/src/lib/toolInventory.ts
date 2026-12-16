@@ -554,16 +554,26 @@ export async function setAgentBuiltinTools(
   }
 }
 
-/** Replace the agent's per-tool MCP opt-in map (`agent_mcp_tools.json`). */
+/** Replace the agent's per-tool MCP opt-in map (`agent_mcp_tools.json`).
+ *
+ *  `with503Retry` for the boot window the reads already ride out: the Gateway
+ *  and its hosted MCPs answer 503 for the first second after a restart, and a
+ *  write dropped there is indistinguishable from a saved one until the next
+ *  restart. Throws on a non-2xx so the caller can re-read instead of leaving a
+ *  switch showing a value only its own state holds. */
 export async function setAgentMcpTools(
   agentId: string,
   servers: McpToolsServers,
 ): Promise<void> {
-  const resp = await fetch(`${getGatewayUrl()}/api/agents/${agentId}/mcp-tools`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ servers }),
-  });
+  const resp = await with503Retry(
+    () =>
+      fetch(`${getGatewayUrl()}/api/agents/${agentId}/mcp-tools`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ servers }),
+      }),
+    { tag: `setAgentMcpTools(${agentId})`, logger: log },
+  );
   if (!resp.ok) {
     throw new Error(`PUT /agents/${agentId}/mcp-tools -> ${resp.status}`);
   }

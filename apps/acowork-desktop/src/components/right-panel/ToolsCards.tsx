@@ -6,6 +6,7 @@ import { useMcpStore, mcpEnsureKey, type McpEnsureStatus } from "../../stores/mc
 import { getGatewayUrl } from "../../lib/config";
 import { with503Retry } from "../../lib/httpRetry";
 import { log } from "../../lib/logger";
+import { setAgentMcpTools } from "../../lib/toolInventory";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Switch } from "../common/Switch";
 import { ListBox, ListRow, ExpandableRow, Badge, EmptyState } from "../common/list";
@@ -832,16 +833,15 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
     if (!selectedAgentId) return;
     setMcpToolsSaving(true);
     try {
-      await fetch(
-        `${getGatewayUrl()}/api/agents/${selectedAgentId}/mcp-tools`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ servers: next }),
-        },
-      );
+      // The write lives in `lib/toolInventory.ts` — the one place that owns the
+      // agent-layer writes, so this card and the Chat `+` menu cannot drift.
+      await setAgentMcpTools(selectedAgentId, next);
     } catch {
-      // silently ignore network errors; optimistic update is OK
+      // The optimistic flip in `toggleMcpTool` is a lie when the write did not
+      // land: re-read the Runtime's list so the switch snaps back to what is
+      // actually in `agent_mcp_tools.json` instead of showing a setting that
+      // only exists in this component's state.
+      await reloadMcpTools();
     } finally {
       setMcpToolsSaving(false);
     }
