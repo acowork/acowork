@@ -160,8 +160,10 @@ elif [ "$OS" = "linux" ]; then
         echo -e "${GREEN}glibc $GLIBC_VERSION >= 2.38 — modern system${NC}"
         echo -e "${CYAN}Using ORT $ORT_VERSION (compatible)${NC}"
         echo ""
-        echo -e "${GRAY}Tip: Your system supports download-ort, you can also just run:${NC}"
-        echo -e "${GRAY}  cargo build --release -p acowork-embed --features download-ort${NC}"
+        echo -e "${GRAY}Tip: prefer cargo download-ort with the platform EP (matches ort-sys):${NC}"
+        echo -e "${GRAY}  Linux:  cargo build --release -p acowork-embed --features download-ort,cuda${NC}"
+        echo -e "${GRAY}  macOS:  cargo build --release -p acowork-embed --features download-ort,coreml${NC}"
+        echo -e "${GRAY}  (build_core.sh does this by default; this script installs a CPU fallback only)${NC}"
     elif [ "$GLIBC_SCORE" -ge 235 ]; then
         ORT_VERSION="$ORT_VERSION_UBUNTU2204"
         echo -e "${YELLOW}glibc $GLIBC_VERSION < 2.38 — older system (e.g. Ubuntu 22.04)${NC}"

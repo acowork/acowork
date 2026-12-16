@@ -20,6 +20,7 @@ use ort::session::Session;
 use ort::value::Tensor;
 use tokenizers::Tokenizer;
 
+use crate::ep_select::{self, SelectedEp};
 use crate::pool::{apply_pooling, l2_normalize};
 use crate::registry::{OnnxOutputKind, PoolingStrategy};
 
@@ -70,6 +71,8 @@ pub struct EmbeddingModel {
     max_tokens: usize,
     /// Model ID (e.g., "bge-small-zh-v1.5").
     model_id: String,
+    /// Primary ONNX execution provider selected at load time.
+    execution_provider: SelectedEp,
 }
 
 impl EmbeddingModel {
@@ -135,9 +138,14 @@ impl EmbeddingModel {
                 ModelError::Session(format!("Failed to create session builder: {e}"))
             })?;
 
+            let selected_ep = ep_select::apply_execution_providers(&mut builder).map_err(|e| {
+                ModelError::Session(format!("Failed to register execution providers: {e}"))
+            })?;
+
             tracing::info!(
                 attempt,
                 path = %onnx_path.display(),
+                ep = %selected_ep,
                 "Loading ONNX model from file..."
             );
             match builder.commit_from_file(onnx_path) {
@@ -155,6 +163,8 @@ impl EmbeddingModel {
                         max_tokens,
                         pooling = ?pooling,
                         output_kind = ?output_kind,
+                        ep = %selected_ep,
+                        compiled_eps = %ep_select::compiled_ep_summary(),
                         "Loaded ONNX embedding model"
                     );
 
@@ -166,6 +176,7 @@ impl EmbeddingModel {
                         dimension,
                         max_tokens,
                         model_id: model_id.to_string(),
+                        execution_provider: selected_ep,
                     });
                 }
                 Err(e) => {
@@ -430,5 +441,10 @@ impl EmbeddingModel {
     /// Get the max tokens.
     pub fn max_tokens(&self) -> usize {
         self.max_tokens
+    }
+
+    /// Primary ONNX execution provider selected when this model was loaded.
+    pub fn execution_provider(&self) -> SelectedEp {
+        self.execution_provider
     }
 }

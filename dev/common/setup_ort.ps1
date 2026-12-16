@@ -1,15 +1,18 @@
 #!/usr/bin/env pwsh
-# setup_ort.ps1 - Download and configure ONNX Runtime for Windows
+# setup_ort.ps1 - Download and configure ONNX Runtime for Windows (DirectML)
+#
+# Installs a DirectML-capable ORT into .ort/ so embed can use DX12 GPU
+# acceleration on NVIDIA / AMD / Intel without a CUDA toolkit.
 #
 # Usage:
 #   .\dev\common\setup_ort.ps1                       # Auto-detect and install
-#   .\dev\common\setup_ort.ps1 -Version "1.22.0"     # Specific version
+#   .\dev\common\setup_ort.ps1 -Version "1.22.1"     # Specific NuGet version
 #   .\dev\common\setup_ort.ps1 -Reinstall            # Force re-download
-#   .\dev\common\setup_ort.ps1 -NoMirror             # Skip China mirrors, use GitHub directly
+#   .\dev\common\setup_ort.ps1 -NoMirror             # Reserved (NuGet CDN)
 #
 # After running, env vars are set for the current session. To build:
-#   .\dev\common\build_core.ps1              # Auto-detects .ort/ and builds all crates
-#   cargo build -p acowork-embed      # Direct build (env set in this session)
+#   .\dev\common\build_core.ps1
+#   cargo build -p acowork-embed --features directml
 
 param(
     [string] $Version = "",
@@ -22,162 +25,139 @@ $WorkspaceRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "  ONNX Runtime Setup for ACowork.AI (Win)" -ForegroundColor Cyan
+Write-Host "  DirectML-enabled (CPU + DX12 GPU)" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host ""
 
-# ── Defaults ────────────────────────────────────────────────────────────────
-$OrtVersion = if ([string]::IsNullOrEmpty($Version)) { "1.22.0" } else { $Version }
-$OrtPlatform = "win"
-$OrtArch = "x64"
+# Microsoft.ML.OnnxRuntime.DirectML on NuGet — includes DirectMLExecutionProvider.
+# (The plain GitHub onnxruntime-win-x64-*.zip is CPU-only and will never select DirectML.)
+$OrtVersion = if ([string]::IsNullOrEmpty($Version)) { "1.22.1" } else { $Version }
 $OrtLibName = "onnxruntime.dll"
 $OrtLibStatic = "onnxruntime.lib"
+# NuGet DirectML builds expose this symbol; plain GitHub CPU zips do not.
+$OrtMarker = "AppendExecutionProvider_DML"
 
-# ── Paths ───────────────────────────────────────────────────────────────────
 $OrtInstallDir = Join-Path $WorkspaceRoot ".ort"
-$OrtArchiveName = "onnxruntime-${OrtPlatform}-${OrtArch}-${OrtVersion}"
+$OrtArchiveName = "onnxruntime-win-x64-directml-$OrtVersion"
 $OrtExtractedDir = Join-Path $OrtInstallDir $OrtArchiveName
-$OrtGitHubUrl = "https://github.com/microsoft/onnxruntime/releases/download/v${OrtVersion}/${OrtArchiveName}.zip"
+$OrtLibDir = Join-Path $OrtExtractedDir "lib"
+$NugetId = "microsoft.ml.onnxruntime.directml"
+$NugetUrl = "https://api.nuget.org/v3-flatcontainer/$NugetId/$OrtVersion/$NugetId.$OrtVersion.nupkg"
 
-# ── GitHub mirror proxies (China mainland acceleration) ─────────────────────
-# Tries multiple mirrors in order; first successful download wins.
-# Use -NoMirror to skip mirrors and use GitHub directly.
-$MirrorPrefixes = @(
-    "https://ghfast.top/"
-    "https://gh-proxy.com/"
-    "https://mirror.ghproxy.com/"
-    "https://ghproxy.net/"
-)
-
-$OrtUrls = @()
-if (-not $NoMirror) {
-    foreach ($prefix in $MirrorPrefixes) {
-        $OrtUrls += "${prefix}${OrtGitHubUrl}"
-    }
+function Test-OrtDllHasDirectMl([string] $DllPath) {
+    if (-not (Test-Path $DllPath)) { return $false }
+    # Binary contains the EP name when DirectML was compiled into ORT.
+    cmd /c "findstr /M /C:$OrtMarker `"$DllPath`" >NUL 2>&1"
+    return ($LASTEXITCODE -eq 0)
 }
-$OrtUrls += $OrtGitHubUrl
 
-Write-Host "  ORT Version : $OrtVersion" -ForegroundColor Cyan
-Write-Host "  Platform    : $OrtPlatform ($OrtArch)" -ForegroundColor Cyan
+Write-Host "  ORT Version : $OrtVersion (NuGet DirectML)" -ForegroundColor Cyan
 Write-Host "  Install Dir : $OrtExtractedDir" -ForegroundColor Cyan
-Write-Host "  Sources     : $($OrtUrls.Count) (mirrors + GitHub)" -ForegroundColor Cyan
+Write-Host "  Source      : $NugetUrl" -ForegroundColor Cyan
 Write-Host ""
 
-$existingOrtDirs = @()
-if (Test-Path $OrtInstallDir) {
-    $existingOrtDirs = Get-ChildItem -Path $OrtInstallDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "onnxruntime-win-x64-*" }
-}
-foreach ($dir in $existingOrtDirs) {
-    if ($dir.Name -ne $OrtArchiveName) {
-        Write-Host "  Found older/different ORT: $($dir.Name)" -ForegroundColor Yellow
+# Warn about legacy CPU-only installs that silently force CPU EP.
+$legacy = Get-ChildItem -Path $OrtInstallDir -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like "onnxruntime-win-x64-*" -and $_.Name -notlike "*directml*" }
+foreach ($dir in $legacy) {
+    $legacyDll = Join-Path $dir.FullName "lib\$OrtLibName"
+    if ((Test-Path $legacyDll) -and -not (Test-OrtDllHasDirectMl $legacyDll)) {
+        Write-Host "  Legacy CPU-only ORT: $($dir.Name) (will be ignored by build_core)" -ForegroundColor Yellow
     }
 }
 
-# ── Check if already installed ──────────────────────────────────────────────
-$OrtLibPath = Join-Path $OrtExtractedDir "lib\$OrtLibStatic"
-if ((Test-Path $OrtLibPath) -and -not $Reinstall) {
-    Write-Host "  ORT $OrtVersion already installed." -ForegroundColor Green
+$OrtDllPath = Join-Path $OrtLibDir $OrtLibName
+$alreadyOk = (Test-Path $OrtDllPath) -and (Test-OrtDllHasDirectMl $OrtDllPath) -and -not $Reinstall
+
+if ($alreadyOk) {
+    Write-Host "  DirectML ORT $OrtVersion already installed." -ForegroundColor Green
     Write-Host "  Use -Reinstall to force re-download." -ForegroundColor Gray
 } else {
-    # ── Download (with mirror fallback) ─────────────────────────────────────
-    Write-Host "[1/4] Downloading ONNX Runtime $OrtVersion..." -ForegroundColor Yellow
-    Write-Host "  Trying $($OrtUrls.Count) sources..." -ForegroundColor Gray
-
-    $tempZip = Join-Path $env:TEMP "${OrtArchiveName}.zip"
-    $downloadOk = $false
-
-    foreach ($url in $OrtUrls) {
-        Write-Host "  Trying: $($url.Substring(0, [Math]::Min(60, $url.Length)))..." -ForegroundColor Gray
-        try {
-            $progressPreference = 'SilentlyContinue'
-            Invoke-WebRequest -Uri $url -OutFile $tempZip -UseBasicParsing -TimeoutSec 30
-            $progressPreference = 'Continue'
-            if (Test-Path $tempZip) {
-                $fileSize = (Get-Item $tempZip).Length
-                if ($fileSize -gt 1MB) {
-                    Write-Host "  Download OK ($([Math]::Round($fileSize / 1MB)) MB)" -ForegroundColor Green
-                    $downloadOk = $true
-                    break
-                } else {
-                    Write-Host "  File too small ($fileSize bytes), trying next..." -ForegroundColor Yellow
-                    Remove-Item -Path $tempZip -Force -ErrorAction SilentlyContinue
-                }
-            }
-        } catch {
-            Write-Host "  Failed: $($_.Exception.Message)" -ForegroundColor Red
-            Remove-Item -Path $tempZip -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    if (-not $downloadOk) {
-        Write-Host "  All download sources failed." -ForegroundColor Red
-        Write-Host "  Direct URL: $OrtGitHubUrl" -ForegroundColor Red
+    Write-Host "[1/4] Downloading Microsoft.ML.OnnxRuntime.DirectML $OrtVersion..." -ForegroundColor Yellow
+    $tempNupkg = Join-Path $env:TEMP "$OrtArchiveName.nupkg"
+    try {
+        $progressPreference = "SilentlyContinue"
+        Invoke-WebRequest -Uri $NugetUrl -OutFile $tempNupkg -UseBasicParsing -TimeoutSec 120
+        $progressPreference = "Continue"
+    } catch {
+        Write-Host "  Download failed: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "  URL: $NugetUrl" -ForegroundColor Red
         exit 1
     }
+    $fileSize = (Get-Item $tempNupkg).Length
+    if ($fileSize -lt 1MB) {
+        Write-Host "  Download too small ($fileSize bytes)." -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "  Download OK ($([Math]::Round($fileSize / 1MB, 1)) MB)" -ForegroundColor Green
     Write-Host ""
 
-    # ── Extract ──────────────────────────────────────────────────────────────
-    Write-Host "[2/4] Extracting..." -ForegroundColor Yellow
+    Write-Host "[2/4] Extracting win-x64 native libs..." -ForegroundColor Yellow
     if (-not (Test-Path $OrtInstallDir)) {
         New-Item -ItemType Directory -Path $OrtInstallDir -Force | Out-Null
     }
-    if ($Reinstall -and (Test-Path $OrtExtractedDir)) {
+    if (Test-Path $OrtExtractedDir) {
         Remove-Item -Recurse -Force $OrtExtractedDir
     }
+    $stage = Join-Path $env:TEMP "$OrtArchiveName-stage"
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($tempNupkg, $stage)
+    Remove-Item -Path $tempNupkg -Force -ErrorAction SilentlyContinue
 
-    Expand-Archive -Path $tempZip -DestinationPath $OrtInstallDir -Force
-    Remove-Item -Path $tempZip -Force -ErrorAction SilentlyContinue
-
-    if (-not (Test-Path $OrtExtractedDir)) {
-        Write-Host "  Extraction failed. Expected: $OrtExtractedDir" -ForegroundColor Red
+    $native = Join-Path $stage "runtimes\win-x64\native"
+    if (-not (Test-Path (Join-Path $native $OrtLibName))) {
+        Write-Host "  win-x64 onnxruntime.dll not found inside nupkg." -ForegroundColor Red
         exit 1
     }
-    Write-Host "  Extracted to: $OrtExtractedDir" -ForegroundColor Green
+    New-Item -ItemType Directory -Path $OrtLibDir -Force | Out-Null
+    Copy-Item -Path (Join-Path $native "*") -Destination $OrtLibDir -Force
+    Remove-Item -Recurse -Force $stage
+    Write-Host "  Extracted to: $OrtLibDir" -ForegroundColor Green
     Write-Host ""
 
-    # ── Verify ───────────────────────────────────────────────────────────────
-    Write-Host "[3/4] Verifying installation..." -ForegroundColor Yellow
-    $libDir = Join-Path $OrtExtractedDir "lib"
-    if (Test-Path (Join-Path $libDir $OrtLibName)) {
-        Write-Host "  DLL: $OrtLibName" -ForegroundColor Green
+    Write-Host "[3/4] Verifying DirectML EP..." -ForegroundColor Yellow
+    if (-not (Test-Path $OrtDllPath)) {
+        Write-Host "  Missing $OrtLibName" -ForegroundColor Red
+        exit 1
     }
-    if (Test-Path (Join-Path $libDir $OrtLibStatic)) {
+    if (-not (Test-OrtDllHasDirectMl $OrtDllPath)) {
+        Write-Host "  $OrtLibName does not contain $OrtMarker" -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "  DLL: $OrtLibName ($([Math]::Round((Get-Item $OrtDllPath).Length / 1MB, 1)) MB)" -ForegroundColor Green
+    if (Test-Path (Join-Path $OrtLibDir $OrtLibStatic)) {
         Write-Host "  Lib: $OrtLibStatic" -ForegroundColor Green
     }
+    Write-Host "  DirectML EP: present" -ForegroundColor Green
     Write-Host ""
 
-    # ── Clean cache ──────────────────────────────────────────────────────────
     Write-Host "[4/4] Cleaning cached ORT downloads..." -ForegroundColor Yellow
     $ortCache = Join-Path $env:USERPROFILE ".cache\ort.pyke.io"
     if (Test-Path $ortCache) {
         Remove-Item -Recurse -Force $ortCache
         Write-Host "  Removed $ortCache" -ForegroundColor Green
     } else {
-        Write-Host "  No cache to clean." -ForegroundColor Gray
+        Write-Host "  No pyke cache to clean." -ForegroundColor Gray
     }
     Write-Host ""
 }
 
 # ── Set environment variables ───────────────────────────────────────────────
-$OrtLibLocation = Join-Path $OrtExtractedDir "lib"
-$OrtDylibPath = Join-Path $OrtLibLocation $OrtLibName
-$env:ORT_LIB_LOCATION = $OrtLibLocation
-$env:ORT_DYLIB_PATH = $OrtDylibPath
+$env:ORT_LIB_LOCATION = $OrtLibDir
+$env:ORT_DYLIB_PATH = $OrtDllPath
+$env:ORT_PREFER_DYNAMIC_LINK = "1"
 
-# ── Summary ─────────────────────────────────────────────────────────────────
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "  Setup Complete" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "  ORT Version : $OrtVersion" -ForegroundColor White
+Write-Host "  ORT Version : $OrtVersion (DirectML)" -ForegroundColor White
 Write-Host "  Install Dir : $OrtExtractedDir" -ForegroundColor White
-Write-Host "  Library     : $OrtLibLocation" -ForegroundColor White
+Write-Host "  Library     : $OrtLibDir" -ForegroundColor White
 Write-Host ""
 Write-Host "Next steps:" -ForegroundColor Yellow
-Write-Host ""
-Write-Host "  Build & Run (recommended):" -ForegroundColor White
-Write-Host "    .\dev\common\build_core.ps1" -ForegroundColor Cyan
-Write-Host ""
-Write-Host "  Build Embed only (env already set in this session):" -ForegroundColor White
-Write-Host "    cd core" -ForegroundColor Cyan
-Write-Host "    cargo build --release -p acowork-embed" -ForegroundColor Cyan
+Write-Host "  .\dev\common\build_core.ps1" -ForegroundColor Cyan
+Write-Host "  # or: cargo build -p acowork-embed --features directml" -ForegroundColor Gray
 Write-Host ""

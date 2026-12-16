@@ -22,15 +22,15 @@ default = []
 # On older Linux, omit this feature and set ORT_LIB_LOCATION / ORT_DYLIB_PATH instead.
 download-ort = ["ort/download-binaries", "ort/tls-rustls"]
 
-# GPU acceleration features (mutually exclusive, platform-specific).
-# Only enable ONE at a time. CPU inference is used when none is enabled.
+# GPU / accelerator execution providers. Combinable — runtime picks the best
+# available EP (CUDA → DirectML → CoreML → CPU) via `ep_select`. Soft-fails so
+# a missing CUDA toolkit never prevents startup. Override with ACOWORK_EMBED_EP.
 #
-# Windows:
-#   cargo build --release -p acowork-embed --features download-ort,directml
-# Linux (modern, glibc 2.38+):
-#   cargo build --release -p acowork-embed --features download-ort,cuda
-# macOS:
-#   cargo build --release -p acowork-embed --features download-ort,coreml
+# Platform defaults (see dev/ort_env.js, build_core.sh / build_core.ps1):
+#   Windows:       download-ort,directml  (+cuda when CUDA toolkit detected)
+#   Linux:         download-ort,cuda      (soft-fails to CPU if no driver)
+#   macOS arm64:   download-ort,coreml
+#   macOS Intel:   download-ort           (CPU)
 directml = ["ort/directml"]
 cuda = ["ort/cuda"]
 coreml = ["ort/coreml"]

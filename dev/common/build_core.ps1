@@ -447,73 +447,91 @@ Write-Host ""
 $step++
 Write-Host "[$step/$totalSteps] Building Embedding Runtime ($Profile mode)..." -ForegroundColor Yellow
 
-# Probe .ort/onnxruntime-win-x64-*/lib for onnxruntime.dll and set the ORT_*
-# environment variables on success. Function form because it must run twice
-# in the missing-ORT path: once before the setup_ort prompt and once after
-# (setup_ort.ps1 runs in-process so its $env: assignments do persist, but
-# the re-probe also covers its "already installed, skipped download" branch
-# and mirrors the build_core.sh structure).
+# Probe .ort for a *DirectML-capable* onnxruntime.dll. CPU-only Microsoft zips
+# (legacy onnxruntime-win-x64-1.22.0) are skipped — they force CPU EP at runtime.
+function Test-OrtDllHasDirectMl([string] $DllPath) {
+    if (-not (Test-Path $DllPath)) { return $false }
+    cmd /c "findstr /M /C:AppendExecutionProvider_DML `"$DllPath`" >NUL 2>&1"
+    return ($LASTEXITCODE -eq 0)
+}
+
 function Find-OrtLocal {
     $ortDir = Join-Path $WorkspaceRoot ".ort"
     $ortEntries = @()
     if (Test-Path $ortDir) {
-        $ortEntries = Get-ChildItem -Path $ortDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "onnxruntime-win-x64-*" } | Sort-Object Name -Descending
+        $ortEntries = Get-ChildItem -Path $ortDir -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like "onnxruntime-win-x64*" } |
+            Sort-Object @{ Expression = { if ($_.Name -like "*directml*") { 0 } else { 1 } } }, Name -Descending
     }
-    $preferredOrt = $ortEntries | Where-Object { $_.Name -eq "onnxruntime-win-x64-1.22.0" } | Select-Object -First 1
-    if (-not $preferredOrt) {
-        $preferredOrt = $ortEntries | Select-Object -First 1
-    }
-    if ($preferredOrt) {
-        $libDir = Join-Path $preferredOrt.FullName "lib"
+    foreach ($entry in $ortEntries) {
+        $libDir = Join-Path $entry.FullName "lib"
         $dllPath = Join-Path $libDir "onnxruntime.dll"
-        if (Test-Path $dllPath) {
-            $env:ORT_LIB_LOCATION = $libDir
-            $env:ORT_DYLIB_PATH = $dllPath
-            Write-Host "  Using local ORT: $libDir" -ForegroundColor Green
-            return $true
+        if (-not (Test-Path $dllPath)) { continue }
+        if (-not (Test-OrtDllHasDirectMl $dllPath)) {
+            Write-Host "  Skipping CPU-only ORT: $($entry.Name)" -ForegroundColor Yellow
+            continue
         }
+        $env:ORT_LIB_LOCATION = $libDir
+        $env:ORT_DYLIB_PATH = $dllPath
+        $env:ORT_PREFER_DYNAMIC_LINK = "1"
+        Write-Host "  Using DirectML ORT: $libDir" -ForegroundColor Green
+        return $true
     }
     return $false
 }
 
-[void](Find-OrtLocal)
+# EP feature matrix (runtime soft-fails; see acowork-embed::ep_select):
+#   Windows always → directml; +cuda when CUDA toolkit is present.
+function Get-EmbedEpFeatures {
+    $feats = @("directml")
+    $hasCuda = $false
+    if ($env:ACOWORK_EMBED_CUDA -eq "1") { $hasCuda = $true }
+    elseif ($env:CUDA_PATH -or $env:CUDA_HOME) { $hasCuda = $true }
+    else {
+        try {
+            $null = Get-Command nvcc -ErrorAction Stop
+            $hasCuda = $true
+        } catch { }
+    }
+    if ($hasCuda) {
+        $feats += "cuda"
+        Write-Host "  CUDA toolkit detected → enabling cuda+directml EPs" -ForegroundColor Gray
+    } else {
+        Write-Host "  Enabling directml EP (DX12)" -ForegroundColor Gray
+    }
+    return ($feats -join ",")
+}
 
-if (-not $env:ORT_LIB_LOCATION) {
-    # Offer to run setup_ort.ps1 in-place. Guard: only prompt when stdin is a
-    # real terminal — CI / piped stdin keeps the historical hard-exit
-    # behavior and must never block on input.
+$haveLocalOrt = Find-OrtLocal
+if (-not $haveLocalOrt) {
+    # Offer DirectML setup_ort.ps1, else fall through to download-ort,directml.
     if (-not [Console]::IsInputRedirected) {
-        $reply = Read-Host "  Run .\dev\common\setup_ort.ps1 now? [Y/n]"
+        $reply = Read-Host "  No DirectML ORT in .ort/. Run .\dev\common\setup_ort.ps1 now? [Y/n]"
         if ([string]::IsNullOrEmpty($reply) -or $reply -match '^[yY]') {
             Write-Host "  Running setup_ort.ps1 ..." -ForegroundColor Cyan
-            # NB: a child script's `exit 1` does NOT raise a terminating error,
-            # so try/catch cannot see it — even with $ErrorActionPreference=Stop.
-            # Failure must be read from $LASTEXITCODE instead.
             & (Join-Path $PSScriptRoot "setup_ort.ps1")
             if ($LASTEXITCODE -eq 0) {
-                [void](Find-OrtLocal)
+                $haveLocalOrt = Find-OrtLocal
             } else {
-                Write-Host "  setup_ort.ps1 failed (exit $LASTEXITCODE). Check network/mirror, or run it manually." -ForegroundColor Red
+                Write-Host "  setup_ort.ps1 failed (exit $LASTEXITCODE); will use download-ort." -ForegroundColor Yellow
             }
         } else {
-            Write-Host "  Skipped setup_ort.ps1." -ForegroundColor Gray
+            Write-Host "  Skipped setup_ort.ps1; will use download-ort,directml." -ForegroundColor Gray
         }
     }
 }
-if (-not $env:ORT_LIB_LOCATION) {
-    Write-Host "  ONNX Runtime not found. Run .\dev\common\setup_ort.ps1 first." -ForegroundColor Red
-    if ($Profile -eq "release") {
-        Write-Host "  Alternative: cargo build --release -p acowork-embed --features download-ort" -ForegroundColor Red
-    } else {
-        Write-Host "  Alternative: cargo build -p acowork-embed --features download-ort" -ForegroundColor Red
-    }
-    exit 1
-}
 
 try {
+    $embedEpFeatures = Get-EmbedEpFeatures
+    if (-not $haveLocalOrt) {
+        $embedEpFeatures = "download-ort,$embedEpFeatures"
+        Write-Host "  Fetching DirectML ORT via cargo download-ort" -ForegroundColor Gray
+        Remove-Item Env:ORT_LIB_LOCATION -ErrorAction SilentlyContinue
+        Remove-Item Env:ORT_DYLIB_PATH -ErrorAction SilentlyContinue
+    }
     $cargoArgs = @("build")
     if ($Profile -eq "release") { $cargoArgs += "--release" }
-    $cargoArgs += @("-p", "acowork-embed")
+    $cargoArgs += @("-p", "acowork-embed", "--features", $embedEpFeatures)
     & cmd /c "cargo $($cargoArgs -join ' ')" 2>&1 | ForEach-Object {
         if ($_ -match "error" -or $_ -match "Compiling") {
             Write-Host "  $_" -ForegroundColor Gray
@@ -522,7 +540,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
-    Write-Host "  Embedding Runtime build completed." -ForegroundColor Green
+    Write-Host "  Embedding Runtime build completed (features: $embedEpFeatures)." -ForegroundColor Green
 } catch {
     Write-Host "  Embedding Runtime build failed: $_" -ForegroundColor Red
     exit 1

@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod download;
+pub mod ep_select;
 pub mod event_bus;
 pub mod model;
 pub mod pool;

@@ -147,6 +147,10 @@ pub struct ErrorDetail {
 pub struct HealthResponse {
     pub status: String,
     pub model: Option<ModelStatusInfo>,
+    /// Compile-time EP features linked into this binary (`cuda+directml`, …).
+    pub compiled_eps: String,
+    /// Primary EP used by the loaded model, if any.
+    pub execution_provider: Option<String>,
 }
 
 /// Model status in health check.
@@ -155,6 +159,7 @@ pub struct ModelStatusInfo {
     pub id: String,
     pub dimension: usize,
     pub pooling: String,
+    pub execution_provider: String,
 }
 
 /// Model list response (OpenAI-compatible format).
@@ -390,6 +395,9 @@ pub async fn list_models(State(state): State<Arc<AppState>>) -> impl IntoRespons
 pub async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let registry = state.registry().await;
     let model_guard = state.model.read().await;
+    let execution_provider = model_guard
+        .as_ref()
+        .map(|m| m.execution_provider().as_str().to_string());
     let model_info = model_guard.as_ref().map(|m| ModelStatusInfo {
         id: m.model_id().to_string(),
         dimension: m.dimension(),
@@ -400,6 +408,7 @@ pub async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoRespon
                 .map(|e| &e.pooling_strategy)
                 .unwrap_or(&crate::registry::PoolingStrategy::Cls)
         ),
+        execution_provider: m.execution_provider().as_str().to_string(),
     });
 
     let status = if model_guard.is_some() {
@@ -412,6 +421,8 @@ pub async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoRespon
     Json(HealthResponse {
         status: status.to_string(),
         model: model_info,
+        compiled_eps: crate::ep_select::compiled_ep_summary(),
+        execution_provider,
     })
     .into_response()
 }
@@ -753,6 +764,7 @@ pub async fn model_status(
             id: m.model_id().to_string(),
             dimension: m.dimension(),
             pooling: format!("{:?}", entry.pooling_strategy),
+            execution_provider: m.execution_provider().as_str().to_string(),
         })
     } else {
         None

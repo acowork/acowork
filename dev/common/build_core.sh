@@ -12,8 +12,9 @@
 #   --remote                 With --start: bind Gateway to 0.0.0.0 and advertise
 #                            the detected LAN IP. Implies --start.
 #   --skip-embed             Skip building the embedding runtime
-#   --cpu                    macOS only: build Embed with CPU-only ONNX Runtime
-#                            (default on Apple Silicon is download-ort,coreml)
+#   --cpu                    Disable GPU EPs for Embed (no CoreML / no CUDA).
+#                            Defaults: macOS arm64 → CoreML; Linux → CUDA;
+#                            Windows → DirectML (see build_core.ps1)
 #   --install-deps           macOS only: check build tools and install missing
 #                            pkg-config / cmake via Homebrew (opt-in: installs
 #                            system packages)
@@ -62,7 +63,7 @@ START_GATEWAY=true
 STOP_GATEWAY=false
 SKIP_EMBED=false
 NETWORK_MODE="default"   # default|local|remote
-USE_GPU=true             # macOS/Apple Silicon: auto-enable CoreML (--cpu to opt out)
+USE_GPU=true             # platform defaults: CoreML / CUDA / DirectML (--cpu to opt out)
 INSTALL_DEPS=false       # --install-deps: macOS Homebrew dependency setup
 CARGO_MIRROR=false       # --mirror: configure USTC cargo mirror
 for arg in "$@"; do
@@ -96,8 +97,9 @@ Options:
   --remote          With --start: bind Gateway to 0.0.0.0 (LAN-reachable) and
                     advertise the detected LAN IP. Implies --start.
   --skip-embed      Skip the embedding runtime build
-  --cpu             macOS only: CPU-only ONNX Runtime (no CoreML acceleration;
-                    default on Apple Silicon is download-ort,coreml)
+  --cpu             CPU-only ONNX Runtime (skip CoreML / CUDA EP features).
+                    Default: CoreML on Apple Silicon; CUDA on Linux;
+                    DirectML on Windows (build_core.ps1).
   --install-deps    macOS only: verify Homebrew and install missing
                     pkg-config / cmake. Opt-in because it installs packages.
   --mirror          Configure the USTC cargo mirror in ~/.cargo/config.toml
@@ -490,94 +492,41 @@ if [ "$SKIP_EMBED" = "true" ]; then
 else
     echo -e "${YELLOW}[3.5/8] Building Embedding Runtime ($PROFILE mode)...${NC}"
 
-    # macOS fast path (formerly build_macos.sh): when no ORT is pre-installed,
-    # let cargo download it via the download-ort feature (no slow setup_ort.sh
-    # GitHub fetch), with CoreML acceleration on Apple Silicon unless --cpu.
-    # An explicit ORT_LIB_LOCATION always wins and falls through to the
-    # generic .ort/ path below.
-    MACOS_EMBED_DONE=false
-    if [ "$OS" = "macos" ] && [ -z "$ORT_LIB_LOCATION" ]; then
-        EMBED_FEATURES="download-ort"
-        if [ "$USE_GPU" = "true" ] && [ "$(uname -m)" = "arm64" ]; then
-            EMBED_FEATURES="download-ort,coreml"
-            echo -e "${GRAY}  Apple Silicon: CoreML acceleration enabled${NC}"
-        else
-            echo -e "${GRAY}  CPU-only ONNX Runtime${NC}"
+    # Platform defaults via cargo download-ort (pyke packages include the EP):
+    #   macOS arm64 → download-ort,coreml
+    #   Linux       → download-ort,cuda   (soft-fails to CPU if no driver)
+    #   --cpu       → download-ort only
+    # Explicit ORT_LIB_LOCATION still wins (must contain the matching EP).
+    pick_embed_features() {
+        if [ "$USE_GPU" != "true" ]; then
+            echo -e "${GRAY}  CPU-only ONNX Runtime (--cpu)${NC}" >&2
+            echo "download-ort"
+            return
         fi
-        if [ "$PROFILE" = "release" ]; then
-            cargo_args=(cargo build --release -p acowork-embed --features "$EMBED_FEATURES")
-        else
-            cargo_args=(cargo build -p acowork-embed --features "$EMBED_FEATURES")
+        if [ "$OS" = "macos" ] && [ "$(uname -m)" = "arm64" ]; then
+            echo -e "${GRAY}  Apple Silicon: CoreML acceleration enabled${NC}" >&2
+            echo "download-ort,coreml"
+            return
         fi
-        if "${cargo_args[@]}" 2>&1 | tee /tmp/embed_build.log; then
-            if grep -q "error\[" /tmp/embed_build.log 2>/dev/null; then
-                echo -e "${RED}  Embedding Runtime build failed with errors.${NC}"
-                exit 1
-            fi
-            echo -e "${GREEN}  Embedding Runtime build completed.${NC}"
-        else
-            echo -e "${RED}  Embedding Runtime build failed.${NC}"
-            exit 1
+        if [ "$OS" = "linux" ] || [ "$OS" = "unknown" ]; then
+            echo -e "${GRAY}  Linux: CUDA EP enabled (runtime soft-fails to CPU if unavailable)${NC}" >&2
+            echo "download-ort,cuda"
+            return
         fi
-        # Sync the downloaded ORT into .ort/ so downstream scripts (ort_env.js,
-        # package_desktop_macos.sh, later build_core.sh runs) find it. The
-        # directory name follows the actual arch -- the old build_macos.sh
-        # hardcoded aarch64 even on Intel Macs.
-        if [ "$(uname -m)" = "arm64" ]; then ORT_ARCH="aarch64"; else ORT_ARCH="x64"; fi
-        ORT_TARGET_DIR="$WORKSPACE_ROOT/.ort/onnxruntime-osx-$ORT_ARCH-latest/lib"
-        FOUND_LIB=$(find "$HOME/.cargo/registry/cache" -maxdepth 6 -name "libonnxruntime.dylib" -type f 2>/dev/null | head -1)
-        if [ -n "$FOUND_LIB" ]; then
-            mkdir -p "$ORT_TARGET_DIR"
-            cp "$FOUND_LIB" "$ORT_TARGET_DIR/"
-            echo -e "${GREEN}  ✓ Synced ONNX Runtime to $ORT_TARGET_DIR${NC}"
-        else
-            echo -e "${YELLOW}  ⚠ libonnxruntime.dylib not found in Cargo cache (statically linked into the binary) -- .ort/ not populated.${NC}"
-        fi
-        MACOS_EMBED_DONE=true
-    fi
+        # Intel Mac / other → CPU package
+        echo -e "${GRAY}  CPU-only ONNX Runtime${NC}" >&2
+        echo "download-ort"
+    }
 
-    if [ "$MACOS_EMBED_DONE" = "false" ]; then
-
-    # Auto-detect local ONNX Runtime install under .ort/
-    if [ -z "$ORT_LIB_LOCATION" ]; then
-        detect_ort_local || true
-    fi
-    
-    if [ -z "$ORT_LIB_LOCATION" ]; then
-        # Offer to run setup_ort.sh in-place. Guards:
-        #   - `[ -t 0 ]`: only prompt with a real terminal. CI / piped stdin
-        #     keeps the historical hard-exit behavior (never block on input).
-        #   - OS check: setup_ort.sh disclaims Windows (Git Bash/WSL) in its
-        #     own header, so there we point to the PowerShell path instead.
-        if [ -t 0 ] && [ "$OS" != "windows" ]; then
-            read -r -p "  Run ./dev/common/setup_ort.sh now? [Y/n] " ort_reply || ort_reply="n"
-            case "$ort_reply" in
-                ""|y|Y|yes|YES|Yes)
-                    echo -e "${CYAN}  Running setup_ort.sh ...${NC}"
-                    if bash "$SCRIPT_DIR/setup_ort.sh"; then
-                        # setup_ort's exports do not cross the process
-                        # boundary; re-probe .ort/ to pick up the install.
-                        detect_ort_local || true
-                    else
-                        echo -e "${RED}  setup_ort.sh failed. Check network/mirror, or run it manually.${NC}"
-                    fi
-                    ;;
-                *)
-                    echo -e "${GRAY}  Skipped setup_ort.sh.${NC}"
-                    ;;
-            esac
-        elif [ "$OS" = "windows" ]; then
-            echo -e "${YELLOW}  On Windows use .\\dev\\common\\build_core.ps1 (setup_ort.sh is not supported under Git Bash/WSL).${NC}"
-        fi
-    fi
-    if [ -z "$ORT_LIB_LOCATION" ]; then
-        echo -e "${RED}  ONNX Runtime not found. Run ./dev/common/setup_ort.sh first.${NC}"
-        if [ "$PROFILE" = "release" ]; then
-            echo -e "${RED}  Alternative: cargo build --release -p acowork-embed --features download-ort${NC}"
-        else
-            echo -e "${RED}  Alternative: cargo build -p acowork-embed --features download-ort${NC}"
-        fi
-        exit 1
+    EMBED_FEATURES="$(pick_embed_features)"
+    # When the caller already exported a usable ORT_LIB_LOCATION, keep EP
+    # features but drop download-ort so we link the local dylib/so.
+    if [ -n "$ORT_LIB_LOCATION" ]; then
+        case "$EMBED_FEATURES" in
+            download-ort,*) EMBED_FEATURES="${EMBED_FEATURES#download-ort,}" ;;
+            download-ort)   EMBED_FEATURES="" ;;
+        esac
+        echo -e "${GRAY}  Using ORT_LIB_LOCATION=$ORT_LIB_LOCATION${NC}"
     fi
 
     if [ "$PROFILE" = "release" ]; then
@@ -585,18 +534,50 @@ else
     else
         cargo_args=(cargo build -p acowork-embed)
     fi
+    if [ -n "$EMBED_FEATURES" ]; then
+        cargo_args+=(--features "$EMBED_FEATURES")
+    fi
     if "${cargo_args[@]}" 2>&1 | tee /tmp/embed_build.log; then
         if grep -q "error\[" /tmp/embed_build.log 2>/dev/null; then
             echo -e "${RED}  Embedding Runtime build failed with errors.${NC}"
             exit 1
         fi
-        echo -e "${GREEN}  Embedding Runtime build completed.${NC}"
+        echo -e "${GREEN}  Embedding Runtime build completed (features: ${EMBED_FEATURES:-none}).${NC}"
     else
         echo -e "${RED}  Embedding Runtime build failed.${NC}"
         exit 1
     fi
 
-    fi # end MACOS_EMBED_DONE check (generic .ort/ path: Linux + explicit ORT_LIB_LOCATION)
+    # Sync downloaded ORT into .ort/ for ort_env.js / packaging.
+    if [ -z "$ORT_LIB_LOCATION" ]; then
+        if [ "$OS" = "macos" ]; then
+            if [ "$(uname -m)" = "arm64" ]; then ORT_ARCH="aarch64"; else ORT_ARCH="x64"; fi
+            if echo "$EMBED_FEATURES" | grep -q coreml; then
+                ORT_TARGET_DIR="$WORKSPACE_ROOT/.ort/onnxruntime-osx-$ORT_ARCH-coreml/lib"
+            else
+                ORT_TARGET_DIR="$WORKSPACE_ROOT/.ort/onnxruntime-osx-$ORT_ARCH-latest/lib"
+            fi
+            FOUND_LIB=$(find "$HOME/.cargo/registry/cache" -maxdepth 6 -name "libonnxruntime.dylib" -type f 2>/dev/null | head -1)
+            if [ -n "$FOUND_LIB" ]; then
+                mkdir -p "$ORT_TARGET_DIR"
+                cp "$FOUND_LIB" "$ORT_TARGET_DIR/"
+                echo -e "${GREEN}  ✓ Synced ONNX Runtime to $ORT_TARGET_DIR${NC}"
+            fi
+        elif [ "$OS" = "linux" ]; then
+            if [ "$(uname -m)" = "aarch64" ]; then ORT_ARCH="aarch64"; else ORT_ARCH="x64"; fi
+            if echo "$EMBED_FEATURES" | grep -q cuda; then
+                ORT_TARGET_DIR="$WORKSPACE_ROOT/.ort/onnxruntime-linux-$ORT_ARCH-cuda/lib"
+            else
+                ORT_TARGET_DIR="$WORKSPACE_ROOT/.ort/onnxruntime-linux-$ORT_ARCH-latest/lib"
+            fi
+            FOUND_LIB=$(find "$HOME/.cargo/registry/cache" -maxdepth 6 -name "libonnxruntime.so*" -type f 2>/dev/null | head -1)
+            if [ -n "$FOUND_LIB" ]; then
+                mkdir -p "$ORT_TARGET_DIR"
+                cp -a "$(dirname "$FOUND_LIB")"/. "$ORT_TARGET_DIR/" 2>/dev/null || cp "$FOUND_LIB" "$ORT_TARGET_DIR/"
+                echo -e "${GREEN}  ✓ Synced ONNX Runtime to $ORT_TARGET_DIR${NC}"
+            fi
+        fi
+    fi
 fi # end SKIP_EMBED check
 rm -f /tmp/embed_build.log
 echo ""
