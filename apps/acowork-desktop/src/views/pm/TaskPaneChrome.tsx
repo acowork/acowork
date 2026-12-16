@@ -17,6 +17,7 @@ import {
 } from "../../components/common/sidebarCountBadge";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { CapsuleSegmented } from "../../components/common/CapsuleSegmented";
 import type { PmViewMode } from "../../lib/pm-view-settings";
 
 /**
@@ -106,32 +107,20 @@ export function TaskViewSwitch({
 }) {
   const { t } = useTranslation();
   return (
-    <div
-      role="group"
-      aria-label={t("pm.view.ariaLabel")}
-      className="mr-1 inline-flex items-center rounded-full bg-black/5 p-0.5 dark:bg-white/8"
-    >
-      {VIEW_OPTIONS.map((opt) => {
-        const active = view === opt.key;
-        return (
-          <button
-            key={opt.key}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(opt.key)}
-            title={t(opt.hintKey)}
-            className={cn(
-              "flex h-6 items-center gap-1 rounded-full px-2.5 text-11 font-semibold transition-colors",
-              active
-                ? "bg-panel-block text-text-primary shadow-sm"
-                : "text-text-tertiary hover:text-text-secondary",
-            )}
-          >
-            {opt.icon}
-            {t(opt.labelKey)}
-          </button>
-        );
-      })}
-    </div>
+    <CapsuleSegmented
+      items={VIEW_OPTIONS.map((opt) => ({
+        key: opt.key,
+        label: t(opt.labelKey),
+        icon: opt.icon,
+        title: t(opt.hintKey),
+      }))}
+      value={view}
+      onChange={onChange}
+      ariaLabel={t("pm.view.ariaLabel")}
+      // 视图形态开关：语义上是「按下哪个形态」，不是切换下方内容。
+      semantics="toggle"
+      size="sm"
+      className="mr-1"
+    />
   );
 }

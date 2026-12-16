@@ -33,12 +33,18 @@ import type { Ace, AclRole, PermissionsView } from "../../lib/doc-types";
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import { ErrorBox } from "../../components/common/ErrorBox";
 import { Dropdown } from "../../components/common/Dropdown";
+import { CapsuleSegmented } from "../../components/common/CapsuleSegmented";
 import { showToast } from "../../components/common/ToastProvider";
-import { listRowHover } from "../../lib/ui-styles";
+import { listRowHover, segmentedOptionCn } from "../../lib/ui-styles";
 import { useInviteCandidates } from "../pm/pmMembers";
 
 /** ACL 编辑器的三态草稿（与服务端 acl.set 的 None / [] / 名单对应） */
 type AclMode = "inherit" | "private" | "custom";
+
+/** 三态的展示顺序；文案在组件内按语言投影。 */
+const ACL_MODES = ["inherit", "private", "custom"] as const;
+/** 单个主体的两种授权角色，同一颗胶囊里的两个选项。 */
+const ACL_ROLES = ["view", "edit"] as const;
 
 interface DocPermissionsCardProps {
   kind: PermissionKind;
@@ -298,6 +304,12 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
     setRoles((prev) => ({ ...prev, [principal]: role }));
   };
 
+  // 胶囊选项（label 随语言变，选项表跟着 t 走）。
+  const modeItems = useMemo(
+    () => ACL_MODES.map((m) => ({ key: m, label: t(`doc.permissions.mode_${m}`) })),
+    [t],
+  );
+
   // 生效态一句话摘要（继承模式下说明实际来源）
   let effectiveSummary: string;
   if (!perms) {
@@ -369,28 +381,17 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
             </div>
           )}
 
-          {/* 三态选择；不可管理时只呈现当前值 */}
-          <div className="flex gap-1" role="radiogroup" aria-label={t("doc.permissions.title")}>
-            {(["inherit", "private", "custom"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                role="radio"
-                aria-checked={mode === m}
-                disabled={!canManage}
-                onClick={() => selectMode(m)}
-                className={cn(
-                  "flex-1 rounded-md px-2 py-1 text-11 font-medium transition-colors",
-                  mode === m
-                    ? "bg-accent-strong text-white"
-                    : "bg-surface text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
-                  !canManage && "cursor-not-allowed opacity-60 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
-                )}
-              >
-                {t(`doc.permissions.mode_${m}`)}
-              </button>
-            ))}
-          </div>
+          {/* 三态选择；不可管理时只呈现当前值（整组禁用，仍是同一颗胶囊） */}
+          <CapsuleSegmented
+            items={modeItems}
+            value={mode}
+            onChange={selectMode}
+            ariaLabel={t("doc.permissions.title")}
+            semantics="radio"
+            size="sm"
+            disabled={!canManage}
+            grow
+          />
 
           {mode === "custom" && (
             <div className="dialog-radius rounded-md border border-border-divider">
@@ -439,26 +440,31 @@ export function DocPermissionsCard({ kind, id, name }: DocPermissionsCardProps) 
                           </span>
                         )}
                         {granted && mode === "custom" && canManage && !isCreator && (
-                          <span className="ml-auto flex shrink-0 gap-0.5">
-                            {(["view", "edit"] as const).map((r) => (
-                              <button
-                                key={r}
-                                type="button"
-                                onClick={() => setRole(principal, r)}
-                                className={cn(
-                                  "rounded px-1.5 py-0.5 text-10 font-medium",
-                                  role === r
-                                    ? "bg-accent-strong text-white"
-                                    : "bg-surface text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
-                                )}
-                              >
-                                {t(`doc.permissions.role_${r}`)}
-                              </button>
-                            ))}
+                          <span className="ml-auto shrink-0">
+                            {/* 行内授权角色：同一颗胶囊的两种状态，不另起
+                                两个实心按钮（与三态选择器同一种外观）。 */}
+                            <CapsuleSegmented
+                              items={ACL_ROLES.map((r) => ({
+                                key: r,
+                                label: t(`doc.permissions.role_${r}`),
+                              }))}
+                              value={role}
+                              onChange={(r) => setRole(principal, r)}
+                              ariaLabel={nameOf(principal)}
+                              semantics="radio"
+                              size="xs"
+                            />
                           </span>
                         )}
                         {isCreator && granted && (
-                          <span className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-10 font-medium bg-accent-strong text-white">
+                          // 创建者的角色不可改：一颗静态胶囊（无轨道、无 hover），
+                          // 不再用实心强调色的按钮外观冒充可点。
+                          <span
+                            className={cn(
+                              segmentedOptionCn("xs"),
+                              "ml-auto bg-black/5 text-text-tertiary dark:bg-white/8",
+                            )}
+                          >
                             {t("doc.permissions.role_edit")}
                           </span>
                         )}

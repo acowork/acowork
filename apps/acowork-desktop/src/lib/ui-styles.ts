@@ -334,6 +334,56 @@ export const listRowSelectedInset =
 export const cardSurface =
   "overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]";
 
+// ── Capsule segmented control ────────────────────────────────────────
+/**
+ * The ONE capsule segmented control (`components/common/CapsuleSegmented`):
+ * a translucent capsule TRACK that holds 2–3 options, the current one raised
+ * as a solid pill inside it. The reference reading is the right rail's
+ * Workspace | Doc library switcher — an outer track, inner pills, never two
+ * accent-filled buttons side by side.
+ *
+ * Why a shared vocabulary: the same control had been hand-rolled five times
+ * (right-rail tabs, workspace/doc source, PM board/list, workflow edit/run,
+ * doc ACL modes) in two different shapes — one family drew the selection as
+ * a white pill in a track, the other as a solid accent button with no track,
+ * so the same gesture looked like two different widgets depending on which
+ * panel the user was in. The token below is the track side of that family.
+ *
+ * Sizes carry the density only; everything else is shared so a new site
+ * cannot invent a sixth look.
+ */
+export const SEGMENTED_TRACK_CN =
+  "inline-flex items-center rounded-full bg-black/5 p-0.5 dark:bg-white/8";
+
+/** Density variants — `xs` for a control living inside a list row. */
+export type SegmentedSize = "xs" | "sm" | "md";
+
+export const SEGMENTED_SIZE_CN: Record<SegmentedSize, string> = {
+  xs: "h-5 gap-0.5 px-2 text-10",
+  sm: "h-6 gap-1 px-2.5 text-11",
+  md: "h-7 gap-1 px-3 text-xs",
+};
+
+/** The raised pill = the current option. */
+export const SEGMENTED_OPTION_ACTIVE_CN =
+  "bg-panel-block text-text-primary shadow-sm";
+
+/** An option that is not current: plain text on the track. */
+export const SEGMENTED_OPTION_IDLE_CN =
+  "text-text-tertiary hover:text-text-secondary";
+
+/**
+ * Option geometry, composed with the active/idle tokens above. `grow` lets
+ * the options share the track's width (the ACL mode selector fills its card
+ * at three equal thirds; a header switch hugs its labels instead).
+ */
+export function segmentedOptionCn(
+  size: SegmentedSize = "sm",
+  grow = false,
+): string {
+  return `inline-flex items-center justify-center rounded-full font-semibold leading-none transition-colors ${SEGMENTED_SIZE_CN[size]}${grow ? " flex-1" : " shrink-0"}`;
+}
+
 // ── Large-avatar entity row ─────────────────────────────────────────
 /**
  * The ONE geometry for a sidebar list of *entities* — bots, users,

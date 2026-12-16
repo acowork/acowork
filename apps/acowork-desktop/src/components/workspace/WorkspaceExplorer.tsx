@@ -20,6 +20,7 @@ import { cn } from "../../lib/utils";
 import { listRowHover, listRowSelected } from "../../lib/ui-styles";
 import { log } from "../../lib/logger";
 import { useToast } from "../common/ToastProvider";
+import { CapsuleSegmented } from "../common/CapsuleSegmented";
 import { isWorkspacePreviewable } from "../editor/filePreview";
 import { ensureCraftThenOpen } from "../../lib/craftOpenGate";
 import { GitStatusBar } from "./git/GitStatusBar";
@@ -1058,44 +1059,26 @@ export function WorkspaceExplorer() {
         <div className="flat-surface flex min-h-0 flex-1 flex-col overflow-hidden bg-right-panel">
             {/* Source switcher: Workspace | Docs. Not a RightPanel tab —
                 ADR-108 keeps the pinned rail single-purpose; this is a
-                browse-source control inside that purpose. */}
-            {/* Same capsule segmented control as PM TaskViewSwitch /
-                WorkflowView mode tabs: track `rounded-full bg-black/5`,
-                active pill `bg-panel-block shadow-sm`. */}
+                browse-source control inside that purpose.
+                Shared `CapsuleSegmented`: one capsule track, the current
+                source raised inside it (`lib/ui-styles.ts`). */}
             <div className="flex shrink-0 justify-center px-1.5 pt-1.5">
-                <div
-                    role="tablist"
-                    aria-label={t("workspace.explorer.sourceLabel")}
-                    className="inline-flex rounded-full bg-black/5 p-0.5 dark:bg-white/8"
-                >
-                    {(
-                        [
-                            { id: "workspace" as const, label: t("workspace.explorer.sourceWorkspace"), Icon: FolderOpen },
-                            { id: "docs" as const, label: t("workspace.explorer.sourceDocs"), Icon: BookOpen },
-                        ] as const
-                    ).map(({ id, label, Icon }) => {
-                        const active = explorerSource === id;
-                        return (
-                            <button
-                                key={id}
-                                type="button"
-                                role="tab"
-                                aria-selected={active}
-                                data-testid={`explorer-source-${id}`}
-                                onClick={() => setExplorerSource(id)}
-                                className={cn(
-                                    "inline-flex h-7 items-center gap-1 rounded-full px-3 text-xs font-semibold transition-colors",
-                                    active
-                                        ? "bg-panel-block text-text-primary shadow-sm"
-                                        : "text-text-tertiary hover:text-text-secondary",
-                                )}
-                            >
-                                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                                <span className="truncate">{label}</span>
-                            </button>
-                        );
-                    })}
-                </div>
+                <CapsuleSegmented
+                    items={[
+                        { id: "workspace" as const, label: t("workspace.explorer.sourceWorkspace"), Icon: FolderOpen },
+                        { id: "docs" as const, label: t("workspace.explorer.sourceDocs"), Icon: BookOpen },
+                    ].map(({ id, label, Icon }) => ({
+                        key: id,
+                        label: <span className="truncate">{label}</span>,
+                        icon: <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />,
+                        testId: `explorer-source-${id}`,
+                    }))}
+                    value={explorerSource}
+                    onChange={setExplorerSource}
+                    ariaLabel={t("workspace.explorer.sourceLabel")}
+                    semantics="tab"
+                    size="md"
+                />
             </div>
 
             {isDocsSource ? (

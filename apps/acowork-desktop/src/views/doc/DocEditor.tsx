@@ -29,6 +29,7 @@ import { useDocHealthStore } from "../../stores/doc/healthStore";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
+import { CapsuleSegmented } from "../../components/common/CapsuleSegmented";
 import { cn } from "../../lib/utils";
 import { DocMarkdownView } from "./DocMarkdownView";
 import { DocFilePreview } from "./DocFilePreview";
@@ -199,33 +200,6 @@ export function DocEditor() {
     }
   };
 
-  const modeTab = (
-    key: "edit" | "preview",
-    label: string,
-    icon: typeof Pencil,
-  ) => (
-    <button
-      key={key}
-      type="button"
-      role="tab"
-      aria-selected={mode === key}
-      disabled={!healthy}
-      onClick={() => setMode(key)}
-      className={cn(
-        "flex items-center gap-1 rounded px-2 py-0.5 transition-colors",
-        mode === key
-          ? "bg-[var(--color-accent)]/10 text-[var(--color-accent)]"
-          : "text-text-tertiary hover:text-text-secondary",
-      )}
-    >
-      {(() => {
-        const Icon = icon;
-        return <Icon className="h-3 w-3" aria-hidden />;
-      })()}
-      {label}
-    </button>
-  );
-
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col bg-editor-canvas">
       {/* ── 顶栏：导入来源 + 路径 / 版本 + 模式/保存 ──────────────
@@ -274,14 +248,20 @@ export function DocEditor() {
         </div>
 
         {/* 模式切换（编辑 / 预览） */}
-        <div
-          className="control-surface flex shrink-0 items-center rounded-md border border-border-outer p-0.5 text-11"
-          role="tablist"
-          aria-label={t("doc.modeLabel")}
-        >
-          {modeTab("edit", t("doc.edit"), Pencil)}
-          {modeTab("preview", t("doc.preview"), Eye)}
-        </div>
+        {/* 编辑 / 预览：与右侧设置面板、文档树同一颗胶囊分段控件 */}
+        <CapsuleSegmented
+          items={[
+            { key: "edit" as const, label: t("doc.edit"), icon: <Pencil className="h-3 w-3 shrink-0" aria-hidden /> },
+            { key: "preview" as const, label: t("doc.preview"), icon: <Eye className="h-3 w-3 shrink-0" aria-hidden /> },
+          ]}
+          value={mode}
+          onChange={setMode}
+          ariaLabel={t("doc.modeLabel")}
+          semantics="tab"
+          size="sm"
+          disabled={!healthy}
+          className="shrink-0"
+        />
 
         <button
           type="button"

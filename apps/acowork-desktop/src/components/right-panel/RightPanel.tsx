@@ -14,6 +14,7 @@ import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { MemoryPanel } from "../memory/MemoryPanel";
 import { WorkspaceExplorer } from "../workspace/WorkspaceExplorer";
 import { CAPSULE_PANE_CN } from "../common/capsule";
+import { CapsuleSegmented } from "../common/CapsuleSegmented";
 import {
   SettingsBlock,
   SettingsSection,
@@ -248,6 +249,19 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
 
   const { t } = useTranslation();
 
+  // The capsule track's options: a tab appears only when it has something to
+  // show (workspace needs a live agent, tasks needs a bot) AND the host keeps
+  // it in `allowedTabs`. Order here is the pill order.
+  const stripItems = ([
+    { tab: "workspace" as const, show: !!selectedAgent?.alive },
+    { tab: "setup" as const, show: true },
+    { tab: "status" as const, show: true },
+    { tab: "memory" as const, show: true },
+    { tab: "tasks" as const, show: !!selectedAgentId },
+  ] as { tab: PanelTab; show: boolean }[])
+    .filter((x) => x.show && allowedTabs.includes(x.tab))
+    .map(({ tab: stripTab }) => ({ key: stripTab, label: t(`rightPanel.${stripTab}`) }));
+
   // ── Monaco-style top-edge shadow ───────────────────────────────
   // Drives the gradient overlay under the title hairline. Unlike the chat
   // (single scroll container), each right-panel tab owns its own primary
@@ -383,42 +397,19 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
           cut off and resizing would break. */}
       <div className={cn(!embedded && CAPSULE_PANE_CN, "flex min-h-0 flex-1 flex-col", !embedded && "bg-right-panel")}>
       {/* clean-style 1B: top segment control replaces the far-right icon
-          rail. Same PanelTab values / onTabChange — only chrome moves. */}
-      {/* clean-style: segment control without a hard bottom rule. */}
+          rail. Same PanelTab values / onTabChange — only chrome moves.
+          The control itself is the shared `CapsuleSegmented`, so this strip
+          cannot drift from the other capsule switches in the app. */}
       {!embedded && allowedTabs.length > 1 && (
       <div className="flex min-h-[42px] shrink-0 items-center gap-1 overflow-x-auto px-2 scrollbar-none">
-        <div
-          className="inline-flex rounded-full bg-black/5 p-0.5 dark:bg-white/8"
-          role="tablist"
-        >
-          {(
-            [
-              { tab: "workspace" as const, show: !!selectedAgent?.alive },
-              { tab: "setup" as const, show: true },
-              { tab: "status" as const, show: true },
-              { tab: "memory" as const, show: true },
-              { tab: "tasks" as const, show: !!selectedAgentId },
-            ] as { tab: PanelTab; show: boolean }[]
-          )
-            .filter((x) => x.show && allowedTabs.includes(x.tab))
-            .map(({ tab: stripTab }) => (
-              <button
-                key={stripTab}
-                type="button"
-                role="tab"
-                aria-selected={tab === stripTab}
-                onClick={() => onTabChange(stripTab)}
-                className={cn(
-                  "rounded-full px-2.5 py-1 text-11 font-semibold leading-none transition-colors",
-                  tab === stripTab
-                    ? "bg-panel-block text-text-primary"
-                    : "text-text-tertiary hover:text-text-secondary",
-                )}
-              >
-                {t(`rightPanel.${stripTab}`)}
-              </button>
-            ))}
-        </div>
+        <CapsuleSegmented
+          items={stripItems}
+          value={tab}
+          onChange={onTabChange}
+          ariaLabel={t("rightPanel.stripLabel")}
+          semantics="tab"
+          size="sm"
+        />
       </div>
       )}
 

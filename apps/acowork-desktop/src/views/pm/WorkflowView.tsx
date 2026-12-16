@@ -9,6 +9,7 @@ import { useEffect } from "react";
 import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { ProjectAvatar } from "../../components/common/ProjectAvatar";
+import { CapsuleSegmented } from "../../components/common/CapsuleSegmented";
 import { Tooltip } from "../../components/common/Tooltip";
 import {
   FilledSettingsIcon,
@@ -59,40 +60,17 @@ export function WorkflowView() {
               `${period ? period : "未设周期"} · ${nodeCount} 个节点 · ${edgeCount} 条边`}
           </p>
         </div>
-        <div
-          className="inline-flex rounded-full bg-black/5 p-0.5 dark:bg-white/8"
-          role="tablist"
-          aria-label="编辑或运行"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "edit"}
-            className={cn(
-              "h-7 rounded-full px-3 text-xs font-semibold transition-colors",
-              mode === "edit"
-                ? "bg-panel-block text-text-primary shadow-sm"
-                : "text-text-tertiary hover:text-text-secondary",
-            )}
-            onClick={() => setDetailMode("edit")}
-          >
-            编辑
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "run"}
-            className={cn(
-              "h-7 rounded-full px-3 text-xs font-semibold transition-colors",
-              mode === "run"
-                ? "bg-panel-block text-text-primary shadow-sm"
-                : "text-text-tertiary hover:text-text-secondary",
-            )}
-            onClick={() => setDetailMode("run")}
-          >
-            运行
-          </button>
-        </div>
+        <CapsuleSegmented
+          items={[
+            { key: "edit" as const, label: t("pm.workflowModeEdit") },
+            { key: "run" as const, label: t("pm.workflowModeRun") },
+          ]}
+          value={mode}
+          onChange={setDetailMode}
+          ariaLabel={t("pm.workflowModeLabel")}
+          semantics="tab"
+          size="md"
+        />
         <Tooltip
           content={
             pmPanelOpen
