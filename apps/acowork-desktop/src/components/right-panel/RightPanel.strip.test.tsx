@@ -53,4 +53,20 @@ describe("RightPanel tab strip", () => {
     fireEvent.click(screen.getByRole("tab", { name: "rightPanel.status" }));
     expect(onTabChange).toHaveBeenCalledWith("status");
   });
+
+  it("status always carries the chat / session / agent three statuses", () => {
+    // No chat session in the store at all: the chat-usage card is a fact
+    // about the bot, not about which surface is in the foreground, so the
+    // three statuses are unconditional.
+    const { container } = render(
+      <RightPanel width={320} activeTab="status" onTabChange={() => {}} tabs={["status"]} />,
+    );
+    for (const key of [
+      "chatUsage.titleAgent",
+      "rightPanel.sessionStatus",
+      "rightPanel.agentStatus",
+    ]) {
+      expect(container.textContent).toContain(key);
+    }
+  });
 });

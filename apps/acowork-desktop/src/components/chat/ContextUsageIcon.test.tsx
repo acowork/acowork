@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextUsageIcon } from "./ContextUsageIcon";
+import { useLayoutStore } from "../../stores/layoutStore";
 
 const mocks = vi.hoisted(() => ({
   chatState: {
@@ -116,6 +117,20 @@ describe("ContextUsageIcon", () => {
     expect(screen.getByText("0.4%")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog", { name: "上下文用量" })).toBeNull();
+  });
+
+  it("the detail button opens the agent-panels dialog on its Status page", () => {
+    useLayoutStore.setState({ panelsDialogOpen: false, activePanelTab: "setup" });
+    const { container } = render(
+      <ContextUsageIcon agentId="agent-1" sessionId="session-1" />,
+    );
+    fireEvent.mouseEnter(container.firstElementChild!);
+    fireEvent.click(screen.getByRole("button", { name: "agentSetup.sectionDetails" }));
+
+    expect(useLayoutStore.getState().panelsDialogOpen).toBe(true);
+    expect(useLayoutStore.getState().activePanelTab).toBe("status");
+    // The menu gets out of the dialog's way.
     expect(screen.queryByRole("dialog", { name: "上下文用量" })).toBeNull();
   });
 

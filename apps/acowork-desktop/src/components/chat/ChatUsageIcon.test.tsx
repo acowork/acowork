@@ -21,6 +21,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatUsageIcon } from "./ChatUsageIcon";
+import { useLayoutStore } from "../../stores/layoutStore";
 import type { ChatUsageSummary } from "../../lib/chatUsage";
 
 const mocks = vi.hoisted(() => ({
@@ -122,6 +123,37 @@ describe("ChatUsageIcon", () => {
     );
     expect(container.firstChild).toBeNull();
     expect(mocks.fetchChatUsage).not.toHaveBeenCalled();
+  });
+
+  it("the detail button opens the agent-panels dialog on its Status page", async () => {
+    useLayoutStore.setState({ panelsDialogOpen: false, activePanelTab: "setup" });
+    const { container } = render(
+      <ChatUsageIcon
+        agentIds={["agent-x"]}
+        chatSessionId="c-1"
+        editableAgentId="agent-x"
+      />,
+    );
+    await waitFor(() => expect(mocks.fetchChatUsage).toHaveBeenCalled());
+    fireEvent.mouseEnter(container.firstElementChild!);
+    fireEvent.click(screen.getByRole("button", { name: "agentSetup.sectionDetails" }));
+
+    expect(useLayoutStore.getState().panelsDialogOpen).toBe(true);
+    expect(useLayoutStore.getState().activePanelTab).toBe("status");
+    // The menu gets out of the dialog's way.
+    expect(screen.queryByRole("dialog", { name: "chatUsage.title" })).toBeNull();
+  });
+
+  it("offers no detail button on a multi-bot chat (the dialog is about one bot)", async () => {
+    useLayoutStore.setState({ panelsDialogOpen: false, activePanelTab: "setup" });
+    const { container } = render(
+      <ChatUsageIcon agentIds={["agent-x", "agent-y"]} chatSessionId="c-1" />,
+    );
+    await waitFor(() => expect(mocks.fetchChatUsage).toHaveBeenCalled());
+    fireEvent.mouseEnter(container.firstElementChild!);
+    expect(screen.getByRole("dialog", { name: "chatUsage.title" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "agentSetup.sectionDetails" })).toBeNull();
+    expect(useLayoutStore.getState().panelsDialogOpen).toBe(false);
   });
 
   it("shows the model share in the popover and drops the ledger counters", async () => {

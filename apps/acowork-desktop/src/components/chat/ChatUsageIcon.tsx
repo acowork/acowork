@@ -75,6 +75,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Pencil, X } from "lucide-react";
 import { CircularProgressIcon } from "./CircularProgressIcon";
 import { useTranslation } from "../../i18n/useTranslation";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { fetchChatUsage, type ChatUsageSummary } from "../../lib/chatUsage";
 import { computeTokenSegments } from "../../lib/tokenStats";
 import { computeCacheHitStats, formatCacheHitRate } from "../../lib/cacheHitRate";
@@ -308,15 +309,39 @@ export function ChatUsageIcon({
             <h2 className="text-sm font-normal text-text-secondary">
               {t("chatUsage.title")}
             </h2>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              aria-label={t("chatUsage.close")}
-              title={t("chatUsage.close")}
-              className="rounded p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary dark:hover:bg-[var(--color-accent)]/15"
-            >
-              <X size={14} strokeWidth={2.25} />
-            </button>
+            <div className="flex items-center gap-1">
+              {/* Only on a single-bot surface: the dialog is about ONE bot
+                  (its Status page reads that bot's chat ledger), and a group
+                  chat has no selected bot at all — there the button would
+                  close this menu and open nothing. Same gate as the window
+                  pencil above, which is the "this chat names one agent"
+                  signal. */}
+              {editableAgentId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    // The Status page of the agent-panels dialog is this
+                    // card's full-detail surface.
+                    useLayoutStore.getState().setActivePanelTab("status");
+                    useLayoutStore.getState().setPanelsDialogOpen(true);
+                  }}
+                  title={t("agentSetup.sectionDetails")}
+                  className="rounded px-1.5 py-0.5 text-11 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary dark:hover:bg-[var(--color-accent)]/15"
+                >
+                  {t("agentSetup.sectionDetails")}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label={t("chatUsage.close")}
+                title={t("chatUsage.close")}
+                className="rounded p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary dark:hover:bg-[var(--color-accent)]/15"
+              >
+                <X size={14} strokeWidth={2.25} />
+              </button>
+            </div>
           </div>
 
           {/* ── Headline block (exec surface's layout, verbatim) ────── */}

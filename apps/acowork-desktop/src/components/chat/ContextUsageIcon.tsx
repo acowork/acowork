@@ -5,6 +5,7 @@ import { CircularProgressIcon } from "./CircularProgressIcon";
 import { computeDropdownPlacement, DROPDOWN_EDGE_GAP } from "../../lib/dropdownPosition";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentStore } from "../../stores/agentStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { fetchProviderModels } from "../../lib/gateway-api";
 import {
@@ -442,15 +443,31 @@ const handleCompressSummary = () => {
             <h2 className="text-sm font-normal text-text-secondary ">
               {t("contextUsage.title")}
             </h2>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              aria-label={t("contextUsage.close")}
-              title={t("contextUsage.close")}
-              className="rounded p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary  dark:hover:bg-[var(--color-accent)]/15"
-            >
-              <X size={14} strokeWidth={2.25} />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  // The Status page of the agent-panels dialog carries the
+                  // session / agent figures in full.
+                  useLayoutStore.getState().setActivePanelTab("status");
+                  useLayoutStore.getState().setPanelsDialogOpen(true);
+                }}
+                title={t("agentSetup.sectionDetails")}
+                className="rounded px-1.5 py-0.5 text-11 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary dark:hover:bg-[var(--color-accent)]/15"
+              >
+                {t("agentSetup.sectionDetails")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label={t("contextUsage.close")}
+                title={t("contextUsage.close")}
+                className="rounded p-1 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary  dark:hover:bg-[var(--color-accent)]/15"
+              >
+                <X size={14} strokeWidth={2.25} />
+              </button>
+            </div>
           </div>
 
           <div className="px-3 pt-2">

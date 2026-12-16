@@ -109,32 +109,33 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
   });
   // Per-chat ledger view for the Chat surface (plan §4.6 phase two): the
   // router's spend belongs to the Chat session, not to any execution
-  // session, so `contextUsage` above never carries it. The card shows
-  // only while the pinned chat tab is the foreground surface; the
+  // session, so `contextUsage` above never carries it. The Status page
+  // shows this card for the bot unconditionally — which surface happens
+  // to be in the foreground (`mode`) is not what the ledger is about, and
+  // the same bot opened from an exec session has the same chat spend. So
+  // read `chatSessionId` off `byAgent` without looking at `mode`; the
   // window's `total` is the invalidation signal — the doorbell refreshes
   // the window on new activity and the ledger re-pulls behind it.
-  const chatForegroundId = useChatSessionStore((s) => {
-    if (!selectedAgentId) return null;
-    const st = s.byAgent[selectedAgentId];
-    return st?.mode === "chat" ? st.chatSessionId ?? null : null;
-  });
+  const chatUsageSessionId = useChatSessionStore((s) =>
+    selectedAgentId ? s.byAgent[selectedAgentId]?.chatSessionId ?? null : null,
+  );
   const chatWindowTotal = useChatSessionStore((s) =>
-    chatForegroundId ? s.windows[chatForegroundId]?.total ?? 0 : 0,
+    chatUsageSessionId ? s.windows[chatUsageSessionId]?.total ?? 0 : 0,
   );
   const [chatUsage, setChatUsage] = useState<ChatUsageSummary | null>(null);
   useEffect(() => {
-    if (!chatForegroundId || !selectedAgentId) {
+    if (!chatUsageSessionId || !selectedAgentId) {
       setChatUsage(null);
       return;
     }
     let alive = true;
-    void fetchChatUsage([selectedAgentId], chatForegroundId).then((s) => {
+    void fetchChatUsage([selectedAgentId], chatUsageSessionId).then((s) => {
       if (alive) setChatUsage(s);
     });
     return () => {
       alive = false;
     };
-  }, [chatForegroundId, selectedAgentId, chatWindowTotal]);
+  }, [chatUsageSessionId, selectedAgentId, chatWindowTotal]);
   const sessionModel = useChatStore((s) => {
     if (!selectedAgentId) return null;
     const agent = s.agentStates[selectedAgentId];
@@ -429,45 +430,50 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
       {tab === "status" && (
         <OverlayScrollbar dataTabScroll className="flex-1 bg-right-panel p-3">
           {/* Chat usage — SettingsSection soft body (same as Setup).
-              Renders only when the ledger has rows. Scope is THIS agent
+              Always rendered: the Status page owns three statuses (chat /
+              session / agent) and the chat one is a fact about this bot,
+              not about which surface is in front. Rows render "—" until
+              the ledger answers. Scope is THIS agent
               (`fetchChatUsage([selectedAgentId], …)`), unlike the
               composer's `ChatUsageIcon`. */}
-          {chatForegroundId && chatUsage && chatUsage.llmCallCount > 0 && (
-            <SettingsSection title={t("chatUsage.titleAgent")} collapsible defaultOpen>
-              <SettingsBlock className="text-xs">
+          <SettingsSection title={t("chatUsage.titleAgent")} collapsible defaultOpen>
+            <SettingsBlock className="text-xs">
+              <StatRow
+                label={t("chatUsage.llmCalls")}
+                value={chatUsage ? String(chatUsage.llmCallCount) : undefined}
+              />
+              <StatRow
+                label={t("chatUsage.totalInput")}
+                value={chatUsage?.totalInput.toLocaleString()}
+              />
+              <StatRow
+                label={t("chatUsage.totalOutput")}
+                value={chatUsage?.totalOutput.toLocaleString()}
+              />
+              {(chatUsage?.totalCacheRead ?? 0) > 0 && (
                 <StatRow
-                  label={t("chatUsage.llmCalls")}
-                  value={String(chatUsage.llmCallCount)}
+                  label={t("chatUsage.cacheRead")}
+                  value={chatUsage?.totalCacheRead.toLocaleString()}
                 />
+              )}
+              {(chatUsage?.totalCacheWrite ?? 0) > 0 && (
                 <StatRow
-                  label={t("chatUsage.totalInput")}
-                  value={chatUsage.totalInput.toLocaleString()}
+                  label={t("chatUsage.cacheWrite")}
+                  value={chatUsage?.totalCacheWrite.toLocaleString()}
                 />
-                <StatRow
-                  label={t("chatUsage.totalOutput")}
-                  value={chatUsage.totalOutput.toLocaleString()}
-                />
-                {chatUsage.totalCacheRead > 0 && (
-                  <StatRow
-                    label={t("chatUsage.cacheRead")}
-                    value={chatUsage.totalCacheRead.toLocaleString()}
-                  />
-                )}
-                {chatUsage.totalCacheWrite > 0 && (
-                  <StatRow
-                    label={t("chatUsage.cacheWrite")}
-                    value={chatUsage.totalCacheWrite.toLocaleString()}
-                  />
-                )}
-                <StatRow
-                  label={t("chatUsage.estCost")}
-                  value={formatTokenStatCost(chatUsage.totalCost)}
-                />
-                <div className="mb-2 mt-1 border-t border-black/[0.04] dark:border-white/[0.06]" />
-                <ModelTokenDonut items={chatUsage.modelItems} consistent />
-              </SettingsBlock>
-            </SettingsSection>
-          )}
+              )}
+              <StatRow
+                label={t("chatUsage.estCost")}
+                value={formatTokenStatCost(chatUsage?.totalCost)}
+              />
+              {chatUsage && chatUsage.modelItems.length > 0 && (
+                <>
+                  <div className="mb-2 mt-1 border-t border-black/[0.04] dark:border-white/[0.06]" />
+                  <ModelTokenDonut items={chatUsage.modelItems} consistent />
+                </>
+              )}
+            </SettingsBlock>
+          </SettingsSection>
           <SettingsSection title={t("rightPanel.sessionStatus")} collapsible defaultOpen>
             <SettingsBlock className="text-xs">
               {/* Context usage progress bar */}
