@@ -1694,6 +1694,12 @@ run_doc_layering_redline() {
             "$desk/lib/docOpen.ts") ;;
             # The doc route shell itself.
             "$desk/views/DocsView.tsx") ;;
+            # The favorite heart is a doc component, not a host, but the state
+            # flip has no middleware seam: `treeStore.toggleFavorite` owns it
+            # and patches every cached surface that shows the heart. One wrapper
+            # whose only caller is this button would be the seam for its own
+            # sake, so the edge is pinned instead.
+            "$desk/components/doc/FavoriteButton.tsx") ;;
             *) offenders="$offenders$line
 " ;;
         esac
