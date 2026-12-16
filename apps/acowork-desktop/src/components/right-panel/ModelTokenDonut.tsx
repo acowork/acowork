@@ -21,41 +21,12 @@ import {
     UNKNOWN_MODEL_KEY,
     type TokenStatSegment,
 } from "../../lib/tokenStats";
+import { pieSlices, slicePath } from "../../lib/pie";
 
 interface ModelTokenDonutProps {
     items: TokenStatItem[];
     /** 派生索引校验位（Σ聚合 vs Σ明细）。`false` 时展示漂移警示。 */
     consistent: boolean;
-}
-
-// 饼图几何：viewBox 42×42，圆心 (21,21)，半径 20。
-const CX = 21;
-const CY = 21;
-const R = 20;
-
-/** 极坐标 → 直角坐标（0° = 12 点方向，顺时针）。 */
-function polar(angleDeg: number): { x: number; y: number } {
-    const rad = ((angleDeg - 90) * Math.PI) / 180;
-    return { x: CX + R * Math.cos(rad), y: CY + R * Math.sin(rad) };
-}
-
-/**
- * 单个扇形的 `d` 属性。
- *
- * 当 sweep ≥ 359.99° 时退化为整圆（`<circle>` 的 path 等价写法），
- * 因为 SVG arc 命令在 start == end 时不画任何内容。
- */
-function slicePath(startAngle: number, sweep: number): string {
-    if (sweep >= 359.99) {
-        const top = polar(0);
-        const bottom = polar(180);
-        return `M ${CX} ${CY} L ${top.x} ${top.y} A ${R} ${R} 0 1 1 ${bottom.x} ${bottom.y} A ${R} ${R} 0 1 1 ${top.x} ${top.y} Z`;
-    }
-    const endAngle = startAngle + sweep;
-    const s = polar(startAngle);
-    const e = polar(endAngle);
-    const largeArc = sweep > 180 ? 1 : 0;
-    return `M ${CX} ${CY} L ${s.x} ${s.y} A ${R} ${R} 0 ${largeArc} 1 ${e.x} ${e.y} Z`;
 }
 
 /** 展示用模型名（unknown bucket 走 i18n 键）。 */
@@ -79,12 +50,10 @@ export function ModelTokenDonut({ items, consistent }: ModelTokenDonutProps) {
     const segments = computeTokenSegments(items);
     if (segments.length === 0) return null;
     const active = hovered != null ? segments[hovered] ?? null : null;
-
-    let cursor = 0; // 角度刻度上的扇形起点（度）
     // Sweep angles use the RAW measure ratio, not the display-rounded
     // sharePct — rounding to 0.1% would leave a visible gap (3×33.3% =
     // 99.9%) and make sub-0.05% segments invisible while still in legend.
-    const totalValue = segments.reduce((s, x) => s + x.value, 0);
+    const slices = pieSlices(segments.map((s) => s.value));
 
     return (
         <div className="py-1">
@@ -97,9 +66,7 @@ export function ModelTokenDonut({ items, consistent }: ModelTokenDonutProps) {
                     onMouseLeave={() => setHovered(null)}
                 >
                     {segments.map((s, i) => {
-                        const sweep = (s.value / totalValue) * 360;
-                        const start = cursor;
-                        cursor += sweep;
+                        const { start, sweep } = slices[i];
                         // 悬停时该扇区轻微放大突出，其余保持原样。
                         const isHovered = hovered === i;
                         return (

@@ -51,6 +51,7 @@ import {
   sumTokens,
   sumWorked,
 } from "../../lib/dashboard/tasks";
+import { formatTokens } from "../../lib/dashboard/tokens";
 import { durationParts } from "../../lib/dashboard/time";
 import { docRequestRowFrom } from "../../lib/dashboard/types";
 import { myActorId } from "../../lib/pm-actor";
@@ -67,6 +68,7 @@ import { useWorkingClockStore } from "../../stores/workingClockStore";
 import { rememberLibraryForDoc } from "../doc/docNav";
 import { RejectDialog } from "./RejectDialog";
 import { useSelfAccount } from "./pmMembers";
+import { BotTokenDonut } from "./BotTokenDonut";
 
 // ────────────────────────────────────────────────────────────────────────────
 // 通用外壳
@@ -717,19 +719,13 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                 )}
               </Card>
 
-              {/* HISTORY: this week's working time + all-time tokens. Two
-                  different measurement scopes, each labelled at its number. */}
+              {/* HISTORY: this week's working time + all-time tokens, as a
+                  token-share pie + a per-bot legend. Two different measurement
+                  scopes, each labelled at its number. */}
               <Card
                 testId="pm-dashboard-bots-stats"
                 className="md:col-span-8"
                 label={t("pm.home.botsStats")}
-                columns={
-                  <div className="flex w-full items-center gap-2 border-b border-border-divider/40 px-2 py-1 text-10 text-text-tertiary">
-                    <span className="min-w-0 flex-1">{t("pm.home.colBot")}</span>
-                    <span className="w-28 shrink-0 text-right">{t("pm.home.colWeek")}</span>
-                    <span className="w-20 shrink-0 text-right">{t("pm.home.colTokens")}</span>
-                  </div>
-                }
                 footer={
                   botRows.length === 0 ? null : (
                     <div className="flex flex-wrap items-center gap-x-2">
@@ -757,49 +753,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                 {botRows.length === 0 ? (
                   <EmptyLine text={t("pm.home.botsStatsEmpty")} />
                 ) : (
-                  <>
-                    {botRows.map((row) => (
-                      <div
-                        key={row.instanceId}
-                        data-testid={`pm-dashboard-bot-history-${row.instanceId}`}
-                        className="flex w-full items-center gap-2 px-2 py-1"
-                      >
-                        <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                          {row.name}
-                        </span>
-                        <span
-                          className="w-28 shrink-0 text-right"
-                          data-testid={`pm-dashboard-bot-worked-${row.instanceId}`}
-                        >
-                          <span
-                            className={cn(
-                              COUNT_BADGE_BASE_CN,
-                              "bg-surface-hover text-text-secondary",
-                            )}
-                          >
-                            {row.workedMs.state === "ok"
-                              ? durationLabel(row.workedMs.data ?? 0)
-                              : "—"}
-                          </span>
-                        </span>
-                        <span
-                          className="w-20 shrink-0 text-right"
-                          data-testid={`pm-dashboard-bot-tokens-${row.instanceId}`}
-                        >
-                          <span
-                            className={cn(
-                              COUNT_BADGE_BASE_CN,
-                              "bg-surface-hover text-text-tertiary",
-                            )}
-                          >
-                            {row.tokens.state === "ok"
-                              ? formatTokens(row.tokens.data ?? 0)
-                              : "—"}
-                          </span>
-                        </span>
-                      </div>
-                    ))}
-                  </>
+                  <BotTokenDonut rows={botRows} durationLabel={durationLabel} />
                 )}
               </Card>
             </div>
@@ -1178,13 +1132,6 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
       />
     </main>
   );
-}
-
-/** token 数字的可读化：避免 `1234567` 撑破卡片。 */
-function formatTokens(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return String(value);
 }
 
 /** 容器行 → 容器元数据；查不到就不画头像，不编默认色。 */

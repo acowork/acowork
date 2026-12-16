@@ -10,6 +10,7 @@ import type { TokenStatItem, TokenStatsResponse } from "./types";
 import { getGatewayUrl } from "./config";
 import { with503Retry } from "./httpRetry";
 import { log } from "./logger";
+import { DONUT_PALETTE, UNKNOWN_SEGMENT_COLOR } from "./pie";
 
 /** 拉取 agent 级 per-model 统计；失败返回 `null`（面板按"无数据"渲染，不弹错）。 */
 export async function fetchAgentTokenStats(agentId: string): Promise<TokenStatsResponse | null> {
@@ -44,21 +45,10 @@ export interface TokenStatSegment {
 }
 
 /**
- * donut 色板：8 色循环，兼顾 light/dark（中饱和度、避免纯语义色冲突）。
- * `UNKNOWN_SEGMENT_COLOR` 不在色板内循环，专供 unknown bucket。
+ * donut 色板住在 `lib/pie`（饼图几何与配色同属一处），这里再导出一次是为了
+ * 不打断既有的 import 路径。
  */
-export const DONUT_PALETTE = [
-    "#6366f1", // indigo
-    "#0ea5e9", // sky
-    "#10b981", // emerald
-    "#f59e0b", // amber
-    "#ec4899", // pink
-    "#8b5cf6", // violet
-    "#14b8a6", // teal
-    "#f97316", // orange
-] as const;
-
-export const UNKNOWN_SEGMENT_COLOR = "#9ca3af"; // gray-400
+export { DONUT_PALETTE, UNKNOWN_SEGMENT_COLOR } from "./pie";
 
 /**
  * 把聚合行折叠成 donut 分段：
