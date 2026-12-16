@@ -5,7 +5,7 @@
  * grows from a 2×2 four-grid, to two rows, to a 3×3 nine-grid as the member
  * count climbs, and always shows at least the four cells of the four-grid so
  * a small group is still recognisably "a group" (empty cells render as
- * gray placeholder blocks).
+ * gray placeholder circles), and every tile stays inside the outer circle.
  */
 import { describe, it, expect, vi } from "vitest";
 
@@ -48,6 +48,21 @@ describe("gridFor — WeChat group-avatar tiers", () => {
         const height = rows * tile + (rows - 1) * gap + pad * 2;
         expect(width).toBeLessThanOrEqual(size);
         expect(height).toBeLessThanOrEqual(size);
+      }
+    },
+  );
+
+  it.each([getAvatarPx(), 40])(
+    "keeps every tile inside the %spx outer circle",
+    (size) => {
+      for (const n of [4, 6, 9]) {
+        const { cols, cells, tile, gap } = gridFor(n, size);
+        const rows = cells / cols;
+        // Farthest tile rim vs. the outer radius — a tile poking past it
+        // gets clipped into a bitten-off crescent by the round container.
+        const cx = ((cols - 1) / 2) * (tile + gap);
+        const cy = ((rows - 1) / 2) * (tile + gap);
+        expect(Math.hypot(cx, cy) + tile / 2).toBeLessThanOrEqual(size / 2);
       }
     },
   );

@@ -1,15 +1,14 @@
 /**
- * Self-check for the avatar shape (agent + user).
+ * Self-check for the avatar shape (agent + user + group).
  *
- * A single agent / user avatar is a **circle**. The group composite
- * (`GroupAvatarStack`) is deliberately **not**: a group has no face, so it
- * stays a rounded square the way a group icon does in every messenger — even
- * though it shares the sidebar avatar footprint with the circles beside it
- * in the list. That split is what these assertions pin, because both shapes are
- * spelled as class strings in several places (each avatar component spells the
- * radius once per render branch, and the pickers spell their own copy on the
- * thumbnail), and a lone `rounded-lg` surviving in one branch means the same
- * subject renders as a square in one surface and a circle in another.
+ * A single agent / user avatar is a **circle**, and so is the group
+ * composite (`GroupAvatarStack`) — one big circle holding small circles, the
+ * same shape language down the list. These assertions pin it, because the
+ * shapes are spelled as class strings in several places (each avatar
+ * component spells the radius once per render branch, and the pickers spell
+ * their own copy on the thumbnail), and a lone `rounded-lg` surviving in one
+ * branch means the same subject renders as a square in one surface and a
+ * circle in another.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
@@ -117,11 +116,15 @@ describe("avatar pickers and frames", () => {
   });
 });
 
-describe("group composite stays square", () => {
-  it("keeps the container square and its member tiles square", () => {
+describe("group composite is a circle of circles", () => {
+  it("keeps the container round and its member tiles round", () => {
     const src = read("components/chat/GroupAvatarStack.tsx");
-    expect(src).toContain("overflow-hidden rounded-lg");
+    expect(src).toContain("overflow-hidden rounded-full");
+    expect(src).toContain("rounded-full bg-surface-hover");
     expect(src).toContain("getAvatarPx");
-    expect(src).not.toContain("rounded-full");
+    // No square left anywhere: the container, the empty placeholder cells
+    // and the member tiles are all circles.
+    expect(src).not.toContain("rounded-lg");
+    expect(src).not.toContain("rounded-[2px]");
   });
 });

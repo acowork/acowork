@@ -1061,7 +1061,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   };
 
   /** One group row — same SidebarEntityRow geometry as DM / agent rows;
-   *  only the avatar shape differs (square composite vs circle face). */
+   *  only the avatar differs (a circle of member circles). */
   const renderGroupRow = (g: (typeof projectGroups)[number]) => {
     const unread = selfUserId ? (g.unread?.[selfUserId] ?? 0) : 0;
     const active = activeGroupId === g.session_id;

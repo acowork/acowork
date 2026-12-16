@@ -3,19 +3,22 @@
  * chat row in the sidebar.
  *
  * A group has no single face, so the row shows its members tiled into a
- * square of `size` px — the same footprint as the agent / user avatar beside
- * it (`--avatar-size`, the one app-wide knob), but deliberately
- * **square**: those single avatars are circles, and a composite stays a
- * rounded square the way a group icon does in every messenger. The tile layout
- * follows WeChat's group-icon rules:
+ * circle of `size` px — the same footprint AND the same round shape as the
+ * agent / user avatar beside it (`--avatar-size`, the one app-wide knob):
+ * one big circle holding small circles. The tile layout follows WeChat's
+ * group-icon rules:
  *
  * - ≤ 4 members  → 2×2 four-grid
  * - 5 – 6 members → 2 rows (3 columns)
  * - > 6 members  → 3×3 nine-grid (the first 9 are shown)
  *
- * Cells past the member count stay as light-gray placeholder blocks, so the
- * composite is always a full square (the shape people recognise as "a group")
+ * Cells past the member count stay as light-gray placeholder circles, so the
+ * composite is always a full ring (the shape people recognise as "a group")
  * rather than a ragged cluster.
+ *
+ * Because the outer shape is a circle, the tile grid is sized to fit INSIDE
+ * it — the farthest tile must not poke past the outer ring, or the
+ * `overflow-hidden` circle clips it into a bitten-off crescent.
  *
  * Members are resolved from the group session's `participants` (already in
  * the list payload) through the same PM member resolver the group's
@@ -35,8 +38,8 @@ interface ParticipantRef {
   identity?: string;
 }
 
-/** Grid geometry for a member count inside a `size`×`size` box: columns,
- *  total cells, and the pixel metrics that make the tiles fill the box the
+/** Grid geometry for a member count inside a `size`×`size` CIRCLE: columns,
+ *  total cells, and the pixel metrics that make the tiles fill the circle the
  *  way WeChat's does. Exported as a pure function so the tier boundaries
  *  (≤4 / 5–6 / >6) and the size fit are pinned by a unit test. */
 export function gridFor(
@@ -45,14 +48,20 @@ export function gridFor(
 ): { cols: number; cells: number; tile: number; gap: number; pad: number } {
   const cols = count <= 4 ? 2 : 3;
   const cells = count <= 4 ? 4 : count <= 6 ? 6 : 9;
-  // Tighter chrome on the 28px inbox footprint; the old 40px header scale
-  // keeps a hair more padding so the tiles do not touch the ring.
-  const pad = count <= 4 ? (size <= 28 ? 2 : 3) : size <= 28 ? 1 : 2;
-  const gap = count <= 4 ? (size <= 28 ? 1 : 2) : 1;
-  const tile = Math.max(
-    1,
-    Math.floor((size - pad * 2 - (cols - 1) * gap) / cols),
-  );
+  const rows = cells / cols;
+  const gap = 1;
+  // Every tile is a circle too, so the fit is a circle-inside-a-circle fit:
+  // the farthest tile's rim must stay within the outer radius. Take the
+  // largest tile that fits, then centre the grid.
+  const fits = (tile: number) => {
+    const cx = ((cols - 1) / 2) * (tile + gap);
+    const cy = ((rows - 1) / 2) * (tile + gap);
+    return Math.hypot(cx, cy) + tile / 2 <= size / 2;
+  };
+  let tile = Math.floor(size / cols);
+  while (tile > 1 && !fits(tile)) tile -= 1;
+  const side = cols * tile + (cols - 1) * gap;
+  const pad = Math.max(0, Math.floor((size - side) / 2));
   return { cols, cells, tile, gap, pad };
 }
 
@@ -87,9 +96,9 @@ export function GroupAvatarStack({
     <div
       className={cn(
         // Footprint mirrors the agent / user avatar so the composite lines
-        // up with the rows above and below it; the radius stays square on
-        // purpose (a group is not a face — the single avatars are circles).
-        "flex shrink-0 items-center justify-center overflow-hidden rounded-lg",
+        // up with the rows above and below it; the radius matches theirs too
+        // — one big circle holding small circles.
+        "flex shrink-0 items-center justify-center overflow-hidden rounded-full",
         "bg-surface ring-1 ring-border-strong/60",
         className,
       )}
@@ -103,11 +112,11 @@ export function GroupAvatarStack({
         {Array.from({ length: cells }).map((_, i) => {
           const member = resolved[i];
           if (!member) {
-            // Empty cell → light-gray placeholder block.
+            // Empty cell → light-gray placeholder circle.
             return (
               <div
                 key={i}
-                className="rounded-[2px] bg-surface-hover"
+                className="rounded-full bg-surface-hover"
                 style={{ width: tile, height: tile }}
               />
             );
@@ -117,11 +126,10 @@ export function GroupAvatarStack({
               key={i}
               member={member}
               size={tile}
-              // Square the tiny tiles (they are shards of one square group
-              // icon; a circle at 8–16px would also read as a dot) and drop
-              // their per-tile ring — the gap and the container background
-              // already separate them.
-              className="!rounded-[2px] !ring-0"
+              // The member faces stay circles (their own default radius),
+              // and their per-tile ring is dropped — the gap and the
+              // container background already separate them.
+              className="!ring-0"
             />
           );
         })}
