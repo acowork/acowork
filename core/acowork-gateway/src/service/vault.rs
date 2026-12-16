@@ -35,6 +35,6 @@ pub trait VaultService: Send + Sync {
         &self,
         password: String,
         detail: String,
-        republish: Option<crate::mqtt::MqttPublisherTrigger>,
+        republish: Option<crate::adapter::mqtt::MqttPublisherTrigger>,
     ) -> Result<(), String>;
 }
