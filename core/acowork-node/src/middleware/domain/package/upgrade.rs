@@ -25,7 +25,7 @@
 
 use super::clone::copy_dir_all;
 use super::install::install_package;
-use crate::middleware::common::path_guard::{has_parent_traversal, resolve_within};
+use crate::middleware::common::path_guard::{has_parent_traversal, resolve_for_write, resolve_within};
 use std::io::Read;
 use std::path::Path;
 
@@ -76,6 +76,13 @@ pub fn upgrade_package(
     // is what "upgrade" means: new code/assets/prompts, same instance.
     let old_install_path = Path::new(&old_info.install_path);
     let workspace_dir = acowork_core::workspace::workspace_dir(old_install_path);
+
+    // A user-uploaded avatar is a file in the replaced `assets/` tree while the
+    // pick naming it lives in the preserved `agent_config.json` (ADR-017). Read
+    // its bytes before the delete below takes the file with it — otherwise the
+    // heal after install sees a missing path and reverts a custom avatar to the
+    // package default.
+    let staged_avatar = stage_picked_avatar(old_install_path, &workspace_dir, &old_info.manifest);
 
     // Remove old install directory (except the preserved workspace)
     if old_install_path.exists() {
@@ -148,17 +155,18 @@ pub fn upgrade_package(
     // the instance identity is preserved across the upgrade).
     let new_info = install_package(new_package_path, install_dir, state, dev_mode, &key)?;
 
+    // Put the user's avatar image back before the heal runs: the pick in
+    // `agent_config.json` is only kept when the file it names resolves.
+    let new_install_path = Path::new(&new_info.install_path);
+    restore_picked_avatar(new_install_path, staged_avatar);
+
     // Avatar picks live in the preserved `agent_config.json` and outrank the
     // package default (ADR-017). When the user was following the *old*
     // package default — or the picked file vanished with the replaced
     // `assets/` tree — clear those fields so the new manifest wins. A genuine
     // user override that still exists on disk is left alone. Must run before
     // the caller republishes inventory: `read_identity` re-reads this file.
-    heal_avatar_config_after_upgrade(
-        Path::new(&new_info.install_path),
-        &old_info.manifest,
-        &new_info.manifest,
-    );
+    heal_avatar_config_after_upgrade(new_install_path, &old_info.manifest, &new_info.manifest);
 
     tracing::info!(
         "Upgraded agent instance: {} ({} from v{} to v{})",
@@ -168,6 +176,56 @@ pub fn upgrade_package(
         new_info.version
     );
     Ok(())
+}
+
+/// Read the avatar image the user picked out of the instance dir that is about
+/// to be replaced, so [`restore_picked_avatar`] can put it back.
+///
+/// Only a genuine user pick is staged: a config value equal to the old package
+/// default is not the user's choice and must keep following the new manifest
+/// (that is the heal's job). Anything unreadable — no config, no such file, a
+/// traversal path — yields `None`, leaving the pre-existing "missing asset →
+/// clear the pick" behavior intact.
+fn stage_picked_avatar(
+    old_install_path: &Path,
+    workspace_dir: &Path,
+    old_manifest: &acowork_core::AgentManifest,
+) -> Option<(String, Vec<u8>)> {
+    let config_path = workspace_dir.join("config").join("agent_config.json");
+    let raw = std::fs::read_to_string(&config_path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let picked = json_nonempty_str(value.get("avatar"))?.to_string();
+    if nonempty_opt(old_manifest.avatar.as_deref()) == Some(picked.as_str()) {
+        return None;
+    }
+    let bytes = std::fs::read(resolve_within(old_install_path, &picked).ok()?).ok()?;
+    Some((picked, bytes))
+}
+
+/// Write a staged user avatar into the freshly installed package tree, so the
+/// pick that survived in `agent_config.json` still resolves to an image.
+///
+/// Best-effort: a failure is logged and the heal then clears the pick, which is
+/// the old (degraded but valid) outcome — never a failed upgrade.
+// ponytail: only the ONE picked file is carried across, not the other images
+// the user may have uploaded earlier — those still vanish with `assets/`. If
+// the picker should keep showing old uploads after an upgrade, the uploads have
+// to stop living in the replaced half (move them under `workspace/`) instead of
+// staging more files here.
+fn restore_picked_avatar(install_path: &Path, staged: Option<(String, Vec<u8>)>) {
+    let Some((relative, bytes)) = staged else {
+        return;
+    };
+    let written = resolve_for_write(install_path, &relative)
+        .and_then(|target| std::fs::write(&target, &bytes).map_err(|e| e.to_string()));
+    match written {
+        Ok(()) => tracing::info!(path = %relative, "Preserved user avatar file across upgrade"),
+        Err(e) => tracing::warn!(
+            path = %relative,
+            error = %e,
+            "Upgrade could not restore the user avatar file"
+        ),
+    }
 }
 
 /// Clear stale avatar picks in the preserved `agent_config.json` so a package
@@ -1016,11 +1074,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
-    /// A custom path that vanished with the replaced assets tree is cleared.
+    /// A user-uploaded avatar lives in the replaced `assets/` tree while the
+    /// pick naming it lives in the preserved `agent_config.json`. Both must
+    /// survive an upgrade — before this, the file went with the directory and
+    /// the heal reverted the custom avatar to the package default.
     #[test]
-    fn upgrade_heals_missing_avatar_asset_path() {
+    fn upgrade_preserves_user_uploaded_avatar_file_and_pick() {
         let temp_dir = std::env::temp_dir().join(format!(
-            "acowork-test-upgrade-avatar-missing-{}",
+            "acowork-test-upgrade-avatar-upload-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -1049,7 +1110,79 @@ mod tests {
             None,
         ));
 
-        // New package only ships the package default — user's avatar-02 is gone.
+        // The new package ships only its own default: nothing of the user's
+        // upload is in the zip, so the file has to be carried across by the
+        // upgrade itself.
+        let zip_path = create_test_zip_with_avatar(
+            &temp_dir,
+            "com.test.weather",
+            "2.0.0",
+            Some("assets/avatar.jpg"),
+            &[("assets/avatar.jpg", b"new")],
+        );
+        upgrade_package(
+            instance_id,
+            "com.test.weather",
+            &zip_path,
+            &install_dir,
+            &state,
+            true,
+        )
+        .expect("upgrade should succeed");
+
+        let upgraded_dir = install_dir.join("com.test.weather").join(instance_id);
+        let healed = std::fs::read_to_string(
+            acowork_core::workspace::workspace_dir(&upgraded_dir)
+                .join("config")
+                .join("agent_config.json"),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&healed).unwrap();
+        assert_eq!(
+            value.get("avatar").and_then(|v| v.as_str()),
+            Some("assets/avatar-02.png"),
+            "a genuine user pick must survive the upgrade, got {healed}"
+        );
+        assert_eq!(
+            std::fs::read(upgraded_dir.join("assets").join("avatar-02.png")).unwrap(),
+            b"user",
+            "the uploaded avatar file must be carried across the package swap"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    /// A pick naming a file that is not on disk at all (deleted by hand, a
+    /// poisoned config) is still cleared so the new manifest default wins.
+    #[test]
+    fn upgrade_heals_avatar_pick_whose_file_is_missing() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "acowork-test-upgrade-avatar-absent-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let install_dir = temp_dir.join("installed");
+        let instance_id = "inst-weather-avatar-absent";
+        let instance_dir = install_dir.join("com.test.weather").join(instance_id);
+
+        let workspace = acowork_core::workspace::workspace_dir(&instance_dir);
+        std::fs::create_dir_all(workspace.join("config")).unwrap();
+        std::fs::write(
+            workspace.join("config").join("agent_config.json"),
+            r#"{"name":"Weather.West","avatar":"assets/gone.png"}"#,
+        )
+        .unwrap();
+
+        let state = NodeState::new(16);
+        state.add_installed(seeded_installed(
+            &instance_dir,
+            instance_id,
+            "1.0.0",
+            None,
+            None,
+        ));
+
         let zip_path = create_test_zip_with_avatar(
             &temp_dir,
             "com.test.weather",
@@ -1078,7 +1211,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&healed).unwrap();
         assert!(
             value.get("avatar").and_then(|v| v.as_str()).is_none(),
-            "missing custom path must be cleared, got {healed}"
+            "a pick with no file behind it must be cleared, got {healed}"
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
