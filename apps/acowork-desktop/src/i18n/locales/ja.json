@@ -2298,6 +2298,21 @@
     "resetFailed": "復元に失敗しました"
   },
   "doc": {
+    "search": {
+      "mode": "Search mode",
+      "modeTitle": "Search document titles",
+      "modeContent": "Search document contents",
+      "modeVector": "Semantic (vector) search",
+      "titlePlaceholder": "Search titles...",
+      "contentPlaceholder": "Search content...",
+      "vectorPlaceholder": "Semantic search...",
+      "needLibrary": "Select a library to search",
+      "matchCase": "Match case",
+      "matchWholeWord": "Match whole word",
+      "searching": "Searching…",
+      "noResults": "No matching documents",
+      "resultCount": "{{count}} matches"
+    },
     "library": {
       "createTitle": "新しいライブラリ",
       "editTitle": "ライブラリを編集",

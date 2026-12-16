@@ -2843,6 +2843,21 @@
     "resetFailed": "Reset failed"
   },
   "doc": {
+    "search": {
+      "mode": "Search mode",
+      "modeTitle": "Search document titles",
+      "modeContent": "Search document contents",
+      "modeVector": "Semantic (vector) search",
+      "titlePlaceholder": "Search titles...",
+      "contentPlaceholder": "Search content...",
+      "vectorPlaceholder": "Semantic search...",
+      "needLibrary": "Select a library to search",
+      "matchCase": "Match case",
+      "matchWholeWord": "Match whole word",
+      "searching": "Searching…",
+      "noResults": "No matching documents",
+      "resultCount": "{{count}} matches"
+    },
     "library": {
       "createTitle": "New library",
       "editTitle": "Edit library",
@@ -2904,7 +2919,22 @@
       "service": "Service Status",
       "serviceOnline": "Doc service online",
       "serviceOffline": "Doc service offline",
-      "serviceUnknown": "Checking service status…"
+      "serviceUnknown": "Checking service status…",
+      "vectorTitle": "Vector index",
+      "vectorLoading": "Loading index status…",
+      "vectorIdle": "Index idle",
+      "vectorRunning": "Indexing…",
+      "vectorError": "Indexing paused (error)",
+      "vectorScopeLibrary": "Scoped to the focused library",
+      "vectorScopeAll": "All libraries",
+      "vectorIndexedDocs": "Documents indexed",
+      "vectorChunks": "Chunks",
+      "vectorRuntime": "ONNX runtime",
+      "vectorRuntimeUnknown": "Embed offline",
+      "vectorRuntimeNoModel": "Waiting for model",
+      "vectorCompiled": "Compiled EPs",
+      "vectorPass": "This pass",
+      "vectorCatchUp": "Run catch-up"
     },
     "info": {
       "title": "Details",

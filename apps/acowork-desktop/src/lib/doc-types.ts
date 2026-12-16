@@ -344,6 +344,43 @@ export interface SearchHit {
   path: string;
   snippet: string;
   score: number;
+  /** 1-based line in the markdown body (content / vector hits). */
+  line?: number;
+  /** Verbatim matched line text. */
+  match_text?: string;
+  /** `title` | `content` | `vector` */
+  match_kind?: string;
+}
+
+/** Doc library search facet — mirrors workspace explorer modes + vector. */
+export type DocSearchMode = "title" | "content" | "vector";
+
+export interface DocSearchOptions {
+  limit?: number;
+  libraryId?: string | null;
+  mode?: DocSearchMode;
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  signal?: AbortSignal;
+}
+
+/** `GET /vector-index/status` — background embed catch-up progress. */
+export interface VectorIndexStatus {
+  state: "idle" | "running" | "error" | string;
+  phase?: "catch_up" | "upsert" | string | null;
+  library_id?: string | null;
+  pass_done: number;
+  pass_total: number;
+  indexed_docs: number;
+  indexed_chunks: number;
+  markdown_docs: number;
+  last_error?: string | null;
+  /** Primary ONNX EP from embed `/health` (`CUDA` / `DirectML` / `CoreML` / `CPU`). */
+  execution_provider?: string | null;
+  /** Compile-time EP features linked into the embed binary (`cuda+directml`, …). */
+  compiled_eps?: string | null;
+  /** Embed sidecar: `ready` | `no_model` | `unreachable`. */
+  embed_status?: string | null;
 }
 
 // ── 请求体（对齐 dto.rs 字段名）──────────────────────────────────────

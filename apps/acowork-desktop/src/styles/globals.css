@@ -1172,6 +1172,12 @@ body {
   z-index: 0 !important;
 }
 
+/* TipTap / doc-library search hit flash (parity with Monaco). */
+.doc-search-hit-flash {
+  animation: editor-search-hit-flash 1.6s ease-out forwards;
+  border-radius: 2px;
+}
+
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
 

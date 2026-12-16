@@ -23,6 +23,7 @@ import { useDocHealthStore } from "../../stores/doc/healthStore";
 import { useDocTreeStore } from "../../stores/doc/treeStore";
 import { DocInfoCard } from "./DocInfoCard";
 import { DocPermissionsCard } from "./DocPermissionsCard";
+import { DocVectorIndexCard } from "./DocVectorIndexCard";
 import { TrashDialog } from "./TrashDialog";
 
 interface DocSettingsPanelProps {
@@ -69,6 +70,8 @@ export function DocSettingsPanel({ width, onResizeStart, onClose, overlay = fals
         overlay={overlay}
       >
         <DocInfoCard />
+
+        <DocVectorIndexCard />
 
         {selectedNode && (
           <SettingsSection title={t("doc.settingsPanel.permissions")}>

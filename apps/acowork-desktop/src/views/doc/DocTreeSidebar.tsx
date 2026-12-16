@@ -74,6 +74,7 @@ import {
   libraryIdOwningDir,
   rememberLibraryForDoc,
 } from "./docNav";
+import { DocLibrarySearch } from "./DocLibrarySearch";
 
 /**
  * When the tree is nested under AgentList's Docs L1, clicking a library /
@@ -289,6 +290,7 @@ export function DocTreeSidebar({
       style={embedded || fillHeight ? undefined : { width: width ?? 240 }}
       aria-label={t("doc.sidebarLabel")}
     >
+      <DocLibrarySearch openInEditorPanel={openInEditorPanel} />
       {/* Hidden picker always mounted — library/folder `⋯` → upload. */}
       <input
         ref={uploadInputRef}

@@ -60,8 +60,14 @@ interface DocEditorState {
   /** Close-tab confirm when the target tab is dirty. */
   pendingCloseTabId: string | null;
 
-  requestOpen: (docId: string) => Promise<"opened" | "blocked" | "failed">;
+  /** Pending search-hit jump applied once the rich editor mounts. */
+  pendingSearchHit: { line?: number; matchText?: string } | null;
+  requestOpen: (
+    docId: string,
+    opts?: { line?: number; matchText?: string },
+  ) => Promise<"opened" | "blocked" | "failed">;
   openDoc: (docId: string) => Promise<boolean>;
+  consumePendingSearchHit: () => { line?: number; matchText?: string } | null;
   confirmPendingOpen: () => Promise<void>;
   cancelPendingOpen: () => void;
   setPendingNav: (
@@ -143,6 +149,7 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
   lastSavedAt: null,
   pendingOpenDocId: null,
   pendingNav: null,
+  pendingSearchHit: null,
   openingDocId: null,
   openTabIds: [],
   tabLabels: {},
@@ -150,17 +157,37 @@ export const useDocEditorStore = create<DocEditorState>((set, get) => ({
   activeTabId: null,
   pendingCloseTabId: null,
 
-  requestOpen: async (docId) => {
+  consumePendingSearchHit: () => {
+    const hit = get().pendingSearchHit;
+    if (hit) set({ pendingSearchHit: null });
+    return hit;
+  },
+
+  requestOpen: async (docId, opts) => {
+    const hit =
+      opts?.line !== undefined || opts?.matchText
+        ? { line: opts.line, matchText: opts.matchText }
+        : null;
+    if (hit) set({ pendingSearchHit: hit });
     const s = get();
     // Already focused on this tab with live doc.
-    if (s.activeTabId === docId && s.doc?.meta.doc_id === docId) return "opened";
+    if (s.activeTabId === docId && s.doc?.meta.doc_id === docId) {
+      if (hit) set({ mode: "edit" });
+      return "opened";
+    }
     // Tab already open in background — restore without re-fetch.
     if (s.openTabIds.includes(docId) && s.tabStash[docId]) {
       get().focusTab(docId);
+      if (hit) set({ mode: "edit" });
       return "opened";
     }
-    if (s.openTabIds.includes(docId) && s.activeTabId === docId) return "opened";
-    return (await get().openDoc(docId)) ? "opened" : "failed";
+    if (s.openTabIds.includes(docId) && s.activeTabId === docId) {
+      if (hit) set({ mode: "edit" });
+      return "opened";
+    }
+    const ok = await get().openDoc(docId);
+    if (ok && hit) set({ mode: "edit" });
+    return ok ? "opened" : "failed";
   },
 
   openDoc: async (docId) => {

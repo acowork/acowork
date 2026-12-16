@@ -159,6 +159,8 @@ export interface OpenFile {
     saveError?: string;
     /** If set, editor should reveal this line (1-based) after mount */
     cursorLine?: number;
+    /** Optional verbatim match text for TipTap doc search flash. */
+    searchMatchText?: string;
     /** "edit" = Monaco editor; "preview" = read-only Markdown render. */
     mode: "edit" | "preview";
     /** "file" = workspace file; "url" = external URL loaded in an iframe;
@@ -314,7 +316,10 @@ interface FileEditorState {
      *  Starting/stopping the PTY is *not* this store's job: `lib/shellTabs.ts`
      *  owns that binding, so the tab model stays free of session semantics. */
     openShellTab: (nodeId: string, nodeName: string) => void;
-    openDocEntry: (entry: DocEntryRef) => void;
+    openDocEntry: (
+        entry: DocEntryRef,
+        opts?: { line?: number; matchText?: string },
+    ) => void;
     /** Open a URL in a new tab (rendered in an iframe). Does nothing if the URL is invalid. */
     openUrl: (agentId: string, url: string) => void;
     /** ADR-078: open a read-only virtual diff/log tab (Monaco DiffEditor
@@ -877,8 +882,15 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
         }));
     },
 
-    openDocEntry: (entry) => {
+    openDocEntry: (entry, opts) => {
         const fileId = `doc:${entry.docId}`;
+        const jump =
+            opts?.line !== undefined || opts?.matchText
+                ? {
+                      ...(opts.line !== undefined ? { cursorLine: opts.line } : {}),
+                      ...(opts.matchText ? { searchMatchText: opts.matchText } : {}),
+                  }
+                : {};
         const existing = get().openFiles.find((f) => f.id === fileId);
         if (existing) {
             // Parity with workspace openFile: re-activating flips preview → edit
@@ -889,7 +901,9 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
                 openFiles: imported
                     ? get().openFiles
                     : get().openFiles.map((f) =>
-                          f.id === fileId ? { ...f, mode: "edit" as const } : f,
+                          f.id === fileId
+                              ? { ...f, mode: "edit" as const, ...jump }
+                              : f,
                       ),
             });
             return;
@@ -923,6 +937,7 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
             kind: "doc",
             docId: entry.docId,
             docEntry: entry,
+            ...jump,
         };
         set((state) => ({ openFiles: [...state.openFiles, newFile], activeFileId: fileId }));
         if (imported) return;

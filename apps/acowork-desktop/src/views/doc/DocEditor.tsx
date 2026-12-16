@@ -15,7 +15,7 @@
  *   加载失败 → amber 提示（显式失败，不静默）。
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Eye, FileText, Loader2, Pencil, RefreshCw, Save, Sparkles } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { LibraryLanding } from "./LibraryLanding";
@@ -112,6 +112,7 @@ export function DocEditor() {
   // micromark + Tiptap 不进首屏 chunk；加载失败 → 显式报错，不静默回退。
   const [RichEditorComp, setRichEditorComp] = useState<typeof DocRichEditor | null>(null);
   const [richFailed, setRichFailed] = useState(false);
+  const richEditorRef = useRef<unknown>(null);
   useEffect(() => {
     let cancelled = false;
     import("../../components/doc/editor/DocRichEditor").then(
@@ -126,6 +127,19 @@ export function DocEditor() {
       cancelled = true;
     };
   }, []);
+
+  // Apply doc-library search jump once the TipTap instance is ready.
+  useEffect(() => {
+    if (mode !== "edit" || loading || !doc) return;
+    const hit = useDocEditorStore.getState().pendingSearchHit;
+    if (!hit) return;
+    const ed = richEditorRef.current;
+    if (!ed) return;
+    useDocEditorStore.getState().consumePendingSearchHit();
+    void import("../../components/doc/docSearchHitFlash").then(({ flashDocSearchHit }) => {
+      flashDocSearchHit(ed as never, hit);
+    });
+  }, [mode, loading, doc?.meta.doc_id, RichEditorComp]);
 
   const [savedTick, setSavedTick] = useState(0);
 
@@ -328,6 +342,17 @@ export function DocEditor() {
                 placeholder={t("doc.richPlaceholder")}
                 onContentChange={setContent}
                 onSave={() => void handleSave()}
+                onEditorReady={(ed) => {
+                  richEditorRef.current = ed;
+                  const hit = useDocEditorStore.getState().pendingSearchHit;
+                  if (!hit) return;
+                  useDocEditorStore.getState().consumePendingSearchHit();
+                  void import("../../components/doc/docSearchHitFlash").then(
+                    ({ flashDocSearchHit }) => {
+                      flashDocSearchHit(ed as never, hit);
+                    },
+                  );
+                }}
               />
             ) : richFailed ? (
               // 加载失败：上面那条 amber 提示已经说明原因，这里不再转圈

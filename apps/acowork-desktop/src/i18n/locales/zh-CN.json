@@ -2854,6 +2854,21 @@
     "resetFailed": "恢复失败"
   },
   "doc": {
+    "search": {
+      "mode": "搜索模式",
+      "modeTitle": "按标题搜索",
+      "modeContent": "按内容搜索",
+      "modeVector": "向量语义搜索",
+      "titlePlaceholder": "搜索标题...",
+      "contentPlaceholder": "搜索内容...",
+      "vectorPlaceholder": "语义搜索...",
+      "needLibrary": "请先选中一个文档库",
+      "matchCase": "区分大小写",
+      "matchWholeWord": "全词匹配",
+      "searching": "搜索中…",
+      "noResults": "没有匹配的文档",
+      "resultCount": "{{count}} 条结果"
+    },
     "library": {
       "createTitle": "新建文档库",
       "editTitle": "编辑文档库",
@@ -2915,7 +2930,22 @@
       "service": "服务状态",
       "serviceOnline": "文档服务在线",
       "serviceOffline": "文档服务离线",
-      "serviceUnknown": "正在检查服务状态…"
+      "serviceUnknown": "正在检查服务状态…",
+      "vectorTitle": "向量索引",
+      "vectorLoading": "正在读取索引状态…",
+      "vectorIdle": "索引空闲",
+      "vectorRunning": "正在索引…",
+      "vectorError": "索引已暂停（出错）",
+      "vectorScopeLibrary": "范围：当前聚焦的文档库",
+      "vectorScopeAll": "范围：全部文档库",
+      "vectorIndexedDocs": "已索引文档",
+      "vectorChunks": "分块数",
+      "vectorRuntime": "ONNX 运行时",
+      "vectorRuntimeUnknown": "Embed 离线",
+      "vectorRuntimeNoModel": "等待模型加载",
+      "vectorCompiled": "编译 EP",
+      "vectorPass": "本轮进度",
+      "vectorCatchUp": "补齐索引"
     },
     "info": {
       "title": "信息",

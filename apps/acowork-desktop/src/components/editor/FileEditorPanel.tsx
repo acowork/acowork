@@ -728,6 +728,8 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
     useEffect(() => {
         const line = activeFile?.cursorLine;
         if (!line || activeFile!.loading) return;
+        // Doc tabs use TipTap — handled by the doc-search effect below.
+        if (activeFile!.kind === "doc") return;
 
         const ed = editorRef.current;
         let sameModel = false;
@@ -758,6 +760,33 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
             ),
         }));
     }, [activeFile?.id, activeFile?.cursorLine, activeFile?.loading]);
+
+    // Doc-library content / vector search: TipTap jump + flash.
+    const docEditorRef = useRef<unknown>(null);
+    useEffect(() => {
+        if (activeFile?.kind !== "doc") return;
+        const line = activeFile.cursorLine;
+        const matchText = activeFile.searchMatchText;
+        if ((!line && !matchText) || activeFile.loading) return;
+        const ed = docEditorRef.current;
+        if (!ed) return;
+        void import("../doc/docSearchHitFlash").then(({ flashDocSearchHit }) => {
+            flashDocSearchHit(ed as never, { line, matchText });
+        });
+        useFileEditorStore.setState((state) => ({
+            openFiles: state.openFiles.map((f) =>
+                f.id === activeFile.id
+                    ? { ...f, cursorLine: undefined, searchMatchText: undefined }
+                    : f,
+            ),
+        }));
+    }, [
+        activeFile?.id,
+        activeFile?.kind,
+        activeFile?.cursorLine,
+        activeFile?.searchMatchText,
+        activeFile?.loading,
+    ]);
 
     // Determine Monaco theme based on app theme.
     // For "system" mode we read `osTheme` from the settings store, which
@@ -2386,6 +2415,32 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                                                 updateContent(activeFile.id, md)
                                             }
                                             onSave={() => void saveFile(activeFile.id)}
+                                            onEditorReady={(ed) => {
+                                                docEditorRef.current = ed;
+                                                const file = useFileEditorStore
+                                                    .getState()
+                                                    .openFiles.find((f) => f.id === activeFile.id);
+                                                if (!file?.cursorLine && !file?.searchMatchText) return;
+                                                void import("../doc/docSearchHitFlash").then(
+                                                    ({ flashDocSearchHit }) => {
+                                                        flashDocSearchHit(ed as never, {
+                                                            line: file.cursorLine,
+                                                            matchText: file.searchMatchText,
+                                                        });
+                                                    },
+                                                );
+                                                useFileEditorStore.setState((state) => ({
+                                                    openFiles: state.openFiles.map((f) =>
+                                                        f.id === activeFile.id
+                                                            ? {
+                                                                  ...f,
+                                                                  cursorLine: undefined,
+                                                                  searchMatchText: undefined,
+                                                              }
+                                                            : f,
+                                                    ),
+                                                }));
+                                            }}
                                         />
                                     ) : richFailed ? (
                                         <div className="flex h-full items-center justify-center text-xs text-text-tertiary">

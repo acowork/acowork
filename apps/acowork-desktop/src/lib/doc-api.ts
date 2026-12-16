@@ -543,10 +543,50 @@ export function purgeTrash(trashId: string): Promise<void> {
   return request<void>(`/trash/${encodeURIComponent(trashId)}`, { method: "DELETE" });
 }
 
-/** `GET /api/search?keyword=&limit=` */
-export function searchDocs(keyword: string, limit = 20, signal?: AbortSignal): Promise<SearchHit[]> {
-  const q = `?keyword=${encodeURIComponent(keyword)}&limit=${limit}`;
-  return request<SearchHit[]>(`/search${q}`, { signal });
+/** `GET /api/search?keyword=&limit=&library_id=&mode=&case_sensitive=&whole_word=` */
+export function searchDocs(
+  keyword: string,
+  limitOrOpts: number | import("./doc-types").DocSearchOptions = 20,
+  signal?: AbortSignal,
+): Promise<SearchHit[]> {
+  const opts: import("./doc-types").DocSearchOptions =
+    typeof limitOrOpts === "number"
+      ? { limit: limitOrOpts, signal }
+      : limitOrOpts;
+  const params = new URLSearchParams();
+  params.set("keyword", keyword);
+  params.set("limit", String(opts.limit ?? 20));
+  if (opts.libraryId) params.set("library_id", opts.libraryId);
+  if (opts.mode) params.set("mode", opts.mode === "title" ? "title" : opts.mode);
+  if (opts.caseSensitive) params.set("case_sensitive", "true");
+  if (opts.wholeWord) params.set("whole_word", "true");
+  return request<SearchHit[]>(`/search?${params.toString()}`, {
+    signal: opts.signal ?? signal,
+  });
+}
+
+/** `GET /api/doc/vector-index/status?library_id=` */
+export function fetchVectorIndexStatus(
+  libraryId?: string | null,
+  signal?: AbortSignal,
+): Promise<import("./doc-types").VectorIndexStatus> {
+  const params = new URLSearchParams();
+  if (libraryId) params.set("library_id", libraryId);
+  const q = params.toString();
+  return request<import("./doc-types").VectorIndexStatus>(
+    `/vector-index/status${q ? `?${q}` : ""}`,
+    { signal },
+  );
+}
+
+/** `POST /api/doc/vector-index/catch-up` — enqueue a background catch-up pass. */
+export function triggerVectorIndexCatchUp(
+  libraryId?: string | null,
+): Promise<{ queued: boolean; library_id?: string | null }> {
+  return request(`/vector-index/catch-up`, {
+    method: "POST",
+    body: JSON.stringify({ library_id: libraryId ?? null }),
+  });
 }
 
 // ── 权限（ACL，设计 §9）───────────────────────────────────────────
