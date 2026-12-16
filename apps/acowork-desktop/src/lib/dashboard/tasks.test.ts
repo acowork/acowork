@@ -175,6 +175,20 @@ describe("buildContainerHistory", () => {
     expect(out.truncatedBy).toBe(3);
     expect(out.rows[0].id).toBe("p-0");
   });
+
+  /**
+   * 聚合表只给容器 id，名字得由调用方翻。翻不出来的容器整行不画 —— 一行
+   * 写着「Unknown container」的数字不是事实，是"我这儿少了个名字"。
+   */
+  it("names the containers it can, and drops the ones it cannot", () => {
+    const out = buildContainerHistory(
+      [stat("p-known", 3), stat("p-foreign", 5)],
+      undefined,
+      (id) => (id === "p-known" ? "Alpha" : null),
+    );
+    expect(out.rows.map((r) => r.id)).toEqual(["p-known"]);
+    expect(out.rows[0].title).toBe("Alpha");
+  });
 });
 
 describe("buildBotRows", () => {

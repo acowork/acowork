@@ -166,36 +166,49 @@ export const CONTAINER_HISTORY_LIMIT = 8;
  * - `null` 统计 → 空数组（卡上画「—」+ 重试，由 SourceBody 承担，不退化成 0）；
  * - `done` 倒序，同数按名字，名字缺失按 id —— 顺序稳定，刷新不跳；
  * - 超过 `limit` 只留前 `limit` 行，靠 `truncatedBy` 报告被留下的个数，不静默丢弃。
+ *
+ * `titleOf` 是**名字的来源**：聚合表只给容器 id（服务端不返名字），所以调用
+ * 方用自己那份容器清单把 id 翻成名字。翻不出来的容器（不是调用方的那批）
+ * 整行不画 —— 一行写着"Unknown container"的数字对读者没有意义，它说的不是
+ * 事实，是"我这儿少了个名字"。
  */
 export function buildContainerHistory(
   stats: ReadonlyArray<ContainerStatRow> | null,
   limit = CONTAINER_HISTORY_LIMIT,
+  titleOf?: (containerId: string) => string | null,
 ): { rows: ContainerRow[]; truncatedBy: number } {
   if (stats === null) return { rows: [], truncatedBy: 0 };
-  const rows = [...stats]
+  const titled = stats.map((stat) => ({
+    stat,
+    // 给了名字来源就以它为准（翻不出 = 不画）；没给才用聚合表自带的。
+    title: titleOf ? titleOf(stat.container_id) : stat.title ?? null,
+  }));
+  const rows = titled
+    // 给了名字来源却翻不出名字 = 这个容器不是调用方的那批，不画。
+    .filter((x) => !titleOf || x.title !== null)
     .sort((a, b) => {
-      if (b.done !== a.done) return b.done - a.done;
-      if (b.rejected !== a.rejected) return b.rejected - a.rejected;
+      if (b.stat.done !== a.stat.done) return b.stat.done - a.stat.done;
+      if (b.stat.rejected !== a.stat.rejected) return b.stat.rejected - a.stat.rejected;
       // 名字没装载出来的排最后：`""` 会排到最前，把"还不知道是谁"当成第一名。
-      const an = a.title ?? null;
-      const bn = b.title ?? null;
+      const an = a.title;
+      const bn = b.title;
       if (an === null || bn === null) {
         if (an !== bn) return an === null ? 1 : -1;
       } else {
         const byTitle = an.localeCompare(bn);
         if (byTitle !== 0) return byTitle;
       }
-      return a.container_id.localeCompare(b.container_id);
+      return a.stat.container_id.localeCompare(b.stat.container_id);
     })
-    .map<ContainerRow>((stat) => ({
-      id: stat.container_id,
-      title: stat.title ?? null,
+    .map<ContainerRow>((x) => ({
+      id: x.stat.container_id,
+      title: x.title,
       tasks: [],
       window: {
-        done: stat.done,
-        submitted: stat.submitted,
-        rejected: stat.rejected,
-        open: stat.open,
+        done: x.stat.done,
+        submitted: x.stat.submitted,
+        rejected: x.stat.rejected,
+        open: x.stat.open,
       },
     }));
   return { rows: rows.slice(0, limit), truncatedBy: Math.max(0, rows.length - limit) };

@@ -236,6 +236,19 @@ beforeEach(() => {
         metadata: {},
         members: [],
       },
+      {
+        // p-9 是历史卡里那个"这周干完 1 件、此刻没在跑"的项目 —— 它得在
+        // 调用方的项目清单里，否则新契约（只画叫得出名字的容器）会把它丢掉。
+        id: "p-9",
+        title: "Idle",
+        description: "",
+        status: "active",
+        created_by: ME,
+        created_at: "",
+        updated_at: "",
+        metadata: {},
+        members: [],
+      },
     ],
     selected: null,
     counts: {},

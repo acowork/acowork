@@ -413,17 +413,30 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     [inProgress.data, names],
   );
   /**
+   * 历史卡（Projects / Workflows 的「Completed」）的容器名字：聚合表只给 id，
+   * 名字从自己那份容器清单里翻。翻不出来的容器整行不画（见
+   * `buildContainerHistory`）—— 一行写着「Unknown container」的数字不是事实。
+   */
+  const projectTitle = useCallback(
+    (id: string) => projects.find((p) => p.id === id)?.title ?? null,
+    [projects],
+  );
+  const workflowTitle = useCallback(
+    (id: string) => workflows.find((w) => w.id === id)?.title ?? null,
+    [workflows],
+  );
+  /**
    * 两张卡各有各的来源，**不交叉**：实时卡吃任务表（`inProgress`），历史卡吃
    * 聚合表（`*Stats`）。历史卡的输入里没有"在不在跑"这个字段，所以它想漏掉
    * 一个空闲容器都做不到 —— 这一层分离就是"历史数据"能显示出来的原因。
    */
   const projectHistory = useMemo(
-    () => buildContainerHistory(projectStats.data?.containers ?? null),
-    [projectStats.data],
+    () => buildContainerHistory(projectStats.data?.containers ?? null, undefined, projectTitle),
+    [projectStats.data, projectTitle],
   );
   const workflowHistory = useMemo(
-    () => buildContainerHistory(workflowStats.data?.containers ?? null),
-    [workflowStats.data],
+    () => buildContainerHistory(workflowStats.data?.containers ?? null, undefined, workflowTitle),
+    [workflowStats.data, workflowTitle],
   );
   /**
    * 文档路径里的容器目录是**项目 id**（`Projects/p-66e68d1a/…`）。首屏七行路径
