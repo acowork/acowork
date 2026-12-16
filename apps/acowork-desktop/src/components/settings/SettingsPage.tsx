@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useGatewayStore } from "../../stores/gatewayStore";
+import { useAuthStore } from "../../stores/authStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useServicesStore } from "../../stores/servicesStore";
@@ -54,6 +55,37 @@ import {
   subscribeThemePacks,
 } from "../../styles/themePacks";
 
+/**
+ * One settings tab's slot. Deployment-global tabs are readable by everyone
+ * but changeable only by an administrator; `<fieldset disabled>` is the one
+ * native switch that disables every form control inside it, so none of the
+ * tabs needs a per-control `disabled` prop. The slot is the fieldset itself
+ * — the CSS-visibility toggle stays on the element the tab body sits in.
+ */
+function TabSlot({
+  active,
+  readOnly = false,
+  children,
+}: {
+  active: boolean;
+  readOnly?: boolean;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <fieldset
+      disabled={readOnly}
+      style={{ display: active ? "block" : "none" }}
+      className="m-0 min-w-0 border-0 p-0"
+    >
+      {readOnly && active && (
+        <p className="mb-3 text-xs text-text-tertiary">{t("settings.adminOnlyHint")}</p>
+      )}
+      {children}
+    </fieldset>
+  );
+}
+
 export function SettingsPage({
   initialTab = "profile",
   /** Inside SettingsDialog — prototype two-column pill nav (not SectionPane). */
@@ -80,6 +112,13 @@ export function SettingsPage({
     if (target) setActiveTab(target);
   }, [settingsTabRequestSeq]);
 
+  // Global settings (everything but My Profile / Appearance) are one
+  // deployment-wide configuration: an ordinary account reads them, only an
+  // administrator changes them. The Gateway is the authority
+  // (`adapter/http/admin_gate.rs`) — this only stops the UI from offering a
+  // control that would 403.
+  const isAdmin = useAuthStore((s) => s.account?.role === "admin");
+
   const tabs: { id: SettingsTabId; label: string; icon: ReactNode }[] = [
     { id: "profile", label: t("settings.tabProfile"), icon: <User className="h-4 w-4" /> },
     { id: "general", label: t("settings.tabGeneral"), icon: <SlidersHorizontal className="h-4 w-4" /> },
@@ -97,14 +136,14 @@ export function SettingsPage({
   const tabBodies = (
     <>
       {/* Tab content — CSS visibility preserves component state across tab switches */}
-      <div style={{ display: activeTab === "gateway" ? "block" : "none" }}><GatewayTab /></div>
-      <div style={{ display: activeTab === "appearance" ? "block" : "none" }}><AppearanceTab /></div>
-      <div style={{ display: activeTab === "general" ? "block" : "none" }}><GeneralTab /></div>
-      <div style={{ display: activeTab === "profile" ? "block" : "none" }}><ProfileTab /></div>
-      <div style={{ display: activeTab === "providers" ? "block" : "none" }}><ProvidersTab /></div>
-      <div style={{ display: activeTab === "mcp" ? "block" : "none" }}><McpTab /></div>
-      <div style={{ display: activeTab === "embedding" ? "block" : "none" }}><EmbeddingModelTab /></div>
-      <div style={{ display: activeTab === "lsp" ? "block" : "none" }}><LspTab /></div>
+      <TabSlot active={activeTab === "gateway"} readOnly={!isAdmin}><GatewayTab /></TabSlot>
+      <TabSlot active={activeTab === "appearance"}><AppearanceTab /></TabSlot>
+      <TabSlot active={activeTab === "general"} readOnly={!isAdmin}><GeneralTab /></TabSlot>
+      <TabSlot active={activeTab === "profile"}><ProfileTab /></TabSlot>
+      <TabSlot active={activeTab === "providers"} readOnly={!isAdmin}><ProvidersTab /></TabSlot>
+      <TabSlot active={activeTab === "mcp"} readOnly={!isAdmin}><McpTab /></TabSlot>
+      <TabSlot active={activeTab === "embedding"} readOnly={!isAdmin}><EmbeddingModelTab /></TabSlot>
+      <TabSlot active={activeTab === "lsp"} readOnly={!isAdmin}><LspTab /></TabSlot>
     </>
   );
 

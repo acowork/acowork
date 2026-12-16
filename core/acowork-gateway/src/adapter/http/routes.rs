@@ -450,6 +450,12 @@ pub fn build_router(state: AppState) -> Router {
         // limits produce a clean error body instead of an opaque
         // extractor parse failure.
         .layer(DefaultBodyLimit::max(GLOBAL_BODY_LIMIT))
+        // Deployment-global settings writes are admin-only. Inner to
+        // `auth_middleware` so the `AuthContext` is already there; `GET`
+        // stays open — a plain user reads the global config, read-only.
+        .layer(middleware::from_fn(
+            crate::http::admin_gate::admin_write_gate,
+        ))
         // ADR-087: authorization policy layer. axum runs layers
         // bottom-to-top, so adding it *before* `auth_middleware` makes it
         // the inner layer — it sees the `AuthContext` the auth gate

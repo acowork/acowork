@@ -14,6 +14,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import i18n from "../../i18n";
+import { useAuthStore } from "../../stores/authStore";
 import { SettingsPage } from "./SettingsPage";
 
 vi.mock("../harness/HarnessTabs", () => ({
@@ -68,5 +69,20 @@ describe("SettingsPage sections", () => {
     expect(slot().style.display).toBe("none");
     fireEvent.click(screen.getByRole("button", { name: i18n.t("harness.tabMcp") }));
     expect(slot().style.display).toBe("block");
+  });
+
+  it("shows the global tabs read-only to a non-administrator", () => {
+    useAuthStore.setState({ account: { user_id: "u-2", role: "user" } as never });
+    render(<SettingsPage />);
+    const slot = screen.getByText("mcp-body").parentElement as HTMLFieldSetElement;
+    expect(slot.tagName).toBe("FIELDSET");
+    expect(slot.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("leaves the global tabs editable for an administrator", () => {
+    useAuthStore.setState({ account: { user_id: "u-1", role: "admin" } as never });
+    render(<SettingsPage />);
+    const slot = screen.getByText("mcp-body").parentElement as HTMLFieldSetElement;
+    expect(slot.hasAttribute("disabled")).toBe(false);
   });
 });

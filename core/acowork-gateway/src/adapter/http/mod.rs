@@ -4,6 +4,7 @@
 //! Shares `Arc<RwLock<GatewayState>>` with the gRPC server.
 
 pub mod acl;
+pub mod admin_gate;
 pub mod agent_config;
 pub mod agents;
 pub mod auth;

@@ -807,6 +807,7 @@
     "tabGeneral": "通用",
     "tabAppearance": "外观",
     "tabGateway": "网关",
+    "adminOnlyHint": "只读：全局设置只有管理员可以修改。",
     "profileTitle": "个人资料",
     "displayName": "显示名称",
     "displayNamePlaceholder": "输入您的显示名称",

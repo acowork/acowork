@@ -597,6 +597,7 @@
     "tabGeneral": "一般",
     "tabAppearance": "外観",
     "tabGateway": "ゲートウェイ",
+    "adminOnlyHint": "読み取り専用：グローバル設定は管理者のみ変更できます。",
     "profileTitle": "プロフィール",
     "displayName": "表示名",
     "displayNamePlaceholder": "表示名を入力",

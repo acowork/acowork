@@ -1177,6 +1177,7 @@
     "tabGeneral": "General",
     "tabAppearance": "Appearance",
     "tabGateway": "Gateway",
+    "adminOnlyHint": "Read-only: only an administrator can change the global settings on this Gateway.",
     "profileTitle": "Your Profile",
     "displayName": "Display Name",
     "displayNamePlaceholder": "Your display name",
