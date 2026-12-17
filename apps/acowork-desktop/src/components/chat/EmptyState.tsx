@@ -34,10 +34,10 @@ export function EmptyState(): React.ReactElement {
       <img
         src={brandMarkGray}
         alt=""
-        // 166 × 96/364.25 ≈ 43.7 tall: the asset's frame is now the artwork plus
+        // 152 × 96/333.02 ≈ 43.8 tall: the asset's frame is now the artwork plus
         // a uniform 6px gutter (it used to carry ~30px of dead space on the right),
         // so the width is scaled down to keep the mark at the documented ~44px.
-        width={166}
+        width={152}
         height={44}
         // Don't announce the decorative mark to screen readers — the
         // surrounding chat surface already exposes the app context.

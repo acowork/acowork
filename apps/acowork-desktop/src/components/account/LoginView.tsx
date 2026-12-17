@@ -89,14 +89,14 @@ export function LoginView() {
         className={cn(DIALOG_CARD_CLASS, "flex w-full max-w-xs flex-col gap-3 p-6")}
       >
         {/* Brand mark — same SVG as SplashScreen / README, so the login
-            dialog visually matches the rest of the app's identity. 177 keeps the
+            dialog visually matches the rest of the app's identity. 162 keeps the
             ink the size it had at the old 192px width: the asset's frame is now
-            artwork + a uniform 6px gutter, i.e. 364.25/396 of its former width
+            artwork + a uniform 6px gutter, i.e. 333.02/396 of its former width
             (see assets/brand-mark.svg). */}
         <img
           src={brandMark}
           alt={t("splashScreen.altLogo")}
-          width={177}
+          width={162}
           className="mx-auto"
         />
         <h1 className={cn(DIALOG_TITLE_CLASS, "text-center")}>

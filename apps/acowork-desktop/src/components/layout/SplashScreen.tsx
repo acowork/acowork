@@ -626,11 +626,11 @@ export function SplashScreen({ onReady }: SplashScreenProps) {
                     }`}
             >
                 {/* Title — ACowork brand mark (shared SVG with README).
-                    331 keeps the mark at the size it had before the asset was
-                    re-framed to artwork + a uniform 6px gutter (396 → 364.25 wide). */}
+                    303 keeps the mark at the size it had before the asset was
+                    re-framed to artwork + a uniform 6px gutter (396 → 364.25 → 333.02 wide). */}
                 <div className="flex flex-col items-center gap-5">
                     <h1 className="leading-none">
-                        <img src={brandMark} alt={t("splashScreen.altLogo")} width="331" />
+                        <img src={brandMark} alt={t("splashScreen.altLogo")} width="303" />
                     </h1>
                     {/* `tracking-[0.12em]`, not `0.25em`: the tagline is
                         UPPERCASE, and at 0.25em the caps read as loose

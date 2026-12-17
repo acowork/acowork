@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand-mark.svg" alt="ACowork" width="331">
+  <img src="assets/brand-mark.svg" alt="ACowork" width="303">
 </p>
 
 <h3 align="center">人与AI agents的协作平台</h3>

@@ -5,60 +5,97 @@
   the entire 512x512 canvas so the rendered icon takes the maximum
   possible area on every platform. Regenerate platform icons with:
   (cd apps/acowork-desktop && npm run tauri icon ../../assets/app-icon.svg)
+  or ./dev/common/gen_icons.sh (both apps in one shot).
+
+  Geometry is the construction this icon was built on and has not changed:
+  two round-capped strokes separated at the apex ("A"), a big circle tangent
+  to both strokes' inner edges with a small circle bitten out of it ("Co"),
+  all scaled 90 % around the canvas center. What the polish pass changed is
+  tone and depth only:
+    - two-tone ink instead of three unrelated greys: the left leg and the C
+      share one dark ink, the short right leg is one step lighter, so the A
+      reads as one glyph instead of a "dimmed" leg
+    - tile: wider amber gradient + soft top-left light + bottom shade +
+      a 2 px rim light, all low-opacity
+    - glyph: warm two-layer shadow (ambient + contact) instead of none
 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="ACowork">
   <title>ACowork</title>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F7C948"/>
-      <stop offset="100%" stop-color="#F0A92E"/>
+    <!-- Tile base: same yellow family, slightly wider range than the original. -->
+    <linearGradient id="bg" x1="64" y1="0" x2="448" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD45C"/>
+      <stop offset="52%" stop-color="#F8BD3E"/>
+      <stop offset="100%" stop-color="#F0A42C"/>
     </linearGradient>
-    <!-- Bite-mask: white rect reveals the dot; small black circle carves the C-notch.
-         Big circle: cx=256, bottom aligned with the strokes' bottom centerline
-         (cy + r = 402) AND tangent to both strokes' inner edges. The two
-         constraints solve to a unique radius:
-         left inner-edge line 0.8944x + 0.4472y = 330.44 (stroke midline
-         110,402→256,110 offset 30.5 toward center);  |0.8944·256 + 0.4472·cy
-         − 330.44| = 402 − cy  →  cy = 332.84, r = 69.16 (both legs agree,
-         symmetry). The original r=62 (bottom 379) was the same construction.
-         Small circle: keeps its relative position inside the big circle
-         (center 0.5r right of big center, vertically centered) and scales
-         with it: r = 34.58, cx = 256 + 34.58 = 290.58, cy = 332.84. -->
+    <!-- Soft light from the top-left. -->
+    <radialGradient id="glow" cx="140" cy="88" r="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF6CC" stop-opacity="0.38"/>
+      <stop offset="55%" stop-color="#FFF6CC" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#FFF6CC" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Bottom shade: gives the tile weight without darkening the brand yellow. -->
+    <linearGradient id="shade" x1="0" y1="290" x2="0" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C46A00" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#C46A00" stop-opacity="0.12"/>
+    </linearGradient>
+    <!-- Rim: light at the top edge, a faint warm line at the bottom. -->
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="38%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#8A4A00" stop-opacity="0.14"/>
+    </linearGradient>
+    <!-- Ink: one hue (cool charcoal), two tones. Gradients are a 3 % falloff. -->
+    <linearGradient id="inkDark" x1="0" y1="110" x2="0" y2="402" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#33363F"/>
+      <stop offset="100%" stop-color="#24272E"/>
+    </linearGradient>
+    <linearGradient id="inkMid" x1="0" y1="199" x2="0" y2="402" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5A5E6A"/>
+      <stop offset="100%" stop-color="#454952"/>
+    </linearGradient>
+    <!-- Glyph shadow: warm ambient + tight contact. feDropShadow is avoided so
+         every renderer in the icon pipeline (resvg, librsvg, browsers) draws it. -->
+    <filter id="lift" x="-25%" y="-25%" width="150%" height="160%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10" result="a"/>
+      <feOffset in="a" dy="8" result="a2"/>
+      <feFlood flood-color="#7A3E00" flood-opacity="0.15" result="ac"/>
+      <feComposite in="ac" in2="a2" operator="in" result="ambient"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="2" result="c"/>
+      <feOffset in="c" dy="2" result="c2"/>
+      <feFlood flood-color="#5A2E00" flood-opacity="0.16" result="cc"/>
+      <feComposite in="cc" in2="c2" operator="in" result="contact"/>
+      <feMerge>
+        <feMergeNode in="ambient"/>
+        <feMergeNode in="contact"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <!-- Bite-mask (unchanged from assets/app-icon.svg): white rect reveals the
+         dot; the small black circle carves the C-notch. Big circle cx=256,
+         cy=332.84, r=69.16 is bottom-aligned with the strokes' bottom
+         centerline (cy + r = 402) and tangent to both strokes' inner edges;
+         small circle r=34.58, cx=290.58, cy=332.84 keeps its relative
+         position inside the big circle (0.5r right, vertically centered). -->
     <mask id="bite" maskUnits="userSpaceOnUse" x="186.84" y="263.68" width="138.32" height="138.32">
       <rect x="186.84" y="263.68" width="138.32" height="138.32" fill="white"/>
       <circle cx="290.58" cy="332.84" r="34.58" fill="black"/>
     </mask>
   </defs>
-  <!-- Yellow rounded square: x=0,y=0,w=512,h=512 so the icon fills the canvas edge-to-edge.
-       rx=122 keeps the same rounded-square proportion (20/84 in the brand-mark). -->
+
+  <!-- Tile: fills the canvas edge-to-edge; rx=122 as in the shipped icon. -->
   <rect x="0" y="0" width="512" height="512" rx="122" ry="122" fill="url(#bg)"/>
-  <!-- "A": two strokes that span ~58% of the icon height, vertically centered.
-       stroke-width=61 is the exact scale-up of brand-mark.svg's 10 onto a
-       512 canvas (10 × 512/84 = 60.95 ≈ 61), so the stroke-to-edge ratio
-       matches the brand-mark (≈ 11.9 % of the chip side).
-       The strokes are separated at the apex: the left stroke runs all the
-       way to the apex (256,110) with its round cap; the right stroke ends
-       short with its own round cap. Its centerline end (300.7,199.4) is
-       100 px from the apex along the stroke axis, leaving a minimum
-       clearance of ~19 px (≈ 1/3 stroke width) between the right cap and
-       the left stroke's edge, plus a ~39 px gap between the two caps. -->
-  <!-- "A" group: scaled to 90% (–10%) around the canvas center (256,256).
-       Includes both strokes AND the C-notch dot — the dot replaces the A's
-       crossbar (see brand-mark.svg), so it must shrink with the strokes to
-       keep the "A" as a single coherent glyph. Grouping all three inside
-       one transform also scales their stroke-width / radius uniformly,
-       preserving the stroke-to-edge ratio. -->
-  <g transform="translate(256 256) scale(0.9) translate(-256 -256)">
-    <path d="M110 402 L256 110"
-          fill="none"
-          stroke="#303030"
-          stroke-width="61"
-          stroke-linecap="round"/>
-    <path d="M300.7 199.4 L402 402"
-          fill="none"
-          stroke="#606060"
-          stroke-width="61"
-          stroke-linecap="round"/>
-    <circle cx="256" cy="332.84" r="69.16" fill="#404040" mask="url(#bite)"/>
+  <rect x="0" y="0" width="512" height="512" rx="122" ry="122" fill="url(#glow)"/>
+  <rect x="0" y="0" width="512" height="512" rx="122" ry="122" fill="url(#shade)"/>
+  <rect x="1" y="1" width="510" height="510" rx="121" ry="121" fill="none" stroke="url(#rim)" stroke-width="2"/>
+
+  <!-- "A" + "Co": identical geometry to the shipped icon, scaled 90 % around
+       the canvas center. Strokes and dot shrink together so the A stays one
+       coherent glyph. Left stroke runs to the apex (256,110); the right one
+       ends short at (300.7,199.4). -->
+  <g transform="translate(256 256) scale(0.9) translate(-256 -256)" filter="url(#lift)">
+    <path d="M110 402 L256 110" fill="none" stroke="url(#inkDark)" stroke-width="61" stroke-linecap="round"/>
+    <path d="M300.7 199.4 L402 402" fill="none" stroke="url(#inkMid)" stroke-width="61" stroke-linecap="round"/>
+    <circle cx="256" cy="332.84" r="69.16" fill="url(#inkDark)" mask="url(#bite)"/>
   </g>
 </svg>

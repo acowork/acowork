@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand-mark.svg" alt="ACowork" width="331">
+  <img src="assets/brand-mark.svg" alt="ACowork" width="303">
 </p>
 
 <h3 align="center">One platform for humans & AI bots to ship work together</h3>

@@ -1,21 +1,33 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 364.25 96" width="364.25" height="96" role="img" aria-label="ACowork">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 333.02 96" width="333.02" height="96" role="img" aria-label="ACowork">
   <title>ACowork</title>
   <!-- Frame = the artwork's ink box + a uniform 6px gutter, so the mark reads
        centred in whatever frame renders it (workspace preview, login, splash).
-       Ink box (solid geometry, shadow excluded) is x 14..366.25, y 2..86 in the
+       Ink box (solid geometry, shadow excluded) is x 14..335.02, y 2..86 in the
        artwork's own coordinates; translate(-8 4) moves its top-left corner to
-       (6, 6), hence viewBox 0 0 364.25 96. Keep them in step:
-         width  = ink width  + 2*6 = 352.25 + 12
+       (6, 6), hence viewBox 0 0 333.02 96. Keep them in step:
+         width  = ink width  + 2*6 = 321.02 + 12
          height = ink height + 2*6 = 84.00 + 12
        Re-measure rather than estimate: render at 4x on a transparent
        background and take the alpha bounding box twice: once as shipped,
        once with the drop-shadow filter dropped from the chip rect.
-       The wordmark is live <text>, and an SVG loaded through <img> cannot use
-       the app's @font-face — it lands on whatever local font matches. textLength
-       pins the advance so the right gutter does not move with the font (Segoe UI /
-       Arial / Liberation / SF differ by up to 8px; Verdana would overflow).
-       lengthAdjust="spacing" adjusts tracking only — glyphs stay undistorted. -->
+       The wordmark is outlined geometry, not a live text node: an SVG loaded through
+      <img> cannot reach the app's @font-face, so a text node would land on
+      whatever local font matches and move the right gutter by up to 8px. The
+      contours are Century Gothic Bold letterforms (cap height 47, baseline 68,
+      ink x 101.5..335.02) cut with fontTools and inlined here — no font is
+      referenced or needed to render this file. Open question, tracked outside
+      the artwork: the letterforms derive from a licensed font (Monotype). -->
+  <!--
+    Monochrome gray mark for empty-chat backgrounds, single palette
+    (dark-toned; reads well on both light and dark surfaces).
+    All fills stay strictly within the black/gray band so the mark
+    never introduces a hue into a neutral surface.
+
+    Chip #3A3A3A → #2A2A2A, "A" 3-tone (circle lightest → right stroke
+    darkest), wordmark Co (#C8C8C8) > work (#7A7A7A) so "A" first, "Co"
+    second — the same emphasis order as the color mark.
+  -->
   <defs>
     <!--
       Monochrome gray mark for empty-chat backgrounds, single palette
@@ -48,10 +60,54 @@
       <rect x="44.62" y="45.24" width="22.76" height="22.76" fill="white"/>
       <circle cx="61.69" cy="56.62" r="5.69" fill="black"/>
     </mask>
+    <!-- Polish pass (same construction as assets/app-icon.svg, mapped onto the
+         84 px chip): soft top-left light, bottom shade, 0.7 px rim, two-tone ink
+         and a warm two-layer glyph shadow. feDropShadow is avoided for the glyph
+         so every renderer in the pipeline draws it the same way. -->
+    <radialGradient id="glow" cx="36.97" cy="16.44" r="65.62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".14"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity=".04"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="shade" x1="14" y1="49.58" x2="14" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity=".25"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="14" y1="2" x2="14" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity=".18"/>
+      <stop offset="38%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity=".30"/>
+    </linearGradient>
+    <linearGradient id="inkDark" x1="14" y1="20.05" x2="14" y2="67.95" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EAEAEA"/>
+      <stop offset="100%" stop-color="#D6D6D9"/>
+    </linearGradient>
+    <linearGradient id="inkMid" x1="14" y1="34.65" x2="14" y2="67.95" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B4B4B9"/>
+      <stop offset="100%" stop-color="#9C9CA3"/>
+    </linearGradient>
+    <filter id="lift" x="-25%" y="-25%" width="150%" height="160%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="1.6" result="a"/>
+      <feOffset in="a" dy="1.3" result="a2"/>
+      <feFlood flood-color="#000000" flood-opacity=".35" result="ac"/>
+      <feComposite in="ac" in2="a2" operator="in" result="ambient"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="0.35" result="c"/>
+      <feOffset in="c" dy="0.35" result="c2"/>
+      <feFlood flood-color="#000000" flood-opacity=".30" result="cc"/>
+      <feComposite in="cc" in2="c2" operator="in" result="contact"/>
+      <feMerge>
+        <feMergeNode in="ambient"/>
+        <feMergeNode in="contact"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
   </defs>
   <g transform="translate(-8 4)">
   <!-- near-black neutral chip -->
   <rect x="14" y="2" width="84" height="84" rx="20" ry="20" fill="url(#bg)" filter="url(#shadow)"/>
+  <rect x="14" y="2" width="84" height="84" rx="20" ry="20" fill="url(#glow)"/>
+  <rect x="14" y="2" width="84" height="84" rx="20" ry="20" fill="url(#shade)"/>
+  <rect x="14.35" y="2.35" width="83.3" height="83.3" rx="19.65" ry="19.65" fill="none" stroke="url(#rim)" stroke-width="0.7"/>
   <!-- in-mark A: two strokes + a circle (replaces the crossbar).
        A width = 48 (chip 84, ~12.5px visual margin each side).
        Circle moved up to be tangent to the inner edges of both diagonals; diameter 20.4.
@@ -65,27 +121,32 @@
        single coherent glyph. (A bbox incl. dot: x 32→80, y 20→68, center
        exactly the icon-tile center.) Stroke-width / radius shrink together
        to preserve the stroke-to-edge ratio. -->
+  <g filter="url(#lift)">
   <g transform="translate(56 44) scale(0.9) translate(-56 -44)">
     <path d="M32 68 L56 20"
           fill="none"
-          stroke="#E8E8E8"
+          stroke="url(#inkDark)"
           stroke-width="10"
           stroke-linecap="round"/>
     <path d="M63.4 34.8 L80 68"
           fill="none"
-          stroke="#A8A8A8"
+          stroke="url(#inkMid)"
           stroke-width="10"
           stroke-linecap="round"/>
-    <circle cx="56" cy="56.62" r="11.38" fill="#C8C8C8" mask="url(#bite)"/>
+    <circle cx="56" cy="56.62" r="11.38" fill="url(#inkDark)" mask="url(#bite)"/>
+  </g>
   </g>
   <!-- wordmark: Co > work in weight to preserve the brand's emphasis order -->
-  <text textLength="257.53" lengthAdjust="spacing" x="106" y="71"
-        font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
-        font-weight="700"
-        font-size="74"
-        fill="#A8A8A8"
-        letter-spacing="-2.1">
-    <tspan fill="#C8C8C8">Co</tspan><tspan fill="#7A7A7A" dx="4">work</tspan>
-  </text>
+  <!-- Wordmark: outlined Century Gothic Bold letterforms (cap 47, baseline 68,
+       ink x 101.5..335.02), inlined so no font is needed to render it.
+       Co > work keeps the brand emphasis order. -->
+<g id="wordmark">
+    <path transform="translate(101.50 68.0) scale(0.03117 -0.03117)" d="M1520 1212 1324 1025Q1124 1236 874 1236Q663 1236 518.5 1092.0Q374 948 374 737Q374 590 438.0 476.0Q502 362 619.0 297.0Q736 232 879 232Q1001 232 1102.0 277.5Q1203 323 1324 443L1514 245Q1351 86 1206.0 24.5Q1061 -37 875 -37Q532 -37 313.5 180.5Q95 398 95 738Q95 958 194.5 1129.0Q294 1300 479.5 1404.0Q665 1508 879 1508Q1061 1508 1229.5 1431.0Q1398 1354 1520 1212Z" fill="#C8C8C8"/>
+    <path transform="translate(147.97 68.0) scale(0.03117 -0.03117)" d="M649 1116Q803 1116 938.5 1039.0Q1074 962 1150.0 830.0Q1226 698 1226 545Q1226 391 1149.5 257.0Q1073 123 941.0 47.5Q809 -28 650 -28Q416 -28 250.5 138.5Q85 305 85 543Q85 798 272 968Q436 1116 649 1116ZM653 859Q526 859 441.5 770.5Q357 682 357 544Q357 402 440.5 314.0Q524 226 652 226Q780 226 865.0 315.0Q950 404 950 544Q950 684 866.5 771.5Q783 859 653 859Z" fill="#C8C8C8"/>
+    <path transform="translate(186.23 68.0) scale(0.03117 -0.03117)" d="M17 1088H284L503 469L739 1088H902L1133 476L1352 1088H1621L1224 0H1051L819 620L580 0H409Z" fill="#7A7A7A"/>
+    <path transform="translate(234.69 68.0) scale(0.03117 -0.03117)" d="M649 1116Q803 1116 938.5 1039.0Q1074 962 1150.0 830.0Q1226 698 1226 545Q1226 391 1149.5 257.0Q1073 123 941.0 47.5Q809 -28 650 -28Q416 -28 250.5 138.5Q85 305 85 543Q85 798 272 968Q436 1116 649 1116ZM653 859Q526 859 441.5 770.5Q357 682 357 544Q357 402 440.5 314.0Q524 226 652 226Q780 226 865.0 315.0Q950 404 950 544Q950 684 866.5 771.5Q783 859 653 859Z" fill="#7A7A7A"/>
+    <path transform="translate(275.95 68.0) scale(0.03366 -0.03117)" d="M74 1088H308V951Q346 1032 409.0 1074.0Q472 1116 547 1116Q600 1116 658 1088L573 853Q525 877 494 877Q431 877 387.5 799.0Q344 721 344 493L345 440V0H74Z" fill="#7A7A7A"/>
+    <path transform="translate(298.09 68.0) scale(0.03117 -0.03117)" d="M140 1508H413V639L815 1088H1157L689 566L1214 0H875L413 501V0H140Z" fill="#7A7A7A"/>
+  </g>
   </g>
 </svg>
