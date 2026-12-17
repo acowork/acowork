@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 
 use crate::types::{
     AddWorkflowMember, CreateWorkflow, MemberKind, UpdateWorkflow, Workflow, WorkflowDefinition,
-    WorkflowId, WorkflowRun, WorkflowRunDetail, WorkflowRunId,
+    WorkflowId, WorkflowRun, WorkflowRunDetail, WorkflowRunId, WorkflowStatus,
 };
 
 use super::ApiState;
@@ -82,6 +82,12 @@ pub(crate) fn group_participants(workflow: &Workflow) -> Vec<String> {
 /// 取 `gateway` 句柄而不是 `&ApiState`，因为 workflow MCP 面持有自己的 state
 /// 类型；两个面必须走同一条同步路径（design 36 §6）。
 pub(crate) fn sync_group_chat(gateway: &Option<(String, Option<String>)>, workflow: &Workflow) {
+    // Same rule as the project twin (`api::projects::sync_group_chat`): an
+    // archived container is not re-provisioned — its channel is the members'
+    // to delete, and a push would resurrect it (and clear the delete stamp).
+    if workflow.status == WorkflowStatus::Archived {
+        return;
+    }
     crate::group_chat::sync(
         gateway,
         crate::group_chat::GroupChatSpec::for_workflow(workflow),
@@ -136,6 +142,16 @@ pub async fn update(
         .ok_or_else(|| crate::error::PmError::WorkflowNotFound(wid.to_string()))?;
     require_governance(&headers, &before, "update the workflow")?;
     let workflow = state.store.update_workflow(&wid, input).await?;
+    // Same §4.4 rule as `api::projects::update`: archiving makes the channel
+    // deletable (the stamp travels on the transition, not only on DELETE) and
+    // un-archiving makes it live again (the roster push clears the stamp).
+    if workflow.status != before.status {
+        if workflow.status == WorkflowStatus::Archived {
+            mark_group_deleted(&state.gateway, &wid);
+        } else {
+            sync_group_chat(&state.gateway, &workflow);
+        }
+    }
     if workflow.title != before.title {
         sync_group_chat(&state.gateway, &workflow);
         crate::workflow_docs::sync_for(&state.gateway, &workflow);

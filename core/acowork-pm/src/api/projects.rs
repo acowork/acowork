@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 
 use crate::types::{
-    AddProjectMember, CreateProject, MemberKind, Project, ProjectId, UpdateProject,
+    AddProjectMember, CreateProject, MemberKind, Project, ProjectId, ProjectStatus, UpdateProject,
 };
 
 use super::ApiState;
@@ -131,6 +131,14 @@ pub(crate) fn group_participants(project: &Project) -> Vec<String> {
 /// `pm_add_project_member` must join the project group chat exactly as one
 /// added through REST does; two faces, one sync path (design 32 §2 principle 5).
 pub(crate) fn sync_group_chat(gateway: &Option<(String, Option<String>)>, project: &Project) {
+    // An archived project is kept for reference only: its channel belongs to
+    // the members now, and this push means "the container is alive" to the
+    // chat domain — it would both resurrect a channel they deleted and clear
+    // the delete stamp `mark_group_deleted` set. `delete` and the archive
+    // transition below are the only archive-side pushes.
+    if project.status == ProjectStatus::Archived {
+        return;
+    }
     crate::group_chat::sync(
         gateway,
         crate::group_chat::GroupChatSpec::for_project(project),
@@ -242,6 +250,20 @@ pub async fn update(
             tasks.into_iter().map(|t| (pid.clone(), t)),
         )
         .await;
+    }
+    // Design 27 §4.4 travels on the status change, not only on DELETE: an
+    // archived project's channel is the members' to delete, and the stamp is
+    // what puts that button in front of them. Until this existed, archiving a
+    // project left its channel ending its days undeletable — PM kept the row
+    // (so nothing pushed) while `delete_session` refuses a live container.
+    // Un-archiving goes the other way: the container is alive again, so the
+    // roster is re-pushed and the chat domain clears the stamp on any push.
+    if project.status != before.status {
+        if project.status == ProjectStatus::Archived {
+            mark_group_deleted(&state, &pid);
+        } else {
+            sync_group_chat(&state.gateway, &project);
+        }
     }
     // The project channel is named after the project (the chat domain refuses
     // a user-side rename of a `project_group`), so a rename has to travel to
@@ -818,5 +840,165 @@ mod tests {
         );
         assert_eq!(visible(&router, "u-friend", false).await, vec![mine.clone()]);
         assert!(visible(&router, "u-stranger", false).await.is_empty());
+    }
+
+    // ── §4.4 on the status change (archive ⇄ delete stamp) ──────────────
+
+    /// A recording stand-in for the Gateway: every POST the PM makes is
+    /// captured as `(path, body)` so a test can assert which pushes a status
+    /// change produced.
+    type Seen = Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>;
+
+    async fn record_push(
+        axum::extract::State(sink): axum::extract::State<Seen>,
+        uri: axum::http::Uri,
+        body: String,
+    ) -> axum::Json<serde_json::Value> {
+        let parsed = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+        sink.lock().unwrap().push((uri.path().to_string(), parsed));
+        axum::Json(serde_json::json!({}))
+    }
+
+    async fn mock_gateway() -> (String, Seen) {
+        let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = axum::Router::new()
+            .fallback(record_push)
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), seen)
+    }
+
+    /// The pushes are `tokio::spawn`ed, so wait for the expected path to show
+    /// up instead of sleeping a fixed amount.
+    async fn wait_for_path(
+        seen: &Seen,
+        path: &str,
+    ) -> Vec<serde_json::Value> {
+        for _ in 0..100 {
+            let bodies: Vec<serde_json::Value> = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(p, _)| p == path)
+                .map(|(_, b)| b.clone())
+                .collect();
+            if !bodies.is_empty() {
+                return bodies;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("no push to {path}");
+    }
+
+    /// Design 27 §4.4 travels on the status change, not only on DELETE: an
+    /// archived project's channel is the members' to delete, and PM's stamp is
+    /// what puts that button in front of them — waiting for DELETE meant an
+    /// archived project's channel was undeletable for good (PM kept the row, so
+    /// nothing ever pushed, while `delete_session` refuses a live container).
+    /// Un-archiving goes the other way, and an archived container is never
+    /// re-provisioned: a roster push would resurrect a channel its members
+    /// deleted and clear the stamp the chat domain stores.
+    #[tokio::test]
+    async fn archiving_pushes_the_delete_stamp_and_an_archived_project_stops_syncing() {
+        let (gw, seen) = mock_gateway().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = PmConfig {
+            data_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let store = Arc::new(crate::SqlitePmStore::open(cfg.clone()).unwrap());
+        let router = pm_router(
+            store,
+            cfg,
+            Arc::new(NoopAgentDirectory),
+            Some((gw, None)),
+        );
+        let pid = create_project(&router, "u-owner", "proj").await;
+        // Creating a live project provisions its channel (`ensure`, the
+        // create-time push) — that is the live signal this test starts from.
+        wait_for_path(&seen, "/api/intents/project-group").await;
+        seen.lock().unwrap().clear();
+
+        // Archive → exactly the delete stamp, and no roster push.
+        assert_eq!(
+            call(
+                &router,
+                Method::PATCH,
+                &format!("/projects/{pid}"),
+                "u-owner",
+                false,
+                r#"{"status":"archived"}"#,
+            )
+            .await,
+            StatusCode::OK
+        );
+        let stamped =
+            wait_for_path(&seen, "/api/intents/project-group/deleted").await;
+        assert_eq!(stamped[0]["project_id"], serde_json::json!(pid));
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .all(|(p, _)| !p.ends_with("/sync")),
+            "archiving must not re-provision the channel"
+        );
+
+        // A member churn on the archived project stays silent too: the push
+        // means "alive", and this container is not.
+        seen.lock().unwrap().clear();
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/projects/{pid}/members"))
+                    .header("x-actor", "u-owner")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"instance_id":"u-other","kind":"user"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // The document ACL still follows the roster (the project's documents
+        // outlive its channel); the *chat* push is what must not happen, since
+        // the chat domain reads any of them as "this container is alive".
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .all(|(p, _)| !p.starts_with("/api/intents/project-group")),
+            "an archived container must not push a chat group: {:?}",
+            *seen.lock().unwrap()
+        );
+
+        // Un-archive → the roster is re-pushed (the chat domain reads that as
+        // "alive" and clears the stamp), and no second stamp goes out.
+        seen.lock().unwrap().clear();
+        assert_eq!(
+            call(
+                &router,
+                Method::PATCH,
+                &format!("/projects/{pid}"),
+                "u-owner",
+                false,
+                r#"{"status":"active"}"#,
+            )
+            .await,
+            StatusCode::OK
+        );
+        wait_for_path(&seen, "/api/intents/project-group/sync").await;
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .all(|(p, _)| !p.ends_with("/deleted")),
+            "un-archiving must not stamp"
+        );
     }
 }

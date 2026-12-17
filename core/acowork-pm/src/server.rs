@@ -228,7 +228,26 @@ impl PmService {
                     }
                 };
                 let mut failed = 0usize;
+                // Archived containers are not provisioned here: their channel
+                // belongs to its members now (design 27 §4.4), so re-pushing
+                // one would resurrect a channel they deleted and clear the
+                // delete stamp. They travel in the reconcile call below
+                // instead — outside the live set, i.e. stamped.
+                let live: Vec<String> = projects
+                    .iter()
+                    .filter(|p| p.status != crate::types::ProjectStatus::Archived)
+                    .map(|p| p.id.as_str().to_string())
+                    .chain(
+                        workflows
+                            .iter()
+                            .filter(|w| w.status != crate::types::WorkflowStatus::Archived)
+                            .map(|w| w.id.as_str().to_string()),
+                    )
+                    .collect();
                 for p in &projects {
+                    if p.status == crate::types::ProjectStatus::Archived {
+                        continue;
+                    }
                     let participants = crate::api::projects::group_participants(p);
                     // The owner travels too: `ensure_group` converges it onto
                     // an existing row, so a project group created before the
@@ -245,6 +264,9 @@ impl PmService {
                     }
                 }
                 for w in &workflows {
+                    if w.status == crate::types::WorkflowStatus::Archived {
+                        continue;
+                    }
                     let participants = crate::api::workflows::group_participants(w);
                     let owner = w.owner().to_string();
                     if client
@@ -280,6 +302,17 @@ impl PmService {
                 )
                 .await
                 {
+                    failed += 1;
+                }
+                // §4.4: every project channel whose container PM no longer has
+                // (archived, or deleted by a `mark_group_deleted` push that
+                // never landed) gets its delete stamp here. This is the repair
+                // path, not the happy one: the push at delete time is the one
+                // that usually sets it.
+                // An empty set means PM has no live container at all (a fresh
+                // install), not that every channel is an orphan — the chat
+                // domain refuses an empty set for the same reason.
+                if !live.is_empty() && !client.reconcile_groups(&live).await {
                     failed += 1;
                 }
                 if failed == 0 {

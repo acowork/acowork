@@ -330,6 +330,72 @@ impl GatewayClient {
         true
     }
 
+    /// Hand the chat domain every container id PM still has, so it can stamp
+    /// the project channels whose container is gone (design 27 §4.4, derived
+    /// half of [`Self::mark_group_deleted`]).
+    ///
+    /// The stamp is what makes a channel deletable, and it has always arrived
+    /// by push — a push that can be lost (a Gateway down for longer than
+    /// `mark_deleted`'s ~2min window, a store restored from a backup). The
+    /// delete gate it feeds is identity-blind, so a lost stamp means a channel
+    /// nobody — not even an admin — can delete. PM knows exactly which
+    /// containers it has, so it states that on every start and the chat domain
+    /// derives the rest off it. Idempotent: already-stamped rows are skipped.
+    ///
+    /// `live` must be the **live** containers only: an archived one is skipped
+    /// alongside (its channel is the members' to delete) and, since the chat
+    /// domain stamps whatever is not in the list, leaving an archived id in
+    /// would keep its channel undeletable.
+    pub async fn reconcile_groups(&self, live: &[String]) -> bool {
+        if live.is_empty() {
+            // PM with no containers is a broken PM, not an empty world —
+            // sending it would stamp every project channel in the deployment.
+            return false;
+        }
+        let mut req = self.client.post(format!(
+            "{}/api/intents/project-group/reconcile",
+            self.gateway_url
+        ));
+        if let Some(token) = &self.auth_token {
+            req = req.bearer_auth(token);
+        }
+        let resp = match req
+            .json(&serde_json::json!({ "live": live }))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %e, "project group reconcile unreachable");
+                return false;
+            }
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            tracing::warn!(
+                %status,
+                body = %body,
+                "project group reconcile rejected by Gateway"
+            );
+            return false;
+        }
+        let stamped = resp
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("stamped").and_then(|s| s.as_array()).map(|a| a.len()))
+            .unwrap_or(0);
+        if stamped > 0 {
+            tracing::info!(
+                stamped,
+                live = live.len(),
+                "project groups reconciled: stamped channels whose container is gone"
+            );
+        }
+        true
+    }
+
     /// Tell the chat domain that the project was archived, so its group chat
     /// is now deletable by its owner (design 27 §4.4). The chat channel is
     /// **not** deleted here — the history stays until a human removes it, and
