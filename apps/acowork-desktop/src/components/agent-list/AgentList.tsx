@@ -45,6 +45,9 @@ import { gatewayAddressOptions } from "../../lib/gatewayUrl";
 import { startAgentAndSyncUI } from "../../lib/agent-start";
 import { partitionAgentsByNode, nodeDisplayName } from "./partitionAgentsByNode";
 import { agentsMidTurn, attentionByAgent } from "../../lib/sessionAttention";
+import { outdatedNodeIds } from "../../lib/updatesApi";
+import { anyUpdateAvailable, useUpdatesStore } from "../../stores/updatesStore";
+import { useGatewayStore } from "../../stores/gatewayStore";
 import { UserList, type UserListHandle } from "../user-list/UserList";
 import { GroupAvatarStack } from "../chat/GroupAvatarStack";
 import { MemberAvatar, sessionMembers, useResolvedMembers } from "../../views/pm/pmMembers";
@@ -158,6 +161,24 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // itself — it would be invisible under a message-count rule.
   const sessionStatesByAgent = useChatStore((s) => s.agentStates);
   const busyAgentIds = useMemo(() => agentsMidTurn(sessionStatesByAgent), [sessionStatesByAgent]);
+
+  // Update status, from the one snapshot the whole window reads
+  // (`updatesStore`): the settings gear below wears a dot when anything —
+  // shell, this Gateway host, or a node — can be upgraded, and each node's own
+  // gear wears one when that node is behind. Both dots lead to the same place
+  // the upgrade happens: the settings dialog, and a node's settings dialog.
+  const updateSnapshot = useUpdatesStore((s) => s.snapshot);
+  const updatePending = useUpdatesStore((s) =>
+    anyUpdateAvailable(s.snapshot, s.shellUpdate),
+  );
+  // In local mode the Desktop's installer does the whole stack, so a node's
+  // gear has nothing of its own to offer — the dot would point at a dialog
+  // with no button in it.
+  const ownsLocalStack = useGatewayStore((s) => s.localOwnership === "owned");
+  const outdatedNodes = useMemo(
+    () => (ownsLocalStack ? new Set<string>() : outdatedNodeIds(updateSnapshot)),
+    [updateSnapshot, ownsLocalStack],
+  );
 
   // The RED dot — "this agent is holding a turn open waiting for you", which is
   // a different fact from the emerald working dot above and is why it lives in
@@ -1521,6 +1542,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                       collapsed={collapsed}
                       onToggle={() => toggleNode(group.nodeId)}
                       canManage={group.node?.can_manage !== false}
+                      updateAvailable={outdatedNodes.has(group.nodeId)}
                       onManagePermissions={() =>
                         setPermTarget({
                           kind: "node",
@@ -1828,10 +1850,20 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         <button
           type="button"
           onClick={() => onOpenSettings?.()}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--color-accent)]/10"
+          className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--color-accent)]/10"
           aria-label={t("navBar.settings")}
         >
           <Settings className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
+          {/* Same dot the sidebar's other "something needs you" rows use. It
+              says only "there is an update in settings" — Settings → General →
+              About is where the version and the button are. */}
+          {updatePending && (
+            <span
+              data-testid="settings-update-dot"
+              aria-label={t("settings.updateAvailableDot")}
+              className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
+            />
+          )}
         </button>
       </div>
 
@@ -2171,6 +2203,10 @@ interface NodeGroupHeaderProps {
   onManagePermissions: () => void;
   /** Tooltip for the permissions icon. */
   permissionsLabel: string;
+  /** This node runs a version behind the release channel — the gear that
+   *  hosts its upgrade wears the dot. (`canManage` already gates the gear:
+   *  only a caller who may change the node is told it needs changing.) */
+  updateAvailable?: boolean;
   /** Sidebar dragged down to the avatar rail (`AgentList`'s `isCollapsed`).
    *  The band is then 64px wide and cannot seat a glyph + a name + the gear:
    *  the row's `shrink-0` children overflowed the flex button and painted the
@@ -2195,6 +2231,7 @@ function NodeGroupHeader({
   canManage,
   onManagePermissions,
   permissionsLabel,
+  updateAvailable,
   compact,
   shellAccess,
   onOpenShell,
@@ -2271,11 +2308,20 @@ function NodeGroupHeader({
           aria-label={permissionsLabel}
           data-testid="node-permissions-btn"
           className={cn(
-            "mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 hover:text-text-tertiary",
+            "relative mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 hover:text-text-tertiary",
             compact && "mr-0.5",
           )}
         >
           <Settings className="h-3.5 w-3.5" />
+          {updateAvailable && (
+            // Same dot as the sidebar's settings gear: the upgrade lives one
+            // click inside this node's own settings dialog.
+            <span
+              data-testid="node-update-dot"
+              aria-label={permissionsLabel}
+              className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
+            />
+          )}
         </button>
       )}
     </div>

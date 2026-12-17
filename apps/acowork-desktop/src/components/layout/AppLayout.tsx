@@ -40,6 +40,7 @@ import {
   stopGatewayDeathWatch,
   type GatewayAlive,
 } from "../../stores/gatewayStore";
+import { useUpdatesStore } from "../../stores/updatesStore";
 import { applyGatewayTransition, onMqttConnectionEdge } from "./gatewayTransition";
 import { memoryTabFallback, PINNED_PANEL_TABS } from "./rightPanelGate";
 import { MEMORY_MCP_SERVER } from "../../lib/toolInventory";
@@ -456,6 +457,17 @@ export function AppLayout() {
   useEffect(() => {
     if (gatewayStatus === "connected") {
       void useChatStore.getState().loadAvailableModels();
+    }
+  }, [gatewayStatus]);
+
+  // Update status, read once per connection for the whole window: the sidebar
+  // gear, the settings nav, the About panel and every node's settings dialog
+  // all render this one snapshot. Same `connected` gate as above — it is a
+  // Gateway read, and a check fired before the Gateway answers would leave
+  // "no update" cached as if it had been asked.
+  useEffect(() => {
+    if (gatewayStatus === "connected") {
+      void useUpdatesStore.getState().refresh();
     }
   }, [gatewayStatus]);
 

@@ -666,6 +666,8 @@
     "updateNow": "今すぐ更新",
     "updating": "更新中…",
     "updateRestartRequired": "インストール済み — 再起動で反映",
+    "updateCheckUnknown": "リリースチャンネルを確認できません — 対象バージョンが未設定か到達できません。",
+    "updateAvailableDot": "アップデートがあります",
     "testConnection": "接続テスト",
     "testing": "テスト中...",
     "connectToSeeAgents": "ゲートウェイに接続して実行中のBotを表示",

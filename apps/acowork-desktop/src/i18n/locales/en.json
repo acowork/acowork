@@ -1246,6 +1246,8 @@
     "updateNow": "Update now",
     "updating": "Updating…",
     "updateRestartRequired": "Installed — restart to run it",
+    "updateCheckUnknown": "Release channel not checked yet — no target version is configured or reachable.",
+    "updateAvailableDot": "An update is available",
     "testConnection": "Test Connection",
     "testing": "Testing...",
     "connectToSeeAgents": "Connect to Gateway to see running bots",

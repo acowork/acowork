@@ -665,6 +665,8 @@
     "updateNow": "立即升級",
     "updating": "升級中…",
     "updateRestartRequired": "已替換，重啟後生效",
+    "updateCheckUnknown": "尚未確認發佈頻道——未設定目標版本或無法連線。",
+    "updateAvailableDot": "有可用更新",
     "testConnection": "測試連線",
     "testing": "測試中...",
     "connectToSeeAgents": "連線閘道以檢視執行中的 Bot",

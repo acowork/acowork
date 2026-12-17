@@ -8,17 +8,14 @@ import { useTranslation } from "../../i18n/useTranslation";
 import type { AgentListResponse, GatewayConfig, NodeInfo } from "../../lib/types";
 import { fetchNodes } from "../../lib/gateway-api";
 import { nodePlatformIcon, nodePlatformSummary } from "../nodes/nodePlatform";
+import { outdatedNodeIds } from "../../lib/updatesApi";
 import {
-  applyGatewayUpdate,
-  applyNodeUpdate,
-  checkDesktopUpdate,
-  desktopVersion,
-  fetchUpdates,
-  installDesktopUpdate,
-  outdatedNodeIds,
-  type DesktopUpdate,
-  type UpdatesSnapshot,
-} from "../../lib/updatesApi";
+  anyUpdateAvailable,
+  gatewayUpdateAvailable,
+  updateTarget,
+  useUpdatesStore,
+} from "../../stores/updatesStore";
+import { UpdateApplyButton, UpdateBadge } from "../common/UpdateControls";
 import { cn } from "../../lib/utils";
 import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { ConfirmDialog } from "../common/ConfirmDialog";
@@ -88,6 +85,18 @@ function TabSlot({
   );
 }
 
+/** The unread-style dot the sidebar already uses, for the nav rows here. */
+function NavDot() {
+  const { t } = useTranslation();
+  return (
+    <span
+      data-testid="settings-nav-update-dot"
+      aria-label={t("settings.updateAvailableDot")}
+      className="h-2 w-2 shrink-0 rounded-full bg-[var(--color-destructive)]"
+    />
+  );
+}
+
 export function SettingsPage({
   initialTab = "profile",
   /** Inside SettingsDialog — prototype two-column pill nav (not SectionPane). */
@@ -121,9 +130,20 @@ export function SettingsPage({
   // control that would 403.
   const isAdmin = useAuthStore((s) => s.account?.role === "admin");
 
-  const tabs: { id: SettingsTabId; label: string; icon: ReactNode }[] = [
+  // One dot for "there is an update somewhere in settings" — the row that
+  // answers it is General (About), so that is the row that carries it, and the
+  // sidebar's gear carries the same dot so the user knows to come here.
+  const updatePending = useUpdatesStore((s) =>
+    anyUpdateAvailable(s.snapshot, s.shellUpdate),
+  );
+  const tabs: { id: SettingsTabId; label: string; icon: ReactNode; badge?: ReactNode }[] = [
     { id: "profile", label: t("settings.tabProfile"), icon: <User className="h-4 w-4" /> },
-    { id: "general", label: t("settings.tabGeneral"), icon: <SlidersHorizontal className="h-4 w-4" /> },
+    {
+      id: "general",
+      label: t("settings.tabGeneral"),
+      icon: <SlidersHorizontal className="h-4 w-4" />,
+      badge: updatePending ? <NavDot /> : undefined,
+    },
     { id: "appearance", label: t("settings.tabAppearance"), icon: <Palette className="h-4 w-4" /> },
     { id: "gateway", label: t("settings.tabGateway"), icon: <Globe className="h-4 w-4" /> },
     // The four model/tool configuration tabs, absorbed from the retired
@@ -180,6 +200,7 @@ export function SettingsPage({
                   {item.icon}
                 </span>
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                {item.badge}
               </button>
             );
           })}
@@ -244,15 +265,10 @@ export function GatewayTab() {
   const [agentsLoading, setAgentsLoading] = useState(false);
   const [nodes, setNodes] = useState<NodeInfo[]>([]);
   const [nodesLoading, setNodesLoading] = useState(false);
-  // Update status (`GET /api/updates`). Advisory only: a failure renders
-  // nothing rather than an error — a tab that cannot reach GitHub's release
-  // channel is not a broken Gateway.
-  const [updates, setUpdates] = useState<UpdatesSnapshot | null>(null);
-  // The shell's own row: its version is display-only, its verdict and install
-  // come from the Tauri updater (see `lib/updatesApi.ts`).
-  const [shellVersion, setShellVersion] = useState<string | null>(null);
-  const [shellUpdate, setShellUpdate] = useState<DesktopUpdate | null>(null);
-  const [installingUpdate, setInstallingUpdate] = useState(false);
+  // The node verdicts this tab lists. The snapshot itself lives in
+  // `updatesStore`: the sidebar dot, the settings nav and About read the same
+  // one, and a second copy here would let them disagree about a machine.
+  const updates = useUpdatesStore((s) => s.snapshot);
   // The dedicated relay entry is the ONLY explicit topology switch. It is
   // kept separate from the server-address list because relay URLs are TLS
   // device domains, not alternative Gateway hosts.
@@ -400,16 +416,10 @@ export function GatewayTab() {
           setNodesLoading(false);
         }
       })(),
-      (async () => {
-        try {
-          setUpdates(await fetchUpdates(getGatewayUrl()));
-        } catch {
-          // Update checks are advisory — see the `updates` state comment.
-          setUpdates(null);
-        }
-        setShellVersion(await desktopVersion());
-        setShellUpdate(await checkDesktopUpdate());
-      })(),
+      // Re-read the release channel alongside the topology: the operator
+      // opened this tab to see what is behind, and the store's reuse window
+      // is what would otherwise answer with a five-minute-old verdict.
+      useUpdatesStore.getState().refresh(true),
     ]);
   }, [fetchAgents]);
 
@@ -418,17 +428,6 @@ export function GatewayTab() {
       void fetchAll();
     }
   }, [status, fetchAll]);
-
-  // The success path never returns: `install_update` restarts the app, so the
-  // spinner is left spinning on purpose. Only a failure resets it.
-  const handleInstallUpdate = useCallback(async () => {
-    setInstallingUpdate(true);
-    try {
-      await installDesktopUpdate();
-    } finally {
-      setInstallingUpdate(false);
-    }
-  }, []);
 
   const toggleNode = useCallback((nodeId: string) => {
     setOpenNodeIds((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
@@ -638,41 +637,12 @@ export function GatewayTab() {
                 {status === "connected" ? t("settings.connected") : status === "error" ? t("settings.error") : t("settings.disconnected")}
               </span>
             </div>
+            {/* Version only: which Gateway this is talking to is a diagnostic,
+                the verdict on whether it is current belongs to About. */}
             {health && (
               <div className="flex items-center gap-2 text-xs">
                 <span className="text-text-tertiary">{t("settings.version")}</span>
                 <span>{health.version}</span>
-                {/* The verdict is the Gateway's (`GET /api/updates`): this tab
-                    only renders it. No update target configured → nothing. */}
-                {updates?.gateway.update_available && (
-                  <>
-                    <UpdateBadge version={updates.target} />
-                    {/* The Gateway host's own binaries. An administrator only:
-                        the route is behind the admin write gate. */}
-                    <UpdateApplyButton />
-                  </>
-                )}
-              </div>
-            )}
-            {shellVersion && (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-text-tertiary">{t("settings.desktopVersion")}</span>
-                <span>{shellVersion}</span>
-                {shellUpdate && (
-                  <>
-                    <UpdateBadge version={shellUpdate.version} />
-                    {/* One click replaces the shell AND the local Gateway +
-                        services it ships with, running or not. It stops the
-                        local process tree first — see commands/update.rs. */}
-                    <button
-                      onClick={handleInstallUpdate}
-                      disabled={installingUpdate}
-                      className="rounded btn-solid px-2 py-0.5 text-10 font-medium disabled:opacity-50"
-                    >
-                      {installingUpdate ? t("settings.updating") : t("settings.updateNow")}
-                    </button>
-                  </>
-                )}
               </div>
             )}
             <button
@@ -1077,10 +1047,11 @@ function NodesTree({
               !!id && outdatedNodeIds.has(id) ? updateTarget : "",
             )}
             trailing={
+              // No upgrade button here: a node is upgraded from its own
+              // settings dialog (the gear in the sidebar, where the node's
+              // manage permission is what opens the door). This row only
+              // names the target in its description.
               <span className="flex items-center gap-2 text-xs text-text-tertiary">
-                {node && node.online && outdatedNodeIds.has(id) && (
-                  <UpdateApplyButton nodeId={id} />
-                )}
                 <span>
                   {nodeAgents.length}
                   {node?.max_agents !== undefined && <span className="text-text-tertiary">/{node.max_agents}</span>}
@@ -1107,74 +1078,6 @@ function NodesTree({
         );
       })}
     </ListBox>
-  );
-}
-
-/** "Update available" tag. Every verdict it renders came from the Gateway's
- *  `GET /api/updates`; this component decides nothing but the styling. */
-function UpdateBadge({ version }: { version: string }) {
-  const { t } = useTranslation();
-  return (
-    <span className="rounded bg-warning-surface-hover px-1.5 py-0.5 text-10 text-warning-quiet">
-      {t("settings.updateAvailable", { version })}
-    </span>
-  );
-}
-
-/**
- * "Update now" for a Gateway or node row (RELEASING.md §4).
- *
- * The verdict and the target both came from `GET /api/updates` — this button
- * only sends the apply request and renders what the Gateway answered. Nothing
- * restarts here: the replaced binaries take effect when the process restarts,
- * so the success text says exactly that instead of implying the upgrade is
- * live.
- */
-function UpdateApplyButton({ nodeId }: { nodeId?: string }) {
-  const { t } = useTranslation();
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const apply = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const gatewayUrl = getGatewayUrl();
-      const result = nodeId
-        ? await applyNodeUpdate(gatewayUrl, nodeId)
-        : await applyGatewayUpdate(gatewayUrl);
-      if (result.status === "failed" || result.status === "unknown_target") {
-        setError(result.error ?? result.status);
-      } else {
-        setDone(true);
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [nodeId]);
-
-  if (done) {
-    return <span className="text-10 text-text-tertiary">{t("settings.updateRestartRequired")}</span>;
-  }
-  return (
-    <span className="inline-flex items-center gap-1">
-      <button
-        type="button"
-        onClick={(e) => {
-          // The row toggles on click; an upgrade click is not a row toggle.
-          e.stopPropagation();
-          void apply();
-        }}
-        disabled={busy}
-        className="rounded btn-solid px-2 py-0.5 text-10 font-medium disabled:opacity-50"
-      >
-        {busy ? t("settings.updating") : t("settings.updateNow")}
-      </button>
-      {error && <span className="text-10 text-danger-text">{error}</span>}
-    </span>
   );
 }
 
@@ -1409,11 +1312,23 @@ function GeneralTab() {
   // Upload ceiling is edited locally and committed on blur: typing "1" on the
   // way to "1024" would otherwise PUT a 1 MB ceiling on every keystroke.
   const [uploadLimitMb, setUploadLimitMb] = useState("1024");
-  // The shell's own version, read from the running binary. The About box used
-  // to hardcode it and said "v0.1.0" through three releases.
-  const [shellVersion, setShellVersion] = useState<string | null>(null);
-  useEffect(() => {
-    void desktopVersion().then(setShellVersion);
+  // The About panel's two rows. Both come from `updatesStore` — the same
+  // snapshot the sidebar dot and the settings nav read, so "there is an
+  // update" and "here is what you can update" cannot disagree.
+  const updates = useUpdatesStore((s) => s.snapshot);
+  // The Desktop's installer ships the very nine sidecars the Gateway's
+  // self-update unpacks, so in local mode the two are one decision.
+  const ownsLocalStack = useGatewayStore((s) => s.localOwnership === "owned");
+  const shellVersion = useUpdatesStore((s) => s.shellVersion);
+  const shellUpdate = useUpdatesStore((s) => s.shellUpdate);
+  // The success path never returns: `install_update` restarts the app, so the
+  // spinner is left spinning on purpose. Only a failure resets it. The phase
+  // lives in `updatesStore` so a closed-and-reopened dialog still shows it.
+  const desktopApply = useUpdatesStore((s) => s.applies.desktop);
+  const installingUpdate = desktopApply?.phase === "applying";
+  const installUpdateError = desktopApply?.phase === "error" ? (desktopApply.error ?? "") : "";
+  const handleInstallUpdate = useCallback(() => {
+    void useUpdatesStore.getState().applyDesktopUpdate();
   }, []);
   const { logLevel, setLogLevel, logFileSizeMb, setLogFileSizeMb, logFileCount, setLogFileCount, frontendLogLevel, setFrontendLogLevel } = useSettingsStore();
 
@@ -1651,19 +1566,64 @@ function GeneralTab() {
         />
       </SettingsSection>
 
+      {/* Where a version verdict is answered and acted on. The Gateway tab's
+          Connection diagnostics still shows the version it is talking to, but
+          the upgrade itself lives with the other "what am I running" facts —
+          one place to look when a new release is out. */}
       <SettingsSection title={t("settings.about")}>
         <SettingsBlock>
-          <div className="text-xs text-text-tertiary">
+          <div className="space-y-2 text-xs">
             {/* The shell's real version, read from Tauri at runtime. Never
                 hardcode it here: this line said "v0.1.0" through three
                 releases because the number was typed in by hand and no gate
                 compared it with VERSION. */}
-            <p>
-              {shellVersion
-                ? `ACowork Desktop v${shellVersion}`
-                : "ACowork Desktop"}
-            </p>
-            <p className="mt-1">Built with Tauri v2 + React 19</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-text-tertiary">{t("settings.desktopVersion")}</span>
+              <span>{shellVersion ?? "—"}</span>
+              {shellUpdate && (
+                <>
+                  <UpdateBadge version={shellUpdate.version} />
+                  {/* One click replaces the shell AND the local Gateway +
+                      services it ships with, running or not. It stops the
+                      local process tree first — see commands/update.rs. */}
+                  <button
+                    onClick={handleInstallUpdate}
+                    disabled={installingUpdate}
+                    className="rounded btn-solid px-3 py-[var(--ui-btn-py)] text-xs font-medium disabled:opacity-50"
+                  >
+                    {installingUpdate ? t("settings.updating") : t("settings.updateNow")}
+                  </button>
+                  {installUpdateError && (
+                    <span className="text-xs text-danger-text">{installUpdateError}</span>
+                  )}
+                </>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-text-tertiary">{t("settings.tabGateway")}</span>
+              <span>{updates?.gateway.version ?? "—"}</span>
+              {/* When this Desktop started the local Gateway, the Desktop's own
+                  upgrade already replaces these binaries as part of a single
+                  install — a second button for the same nine files would only
+                  let the two halves drift apart. A Gateway this Desktop does
+                  not own (remote host, or one started outside Tauri) keeps it. */}
+              {!ownsLocalStack && gatewayUpdateAvailable(updates) && (
+                <>
+                  <UpdateBadge version={updateTarget(updates)} />
+                  {/* The Gateway host's own binaries. An administrator only:
+                      the route is behind the admin write gate, and the 403
+                      comes back as this button's error text. */}
+                  <UpdateApplyButton />
+                </>
+              )}
+            </div>
+            {/* No target configured (`[update].target_version` empty, or the
+                release channel unreachable) — say so rather than showing a
+                silent "up to date". */}
+            {!updateTarget(updates) && (
+              <p className="text-text-tertiary">{t("settings.updateCheckUnknown")}</p>
+            )}
+            <p className="pt-1 text-text-tertiary">Built with Tauri v2 + React 19</p>
           </div>
         </SettingsBlock>
       </SettingsSection>

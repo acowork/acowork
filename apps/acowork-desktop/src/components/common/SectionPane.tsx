@@ -36,6 +36,8 @@ export interface SectionItem {
   label: string;
   /** Small leading icon (lucide component, sized by the shell). */
   icon: ReactNode;
+  /** Optional trailing marker, e.g. the settings nav's "there is an update" dot. */
+  badge?: ReactNode;
 }
 
 export interface SectionPaneProps {
@@ -158,6 +160,7 @@ export function SectionPane({
                     sidebar (AgentList) — the list capsules read as one
                     system. `font-semibold` was too heavy at `text-xs`. */}
                 <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
+                {item.badge}
               </button>
             );
           })}

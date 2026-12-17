@@ -665,6 +665,8 @@
     "updateNow": "지금 업데이트",
     "updating": "업데이트 중…",
     "updateRestartRequired": "설치 완료 — 재시작하면 적용됩니다",
+    "updateCheckUnknown": "릴리스 채널을 확인하지 못했습니다 — 대상 버전이 설정되지 않았거나 연결할 수 없습니다.",
+    "updateAvailableDot": "업데이트가 있습니다",
     "testConnection": "연결 테스트",
     "testing": "테스트 중...",
     "connectToSeeAgents": "게이트웨이에 연결하여 실행 중인 Bot 확인",

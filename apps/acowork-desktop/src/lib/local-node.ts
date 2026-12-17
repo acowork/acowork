@@ -37,6 +37,15 @@ export function fetchLocalNodeStatus(): Promise<LocalNodeStatus> {
 }
 
 /**
+ * Stop this machine's node process. Resolves with the PIDs killed (`[]` when
+ * none was running) — the caller spawns a fresh one with [`createLocalNode`],
+ * which is how a replaced `acowork-node` binary starts running.
+ */
+export function stopLocalNode(): Promise<number[]> {
+  return invoke<number[]>("stop_local_node_process");
+}
+
+/**
  * Spawn (or resume) the bundled `acowork-node`.
  *
  * `silent` marks the launch-time path: it only RESUMES an existing

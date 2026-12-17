@@ -31,6 +31,9 @@ import { ErrorBox } from "../common/ErrorBox";
 import { StyledInput } from "../common/StyledInput";
 import { Switch } from "../common/Switch";
 import { Dropdown } from "../common/Dropdown";
+import { UpdateApplyButton, UpdateBadge } from "../common/UpdateControls";
+import { nodeUpdateAvailable, updateTarget, useUpdatesStore } from "../../stores/updatesStore";
+import { useGatewayStore } from "../../stores/gatewayStore";
 
 /** What the dialog edits: an agent instance or a node. */
 export interface PermissionTarget {
@@ -188,6 +191,26 @@ export function PermissionDialog({
   const targetKind = target?.kind;
   const targetId = target?.id;
   const targetName = target?.kind === "node" ? (target.name ?? "") : "";
+  // Node upgrade verdict for THIS node, from the one snapshot the whole
+  // window reads. `online` gates the button too: the apply is dispatched over
+  // the control plane, so an offline node would only time out.
+  const updateSnapshot = useUpdatesStore((s) => s.snapshot);
+  const updateTargetVersion = updateTarget(updateSnapshot);
+  const nodeInfo =
+    target?.kind === "node"
+      ? updateSnapshot?.nodes.find((n) => n.node_id === target.id)
+      : undefined;
+  // In local mode the Desktop's own installer replaces these binaries, so the
+  // node offers no upgrade of its own — the row still shows the version.
+  const ownsLocalStack = useGatewayStore((s) => s.localOwnership === "owned");
+  const nodeUpdate =
+    target?.kind === "node" &&
+    !ownsLocalStack &&
+    target.online !== false &&
+    updateTargetVersion !== "" &&
+    nodeUpdateAvailable(updateSnapshot, target.id)
+      ? nodeInfo
+      : undefined;
 
   const load = useCallback(async () => {
     if (!open || !targetKind || !targetId) return;
@@ -715,6 +738,26 @@ export function PermissionDialog({
                     title={platform}
                   >
                     {platform}
+                  </span>
+                </div>
+              )}
+
+              {/* This node's version, always — it is the first thing to look
+                  at when asking "why is this node not offering an upgrade".
+                  The badge and the button appear only when the Gateway
+                  (`GET /api/updates`) says this node is behind AND it is
+                  online; the apply is authorized by this node's manage list —
+                  the same permission that opened this dialog — so a caller
+                  without it never sees the button (and would get a 403). */}
+              {target.kind === "node" && target.canManage !== false && (
+                <div className="flex items-center justify-between gap-2" data-node-update>
+                  <span className="text-text-tertiary">{t("settings.version")}</span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-text-secondary">
+                      {nodeInfo?.version ?? "—"}
+                    </span>
+                    {nodeUpdate && <UpdateBadge version={updateTargetVersion} />}
+                    {nodeUpdate && <UpdateApplyButton nodeId={target.id} />}
                   </span>
                 </div>
               )}
