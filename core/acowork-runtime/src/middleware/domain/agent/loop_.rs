@@ -2768,13 +2768,8 @@ impl AgentLoop {
             // Content-addressed append (design doc §4-B/D): the history owns both
             // halves — dedupe by payload identity, and the cost line the model
             // needs in order to decide whether to read again — because it is also
-            // the owner of the token count and of the message text. The loop's
-            // only input is the denominator this session is compacting against.
-            let append = self.session.history.append_tool_image(
-                label,
-                image_parts,
-                self.context_trim_budget(current_model),
-            );
+            // the owner of the token count and of the message text.
+            let append = self.session.history.append_tool_image(label, image_parts);
             if append.deduped > 0 {
                 tracing::debug!(
                     appended = append.appended,

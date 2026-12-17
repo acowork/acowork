@@ -34,53 +34,30 @@ pub const TOOL_IMAGE_MESSAGE_NAME: &str = "tool_image";
 /// so the read/no-read and `high`/`low` decision stays with the party that knows
 /// what it needs.
 ///
-/// The figure is the same estimate the budget uses (a provider-preprocessed
-/// size). It carries two things, and they age differently:
+/// Only the **marginal price of these bytes** is stated: the same estimate the
+/// budget uses (a provider-preprocessed size), a fact that never changes.
 ///
-/// - **the marginal price of these bytes** — a fact that never changes, so it is
-///   always stated;
-/// - **how full the conversation is** — true only at the moment of writing. It
-///   is stated only from [`SHARE_DISCLOSURE_PERCENT`] upward, where it is about
-///   to change the next decision. A percentage baked into the prompt at 12% is
-///   a stale claim echoing in the cached prefix for the rest of the session;
-///   omitting it below the threshold costs the model nothing it can act on.
+/// How full the conversation is stays out of it. A percentage is true only at
+/// the moment of writing, and this text is immutable — it rides inside a message
+/// that survives every compaction, so a reading taken on the 90% line is still
+/// quoted as "the context is 90% full" several compactions later, when the real
+/// figure is 35%. Compaction is the runtime's call and the model cannot act on
+/// the number anyway; the one thing it can still decide from (this read costs
+/// N tokens, a re-read costs nothing) is what the price line carries.
 ///
 /// Deliberately plain text, not a banner: it rides inside the image message, so
 /// it is part of the append and never a rewrite.
-pub fn cost_note(
-    projected_tokens: u64,
-    budget_tokens: u64,
-    image_tokens: u64,
-    image_count: usize,
-) -> String {
+pub fn cost_note(image_tokens: u64, image_count: usize) -> String {
     let images = if image_count == 1 {
         "1 image".to_string()
     } else {
         format!("{image_count} images")
     };
-    let mut note = format!("[image cost: {images} ≈ {image_tokens} tokens");
-    if budget_tokens > 0 {
-        let percent = (projected_tokens as f64 / budget_tokens as f64) * 100.0;
-        if percent >= SHARE_DISCLOSURE_PERCENT {
-            note.push_str(&format!(
-                "; context now {percent:.0}% of the {}k input budget",
-                budget_tokens / 1000
-            ));
-            if percent >= 90.0 {
-                note.push_str(" — it will be compacted before the next request");
-            }
-        }
-    }
-    note.push_str("; re-reading the same file at the same detail adds nothing]");
-    note
+    format!(
+        "[image cost: {images} ≈ {image_tokens} tokens; \
+         re-reading the same file at the same detail adds nothing]"
+    )
 }
-
-/// Context share at which the note starts quoting the percentage.
-///
-/// Below this the number cannot change what the model does with the image, and
-/// quoting it would only plant a figure that goes stale inside the cached
-/// prefix. Above it, the next read or two is the decision that matters.
-pub const SHARE_DISCLOSURE_PERCENT: f64 = 60.0;
 
 ///
 /// Used by compaction to decide what may not be summarized away: a message with
@@ -315,39 +292,18 @@ mod tests {
         );
     }
 
-    /// The note is the model's only signal that a read is expensive. It has to
-    /// quote the same estimate the compaction line uses, or "9% here / 90%
-    /// The note is the model's only signal that a read is expensive. It has to
-    /// quote the same estimate the compaction line uses, or "9% here / 90%
-    /// there" would be two different units.
+    /// The note is the model's only signal that a read is expensive, and the
+    /// price is the whole of it: a share of the context would be a stale claim
+    /// in an immutable message (see [`cost_note`]).
     #[test]
-    fn the_cost_note_names_the_price_and_withholds_a_stale_share() {
-        // Far below the line: the price, and nothing that will read as wrong in
-        // ten rounds' time.
-        let quiet = cost_note(78_200, 218_000, 2_458, 1);
-        assert!(quiet.contains("2458 tokens"), "{quiet}");
-        assert!(!quiet.contains('%'), "{quiet}");
-        assert!(quiet.contains("re-reading the same file at the same detail adds nothing"));
+    fn the_cost_note_names_the_price_and_no_share() {
+        let one = cost_note(2_458, 1);
+        assert!(one.contains("1 image ≈ 2458 tokens"), "{one}");
+        assert!(one.contains("re-reading the same file at the same detail adds nothing"));
+        assert!(!one.contains('%'), "{one}");
+        assert!(!one.contains("compacted"), "{one}");
 
-        // Close enough that the next read is the decision: state the share.
-        let warm = cost_note(140_000, 218_000, 2_458, 1);
-        assert!(warm.contains("64%"), "{warm}");
-        assert!(warm.contains("218k"), "{warm}");
-        assert!(!warm.contains("compacted"), "{warm}");
-
-        // Plural, and no percentage when there is no budget to take one of.
-        let plural = cost_note(1_000, 0, 765, 3);
-        assert!(plural.contains("3 images"), "{plural}");
-        assert!(plural.contains("765 tokens"), "{plural}");
-        assert!(!plural.contains('%'), "{plural}");
-
-        // At the line, say so - that is the round where the pixels get
-        // summarized and a re-read buys a cache miss.
-        let at_the_line = cost_note(200_000, 218_000, 765, 1);
-        assert!(at_the_line.contains("92%"), "{at_the_line}");
-        assert!(
-            at_the_line.contains("compacted before the next request"),
-            "{at_the_line}"
-        );
+        let plural = cost_note(765, 3);
+        assert!(plural.contains("3 images ≈ 765 tokens"), "{plural}");
     }
 }

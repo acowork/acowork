@@ -888,15 +888,12 @@ impl HistoryManager {
     ///
     /// Returns what happened so the caller can log it.
     ///
-    /// `input_budget` is the compaction denominator the session is running
-    /// against. The message text carries the price of these bytes and — only
-    /// when the conversation is genuinely close to the line — how full it is;
-    /// see [`image_context::cost_note`] for why the percentage is conditional.
+    /// The message text carries the price of these bytes and nothing else —
+    /// no share of the context, see [`image_context::cost_note`].
     pub fn append_tool_image(
         &mut self,
         label: String,
         parts: Vec<ContentPart>,
-        input_budget: u64,
     ) -> ToolImageAppend {
         let live = image_context::live_image_hashes(&self.messages);
         let (kept, deduped) = image_context::dedup_parts(parts, &live);
@@ -921,12 +918,7 @@ impl HistoryManager {
                 })
                 .sum::<u64>();
             content.push('\n');
-            content.push_str(&image_context::cost_note(
-                self.current_tokens,
-                input_budget,
-                image_tokens,
-                kept.len(),
-            ));
+            content.push_str(&image_context::cost_note(image_tokens, kept.len()));
         }
         if deduped > 0 {
             content.push_str(&format!("\n{}", tool_image_dedup_note(deduped)));
@@ -2310,7 +2302,7 @@ mod tests {
         hm.set_protocol_type(ProtocolType::OpenAI);
 
         let first =
-            hm.append_tool_image(label("shot.png"), vec![sized_image(1568, 1176, "SAME")], 218_000);
+            hm.append_tool_image(label("shot.png"), vec![sized_image(1568, 1176, "SAME")]);
         assert_eq!(first.appended, 1);
         assert_eq!(first.deduped, 0);
         // The message states its own price, in the same units as the budget.
@@ -2325,7 +2317,7 @@ mod tests {
 
         // Same bytes, same detail → the model already has these pixels above.
         let second =
-            hm.append_tool_image(label("copy.png"), vec![sized_image(1568, 1176, "SAME")], 218_000);
+            hm.append_tool_image(label("copy.png"), vec![sized_image(1568, 1176, "SAME")]);
         assert_eq!(second.appended, 0, "the pixels must not be sent twice");
         assert_eq!(second.deduped, 1);
         assert!(
@@ -2347,7 +2339,7 @@ mod tests {
 
         // A different payload is a different image and travels normally.
         let third =
-            hm.append_tool_image(label("other.png"), vec![sized_image(1568, 1176, "OTHER")], 218_000);
+            hm.append_tool_image(label("other.png"), vec![sized_image(1568, 1176, "OTHER")]);
         assert_eq!(third.appended, 1);
         assert_eq!(third.deduped, 0);
     }
@@ -2365,13 +2357,11 @@ mod tests {
         hm.append_tool_image(
             "<tool_image path=\"/tmp/old.png\"/>".into(),
             vec![sized_image(512, 512, "OLD")],
-            218_000,
         );
         hm.append(ChatMessage::assistant("I can see the old shot"));
         hm.append_tool_image(
             "<tool_image path=\"/tmp/new.png\"/>".into(),
             vec![sized_image(512, 512, "NEW")],
-            218_000,
         );
         hm.append(ChatMessage::user("now what?"));
         hm.append(ChatMessage::assistant("answer"));
@@ -2421,14 +2411,12 @@ mod tests {
         hm.append_tool_image(
             "<tool_image path=\"/tmp/old.png\"/>".into(),
             vec![sized_image(512, 512, "OLD")],
-            218_000,
         );
         hm.append(ChatMessage::assistant("I can see the old shot"));
         hm.append(ChatMessage::user("keep going"));
         hm.append_tool_image(
             "<tool_image path=\"/tmp/editing.png\"/>".into(),
             vec![sized_image(512, 512, "EDITING")],
-            218_000,
         );
         hm.append(ChatMessage::assistant("working on it"));
 
@@ -2480,7 +2468,6 @@ mod tests {
         hm.append_tool_image(
             "<tool_image path=\"/tmp/a.png\"/>".into(),
             vec![sized_image(64, 64, "AAA")],
-            218_000,
         );
         let before: Vec<String> = hm
             .messages()
@@ -2493,7 +2480,6 @@ mod tests {
         hm.append_tool_image(
             "<tool_image path=\"/tmp/a.png\"/>".into(),
             vec![sized_image(64, 64, "AAA")],
-            218_000,
         );
         hm.append(ChatMessage::user("and now"));
 
