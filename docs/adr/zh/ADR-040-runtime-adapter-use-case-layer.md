@@ -1,6 +1,6 @@
 # ADR-040：Runtime Adapter 整合 — 引入 UseCase Trait 层与清理 gRPC 死代码
 
-> **命名 superseded**：目录与强制红线见 [ADR-132](./ADR-132-runtime-layering-align-node.md)（`usecases`→`service`，对齐 acowork-node）。本文决策意图（adapter 依赖 trait、禁止直调底层）仍然有效。
+> **命名 superseded**：目录与强制红线见 [ADR-133](./ADR-133-runtime-gateway-layering-align-node.md)（`usecases`→`service`，对齐 acowork-node）。本文决策意图（adapter 依赖 trait、禁止直调底层）仍然有效。
 
 **状态**：草案（等待决策范围确认）
 **日期**：2026-07-19

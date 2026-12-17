@@ -107,7 +107,7 @@ pub fn parse_compact_output(raw: &str) -> CompactOutput {
 /// session's current model only (ADR-131 §3.3.4) and fails explicitly with
 /// `CompactionFailed` instead of falling back; the ADR-056 title/summary
 /// distillation paths may retry another target.
-/// Re-export: definition lives in [`crate::model::error`] (ADR-132 D-019).
+/// Re-export: definition lives in [`crate::model::error`] (ADR-133 D-019).
 pub use crate::model::error::SummaryError;
 
 /// Validate raw compact-model output.

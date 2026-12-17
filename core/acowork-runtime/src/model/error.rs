@@ -1,4 +1,4 @@
-//! Runtime errors and compact-summary failures (ADR-132 model layer).
+//! Runtime errors and compact-summary failures (ADR-133 model layer).
 //!
 //! Pure relative to adapter/domain: depends only on `acowork_core` and
 //! `serde_json`. Domain re-exports [`SummaryError`] for call-site convenience.

@@ -1,4 +1,4 @@
-//! Session action enqueue — HTTP → dispatch channel (ADR-132 D-005).
+//! Session action enqueue — HTTP → dispatch channel (ADR-133 D-005).
 //!
 //! Lifecycle (create/open/close/…) stays on
 //! [`SessionControlService`](crate::service::SessionControlService).

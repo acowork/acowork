@@ -202,12 +202,12 @@ run_node_layer_redline() {
     echo "acowork-node layer red lines: OK"
 }
 
-# ADR-132: acowork-runtime layering aligned with acowork-node.
+# ADR-133: acowork-runtime layering aligned with acowork-node.
 # `model/` is pure data; `middleware/common/` is business-agnostic;
 # `service/` is traits + DTOs; `middleware/domain/` implements services;
 # `adapter/` is protocol only. Comment lines are ignored.
 run_runtime_layer_redline() {
-    echo "Checking acowork-runtime layer red lines (ADR-132)..."
+    echo "Checking acowork-runtime layer red lines (ADR-133)..."
     local violations
     # Empty dirs are fine during S0; skip if the path has no .rs yet.
     if [ -d acowork-runtime/src/model ] || [ -d acowork-runtime/src/middleware/common ]; then

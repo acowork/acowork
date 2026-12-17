@@ -1,4 +1,4 @@
-//! Standalone (no MQTT) chat loop (ADR-132).
+//! Standalone (no MQTT) chat loop (ADR-133).
 
 use crate::model::config::RuntimeConfig;
 use crate::model::error::Result;

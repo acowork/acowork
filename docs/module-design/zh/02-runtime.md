@@ -2,7 +2,7 @@
 
 **定位**：加载 .bot 包并执行 Bot 逻辑的统一二进制。每个 Bot 是一个独立进程。
 
-## 分层（ADR-132，对齐 acowork-node）
+## 分层（ADR-133，对齐 acowork-node）
 
 ```text
 adapter/     # cli · http · mqtt — 协议转换，只调 service
@@ -24,12 +24,12 @@ crates/acowork-runtime/
 └── src/
     ├── main.rs                    # CLI 入口（clap）→ adapter/cli
     ├── lib.rs                     # 库入口
-    ├── adapter/                   # ADR-132：cli / http / mqtt
-    ├── service/                   # ADR-132：原 usecases
-    ├── middleware/                # ADR-132：domain + common
+    ├── adapter/                   # ADR-133：cli / http / mqtt
+    ├── service/                   # ADR-133：原 usecases
+    ├── middleware/                # ADR-133：domain + common
     │   ├── domain/                # 业务能力（agent / package / tools / …）
     │   └── common/                # util 等业务无关共用
-    ├── model/                     # ADR-132：纯数据
+    ├── model/                     # ADR-133：纯数据
     │   ├── config.rs              # Agent Runtime 配置
     │   └── error.rs               # RuntimeError / SummaryError
     ├── agent/                     # → middleware/domain/agent/

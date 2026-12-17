@@ -1,4 +1,4 @@
-//! Thin [`SessionControlService`] façade over [`SessionManager`] (ADR-132 S2a).
+//! Thin [`SessionControlService`] façade over [`SessionManager`] (ADR-133 S2a).
 //!
 //! Behaviour is delegated unchanged: each method locks the shared manager
 //! and calls the existing SessionManager API. Composition roots publish one

@@ -1,4 +1,4 @@
-//! Service layer — business-logic interfaces for Runtime adapters (ADR-132).
+//! Service layer — business-logic interfaces for Runtime adapters (ADR-133).
 //!
 //! Absorbs ADR-040's `usecases` naming into the node-aligned `service`
 //! directory. Adapters depend on these traits rather than calling concrete

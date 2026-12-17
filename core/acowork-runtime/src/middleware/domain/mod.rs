@@ -1,4 +1,4 @@
-//! Domain middleware — service impls and capability modules (ADR-132).
+//! Domain middleware — service impls and capability modules (ADR-133).
 //!
 //! `*_impl` modules realise [`crate::service`] traits. Capability modules
 //! (`agent`, `conversation`, `tools`, `providers`, …) live here; call sites

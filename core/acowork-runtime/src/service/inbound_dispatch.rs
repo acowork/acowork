@@ -1,4 +1,4 @@
-//! Inbound dispatch table the gateway loop calls after each poll (ADR-132).
+//! Inbound dispatch table the gateway loop calls after each poll (ADR-133).
 
 use std::path::Path;
 use std::sync::Arc;

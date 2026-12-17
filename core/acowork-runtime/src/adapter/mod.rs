@@ -1,4 +1,4 @@
-//! Protocol adapters — the Runtime's outermost edge (ADR-132).
+//! Protocol adapters — the Runtime's outermost edge (ADR-133).
 //!
 //! An adapter translates a protocol request into a [`crate::service`]
 //! call and the service's typed error back into a protocol response. It

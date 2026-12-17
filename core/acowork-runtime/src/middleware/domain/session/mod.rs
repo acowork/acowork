@@ -1,4 +1,4 @@
-//! Session capability module — the `session_*` service impls (ADR-132).
+//! Session capability module — the `session_*` service impls (ADR-133).
 //!
 //! One module per `crate::service` session trait: action (enqueue),
 //! config, control (lifecycle), metadata. `session_config_meta` is the

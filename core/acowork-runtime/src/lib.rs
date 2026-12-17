@@ -2,7 +2,7 @@
 //!
 //! Unified execution engine for .bot packages.
 //!
-//! Layering (ADR-132, aligned with acowork-node):
+//! Layering (ADR-133, aligned with acowork-node):
 //! `adapter` → `service` ← `middleware/domain` → `middleware/common` → `model`.
 //! `startup` is the transitional composition root.
 //!

@@ -254,7 +254,7 @@ pub(crate) struct HttpState {
     /// agent id as plain values ([`crate::middleware::domain::agent::level_config`]), so their HTTP
     /// wrappers in this module tree hand them over instead of the whole state.
     pub(super) dispatch_tx: SharedDispatchSender,
-    /// ADR-132 D-005: session-scoped action enqueue (chat / stop / …).
+    /// ADR-133 D-005: session-scoped action enqueue (chat / stop / …).
     /// Holds the same `dispatch_tx` Arc; HTTP handlers call the trait
     /// instead of locking the sender themselves.
     pub(crate) session_action: Arc<dyn crate::service::SessionActionService>,
@@ -322,12 +322,12 @@ pub(crate) struct HttpState {
         Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::AttachmentService>>>>,
     /// ADR-047: Session config service for GET/PUT /sessions/{sid}/config.
     session_config: Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::SessionConfigService>>>>,
-    /// Chat Router token ledger (ADR-132 D-006). Created empty here so
+    /// Chat Router token ledger (ADR-133 D-006). Created empty here so
     /// `start` call sites need no new argument; Phase B
     /// (`session_init`) fills the **same** Arc the metadata service holds.
     pub(crate) chat_usage:
         Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::ChatUsageService>>>>,
-    /// Session control (ADR-132 D-011). Created empty here like
+    /// Session control (ADR-133 D-011). Created empty here like
     /// `chat_usage`; Phase B fills it once `SessionManager` exists.
     pub(crate) session_control:
         Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::SessionControlService>>>>,
@@ -3396,7 +3396,7 @@ pub(crate) async fn dispatch_agent_level_config(
 /// Push a session-scoped inbound message onto the Runtime's dispatch
 /// channel from an HTTP handler.
 ///
-/// ADR-076 §决策 4 / ADR-132 D-005: thin adapter wrapper over
+/// ADR-076 §决策 4 / ADR-133 D-005: thin adapter wrapper over
 /// [`SessionActionService::enqueue`](crate::service::SessionActionService::enqueue).
 /// HTTP does authorization and `InboundMessage` construction; the service
 /// owns the channel hand-off.
@@ -9052,7 +9052,7 @@ name"] {
         std::fs::remove_dir_all(&temp_dir).ok();
     }
 
-    /// ADR-132 D-011: empty `session_control` slot → 503 on lifecycle HTTP,
+    /// ADR-133 D-011: empty `session_control` slot → 503 on lifecycle HTTP,
     /// not a panic or a silent drop. Mirrors Phase B not finished yet.
     #[tokio::test]
     async fn session_control_empty_slot_returns_503_on_create() {
@@ -9113,7 +9113,7 @@ name"] {
         std::fs::remove_dir_all(&temp_dir).ok();
     }
 
-    /// ADR-132: create → open → close → delete through the late-bound
+    /// ADR-133: create → open → close → delete through the late-bound
     /// `SessionControlService` (same Arc `start` mirrors from a ready SM).
     #[tokio::test]
     async fn session_control_create_open_close_delete_through_slot() {
@@ -9240,7 +9240,7 @@ name"] {
         std::fs::remove_dir_all(&temp_dir).ok();
     }
 
-    /// ADR-132 D-006: empty `chat_usage` slot → 503 on GET/DELETE.
+    /// ADR-133 D-006: empty `chat_usage` slot → 503 on GET/DELETE.
     #[tokio::test]
     async fn chat_usage_empty_slot_returns_503() {
         let temp_dir = std::env::temp_dir().join("acowork-test-runtime-chat-usage-empty");
@@ -9303,7 +9303,7 @@ name"] {
         std::fs::remove_dir_all(&temp_dir).ok();
     }
 
-    /// ADR-132 D-006: Phase-B-filled `chat_usage` slot serves GET + DELETE.
+    /// ADR-133 D-006: Phase-B-filled `chat_usage` slot serves GET + DELETE.
     #[tokio::test]
     async fn chat_usage_get_and_forget_through_slot() {
         use acowork_core::session_meta::{SessionTokens, SessionTotals};
@@ -9454,7 +9454,7 @@ name"] {
         std::fs::remove_dir_all(&temp_dir).ok();
     }
 
-    /// ADR-132: `GET /agents/{id}/providers` through AgentConfigService.
+    /// ADR-133: `GET /agents/{id}/providers` through AgentConfigService.
     #[tokio::test]
     async fn get_agent_providers_through_agent_config_service() {
         let temp_dir = std::env::temp_dir().join("acowork-test-runtime-providers-get");
