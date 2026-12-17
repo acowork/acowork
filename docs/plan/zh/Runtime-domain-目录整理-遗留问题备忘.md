@@ -16,7 +16,7 @@
 
 | 文件（整理后路径） | 大小 |
 |---|---|
-| `conversation/mod.rs`（原 `conversation.rs`） | 519 KB |
+| `conversation/mod.rs`（原 `conversation.rs`） | ~~519 KB~~ → **拆分已启动并完成主切分**（见下） |
 | `agent/agent_config.rs` | 163 KB |
 | `workspace/git_query_impl.rs` | 87 KB |
 | `conversation/rounds.rs` | 72 KB |
@@ -29,6 +29,25 @@
 | `chat/attachment_impl.rs` | 38 KB |
 
 方向：`conversation` 优先（JSONL 读写 / session meta / entry 模型 / 投影四类职责混在一个文件）。
+
+### M-1 / conversation 拆分进度（2026-12-17）
+
+已将原单体 `conversation/mod.rs`（~12015 行 / ~532 KB）按职责切到同目录 sibling modules，**行为不变**；`mod.rs` 只保留模块文档、`pub mod`、对外 `pub use` 重导出，以及本 PR 暂留的 `#[cfg(test)]`：
+
+| 新文件 | 约行数 | 职责 |
+|---|---|---|
+| `entry.rs` | ~641 | ConversationEntry / TranscriptRow / RecordTracker / Compaction* / Attachment* / MessagePart* |
+| `log_index.rs` | ~392 | LogIndex、reconcile / calibrate / physical_line_count，以及 index 扫描用的 byte-row helpers |
+| `writer.rs` | ~571 | WriterCommand + ConversationWriter |
+| `session.rs` | ~2588 | SessionConfig + ConversationSession + Config/StateChange + usage |
+| `meta.rs` | ~385 | generate_session_id / SessionInfo / session-meta·sqlite 注册与 CRUD/prune |
+| `read.rs` | ~1412 | 分页与流式投影（PaginatedMessages … turn_spans / collapse_explore_runs） |
+| `mod.rs` | ~5.7k 行 / ~263 KB | 重导出 + **测试仍在此文件**（后续可再迁出） |
+
+既有 sibling 保留：`conversation_index`、`conversation_index_impl`、`message_view`、`round_read_impl`、`rounds`。
+对外路径 `crate::middleware::domain::conversation::Foo` 保持可用。
+
+验收：`CARGO_TARGET_DIR=target-e2e cargo check -p acowork-runtime --lib` 通过；`cargo test -p acowork-runtime --lib -- conversation::` → **182 passed / 0 failed**。跨模块后测试侧补了 imports，并将 `build_meta` / `write_meta` 提为 `pub(crate)`、字段访问改走既有 getter。
 
 ## M-2 域内依赖方向没有红线 — **已落地（部分）**
 
@@ -69,9 +88,10 @@
 ## 建议的下一步顺序
 
 1. ~~M-2 / M-3：红线补齐~~（2026-12-17 已落地，见上）。
-2. M-1：单独开 `conversation` 拆分。
+2. ~~M-1：`conversation` 主切分~~（2026-12-17 已落地，见上；后续可选：把 `mod.rs` 里的 `#[cfg(test)]` 迁出）。
 3. M-4：命名约定决策后再统一改名。
 4. M-5 / M-6：随业务改动逐步补测试与消化坏味道。
+5. M-1 其余大文件（`agent_config` / `rounds` / workspace impls 等）按同样「sibling + 重导出」模式推进。
 
 ## 验收结果（2026-12-15，本次改动）
 
