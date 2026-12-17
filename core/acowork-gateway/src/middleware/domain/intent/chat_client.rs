@@ -265,6 +265,26 @@ pub async fn mark_project_deleted(
     read_json(resp).await
 }
 
+/// `POST /internal/chat-sessions/group/reconcile` — PM's startup backfill
+/// hands over every container id it still has; every project channel outside
+/// that set gets its delete stamp and this returns the stamped session ids.
+///
+/// The repair path for a `project_deleted_at` whose push never landed
+/// ([`mark_project_deleted`]): the fact is a push, a push can be lost, and the
+/// delete gate it feeds is identity-blind — a channel without it is deletable
+/// by nobody at all.
+pub async fn reconcile_groups(port: u16, live: &[String]) -> Result<Vec<String>, String> {
+    let resp = client()
+        .post(format!(
+            "http://127.0.0.1:{port}/internal/chat-sessions/group/reconcile"
+        ))
+        .json(&serde_json::json!({ "live": live }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    read_json(resp).await
+}
+
 /// `POST /internal/chat-sessions/messages` — append one system row.
 /// The store dedups on `meta.message_id` (§8), so a retried delivery
 /// never double-writes the chat log.

@@ -135,6 +135,14 @@ pub fn intent_routes() -> Router<AppState> {
             "/api/intents/project-group/deleted",
             post(mark_project_group_deleted),
         )
+        // The same §4.4 stamp, derived instead of remembered: PM's startup
+        // backfill sends every container id it still has, and every project
+        // channel outside that set gets its stamp. Repair path for a lost
+        // `/deleted` push (see the handler).
+        .route(
+            "/api/intents/project-group/reconcile",
+            post(reconcile_project_groups),
+        )
         .route("/api/intents/task-dispatch", post(dispatch_task))
         .route("/api/intents/task-close", post(close_task_context))
         // PM human review receipt: notify the creating bot's source session
@@ -280,6 +288,57 @@ async fn mark_project_group_deleted(
     Ok(Json(serde_json::json!({
         "session_id": session.as_ref().map(|s| s.session_id.clone()),
     })))
+}
+
+/// `POST /api/intents/project-group/reconcile` — PM's view of the container
+/// tree, handed over so the chat domain can derive the §4.4 delete stamp for
+/// every channel whose container it no longer has.
+///
+/// `/deleted` is the *remembered* half of the same fact and is best-effort:
+/// PM retries it for ~2 minutes and then gives up, so a Gateway that is down
+/// longer, or a PM store restored from a backup, leaves a channel the delete
+/// gate refuses for everyone (`delete_session`'s project-alive check is
+/// identity-blind). This is the derived half — PM states what it still has on
+/// every start and the rest is stamped. Auth is the same node-token boundary
+/// as the ensure / sync / deleted routes: PM is the only caller.
+async fn reconcile_project_groups(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !token_presents_node(&state, &headers).await {
+        return Err(ApiError::unauthorized(
+            "project group reconciliation requires a valid node token",
+        ));
+    }
+    let live: Vec<String> = req
+        .get("live")
+        .and_then(|v| v.as_array())
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if live.is_empty() {
+        // PM with no containers at all is a broken PM, not an empty world:
+        // honouring it would stamp every project channel at once.
+        return Err(ApiError::bad_request("live must list at least one container"));
+    }
+    let gw = state.gateway_state.read().await;
+    let user_port = gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port);
+    drop(gw);
+    let port = user_port
+        .ok_or_else(|| ApiError::service_unavailable("project groups require the user service"))?;
+    let stamped = chat_client::reconcile_groups(port, &live)
+        .await
+        .map_err(|e| ApiError::unprocessable_entity(&e))?;
+    if !stamped.is_empty() {
+        tracing::info!(count = stamped.len(), "stamped orphaned project group chats");
+    }
+    Ok(Json(serde_json::json!({ "stamped": stamped })))
 }
 
 /// `POST /api/intents/task-dispatch` — PM task dispatch as a group-chat
