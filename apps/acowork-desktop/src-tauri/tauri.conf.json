@@ -69,7 +69,7 @@
         "https://github.com/acowork/ACowork/releases/latest/download/latest.json"
       ],
       "windows": {
-        "installMode": "passive"
+        "installMode": "quiet"
       }
     }
   }
