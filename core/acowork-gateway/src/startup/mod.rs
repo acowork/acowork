@@ -1514,6 +1514,10 @@ impl Gateway {
             });
         }
 
+        // Warm the release-channel answer so the first `GET /api/updates` of
+        // the process finds it cached instead of reporting "unknown".
+        crate::startup::self_update::refresh_channel_in_background();
+
         // ADR-123 D5/D7: sample the volume `data_dir` lives on and publish a
         // **retained** watermark on `acowork/desktop/storage` when the used
         // share crosses `[cache].disk_alarm_percent`. A volume-level `statfs`

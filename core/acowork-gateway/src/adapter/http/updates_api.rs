@@ -34,9 +34,17 @@
 //! version), while inviting per-service upgrade buttons that ADR-055's
 //! single-build model cannot honour.
 
-use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+use axum::{
+    extract::{Extension, State},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::get,
+    Json, Router,
+};
 use serde::Serialize;
 use serde_json::json;
+
+use crate::http::auth_middleware::AuthContext;
 
 use crate::http::routes::AppState;
 
@@ -95,28 +103,37 @@ fn outdated(current: &str, target: &str) -> bool {
     acowork_core::update::is_newer(target, current)
 }
 
-/// The release channel's target version as configured on this Gateway
-/// (`[update].target_version`); empty = unknown.
+/// The release channel's target version: `[update].target_version` when the
+/// operator pinned one, otherwise what the release channel publishes
+/// (`startup::self_update::channel_target`). Empty = unknown.
 async fn target_version(state: &AppState) -> String {
-    let gw = state.gateway_state.read().await;
-    gw.config
-        .as_ref()
-        .map(|c| c.update.target_version.trim().to_string())
-        .unwrap_or_default()
+    let configured = {
+        let gw = state.gateway_state.read().await;
+        gw.config
+            .as_ref()
+            .map(|c| c.update.target_version.trim().to_string())
+            .unwrap_or_default()
+    };
+    if !configured.is_empty() {
+        return configured;
+    }
+    // The lock above is released before this await: the channel lookup does
+    // network I/O and must not be held under the gateway state.
+    crate::startup::self_update::channel_target().await
 }
 
 /// `GET /api/updates` — who is behind the release channel.
 pub async fn get_updates(State(state): State<AppState>) -> Json<UpdatesResponse> {
-    // In-memory reads only: no network, and the gateway lock is released
-    // before the (independently locked) node registry is touched.
-    let (target, channel) = {
+    // The gateway lock is released before anything awaits: the channel lookup
+    // below does network I/O, and the node registry carries its own lock.
+    let channel = {
         let gw = state.gateway_state.read().await;
-        let update = gw.config.as_ref().map(|c| c.update.clone());
-        match update {
-            Some(u) => (u.target_version.trim().to_string(), u.channel),
-            None => (String::new(), "stable".to_string()),
-        }
+        gw.config
+            .as_ref()
+            .map(|c| c.update.channel.clone())
+            .unwrap_or_else(|| "stable".to_string())
     };
+    let target = target_version(&state).await;
 
     let version = env!("CARGO_PKG_VERSION").to_string();
     let gateway = MachineUpdate {
@@ -176,15 +193,8 @@ pub async fn get_updates(State(state): State<AppState>) -> Json<UpdatesResponse>
 /// Desktop settings panel, or the operator) restarts the process. On a host
 /// with no supervisor an exit here would be an outage, not an upgrade.
 pub async fn apply_update(State(state): State<AppState>) -> axum::response::Response {
-    let (target, current) = {
-        let gw = state.gateway_state.read().await;
-        let target = gw
-            .config
-            .as_ref()
-            .map(|c| c.update.target_version.trim().to_string())
-            .unwrap_or_default();
-        (target, env!("CARGO_PKG_VERSION").to_string())
-    };
+    let target = target_version(&state).await;
+    let current = env!("CARGO_PKG_VERSION").to_string();
     if !outdated(&current, &target) {
         // Already current (or the target is unknown): nothing to install, and
         // saying so is not an error the panel should render red.
@@ -221,17 +231,31 @@ pub async fn apply_update(State(state): State<AppState>) -> axum::response::Resp
 /// node-scoped mutation: the Gateway never touches a node's files. The node
 /// verifies the bundle's signature itself and keeps running until it is
 /// restarted — the response says so rather than pretending the upgrade is live.
+/// The Desktop restarts this machine's node right after a successful apply
+/// (`updatesStore`); a node on another host is restarted by whoever runs it.
+///
+/// Authorized by that node's manage list (ADR-087 D4) — the same rule as
+/// renaming it or installing an agent onto it. Whoever can see the node and
+/// open its settings is exactly whoever may upgrade it.
 pub async fn apply_node_update(
     State(state): State<AppState>,
     axum::extract::Path(node_id): axum::extract::Path<String>,
+    auth: Option<Extension<AuthContext>>,
 ) -> axum::response::Response {
+    if let Err(deny) = crate::http::permission::check_node_manage(
+        &state,
+        auth.as_ref().map(|e| &e.0),
+        &node_id,
+    ) {
+        return deny.into_response();
+    }
     let target = target_version(&state).await;
     if target.is_empty() {
         return (
             StatusCode::CONFLICT,
             Json(json!({
                 "status": "unknown_target",
-                "error": "no [update].target_version configured on this Gateway",
+                "error": "no target version: the release channel could not be read and [update].target_version is empty",
             })),
         )
             .into_response();

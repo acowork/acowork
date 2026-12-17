@@ -176,9 +176,16 @@ PR merged if agents changed.
   serve the bytes — it cannot forge them.
 
   ```bash
-  acowork-gateway self-update --version 0.1.5     # or defaults to [update].target_version
+  acowork-gateway self-update --version 0.1.5     # defaults to the release channel
   acowork-node self-update --version 0.1.5
   ```
+
+  The target comes from `[update].target_version` when an operator pinned one,
+  and otherwise from the release channel's `latest.json` — the same manifest the
+  shell updater reads, so the Gateway and the Desktop can never be told about
+  two different releases. That lookup is cached for 30 minutes, and
+  `ACOWORK_UPDATE_CHANNEL_URL` points it at a mirror (or a fixture server) where
+  GitHub is not reachable.
 
   From the Desktop panel it is the **Update now** button on the Gateway row
   (`POST /api/updates/apply`, admin-only) or on a node row behind the release

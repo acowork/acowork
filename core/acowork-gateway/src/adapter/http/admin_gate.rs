@@ -51,7 +51,12 @@ const ADMIN_WRITE_PREFIXES: &[&str] = &[
     "/api/settings",            // cross-provider fallback chain
     "/api/cache",               // global cache cleanup
     "/api/vault",               // lock / unlock: one keystore, every account
-    "/api/updates",             // applying a release replaces this host's binaries
+    // Replacing THIS host's binaries is deployment-wide. The node-scoped
+    // sibling (`/api/updates/nodes/{id}/apply`) is not on this list on
+    // purpose: it is one machine's upgrade, so it is authorized by that
+    // node's manage list in the handler (ADR-087 D4), the same rule that
+    // governs renaming the node or installing an agent onto it.
+    "/api/updates/apply",
 ];
 
 /// Whether `method` + `path` is a mutation of deployment-global settings.
@@ -189,10 +194,11 @@ mod tests {
         assert!(!is_admin_write(&Method::GET, "/api/config"));
         // Per-account surfaces are not on the list and must stay untouched.
         assert!(!is_admin_write(&Method::PUT, "/api/user/profile"));
-        // Replacing this host's binaries (or a node's) is a deployment-wide
-        // write; reading the update status is not.
+        // Replacing this host's binaries is a deployment-wide write; reading
+        // the update status is not, and a single node's upgrade belongs to
+        // that node's own manage list — not to this gate.
         assert!(is_admin_write(&Method::POST, "/api/updates/apply"));
-        assert!(is_admin_write(
+        assert!(!is_admin_write(
             &Method::POST,
             "/api/updates/nodes/abc/apply"
         ));

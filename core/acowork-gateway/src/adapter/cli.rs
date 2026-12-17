@@ -353,13 +353,19 @@ impl Cli {
         // supervisors and touch the data dirs for a command that only fetches
         // and unpacks a tarball.
         if let Some(Commands::SelfUpdate { version, base_url }) = &self.command {
-            let target = version
-                .clone()
-                .unwrap_or_else(|| config.update.target_version.clone());
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(GatewayError::Io)?;
+            // No `--version` and nothing configured: ask the release channel
+            // the same question `GET /api/updates` asks, so the bare command
+            // upgrades to what is actually published.
+            let mut target = version
+                .clone()
+                .unwrap_or_else(|| config.update.target_version.clone());
+            if target.trim().is_empty() {
+                target = rt.block_on(crate::startup::self_update::resolve_channel_target());
+            }
             let outcome = rt
                 .block_on(crate::startup::self_update::apply_core_update(
                     &target,
