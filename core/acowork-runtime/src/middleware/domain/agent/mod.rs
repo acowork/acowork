@@ -1,8 +1,8 @@
 //! Agent module
 
 pub mod agent_core;
-pub mod agent_config;
-pub mod agent_config_impl;
+pub mod config;
+pub mod config_impl;
 pub mod agent_status_impl;
 pub mod agent_tools_impl;
 pub mod artifact_facts;

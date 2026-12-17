@@ -28,7 +28,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     let _span = tracing::info_span!("startup_phase_a").entered();
 
     use crate::middleware::domain::agent::context::ContextBuilder;
-    use crate::middleware::domain::agent::agent_config::load_agent_provider_config;
+    use crate::middleware::domain::agent::config::load_agent_provider_config;
     use crate::middleware::domain::embedding::EmbeddingProvider;
     use crate::middleware::domain::embedding::remote::RemoteEmbeddingProvider;
     use crate::middleware::domain::package::loader::load_package;
@@ -380,7 +380,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         let (node_proxy_update_tx, mut node_proxy_update_rx) =
             tokio::sync::mpsc::unbounded_channel::<String>();
         let config_json =
-            crate::middleware::domain::agent::agent_config::load_agent_config(std::path::Path::new(&config.work_dir))
+            crate::middleware::domain::agent::config::load_agent_config(std::path::Path::new(&config.work_dir))
                 .ok()
                 .flatten()
                 .map(|c| serde_json::to_string(&c).unwrap_or_default())
@@ -1109,22 +1109,22 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         .collect();
     let manifest_tool_names = loaded.manifest.builtin_tool_names();
 
-    let resolved_entries: Vec<crate::middleware::domain::agent::agent_config::AgentToolEntry> =
-        match crate::middleware::domain::agent::agent_config::load_agent_tools_config(work_path) {
+    let resolved_entries: Vec<crate::middleware::domain::agent::config::AgentToolEntry> =
+        match crate::middleware::domain::agent::config::load_agent_tools_config(work_path) {
             Ok(Some(persisted_cfg)) => {
                 tracing::info!(
                     count = persisted_cfg.tools.len(),
                     "Loaded existing agent_tools.json — merging with code registry"
                 );
                 let merged =
-                    crate::middleware::domain::agent::agent_config::merge_tools_config(&code_tool_list, &persisted_cfg.tools);
+                    crate::middleware::domain::agent::config::merge_tools_config(&code_tool_list, &persisted_cfg.tools);
                 // Persist the merged result so new tools from code
                 // upgrades are written to agent_tools.json immediately.
                 // This ensures the file is always a complete,
                 // up-to-date reflection of the code registry.
-                if let Err(e) = crate::middleware::domain::agent::agent_config::save_agent_tools_config(
+                if let Err(e) = crate::middleware::domain::agent::config::save_agent_tools_config(
                     work_path,
-                    &crate::middleware::domain::agent::agent_config::AgentToolsConfig {
+                    &crate::middleware::domain::agent::config::AgentToolsConfig {
                         tools: merged.clone(),
                     },
                 ) {
@@ -1140,7 +1140,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                 // Only tools listed in the manifest are enabled; everything
                 // else is disabled (opt-in model).  If the manifest has no
                 // [[tools]] section, all tools are disabled by default.
-                let initial = crate::middleware::domain::agent::agent_config::init_tools_config_from_manifest(
+                let initial = crate::middleware::domain::agent::config::init_tools_config_from_manifest(
                     &code_tool_list,
                     &manifest_tool_names,
                 );
@@ -1151,9 +1151,9 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                     "agent_tools.json absent — seeded from manifest [[tools]]"
                 );
                 // Persist the freshly generated config so future startups see it
-                if let Err(e) = crate::middleware::domain::agent::agent_config::save_agent_tools_config(
+                if let Err(e) = crate::middleware::domain::agent::config::save_agent_tools_config(
                     work_path,
-                    &crate::middleware::domain::agent::agent_config::AgentToolsConfig {
+                    &crate::middleware::domain::agent::config::AgentToolsConfig {
                         tools: initial.clone(),
                     },
                 ) {
@@ -1166,7 +1166,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                     error = %e,
                     "Failed to parse agent_tools.json — falling back to manifest-derived config"
                 );
-                crate::middleware::domain::agent::agent_config::init_tools_config_from_manifest(
+                crate::middleware::domain::agent::config::init_tools_config_from_manifest(
                     &code_tool_list,
                     &manifest_tool_names,
                 )

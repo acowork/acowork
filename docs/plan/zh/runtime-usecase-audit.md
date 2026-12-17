@@ -22,7 +22,7 @@
 | `WorkspaceMutationService` | `usecases/workspace_mutation.rs` | `workspace_mutation_impl.rs` | `HttpState.workspace_mutation` |
 | `GitQueryService` | `usecases/git_query.rs` | `git_query_impl.rs` | `HttpState.git_query` |
 | `AgentToolsService` | `usecases/agent_tools.rs` | `agent_tools_impl.rs` | `HttpState.agent_tools` |
-| `AgentConfigService` | `usecases/agent_config.rs` | `agent_config_impl.rs` | `HttpState.agent_config` |
+| `AgentConfigService` | `service/agent_config.rs` | `agent/config_impl.rs` | `HttpState.agent_config` |
 | `AttachmentService` | `usecases/attachment.rs` | `attachment_impl.rs` | `HttpState.attachment` |
 | `SessionConfigService` | `usecases/session_config.rs` | `session_config_impl.rs` | `HttpState.session_config` |
 | `DebugService` | `usecases/debug_service.rs` | `debug_service_impl.rs` | `HttpState.debug_service` |

@@ -59,7 +59,7 @@ use crate::middleware::domain::agent::session::chat_candidates::{
 };
 use crate::middleware::domain::agent::session::intent_routing::SessionSeed;
 use crate::middleware::domain::agent::session::{RoutedIntent, SessionManager, SessionMessage};
-use crate::middleware::domain::agent::agent_config::ChatRouterConfig;
+use crate::middleware::domain::agent::config::ChatRouterConfig;
 
 /// Per-result ceiling for an information tool fed back to the model. Generous
 /// (a whole page of search hits or recalled memories), yet bounded: one
@@ -289,7 +289,7 @@ pub fn router_enabled(work_dir: &std::path::Path) -> bool {
 /// This agent's router config, or the default (enabled) when `agent_config.json`
 /// is missing or unreadable — the same fallback the Setup tab reads.
 fn router_config(work_dir: &str) -> ChatRouterConfig {
-    crate::middleware::domain::agent::agent_config::load_agent_config(std::path::Path::new(work_dir))
+    crate::middleware::domain::agent::config::load_agent_config(std::path::Path::new(work_dir))
         .ok()
         .flatten()
         .map(|c| c.chat_router_config())

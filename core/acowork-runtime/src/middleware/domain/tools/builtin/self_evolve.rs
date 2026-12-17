@@ -42,7 +42,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::middleware::domain::agent::level_config::{SharedAgentCore, SharedDispatchSender};
-use crate::middleware::domain::agent::agent_config::{self, FindKind, FIND_MATCH_LIMIT};
+use crate::middleware::domain::agent::config::{self as agent_config, FindKind, FIND_MATCH_LIMIT};
 use crate::middleware::domain::dispatch::instance_change::InstanceChangeRef;
 use crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef;
 use crate::middleware::domain::security::self_change;

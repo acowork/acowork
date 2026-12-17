@@ -34,8 +34,8 @@ use acowork_core::protocol::{McpServerConfigDef, McpTransportDef};
 use acowork_core::timeout_config::constants::MCP_DISCOVER;
 use serde::{Deserialize, Serialize};
 
-use crate::middleware::domain::agent::agent_config::{
-    self, AgentMcpConfig, FindKind, McpFindResult, McpMatch, McpMatchSource,
+use crate::middleware::domain::agent::config::{
+    self as agent_config, AgentMcpConfig, FindKind, McpFindResult, McpMatch, McpMatchSource,
 };
 use crate::middleware::domain::tools::mcp::mcp_ensure;
 use crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef;

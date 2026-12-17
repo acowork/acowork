@@ -29,7 +29,7 @@ pub mod token;
 pub mod tools;
 pub mod workspace;
 
-pub use agent::agent_config_impl::RuntimeAgentConfigService;
+pub use agent::config_impl::RuntimeAgentConfigService;
 pub use agent::agent_status_impl::RuntimeAgentStatusService;
 pub use agent::agent_tools_impl::RuntimeAgentToolsService;
 pub use agent::avatar_config_impl::RuntimeAvatarConfigService;

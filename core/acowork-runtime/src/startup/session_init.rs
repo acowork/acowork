@@ -40,7 +40,7 @@ pub(crate) async fn phase_b_init_session(
     let committed_lines = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     // ADR-024: load agent_config.json early so max_sessions override is available.
-    let mut agent_cfg = crate::middleware::domain::agent::agent_config::load_agent_config(work_dir_path)
+    let mut agent_cfg = crate::middleware::domain::agent::config::load_agent_config(work_dir_path)
         .unwrap_or_default()
         .unwrap_or_default();
 
@@ -364,7 +364,7 @@ pub(crate) async fn phase_b_init_session(
     // Tools panel renders as "this agent suggests" plus what seeds
     // `agent_mcp_tools.json`'s per-server defaults. A failure here must not
     // block startup: the agent runs fine without its recommendations.
-    if let Err(e) = crate::middleware::domain::agent::agent_config::project_recommended_mcp_servers(
+    if let Err(e) = crate::middleware::domain::agent::config::project_recommended_mcp_servers(
         work_dir_path,
         &ctx.loaded.manifest,
     ) {
@@ -374,7 +374,7 @@ pub(crate) async fn phase_b_init_session(
     // ADR-101: the agent's MCP catalog (pushed by the Gateway) decides whether
     // the official memory service is wired for this agent. Read once here; the
     // manifest hand-off below keys on it and nothing else.
-    let catalog_mcps = crate::middleware::domain::agent::agent_config::load_agent_mcp_config(work_dir_path)
+    let catalog_mcps = crate::middleware::domain::agent::config::load_agent_mcp_config(work_dir_path)
         .ok()
         .flatten()
         .map(|cfg| cfg.catalog)
@@ -766,7 +766,7 @@ pub(crate) async fn phase_b_init_session(
             // `POST /admin/bootstrap` and then owns it.
 
             if dirty {
-                if let Err(e) = crate::middleware::domain::agent::agent_config::save_agent_config(work_dir_path, &updated) {
+                if let Err(e) = crate::middleware::domain::agent::config::save_agent_config(work_dir_path, &updated) {
                     tracing::warn!(
                         error = %e,
                         "Failed to persist resolved defaults to agent_config.json",
@@ -793,7 +793,7 @@ pub(crate) async fn phase_b_init_session(
     // persisted inside the AgentCore init block above. The outer variable
     // must be current so the has_overrides / apply_runtime_config_override
     // section below sees every resolved field.
-    agent_cfg = crate::middleware::domain::agent::agent_config::load_agent_config(work_dir_path)
+    agent_cfg = crate::middleware::domain::agent::config::load_agent_config(work_dir_path)
         .unwrap_or_default()
         .unwrap_or_default();
 

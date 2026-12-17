@@ -3031,7 +3031,7 @@ async fn get_agent_config(
 ///   3. broadcasts the returned `RuntimeConfigOverrides` to active
 ///      sessions via the existing dispatch channel,
 ///   4. re-PUBLISHes the retained `acowork/agents/{id}/config`
-///      snapshot using the returned [`crate::middleware::domain::agent::agent_config::AgentConfig`].
+///      snapshot using the returned [`crate::middleware::domain::agent::config::AgentConfig`].
 ///
 /// **`builtin_tools` no longer lives here** — it was misleadingly
 /// bundled into this endpoint in the original implementation, but it
@@ -3457,7 +3457,7 @@ async fn broadcast_runtime_overrides(state: &HttpState, overrides: &RuntimeConfi
 /// inherit them.
 async fn broadcast_builtin_tools_update(
     state: &HttpState,
-    entries: &[crate::middleware::domain::agent::agent_config::AgentToolEntry],
+    entries: &[crate::middleware::domain::agent::config::AgentToolEntry],
 ) {
     use crate::service::PromptOpsService;
     let rt = crate::service::PromptRuntime {
@@ -3960,7 +3960,7 @@ async fn put_agent_mcp_tools(
 // Read-through endpoint that returns the content of `agent_provider.json`
 // — the provider catalog pushed by Gateway via MQTT
 // (acowork/global/providers) and persisted by the MQTT handler in
-// [`crate::middleware::domain::agent::agent_config::save_agent_provider_config_from_available`].
+// [`crate::middleware::domain::agent::config::save_agent_provider_config_from_available`].
 //
 // Unlike MCP / builtin-tools, there is no user-authorable subset
 // of the provider list; the entire file is Gateway-authored. The endpoint
@@ -4760,7 +4760,7 @@ runtime_version = \"0.1.0\"
         assert_eq!(body["name"], "Nova");
 
         // The fact source and the route's own read agree, immediately.
-        let cfg = crate::middleware::domain::agent::agent_config::load_agent_config(&temp_dir)
+        let cfg = crate::middleware::domain::agent::config::load_agent_config(&temp_dir)
             .unwrap()
             .expect("agent_config.json must exist after a rename");
         assert_eq!(cfg.name.as_deref(), Some("Nova"));
@@ -4778,7 +4778,7 @@ name"] {
                 .unwrap();
             assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "name {bad:?}");
         }
-        let cfg = crate::middleware::domain::agent::agent_config::load_agent_config(&temp_dir).unwrap().unwrap();
+        let cfg = crate::middleware::domain::agent::config::load_agent_config(&temp_dir).unwrap().unwrap();
         assert_eq!(cfg.name.as_deref(), Some("Nova"));
 
         // A config this process cannot parse is reported as a 500 and **left
@@ -5669,13 +5669,13 @@ name"] {
         // `temperature` and `shell_approval_threshold` will be
         // overwritten by the PUT; `max_iterations` will be preserved
         // because the PUT doesn't mention it.
-        let initial = crate::middleware::domain::agent::agent_config::AgentConfig {
+        let initial = crate::middleware::domain::agent::config::AgentConfig {
             temperature: Some(0.3),
             max_iterations: Some(50),
             shell_approval_threshold: Some("medium".to_string()),
             ..Default::default()
         };
-        crate::middleware::domain::agent::agent_config::save_agent_config(std::path::Path::new(&temp_dir), &initial).unwrap();
+        crate::middleware::domain::agent::config::save_agent_config(std::path::Path::new(&temp_dir), &initial).unwrap();
 
         let snapshots: SharedSessionSnapshots =
             std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
@@ -5747,7 +5747,7 @@ name"] {
 
         // Verify the on-disk file carries every pushed field and that
         // the untouched field is still there.
-        let reloaded = crate::middleware::domain::agent::agent_config::load_agent_config(std::path::Path::new(&temp_dir))
+        let reloaded = crate::middleware::domain::agent::config::load_agent_config(std::path::Path::new(&temp_dir))
             .unwrap()
             .expect("agent_config.json should exist after PUT");
 
@@ -5894,7 +5894,7 @@ name"] {
         assert!(resp.status().is_success(), "PUT got {}", resp.status());
 
         // 2. The flat wire collapsed into the nested on-disk block.
-        let reloaded = crate::middleware::domain::agent::agent_config::load_agent_config(std::path::Path::new(&temp_dir))
+        let reloaded = crate::middleware::domain::agent::config::load_agent_config(std::path::Path::new(&temp_dir))
             .expect("load ok")
             .expect("config exists");
         let router = reloaded
@@ -5941,7 +5941,7 @@ name"] {
             "PUT clear got {}",
             resp.status()
         );
-        let reloaded = crate::middleware::domain::agent::agent_config::load_agent_config(std::path::Path::new(&temp_dir))
+        let reloaded = crate::middleware::domain::agent::config::load_agent_config(std::path::Path::new(&temp_dir))
             .expect("load ok")
             .expect("config exists");
         let router = reloaded
@@ -5994,9 +5994,9 @@ name"] {
         ));
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(temp_dir.join("config")).unwrap();
-        crate::middleware::domain::agent::agent_config::save_agent_config(
+        crate::middleware::domain::agent::config::save_agent_config(
             std::path::Path::new(&temp_dir),
-            &crate::middleware::domain::agent::agent_config::AgentConfig::default(),
+            &crate::middleware::domain::agent::config::AgentConfig::default(),
         )
         .unwrap();
 
@@ -6223,7 +6223,7 @@ name"] {
         // handler has something valid to accept. (Without catalog entries,
         // every name in `servers` would fail the "unknown name" 400 guard
         // — that is the correct behaviour, just not what this test wants.)
-        let initial_mcp = crate::middleware::domain::agent::agent_config::AgentMcpConfig {
+        let initial_mcp = crate::middleware::domain::agent::config::AgentMcpConfig {
             catalog: vec![
                 McpServerConfigDefStub::context7(),
                 McpServerConfigDefStub::search(),
@@ -6240,7 +6240,7 @@ name"] {
             }],
             dismissed: Vec::new(),
         };
-        crate::middleware::domain::agent::agent_config::save_agent_mcp_config(std::path::Path::new(&temp_dir), &initial_mcp)
+        crate::middleware::domain::agent::config::save_agent_mcp_config(std::path::Path::new(&temp_dir), &initial_mcp)
             .unwrap();
 
         let snapshots: SharedSessionSnapshots =
@@ -6562,7 +6562,7 @@ name"] {
         // done via `save_agent_mcp_config_catalog` in the poll loop.
         // Without this, `merged()` is empty and PUT /mcp-servers returns
         // 400 "unknown MCP server names" — the exact bug we fixed.
-        crate::middleware::domain::agent::agent_config::save_agent_mcp_config_catalog(
+        crate::middleware::domain::agent::config::save_agent_mcp_config_catalog(
             &temp_dir,
             &[acowork_core::protocol::McpServerConfigDef {
                 name: "context7".into(),

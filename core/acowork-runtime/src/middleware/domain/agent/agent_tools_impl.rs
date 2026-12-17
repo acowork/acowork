@@ -19,7 +19,7 @@
 //!
 //! ## File layout
 //!
-//! All disk I/O goes through [`crate::middleware::domain::agent::agent_config`] module functions
+//! All disk I/O goes through [`crate::middleware::domain::agent::config`] module functions
 //! (`load_agent_mcp_config` / `save_agent_mcp_config` and
 //! `load_agent_tools_config` / `save_agent_tools_config` for
 //! builtin tools). This service is the **single audit point** for the
@@ -47,7 +47,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 
-use crate::middleware::domain::agent::agent_config;
+use crate::middleware::domain::agent::config as agent_config;
 use crate::service::agent_tools::{
     AgentToolsError, AgentToolsService, BuiltinToolsResponse, McpSelectionApplied,
     McpServersResponse, McpToolsResponse, MergedToolsResponse, PutBuiltinToolsBody,

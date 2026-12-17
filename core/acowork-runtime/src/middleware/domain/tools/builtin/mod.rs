@@ -66,7 +66,7 @@ pub mod web_fetch;
 /// At startup (`agent_init.rs`) these tools can be absent from the code
 /// registry even though the user has a persisted entry for them in
 /// `agent_tools.json`. The persistence layer
-/// ([`crate::middleware::domain::agent::agent_config::merge_tools_config`]) must NOT treat such an
+/// ([`crate::middleware::domain::agent::config::merge_tools_config`]) must NOT treat such an
 /// entry as "removed by a Runtime upgrade" and drop it — dropping (and
 /// then writing the merge result back to disk) would erase the user's
 /// enable/disable preference. This constant is the single source of

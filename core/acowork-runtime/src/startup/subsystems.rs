@@ -248,7 +248,7 @@ pub(crate) async fn phase_c_spawn_subsystems(
     let mcp_startup_rx: Option<
         tokio::sync::mpsc::Receiver<crate::middleware::domain::tools::mcp_manager::McpPass>,
     > = {
-        let mcp_configs = crate::middleware::domain::agent::agent_config::load_active_mcp_configs(work_dir_path);
+        let mcp_configs = crate::middleware::domain::agent::config::load_active_mcp_configs(work_dir_path);
         if !mcp_configs.is_empty() {
             let (tx, rx) =
                 tokio::sync::mpsc::channel::<crate::middleware::domain::tools::mcp_manager::McpPass>(1);

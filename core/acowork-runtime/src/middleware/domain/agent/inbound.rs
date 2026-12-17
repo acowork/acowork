@@ -322,7 +322,7 @@ pub enum InboundMessage {
     /// triggers the dispatch-list + LLM `tool_definitions` atomic
     /// rebuild in `session_task::apply_builtin_tools_update`).
     UpdateBuiltinTools {
-        entries: Vec<crate::middleware::domain::agent::agent_config::AgentToolEntry>,
+        entries: Vec<crate::middleware::domain::agent::config::AgentToolEntry>,
     },
     /// ADR-063 §3.7.6: agent-level main-dialog system prompt update.
     ///

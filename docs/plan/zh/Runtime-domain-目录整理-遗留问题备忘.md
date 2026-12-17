@@ -1,6 +1,6 @@
 # Runtime domain 目录整理 — 遗留问题备忘
 
-**日期**：2026-12-15　**作者**：Architect　**状态**：进行中（M-2 / M-3 已落地红线，其余仍开放）
+**日期**：2026-12-15　**作者**：Architect　**状态**：进行中（M-2 / M-3 / M-4 命名约定已落地，其余仍开放）
 
 本备忘只记录**本次目录整理中刻意不处理**的问题。本次改动仅移动文件与改写模块路径，未改任何业务逻辑。
 
@@ -17,7 +17,7 @@
 | 文件（整理后路径） | 大小 |
 |---|---|
 | `conversation/mod.rs`（原 `conversation.rs`） | ~~519 KB~~ → **拆分已启动并完成主切分**（见下） |
-| `agent/agent_config.rs` | 163 KB |
+| `agent/config.rs`（原 `agent_config.rs`，M-4 已改名） | 163 KB |
 | `workspace/git_query_impl.rs` | 87 KB |
 | `conversation/rounds.rs` | 72 KB |
 | `workspace/workspace_query_impl.rs` | 71 KB |
@@ -67,11 +67,28 @@
 
 与 `search/mod.rs` 模块文档一致。
 
-## M-4 命名失序
+## M-4 命名失序 — **约定已落地；混淆对已改名**
 
-- `agent/agent_config.rs` 与 `agent/agent_config_impl.rs` 并存，光看名字无法判断契约与实现的边界（trait 实际在 `src/service/agent_config.rs`）。
-- 目录内 `*_impl` 后缀冗余：`security::shell_risk_impl` 与 `security::shell_risk` 同目录；`skills::skill_catalog_impl`；`debug::debug_mode_impl`。
-- 建议先做一次命名约定决策（全带后缀 / 全不带），再统一改名；**不要**与目录搬迁混在同一批 diff 里，否则二次大 diff 无法评审。
+**约定**（对齐 ADR-133 / node）：
+
+| 位置 | 命名 | 含义 |
+|---|---|---|
+| `service/<stem>.rs` | 无 `_impl` | trait + DTO（契约） |
+| `middleware/domain/<cap>/<stem>_impl.rs` | 必带 `_impl` | 该 trait 的具体实现 |
+| `middleware/domain/<cap>/<other>.rs` | **不得**与同 stem 的 service trait 撞名 | 非 impl 的 helper / 模型 / 持久化 |
+
+因此：同 cap 下允许 `shell_risk` + `shell_risk_impl` 并存（helper vs impl）；**禁止**再出现 `agent_config.rs`（helper）与 `service/agent_config.rs`（trait）同名并存。
+
+**已改**（2026-12-17）：
+
+- `agent/agent_config.rs` → `agent/config.rs`（helper / JSON 持久化）
+- `agent/agent_config_impl.rs` → `agent/config_impl.rs`（`RuntimeAgentConfigService`）
+- 调用点批量改路径；少数文件用 `use …::config as agent_config` 保留本地别名，避免大面积改调用语法。
+- `service/agent_config.rs` **未改名**（trait 契约 stem 保持稳定）。
+
+其余 `*_impl` 后缀按约定保留，不再视为「冗余待删」。
+
+验收：`CARGO_TARGET_DIR=target-e2e cargo check -p acowork-runtime` 通过；`cargo test -p acowork-runtime --lib` → **2335 passed / 0 failed / 3 ignored**。
 
 ## M-5 大量 impl 无测试保护
 
@@ -89,9 +106,9 @@
 
 1. ~~M-2 / M-3：红线补齐~~（2026-12-17 已落地，见上）。
 2. ~~M-1：`conversation` 主切分~~（2026-12-17 已落地，见上；后续可选：把 `mod.rs` 里的 `#[cfg(test)]` 迁出）。
-3. M-4：命名约定决策后再统一改名。
+3. ~~M-4：命名约定 + `agent_config` → `config` / `config_impl`~~（2026-12-17 已落地，见上）。
 4. M-5 / M-6：随业务改动逐步补测试与消化坏味道。
-5. M-1 其余大文件（`agent_config` / `rounds` / workspace impls 等）按同样「sibling + 重导出」模式推进。
+5. M-1 其余大文件（`agent/config.rs` / `rounds` / workspace impls 等）按同样「sibling + 重导出」模式推进。
 
 ## 验收结果（2026-12-15，本次改动）
 
