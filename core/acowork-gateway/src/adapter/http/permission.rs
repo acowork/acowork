@@ -449,16 +449,12 @@ pub async fn permission_middleware(
 /// The ownership row for a resource, cloned out of the store guard so
 /// no lock is ever held across an `await`.
 fn fetch_record(state: &AppState, resource: &acl::Resource) -> Option<OwnerRecord> {
-    let store = match resource {
-        acl::Resource::Node(_) => state.node_owners.as_ref()?,
-        acl::Resource::Agent(_) | acl::Resource::Session(_) => state.agent_owners.as_ref()?,
-    };
-    let id = match resource {
-        acl::Resource::Node(None) => return None,
-        acl::Resource::Node(Some(id)) => id.as_str(),
-        acl::Resource::Agent(id) | acl::Resource::Session(id) => id.as_str(),
-    };
-    ownership::lock(store).get(id).cloned()
+    let ownership = state.ownership.as_ref()?;
+    match resource {
+        acl::Resource::Node(None) => None,
+        acl::Resource::Node(Some(id)) => ownership.get_node(id),
+        acl::Resource::Agent(id) | acl::Resource::Session(id) => ownership.get_agent(id),
+    }
 }
 
 /// Resolve a request to the permission it declares, or `None` when the
@@ -514,8 +510,8 @@ async fn route_requirement(
                     // `None` remains the answer when the deployment has no node
                     // service (nothing to resolve): no row exists, so admin-only
                     // is the honest verdict rather than a widened one.
-                    _ => match state.node_registry.as_ref() {
-                        Some(reg) => crate::mqtt::node_registry::local_node_id(reg).await,
+                    _ => match state.node_topology.as_ref() {
+                        Some(topo) => topo.local_node_id().await,
                         None => None,
                     },
                 }
@@ -637,12 +633,11 @@ pub(crate) fn record_agent_owner(
     package_id: &str,
     node_id: Option<&str>,
 ) {
-    let Some(store) = state.agent_owners.as_ref() else {
+    let Some(ownership) = state.ownership.as_ref() else {
         return;
     };
     let rec = build_owner_record(ctx, package_id, node_id);
-    let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
-    guard.put_if_absent(instance_id, rec);
+    ownership.put_agent_if_absent(instance_id, rec);
 }
 
 /// ADR-087 D7 / review M4: an async install (ensure / install dispatch)
@@ -657,14 +652,13 @@ pub(crate) fn stage_agent_owner(
     package_id: &str,
     node_id: Option<&str>,
 ) {
-    let Some(store) = state.pending_installs.as_ref() else {
-        // Feature wiring absent (tests / ownership disabled) — fall back
-        // to the synchronous write so behavior stays fail-safe.
-        record_agent_owner(state, ctx, instance_id, package_id, node_id);
+    let Some(ownership) = state.ownership.as_ref() else {
+        // Feature wiring absent (tests / ownership disabled) — no-op;
+        // without the policy service there is nowhere to fall back.
         return;
     };
     let rec = build_owner_record(ctx, package_id, node_id);
-    ownership::register_pending(store, instance_id, rec);
+    ownership.stage_pending_install(instance_id, rec);
 }
 
 /// ADR-087 D3: the onboarding default agent is the one package that is
@@ -707,11 +701,10 @@ pub(crate) fn caller_can_shell(ctx: Option<&AuthContext>, rec: Option<&OwnerReco
 /// Drop the ownership row when the instance disappears (ADR-087 D7 —
 /// uninstall / retained-inventory clear).
 pub(crate) fn remove_agent_owner(state: &AppState, instance_id: &str) {
-    let Some(store) = state.agent_owners.as_ref() else {
+    let Some(ownership) = state.ownership.as_ref() else {
         return;
     };
-    let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
-    guard.remove(instance_id);
+    ownership.remove_agent(instance_id);
 }
 
 #[cfg(test)]
@@ -1006,8 +999,8 @@ mod tests {
                 Arc::new(RwLock::new(gw)),
                 Arc::new(crate::http::auth::HttpAuth::new(false)),
             );
-            state.agent_owners = Some(ownership::new_shared_agent_owners(&dir));
-            state.node_owners = Some(ownership::new_shared_node_owners(&dir));
+            state.ownership =
+                Some(crate::service::ownership_policy::new_ownership_policy_in(&dir));
             state
         }
 
@@ -1076,8 +1069,7 @@ mod tests {
             let state = base_state();
             seed_installed(&state, instance).await;
             if let Some(r) = rec {
-                let store = state.agent_owners.clone().unwrap();
-                ownership::lock(&store).put(instance, r);
+                state.ownership.as_ref().unwrap().put_agent(instance, r);
             }
             let router = Router::new()
                 .route("/api/agents/{id}", any(reached))
@@ -1261,8 +1253,11 @@ mod tests {
         async fn ownership_is_always_enforced() {
             let state = base_state();
             seed_installed(&state, "i-1").await;
-            let store = state.agent_owners.clone().unwrap();
-            ownership::lock(&store).put("i-1", owned("alice", Visibility::Private));
+            state
+                .ownership
+                .as_ref()
+                .unwrap()
+                .put_agent("i-1", owned("alice", Visibility::Private));
             let router = Router::new()
                 .route("/api/agents/{id}", any(reached))
                 .route("/api/agents/{id}/{*rest}", any(reached))
@@ -1318,8 +1313,11 @@ mod tests {
             );
             let state = base_state();
             seed_installed(&state, "i-1").await;
-            let store = state.node_owners.clone().unwrap();
-            ownership::lock(&store).put("n-1", owned("alice", Visibility::Private));
+            state
+                .ownership
+                .as_ref()
+                .unwrap()
+                .put_node("n-1", owned("alice", Visibility::Private));
             let router = Router::new()
                 .route("/api/fs/browse", any(reached))
                 .layer(from_fn_with_state(state.clone(), permission_middleware));
@@ -1363,6 +1361,11 @@ mod tests {
                 w.update_status_from_mqtt(&format!("acowork/nodes/{node_id}/status"), b"online");
                 w.set_local_node_anchor(node_id);
             }
+            state.node_topology = Some(crate::service::node_topology::new_node_topology_service(
+                reg.clone(),
+                None,
+                None,
+            ));
             state.node_registry = Some(reg);
         }
 
@@ -1374,8 +1377,11 @@ mod tests {
         async fn fs_browse_without_target_authorizes_against_the_local_node_row() {
             let mut state = base_state();
             seed_installed(&state, "i-1").await;
-            let store = state.node_owners.clone().unwrap();
-            ownership::lock(&store).put("n-local", owned("alice", Visibility::Private));
+            state
+                .ownership
+                .as_ref()
+                .unwrap()
+                .put_node("n-local", owned("alice", Visibility::Private));
             seed_local_node(&mut state, "n-local").await;
 
             assert_eq!(
@@ -1393,8 +1399,10 @@ mod tests {
             // resolves, no row exists, and admin-only stays the verdict.
             let bare = base_state();
             seed_installed(&bare, "i-1").await;
-            let store = bare.node_owners.clone().unwrap();
-            ownership::lock(&store).put("n-local", owned("alice", Visibility::Private));
+            bare.ownership
+                .as_ref()
+                .unwrap()
+                .put_node("n-local", owned("alice", Visibility::Private));
             assert_eq!(
                 get(browse_router(bare, Some(user("alice", false))), "GET", "/api/fs/browse").await,
                 StatusCode::FORBIDDEN,

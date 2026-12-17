@@ -279,8 +279,8 @@ pub async fn update_config(
     tracing::info!("Config update applied: {}", updates.join(", "));
 
     // ADR-033: Trigger MQTT global resource republish after resource change.
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     Ok(Json(MessageResponse {

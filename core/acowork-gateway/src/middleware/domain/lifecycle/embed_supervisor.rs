@@ -26,12 +26,10 @@
 //! the failure to the gateway, which falls back to remote embedding
 //! providers.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::Deserialize;
-use tokio::sync::RwLock;
 use tokio::time::sleep;
 
 use acowork_core::health::supervisor_defaults;
@@ -39,8 +37,6 @@ use acowork_core::supervisor::{
     HeartbeatStatus, HeartbeatWatchdog, RestartHistory, SseFrame, backoff_with_jitter,
     parse_sse_frame,
 };
-
-use crate::gateway::state::GatewayState;
 
 use super::embed::spawn_embed_process;
 
@@ -83,10 +79,8 @@ pub(crate) fn sse_http_client() -> &'static reqwest::Client {
     })
 }
 
-/// Shared gateway state handle. Same as `crate::handlers::server::SharedState`
-/// but re-declared here to avoid a cycle (lifecycle shouldn't import
-/// from handlers, and handlers shouldn't import lifecycle).
-pub type SharedState = Arc<RwLock<GatewayState>>;
+/// Shared gateway state handle (canonical: [`crate::startup::state::SharedState`]).
+pub use crate::startup::state::SharedState;
 
 /// Configuration passed in from the gateway when starting the supervisor.
 /// Holds the same args used to spawn the initial embed instance so we
@@ -829,6 +823,8 @@ fn stale_should_restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
 
     #[test]
     fn stale_should_restart_only_after_timeout_elapses() {

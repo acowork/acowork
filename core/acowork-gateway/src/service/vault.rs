@@ -37,4 +37,7 @@ pub trait VaultService: Send + Sync {
         detail: String,
         republish: Option<crate::adapter::mqtt::MqttPublisherTrigger>,
     ) -> Result<(), String>;
+
+    /// Resolve an API key for `provider` (transport-agnostic key-release surface).
+    async fn get_key(&self, provider: &str) -> Result<String, String>;
 }

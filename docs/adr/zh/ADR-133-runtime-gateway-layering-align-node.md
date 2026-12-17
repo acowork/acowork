@@ -21,7 +21,7 @@
 
 ```text
 core/acowork-runtime/src/            core/acowork-gateway/src/
-  adapter/    # cli · http · mqtt      adapter/    # http · mqtt · cli · handlers · relay
+  adapter/    # cli · http · mqtt      adapter/    # http · mqtt · cli · relay
   service/    # trait + DTO + Error    service/    # trait + DTO + Error
   middleware/                          middleware/
     domain/   # 按能力拆的原子实现        domain/   # intent · lifecycle · app · vault · …
@@ -52,7 +52,7 @@ ADR-040 的 "UseCase" 概念并入本层 `service`。**不得新增 `usecases/` 
 
 ### 3.1 `adapter/`
 
-协议转换：把 HTTP / MQTT / CLI（Gateway 另含 `handlers` / `relay`）请求变成 `service` 调用，把 typed error 变成协议响应。可在 composition 处 `new` domain impl 并注入 `Arc<dyn Trait>`。**不得**在 handler 里写业务规则或直调 domain 内部（runtime：`agent` / `conversation` / `package`；gateway：`intent` / `lifecycle` / `vault`；终态），过渡期红线只收紧不放宽。
+协议转换：把 HTTP / MQTT / CLI（Gateway 另含 `relay`）请求变成 `service` 调用，把 typed error 变成协议响应。可在 composition 处 `new` domain impl 并注入 `Arc<dyn Trait>`。**不得**在 handler 里写业务规则或直调 domain 内部（runtime：`agent` / `conversation` / `package`；gateway：`intent` / `lifecycle` / `vault`；终态），过渡期红线只收紧不放宽。
 
 ### 3.2 `service/`
 
@@ -111,7 +111,7 @@ Gateway：
 | 阶段 | 内容 |
 |------|------|
 | S0 | 本 ADR + 空骨架 + 红线扫新目录 + debt 清单 |
-| S1 | `http`/`mqtt`/`cli`/`handlers`/`relay`→`adapter`；crate 根 re-export |
+| S1 | `http`/`mqtt`/`cli`/`relay`→`adapter`；crate 根 re-export |
 | S2 | 补齐 service；清 adapter 直调（完成标准） |
 | S3 | 顶层业务模块迁 `middleware/domain`；util/stores→`common`；config/error→`model`；`gateway`→`startup` |
 | S4 | 删过渡 re-export（对外 API 评估后）；收紧红线；更新 module-design / AGENTS |

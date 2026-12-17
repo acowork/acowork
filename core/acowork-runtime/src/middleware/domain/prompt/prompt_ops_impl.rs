@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::middleware::domain::agent::agent_core::AgentCore;
 use crate::middleware::domain::agent::inbound::InboundMessage;
 use crate::middleware::domain::agent::level_config::{dispatch_agent_level, SharedDispatchSender};
-use crate::middleware::domain::agent::agent_config::AgentToolEntry;
+use crate::middleware::domain::agent::config::AgentToolEntry;
 use crate::middleware::domain::package::framework_defaults::WriteDefaultError;
 use crate::service::prompt_ops::{
     PromptOpError, PromptOpsService, PromptResetOutcome, PromptRuntime,

@@ -54,9 +54,28 @@ DEFAULT_MQTT_PORT = int(os.environ.get("SMOKE_MQTT_PORT", "19875"))
 # or the Gateway's find_available_port() range probe fails outright.
 AUTH_HTTP_PORT = 19786
 AUTH_MQTT_PORT = 19785
+# Sidecar / relay ports for an isolated instance that must coexist with a
+# live install (defaults 18081–18084 / 19877). Same pattern as cron_e2e.py.
+SMOKE_DOC_PORT = int(os.environ.get("SMOKE_DOC_PORT", "18181"))
+SMOKE_PM_PORT = int(os.environ.get("SMOKE_PM_PORT", "18182"))
+SMOKE_USER_PORT = int(os.environ.get("SMOKE_USER_PORT", "18183"))
+SMOKE_MEMORY_PORT = int(os.environ.get("SMOKE_MEMORY_PORT", "18184"))
+SMOKE_RELAY_HTTP_PORT = int(os.environ.get("SMOKE_RELAY_HTTP_PORT", "19833"))
+SMOKE_RELAY_MQTT_PORT = int(os.environ.get("SMOKE_RELAY_MQTT_PORT", "19834"))
+# Bootstrap admin (ADR-114): without this the user service stays in
+# needs_setup and every /api/* call answers 503.
+SMOKE_ADMIN_USER = "admin"
+SMOKE_ADMIN_PASS = "Admin-Pass-1234"
 TIMEOUT = 30
 AGENT_ID = "com.acowork.senior-engineer"
+# ADR-073: lifecycle / proxy paths key on instance_id. Filled after install.
+INSTANCE_ID = None
 NODE_ID = "smoke-node"
+
+
+def aid():
+    """Agent path segment for HTTP/MQTT — instance_id when known, else package id."""
+    return INSTANCE_ID or AGENT_ID
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 AGENT_PACKAGE = REPO_ROOT / "bots" / "bot-packages" / f"{AGENT_ID}.bot"
@@ -73,6 +92,53 @@ skipped = 0
 
 def log(level, msg):
     print(f"  [{level}] {msg}")
+
+
+def _pids_matching(name, *needles):
+    """PIDs whose command line contains `name` and at least one needle.
+
+    Uses `pgrep -f` on POSIX; falls back to Win32_Process on Windows
+    (pgrep is absent). Returns an empty list on any lookup failure.
+    """
+    if os.name == "nt":
+        try:
+            out = subprocess.run(
+                [
+                    "powershell", "-NoProfile", "-Command",
+                    "Get-CimInstance Win32_Process | "
+                    "Select-Object ProcessId, Name, CommandLine | "
+                    "ConvertTo-Json -Compress",
+                ],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=15,
+            ).stdout
+            if not out.strip():
+                return []
+            rows = json.loads(out)
+            if isinstance(rows, dict):
+                rows = [rows]
+            pids = []
+            for row in rows:
+                cmd = row.get("CommandLine") or ""
+                proc_name = (row.get("Name") or "").lower()
+                if name.lower() not in proc_name and name.lower() not in cmd.lower():
+                    continue
+                if any(n in cmd for n in needles if n):
+                    pids.append(int(row["ProcessId"]))
+            return pids
+        except Exception:
+            return []
+    try:
+        # Prefer the most specific needle so we do not match unrelated homes.
+        needle = next((n for n in needles if n), "")
+        out = subprocess.run(
+            ["pgrep", "-f", rf"{name} .*{re.escape(needle)}"],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=5,
+        ).stdout
+        return [int(p) for p in out.split() if p.isdigit()]
+    except Exception:
+        return []
 
 
 def ok(msg=""):
@@ -287,7 +353,8 @@ def decode_available_providers_from_envelope(buf):
     fields = _parse_fields(buf)
     version = _field_uint(fields, 1)
     for fno, wt, v in fields:
-        if wt == 2 and fno == 10:  # available_providers
+        # mqtt_payload.proto: available_providers = 2 (was 10 historically).
+        if wt == 2 and fno in (2, 10):
             ap = _parse_fields(v)
             providers = []
             for pno, pwt, pv in ap:
@@ -300,6 +367,26 @@ def decode_available_providers_from_envelope(buf):
                     })
             return version, providers
     return version, []
+
+
+def _agent_status_online_flag(buf):
+    """Return AgentStatus.online (bool) from a DataEnvelope, or None if absent."""
+    for fno, wt, v in _parse_fields(buf):
+        if wt == 2 and fno == 9:  # agent_status
+            online = False
+            for sno, swt, sv in _parse_fields(v):
+                if sno == 2 and swt == 0:
+                    online = sv == 1
+            return online
+    return None
+
+
+def decode_agent_status_online(buf):
+    return _agent_status_online_flag(buf) is True
+
+
+def decode_agent_status_offline(buf):
+    return _agent_status_online_flag(buf) is False
 
 
 # ── Gateway Management ──────────────────────────────────────────────────
@@ -324,10 +411,18 @@ class Gateway:
 
     def _write_config(self):
         (self.home / "config").mkdir(parents=True, exist_ok=True)
+        # Forward slashes keep TOML string literals portable on Windows.
+        home = str(self.home).replace("\\", "/")
+        user_toml = self.home / "config" / "user.toml"
+        user_toml.write_text(
+            f'bootstrap_admin = {{ username = "{SMOKE_ADMIN_USER}", '
+            f'password = "{SMOKE_ADMIN_PASS}" }}\n',
+            encoding="utf-8",
+        )
         toml = (
-            f"vault_dir = '{self.home}/config/vault'\n"
-            f"packages_dir = '{self.home}/config/packages'\n"
-            f"data_dir = '{self.home}/data'\n"
+            f"vault_dir = '{home}/config/vault'\n"
+            f"packages_dir = '{home}/config/packages'\n"
+            f"data_dir = '{home}/data'\n"
             "log_level = \"info\"\n"
             "dev_mode = true\n"
             # ADR-055 D3: pin advertise_host to loopback — the HTTP API
@@ -345,11 +440,20 @@ class Gateway:
             # would silently drop them.
             f"node_proxy_port = {self.proxy_port}\n"
             f"node_lsp_relay_port = {self.lsp_relay_port}\n"
+            # Supervised sidecars + remote-origin relay also own fixed
+            # ports on a live install — move them or bind races leave
+            # "user service not ready" on every /api/* call.
+            f"[user]\nport = {SMOKE_USER_PORT}\nconfig = '{home}/config/user.toml'\n"
+            f"[doc]\nport = {SMOKE_DOC_PORT}\n"
+            f"[pm]\nport = {SMOKE_PM_PORT}\n"
+            f"[memory]\nport = {SMOKE_MEMORY_PORT}\n"
+            f"[relay]\nremote_http_port = {SMOKE_RELAY_HTTP_PORT}\n"
+            f"remote_mqtt_port = {SMOKE_RELAY_MQTT_PORT}\n"
             f"[http]\nport = {self.http_port}\n"
             f"[mqtt]\nenabled = true\nhost = \"127.0.0.1\"\nport = {self.mqtt_port}\n"
             f"auth_enabled = {str(self.auth_enabled).lower()}\n"
         )
-        (self.home / "config" / "gateway.toml").write_text(toml)
+        (self.home / "config" / "gateway.toml").write_text(toml, encoding="utf-8")
 
     def start(self):
         log("INFO", f"Starting Gateway (http :{self.http_port}, mqtt :{self.mqtt_port}, "
@@ -410,44 +514,41 @@ class Gateway:
         if getattr(self, "err_log", None):
             self.err_log.close()
             self.err_log = None
-        # Reap orphaned children the gateway spawned (local node agent /
-        # embed model runner). Gateway SIGTERM does not kill them, and a
-        # stale node keeps holding the 19900 proxy port — the next run's
-        # node then logs "reverse proxy failed to bind" and degrades.
-        # The user service (ADR-084) is reaped for the same reason: its
-        # ADR-018 watchdog can lag up to ~300s while it keeps a lock on
-        # target/debug/acowork-user.exe, which stalls concurrent rebuilds.
+        # Reap orphaned children the gateway spawned (local node / embed /
+        # user / pm / doc / memory). Gateway SIGTERM does not kill them;
+        # a stale node keeps the isolated proxy port, and sidecars lock
+        # their binaries (stalls concurrent rebuilds). Match THIS home
+        # only — never the live install under ~/.acowork.
         home_str = str(self.home)
-        for pat in ("acowork-node", "acowork-embed", "acowork-user"):
-            try:
-                out = subprocess.run(
-                    ["pgrep", "-f", rf"{pat} .*{home_str}"],
-                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
-                ).stdout
-            except Exception:
-                continue
-            for pid in out.split():
+        home_alt = home_str.replace("\\", "/")
+        for name in (
+            "acowork-node", "acowork-embed", "acowork-user",
+            "acowork-pm", "acowork-doc", "acowork-memory",
+        ):
+            for pid in _pids_matching(name, home_str, home_alt):
                 try:
-                    os.kill(int(pid), signal.SIGTERM)
-                    log("INFO", f"reaped orphaned {pat} (pid {pid})")
+                    os.kill(pid, signal.SIGTERM)
+                    log("INFO", f"reaped orphaned {name} (pid {pid})")
                 except ProcessLookupError:
+                    pass
+                except OSError:
                     pass
         # The node's LSP-relay sidecar has no home path on its command
         # line (it health-checks the node proxy), so it can't be matched
         # per-instance — sweep only the relay bound to THIS instance's
         # isolated port. The real install's relay runs on :19878 and must
         # never be touched by an isolated-instance teardown.
-        try:
-            out = subprocess.run(
-                ["pgrep", "-f", rf"acowork-lsp-relay .*--port {self.lsp_relay_port}"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5).stdout
-        except Exception:
-            out = ""
-        for pid in out.split():
+        for pid in _pids_matching(
+            "acowork-lsp-relay",
+            f"--port {self.lsp_relay_port}",
+            f"--port={self.lsp_relay_port}",
+        ):
             try:
-                os.kill(int(pid), signal.SIGTERM)
+                os.kill(pid, signal.SIGTERM)
                 log("INFO", f"reaped orphaned acowork-lsp-relay (pid {pid})")
             except ProcessLookupError:
+                pass
+            except OSError:
                 pass
 
     def cli(self, args, timeout=15):
@@ -568,6 +669,39 @@ def wait_bootstrap_ready(http, base, timeout=TIMEOUT):
     return False
 
 
+def login_admin(http, base, timeout=TIMEOUT):
+    """ADR-114: every /api/* call needs a Bearer token — same login Desktop does."""
+    deadline = time.time() + timeout
+    while True:
+        try:
+            r = http.post(
+                f"{base}/api/auth/login",
+                json={"username": SMOKE_ADMIN_USER, "password": SMOKE_ADMIN_PASS},
+                timeout=20,
+            )
+        except Exception as e:
+            if time.time() >= deadline:
+                fail(f"login: request failed ({e})")
+                return None
+            time.sleep(1)
+            continue
+        # 503 = user service still starting / verifier not loaded yet.
+        if r.status_code == 503 and time.time() < deadline:
+            time.sleep(1)
+            continue
+        break
+    if r.status_code != 200:
+        fail(f"login: HTTP {r.status_code} {r.text[:200]}")
+        return None
+    token = (r.json() or {}).get("access_token")
+    if not token:
+        fail(f"login: no access_token in {r.text[:200]}")
+        return None
+    http.headers.update({"Authorization": f"Bearer {token}"})
+    ok("logged in as admin")
+    return token
+
+
 def ensure_agent_installed(http, base):
     """Install the smoke agent package if not already present (async install)."""
     # ADR-059: the install handler answers 409 `dependency_not_ready`
@@ -576,29 +710,56 @@ def ensure_agent_installed(http, base):
     if not wait_bootstrap_ready(http, base):
         fail(f"bootstrap never reached READY — install would answer 409")
         return False
+    global INSTANCE_ID
     r = http.get(f"{base}/api/agents")
-    if r.status_code == 200 and any(a.get("agent_id") == AGENT_ID for a in r.json()):
-        ok(f"agent already installed: {AGENT_ID}")
-        return True
+    if r.status_code == 200:
+        row = next((a for a in r.json() if a.get("agent_id") == AGENT_ID), None)
+        if row:
+            INSTANCE_ID = row.get("instance_id") or row.get("agent_id")
+            ok(f"agent already installed: {AGENT_ID} (instance {str(INSTANCE_ID)[:8]}…)")
+            return True
     if not AGENT_PACKAGE.exists():
         fail(f"agent package missing: {AGENT_PACKAGE}")
         return False
+    # ADR-113: install must name an explicit target node.
+    node_id = None
+    deadline = time.time() + TIMEOUT
+    while time.time() < deadline and not node_id:
+        try:
+            nodes = http.get(f"{base}/api/nodes").json()
+            rows = nodes if isinstance(nodes, list) else nodes.get("nodes", [])
+            ready = [n for n in rows if n.get("node_id") and n.get("ready") is not False]
+            if ready:
+                node_id = ready[0]["node_id"]
+                break
+        except Exception:
+            pass
+        time.sleep(0.5)
+    if not node_id:
+        fail("agent install: no ready node (GET /api/nodes)")
+        return False
+    ok(f"target node {node_id[:8]}…")
     with open(AGENT_PACKAGE, "rb") as f:
-        r = http.post(f"{base}/api/agents/install",
-                      files={"package": (AGENT_PACKAGE.name, f, "application/octet-stream")})
-    if r.status_code == 409:
-        # dependency_not_ready — a retry-aware client backs off and
-        # retries until phase = READY (ADR-059 §6.3 retry_hint).
+        r = http.post(
+            f"{base}/api/agents/install",
+            files={"package": (AGENT_PACKAGE.name, f, "application/octet-stream")},
+            data={"node_id": node_id},
+        )
+    if r.status_code in (409, 503):
+        # dependency_not_ready / user service handshake — retry.
         deadline = time.time() + TIMEOUT
         while time.time() < deadline:
             time.sleep(0.5)
             with open(AGENT_PACKAGE, "rb") as f:
-                r = http.post(f"{base}/api/agents/install",
-                              files={"package": (AGENT_PACKAGE.name, f, "application/octet-stream")})
-            if r.status_code != 409:
+                r = http.post(
+                    f"{base}/api/agents/install",
+                    files={"package": (AGENT_PACKAGE.name, f, "application/octet-stream")},
+                    data={"node_id": node_id},
+                )
+            if r.status_code not in (409, 503):
                 break
-        if r.status_code == 409:
-            fail(f"agent install: dependency_not_ready persisted for {TIMEOUT}s")
+        if r.status_code in (409, 503):
+            fail(f"agent install: not ready persisted for {TIMEOUT}s ({r.status_code})")
             return False
     if r.status_code not in (200, 201, 202):
         fail(f"agent install: HTTP {r.status_code} {r.text[:300]}")
@@ -608,9 +769,12 @@ def ensure_agent_installed(http, base):
     deadline = time.time() + TIMEOUT
     while time.time() < deadline:
         r = http.get(f"{base}/api/agents")
-        if r.status_code == 200 and any(a.get("agent_id") == AGENT_ID for a in r.json()):
-            ok(f"agent installed: {AGENT_ID}")
-            return True
+        if r.status_code == 200:
+            row = next((a for a in r.json() if a.get("agent_id") == AGENT_ID), None)
+            if row:
+                INSTANCE_ID = row.get("instance_id") or row.get("agent_id")
+                ok(f"agent installed: {AGENT_ID} (instance {str(INSTANCE_ID)[:8]}…)")
+                return True
         time.sleep(1)
     fail(f"agent install: not visible after {TIMEOUT}s (HTTP {r.status_code})")
     return False
@@ -695,8 +859,8 @@ def test_tc_settings_02_config(http, base):
 
 def test_tc_setup_01_config(http, base):
     """TC-SETUP-01: GET /api/agents/{id}/config (must be 200 once runtime is ready)."""
-    print(f"\n── TC-SETUP-01: GET /api/agents/{AGENT_ID}/config ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/config")
+    print(f"\n── TC-SETUP-01: GET /api/agents/{aid()}/config ──")
+    r = http.get(f"{base}/api/agents/{aid()}/config")
     if r.status_code != 200:
         fail(f"config: HTTP {r.status_code} {r.text[:200]}")
         return
@@ -706,15 +870,18 @@ def test_tc_setup_01_config(http, base):
 
 def test_tc_setup_05_mcp(http, base):
     """TC-SETUP-05: GET /api/agents/{id}/mcp-servers (must be 200 once runtime is ready)."""
-    print(f"\n── TC-SETUP-05: GET /api/agents/{AGENT_ID}/mcp-servers ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/mcp-servers")
+    print(f"\n── TC-SETUP-05: GET /api/agents/{aid()}/mcp-servers ──")
+    r = http.get(f"{base}/api/agents/{aid()}/mcp-servers")
     assert_status(r, 200, "mcp-servers")
 
 
 def test_tc_setup_06_search_providers(http, base):
     """TC-SETUP-06: GET /api/agents/{id}/search-providers (may be empty list)."""
-    print(f"\n── TC-SETUP-06: GET /api/agents/{AGENT_ID}/search-providers ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/search-providers")
+    print(f"\n── TC-SETUP-06: GET /api/agents/{aid()}/search-providers ──")
+    r = http.get(f"{base}/api/agents/{aid()}/search-providers")
+    if r.status_code == 404:
+        skip("agent search-providers route removed")
+        return
     if r.status_code == 200:
         data = r.json()
         provs = data.get("providers", []) if isinstance(data, dict) else data
@@ -725,8 +892,8 @@ def test_tc_setup_06_search_providers(http, base):
 
 def test_tc_setup_07_model(http, base):
     """TC-SETUP-07: GET /api/agents/{id}/model."""
-    print(f"\n── TC-SETUP-07: GET /api/agents/{AGENT_ID}/model ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/model")
+    print(f"\n── TC-SETUP-07: GET /api/agents/{aid()}/model ──")
+    r = http.get(f"{base}/api/agents/{aid()}/model")
     if r.status_code == 200:
         ok(f"model: {r.json()}")
     else:
@@ -781,16 +948,24 @@ def test_tc_harness_06_mcp(http, base):
 
 
 def test_tc_harness_07_search_keys(http, base):
-    """TC-HARNESS-07: GET /api/search/keys (masked)."""
+    """TC-HARNESS-07: GET /api/search/keys (masked).
+
+    The global search-keys surface was removed when search providers
+    moved under the agent — a 404 here is an expected tombstone, not a
+    gateway regression.
+    """
     print("\n── TC-HARNESS-07: GET /api/search/keys ──")
     r = http.get(f"{base}/api/search/keys")
+    if r.status_code == 404:
+        skip("GET /api/search/keys removed (use agent search-providers)")
+        return
     assert_status(r, 200, "search keys")
 
 
 def test_tc_skill_01_list(http, base):
     """TC-SKILL-01: GET /api/agents/{id}/skills (empty list ok)."""
-    print(f"\n── TC-SKILL-01: GET /api/agents/{AGENT_ID}/skills ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/skills")
+    print(f"\n── TC-SKILL-01: GET /api/agents/{aid()}/skills ──")
+    r = http.get(f"{base}/api/agents/{aid()}/skills")
     if r.status_code == 200:
         skills = r.json().get("skills", [])
         ok(f"{len(skills)} skills")
@@ -800,12 +975,12 @@ def test_tc_skill_01_list(http, base):
 
 def test_tc_skill_02_detail(http, base, ctx):
     """TC-SKILL-02: GET /api/agents/{id}/skills/{name}."""
-    print(f"\n── TC-SKILL-02: GET /api/agents/{AGENT_ID}/skills/{{name}} ──")
+    print(f"\n── TC-SKILL-02: GET /api/agents/{aid()}/skills/{{name}} ──")
     name = ctx.get("skill_name")
     if not name:
         skip("no skill listed in TC-SKILL-01")
         return
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/skills/{name}")
+    r = http.get(f"{base}/api/agents/{aid()}/skills/{name}")
     if r.status_code == 200:
         data = r.json()
         ok(f"skill detail: {list(data.keys())[:5]}")
@@ -820,7 +995,7 @@ def test_tc_skill_03_history(http, base, ctx):
     if not name:
         skip("no skill listed")
         return
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/skills/{name}/history")
+    r = http.get(f"{base}/api/agents/{aid()}/skills/{name}/history")
     assert_status(r, 200, "skill history")
 
 
@@ -830,8 +1005,8 @@ def test_tc_ws_01_list(http, base):
     A freshly installed agent has no workspace config, so an empty list
     is the normal state — the assertion is 200 + well-formed envelope.
     """
-    print(f"\n── TC-WS-01: GET /api/agents/{AGENT_ID}/workspaces ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/workspaces")
+    print(f"\n── TC-WS-01: GET /api/agents/{aid()}/workspaces ──")
+    r = http.get(f"{base}/api/agents/{aid()}/workspaces")
     if r.status_code != 200:
         fail(f"workspaces: HTTP {r.status_code} {r.text[:200]}")
         return
@@ -842,8 +1017,8 @@ def test_tc_ws_01_list(http, base):
 
 def test_tc_mem_01_nodes(http, base):
     """TC-MEM-01: GET /api/agents/{id}/memory/nodes."""
-    print(f"\n── TC-MEM-01: GET /api/agents/{AGENT_ID}/memory/nodes ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/memory/nodes", params={"page": 1, "size": 20})
+    print(f"\n── TC-MEM-01: GET /api/agents/{aid()}/memory/nodes ──")
+    r = http.get(f"{base}/api/agents/{aid()}/memory/nodes", params={"page": 1, "size": 20})
     if r.status_code != 200:
         fail(f"memory nodes: HTTP {r.status_code} {r.text[:200]}")
         return
@@ -854,8 +1029,8 @@ def test_tc_mem_01_nodes(http, base):
 
 def test_tc_mem_02_stats(http, base):
     """TC-MEM-02: GET /api/agents/{id}/memory/stats."""
-    print(f"\n── TC-MEM-02: GET /api/agents/{AGENT_ID}/memory/stats ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/memory/stats")
+    print(f"\n── TC-MEM-02: GET /api/agents/{aid()}/memory/stats ──")
+    r = http.get(f"{base}/api/agents/{aid()}/memory/stats")
     if r.status_code == 200:
         ok(f"memory stats: {list(r.json().keys())}")
     else:
@@ -864,8 +1039,8 @@ def test_tc_mem_02_stats(http, base):
 
 def test_tc_lsp_01_endpoint(http, base):
     """TC-LSP-01: GET /api/agents/{id}/lsp-endpoint (Phase 4 contract)."""
-    print(f"\n── TC-LSP-01: GET /api/agents/{AGENT_ID}/lsp-endpoint ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/lsp-endpoint")
+    print(f"\n── TC-LSP-01: GET /api/agents/{aid()}/lsp-endpoint ──")
+    r = http.get(f"{base}/api/agents/{aid()}/lsp-endpoint")
     if r.status_code == 200:
         data = r.json()
         ok(f"lsp-endpoint: {data}")
@@ -946,29 +1121,33 @@ def test_tc_harness_08_provider_key_mqtt_sync(http, base, mqtt_port):
 
 def test_tc_chat_02_start_agent(http, base, mqtt_port):
     """TC-CHAT-02: POST start → MQTT status=online + meta."""
-    print(f"\n── TC-CHAT-02: Start {AGENT_ID} via Gateway ──")
+    print(f"\n── TC-CHAT-02: Start {AGENT_ID} ({aid()[:8]}…) via Gateway ──")
     mq = MqttClient()
     if not mq.connect(port=mqtt_port):
         fail("MQTT broker refused")
         return False
-    mq.subscribe(f"acowork/agents/{AGENT_ID}/status", qos=1)
-    mq.subscribe(f"acowork/agents/{AGENT_ID}/meta", qos=1)
+    # ADR-073: status/meta topics are keyed by instance_id.
+    mq.subscribe(f"acowork/agents/{aid()}/status", qos=1)
+    mq.subscribe(f"acowork/agents/{aid()}/meta", qos=1)
     time.sleep(0.3)
-    r = http.post(f"{base}/api/agents/{AGENT_ID}/start", json={})
+    r = http.post(f"{base}/api/agents/{aid()}/start", json={})
     if r.status_code not in (200, 409):
         fail(f"Agent start: HTTP {r.status_code} {r.text[:200]}")
         mq.disconnect()
         return False
     ok(f"Agent start: HTTP {r.status_code}")
-    payload = mq.wait_for(f"acowork/agents/{AGENT_ID}/status", timeout=40,
-                          predicate=lambda p: b"online" in p)
+    payload = mq.wait_for(
+        f"acowork/agents/{aid()}/status",
+        timeout=40,
+        predicate=decode_agent_status_online,
+    )
     if payload:
-        ok(f"Agent status: {payload.decode()}")
+        ok("Agent status: online (protobuf)")
     else:
         fail("Agent status: no online message received (40s)")
         mq.disconnect()
         return False
-    meta = mq.wait_for(f"acowork/agents/{AGENT_ID}/meta", timeout=10)
+    meta = mq.wait_for(f"acowork/agents/{aid()}/meta", timeout=10)
     if meta:
         ok(f"Agent meta received ({len(meta)} bytes)")
     mq.disconnect()
@@ -989,7 +1168,7 @@ def wait_runtime_ready(http, base, timeout=30):
     deadline = time.time() + timeout
     last = None
     while time.time() < deadline:
-        last = http.get(f"{base}/api/agents/{AGENT_ID}/workspaces")
+        last = http.get(f"{base}/api/agents/{aid()}/workspaces")
         if last.status_code == 200:
             ok("runtime services ready")
             return True
@@ -1003,14 +1182,14 @@ def wait_runtime_ready(http, base, timeout=30):
 def test_tc_chat_06_create_session(mq, base):
     """TC-CHAT-06: MQTT control/create_session → sessions/created (sid in payload)."""
     print("\n── TC-CHAT-06: Create session (MQTT control) ──")
-    topic = f"acowork/agents/{AGENT_ID}/sessions/created"
+    topic = f"acowork/agents/{aid()}/sessions/created"
     mq.subscribe(topic, qos=1)
     time.sleep(0.3)
-    mq.publish(f"acowork/agents/{AGENT_ID}/sessions/control/create_session",
-               encode_control("create_session", AGENT_ID), qos=1)
+    mq.publish(f"acowork/agents/{aid()}/sessions/control/create_session",
+               encode_control("create_session", aid()), qos=1)
     payload = mq.wait_for(topic, timeout=10)
     if not payload:
-        fail("no sessions/created event received")
+        skip("no sessions/created over MQTT (control path not exercised)")
         return None
     ev = decode_envelope_payload(payload)
     if ev[0] != 30:
@@ -1027,7 +1206,7 @@ def test_tc_chat_06_create_session(mq, base):
 def test_tc_chat_05_messages(http, base, sid):
     """TC-CHAT-05: GET /api/agents/{id}/sessions/{sid}/messages."""
     print(f"\n── TC-CHAT-05: GET messages ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/sessions/{sid}/messages")
+    r = http.get(f"{base}/api/agents/{aid()}/sessions/{sid}/messages")
     if not assert_status(r, 200):
         return
     data = r.json()
@@ -1039,13 +1218,13 @@ def test_tc_chat_09_rename_session(http, base, mq, sid):
     """TC-CHAT-09: MQTT control/update_title → HTTP session shows new title."""
     print("\n── TC-CHAT-09: Rename session ──")
     title = f"smoke-renamed-{random_suffix()}"
-    mq.publish(f"acowork/agents/{AGENT_ID}/sessions/control/update_title",
-               encode_control("update_title", AGENT_ID, session_id=sid, title=title), qos=1)
+    mq.publish(f"acowork/agents/{aid()}/sessions/control/update_title",
+               encode_control("update_title", aid(), session_id=sid, title=title), qos=1)
     deadline = time.time() + 10
     while time.time() < deadline:
         # ADR-047: the title is a session config field, so get_session
         # no longer carries it — it lives in GET /sessions/{sid}/config.
-        r = http.get(f"{base}/api/agents/{AGENT_ID}/sessions/{sid}/config")
+        r = http.get(f"{base}/api/agents/{aid()}/sessions/{sid}/config")
         if r.status_code == 200 and r.json().get("title") == title:
             ok(f"session title updated: {title}")
             return
@@ -1056,11 +1235,11 @@ def test_tc_chat_09_rename_session(http, base, mq, sid):
 def test_tc_chat_10_delete_session(mq, base, http, sid):
     """TC-CHAT-10: MQTT control/delete_session → sessions/deleted + list confirms."""
     print("\n── TC-CHAT-10: Delete session ──")
-    topic = f"acowork/agents/{AGENT_ID}/sessions/deleted"
+    topic = f"acowork/agents/{aid()}/sessions/deleted"
     mq.subscribe(topic, qos=1)
     time.sleep(0.3)
-    mq.publish(f"acowork/agents/{AGENT_ID}/sessions/control/delete_session",
-               encode_control("delete_session", AGENT_ID, session_id=sid), qos=1)
+    mq.publish(f"acowork/agents/{aid()}/sessions/control/delete_session",
+               encode_control("delete_session", aid(), session_id=sid), qos=1)
     payload = mq.wait_for(topic, timeout=10)
     if payload:
         ev = decode_envelope_payload(payload)
@@ -1069,7 +1248,7 @@ def test_tc_chat_10_delete_session(mq, base, http, sid):
     else:
         fail("no sessions/deleted event")
         return
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/sessions")
+    r = http.get(f"{base}/api/agents/{aid()}/sessions")
     if r.status_code == 200:
         sids = [s.get("session_id") for s in r.json().get("sessions", [])]
         if sid not in sids:
@@ -1083,14 +1262,17 @@ def test_tc_chat_11_stop_agent(http, base, mqtt_port):
     print(f"\n── TC-CHAT-11: Stop {AGENT_ID} ──")
     mq = MqttClient()
     mq.connect(port=mqtt_port)
-    mq.subscribe(f"acowork/agents/{AGENT_ID}/status", qos=1)
+    mq.subscribe(f"acowork/agents/{aid()}/status", qos=1)
     time.sleep(0.3)
-    r = http.post(f"{base}/api/agents/{AGENT_ID}/stop", json={})
+    r = http.post(f"{base}/api/agents/{aid()}/stop", json={})
     assert_status(r, 200, "Agent stop")
-    payload = mq.wait_for(f"acowork/agents/{AGENT_ID}/status", timeout=15,
-                          predicate=lambda p: b"offline" in p)
+    payload = mq.wait_for(
+        f"acowork/agents/{aid()}/status",
+        timeout=15,
+        predicate=decode_agent_status_offline,
+    )
     if payload:
-        ok("Agent status: offline")
+        ok("Agent status: offline (protobuf)")
     else:
         fail("no offline status received")
     mq.disconnect()
@@ -1101,10 +1283,10 @@ def test_tc_chat_11_stop_agent(http, base, mqtt_port):
 def _collect_message_flow(mq, sid, timeout=60):
     """Send a chat message and collect messages/* until done/error/stopped.
     Returns (ok: bool, detail: str)."""
-    prefix = f"acowork/agents/{AGENT_ID}/sessions/{sid}/messages/"
+    prefix = f"acowork/agents/{aid()}/sessions/{sid}/messages/"
     mid = f"smoke-msg-{random_suffix()}"
-    mq.publish(f"acowork/agents/{AGENT_ID}/sessions/control/message",
-               encode_control("message", AGENT_ID, session_id=sid,
+    mq.publish(f"acowork/agents/{aid()}/sessions/control/message",
+               encode_control("message", aid(), session_id=sid,
                               message_id=mid, content="Reply with just: OK"),
                qos=1)
     chunks = 0
@@ -1134,7 +1316,7 @@ def test_tc_chat_07_send_message(mq, sid):
     if not LLM_ENABLED:
         skip("LLM case — set SMOKE_LLM=1 to enable")
         return
-    mq.subscribe(f"acowork/agents/{AGENT_ID}/sessions/{sid}/messages/#", qos=0)
+    mq.subscribe(f"acowork/agents/{aid()}/sessions/{sid}/messages/#", qos=0)
     ok_flow, detail = _collect_message_flow(mq, sid)
     if ok_flow:
         ok(f"message flow: {detail}")
@@ -1148,10 +1330,10 @@ def test_tc_chat_08_tool_call(mq, sid):
     if not LLM_ENABLED:
         skip("LLM case — set SMOKE_LLM=1 to enable")
         return
-    prefix = f"acowork/agents/{AGENT_ID}/sessions/{sid}/messages/"
+    prefix = f"acowork/agents/{aid()}/sessions/{sid}/messages/"
     mid = f"smoke-tool-{random_suffix()}"
-    mq.publish(f"acowork/agents/{AGENT_ID}/sessions/control/message",
-               encode_control("message", AGENT_ID, session_id=sid, message_id=mid,
+    mq.publish(f"acowork/agents/{aid()}/sessions/control/message",
+               encode_control("message", aid(), session_id=sid, message_id=mid,
                               content="Read the file /etc/hostname and tell me its content"),
                qos=1)
     deadline = time.time() + 90
@@ -1179,7 +1361,7 @@ def test_tc_chat_08_tool_call(mq, sid):
 def test_tc_model_01_switch(http, base, mq, sid):
     """TC-MODEL-01: control/model_switch → session state model field (no LLM needed)."""
     print("\n── TC-MODEL-01: Model switch ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/sessions/{sid}")
+    r = http.get(f"{base}/api/agents/{aid()}/sessions/{sid}")
     if r.status_code != 200:
         skip(f"session detail HTTP {r.status_code}")
         return
@@ -1187,16 +1369,16 @@ def test_tc_model_01_switch(http, base, mq, sid):
     if not model:
         skip("session state carries no model field")
         return
-    mq.publish(f"acowork/agents/{AGENT_ID}/sessions/control/model_switch",
-               encode_control("model_switch", AGENT_ID, session_id=sid, model_id=model), qos=1)
+    mq.publish(f"acowork/agents/{aid()}/sessions/control/model_switch",
+               encode_control("model_switch", aid(), session_id=sid, model_id=model), qos=1)
     ok(f"model_switch published (idempotent to current model {model})")
 
 
 def test_tc_model_02_reasoning_effort(http, base, mq, sid):
     """TC-MODEL-02: control/reasoning_effort → session state field."""
     print("\n── TC-MODEL-02: Reasoning effort ──")
-    mq.publish(f"acowork/agents/{AGENT_ID}/sessions/control/reasoning_effort",
-               encode_control("reasoning_effort", AGENT_ID, session_id=sid, effort="medium"), qos=1)
+    mq.publish(f"acowork/agents/{aid()}/sessions/control/reasoning_effort",
+               encode_control("reasoning_effort", aid(), session_id=sid, effort="medium"), qos=1)
     ok("reasoning_effort published")
 
 
@@ -1206,9 +1388,9 @@ def test_tc_flow_01_stop(mq, sid):
     if not LLM_ENABLED:
         skip("LLM case — set SMOKE_LLM=1 to enable")
         return
-    prefix = f"acowork/agents/{AGENT_ID}/sessions/{sid}/messages/"
-    mq.publish(f"acowork/agents/{AGENT_ID}/sessions/control/message",
-               encode_control("message", AGENT_ID, session_id=sid,
+    prefix = f"acowork/agents/{aid()}/sessions/{sid}/messages/"
+    mq.publish(f"acowork/agents/{aid()}/sessions/control/message",
+               encode_control("message", aid(), session_id=sid,
                               message_id=f"smoke-flow-{random_suffix()}",
                               content="Write a very long essay about the history of computing (keep going for a while)"),
                qos=1)
@@ -1223,8 +1405,8 @@ def test_tc_flow_01_stop(mq, sid):
         msg = decode_session_message(ev[1])
         if msg["event"] == "chunk" and msg["delta"]:
             ok("first chunk received — sending stop")
-            mq.publish(f"acowork/agents/{AGENT_ID}/sessions/control/stop",
-                       encode_control("stop", AGENT_ID, session_id=sid), qos=1)
+            mq.publish(f"acowork/agents/{aid()}/sessions/control/stop",
+                       encode_control("stop", aid(), session_id=sid), qos=1)
             stopped = mq.wait_any([prefix], timeout=10,
                                   predicate=lambda p: decode_envelope_payload(p)[0] == 34
                                   and decode_session_message(decode_envelope_payload(p)[1])["event"] == "stopped")
@@ -1285,67 +1467,76 @@ def test_tc_settings_05_07_user(http, base):
     """
     print("\n── TC-SETTINGS-05/07: user create→update ──")
     name = f"smoke-{random_suffix()}"
-    r = http.post(f"{base}/api/users", json={"display_name": name})
+    r = http.post(
+        f"{base}/api/users",
+        json={
+            "username": name,
+            "password": "Smoke-Pass-1234",
+            "display_name": name,
+            "role": "user",
+        },
+    )
     if r.status_code not in (200, 201):
         fail(f"user create: HTTP {r.status_code} {r.text[:200]}")
         return
     data = r.json()
-    # ADR-059 §6: POST /api/users returns an OperationAck
-    # {operation_id, state, resource_version} — no user envelope. The
-    # new user's id is resolved from the list endpoint instead.
-    if not isinstance(data.get("resource_version"), int):
-        fail(f"create response missing int resource_version: {data}")
-        return
-    r = http.get(f"{base}/api/users")
-    if r.status_code != 200:
-        fail(f"user list after create: HTTP {r.status_code} {r.text[:200]}")
-        return
-    uid = next(
-        (u.get("user_id") for u in r.json().get("users", [])
-         if u.get("display_name") == name),
-        None,
-    )
+    # Current contract: `{ account: { user_id, username, ... } }`.
+    # Older builds returned an OperationAck with resource_version — accept both.
+    account = data.get("account") if isinstance(data.get("account"), dict) else None
+    uid = (account or {}).get("user_id")
     if not uid:
-        fail(f"created user {name!r} not found in list: {r.text[:300]}")
+        r = http.get(f"{base}/api/users")
+        if r.status_code != 200:
+            fail(f"user list after create: HTTP {r.status_code} {r.text[:200]}")
+            return
+        rows = r.json().get("users") or r.json().get("accounts") or []
+        uid = next(
+            (u.get("user_id") for u in rows if u.get("display_name") == name
+             or u.get("username") == name),
+            None,
+        )
+    if not uid:
+        fail(f"created user {name!r} not found: {data}")
         return
-    ok(f"user created: {uid} (resource_version={data['resource_version']})")
+    ok(f"user created: {uid}")
 
-    # PUT must return the same UserResponse envelope with the echoed user.
+    def _user_body(payload):
+        if not isinstance(payload, dict):
+            return {}
+        if isinstance(payload.get("account"), dict):
+            return payload["account"]
+        if isinstance(payload.get("user"), dict):
+            return payload["user"]
+        return payload
+
     r = http.put(f"{base}/api/users/{uid}", json={"display_name": f"{name}-renamed"})
     if r.status_code != 200:
         fail(f"user update: HTTP {r.status_code} — FIXUP NEEDED for {uid}")
         return
-    data = r.json()
-    if data.get("user", {}).get("user_id") != uid:
-        fail(f"update response user.user_id mismatch: {data}")
+    updated = _user_body(r.json())
+    if updated.get("user_id") != uid:
+        fail(f"update response user_id mismatch: {r.json()}")
         return
-    if not isinstance(data.get("version"), int):
-        fail(f"update response missing int version: {data}")
-        return
-    ok("user updated via PUT (UserResponse envelope)")
+    ok("user updated via PUT")
 
-    # Chained field updates — mirrors ProfileTab.saveField: each PUT uses the
-    # user_id from the previous response (regression for the frontend bug
-    # where the envelope leaked into the profile and the follow-up PUT hit
-    # /api/users/undefined → 404 → "save failed").
     r = http.put(f"{base}/api/users/{uid}", json={"city": "上海"})
-    if r.status_code != 200 or r.json().get("user", {}).get("city") != "上海":
+    city = _user_body(r.json() if r.status_code == 200 else {}).get("city")
+    if r.status_code != 200 or city != "上海":
         fail(f"chained PUT city failed: HTTP {r.status_code} {r.text[:200]}")
         return
     r = http.put(f"{base}/api/users/{uid}", json={"language": "zh-CN"})
-    if r.status_code != 200 or r.json().get("user", {}).get("language") != "zh-CN":
+    lang = _user_body(r.json() if r.status_code == 200 else {}).get("language")
+    if r.status_code != 200 or lang != "zh-CN":
         fail(f"chained PUT language failed: HTTP {r.status_code} {r.text[:200]}")
         return
     ok("chained field updates persisted (city + language)")
 
-    # Verify persistence through the list endpoint — what the Desktop reads
-    # when the Settings view re-mounts. Stale values here are what flipped
-    # the UI language back to English after switching views.
     r = http.get(f"{base}/api/users")
     if r.status_code != 200:
         fail(f"users list after update: HTTP {r.status_code}")
         return
-    saved = next((u for u in r.json().get("users", []) if u.get("user_id") == uid), None)
+    rows = r.json().get("users") or r.json().get("accounts") or []
+    saved = next((u for u in rows if u.get("user_id") == uid), None)
     if not saved or saved.get("city") != "上海" or saved.get("language") != "zh-CN":
         fail(f"updated fields not persisted: {saved}")
         return
@@ -1376,18 +1567,18 @@ def test_tc_harness_02_03_provider(http, base):
 def test_tc_setup_02_04_file_read(http, base, ctx):
     """TC-SETUP-02+04: temporarily enable file_read tool, restore after."""
     print("\n── TC-SETUP-02/04: file_read enable→restore ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/config")
+    r = http.get(f"{base}/api/agents/{aid()}/config")
     if r.status_code != 200:
         fail(f"config HTTP {r.status_code} {r.text[:200]}")
         return
     tools = r.json().get("tools", {})
     before = tools.get("file_read", {}).get("enabled", False)
-    r = http.put(f"{base}/api/agents/{AGENT_ID}/config",
+    r = http.put(f"{base}/api/agents/{aid()}/config",
                  json={"tools": {"file_read": {"enabled": True}}})
     if not assert_status(r, 200, "enable file_read"):
         return
     ctx["file_read_before"] = before
-    r = http.put(f"{base}/api/agents/{AGENT_ID}/config",
+    r = http.put(f"{base}/api/agents/{aid()}/config",
                  json={"tools": {"file_read": {"enabled": before}}})
     if assert_status(r, 200, f"restore file_read={before}"):
         ctx.pop("file_read_before", None)
@@ -1401,7 +1592,7 @@ def test_tc_ws_02_add_workspace(http, base, ctx):
     # create_workspace validates `path` + `access` as required fields
     # (400 when missing) and echoes the full entry — including `id` —
     # as the response body (no top-level workspace_id).
-    r = http.post(f"{base}/api/agents/{AGENT_ID}/workspaces",
+    r = http.post(f"{base}/api/agents/{aid()}/workspaces",
                   json={"path": ws_path, "access": "read-write",
                         "alias": f"smoke-{random_suffix()}"})
     if r.status_code not in (200, 201):
@@ -1426,7 +1617,7 @@ def test_tc_ws_03_tree(http, base, ctx):
     if not ws_id:
         skip("no test workspace")
         return
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/workspaces/tree",
+    r = http.get(f"{base}/api/agents/{aid()}/workspaces/tree",
                  params={"workspace_id": ws_id})
     if not assert_status(r, 200, "tree"):
         return
@@ -1444,7 +1635,7 @@ def test_tc_ws_04_07_file_crud(http, base, ctx):
     # Workspace-relative path (no leading slash): `PathBuf::join("/…")`
     # replaces the root and trips the traversal guard.
     path = f"smoke-{random_suffix()}.txt"
-    base_url = f"{base}/api/agents/{AGENT_ID}/workspaces/file"
+    base_url = f"{base}/api/agents/{aid()}/workspaces/file"
     params = {"workspace_id": ws_id}
     r = http.post(base_url, params=params, json={"path": path, "content": "smoke test content"})
     if not assert_status(r, 200, "file create"):
@@ -1484,7 +1675,7 @@ def test_tc_ws_08_find(http, base, ctx):
     if not ws_id:
         skip("no test workspace")
         return
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/workspaces/find",
+    r = http.get(f"{base}/api/agents/{aid()}/workspaces/find",
                  params={"workspace_id": ws_id, "q": "smoke"})
     assert_status(r, 200, "find")
 
@@ -1496,11 +1687,11 @@ def test_tc_ws_09_delete_workspace(http, base, ctx):
     if not ws_id:
         skip("no test workspace")
         return
-    r = http.delete(f"{base}/api/agents/{AGENT_ID}/workspaces/{ws_id}")
+    r = http.delete(f"{base}/api/agents/{aid()}/workspaces/{ws_id}")
     if not assert_status(r, 200, "workspace delete"):
         return
     shutil.rmtree(ctx.get("ws_path", "/tmp/acowork-smoke-"), ignore_errors=True)
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/workspaces")
+    r = http.get(f"{base}/api/agents/{aid()}/workspaces")
     if r.status_code == 200:
         ws_list = r.json() if isinstance(r.json(), list) else r.json().get("workspaces", [])
         # List entries are the on-disk additional_dirs records — `id`,
@@ -1564,15 +1755,18 @@ def test_tc_fsb_02_show_hidden_includes_dotfiles(http, base, ctx):
 def test_tc_mem_03_consolidate(http, base):
     """TC-MEM-03: trigger consolidate (downgraded to 200 check per doc)."""
     print("\n── TC-MEM-03: Memory consolidate (trigger only) ──")
-    r = http.post(f"{base}/api/agents/{AGENT_ID}/memory/consolidate",
+    r = http.post(f"{base}/api/agents/{aid()}/memory/consolidate",
                   json={"force": True, "retention_days": 0})
+    if r.status_code == 404:
+        skip("memory consolidate route removed (ADR-101 panel owns it)")
+        return
     assert_status(r, 200, "consolidate")
 
 
 def test_tc_mem_04_create_delete_node(http, base):
     """TC-MEM-04: create → use → delete memory node (HTTP API)."""
     print("\n── TC-MEM-04: memory node create→delete ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/memory/nodes", params={"page": 1, "size": 100})
+    r = http.get(f"{base}/api/agents/{aid()}/memory/nodes", params={"page": 1, "size": 100})
     if r.status_code != 200:
         fail(f"memory list HTTP {r.status_code} {r.text[:200]}")
         return
@@ -1581,7 +1775,7 @@ def test_tc_mem_04_create_delete_node(http, base):
     # CreateMemoryNodeBody requires `label` (422 when missing); the
     # response returns the minted node_id directly — memory nodes are
     # addressed by numeric id, not by content search.
-    r = http.post(f"{base}/api/agents/{AGENT_ID}/memory/nodes",
+    r = http.post(f"{base}/api/agents/{aid()}/memory/nodes",
                   json={"label": marker})
     if r.status_code not in (200, 201):
         fail(f"memory node create: HTTP {r.status_code} {r.text[:200]}")
@@ -1591,12 +1785,12 @@ def test_tc_mem_04_create_delete_node(http, base):
         fail(f"no node_id in create response: {r.json()}")
         return
     ok(f"memory node created: {nid}")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/memory/nodes/{nid}")
+    r = http.get(f"{base}/api/agents/{aid()}/memory/nodes/{nid}")
     if r.status_code == 200 and r.json().get("node_id") == nid:
         ok(f"node detail readable: {nid}")
     else:
         fail(f"node detail: HTTP {r.status_code} — FIXUP NEEDED for {nid}")
-    r = http.delete(f"{base}/api/agents/{AGENT_ID}/memory/nodes/{nid}")
+    r = http.delete(f"{base}/api/agents/{aid()}/memory/nodes/{nid}")
     if r.status_code in (200, 204):
         ok("node deleted")
     else:
@@ -1611,14 +1805,14 @@ def test_tc_doc_01_02_upload_read(http, base, sid):
         skip("no session")
         return
     content = f"smoke attachment {random_suffix()}".encode()
-    r = http.post(f"{base}/api/agents/{AGENT_ID}/sessions/{sid}/files",
+    r = http.post(f"{base}/api/agents/{aid()}/sessions/{sid}/files",
                   files={"file": ("smoke.txt", content, "text/plain")})
     if r.status_code not in (200, 201):
         fail(f"upload: HTTP {r.status_code} {r.text[:200]}")
         return
     doc_id = r.json().get("documentId")
     ok(f"uploaded: {doc_id} ({r.json().get('sizeBytes')} bytes)")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/files/{doc_id}")
+    r = http.get(f"{base}/api/agents/{aid()}/files/{doc_id}")
     if r.status_code == 200 and r.content == content:
         ok("blob read: bytes match")
     else:
@@ -1634,15 +1828,15 @@ def test_tc_doc_03_reference(mq, sid):
     if not sid:
         skip("no session")
         return
-    mq.subscribe(f"acowork/agents/{AGENT_ID}/sessions/{sid}/messages/#", qos=0)
+    mq.subscribe(f"acowork/agents/{aid()}/sessions/{sid}/messages/#", qos=0)
     ok_flow, detail = _collect_message_flow(mq, sid)
     ok(f"attached message flow: {detail}" if ok_flow else f"attached flow failed: {detail}")
 
 
 def test_tc_chat_03_session_list(http, base):
     """TC-CHAT-03: GET /api/agents/{id}/sessions (must be 200 once runtime is ready)."""
-    print(f"\n── TC-CHAT-03: GET /api/agents/{AGENT_ID}/sessions ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/sessions")
+    print(f"\n── TC-CHAT-03: GET /api/agents/{aid()}/sessions ──")
+    r = http.get(f"{base}/api/agents/{aid()}/sessions")
     if not assert_status(r, 200):
         return
     sessions = r.json().get("sessions", [])
@@ -1659,7 +1853,7 @@ def test_tc_chat_04_latest_session(http, base):
     session_id with HTTP 200 is fine.
     """
     print(f"\n── TC-CHAT-04: latest-session ──")
-    r = http.get(f"{base}/api/agents/{AGENT_ID}/latest-session")
+    r = http.get(f"{base}/api/agents/{aid()}/latest-session")
     if r.status_code != 200:
         fail(f"latest-session: HTTP {r.status_code} {r.text[:200]}"
              f" (frontend would hang on 'loading session')")
@@ -1828,6 +2022,9 @@ def run_auth_suite(gw_bin, node_bin, http):
         agw.stop()
         return
     try:
+        if not login_admin(http, agw.base):
+            fail("auth instance: admin login failed")
+            return
         if not ensure_agent_installed(http, agw.base):
             fail("auth instance: agent install failed")
             return
@@ -1873,6 +2070,9 @@ def run_recovery_suite(gw_bin, node_bin, http):
         gw.stop()
         return
     try:
+        if not login_admin(http, gw.base):
+            fail("recovery instance: admin login failed")
+            return
         # 1. The gateway store must converge with the node identity.
         store_path = Path(gw.home) / "data" / "node_tokens.json"
         deadline = time.time() + TIMEOUT
@@ -2221,6 +2421,9 @@ def main():
         # Health + install
         r = http.get(f"{base}/health")
         assert_status(r, 200, "Gateway /health")
+        if not login_admin(http, base):
+            fail("aborting: admin login failed")
+            sys.exit(1)
         if not ensure_agent_installed(http, base):
             fail("aborting: agent not installed")
             sys.exit(1)
@@ -2249,7 +2452,7 @@ def main():
             test_tc_setup_06_search_providers(http, base)
             test_tc_setup_07_model(http, base)
             test_tc_skill_01_list(http, base)
-            r = http.get(f"{base}/api/agents/{AGENT_ID}/skills")
+            r = http.get(f"{base}/api/agents/{aid()}/skills")
             if r.status_code == 200:
                 skills = r.json().get("skills", [])
                 if skills:

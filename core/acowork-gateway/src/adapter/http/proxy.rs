@@ -1315,14 +1315,14 @@ pub(crate) async fn node_http_endpoint(
     state: &AppState,
     node_id: &str,
 ) -> Result<String, ApiError> {
-    let registry = state
-        .node_registry
+    let topology = state
+        .node_topology
         .as_ref()
         .ok_or_else(|| ApiError::service_unavailable("Node registry not initialized"))?;
 
-    let reg = registry.read().await;
-    let node = reg
+    let node = topology
         .get(node_id)
+        .await
         .ok_or_else(|| ApiError::not_found(&format!("Node '{}' not found", node_id)))?;
     if !node.online {
         return Err(ApiError::service_unavailable(&format!(
@@ -2789,9 +2789,9 @@ pub(crate) async fn proxy_to_runtime_with_method(
     body: Option<Vec<u8>>,
     headers: &HeaderMap,
 ) -> Response {
-    // Look up the Runtime's HTTP port from the registry.
-    let registry = match &state.runtime_http_registry {
-        Some(r) => r.clone(),
+    // Look up the Runtime's HTTP port from the endpoint service.
+    let endpoints = match &state.runtime_endpoints {
+        Some(svc) => svc.clone(),
         None => {
             let mut response = (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -2812,10 +2812,7 @@ pub(crate) async fn proxy_to_runtime_with_method(
         }
     };
 
-    let endpoint = {
-        let reg = registry.read().await;
-        reg.get_endpoint(id)
-    };
+    let endpoint = endpoints.get_endpoint(id).await;
 
     let endpoint = match endpoint {
         Some(ep) => ep,
@@ -2999,8 +2996,8 @@ pub(crate) async fn runtime_json_get(
     query: &str,
     extra_headers: &HeaderMap,
 ) -> Result<serde_json::Value, (StatusCode, String)> {
-    let registry = match &state.runtime_http_registry {
-        Some(r) => r.clone(),
+    let endpoints = match &state.runtime_endpoints {
+        Some(svc) => svc.clone(),
         None => {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -3008,10 +3005,7 @@ pub(crate) async fn runtime_json_get(
             ));
         }
     };
-    let endpoint = {
-        let reg = registry.read().await;
-        reg.get_endpoint(agent_id)
-    };
+    let endpoint = endpoints.get_endpoint(agent_id).await;
     let Some(endpoint) = endpoint else {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -3177,7 +3171,9 @@ mod tests {
             .write()
             .await
             .register("glm-5.3_common", &format!("http://127.0.0.1:{}", port));
-        state.runtime_http_registry = Some(registry);
+        state.runtime_endpoints = Some(
+            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
+        );
 
         let app = super::proxy_routes().with_state(state);
 
@@ -3313,7 +3309,9 @@ mod tests {
             .write()
             .await
             .register("com.test.mcp-tools", &format!("http://127.0.0.1:{}", port));
-        state.runtime_http_registry = Some(registry);
+        state.runtime_endpoints = Some(
+            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
+        );
 
         let app = super::proxy_routes().with_state(state);
 
@@ -3432,7 +3430,9 @@ mod tests {
             .write()
             .await
             .register("agent-pin", &format!("http://127.0.0.1:{port}"));
-        state.runtime_http_registry = Some(registry);
+        state.runtime_endpoints = Some(
+            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
+        );
 
         let mut scope = axum::http::HeaderMap::new();
         scope.insert(
@@ -3818,7 +3818,9 @@ mod tests {
             .write()
             .await
             .register(agent_id, &format!("http://127.0.0.1:{}", port));
-        state.runtime_http_registry = Some(registry.clone());
+        state.runtime_endpoints = Some(
+            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry.clone()),
+        );
         (state, registry)
     }
 
@@ -3921,7 +3923,9 @@ mod tests {
         // Note: registry is initialized but EMPTY — no agent registered.
         let registry = crate::http::proxy::new_shared_registry();
         let mut state = state;
-        state.runtime_http_registry = Some(registry);
+        state.runtime_endpoints = Some(
+            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
+        );
         let app = super::proxy_routes().with_state(state);
 
         let resp = app

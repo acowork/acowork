@@ -6,9 +6,9 @@
 //! sites stay behaviour-identical while the dependency arrow is
 //! `adapter → service ← domain`.
 //!
-//! Trait-shaped seams (async_trait + DI slots on `AppState`) land capability
-//! by capability; until then a façade re-export is the structural boundary.
-//! See `docs/plan/zh/gateway-layering-debt.md` G-001 / G-002.
+//! Trait-shaped seams (async_trait + DI slots on `AppState`) are the preferred
+//! boundary; façade re-exports remain for types and domain-internal helpers.
+//! Residual dual-wire notes: `docs/plan/zh/gateway-layering-debt.md` G-017.
 
 pub mod auth {
     pub use crate::middleware::domain::auth::*;
@@ -26,21 +26,44 @@ pub use cron::CronService;
 pub mod intent {
     pub use crate::middleware::domain::intent::*;
 }
+pub mod intent_delivery;
+pub use intent_delivery::IntentDeliveryService;
+pub mod agent_autostart;
+pub use agent_autostart::AgentAutostartService;
 pub mod lifecycle {
     pub use crate::middleware::domain::lifecycle::*;
 }
 pub mod probe {
     pub use crate::middleware::domain::probe::*;
 }
+pub mod probe_service;
+pub use probe_service::ProbeService;
 pub mod storage_watch {
     pub use crate::middleware::domain::storage_watch::*;
 }
 pub mod vault;
 pub use vault::VaultService;
 
+pub mod relay_tunnel;
+pub use relay_tunnel::RelayTunnelService;
+pub mod operation_tracker;
+pub use operation_tracker::OperationTrackerService;
+pub mod ownership_policy;
+pub use ownership_policy::OwnershipPolicyService;
+pub mod runtime_endpoint;
+pub use runtime_endpoint::RuntimeEndpointService;
+
 pub mod mqtt_control {
     pub use crate::middleware::domain::mqtt_control::*;
 }
+pub mod node_lifecycle;
+pub use node_lifecycle::NodeLifecycleService;
+pub mod node_topology;
+pub use node_topology::NodeTopologyService;
+pub mod agent_presence;
+pub use agent_presence::AgentPresenceService;
+pub mod mqtt_signal;
+pub use mqtt_signal::MqttSignalService;
 pub mod hosted_app;
 pub use hosted_app::AppFrameworkService;
 

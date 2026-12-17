@@ -64,7 +64,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 
 use crate::middleware::domain::agent::session::session_manager::RuntimeConfigOverrides;
-use crate::middleware::domain::agent::agent_config::AgentConfig;
+use crate::middleware::domain::agent::config::AgentConfig;
 
 // ── Field-patch primitives ─────────────────────────────────────────────
 
@@ -462,13 +462,13 @@ pub trait AgentConfigService: Send + Sync {
     ) -> Result<PutAgentConfigResult, AgentConfigError>;
 
     /// `GET /agents/{id}/providers` — read `agent_provider.json` (no keys).
-    /// Thin wrap of [`crate::middleware::domain::agent::agent_config::load_agent_provider_config`].
+    /// Thin wrap of [`crate::middleware::domain::agent::config::load_agent_provider_config`].
     async fn get_provider_catalog(
         &self,
     ) -> Result<Option<acowork_core::protocol::AgentProviderConfig>, AgentConfigError>;
 
     /// MQTT `acowork/global/providers` persist path.
-    /// Thin wrap of [`crate::middleware::domain::agent::agent_config::save_agent_provider_config_from_available`].
+    /// Thin wrap of [`crate::middleware::domain::agent::config::save_agent_provider_config_from_available`].
     async fn save_provider_catalog_from_available(
         &self,
         providers: &[acowork_core::protocol::ProviderListItem],

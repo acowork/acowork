@@ -120,8 +120,8 @@ pub async fn put_default_fallback_models(
 
     // Trigger MQTT retained republish so Runtimes pick up the new value
     // immediately (no need to wait for the next periodic publish).
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     tracing::info!(

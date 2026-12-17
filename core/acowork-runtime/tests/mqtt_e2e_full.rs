@@ -767,7 +767,7 @@ fn integration_catalog_retained_persists_to_agent_mcp_json() {
         );
 
         // ── 4. Verify catalog landed on disk (no auth_token leak) ───
-        let cfg = acowork_runtime::middleware::domain::agent::agent_config::load_agent_mcp_config(&work_dir)
+        let cfg = acowork_runtime::middleware::domain::agent::config::load_agent_mcp_config(&work_dir)
             .expect("load should succeed")
             .expect("file should now exist");
         assert_eq!(cfg.catalog.len(), 2, "catalog should have both entries");
@@ -796,7 +796,7 @@ fn integration_catalog_retained_persists_to_agent_mcp_json() {
         // matter — the persisted file has no active_names yet so both
         // return the same set.
         #[allow(deprecated)]
-        let merged = acowork_runtime::middleware::domain::agent::agent_config::load_merged_mcp_configs(&work_dir);
+        let merged = acowork_runtime::middleware::domain::agent::config::load_merged_mcp_configs(&work_dir);
         let merged_names: Vec<&str> = merged.iter().map(|s| s.name.as_str()).collect();
         assert!(
             merged_names.contains(&"context7"),
@@ -931,7 +931,7 @@ fn integration_providers_retained_persists_to_agent_provider_json() {
         );
 
         // ── 4. Verify provider list and protocol_type (C1 regression) ─
-        let cfg = acowork_runtime::middleware::domain::agent::agent_config::load_agent_provider_config(&work_dir)
+        let cfg = acowork_runtime::middleware::domain::agent::config::load_agent_provider_config(&work_dir)
             .expect("load should succeed")
             .expect("file should now exist");
         assert_eq!(cfg.providers.len(), 2, "should have both providers");
@@ -1093,7 +1093,7 @@ fn integration_mcp_template_instance_id_substituted_at_runtime() {
         );
 
         // ── 3. Verify header is the actual UUID, NOT the literal template ─
-        let cfg = acowork_runtime::middleware::domain::agent::agent_config::load_agent_mcp_config(&work_dir)
+        let cfg = acowork_runtime::middleware::domain::agent::config::load_agent_mcp_config(&work_dir)
             .expect("load should succeed")
             .expect("file should now exist");
         let pm = cfg

@@ -244,15 +244,14 @@ async fn supervised_services(state: &AppState) -> (Option<GatewayConfig>, Vec<Se
     (config, targets)
 }
 
-/// Node ids the registry holds as online.
+/// Node ids the topology holds as online.
 async fn online_nodes(state: &AppState) -> Vec<String> {
-    let Some(registry) = state.node_registry.as_ref() else {
+    let Some(topology) = state.node_topology.as_ref() else {
         return Vec::new();
     };
-    registry
-        .read()
-        .await
+    topology
         .list_nodes()
+        .await
         .into_iter()
         .filter(|n| n.online)
         .map(|n| n.node_id)

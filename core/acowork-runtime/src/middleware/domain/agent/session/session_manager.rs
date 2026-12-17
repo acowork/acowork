@@ -26,7 +26,7 @@ use crate::middleware::domain::agent::session::session_task::{SessionMessage, Se
 use crate::middleware::domain::agent::session_state::{
     PendingIntent, SessionState, SessionStatus, SharedLatestSession, SharedSessionSnapshots,
 };
-use crate::middleware::domain::agent::agent_config::AgentConfig;
+use crate::middleware::domain::agent::config::AgentConfig;
 use crate::middleware::domain::cancellation::CancelHandle;
 use crate::model::config::DEFAULT_TEMPERATURE;
 use crate::middleware::domain::conversation::{ConversationSession, read_session_meta};
@@ -1350,7 +1350,7 @@ impl SessionManager {
         // Create the JSONL file and index entry
         // ADR-024: read agent_config.json for max_sessions override;
         // fall back to RuntimeConfig default if absent.
-        let max_sessions = crate::middleware::domain::agent::agent_config::load_agent_config(std::path::Path::new(
+        let max_sessions = crate::middleware::domain::agent::config::load_agent_config(std::path::Path::new(
             &self.core.config.work_dir,
         ))
         .unwrap_or_default()
@@ -1581,11 +1581,11 @@ impl SessionManager {
             || initial_provider.is_none()
             || persisted_effort.is_none()
         {
-            crate::middleware::domain::agent::agent_config::AgentSessionDefaults::load(std::path::Path::new(
+            crate::middleware::domain::agent::config::AgentSessionDefaults::load(std::path::Path::new(
                 &self.core.config.work_dir,
             ))
         } else {
-            crate::middleware::domain::agent::agent_config::AgentSessionDefaults::default()
+            crate::middleware::domain::agent::config::AgentSessionDefaults::default()
         };
 
         // Fall back to Runtime-internal default when the session has no
@@ -2972,7 +2972,7 @@ impl SessionManager {
     /// but do NOT fail the call - the template update already
     /// succeeded, and closed sessions will pick up the new state via
     /// the on-disk file on their next open.
-    pub fn apply_builtin_tools_enabled(&mut self, entries: &[crate::middleware::domain::agent::agent_config::AgentToolEntry]) {
+    pub fn apply_builtin_tools_enabled(&mut self, entries: &[crate::middleware::domain::agent::config::AgentToolEntry]) {
         tracing::info!(
             entry_count = entries.len(),
             enabled_count = entries.iter().filter(|e| e.enabled).count(),
@@ -3986,7 +3986,7 @@ impl SessionManager {
     /// most-recently-used choice with a different model.
     fn new_session_model_provider(
         &self,
-        defaults: &crate::middleware::domain::agent::agent_config::AgentSessionDefaults,
+        defaults: &crate::middleware::domain::agent::config::AgentSessionDefaults,
     ) -> (Option<String>, Option<String>) {
         if let Some(model) = defaults.model.clone() {
             let provider = defaults
@@ -5004,14 +5004,14 @@ mod tests {
         // -> AgentConfig (via the override → config mapper) preserves
         // the value end to end. This is the boot-time + live-edit
         // pipeline that the Agent Setup panel feeds.
-        let cfg = crate::middleware::domain::agent::agent_config::AgentConfig {
+        let cfg = crate::middleware::domain::agent::config::AgentConfig {
             session_language: Some("zh-CN".to_string()),
             ..Default::default()
         };
         let ov = RuntimeConfigOverrides::from(&cfg);
         assert_eq!(ov.session_language.as_deref(), Some("zh-CN"));
 
-        let mut back = crate::middleware::domain::agent::agent_config::AgentConfig::default();
+        let mut back = crate::middleware::domain::agent::config::AgentConfig::default();
         ov.apply_to(&mut back);
         assert_eq!(back.session_language.as_deref(), Some("zh-CN"));
 
@@ -5827,9 +5827,9 @@ mod tests {
         let work_dir = std::env::temp_dir().join(format!("acowork-adr110-{}", Uuid::new_v4()));
         std::fs::create_dir_all(work_dir.join("config")).unwrap();
         let write_defaults = |model: Option<&str>, provider: Option<&str>, effort: Option<&str>| {
-            crate::middleware::domain::agent::agent_config::save_agent_config(
+            crate::middleware::domain::agent::config::save_agent_config(
                 &work_dir,
-                &crate::middleware::domain::agent::agent_config::AgentConfig {
+                &crate::middleware::domain::agent::config::AgentConfig {
                     default_model: model.map(str::to_string),
                     default_provider: provider.map(str::to_string),
                     default_reasoning_effort: effort.map(str::to_string),

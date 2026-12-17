@@ -192,13 +192,9 @@ async fn resolve_relay_target(
     node_id: &str,
     auth: Option<&Extension<AuthContext>>,
 ) -> Result<RelayTarget, RelayFailure> {
-    let node = {
-        let registry = match state.node_registry.as_ref() {
-            Some(r) => r.clone(),
-            None => return Err(RelayFailure::RelayNotReady),
-        };
-        let reg = registry.read().await;
-        reg.get(node_id).cloned()
+    let node = match state.node_topology.as_ref() {
+        Some(topo) => topo.get(node_id).await,
+        None => return Err(RelayFailure::RelayNotReady),
     };
     let Some(node) = node else {
         return Err(RelayFailure::NotFound);

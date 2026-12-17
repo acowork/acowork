@@ -414,8 +414,8 @@ pub async fn add_embedding_model(
         tracing::warn!(model_id = %id, error = %e, "Embed registry reload failed; restart the embed service to use the new model");
     }
 
-    if let Some(trigger) = state.mqtt_publisher_trigger.as_ref() {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     Json(EmbeddingModelActionResponse {
@@ -631,8 +631,8 @@ pub async fn select_model(
                 drop(gw);
 
                 // ADR-033: Trigger MQTT global resource republish after resource change.
-                if let Some(ref trigger) = state.mqtt_publisher_trigger {
-                    trigger.trigger();
+                if let Some(sig) = state.mqtt_signal.as_ref() {
+                    sig.republish_resources();
                 }
 
                 tracing::info!(
@@ -679,8 +679,8 @@ pub async fn select_model(
             );
 
             // ADR-033: Trigger MQTT global resource republish after resource change.
-            if let Some(ref trigger) = state.mqtt_publisher_trigger {
-                trigger.trigger();
+            if let Some(sig) = state.mqtt_signal.as_ref() {
+                sig.republish_resources();
             }
 
             Json(EmbeddingModelActionResponse {
@@ -914,8 +914,8 @@ pub async fn delete_model(
             }
 
             // ADR-033: Trigger MQTT global resource republish after resource change.
-            if let Some(ref trigger) = state.mqtt_publisher_trigger {
-                trigger.trigger();
+            if let Some(sig) = state.mqtt_signal.as_ref() {
+                sig.republish_resources();
             }
 
             Json(EmbeddingModelActionResponse {
@@ -1656,7 +1656,9 @@ mod tests {
             Arc::new(crate::http::auth::HttpAuth::new(false)),
         );
         let registry = crate::http::proxy::new_shared_registry();
-        state.runtime_http_registry = Some(registry);
+        state.runtime_endpoints = Some(
+            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
+        );
 
         // ── 3. Mount embedding_routes and fire the Desktop's exact request.
         //    Clone state first so we can inspect the post-spawn state after

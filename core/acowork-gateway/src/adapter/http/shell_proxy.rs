@@ -225,13 +225,9 @@ async fn resolve_target(
     auth: Option<&Extension<AuthContext>>,
 ) -> Result<ShellTarget, Rejection> {
     let enabled = gateway_enabled(state).await;
-    let node = {
-        let registry = match state.node_registry.as_ref() {
-            Some(r) => r.clone(),
-            None => return Err(Rejection::NotFound),
-        };
-        let reg = registry.read().await;
-        reg.get(node_id).cloned()
+    let node = match state.node_topology.as_ref() {
+        Some(topo) => topo.get(node_id).await,
+        None => return Err(Rejection::NotFound),
     };
     let Some(node) = node else {
         return Err(Rejection::NotFound);

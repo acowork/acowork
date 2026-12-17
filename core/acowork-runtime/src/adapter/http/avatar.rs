@@ -184,7 +184,7 @@ async fn put_avatar_config(
 
 #[cfg(test)]
 fn resolve_effective_avatar(
-    cfg: &crate::middleware::domain::agent::agent_config::AgentConfig,
+    cfg: &crate::middleware::domain::agent::config::AgentConfig,
     manifest: &acowork_core::AgentManifest,
     package_dir: &std::path::Path,
 ) -> (Option<String>, Option<String>, &'static str) {
@@ -236,7 +236,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("assets")).unwrap();
         std::fs::write(dir.join("assets/avatar-02.png"), b"png").unwrap();
 
-        let mut cfg = crate::middleware::domain::agent::agent_config::AgentConfig::default();
+        let mut cfg = crate::middleware::domain::agent::config::AgentConfig::default();
         let mut manifest = acowork_core::AgentManifest::from_toml(
             r#"
             agent_id = "com.test.weather"
@@ -294,7 +294,7 @@ mod tests {
         // Package ships the new default only — the stale config path is gone.
         std::fs::write(dir.join("assets/avatar.jpg"), b"jpg").unwrap();
 
-        let cfg = crate::middleware::domain::agent::agent_config::AgentConfig {
+        let cfg = crate::middleware::domain::agent::config::AgentConfig {
             avatar: Some("assets/avatar.png".to_string()),
             ..Default::default()
         };
@@ -337,7 +337,7 @@ mod tests {
         std::fs::write(dir.join("assets/avatar-02.png"), b"png").unwrap();
         std::fs::write(dir.join("assets/avatar.jpg"), b"jpg").unwrap();
 
-        let cfg = crate::middleware::domain::agent::agent_config::AgentConfig {
+        let cfg = crate::middleware::domain::agent::config::AgentConfig {
             avatar: Some("assets/avatar-02.png".to_string()),
             ..Default::default()
         };

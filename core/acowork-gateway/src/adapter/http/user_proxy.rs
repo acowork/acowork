@@ -286,14 +286,11 @@ async fn agent_participants(port: u16, session_id: &str) -> Vec<String> {
 /// as the message delivery path.
 fn spawn_chat_usage_forget(state: AppState, agents: Vec<String>, chat_id: String) {
     tokio::spawn(async move {
-        let Some(registry) = state.runtime_http_registry.clone() else {
+        let Some(endpoints) = state.runtime_endpoints.clone() else {
             return;
         };
         for agent in agents {
-            let endpoint = {
-                let reg = registry.read().await;
-                reg.get_endpoint(&agent)
-            };
+            let endpoint = endpoints.get_endpoint(&agent).await;
             let Some(endpoint) = endpoint else {
                 tracing::debug!(
                     agent = %agent,
@@ -656,7 +653,9 @@ mod tests {
             .write()
             .await
             .register("com.test.agent", &format!("http://127.0.0.1:{rt_port}"));
-        st.runtime_http_registry = Some(registry);
+        st.runtime_endpoints = Some(
+            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
+        );
         let router = build_router(st);
 
         let resp = router

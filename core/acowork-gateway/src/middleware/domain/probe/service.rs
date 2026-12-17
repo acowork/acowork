@@ -24,17 +24,45 @@
 //! save. A global kill switch would only make a selection silently fail to
 //! take effect — the exact failure mode ADR-103 §4.4 (revised) removes.
 
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acowork_core::protocol::{ProtocolType, ProviderListItem};
 use chrono::Utc;
 
-use crate::http::routes::{ApiError, AppState};
+use crate::mqtt::MqttPublisherTrigger;
 use crate::probe::cache::ProbeCache;
 use crate::probe::runner::{
     ProbeFailure, ProbeOutcome, ProbeProtocol, ProbeRunner, ProbeTier, log_probe_audit,
 };
 use crate::probe::store::{apply_probe_outcome, mark_probes_stale, plan_probes};
+use crate::startup::state::SharedState;
+
+/// Domain error for probe orchestration — mapped to HTTP by the adapter.
+///
+/// Deliberately free of axum / [`crate::http`] types so domain stays below
+/// the adapter boundary (ADR-133 / G-001).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeError {
+    NotFound(String),
+    BadRequest(String),
+    RateLimited(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProbeError::NotFound(m)
+            | ProbeError::BadRequest(m)
+            | ProbeError::RateLimited(m)
+            | ProbeError::Internal(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for ProbeError {}
 
 /// Total wall-clock budget for one save's probe batch (D10.1).
 ///
@@ -75,8 +103,11 @@ struct ProbeContext {
 }
 
 /// Read the provider row and its key.
-async fn probe_context(state: &AppState, provider_id: &str) -> Result<ProbeContext, ApiError> {
-    let gw = state.gateway_state.read().await;
+async fn probe_context(
+    state: &SharedState,
+    provider_id: &str,
+) -> Result<ProbeContext, ProbeError> {
+    let gw = state.read().await;
 
     let provider = gw
         .resource_cache
@@ -85,7 +116,9 @@ async fn probe_context(state: &AppState, provider_id: &str) -> Result<ProbeConte
         .iter()
         .find(|p| p.id == provider_id)
         .cloned()
-        .ok_or_else(|| ApiError::not_found(&format!("Provider '{}' not found", provider_id)))?;
+        .ok_or_else(|| {
+            ProbeError::NotFound(format!("Provider '{}' not found", provider_id))
+        })?;
 
     // A key-less provider (local model server, key-less custom endpoint) is
     // legitimately probeable — the header is simply omitted.
@@ -99,8 +132,11 @@ async fn probe_context(state: &AppState, provider_id: &str) -> Result<ProbeConte
 /// A provider without a configured bucket always grants, matching
 /// [`crate::rate::bucket::RateLimiter::try_acquire_for`] — probing must not
 /// invent a limit the operator never set.
-async fn checkout_rate_token(state: &AppState, provider_id: &str) -> crate::rate::RateResult {
-    let mut gw = state.gateway_state.write().await;
+async fn checkout_rate_token(
+    state: &SharedState,
+    provider_id: &str,
+) -> crate::rate::RateResult {
+    let mut gw = state.write().await;
     match gw.rate_limiter_mut() {
         Some(limiter) => limiter.try_acquire_for(provider_id, PROBE_RATE_AGENT),
         None => crate::rate::RateResult {
@@ -140,7 +176,9 @@ pub fn probe_inputs_changed(
 /// Returns one report per probed model. Never returns an error: a probe
 /// failure is data, not a failed save (D12.5).
 pub async fn run_save_time_probes(
-    state: &AppState,
+    state: &SharedState,
+    probe_cache: &ProbeCache,
+    publisher: Option<&MqttPublisherTrigger>,
     provider_id: &str,
     previous: Option<ProviderListItem>,
     probe_inputs_changed: bool,
@@ -150,7 +188,7 @@ pub async fn run_save_time_probes(
         Err(e) => {
             tracing::warn!(
                 provider_id = %provider_id,
-                error = ?e,
+                error = %e,
                 "save-time probe skipped: provider context unavailable"
             );
             return Vec::new();
@@ -160,7 +198,7 @@ pub async fn run_save_time_probes(
     // A verdict cached against the *old* base URL / key / model list must not be
     // replayed for the new one, so drop the provider's entries up front.
     if probe_inputs_changed {
-        let dropped = state.probe_cache.invalidate_provider(provider_id);
+        let dropped = probe_cache.invalidate_provider(provider_id);
         tracing::info!(
             provider_id = %provider_id,
             cache_entries_dropped = dropped,
@@ -188,6 +226,7 @@ pub async fn run_save_time_probes(
     for item in &plan {
         let (outcome, cached) = probe_planned_item(
             state,
+            probe_cache,
             provider_id,
             ctx.api_key.as_deref(),
             &runner,
@@ -213,7 +252,14 @@ pub async fn run_save_time_probes(
     // re-run a check that cannot differ per model.
     inherit_round_trip_verdict(&plan, &mut verdicts, &mut reports);
 
-    write_back(state, provider_id, &verdicts, probe_inputs_changed).await;
+    write_back(
+        state,
+        publisher,
+        provider_id,
+        &verdicts,
+        probe_inputs_changed,
+    )
+    .await;
     reports
 }
 
@@ -222,13 +268,15 @@ pub async fn run_save_time_probes(
 /// Works with the platform gate off (see the module docs). `force` bypasses the
 /// 24 h cache.
 pub async fn probe_one(
-    state: &AppState,
+    state: &SharedState,
+    probe_cache: &ProbeCache,
+    publisher: Option<&MqttPublisherTrigger>,
     provider_id: &str,
     model: &str,
     protocol: &str,
     tier: ProbeTier,
     force: bool,
-) -> Result<ProbeOutcome, ApiError> {
+) -> Result<ProbeOutcome, ProbeError> {
     // ADR-103 D14: the probe speaks every protocol the platform can select.
     // A protocol with no probe shape is rejected with 400 rather than
     // silently probing something else.
@@ -237,7 +285,7 @@ pub async fn probe_one(
         "openai" => ProbeProtocol::ChatCompletions,
         "anthropic" => ProbeProtocol::Anthropic,
         other => {
-            return Err(ApiError::bad_request(&format!(
+            return Err(ProbeError::BadRequest(format!(
                 "protocol '{other}' has no probe implementation (supported: responses, openai, anthropic)"
             )));
         }
@@ -250,7 +298,7 @@ pub async fn probe_one(
         .iter()
         .find(|m| m.id == model)
         .ok_or_else(|| {
-            ApiError::not_found(&format!(
+            ProbeError::NotFound(format!(
                 "Model '{}' not configured on provider '{}'",
                 model, provider_id
             ))
@@ -270,20 +318,21 @@ pub async fn probe_one(
             (!provider_base.is_empty()).then(|| provider_base.to_string())
         })
         .ok_or_else(|| {
-            ApiError::bad_request(
-                "provider has no base_url to probe; set one before probing Responses",
+            ProbeError::BadRequest(
+                "provider has no base_url to probe; set one before probing Responses"
+                    .to_string(),
             )
         })?;
 
     let key = ProbeCache::key(provider_id, model, probe_protocol.as_str());
-    let outcome = match state.probe_cache.get(&key, force) {
+    let outcome = match probe_cache.get(&key, force) {
         Some(cached) => cached,
         None => {
             // D10.4: an explicit probe is a real billed call — it is charged
             // against the provider's bucket like any other traffic.
             let rate = checkout_rate_token(state, provider_id).await;
             if !rate.granted {
-                return Err(ApiError::too_many_requests(&format!(
+                return Err(ProbeError::RateLimited(format!(
                     "provider rate limit reached; retry after {} ms",
                     rate.retry_after_ms.unwrap_or(1_000)
                 )));
@@ -292,7 +341,7 @@ pub async fn probe_one(
             let outcome = runner
                 .run_protocol(model, &base_url, ctx.api_key.as_deref(), tier, probe_protocol)
                 .await;
-            state.probe_cache.insert(&key, outcome.clone());
+            probe_cache.insert(&key, outcome.clone());
             outcome
         }
     };
@@ -300,6 +349,7 @@ pub async fn probe_one(
     log_probe_audit(provider_id, model, &outcome);
     write_back(
         state,
+        publisher,
         provider_id,
         &[(model.to_string(), probe_protocol, outcome.clone())],
         false,
@@ -313,7 +363,8 @@ pub async fn probe_one(
 ///
 /// Returns `(outcome, cache_hit)`.
 async fn probe_planned_item(
-    state: &AppState,
+    state: &SharedState,
+    probe_cache: &ProbeCache,
     provider_id: &str,
     api_key: Option<&str>,
     runner: &ProbeRunner,
@@ -321,7 +372,7 @@ async fn probe_planned_item(
     deadline: Instant,
 ) -> (ProbeOutcome, bool) {
     let key = ProbeCache::key(provider_id, &item.model, item.protocol.as_str());
-    if let Some(cached) = state.probe_cache.get(&key, false) {
+    if let Some(cached) = probe_cache.get(&key, false) {
         return (cached, true);
     }
 
@@ -369,7 +420,7 @@ async fn probe_planned_item(
     .await
     {
         Ok(outcome) => {
-            state.probe_cache.insert(&key, outcome.clone());
+            probe_cache.insert(&key, outcome.clone());
             (outcome, false)
         }
         Err(_) => (
@@ -455,7 +506,8 @@ fn inherit_round_trip_verdict(
 /// applies D12.4 *before* the fresh verdicts so a stale provider row cannot
 /// overwrite a verdict written in this same pass.
 async fn write_back(
-    state: &AppState,
+    state: &SharedState,
+    publisher: Option<&MqttPublisherTrigger>,
     provider_id: &str,
     verdicts: &[(String, ProbeProtocol, ProbeOutcome)],
     probe_stale: bool,
@@ -464,7 +516,7 @@ async fn write_back(
         return;
     }
 
-    let mut gw = state.gateway_state.write().await;
+    let mut gw = state.write().await;
 
     let Some(entry) = gw
         .resource_cache
@@ -500,11 +552,15 @@ async fn write_back(
         );
     }
 
-    let data_dir = crate::http::provider_api::get_data_dir_from_gw(&gw);
+    let data_dir = gw
+        .config
+        .as_ref()
+        .map(|c| PathBuf::from(&c.data_dir))
+        .unwrap_or_else(|| PathBuf::from("./data"));
     crate::resource_cache::persist_provider_cache(&mut gw, &data_dir);
     drop(gw);
 
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
+    if let Some(trigger) = publisher {
         trigger.trigger();
     }
 }
@@ -537,6 +593,81 @@ fn failure_outcome(class: &str, detail: &str) -> ProbeOutcome {
 /// the gate never enables an override that selects one of them.
 pub fn is_probeable(protocol: &ProtocolType) -> bool {
     ProbeProtocol::from_protocol_type(protocol).is_some()
+}
+
+/// Production [`crate::service::ProbeService`] — shared gateway state + cache,
+/// with a late-bound MQTT republish trigger (attached after broker boot).
+pub struct GatewayProbeService {
+    state: SharedState,
+    probe_cache: Arc<ProbeCache>,
+    publisher: std::sync::Mutex<Option<MqttPublisherTrigger>>,
+}
+
+impl GatewayProbeService {
+    pub fn new(state: SharedState, probe_cache: Arc<ProbeCache>) -> Self {
+        Self {
+            state,
+            probe_cache,
+            publisher: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn publisher_snapshot(&self) -> Option<MqttPublisherTrigger> {
+        self.publisher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::service::ProbeService for GatewayProbeService {
+    fn attach_publisher(&self, trigger: MqttPublisherTrigger) {
+        *self
+            .publisher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(trigger);
+    }
+
+    async fn run_save_time_probes(
+        &self,
+        provider_id: &str,
+        previous: Option<ProviderListItem>,
+        probe_inputs_changed: bool,
+    ) -> Vec<ProbeReport> {
+        let publisher = self.publisher_snapshot();
+        run_save_time_probes(
+            &self.state,
+            &self.probe_cache,
+            publisher.as_ref(),
+            provider_id,
+            previous,
+            probe_inputs_changed,
+        )
+        .await
+    }
+
+    async fn probe_one(
+        &self,
+        provider_id: &str,
+        model: &str,
+        protocol: &str,
+        tier: ProbeTier,
+        force: bool,
+    ) -> Result<ProbeOutcome, ProbeError> {
+        let publisher = self.publisher_snapshot();
+        probe_one(
+            &self.state,
+            &self.probe_cache,
+            publisher.as_ref(),
+            provider_id,
+            model,
+            protocol,
+            tier,
+            force,
+        )
+        .await
+    }
 }
 
 #[cfg(test)]

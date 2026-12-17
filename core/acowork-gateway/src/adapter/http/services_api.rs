@@ -212,20 +212,17 @@ pub async fn diagnose_services(State(state): State<AppState>) -> Json<ServicesDi
     let apps = crate::app::registry::app_process_rows(&gw);
 
     // Agent online count — same source as `/api/status` (ADR-033).
-    let agents_running = if let Some(ref reg) = state.agent_registry {
-        reg.read().await.online_count()
+    let agents_running = if let Some(ref presence) = state.agent_presence {
+        presence.online_count().await
     } else {
         gw.running_agents.len()
     };
 
-    // Node topology — read from the registry AFTER dropping the gateway
-    // state guard would be ideal, but `list_nodes()` only touches the
-    // registry; the gateway guard here is read-only and the registry
-    // call is a plain in-memory read, so holding both briefly is fine.
-    let nodes = match state.node_registry.as_ref() {
-        Some(registry) => {
-            let reg = registry.read().await;
-            let all = reg.list_nodes();
+    // Node topology — read via DI; gateway guard here is read-only and the
+    // topology call is a plain in-memory read, so holding both briefly is fine.
+    let nodes = match state.node_topology.as_ref() {
+        Some(topology) => {
+            let all = topology.list_nodes().await;
             let online = all.iter().filter(|n| n.online).count();
             let items: Vec<NodeDiagnosticRow> = all
                 .into_iter()
@@ -461,6 +458,11 @@ mod tests {
                 &lsps_envelope("http://10.0.0.7:19878", true),
             );
         }
+        state.node_topology = Some(crate::service::node_topology::new_node_topology_service(
+            registry.clone(),
+            None,
+            None,
+        ));
         state.node_registry = Some(registry);
 
         let Json(resp) = diagnose_services(State(state)).await;
@@ -483,6 +485,11 @@ mod tests {
             reg.update_status_from_mqtt("acowork/nodes/gpu-1/status", b"online");
             reg.update_lsps_from_mqtt("acowork/nodes/gpu-1/lsps", &lsps_envelope("", false));
         }
+        state.node_topology = Some(crate::service::node_topology::new_node_topology_service(
+            registry.clone(),
+            None,
+            None,
+        ));
         state.node_registry = Some(registry);
 
         let Json(resp) = diagnose_services(State(state)).await;

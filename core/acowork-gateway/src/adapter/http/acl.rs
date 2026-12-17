@@ -167,21 +167,11 @@ impl Resource {
 /// one route that genuinely needs the node list — additionally checks
 /// it explicitly rather than inheriting a silent `None`.
 fn agent_node_id(state: &AppState, agent_id: &str) -> Option<String> {
-    let store = state.agent_owners.as_ref()?;
-    let guard = lock_store(store);
-    guard.get(agent_id).and_then(|r| r.node_id.clone())
-}
-
-/// Acquire a store guard, recovering from a poisoned mutex.
-///
-/// Delegates to [`ownership::lock`], which owns the recovery rule: a
-/// panic in one request thread must not take authorization down for the
-/// whole process, which would read as "permissions are broken" rather
-/// than "one handler panicked".
-fn lock_store(
-    store: &crate::startup::ownership::SharedOwnershipStore,
-) -> std::sync::MutexGuard<'_, crate::startup::ownership::OwnershipStore> {
-    ownership::lock(store)
+    state
+        .ownership
+        .as_ref()?
+        .get_agent(agent_id)
+        .and_then(|r| r.node_id)
 }
 
 /// The capability this resource grants this caller, before cascade.
@@ -276,17 +266,10 @@ pub fn evaluate(
 }
 
 fn fetch(state: &AppState, resource: &Resource) -> Option<OwnerRecord> {
+    let ownership = state.ownership.as_ref()?;
     match resource {
-        Resource::Node(id) => {
-            let store = state.node_owners.as_ref()?;
-            let guard = lock_store(store);
-            id.as_ref().and_then(|id| guard.get(id)).cloned()
-        }
-        Resource::Agent(id) | Resource::Session(id) => {
-            let store = state.agent_owners.as_ref()?;
-            let guard = lock_store(store);
-            guard.get(id).cloned()
-        }
+        Resource::Node(id) => id.as_ref().and_then(|id| ownership.get_node(id)),
+        Resource::Agent(id) | Resource::Session(id) => ownership.get_agent(id),
     }
 }
 
@@ -386,16 +369,14 @@ mod tests {
             Arc::new(RwLock::new(gw)),
             Arc::new(crate::http::auth::HttpAuth::new(false)),
         );
-        let node_store = ownership::new_shared_node_owners(&dir);
+        let svc = crate::service::ownership_policy::new_ownership_policy_in(&dir);
         for (id, r) in nodes {
-            ownership::lock(&node_store).put(id, r.clone());
+            svc.put_node(id, r.clone());
         }
-        let agent_store = ownership::new_shared_agent_owners(&dir);
         for (id, r) in agents {
-            ownership::lock(&agent_store).put(id, r.clone());
+            svc.put_agent(id, r.clone());
         }
-        st.node_owners = Some(node_store);
-        st.agent_owners = Some(agent_store);
+        st.ownership = Some(svc);
         st
     }
 

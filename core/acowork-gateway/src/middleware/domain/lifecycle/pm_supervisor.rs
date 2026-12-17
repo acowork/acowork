@@ -25,19 +25,15 @@
 //! running and `/api/pm/*` returns 503.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::RwLock;
 use tokio::time::sleep;
 
 use acowork_core::health::supervisor_defaults;
 use acowork_core::supervisor::{RestartHistory, backoff_with_jitter};
 
-use crate::gateway::state::GatewayState;
-
-/// Shared gateway state handle (same as the embed supervisor).
-pub type SharedState = Arc<RwLock<GatewayState>>;
+/// Shared gateway state handle (canonical: [`crate::startup::state::SharedState`]).
+pub use crate::startup::state::SharedState;
 
 /// PM 进程运行时状态（写入 `GatewayState.pm_process`，供反代层读取端口）。
 #[derive(Debug, Clone)]

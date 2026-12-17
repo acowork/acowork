@@ -248,7 +248,7 @@ fn spawn_mcp_connect(
     work_dir: &std::path::Path,
     node_token: Option<&str>,
 ) {
-    let merged = crate::middleware::domain::agent::agent_config::load_active_mcp_configs(work_dir);
+    let merged = crate::middleware::domain::agent::config::load_active_mcp_configs(work_dir);
     let tx = tx.clone();
     let reload_work_dir = work_dir.to_path_buf();
     // Owned so the spawned task outlives the `&str` borrow.
@@ -366,7 +366,7 @@ async fn republish_retained_config(
     work_dir: &std::path::Path,
     what: &str,
 ) {
-    match crate::middleware::domain::agent::agent_config::load_agent_config(work_dir) {
+    match crate::middleware::domain::agent::config::load_agent_config(work_dir) {
         Ok(Some(cfg)) => {
             let config_json = serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string());
             config_publisher.publish(config_json).await;

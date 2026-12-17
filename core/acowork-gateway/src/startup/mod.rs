@@ -14,8 +14,7 @@ use tokio::sync::RwLock;
 use crate::config::GatewayConfig;
 use crate::cron::CronStore;
 use crate::error::GatewayError;
-use crate::gateway::state::GatewayState;
-use crate::handlers::server::SharedState;
+use crate::gateway::state::{GatewayState, SharedState};
 use crate::interaction_store::InteractionStore;
 
 /// Gateway — the top-level orchestrator
@@ -901,6 +900,11 @@ impl Gateway {
         // retained-inventory clear prunes agent rows).
         let node_owners = crate::gateway::ownership::new_shared_node_owners(&data_dir_path);
         let agent_owners = crate::gateway::ownership::new_shared_agent_owners(&data_dir_path);
+        // ADR-133 / G-001: construct once before MQTT callback registration;
+        // attach ownership + node-control when those handles exist, then
+        // share the same Arc with DispatchContext and AppState.
+        let agent_autostart =
+            crate::service::agent_autostart::new_gateway_agent_autostart(shared_state.clone());
         // ADR-087 D7 / review M4: staged installs (memory-only ledger,
         // same Arc shared between HTTP staging and MQTT commit/drop).
         let pending_installs = crate::gateway::ownership::new_shared_pending_installs();
@@ -1208,6 +1212,7 @@ impl Gateway {
                 crate::mqtt::dispatch::NodeBootLedger::default(),
             );
             let inventory_trigger_for_cb = inventory_trigger_slot.clone();
+            let agent_autostart_for_dispatch = agent_autostart.clone();
             let callback: crate::mqtt::MqttMessageCallback = Arc::new(move |topic, payload| {
                 // Plain-text dispatch (http_port, status, ready, …)
                 let slot = slot_for_cb.clone();
@@ -1229,6 +1234,7 @@ impl Gateway {
                 let node_boot_ledger_for_cb = node_boot_ledger_for_cb.clone();
                 let inventory_trigger_for_cb = inventory_trigger_for_cb.clone();
                 let default_owner_for_cb = default_owner_for_dispatch.clone();
+                let agent_autostart_for_cb = agent_autostart_for_dispatch.clone();
                 tokio::spawn(async move {
                     let client = slot.lock().await.clone();
                     let node_control = node_control_slot.lock().await.clone();
@@ -1267,6 +1273,7 @@ impl Gateway {
                         // harmless — the inventory can't change before
                         // the broker is accepting messages anyway.
                         inventory_trigger,
+                        agent_autostart: Some(agent_autostart_for_cb),
                     };
                     crate::mqtt::dispatch::handle_message(&topic, &payload, &dispatch_ctx);
                 });
@@ -1318,9 +1325,12 @@ impl Gateway {
                     *dispatch_client_slot.lock().await = Some(client.clone());
                     // Backfill the node control client so dispatch can
                     // correlate NodeEvent results (ADR-055 §6.2).
-                    *node_control_slot.lock().await = Some(
-                        crate::mqtt::node_control::NodeControlClient::new(client.clone()),
-                    );
+                    let control =
+                        crate::mqtt::node_control::NodeControlClient::new(client.clone());
+                    *node_control_slot.lock().await = Some(control.clone());
+                    // Autostart must be ready before the first NodeReady —
+                    // that can arrive before the HTTP server starts.
+                    agent_autostart.attach(Some(agent_owners.clone()), Some(control));
                     // ADR-059: readiness is a connection fact, not a
                     // construction fact. The record follows the session
                     // state stream for the rest of the process:
@@ -1603,6 +1613,7 @@ impl Gateway {
         // caller; the store stays alive on this side for the local-node
         // bootstrap token below, so hand the spawn a clone.
         let enrollment_tokens_for_http = enrollment_tokens.clone();
+        let agent_autostart_for_http = Some(agent_autostart.clone());
         let http_handle = tokio::spawn(async move {
             if let Err(e) = crate::http::server::start_http_server(
                 &http_config,
@@ -1627,6 +1638,7 @@ impl Gateway {
                 pending_installs,
                 node_tokens.clone(),
                 node_replay_guard.clone(),
+                agent_autostart_for_http,
             )
             .await
             {

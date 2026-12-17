@@ -168,6 +168,9 @@ pub(crate) async fn start_http_server(
     // ADR-059 §7.2: replay guard — node teardown forgets the entry so a
     // deleted id cannot be resurrected by a stale retained replay.
     node_replay_guard: std::sync::Arc<crate::mqtt::dispatch::NodeReplayGuard>,
+    // ADR-133 / G-001: boot-constructed autostart service shared with MQTT
+    // dispatch. `None` keeps `AppState::new`'s instance (tests / MQTT off).
+    agent_autostart: Option<std::sync::Arc<dyn crate::service::AgentAutostartService>>,
 ) -> Result<(), GatewayError> {
     if !http_config.enabled {
         tracing::info!("HTTP API disabled by configuration");
@@ -187,21 +190,93 @@ pub(crate) async fn start_http_server(
     app_state.mqtt_gateway_client = mqtt_client;
     app_state.mqtt_publisher_trigger = mqtt_publisher_trigger;
     app_state.inventory_trigger = inventory_trigger;
-    app_state.runtime_http_registry = runtime_http_registry;
+    // Dual-wire: same triggers behind MqttSignalService for HTTP.
+    if app_state.mqtt_publisher_trigger.is_some() || app_state.inventory_trigger.is_some() {
+        app_state.mqtt_signal = Some(crate::service::mqtt_signal::new_mqtt_signal_service(
+            app_state.mqtt_publisher_trigger.clone(),
+            app_state.inventory_trigger.clone(),
+        ));
+    }
+    if let Some(ref trigger) = app_state.mqtt_publisher_trigger {
+        app_state.probe.attach_publisher(trigger.clone());
+    }
+    app_state.runtime_endpoints =
+        runtime_http_registry.map(crate::service::runtime_endpoint::new_runtime_endpoint_service);
     app_state.agent_registry = agent_registry;
+    if let Some(ref registry) = app_state.agent_registry {
+        app_state.agent_presence = Some(crate::service::agent_presence::new_agent_presence_service(
+            registry.clone(),
+            app_state.mqtt_gateway_client.clone(),
+        ));
+    }
     app_state.node_control = node_control;
+    if let Some(ref client) = app_state.node_control {
+        app_state.node_lifecycle =
+            Some(crate::service::node_lifecycle::new_node_lifecycle_service(client.clone()));
+    }
     app_state.node_registry = node_registry;
+    app_state.node_tokens = Some(node_tokens);
+    app_state.node_replay_guard = Some(node_replay_guard);
+    if let Some(ref registry) = app_state.node_registry {
+        app_state.node_topology = Some(crate::service::node_topology::new_node_topology_service(
+            registry.clone(),
+            app_state.node_tokens.clone(),
+            app_state.node_replay_guard.clone(),
+        ));
+    }
+    if let Some(registry) = app_state
+        .agent_presence
+        .as_ref()
+        .map(|p| p.shared_registry())
+        .or_else(|| app_state.agent_registry.clone())
+    {
+        // Prefer the lifecycle service's client when present so plane and
+        // HTTP share one handle; fall back to the raw slot otherwise.
+        let node_control = app_state
+            .node_lifecycle
+            .as_ref()
+            .map(|svc| svc.as_client())
+            .or_else(|| app_state.node_control.clone());
+        app_state.intent_delivery.attach_plane(
+            crate::service::intent_delivery::IntentDeliveryPlane {
+                registry,
+                node_control,
+                mqtt: app_state.mqtt_gateway_client.clone(),
+            },
+        );
+    }
     if let Some(registry) = bootstrap_registry {
         app_state.bootstrap.attach_registry(registry);
     }
-    app_state.operation_store = operation_store;
-    app_state.relay_client = relay_client;
+    app_state.operations =
+        operation_store.map(crate::service::operation_tracker::new_operation_tracker);
+    app_state.relay = relay_client.map(crate::service::relay_tunnel::new_relay_tunnel_service);
+    // Same four Arcs MQTT dispatch / enroll already hold — no duplicate stores.
+    // Keep both the trait slot and the raw Arcs while HTTP migrates off the
+    // blackboard fields (parallel G-002 OwnershipPolicyService cutover).
+    app_state.ownership = Some(crate::service::ownership_policy::new_ownership_policy(
+        node_owners.clone(),
+        agent_owners.clone(),
+        pending_installs.clone(),
+        enrollment_tokens.clone(),
+    ));
     app_state.node_owners = Some(node_owners);
     app_state.agent_owners = Some(agent_owners);
     app_state.enrollment_tokens = Some(enrollment_tokens);
     app_state.pending_installs = Some(pending_installs);
-    app_state.node_tokens = Some(node_tokens);
-    app_state.node_replay_guard = Some(node_replay_guard);
+    // Prefer the boot-constructed Arc (same instance MQTT dispatch holds)
+    // when Gateway::run passed one; otherwise attach onto AppState::new's.
+    if let Some(svc) = agent_autostart {
+        app_state.agent_autostart = svc;
+    }
+    app_state.agent_autostart.attach(
+        app_state
+            .ownership
+            .as_ref()
+            .map(|o| o.agent_owners())
+            .or_else(|| app_state.agent_owners.clone()),
+        app_state.node_control.clone(),
+    );
     // ADR-087 §4: one-shot migration filling the denormalized
     // `node_id` on agent ownership rows written before the field
     // existed. Runs before the first request so the ACL cascade never
@@ -266,7 +341,14 @@ pub(crate) async fn start_http_server(
 
     // Design 27 §7.1 / plan §10-1: crash-fallback receipt sweeper —
     // closes delivered requests whose responder never wrote back (§13-12).
-    crate::service::intent::sweeper::spawn(app_state_for_remote.clone());
+    // Pass lean handles — not the HTTP AppState bag — so domain stays off adapter.
+    crate::service::intent::sweeper::spawn(crate::service::intent::sweeper::SweeperHandles {
+        gateway_state: app_state_for_remote.gateway_state.clone(),
+        agent_registry: app_state_for_remote.agent_registry.clone(),
+        node_control: app_state_for_remote.node_control.clone(),
+        mqtt: app_state_for_remote.mqtt_gateway_client.clone(),
+        ownership: app_state_for_remote.ownership.clone(),
+    });
 
     // Build router — PM routes are reverse-proxied to the standalone
     // acowork-pm process (ADR-064); no in-process PM handle needed.
@@ -377,13 +459,14 @@ pub(crate) async fn start_http_server(
 ///
 /// Writes once, at the end, only when something actually changed.
 async fn backfill_agent_owner_node_ids(state: &AppState) {
-    let Some(store) = state.agent_owners.clone() else {
+    let Some(policy) = state.ownership.clone() else {
         return;
     };
     // Take the install table under the async lock FIRST and drop it
     // before touching the ownership mutex — two locks, never nested,
     // and never a sync read inside async (which panics on a runtime
     // worker).
+    let store = policy.agent_owners();
     let pending: Vec<(String, String)> = {
         let gw = state.gateway_state.read().await;
         let guard = crate::startup::ownership::lock(&store);
@@ -401,7 +484,6 @@ async fn backfill_agent_owner_node_ids(state: &AppState) {
         return;
     }
     let count = pending.len();
-    let mut guard = crate::startup::ownership::lock(&store);
     let mut filled = 0usize;
     for (id, node_id) in pending {
         // `update` runs `f` then persists — the per-row write is the
@@ -409,11 +491,13 @@ async fn backfill_agent_owner_node_ids(state: &AppState) {
         // number of agents installed before the migration, which is
         // small; batching would need a bulk `persist` to be exposed
         // and buys nothing at that size.
-        if guard.update(&id, |rec| rec.node_id = Some(node_id)) {
+        if policy.update_agent(
+            &id,
+            Box::new(move |rec| rec.node_id = Some(node_id)),
+        ) {
             filled += 1;
         }
     }
-    drop(guard);
     tracing::info!(
         rows = filled,
         considered = count,

@@ -44,7 +44,7 @@ use acowork_core::session_meta::SessionToolPolicy;
 use acowork_core::tools::traits::Tool;
 
 use crate::middleware::domain::agent::agent_core::AgentCore;
-use crate::middleware::domain::agent::agent_config::AgentToolEntry;
+use crate::middleware::domain::agent::config::AgentToolEntry;
 
 /// The session's tool layer: layer-A baselines + the layer-B deny-list.
 pub(crate) struct SessionToolLayer {

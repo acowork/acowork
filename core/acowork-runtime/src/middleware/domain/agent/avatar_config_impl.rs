@@ -5,7 +5,7 @@ use std::path::Path;
 use acowork_core::avatar::{has_avatar_extension, AVATAR_EXTENSIONS};
 
 use crate::middleware::domain::agent::level_config::SharedAgentCore;
-use crate::middleware::domain::agent::agent_config::{load_agent_config, update_agent_config, AgentConfig};
+use crate::middleware::domain::agent::config::{load_agent_config, update_agent_config, AgentConfig};
 use crate::service::avatar_config::{
     AvatarConfigService, AvatarPatch, AvatarView, AvatarWriteError,
 };

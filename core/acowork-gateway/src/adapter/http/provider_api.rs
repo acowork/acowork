@@ -648,12 +648,15 @@ pub async fn add_provider(
     //     introduced, and persist the verdicts. Runs after the save is
     //     durable (D12.5 — a probe can never fail the save) and outside the
     //     state lock, because probing is network I/O.
-    let probes = crate::service::probe::run_save_time_probes(&state, &body.provider, None, false).await;
+    let probes = state
+        .probe
+        .run_save_time_probes(&body.provider, None, false)
+        .await;
 
     // 6. Hot-push to running agents — handled by MQTT publisher trigger below.
     // ADR-033: Trigger MQTT global resource republish after resource change.
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     // 7. ADR-059 §6: open a committed operation record so the client
@@ -665,8 +668,8 @@ pub async fn add_provider(
     record.state = OperationState::Committed;
     record.resource_version = Some(resource_version);
     let ack = OperationAck::from_record(&record);
-    if let Some(store) = state.operation_store.as_ref() {
-        store.insert(record);
+    if let Some(ops) = state.operations.as_ref() {
+        ops.insert(record);
     }
 
     Ok((
@@ -709,8 +712,8 @@ pub async fn remove_provider(
 
     // 4. Hot-push — handled by MQTT publisher trigger below.
     // ADR-033: Trigger MQTT global resource republish after resource change.
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     Ok(Json(MessageResponse {
@@ -746,8 +749,8 @@ pub async fn remove_provider_account(
 
     // Hot-push: running agents must stop receiving the removed account.
     // ADR-033: Trigger MQTT global resource republish after resource change.
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     Ok(Json(MessageResponse {
@@ -796,8 +799,8 @@ pub async fn update_provider_account(
 
     // Hot-push: the account's alias is used by the model menu breadcrumb
     // when drilling into multi-key providers, so we must republish.
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     Ok(Json(MessageResponse {
@@ -980,18 +983,15 @@ pub async fn update_provider(
     // 7b. ADR-103 D12: probe only the changed `responses` rows, then persist
     //     the verdicts. Already durable at this point, so a probe failure can
     //     never fail the save (D12.5).
-    let probes = crate::service::probe::run_save_time_probes(
-        &state,
-        &provider,
-        previous_entry,
-        probe_inputs_changed,
-    )
-    .await;
+    let probes = state
+        .probe
+        .run_save_time_probes(&provider, previous_entry, probe_inputs_changed)
+        .await;
 
     // 8. Hot-push — handled by MQTT publisher trigger below.
     // ADR-033: Trigger MQTT global resource republish after resource change.
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     Ok(Json(ProviderUpdateResponse {
@@ -1161,15 +1161,17 @@ pub async fn probe_provider(
         tier = crate::service::probe::ProbeTier::Deep;
     }
 
-    let outcome = crate::service::probe::probe_one(
-        &state,
-        &provider,
-        &body.model,
-        &protocol,
-        tier,
-        query.force.unwrap_or(false),
-    )
-    .await?;
+    let outcome = state
+        .probe
+        .probe_one(
+            &provider,
+            &body.model,
+            &protocol,
+            tier,
+            query.force.unwrap_or(false),
+        )
+        .await
+        .map_err(probe_error_to_api)?;
 
     Ok(Json(ProbeResponse {
         provider,
@@ -1187,6 +1189,17 @@ pub(crate) fn get_data_dir_from_gw(gw: &crate::startup::state::GatewayState) -> 
         .as_ref()
         .map(|c| PathBuf::from(&c.data_dir))
         .unwrap_or_else(|| PathBuf::from("./data"))
+}
+
+/// Map domain [`crate::service::probe::ProbeError`] onto HTTP [`ApiError`].
+fn probe_error_to_api(err: crate::service::probe::ProbeError) -> ApiError {
+    use crate::service::probe::ProbeError;
+    match err {
+        ProbeError::NotFound(m) => ApiError::not_found(&m),
+        ProbeError::BadRequest(m) => ApiError::bad_request(&m),
+        ProbeError::RateLimited(m) => ApiError::too_many_requests(&m),
+        ProbeError::Internal(m) => ApiError::internal(&m),
+    }
 }
 
 #[cfg(test)]

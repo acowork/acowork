@@ -677,14 +677,11 @@ async fn fetch_chunk(
             );
         }
     };
-    let Some(registry) = state.runtime_http_registry.as_ref() else {
+    let Some(endpoints) = state.runtime_endpoints.as_ref() else {
         fill(resolutions, "runtime registry unavailable".to_string());
         return;
     };
-    let endpoint = {
-        let reg = registry.read().await;
-        reg.get_endpoint(instance)
-    };
+    let endpoint = endpoints.get_endpoint(instance).await;
     // The Runtime endpoint registry is keyed by instance id and populated from
     // its retained MQTT message (ADR-055 D3): no endpoint means that Runtime is
     // not up, which is exactly the "history stops being readable" case this
@@ -1458,7 +1455,9 @@ mod tests {
             .write()
             .await
             .register(INSTANCE, &format!("http://127.0.0.1:{}", backend.runtime_port));
-        state.runtime_http_registry = Some(registry);
+        state.runtime_endpoints = Some(
+            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
+        );
         let mut gw = state.gateway_state.write().await;
         gw.user_process = Some(crate::service::lifecycle::user_supervisor::UserProcessState {
             pid: 0,
@@ -1557,9 +1556,11 @@ mod tests {
         let backend = fake_backend(true, CHAT).await;
         let mut state = orchestrated(&backend).await;
         // A registry with no endpoint: the Runtime this ref points at is not up.
-        state.runtime_http_registry = Some(std::sync::Arc::new(tokio::sync::RwLock::new(
-            crate::http::proxy::RuntimeHttpRegistry::new(),
-        )));
+        state.runtime_endpoints = Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(
+            std::sync::Arc::new(tokio::sync::RwLock::new(
+                crate::http::proxy::RuntimeHttpRegistry::new(),
+            )),
+        ));
 
         let (status, body) = render(state, &format!("/api/chat-blocks/{CHAT}?refs={REF_1}")).await;
         assert_eq!(status, StatusCode::OK, "{body}");

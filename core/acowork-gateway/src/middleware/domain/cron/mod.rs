@@ -616,7 +616,7 @@ pub fn register_agent_cron_triggers(
 /// scheduled triggers exactly as it is for cross-agent Intents.
 pub async fn run_cron_scheduler(
     mqtt_client: Option<Arc<GatewayMqttClient>>,
-    gateway_state: crate::handlers::server::SharedState,
+    gateway_state: crate::startup::state::SharedState,
     node_control: Option<crate::mqtt::node_control::NodeControlClient>,
     agent_registry: crate::mqtt::agent_registry::SharedAgentRegistry,
 ) {
@@ -731,7 +731,7 @@ pub async fn run_cron_scheduler(
 /// the fire loop down (one disk error would otherwise stop every
 /// schedule on the machine).
 pub(crate) async fn persist_cron_entry(
-    gateway_state: &crate::handlers::server::SharedState,
+    gateway_state: &crate::startup::state::SharedState,
     entry: &CronEntry,
 ) {
     let store = {
@@ -777,6 +777,28 @@ impl GatewayCronService {
         tokio::task::spawn_blocking(move || {
             if let Err(e) = store.upsert(&stored) {
                 tracing::warn!("Failed to persist cron entry {}: {}", id, e);
+            }
+        })
+        .await
+        .ok();
+    }
+
+    async fn delete_persisted(&self, cron_id: &str) {
+        let store = {
+            let gw = self.state.read().await;
+            gw.cron_store.clone()
+        };
+        let Some(store) = store else {
+            return;
+        };
+        let cron_id_clone = cron_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = store.delete(&cron_id_clone) {
+                tracing::warn!(
+                    "Failed to delete cron entry {} from store: {}",
+                    cron_id_clone,
+                    e
+                );
             }
         })
         .await
@@ -874,25 +896,19 @@ impl crate::service::CronService for GatewayCronService {
         if !removed {
             return Err(format!("Cron entry not found: {cron_id}"));
         }
-        let store_opt = {
-            let gw = self.state.read().await;
-            gw.cron_store.clone()
-        };
-        if let Some(store) = store_opt {
-            let cron_id_clone = cron_id.to_string();
-            tokio::task::spawn_blocking(move || {
-                if let Err(e) = store.delete(&cron_id_clone) {
-                    tracing::warn!(
-                        "Failed to delete cron entry {} from store: {}",
-                        cron_id_clone,
-                        e
-                    );
-                }
-            })
-            .await
-            .ok();
-        }
+        self.delete_persisted(cron_id).await;
         Ok(())
+    }
+
+    async fn remove_by_id(&self, cron_id: &str) -> bool {
+        let removed = {
+            let mut gw = self.state.write().await;
+            gw.cron_scheduler.unregister(cron_id)
+        };
+        if removed {
+            self.delete_persisted(cron_id).await;
+        }
+        removed
     }
 }
 

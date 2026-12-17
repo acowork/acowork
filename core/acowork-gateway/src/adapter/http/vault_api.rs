@@ -89,7 +89,11 @@ pub async fn unlock_vault(
         .unlock(
             body.password,
             "vault unlocked via HTTP".to_string(),
-            state.mqtt_publisher_trigger.clone(),
+            state
+                .mqtt_signal
+                .as_ref()
+                .and_then(|s| s.publisher_trigger())
+                .or_else(|| state.mqtt_publisher_trigger.clone()),
         )
         .await
         .map_err(|e| {

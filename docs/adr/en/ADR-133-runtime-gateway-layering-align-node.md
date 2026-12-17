@@ -21,7 +21,7 @@ Target tree:
 
 ```text
 core/acowork-runtime/src/            core/acowork-gateway/src/
-  adapter/    # cli · http · mqtt      adapter/    # http · mqtt · cli · handlers · relay
+  adapter/    # cli · http · mqtt      adapter/    # http · mqtt · cli · relay
   service/    # trait + DTO + Error    service/    # trait + DTO + Error
   middleware/                          middleware/
     domain/   # per-capability impls     domain/   # intent · lifecycle · app · vault · …
@@ -52,7 +52,7 @@ ADR-040's "UseCase" concept merges into this layer's `service`. **Do not add new
 
 ### 3.1 `adapter/`
 
-Protocol translation only: turn HTTP / MQTT / CLI (Gateway also `handlers` / `relay`) requests into `service` calls and typed errors into protocol responses. May construct domain impls at composition and inject `Arc<dyn Trait>`. **Must not** embed business rules or call domain internals from handlers (runtime: `agent` / `conversation` / `package`; gateway: `intent` / `lifecycle` / `vault`; end state); transitional red-line allows shrink only.
+Protocol translation only: turn HTTP / MQTT / CLI (Gateway also `relay`) requests into `service` calls and typed errors into protocol responses. May construct domain impls at composition and inject `Arc<dyn Trait>`. **Must not** embed business rules or call domain internals from handlers (runtime: `agent` / `conversation` / `package`; gateway: `intent` / `lifecycle` / `vault`; end state); transitional red-line allows shrink only.
 
 ### 3.2 `service/`
 
@@ -111,7 +111,7 @@ Gateway:
 | Phase | Content |
 |-------|---------|
 | S0 | This ADR + empty skeleton + red line on new dirs + debt list |
-| S1 | `http`/`mqtt`/`cli`/`handlers`/`relay`→`adapter`; crate-root re-exports |
+| S1 | `http`/`mqtt`/`cli`/`relay`→`adapter`; crate-root re-exports |
 | S2 | Land services; clear adapter bypasses (done when adapters stop bypassing) |
 | S3 | Business modules→`middleware/domain`; util/stores→`common`; config/error→`model`; `gateway`→`startup` |
 | S4 | Drop transitional re-exports (after external API review); tighten red lines; update module-design / AGENTS |

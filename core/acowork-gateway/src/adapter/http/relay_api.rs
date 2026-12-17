@@ -3,7 +3,7 @@
 //!
 //! `enable` persists the change to the config file so the tunnel
 //! auto-starts on the next boot; `disable` mirrors it. The runtime
-//! state itself lives in [`crate::relay::RelayClient`].
+//! state itself lives behind [`crate::service::RelayTunnelService`].
 
 use axum::{Json, Router};
 use axum::extract::State;
@@ -21,11 +21,11 @@ pub fn relay_routes() -> Router<AppState> {
 
 /// `GET /api/relay/status` — tunnel state snapshot.
 async fn relay_status(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let client = state
-        .relay_client
+    let relay = state
+        .relay
         .as_ref()
         .ok_or_else(|| ApiError::service_unavailable("relay client not initialised"))?;
-    Ok(Json(serde_json::to_value(client.status()).unwrap()))
+    Ok(Json(serde_json::to_value(relay.status()).unwrap()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -39,12 +39,12 @@ async fn relay_enable(
     State(state): State<AppState>,
     Json(body): Json<EnableRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let client = state
-        .relay_client
+    let relay = state
+        .relay
         .clone()
         .ok_or_else(|| ApiError::service_unavailable("relay client not initialised"))?;
 
-    client
+    relay
         .enable(body.url.clone())
         .await
         .map_err(|e| ApiError::bad_request(&format!("cannot enable relay tunnel: {e}")))?;
@@ -68,7 +68,7 @@ async fn relay_enable(
         }
     }
 
-    let mut payload = serde_json::to_value(client.status()).unwrap();
+    let mut payload = serde_json::to_value(relay.status()).unwrap();
     if let Some(warning) = persist_warning {
         payload["warning"] = serde_json::Value::String(warning);
     }
@@ -79,12 +79,12 @@ async fn relay_enable(
 async fn relay_disable(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let client = state
-        .relay_client
+    let relay = state
+        .relay
         .as_ref()
         .ok_or_else(|| ApiError::service_unavailable("relay client not initialised"))?;
 
-    client.disable().await;
+    relay.disable().await;
 
     let mut persist_warning = None;
     {
@@ -98,7 +98,7 @@ async fn relay_disable(
         }
     }
 
-    let mut payload = serde_json::to_value(client.status()).unwrap();
+    let mut payload = serde_json::to_value(relay.status()).unwrap();
     if let Some(warning) = persist_warning {
         payload["warning"] = serde_json::Value::String(warning);
     }

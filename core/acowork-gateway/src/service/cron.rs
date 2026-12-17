@@ -44,6 +44,10 @@ pub trait CronService: Send + Sync {
 
     /// Remove one entry owned by `agent_id`.
     async fn remove(&self, agent_id: &str, cron_id: &str) -> Result<(), String>;
+
+    /// Remove by cron id alone (transport-agnostic handler / MQTT surface).
+    /// Returns whether an entry was removed.
+    async fn remove_by_id(&self, cron_id: &str) -> bool;
 }
 
 /// Production cron service bound to shared gateway state.

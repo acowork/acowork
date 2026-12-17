@@ -2,8 +2,8 @@
 
 **用途**：路径搬迁 / 薄 service 封装时**只记录、不顺手改业务**。  
 **原则**：本文件不是设计稿；条目写清「现状 / 为何别扭 / 建议方向」。  
-**状态**：**ADR-133 结构债已收口**（S0–S3 + 门面 + Vault/Cron/Bootstrap/AppFramework DI）。  
-下方「仍开放」迁出本重构范围，说明与下手顺序见 [gateway-layering-followups.md](gateway-layering-followups.md)。
+**状态**：**G-001 / G-002 / G-003 本轮已收口**（见「已消化」）。  
+**性价比**：dual-wire 全拆 / Lifecycle 整包 trait **明确不做**（触发条件见 [gateway-layering-followups.md](gateway-layering-followups.md)）。
 
 ---
 
@@ -15,28 +15,33 @@
 
 ---
 
-## 仍开放（业务形残余，非路径债）
+## 搁置（不做，除非触发）
 
-### G-001 — Intent / Lifecycle / Probe 未再抽 trait
+### G-017 — AppState 黑板 dual-wire
 
-- **现状**：HTTP 已经 `service::*` 门面；Vault / Cron / BootstrapReadiness / AppFramework 有 trait + `AppState` 槽
-- **为何别扭**：Intent 投递面过宽（accept/delivery/gate/chat_*），Lifecycle 是多监督进程，Probe 入口已吃 `AppState` — 再包一层无清晰 CRUD 边界
-- **建议方向**：有独立可测写路径时再按 vault/cron 模式抽；不阻塞分层收口
-
-### G-002 — `AppState` 其余黑板字段
-
-- **现状**：vault / cron / bootstrap / app_framework 已 `Arc<dyn …>`；MQTT client / ownership / node_* 仍是直接句柄
-- **为何别扭**：handler 仍锁黑板取控制面句柄
-- **建议方向**：随具体写路径出现再迁，勿为 DI 而 DI
-
-### G-003 — `handlers/` 非独立 service
-
-- **现状**：仍在 `adapter/handlers`，经 `service` 碰 vault/budget 等，但 DTO 偏协议形
-- **建议方向**：并入对应 service 或拆薄壳（行为变更另开）
+- **现状**：裸字段与 `Arc<dyn …>` 同 Arc 双线（Intent plane / MQTT dispatch / NodeCleanup）
+- **为何搁置**：无产品收益；拆线成本高
+- **触发**：plane/dispatch **本身**要改接线时再顺手拆
 
 ---
 
 ## 已消化
+
+### G-001 — Intent / Lifecycle / Probe 抽 trait
+
+- Intent：`IntentDeliveryService` + `AppState.intent_delivery`（`wake_and_deliver`；plane late-bind）
+- Lifecycle（窄写路径）：`AgentAutostartService` + `AppState.agent_autostart`（非整包 supervisor）
+- Probe：`ProbeService` + `AppState.probe`；domain 不再吃 `AppState` / `ApiError`
+
+### G-002 — `AppState` 控制面 DI 族
+
+- Relay / Operations / RuntimeEndpoints / Ownership / NodeLifecycle / NodeTopology / AgentPresence / MqttSignal
+- HTTP 经 trait；MQTT / Intent plane 侧 dual-wire 见 G-017
+
+### G-003 — `handlers/` SharedState 与死面清理
+
+- `SharedState` 迁 `startup::state`；红线禁止 domain → handlers
+- 无调用方的 `handle_*` / `resolve_llm_config_for_agent` **已删除**（HTTP/MQTT 走 `service::*`）
 
 ### G-004 — MQTT 控制面迁出 adapter
 

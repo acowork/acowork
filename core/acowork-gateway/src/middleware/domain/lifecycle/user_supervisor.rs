@@ -32,7 +32,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::RwLock;
 use tokio::time::sleep;
 
 use acowork_core::auth::TokenVerifier;
@@ -40,10 +39,9 @@ use acowork_core::health::supervisor_defaults;
 use acowork_core::supervisor::{RestartHistory, backoff_with_jitter};
 
 use crate::auth::AccountSystemState;
-use crate::gateway::state::GatewayState;
 
-/// Shared gateway state handle (same as the PM / doc supervisors).
-pub type SharedState = Arc<RwLock<GatewayState>>;
+/// Shared gateway state handle (canonical: [`crate::startup::state::SharedState`]).
+pub use crate::startup::state::SharedState;
 
 /// user process runtime state (written into `GatewayState.user_process`,
 /// read by the reverse proxy for the actual port).

@@ -158,10 +158,10 @@ pub async fn proxy_lsp_admin(
     }
 
     let node = {
-        let Some(registry) = state.node_registry.as_ref() else {
+        let Some(topology) = state.node_topology.as_ref() else {
             return unavailable_response(Unavailable::Offline);
         };
-        registry.read().await.get(&node_id).cloned()
+        topology.get(&node_id).await
     };
     let Some(node) = node else {
         // Same 404 shape as an invisible node — the caller learns nothing about

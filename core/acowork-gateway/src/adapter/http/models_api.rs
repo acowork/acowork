@@ -715,8 +715,8 @@ async fn finalize_refresh(
         "Refreshed offline provider catalog"
     );
 
-    if let Some(trigger) = state.mqtt_publisher_trigger.as_ref() {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     Ok(RefreshCatalogResponse {

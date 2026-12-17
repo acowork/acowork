@@ -13,8 +13,9 @@
 //! - [`store`] — which rows to probe, and how a verdict lands on
 //!   `ProviderModelEntry::protocol_probe` (pure).
 //! - [`cache`] — the 24 h verdict cache (`?force=true` bypass).
-//! - [`service`] — orchestration against Gateway state: vault key, lock scopes,
-//!   persistence, MQTT republish (the only layer that touches `AppState`).
+//! - [`service`] — orchestration against shared gateway state: vault key, lock
+//!   scopes, persistence, MQTT republish (takes `SharedState` + cache + optional
+//!   publisher; no HTTP/`AppState` types).
 //!
 //! Red lines honoured here:
 //!
@@ -36,7 +37,10 @@ pub use cache::{PROBE_CACHE_TTL, ProbeCache};
 pub use runner::{
     PROBE_REQUEST_TIMEOUT, ProbeFailure, ProbeOutcome, ProbeProtocol, ProbeRunner, ProbeTier,
 };
-pub use service::{PROBE_BATCH_BUDGET, ProbeReport, is_probeable, probe_one, run_save_time_probes};
+pub use service::{
+    GatewayProbeService, PROBE_BATCH_BUDGET, ProbeError, ProbeReport, is_probeable, probe_one,
+    run_save_time_probes,
+};
 pub use store::{ProbePlanItem, apply_probe_outcome, mark_probes_stale, plan_probes};
 /// Fixtures shared by the probe module's unit tests.
 ///

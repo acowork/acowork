@@ -171,7 +171,9 @@ fn gateway_state(registry: SharedRuntimeHttpRegistry) -> (AppState, std::path::P
         Arc::new(RwLock::new(gw_state)),  // tokio::sync::RwLock
         Arc::new(HttpAuth::new(false)),
     );
-    state.runtime_http_registry = Some(registry);
+    state.runtime_endpoints = Some(
+        acowork_gateway::service::runtime_endpoint::new_runtime_endpoint_service(registry),
+    );
     (state, dir)
 }
 
