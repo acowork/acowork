@@ -24,6 +24,7 @@ import * as pmApi from "../../lib/pm-api";
 import { showToast } from "../../components/common/ToastProvider";
 import { log } from "../../lib/logger";
 import { todoTaskKind } from "../../lib/pm-my-todo";
+import { usePmApprovalStore } from "./approvalStore";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
 
 /** 看板树节点：任务 + 其直接子任务列表 */
@@ -287,6 +288,11 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
           t.id === taskId ? { ...t, ...updated, status: updated.status } : t,
         );
         set({ tasks: next, updatedAt: Date.now() });
+        // 审批有三扇门（看板卡片 / 任务弹窗 / dashboard 卡片），它们看的
+        // 是同一份「待我审批」清单。服务端一接受就从那份清单里划掉，dashboard
+        // 的审批卡与侧栏红点立刻跟上 —— 否则看板批完了，dashboard 还挂着
+        // 同一张卡，要等下一次取数才消失。
+        usePmApprovalStore.getState().drop(taskId);
         showToast({ type: "success", message: approved ? "已批准" : "已拒绝" });
         return true;
       } catch (e) {

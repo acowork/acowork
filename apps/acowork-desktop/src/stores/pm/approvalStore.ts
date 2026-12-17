@@ -33,6 +33,18 @@ interface PmApprovalState {
   updatedAt: number | null;
   load: (reviewerId: string, opts?: { silent?: boolean }) => Promise<void>;
   review: (taskId: string, approved: boolean, comment?: string) => Promise<boolean>;
+  /**
+   * 划掉一张待审卡 —— **任何**一扇审批门在服务端接受之后都要调用它。
+   *
+   * 走这扇门而不是各自改各自的列表：三扇门看的本来就是同一份清单，谁
+   * 忘了同步，谁的界面上就留下一张已经批过的卡（以前就是这样：看板批完，
+   * dashboard 与侧栏红点要等下一次取数才消失）。
+   *
+   * 它只管**这张卡从清单里消失**。「有人批完了」这个广播不归它管 ——
+   * 那条门铃挂在 `pmApi.reviewTask` 上（见 `pm-api.ts`）：以后再多一个
+   * 审批入口，只要走那个 API 函数就会被听见，不必记得来调这里。
+   */
+  drop: (taskId: string) => void;
   clear: () => void;
 }
 
@@ -96,10 +108,7 @@ export const usePmApprovalStore = create<PmApprovalState>((set, get) => ({
   review: async (taskId, approved, comment) => {
     try {
       await pmApi.reviewTask(taskId, approved, comment);
-      set((s) => ({
-        approvals: s.approvals.filter((t) => t.id !== taskId),
-        updatedAt: Date.now(),
-      }));
+      get().drop(taskId);
       showToast({
         type: "success",
         message: approved ? i18n.t("pm.approvalApproved") : i18n.t("pm.approvalRejected"),
@@ -111,6 +120,18 @@ export const usePmApprovalStore = create<PmApprovalState>((set, get) => ({
       return false;
     }
   },
+
+  /**
+   * 划掉一张待审卡。
+   *
+   * `updatedAt` 一起推进：在途的取数回来时若发现清单已经更新过，就丢掉
+   * 那份旧快照 —— 否则一次审批会被紧接着落地的一次取数「复活」。
+   */
+  drop: (taskId) =>
+    set((s) => ({
+      approvals: s.approvals.filter((t) => t.id !== taskId),
+      updatedAt: Date.now(),
+    })),
 
   clear: () => set({ approvals: [], reviewerId: null, loading: false, error: null, updatedAt: null }),
 }));

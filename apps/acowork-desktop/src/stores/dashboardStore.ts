@@ -45,6 +45,8 @@ import type {
 } from "../lib/pm-types";
 import { fetchAgentTokenStats } from "../lib/tokenStats";
 import { fetchAgentWorkingStats } from "../lib/workingStats";
+import { mergeIfChanged } from "../lib/identityPatch";
+import { PM_TASKS_REVIEWED } from "../lib/pm-events";
 import { usePmApprovalStore } from "./pm/approvalStore";
 
 /** 每一份来源的复用窗口（ms）。 */
@@ -142,6 +144,11 @@ const containerKeyInFlight: Record<PmContainerGroup, string> = {
   workflows: "",
 };
 const inflight = new Map<string, Promise<void>>();
+/**
+ * 上一次取数用的 actor —— 审批之后要按同一个人重拉统计与待办。
+ * 记在模块级：它是"谁在看"的身份，不是渲染状态。
+ */
+let lastActorId = "";
 
 function isFresh(at: number | undefined, ttl: number, options?: LoadOptions): boolean {
   if (options?.force) return false;
@@ -184,6 +191,7 @@ export const useDashboardStore = create<DashboardState>((set) => ({
    * 直接依赖那个 store。
    */
   loadApprovals: async (actorId, options) => {
+    lastActorId = actorId;
     if (isFresh(updatedAt.approvals, TTL.approvals, options)) return;
     return single("approvals", async () => {
       set((state) => ({ approvals: refreshing(state.approvals) }));
@@ -216,6 +224,7 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   },
 
   loadMyTasks: async (actorId, options) => {
+    lastActorId = actorId;
     if (isFresh(updatedAt.myTasks, TTL.myTasks, options)) return;
     return single("myTasks", async () => {
       set((state) => ({ myTasks: refreshing(state.myTasks) }));
@@ -404,23 +413,16 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   },
 
   review: async (taskId, approved, comment) => {
-    const ok = await usePmApprovalStore.getState().review(taskId, approved, comment);
-    if (!ok) return false;
-    // Drop from *this* projection by id. Copying approvalStore.approvals is
-    // racy: a silent loadApprovals that started before the click can finish
-    // after review and put the old snapshot back into approvalStore — then
-    // reading it here would resurrect the card until the next remount.
-    set((state) => {
-      const current = state.approvals.data ?? [];
-      return { approvals: okSource(current.filter((t) => t.id !== taskId)) };
-    });
-    // Refresh live cards / attention badges (submitted → done).
-    void useDashboardStore.getState().loadInProgress({ force: true });
-    return true;
+    // 唯一的动作门：服务端接受后 `approvalStore.drop` 划掉这张卡（dashboard
+    // 的审批卡与侧栏红点立刻跟上），「有人批完了」的门铃由 pm-api 广播，
+    // dashboard 靠它重拉被这次审批挪动的其它卡。
+    return usePmApprovalStore.getState().review(taskId, approved, comment);
   },
 
   reset: () => {
     for (const key of Object.keys(updatedAt) as SourceKey[]) delete updatedAt[key];
+    // 换人了：上一次那个 actor 的统计不能留着刷给下一个人。
+    lastActorId = "";
     for (const id of Object.keys(tokenUpdatedAt)) delete tokenUpdatedAt[id];
     for (const id of Object.keys(workedUpdatedAt)) delete workedUpdatedAt[id];
     for (const key of Object.keys(statsUpdatedAt)) delete statsUpdatedAt[key];
@@ -441,3 +443,61 @@ export const useDashboardStore = create<DashboardState>((set) => ({
     });
   },
 }));
+
+/**
+ * dashboard 的「待我审批」是 `approvalStore` 的投影 —— 任何一扇审批门（看板
+ * 卡片、任务弹窗、dashboard 自己的卡片）划掉一张卡，这里立刻跟上，不用等
+ * 下一次取数或切换界面。
+ */
+usePmApprovalStore.subscribe((state, prev) => {
+  if (state.approvals === prev.approvals) return;
+  const current = useDashboardStore.getState().approvals;
+  // 只在已经画过清单的时候投影：还没取过数（loading）或取数失败时，别用
+  // 一份可能不完整的清单盖掉「—」与重试按钮。
+  if (current.data === null) return;
+  // 内容没变就不换身份（AGENTS：identity-preserving store updates）——
+  // 否则每次重新取数都会让整张 dashboard 重画一遍。
+  useDashboardStore.setState((s) => {
+    const next = mergeIfChanged(s.approvals, { state: "ok", data: state.approvals });
+    return next === s.approvals ? s : { approvals: next };
+  });
+});
+
+/**
+ * 「有人批完了」→ 重拉被这次审批挪动的卡片：完成 / 提交统计、我的待办、
+ * 此刻在跑（工作流卡的「等你验收」红点）、容器本周的横截面。
+ *
+ * 门铃挂在 `pmApi.reviewTask` 上（见 `pm-api.ts`）—— 那是审批唯一的出口，
+ * 以后再多一个审批入口也会被听见，不必在这里登记。
+ *
+ * 批量批准会连着响很多次门铃，所以刷新是合并的：一次突发只重拉一轮，
+ * 而不是 N 张卡 × N 轮请求。
+ */
+const REVIEW_REFRESH_DELAY_MS = 250;
+let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleRefreshAfterReview(): void {
+  if (reviewRefreshTimer !== null) clearTimeout(reviewRefreshTimer);
+  reviewRefreshTimer = setTimeout(() => {
+    reviewRefreshTimer = null;
+    void refreshAfterReview();
+  }, REVIEW_REFRESH_DELAY_MS);
+}
+
+async function refreshAfterReview(): Promise<void> {
+  const store = useDashboardStore.getState();
+  const actor = lastActorId;
+  // 还没取过数（dashboard 没开过 / 已登出）：没有谁的数字要刷新。
+  if (!actor) return;
+  await Promise.all([
+    store.loadStats(actor, store.statsWindow, { force: true }),
+    store.loadMyTasks(actor, { force: true }),
+    store.loadInProgress({ force: true }),
+    // 容器横截面：审批把一张卡翻成 done，容器本周的完成数也跟着变。
+    store.loadContainerStats("projects", store.statsWindow, { force: true }),
+    store.loadContainerStats("workflows", store.statsWindow, { force: true }),
+  ]);
+}
+
+window.addEventListener(PM_TASKS_REVIEWED, scheduleRefreshAfterReview);
+

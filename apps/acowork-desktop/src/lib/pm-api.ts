@@ -7,6 +7,7 @@
  */
 
 import { getGatewayUrl } from "./config";
+import { PM_TASKS_REVIEWED } from "./pm-events";
 import type {
   AddProjectMemberInput,
   AddWorkflowMemberInput,
@@ -299,10 +300,15 @@ export function reparentTask(tid: string, newParent: string | null) {
 }
 
 /**
- * 「有人批完了」的门铃（window 事件）。红点类计数（标题栏胶囊、panels dialog
- * 的 Tasks 行）自己取数，靠它知道该重读了 —— 审批不产生聊天门铃。
+ * 「有人批完了」的门铃（window 事件）。谁批完谁广播，听众自己决定要重读什么：
+ * 红点类计数（标题栏胶囊、panels dialog 的 Tasks 行）自己取数，靠它知道该
+ * 重读了；dashboard 的 store 也听它，重拉被这次审批挪动的卡片（完成数、
+ * 我的待办、工作流红点）。审批不产生聊天门铃。
+ *
+ * 名字住在 `pm-events.ts`（store 层也要挂监听，见那里的理由）；这里转出，
+ * 保持「审批的门铃跟着审批的 API 走」这句话在这一层可读。
  */
-export const PM_TASKS_REVIEWED = "acowork:pm-tasks-reviewed";
+export { PM_TASKS_REVIEWED };
 
 /**
  * 人类审核（submitted → done / rejected）；comment 为拒绝理由（可选）。
