@@ -267,6 +267,66 @@ run_runtime_layer_redline() {
         echo "$protocol_violations"
         exit 1
     fi
+
+    # --- Domain-internal direction (memo M-2) ---
+    # Directory layout is only a visual boundary unless CI freezes the
+    # edges the reorg intentionally cut. conversation (JSONL / rounds) and
+    # dispatch (inbound MQTT/control consumption) must stay one-way
+    # separated — a mutual import would recreate the pre-layout tangle.
+    local domain_root="acowork-runtime/src/middleware/domain"
+    if [ -d "$domain_root/conversation" ] && [ -d "$domain_root/dispatch" ]; then
+        local conv_dispatch
+        conv_dispatch=$(grep -rnE "crate::middleware::domain::dispatch\b" \
+            "$domain_root/conversation" --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -v ":[0-9]*:[[:space:]]*/[/*]" || true)
+        if [ -n "$conv_dispatch" ]; then
+            echo "ERROR: domain::conversation must not import domain::dispatch (M-2)"
+            echo "$conv_dispatch"
+            exit 1
+        fi
+        local dispatch_conv
+        dispatch_conv=$(grep -rnE "crate::middleware::domain::conversation\b" \
+            "$domain_root/dispatch" --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -v ":[0-9]*:[[:space:]]*/[/*]" || true)
+        if [ -n "$dispatch_conv" ]; then
+            echo "ERROR: domain::dispatch must not import domain::conversation (M-2)"
+            echo "$dispatch_conv"
+            exit 1
+        fi
+    fi
+
+    # --- design 28 §5.3 / memo M-3 ---
+    # Runtime search (analyzer/policy) and acowork-memory are siblings that
+    # share only acowork-core::retrieval. A crate edge either way is banned.
+    # Doc comments may spell the crate as `acowork-memory` (hyphen); the
+    # Rust path is `acowork_memory` — match the underscore form only.
+    if [ -d "$domain_root/search" ]; then
+        local search_memory
+        search_memory=$(grep -rnE "\bacowork_memory\b" \
+            "$domain_root/search" --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -v ":[0-9]*:[[:space:]]*/[/*]" || true)
+        if [ -n "$search_memory" ]; then
+            echo "ERROR: domain::search must not import acowork_memory (design 28 §5.3 / M-3)"
+            echo "$search_memory"
+            exit 1
+        fi
+    fi
+    if [ -d acowork-memory/src ]; then
+        local memory_search
+        memory_search=$(grep -rnE "\bacowork_runtime::" \
+            acowork-memory/src --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -v ":[0-9]*:[[:space:]]*/[/*]" || true)
+        if [ -n "$memory_search" ]; then
+            echo "ERROR: acowork-memory must not import acowork_runtime (design 28 §5.3 / M-3)"
+            echo "$memory_search"
+            exit 1
+        fi
+    fi
+
     echo "acowork-runtime layer red lines: OK"
 }
 
@@ -466,7 +526,7 @@ run_gateway_fs_redline() {
 
 # ADR-024 / session-listing cache: the on-disk meta layout
 # (`conversations/meta/{session_id}.json`) has exactly one owner —
-# core/acowork-runtime/src/middleware/domain/conversation.rs — because session listings are
+# core/acowork-runtime/src/middleware/domain/conversation/mod.rs — because session listings are
 # served from an in-memory cache kept in sync by `write_session_meta` and
 # `remove_session_meta`. A new place that builds or mutates a meta path can
 # silently desync that cache: list a session whose file is gone, or hide one
@@ -491,7 +551,7 @@ run_meta_layout_redline() {
     local hits
     hits=$(grep -rnE 'join\("meta"\)|META_DIR' --include='*.rs' "$root" \
         | grep -vE '/target/' \
-        | grep -vE "^$root/acowork-runtime/src/middleware/domain/conversation\.rs:" \
+        | grep -vE "^$root/acowork-runtime/src/middleware/domain/conversation/mod\.rs:" \
         || true)
 
     local failed=0 rel count ceiling files f
@@ -512,9 +572,9 @@ run_meta_layout_redline() {
 
     if [ "$failed" -ne 0 ]; then
         echo ""
-        echo "Meta files must be written and removed through conversation.rs, or the"
+        echo "Meta files must be written and removed through conversation/mod.rs, or the"
         echo "cached session listing goes stale:"
-        echo "  core/acowork-runtime/src/middleware/domain/conversation.rs  ->  write_session_meta / remove_session_meta"
+        echo "  core/acowork-runtime/src/middleware/domain/conversation/mod.rs  ->  write_session_meta / remove_session_meta"
         exit 1
     fi
     echo "Session meta layout red line: OK"
@@ -562,7 +622,7 @@ run_session_full_read_redline() {
     local failed=0
     local files=(
         "acowork-user/src/chat_sessions.rs"
-        "acowork-runtime/src/middleware/domain/conversation.rs"
+        "acowork-runtime/src/middleware/domain/conversation/mod.rs"
     )
     local rel offenders
     for rel in "${files[@]}"; do
