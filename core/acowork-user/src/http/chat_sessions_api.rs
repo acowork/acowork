@@ -185,6 +185,15 @@ pub fn chat_session_routes() -> Router<AppState> {
             "/internal/chat-sessions/group/deleted",
             post(system_mark_project_deleted),
         )
+        // §4.4 derived instead of remembered: PM's startup backfill hands over
+        // every container id it still has, and every project channel outside
+        // that set gets its delete stamp. This is the repair path for a stamp
+        // whose push never landed (PM's retry window is minutes long, a PM
+        // store restored from a backup loses the push entirely).
+        .route(
+            "/internal/chat-sessions/group/reconcile",
+            post(system_reconcile_groups),
+        )
         .route("/internal/chat-sessions/repo", post(system_set_repo))
         // Design 27 §8.2/§8.3: the Gateway's scope-injection read (session
         // ids for a participant) and the participant-relation mutations
@@ -1696,6 +1705,68 @@ async fn system_mark_project_deleted(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SystemReconcileGroupsRequest {
+    /// Ids of every container (`p-…` / `w-…`) PM still has, archived ones
+    /// included — an archived container's channel is deletable, so it is not
+    /// part of the live set [`chat_sessions::stamp_groups_without_container`]
+    /// compares against. See the handler for why it arrives as a list.
+    #[serde(default)]
+    pub live: Vec<String>,
+}
+
+/// `POST /internal/chat-sessions/group/reconcile` — the derived half of
+/// [`system_mark_project_deleted`].
+///
+/// PM owns the container tree and this process owns the chat rows, so the
+/// "project is gone" fact can only ever travel between them as a push — and a
+/// push can be lost. PM's startup backfill knows every container it still
+/// has, so it hands that set over on every start and every project channel
+/// outside it gets its delete stamp. Nothing else in the deployment can
+/// notice an orphan: the delete gate is identity-blind, so a channel whose
+/// stamp never arrived is undeletable by every account, admins included.
+///
+/// Returns the ids of the sessions this stamped, so the caller sees progress
+/// and the humans get a doorbell (the panel's delete button appears without a
+/// reload).
+///
+/// An empty `live` list is refused rather than honoured: PM answering "I have
+/// no containers" would otherwise stamp every project channel in the
+/// deployment — a loss of one process must not turn into a loss of every
+/// chat's deletability.
+async fn system_reconcile_groups(
+    State(state): State<AppState>,
+    Json(req): Json<SystemReconcileGroupsRequest>,
+) -> Result<Json<Vec<String>>, ApiError> {
+    let live: std::collections::HashSet<String> = req
+        .live
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect();
+    if live.is_empty() {
+        return Err(ApiError::unprocessable_entity(
+            "the live container set must not be empty",
+        ));
+    }
+    let dir = data_dir_any(&state).await;
+    let stamped =
+        offload(move || Ok(chat_sessions::stamp_groups_without_container(&dir, &live, now_unix())))
+            .await?;
+    for s in &stamped {
+        for p in s
+            .participants
+            .iter()
+            .filter(|p| p.identity != Some(ParticipantIdentity::Agent))
+        {
+            crate::mqtt_publisher::notify_chat_changed(&p.id);
+        }
+    }
+    Ok(Json(
+        stamped.into_iter().map(|s| s.session_id).collect::<Vec<_>>(),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct SystemRepoRequest {
     pub session_id: String,
     /// `None` / absent clears the binding.
@@ -2591,6 +2662,85 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// `POST /internal/chat-sessions/group/reconcile` — the repair path for a
+    /// `project_deleted_at` whose push never landed: PM states the containers
+    /// it still has, every other project channel is stamped and reported.
+    #[tokio::test]
+    async fn internal_reconcile_stamps_the_groups_pm_no_longer_has() {
+        let dir = test_support::temp_dir("chatsessapi");
+        let app = router(&dir);
+        let admin = login(&app, "root", test_support::PWD).await;
+        let (alice, _alice_token) = make_user(&app, &admin, "alice").await;
+
+        let mut ids = Vec::new();
+        for (pid, title) in [("p-live", "live"), ("p-gone", "gone")] {
+            let resp = app
+                .clone()
+                .oneshot(req(
+                    "POST",
+                    "/internal/chat-sessions/group",
+                    Some(&format!(
+                        r#"{{"project_id":"{pid}","title":"{title}","participants":["{alice}"],"owner":"{alice}"}}"#
+                    )),
+                    None,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            ids.push(json(resp).await["session_id"].as_str().unwrap().to_string());
+        }
+
+        // An empty live set would stamp every project channel in the
+        // deployment — a PM with nothing to say must not be able to do that.
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/internal/chat-sessions/group/reconcile",
+                Some(r#"{"live":[]}"#),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // PM still has p-live only: p-gone's channel gets the stamp, and the
+        // response names it (that is what lets the caller report progress).
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/internal/chat-sessions/group/reconcile",
+                Some(r#"{"live":["p-live"]}"#),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let stamped: Vec<String> = json(resp)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(stamped, vec![ids[1].clone()]);
+
+        // Repeating the pass is a no-op — the stamp is already there.
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/internal/chat-sessions/group/reconcile",
+                Some(r#"{"live":["p-live"]}"#),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(json(resp).await.as_array().unwrap().is_empty());
     }
 
     #[tokio::test]

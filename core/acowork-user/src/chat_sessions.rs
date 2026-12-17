@@ -745,9 +745,13 @@ pub fn is_default_chat_md(content: &str) -> bool {
 /// [`transfer_owner`]) and a `project_group`'s backing PM project owner
 /// (pushed by PM through the ensure / sync routes, see [`create_session`] and
 /// [`sync_group`]) — so the project owner governs their channel's prompt
-/// exactly as they govern the project itself. The caller must already have
-/// cleared the participation check — a non-member gets the hidden 404, never
-/// this.
+/// exactly as they govern the project itself.
+///
+/// The caller must already have cleared the participation check — a
+/// non-member gets the hidden 404, never this. The one exception is
+/// [`delete_session`], where a `project_group`'s governor is let past that
+/// check: the roster it would be measured against is PM's, and PM may already
+/// have dropped the humans from it.
 pub fn can_govern_group(session: &ChatSession, who: &str, is_admin: bool) -> bool {
     is_admin || session.owner.as_deref() == Some(who)
 }
@@ -1486,12 +1490,24 @@ pub fn delete_session(
     let tlock = session_lock(&dir);
     let _g = lock(&tlock);
     let session = load(data_dir, session_id)?;
-    if !session.participants.iter().any(|p| p.id == caller) {
+    let governs = can_govern_group(&session, caller, is_admin);
+    let is_member = session.participants.iter().any(|p| p.id == caller);
+    // Governance clears the participation precondition for a **project**
+    // channel only, and only for its governor: that roster is a projection of
+    // PM's member list (pushed by [`sync_group`]), so the project's owner — or
+    // an admin, whom ADR-076 already lets *read* every project group
+    // (`GET /api/chat-sessions`) — can be missing from it while still being
+    // the one party entitled to delete the channel. Without this the channel
+    // of a project that was deleted after its humans left is deletable by
+    // nobody, and the refusal is the hidden 404 — indistinguishable from a
+    // wrong id, which is what made it unfixable from the UI.
+    let governs_project_group = session.kind == SessionKind::ProjectGroup && governs;
+    if !is_member && !governs_project_group {
         // Hidden 404, same rule as the read paths (§5.3): a non-member
         // must not learn the session exists.
         return Err("chat session not found".to_string());
     }
-    if session.kind.is_group() && !can_govern_group(&session, caller, is_admin) {
+    if session.kind.is_group() && !governs {
         return Err("not_authorized".to_string());
     }
     if session.project_id.is_some() && session.project_deleted_at.is_none() {
@@ -3237,7 +3253,15 @@ pub fn sync_group(
     // `editable: false` on their own group prompt.
     let owner_changed = set_owner_if_changed(&mut s, owner);
     let title_changed = set_title_if_changed(&mut s, title);
-    if roster_changed || responder_cleared || owner_changed || title_changed {
+    // PM only ever pushes a container that is *alive*: `ensure_group` /
+    // `sync_group` are the live-container paths, an archived one travels on
+    // `mark_project_deleted` instead. So this push is proof the delete stamp
+    // is stale — the project was un-archived, or the startup reconcile
+    // ([`stamp_groups_without_container`]) stamped a group whose container PM
+    // in fact still has. Clearing it here is what keeps `project_deleted_at`
+    // an answer about *now* instead of about the day the project died.
+    let revived = s.project_deleted_at.take().is_some();
+    if roster_changed || responder_cleared || owner_changed || title_changed || revived {
         save(&dir, &s)?;
         if roster_changed {
             reindex(data_dir, &s.session_id, Some(&before), &s.participants)?;
@@ -3264,6 +3288,66 @@ pub fn sync_group(
         }
     }
     Ok(s)
+}
+
+/// Stamp every project channel whose container is not in `live` (design 27
+/// §4.4) — the derived half of [`mark_project_deleted`].
+///
+/// `project_deleted_at` is what makes a project channel deletable, and the
+/// chat domain cannot see PM's tree, so the fact has always arrived by push.
+/// A push is best-effort by nature: a Gateway that is down for longer than
+/// PM's retry window, or a PM store restored from a backup, leaves a channel
+/// whose delete is refused by everyone, forever — the delete gate is
+/// identity-blind (`delete_session`), so not even an admin can clear it.
+///
+/// PM's startup backfill does know every container it still has, so it hands
+/// that id set over and everything outside it gets its stamp: the same fact,
+/// derived instead of remembered. Already-stamped rows and `user_group`
+/// sessions are left alone; returns the rows this stamped so the caller can
+/// doorbell their humans.
+///
+/// A container that is merely *archived* counts as gone — PM keeps the row
+/// for reference, but its channel is the members' to delete.
+pub fn stamp_groups_without_container(
+    data_dir: &Path,
+    live: &HashSet<String>,
+    now: i64,
+) -> Vec<ChatSession> {
+    let mut stamped = Vec::new();
+    for group in list_project_groups(data_dir) {
+        let Some(project_id) = group.project_id.as_deref() else {
+            continue;
+        };
+        if live.contains(project_id) || group.project_deleted_at.is_some() {
+            continue;
+        }
+        // Same per-session lock the delete holds: a stamp landing next to a
+        // concurrent `append_message` must not be overwritten by it, and the
+        // re-check under the lock covers the row that was stamped between
+        // `list_project_groups` and here.
+        let dir = session_dir(data_dir, &group.session_id);
+        let tlock = session_lock(&dir);
+        let _g = lock(&tlock);
+        let Ok(mut s) = load(data_dir, &group.session_id) else {
+            continue;
+        };
+        if s.project_deleted_at.is_some() {
+            continue;
+        }
+        s.project_deleted_at = Some(now);
+        match save(&dir, &s) {
+            Ok(()) => stamped.push(s),
+            // One unwritable row must not stop the pass: the rest of the
+            // orphans still get their stamp, and the next start retries.
+            Err(e) => tracing::warn!(
+                session_id = %s.session_id,
+                container_id = %project_id,
+                error = %e,
+                "could not stamp an orphaned project group"
+            ),
+        }
+    }
+    stamped
 }
 
 /// PM deleted (archived) a project: stamp its group chat so its owner may now
@@ -4501,6 +4585,240 @@ mod tests {
             list_project_groups(&dir)
                 .iter()
                 .all(|g| g.session_id != group.session_id)
+        );
+    }
+
+    /// The other half of the delete gate: a `project_group`'s roster is PM's
+    /// projection of the project's members, so its **governor** (the project
+    /// owner, or an admin — ADR-076 lets an admin read every project group)
+    /// may be missing from it and still be the one party entitled to delete
+    /// the channel. That is the leftover state a project deleted after its
+    /// humans left lands in, and a local-mode `human` roster (which names no
+    /// account at all) lands in it too. Before this the refusal was the hidden
+    /// 404, so the channel was deletable by nobody while the desktop offered
+    /// the button to every governor — a button that could only ever 404.
+    ///
+    /// The exception is scoped: a `user_group` still needs membership, and a
+    /// non-governor non-member still gets the hidden 404.
+    #[test]
+    fn delete_project_group_governor_may_delete_without_being_a_member() {
+        let dir = temp_dir();
+        let agent = Participant::new("agent-1", ParticipantIdentity::Agent);
+        // The orphan shape: the roster holds the local-mode `human` id, which
+        // is nobody's account, and PM has already stamped the channel.
+        let orphan = create_session(
+            &dir,
+            SessionKind::ProjectGroup,
+            &[Participant::new("human", ParticipantIdentity::Agent)],
+            "smoke-pm",
+            Some("human"),
+            Some("p-smoke"),
+            400,
+        )
+        .expect("group");
+        mark_project_deleted(&dir, "p-smoke", 401).expect("stamp");
+
+        // A stranger learns nothing.
+        assert_eq!(
+            delete_session(&dir, &orphan.session_id, "someone", false).unwrap_err(),
+            "chat session not found"
+        );
+        // An admin — the governor the panel offers the button to — deletes it.
+        delete_session(&dir, &orphan.session_id, "ops", true).expect("admin deletes");
+        assert!(load(&dir, &orphan.session_id).is_err());
+
+        // Same for a project owner who is not on the roster: `owner` is what
+        // PM pushed, so membership is not what makes them the governor.
+        let owner_off_roster = create_session(
+            &dir,
+            SessionKind::ProjectGroup,
+            std::slice::from_ref(&agent),
+            "proj",
+            Some("u-owner"),
+            Some("p-owner"),
+            402,
+        )
+        .expect("group");
+        mark_project_deleted(&dir, "p-owner", 403).expect("stamp");
+        delete_session(&dir, &owner_off_roster.session_id, "u-owner", false)
+            .expect("owner deletes");
+
+        // The exception does not leak into the other group kind: a
+        // `user_group`'s owner who is not a member keeps getting the 404, and
+        // the row survives.
+        let user_group = create_session(
+            &dir,
+            SessionKind::UserGroup,
+            &[Participant::untyped("u2")],
+            "team",
+            Some("u-founder"),
+            None,
+            404,
+        )
+        .expect("group");
+        assert_eq!(
+            delete_session(&dir, &user_group.session_id, "u-founder", false).unwrap_err(),
+            "chat session not found"
+        );
+        assert!(load(&dir, &user_group.session_id).is_ok());
+
+        // A member who does not govern is still refused (403): the exception
+        // is about membership, not about governance.
+        let member_only = create_session(
+            &dir,
+            SessionKind::ProjectGroup,
+            &[Participant::untyped("u-member")],
+            "proj2",
+            Some("u-owner"),
+            Some("p-member"),
+            405,
+        )
+        .expect("group");
+        mark_project_deleted(&dir, "p-member", 406).expect("stamp");
+        assert_eq!(
+            delete_session(&dir, &member_only.session_id, "u-member", false).unwrap_err(),
+            "not_authorized"
+        );
+        assert!(load(&dir, &member_only.session_id).is_ok());
+    }
+
+    /// The stamp's repair path: PM's startup backfill states which containers
+    /// it still has, and every project channel outside that set is stamped.
+    /// This is what rescues a channel whose `mark_project_deleted` push never
+    /// landed — the delete gate is identity-blind, so such a channel is
+    /// undeletable by every account, admins included, until something derives
+    /// the stamp for it.
+    #[test]
+    fn stamp_groups_without_container_stamps_only_the_orphans() {
+        let dir = temp_dir();
+        let human = Participant::new("u-owner", ParticipantIdentity::Human);
+        let live = create_session(
+            &dir,
+            SessionKind::ProjectGroup,
+            std::slice::from_ref(&human),
+            "live",
+            Some("u-owner"),
+            Some("p-live"),
+            500,
+        )
+        .expect("group");
+        let orphan = create_session(
+            &dir,
+            SessionKind::ProjectGroup,
+            std::slice::from_ref(&human),
+            "orphan",
+            Some("u-owner"),
+            Some("p-gone"),
+            501,
+        )
+        .expect("group");
+        // A channel PM already stamped keeps its original stamp: the reconcile
+        // never rewrites one, and never clears one either — a container that
+        // comes back is `sync_group`'s business.
+        let already = create_session(
+            &dir,
+            SessionKind::ProjectGroup,
+            std::slice::from_ref(&human),
+            "already",
+            Some("u-owner"),
+            Some("p-archived"),
+            502,
+        )
+        .expect("group");
+        mark_project_deleted(&dir, "p-archived", 503).expect("stamp");
+        // A `user_group` has no container and must never be touched.
+        let user_group = create_session(
+            &dir,
+            SessionKind::UserGroup,
+            std::slice::from_ref(&human),
+            "team",
+            Some("u-owner"),
+            None,
+            504,
+        )
+        .expect("group");
+
+        let live_ids: HashSet<String> = ["p-live".to_string()].into_iter().collect();
+        let stamped = stamp_groups_without_container(&dir, &live_ids, 505);
+        assert_eq!(
+            stamped
+                .iter()
+                .map(|s| s.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![orphan.session_id.as_str()],
+            "only the channel outside the live set is stamped"
+        );
+        assert_eq!(
+            load(&dir, &orphan.session_id)
+                .expect("orphan")
+                .project_deleted_at,
+            Some(505)
+        );
+        assert_eq!(
+            load(&dir, &live.session_id).expect("live").project_deleted_at,
+            None,
+            "a live container's channel stays undeletable"
+        );
+        assert_eq!(
+            load(&dir, &already.session_id)
+                .expect("already")
+                .project_deleted_at,
+            Some(503),
+            "an existing stamp is not churned"
+        );
+        assert_eq!(
+            load(&dir, &user_group.session_id)
+                .expect("user group")
+                .project_deleted_at,
+            None
+        );
+
+        // Idempotent: a second pass has nothing left to do.
+        assert!(stamp_groups_without_container(&dir, &live_ids, 506).is_empty());
+    }
+
+    /// A push means "the container is alive": `ensure_group` / `sync_group`
+    /// only ever run for live containers, so a roster sync is also what
+    /// revokes a stale delete stamp (an un-archived project, or a group the
+    /// startup reconcile stamped while PM still had the container).
+    #[test]
+    fn sync_group_clears_a_stale_delete_stamp() {
+        let dir = temp_dir();
+        let roster = [
+            Participant::new("u-owner", ParticipantIdentity::Human),
+            Participant::new("agent-1", ParticipantIdentity::Agent),
+        ];
+        let group = create_session(
+            &dir,
+            SessionKind::ProjectGroup,
+            &roster,
+            "proj",
+            Some("u-owner"),
+            Some("p-77"),
+            600,
+        )
+        .expect("group");
+        mark_project_deleted(&dir, "p-77", 601).expect("stamp");
+        assert_eq!(
+            load(&dir, &group.session_id)
+                .expect("row")
+                .project_deleted_at,
+            Some(601)
+        );
+
+        // An identical roster push (nothing else changed) is still enough:
+        // the point is that PM spoke about this container at all.
+        let synced =
+            sync_group(&dir, "p-77", &roster, "proj", Some("u-owner"), 602).expect("sync");
+        assert_eq!(
+            synced.project_deleted_at, None,
+            "a live push revokes the stamp"
+        );
+        assert_eq!(
+            load(&dir, &group.session_id)
+                .expect("row")
+                .project_deleted_at,
+            None
         );
     }
 
