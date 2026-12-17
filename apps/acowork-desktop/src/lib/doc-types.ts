@@ -121,6 +121,13 @@ export interface DirMeta {
    * 渲染时优先用它。**不要**把 i18n 结果写进这里。
    */
   display_name?: string | null;
+  /**
+   * 「我的文档」别名标记：只有前端 `myDocsRootEntry` 在根层合成的副本为 true。
+   * 同一个 `dir_id` 在 `Documents` 容器里还有一份**真实**的个人目录（admin
+   * 视图里两者同时存在），两边 `kind` 都是 `user_home` —— 只有这一位能把
+   * 「我的文档」和「某个账号的个人目录」分开。服务端恒不返回该字段。
+   */
+  mine?: boolean;
 }
 
 /**

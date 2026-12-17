@@ -26,6 +26,7 @@ import {
     projectRootEntries,
     workflowRootEntries,
     realPathOf,
+    withUserHomeNames,
 } from "./userDocs";
 
 const home: DirMeta = {
@@ -185,6 +186,33 @@ describe("mergeUserDocsIntoRoot", () => {
     });
 });
 
+describe("withUserHomeNames", () => {
+    const containerNode: DocTreeNode = {
+        dir_id: "dir-user-docs",
+        name: "Documents",
+        path: "Documents",
+        files: [],
+        dirs: [home, { ...home, dir_id: "dir-home-bob", name: "u-bob" }],
+    };
+
+    it("把个人目录的显示名换成账号名字，目录名（= 路径段）不动", () => {
+        const named = withUserHomeNames(containerNode, { "u-alice": "Alice" });
+        expect(named.dirs.map((d) => dirLabel(d, LABELS, "我的文档"))).toEqual(["Alice", "u-bob"]);
+        expect(named.dirs.map((d) => d.name)).toEqual(["u-alice", "u-bob"]);
+    });
+
+    it("查不到名字就原样返回（退回账号 id），且不产生新对象", () => {
+        expect(withUserHomeNames(containerNode, {})).toBe(containerNode);
+        const plain = rootNode([ownLibrary]);
+        expect(withUserHomeNames(plain, { "u-alice": "Alice" })).toBe(plain);
+    });
+
+    it("根层「我的文档」别名不被账号名字覆盖", () => {
+        const root = rootNode([myDocsRootEntry(view())!]);
+        expect(withUserHomeNames(root, { "u-alice": "Alice" })).toBe(root);
+    });
+});
+
 describe("realPathOf", () => {
     it("answers the真实 path for 我的文档, the tree path for everything else", () => {
         expect(realPathOf({ dir_id: home.dir_id }, view())).toBe("Documents/u-alice");
@@ -230,8 +258,16 @@ describe("projectRootEntries", () => {
         // 没有 labels 时退回路径段名（ASCII 常量）。
         expect(dirLabel(container)).toBe("Documents");
         // 个人根层必须跟注入的 mineLabel，不能吃烤死的中文名。
-        expect(dirLabel(home, LABELS, "My Documents")).toBe("My Documents");
-        expect(dirLabel(home, LABELS)).toBe(home.name);
+        const alias = myDocsRootEntry(view())!;
+        expect(dirLabel(alias, LABELS, "My Documents")).toBe("My Documents");
+        expect(dirLabel(alias, LABELS)).toBe(MY_DOCS_LABEL);
+    });
+
+    // 容器 `Documents` 下的 `u-alice` 也是 user_home，但那是别人的个人目录：
+    // 全都显示成「我的文档」的话 admin 视图里每一行都长一样。
+    it("dirLabel 不把容器里的个人目录叫成「我的文档」", () => {
+        expect(dirLabel(home, LABELS, "我的文档")).toBe("u-alice");
+        expect(dirLabel({ ...home, display_name: "Alice" }, LABELS, "我的文档")).toBe("Alice");
     });
 
     it("composes nothing for an admin (the container is already at root)", () => {

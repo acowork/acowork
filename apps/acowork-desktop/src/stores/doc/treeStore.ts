@@ -25,10 +25,14 @@ import type {
   UserDocsView,
 } from "../../lib/doc-types";
 import {
+  hasUserHomeDirs,
   mergeUserDocsIntoRoot,
   projectRootEntries,
+  withUserHomeNames,
   workflowRootEntries,
 } from "../../lib/userDocs";
+import { loadDirectory } from "../../lib/sessionInitiator";
+import { useAuthStore } from "../authStore";
 import { useDocEditorStore } from "./editorStore";
 import { useFileEditorStore } from "../fileEditorStore";
 
@@ -189,6 +193,27 @@ interface DocTreeState {
   reset: () => void;
 }
 
+/**
+ * `user_id → 账号名字` 表（账号目录 + 自己）。
+ *
+ * 账号目录 `GET /api/users/directory` 不含调用者自己，自己的名字取登录账号。
+ * 走 `loadDirectory()` 的进程级缓存（chat 侧同一份），所以展开一次
+ * `Documents` 只付一次网络；没有平台个人目录的层根本不会走到这里。
+ *
+ * ponytail: 名字随 directory 缓存活到本次进程结束，改账号显示名要重启才生效
+ * （与 chat 侧同一笔账）。真要即时，就挂到已有的刷新门铃上。
+ */
+async function userHomeNames(tree: DocTreeNode): Promise<Record<string, string>> {
+  if (!hasUserHomeDirs(tree)) return {};
+  const names: Record<string, string> = {};
+  const self = useAuthStore.getState().account;
+  if (self?.user_id) names[self.user_id] = self.display_name || self.username;
+  for (const u of await loadDirectory()) {
+    names[u.user_id] = u.display_name || u.username;
+  }
+  return names;
+}
+
 export const useDocTreeStore = create<DocTreeState>((set, get) => ({
   nodes: {},
   expanded: { [DOC_ROOT_DIR_ID]: true },
@@ -223,13 +248,16 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
         dirId,
         paged ? { offset: offset!, limit: limit! } : undefined,
       );
+      // `Documents/<user_id>` 这类平台个人目录：目录名是账号 id（路径要可推导），
+      // 人能看懂的是人的名字。只在真有这类目录时才查一次花名册。
+      const named = withUserHomeNames(fetched, await userHomeNames(fetched));
       set((s) => ({
         nodes: {
           ...s.nodes,
           // 根节点叠加 `我的文档`（渲染层别名，dir_id 不变）；非根节点原样
           // 返回同一个对象，memo 消费方不会因无关字段变化重渲染。
           [dirId]: mergeUserDocsIntoRoot(
-            fetched,
+            named,
             s.userDocs,
             DOC_ROOT_DIR_ID,
             s.projectRootDirs,
