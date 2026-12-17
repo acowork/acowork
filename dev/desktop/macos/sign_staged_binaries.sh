@@ -15,17 +15,38 @@
 # runs after build.rs stages the binaries into src-tauri/bin and before the
 # bundler copies them, which is the only window where signing sticks. The
 # signature lives in the Mach-O file, so the copy carries it into the bundle.
+#
+# Tauri imports APPLE_CERTIFICATE into its own keychain only after the bundle
+# exists, so at hook time codesign answers "no identity found". The certificate
+# is imported here too, into a throwaway keychain — the same sequence
+# tauri-bundler does, for the same reason.
 set -euo pipefail
 
 [ "$(uname -s)" = "Darwin" ] || exit 0
 
-if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-    echo "sign_staged_binaries: APPLE_SIGNING_IDENTITY unset — leaving bin/ unsigned"
+if [ -z "${APPLE_SIGNING_IDENTITY:-}" ] || [ -z "${APPLE_CERTIFICATE:-}" ]; then
+    echo "sign_staged_binaries: no signing identity/certificate — leaving bin/ unsigned"
     exit 0
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$SCRIPT_DIR/../../../apps/acowork-desktop/src-tauri/bin"
+
+KEYCHAIN_PATH="${RUNNER_TEMP:-/tmp}/acowork-hook.keychain-db"
+KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+P12_PATH="$(mktemp "${RUNNER_TEMP:-/tmp}/acowork-cert.XXXXXX.p12")"
+
+printf '%s' "$APPLE_CERTIFICATE" | tr -d '\n\r' | base64 -D -o "$P12_PATH"
+security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+security import "$P12_PATH" -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+    -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+security list-keychains -d user -s "$KEYCHAIN_PATH" \
+    $(security list-keychains -d user | tr -d '"')
+rm -f "$P12_PATH"
 
 signed=0
 for f in "$BIN_DIR"/*; do
