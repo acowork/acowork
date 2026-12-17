@@ -28,8 +28,10 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
+import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { useAuthStore } from "../../stores/authStore";
 import { useLayoutStore } from "../../stores/layoutStore";
+import { goDocHomeInDocsView } from "../../lib/docOpen";
 import { interactiveHover } from "../../lib/ui-styles";
 import { usePendingReviewCount } from "./usePendingReviewCount";
 import { AgentAvatar } from "../common/AgentAvatar";
@@ -107,6 +109,11 @@ export function TopContextCapsule({ view }: { view: NavView }) {
       : null,
   );
   const pane = usePmWorkflowStore((s) => s.activePane);
+  const selectWorkflow = usePmWorkflowStore((s) => s.selectWorkflow);
+  const selectProject = usePmProjectStore((s) => s.selectProject);
+  const requestNavView = useLayoutStore((s) => s.requestNavView);
+  const requestExtensionsHome = useLayoutStore((s) => s.requestExtensionsHome);
+  const setHostedAppId = useLayoutStore((s) => s.setHostedAppId);
   const setPanelsDialogOpen = useLayoutStore((s) => s.setPanelsDialogOpen);
   const setActivePanelTab = useLayoutStore((s) => s.setActivePanelTab);
   const gridOpen = useLayoutStore((s) => s.chatGridOpen);
@@ -115,8 +122,19 @@ export function TopContextCapsule({ view }: { view: NavView }) {
     view === "chat" ? selectedAgentId : null,
   );
 
+  /** Apps home = the card shelves (no card detail, no focused hosted app). */
+  const goAppsHome = () => {
+    setHostedAppId(null);
+    requestExtensionsHome();
+    requestNavView("extensions");
+  };
+
   // ── A section (Projects / Workflows / Docs / Apps) ──
   // `projects` and `workflows` share one NavView; the pane tells them apart.
+  //
+  // The section capsule is a HOME button: on a secondary page (a project, a
+  // workflow, an open doc, an app detail) it takes the reader back to that
+  // section's card list. Before it only named the section.
   if (view === "projects") {
     // 工作台是一页三张卡片，不是某个容器 —— 顶栏胶囊跟着它走时不能再显示
     // 「项目」，否则标题说的是一件事、页面是另一件。
@@ -131,28 +149,43 @@ export function TopContextCapsule({ view }: { view: NavView }) {
     const isWorkflow = pane === "workflows";
     const Icon = isWorkflow ? Workflow : FolderKanban;
     return (
-      <div data-testid="top-context-capsule" className={`${CAPSULE_CN} gap-2 px-3`}>
+      <button
+        type="button"
+        data-testid="top-context-capsule"
+        onClick={() => (isWorkflow ? selectWorkflow(null) : selectProject(null))}
+        className={`${CAPSULE_CN} pointer-events-auto cursor-pointer gap-2 px-3 transition-colors ${interactiveHover}`}
+      >
         <Icon className="h-4.5 w-4.5 shrink-0" aria-hidden />
         <span className="min-w-0 truncate">
           {isWorkflow ? t("pm.workflows") : t("navBar.projects")}
         </span>
-      </div>
+      </button>
     );
   }
   if (view === "docs") {
     return (
-      <div data-testid="top-context-capsule" className={`${CAPSULE_CN} gap-2 px-3`}>
+      <button
+        type="button"
+        data-testid="top-context-capsule"
+        onClick={() => goDocHomeInDocsView()}
+        className={`${CAPSULE_CN} pointer-events-auto cursor-pointer gap-2 px-3 transition-colors ${interactiveHover}`}
+      >
         <FileText className="h-4.5 w-4.5 shrink-0" aria-hidden />
         <span className="min-w-0 truncate">{t("navBar.docs")}</span>
-      </div>
+      </button>
     );
   }
   if (view === "extensions" || view === "app") {
     return (
-      <div data-testid="top-context-capsule" className={`${CAPSULE_CN} gap-2 px-3`}>
+      <button
+        type="button"
+        data-testid="top-context-capsule"
+        onClick={goAppsHome}
+        className={`${CAPSULE_CN} pointer-events-auto cursor-pointer gap-2 px-3 transition-colors ${interactiveHover}`}
+      >
         <AppWindow className="h-4.5 w-4.5 shrink-0" aria-hidden />
         <span className="min-w-0 truncate">{t("navBar.extensions")}</span>
-      </div>
+      </button>
     );
   }
   if (view !== "chat") return null;

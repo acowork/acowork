@@ -149,6 +149,9 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
     const [busy, setBusy] = useState(false);
     const bumpHostedAppsEpoch = useLayoutStore((s) => s.bumpHostedAppsEpoch);
     const hostedAppsEpoch = useLayoutStore((s) => s.hostedAppsEpoch);
+    // 顶栏「Apps」胶囊 → 回到卡片列表（详情页的选中项住在本视图的局部 state，
+    // 所以请求走 layoutStore 的 seq 合同）。
+    const extensionsHomeSeq = useLayoutStore((s) => s.extensionsHomeRequestSeq);
     const dockedAppIds = useLayoutStore((s) => s.dockedAppIds);
     const setAppDocked = useLayoutStore((s) => s.setAppDocked);
     const [actionError, setActionError] = useState<string | null>(null);
@@ -288,6 +291,11 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
             return mergeGalleryCards([...byId.values()], apps, platformToken);
         });
     }, [apps, gatewayMode, platformToken]);
+
+    // 顶栏「Apps」胶囊 → 收起详情，回到卡片列表。
+    useEffect(() => {
+        if (extensionsHomeSeq > 0) setSelectedId(null);
+    }, [extensionsHomeSeq]);
 
     useEffect(() => {
         if (!selectedId) {

@@ -186,6 +186,15 @@ interface LayoutState {
     requestNavView: (view: NavView) => void;
 
     /**
+     * Request: go back to the Apps home shelves (clear the selected card).
+     *
+     * `ExtensionsView` owns the selected card in local state, so the request
+     * travels through the same consume-once seq contract as `navViewRequestSeq`.
+     */
+    extensionsHomeRequestSeq: number;
+    requestExtensionsHome: () => void;
+
+    /**
      * Focused hosted-app id (ADR-116 left-nav user canvas). Stays set when the
      * user leaves to chat/settings/etc. so the keep-alive session can resume;
      * only `quitHostedApp` (or LRU eviction) clears the iframe.
@@ -559,6 +568,10 @@ export const useLayoutStore = create<LayoutState>((set) => ({
             navViewRequest: view,
             navViewRequestSeq: state.navViewRequestSeq + 1,
         })),
+
+    extensionsHomeRequestSeq: 0,
+    requestExtensionsHome: () =>
+        set((state) => ({ extensionsHomeRequestSeq: state.extensionsHomeRequestSeq + 1 })),
 
     hostedAppId: null,
     setHostedAppId: (id) => set({ hostedAppId: id }),

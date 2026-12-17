@@ -15,6 +15,8 @@ import { TopContextCapsule } from "./TopContextCapsule";
 import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
+import { usePmProjectStore } from "../../stores/pm/projectStore";
+import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useAuthStore } from "../../stores/authStore";
 import { useLayoutStore } from "../../stores/layoutStore";
 import * as pmApi from "../../lib/pm-api";
@@ -191,6 +193,40 @@ describe("TopContextCapsule", () => {
 
     render(<TopContextCapsule view="extensions" />);
     expect(capsule().textContent).toContain("Apps");
+  });
+
+  it("goes back to the project card list from a project page", () => {
+    usePmProjectStore.setState({ selected: { id: "p1" } as never });
+    render(<TopContextCapsule view="projects" />);
+    fireEvent.click(capsule());
+    expect(usePmProjectStore.getState().selected).toBeNull();
+  });
+
+  it("goes back to the workflow card list from a workflow page", () => {
+    usePmWorkflowStore.setState({ activePane: "workflows", selected: { id: "w1" } as never });
+    render(<TopContextCapsule view="projects" />);
+    fireEvent.click(capsule());
+    expect(usePmWorkflowStore.getState().selected).toBeNull();
+  });
+
+  it("goes back to the doc library from an open document", () => {
+    useDocEditorStore.setState({
+      doc: { meta: { doc_id: "d1", name: "Doc" } } as never,
+      activeTabId: "d1",
+    });
+    render(<TopContextCapsule view="docs" />);
+    fireEvent.click(capsule());
+    expect(useDocEditorStore.getState().doc).toBeNull();
+    expect(useDocEditorStore.getState().activeTabId).toBeNull();
+  });
+
+  it("goes back to the Apps shelves from an app page", () => {
+    useLayoutStore.setState({ hostedAppId: "wordcraft" });
+    render(<TopContextCapsule view="app" />);
+    fireEvent.click(capsule());
+    expect(useLayoutStore.getState().hostedAppId).toBeNull();
+    expect(useLayoutStore.getState().navViewRequest).toBe("extensions");
+    expect(useLayoutStore.getState().extensionsHomeRequestSeq).toBeGreaterThan(0);
   });
 
   it("renders nothing in a view with no middle pane", () => {
