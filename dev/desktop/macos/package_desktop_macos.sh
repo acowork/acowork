@@ -147,5 +147,9 @@ else
 fi
 
 cd "$DESKTOP_DIR"
-npm run tauri build
+# beforeBundleCommand: notarization rejects any Mach-O in Contents/Resources
+# that is not Developer-ID signed, and Tauri leaves our `bin/*` resources
+# unsigned — see dev/desktop/macos/sign_staged_binaries.sh. The hook is passed
+# as an absolute path so it does not depend on the CLI's working directory.
+npm run tauri build -- --config "{\"build\":{\"beforeBundleCommand\":\"bash '$SCRIPT_DIR/sign_staged_binaries.sh'\"}}"
 

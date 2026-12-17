@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# sign_staged_binaries.sh - Developer-ID sign the `bin/*` resources before the
+# macOS bundler copies them into ACowork.app.
+#
+# Why this exists: Tauri signs the .app and its own binaries, but NOT the
+# files we stage as `bundle.resources` (`bin/*` -> Contents/Resources). Apple's
+# notary then rejects every one of them:
+#   "The binary is not signed with a valid Developer ID certificate."
+#   "The signature does not include a secure timestamp."
+#   "The executable does not have the hardened runtime enabled."
+# Ten files: nine sidecars (gateway / runtime / embed / pm / node / doc / user /
+# memory / lsp-relay) plus libonnxruntime.dylib.
+#
+# Wired as `build.beforeBundleCommand` from package_desktop_macos.sh: that hook
+# runs after build.rs stages the binaries into src-tauri/bin and before the
+# bundler copies them, which is the only window where signing sticks. The
+# signature lives in the Mach-O file, so the copy carries it into the bundle.
+set -euo pipefail
+
+[ "$(uname -s)" = "Darwin" ] || exit 0
+
+if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+    echo "sign_staged_binaries: APPLE_SIGNING_IDENTITY unset — leaving bin/ unsigned"
+    exit 0
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN_DIR="$SCRIPT_DIR/../../../apps/acowork-desktop/src-tauri/bin"
+
+signed=0
+for f in "$BIN_DIR"/*; do
+    [ -f "$f" ] || continue
+    # Only Mach-O: bin/ also holds lsp_servers.json and friends.
+    file -b "$f" | grep -q "Mach-O" || continue
+    codesign --force --options runtime --timestamp \
+        --sign "$APPLE_SIGNING_IDENTITY" "$f"
+    codesign --verify --strict "$f"
+    signed=$((signed + 1))
+done
+
+echo "sign_staged_binaries: signed $signed binaries in $BIN_DIR"
+[ "$signed" -gt 0 ] || { echo "ERROR: nothing to sign — build.rs did not stage bin/" >&2; exit 1; }
