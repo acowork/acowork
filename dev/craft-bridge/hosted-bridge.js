@@ -23,6 +23,45 @@
   }
   dropLoading();
 
+  // WebKit freezes the pointer the moment an element's CSS cursor becomes `none`,
+  // and the pointer then cannot leave that element either: a canvas that paints
+  // its own cursor froze the pointer for good in Safari, so the app looked hung.
+  // Rewriting it after it lands is too late (that still froze); a 1x1 transparent
+  // cursor image is the same "no pointer" to the eye and WebKit tracks it (a
+  // cursor image from the start never froze — plan/vc-cursor-test.html in
+  // vectorcraft-app). The app hides the pointer through winit's
+  // `canvas.style.setProperty("cursor", "none")`, so `none` is caught before the
+  // DOM ever sees it, with a check on the style attribute as a second net.
+  // Bump this rev whenever anything in this bridge changes: ACowork's app_ui cache
+  // re-weaves an installed app's index.html only when the woven copy lacks it.
+  /*acowork-bridge-rev:3*/
+  var NO_POINTER="url(\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\") 0 0, auto";
+  try{
+    var decl=CSSStyleDeclaration.prototype,setp=decl.setProperty;
+    decl.setProperty=function(name,value,priority){
+      if(String(name).toLowerCase()==="cursor"&&value==="none")value=NO_POINTER;
+      return arguments.length>2?setp.call(this,name,value,priority):setp.call(this,name,value);
+    };
+  }catch(e){}
+  try{
+    var pd=Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype,"cursor");
+    if(pd&&pd.get&&pd.set){
+      Object.defineProperty(CSSStyleDeclaration.prototype,"cursor",{
+        configurable:true,enumerable:pd.enumerable,
+        get:function(){return pd.get.call(this);},
+        set:function(v){pd.set.call(this,v==="none"?NO_POINTER:v);}
+      });
+    }
+  }catch(e){}
+  try{
+    new MutationObserver(function(list){
+      for(var i=0;i<list.length;i++){
+        var el=list[i].target;
+        try{if(el.style&&el.style.cursor==="none")el.style.cursor=NO_POINTER;}catch(e2){}
+      }
+    }).observe(document.documentElement,{attributes:true,attributeFilter:["style"],subtree:true});
+  }catch(e){}
+
   // The host learns the app is up from `hello` (bridge 2), and an old host from
   // `ready`. Both, because a package outlives the Desktop build hosting it.
   // Only fire once the wasm canvas is listening — earlier and the host splash
@@ -213,6 +252,10 @@
 
   // One in-flight fetch per family: 微软雅黑 + Microsoft YaHei both hit the same TTC.
   var fontLoads={};
+  // ponytail: the whole file goes over as base64 and the app parses it on its own wasm thread,
+  // so a document that really names 宋体 still stalls once (63.8 MB TTC on macOS, ~1.3 GB peak).
+  // Only a document that needs it pays that now. Upgrade: have `/fonts/<family>` serve a subset
+  // built from the document's text, or move the parse off the page thread.
   function fetchAndAdd(family){
     var url=fontUrl(family);
     return fetch(url).then(function(r){
@@ -481,34 +524,11 @@ __CAPTURE__
     if(opened===p.key)return;
     opened=p.key;
     post({channel:"acowork",type:"opened",id:p.id,name:p.name});
-    // The document is on screen; the font menu still has only the bundled faces until the
-    // ones a report or a slide most often picks are here. Load those now, in idle time, so
-    // the visible document is never delayed by a face nobody asked for.
-    setTimeout(preloadCommon,600);
-  }
-
-  // Common faces a Chinese document picks by hand. Names, not files: `/fonts` decides which
-  // of them this machine has.
-  var COMMON=["宋体","微软雅黑"];
-  function preloadCommon(){
-    var a=api();
-    if(!a||typeof a.execute!=="function"||pending)return;
-    var i=0;
-    (function next(){
-      if(i>=COMMON.length||pending)return;
-      var name=COMMON[i++];
-      var again=function(){setTimeout(next,50);};
-      // Ask what the app can *draw*, not what this document lacks: a menu font is not in the
-      // document, so `font.missing` answers "not missing" for exactly the ones wanted here.
-      Promise.resolve()
-        .then(function(){return a.execute("font.list",{all:true});})
-        .then(function(r){
-          var fams=(r&&r.families)||[];
-          var have=fams.some(function(f){return String(f).toLowerCase()===name.toLowerCase();});
-          return have?null:loadFamily(name);
-        })
-        .then(again,again);
-    })();
+    // No font is loaded here on a guess. A family reaches the app only when the document
+    // reports it missing (`settleFonts` below). A machine face is one whole file: 宋体 is
+    // 63.8 MB on macOS, 85 MB once base64'd into the page, and the app decodes and parses it
+    // on its own wasm thread — peak ~1.3 GB and a multi-second freeze that even a blank new
+    // document paid, because the guess ran on every delivery.
   }
 
   function retry(p){
