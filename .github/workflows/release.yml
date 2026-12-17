@@ -287,13 +287,27 @@ jobs:
       # The SDK packages are pinned rather than taken from the runner image:
       # compileSdk is 37 (what the Tauri template generates) and the image's
       # preinstalled platform/NDK set drifts between image releases.
-      - uses: android-actions/setup-android@v3
+      #
+      # android-actions/setup-android is deliberately NOT used: it rejects the
+      # image's preinstalled sdkmanager ("Wrong version in preinstalled
+      # sdkmanager"), falls back to its own copy and then exits 1 trying to
+      # accept the licences with no tty. The image already has the SDK and
+      # cmdline-tools, so the packages are installed directly.
       - name: Android SDK packages
         shell: bash
         run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_HOME:-}" ] || [ ! -d "$ANDROID_HOME" ]; then
+            ANDROID_HOME=/usr/local/lib/android/sdk
+            echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          fi
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' \
                      'platform-tools' 'ndk;26.1.10909125'
+          # Tauri's Gradle rust task reads the NDK from here; without it the
+          # build falls back to whatever version sits in $ANDROID_HOME/ndk.
+          echo "NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
