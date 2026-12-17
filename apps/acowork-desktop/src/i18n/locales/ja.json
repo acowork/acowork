@@ -2625,6 +2625,7 @@
     "install": "インストール",
     "installing": "インストール中…",
     "downloading": "ダウンロード中…",
+    "uploading": "アップロード中…",
     "verifying": "検証中…",
     "back": "戻る",
     "statusReady": "稼働中",

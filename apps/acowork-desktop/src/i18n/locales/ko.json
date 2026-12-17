@@ -2626,6 +2626,7 @@
     "install": "설치",
     "installing": "설치 중…",
     "downloading": "다운로드 중…",
+    "uploading": "업로드 중…",
     "verifying": "검증 중…",
     "back": "뒤로",
     "statusReady": "실행 중",

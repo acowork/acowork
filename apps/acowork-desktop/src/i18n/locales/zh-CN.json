@@ -3266,6 +3266,7 @@
     "install": "安装",
     "installing": "正在安装…",
     "downloading": "正在下载…",
+    "uploading": "正在上传…",
     "verifying": "正在校验…",
     "back": "返回",
     "statusReady": "运行中",

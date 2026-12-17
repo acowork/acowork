@@ -2640,6 +2640,7 @@
     "install": "安裝",
     "installing": "正在安裝…",
     "downloading": "正在下載…",
+    "uploading": "正在上傳…",
     "verifying": "正在校驗…",
     "back": "返回",
     "statusReady": "執行中",

@@ -155,6 +155,13 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
     const dockedAppIds = useLayoutStore((s) => s.dockedAppIds);
     const setAppDocked = useLayoutStore((s) => s.setAppDocked);
     const [actionError, setActionError] = useState<string | null>(null);
+    /**
+     * File name of a picked local `.app` that is still being read / uploaded.
+     * The Gateway names the app only once it has unpacked the package, but the
+     * detail page has to open the moment the file is picked — this stands in
+     * as its card until the job carries a real id.
+     */
+    const [localPendingName, setLocalPendingName] = useState<string | null>(null);
     const [versions, setVersions] = useState<AppVersionInfo[]>([]);
     const [currentVersion, setCurrentVersion] = useState<string | null>(null);
     const [confirmUninstall, setConfirmUninstall] = useState(false);
@@ -356,7 +363,26 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
         () => filterGalleryCards(appsCards, query),
         [appsCards, query],
     );
-    const selected = visible.find((c) => c.id === selectedId) ?? appsCards.find((c) => c.id === selectedId) ?? null;
+    /** Placeholder card for an in-flight local upload — no app exists yet. */
+    const pendingCard: GalleryCard | null =
+        selectedId === LOCAL_INSTALL && localPendingName
+            ? {
+                  id: LOCAL_INSTALL,
+                  name: localPendingName,
+                  summary: "",
+                  icon: null,
+                  publisherLabel: "",
+                  versionLabel: "—",
+                  badge: "catalog_only",
+                  gallery: null,
+                  installed: null,
+                  package: null,
+              }
+            : null;
+    const selected =
+        visible.find((c) => c.id === selectedId) ??
+        appsCards.find((c) => c.id === selectedId) ??
+        pendingCard;
 
     // Home state (nothing selected): the recommended document apps. Derived
     // from `cards`, so icon / version / install state come from the same merge
@@ -510,7 +536,11 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
             void reloadAll();
             bumpHostedAppsEpoch();
             const last = done[done.length - 1];
-            if (last.app_id) setSelectedId(last.app_id);
+            if (last.app_id) {
+                setSelectedId(last.app_id);
+                // The placeholder did its job: the real card is on its way in.
+                setLocalPendingName(null);
+            }
             // ADR-127: after host install, pull the same package for the local
             // ui/ cache — gallery URL when known, else the stashed local `.app`.
             // `runUiInstall` owns the in-flight button state so the user cannot
@@ -544,6 +574,9 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
             setActionError(installErrorText(last.error_code, last.error));
             // The error line lives in the detail pane, so bring the failing
             // card into view — otherwise the click just left a dead button.
+            // A local upload has no card to bring: drop the placeholder and let
+            // the home paint the reason.
+            setLocalPendingName(null);
             if (last.hint_id && last.hint_id !== LOCAL_INSTALL) setSelectedId(last.hint_id);
         }
     }, [jobs, jobsBootstrapped]);
@@ -644,6 +677,12 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
                 filters: [{ name: "App package", extensions: ["app"] }],
             });
             if (!path || Array.isArray(path)) return;
+            // Open the detail page BEFORE the read + upload: those seconds (a
+            // 200 MB file, or a remote Gateway) used to leave the home frozen
+            // on a disabled button. The Gateway names the app only after it
+            // unpacks, so a placeholder card stands in until the job lands.
+            setLocalPendingName(path.split(/[\\/]/).pop() ?? path);
+            setSelectedId(LOCAL_INSTALL);
             setBusy(true);
             const bytes = await readLocalAppPackage(path);
             const job = await startAppInstallFromPackage(new Blob([bytes]), LOCAL_INSTALL);
@@ -652,6 +691,7 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
             setJobs((prev) => upsertJob(prev, job));
         } catch (e) {
             setActionError(installErrorMessage(e));
+            setLocalPendingName(null);
         } finally {
             setBusy(false);
         }
@@ -984,6 +1024,18 @@ export function ExtensionsView({ hideSidebar = false }: { hideSidebar?: boolean 
                             {selectedJob && (
                                 <div className="mt-3">
                                     <InstallProgress job={selectedJob} />
+                                </div>
+                            )}
+                            {/* Read + upload, before the Gateway answers a job:
+                                the same wait with no bytes to count. */}
+                            {localPendingName && !selectedJob && (
+                                <div
+                                    role="status"
+                                    aria-live="polite"
+                                    className="mt-3 flex items-center gap-1.5 text-11 text-text-tertiary"
+                                >
+                                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                    {t("extensions.uploading")}
                                 </div>
                             )}
                             {jobsByCard.has(LOCAL_INSTALL) && !selectedJob && (

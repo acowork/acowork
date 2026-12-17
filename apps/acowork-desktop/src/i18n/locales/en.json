@@ -3255,6 +3255,7 @@
     "install": "Install",
     "installing": "Installing…",
     "downloading": "Downloading…",
+    "uploading": "Uploading…",
     "verifying": "Verifying…",
     "back": "Back",
     "statusReady": "Running",
