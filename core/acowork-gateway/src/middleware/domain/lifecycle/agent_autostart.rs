@@ -39,10 +39,57 @@
 //! the node keeps converging the set after the reply window closes, so the
 //! cost of a lost reply is a log line, not a missed start.
 
+use std::sync::Mutex;
+
 use crate::gateway::ownership::{self, SharedOwnershipStore};
 use crate::gateway::state::GatewayState;
-use crate::handlers::server::SharedState;
 use crate::mqtt::node_control::NodeControlClient;
+use crate::startup::state::SharedState;
+
+/// Late-bound handles for [`GatewayAgentAutostart`].
+struct AutostartDeps {
+    owners: Option<SharedOwnershipStore>,
+    control: Option<NodeControlClient>,
+}
+
+/// Production [`crate::service::AgentAutostartService`] — shared gateway
+/// state plus late-bound ownership / node-control slots.
+pub struct GatewayAgentAutostart {
+    state: SharedState,
+    deps: Mutex<AutostartDeps>,
+}
+
+impl GatewayAgentAutostart {
+    pub fn new(state: SharedState) -> Self {
+        Self {
+            state,
+            deps: Mutex::new(AutostartDeps {
+                owners: None,
+                control: None,
+            }),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::service::AgentAutostartService for GatewayAgentAutostart {
+    fn attach(
+        &self,
+        owners: Option<SharedOwnershipStore>,
+        control: Option<NodeControlClient>,
+    ) {
+        *self.deps.lock().unwrap_or_else(|e| e.into_inner()) = AutostartDeps { owners, control };
+    }
+
+    async fn autostart_node_agents(&self, node_id: &str) {
+        let (owners, control) = {
+            let guard = self.deps.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.owners.clone(), guard.control.clone())
+        };
+        // Free function — not the trait method (same name, different arity).
+        self::autostart_node_agents(&self.state, owners, control.as_ref(), node_id).await;
+    }
+}
 
 /// How long to wait for the node's retained inventory to land after
 /// `NodeReady` (20 × 250 ms).

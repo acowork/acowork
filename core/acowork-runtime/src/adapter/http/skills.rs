@@ -205,7 +205,7 @@ async fn get_skill_history(
 /// this handler's — the panel must not 500 because a skills directory is
 /// unreadable, and the policy is shared with every other reader.
 fn load_registry(state: &HttpState) -> MergedSkillRegistry {
-    // ADR-132: same load_or_default policy, via SkillCatalogService.
+    // ADR-133: same load_or_default policy, via SkillCatalogService.
     RuntimeSkillCatalogService.load_merged(&state.package_dir, &state.work_dir)
 }
 

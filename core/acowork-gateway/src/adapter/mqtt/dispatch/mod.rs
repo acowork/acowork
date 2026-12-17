@@ -7,253 +7,44 @@
 //!
 //! See `docs/zh/protocols/mqtt.md` §8 (Topic patterns).
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+mod cleanup;
+mod enroll;
+mod ledger;
+mod reconcile;
+mod topic;
 
-use acowork_core::mqtt_proto::{
-    data_envelope, DataEnvelope, NodeEnrollResult,
+pub use cleanup::{remove_node_records, NodeCleanup, NodeRemoval};
+pub use ledger::{NodeBootLedger, NodeReplayGuard, NODE_OFFLINE_REMOVAL_GRACE};
+pub use reconcile::{
+    reconcile_running_agents, run_reconcile_loop, RECONCILE_INTERVAL_SECS, RECONCILE_STALE_GRACE_SECS,
 };
+pub use topic::topic_matches;
+
+use std::sync::Arc;
+
+use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
 use acowork_core::operation::{OperationId, OperationState};
 use acowork_core::{StructuredErrorBody, StructuredErrorCode};
 use prost::Message as _;
 
-use crate::handlers::server::SharedState;
+use crate::startup::state::SharedState;
 use crate::service::bootstrap::{SharedSubsystemReadinessRegistry, SubsystemId};
 use crate::http::proxy::SharedRuntimeHttpRegistry;
 use crate::mqtt::agent_registry::SharedAgentRegistry;
-use crate::mqtt::client::{GatewayMqttClient, MqttQoS};
-use crate::mqtt::enrollment::{
-    EnrollmentTokenStore, NodeTokenStore, SharedEnrollmentTokenStore, SharedNodeTokenStore,
-    TokenValidation,
-};
+use crate::mqtt::client::GatewayMqttClient;
+use crate::mqtt::enrollment::{SharedEnrollmentTokenStore, SharedNodeTokenStore};
 use crate::mqtt::node_control::NodeControlClient;
 use crate::mqtt::node_registry::SharedNodeRegistry;
 use crate::service::operation_store::SharedOperationStore;
 
-/// Window within which an offline signal (LWT `offline` status or an
-/// empty retained `NodeReady`) is treated as a stale retained replay
-/// rather than a live event (ADR-059 §7.2 replay race).
-///
-/// When the Gateway MQTT client (re)connects, the broker replays its
-/// retained snapshot asynchronously; the replayed queue can deliver a
-/// pre-reconnect offline snapshot AFTER the node's live re-announcement
-/// (`status=online` + `NodeReady`) already marked it ready. Without the
-/// guard such a stale snapshot demotes a healthy node back to BOOTING
-/// with no recovery path (its control gate keeps rejecting the node's
-/// work; the Runtime's LLM availability can get stuck in LOADING).
-/// Retained replay of the small node
-/// topic set completes in well under this bound, so any offline signal
-/// arriving within it of a gateway (re)connect + node re-announcement
-/// is a replay.
-const REPLAY_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Nodes for which we have already emitted an INFO "control plane ready".
-/// MQTT flaps demote→ready repeatedly; INFO only once per process lifetime
-/// keeps the rolling log readable while DEBUG still sees every edge.
-fn node_ready_info_once(node_id: &str) -> bool {
-    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    let set = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
-    set.lock().unwrap_or_else(|e| e.into_inner()).insert(node_id.to_string())
-}
-
-/// Per-node boot generations and the autostart claims against them.
-///
-/// A node re-publishes its retained `NodeReady` every 5 s as a presence
-/// heartbeat (`PRESENCE_REASSERT_INTERVAL`) — it is NOT a boot signal, and
-/// treating it as one is what made autostart re-run its whole pass every
-/// five seconds forever (2026-12-02 storm). Boot-scoped work is therefore
-/// keyed on a *generation*, and this is the ledger of which generations
-/// have already been served.
-///
-/// # Where the generation comes from
-///
-/// The node owns it: `NodeReady.boot_epoch` is a persisted per-daemon-start
-/// counter, so "this is a boot I have not applied yet" is stated by the
-/// party that knows rather than inferred by the party that watches
-/// (ADR-059 §7.2.1).
-///
-/// [`Self::note_offline_edge`] is the fallback for a node too old to report
-/// an epoch (`boot_epoch == 0`, the proto default). It infers the same edge
-/// from having observed the node offline first, which is strictly weaker: a
-/// crash-and-fast-restart whose `offline` LWT lands inside
-/// [`REPLAY_WINDOW`] is classified as a retained replay and never bumps the
-/// counter — the new boot's `NodeReady` then reads as a heartbeat and that
-/// boot's autostart pass never runs. Hence the wire field.
-///
-/// # Why an object and not statics
-///
-/// It is state, and it used to be two process-global `OnceLock`s that
-/// disagreed with each other (the bump wrote into a map nothing read, so
-/// after a node's first boot autostart never ran again — silently, because
-/// the read path looked healthy). Globals also make the state unnameable to
-/// a test: two tests anywhere in the binary share one map, so isolation
-/// depends on choosing unique node ids by hand. Owning it in
-/// [`DispatchContext`] makes each instance real state with a lifetime, and
-/// lets a test construct exactly the history it wants.
-#[derive(Debug, Default)]
-pub struct NodeBootLedger {
-    /// Boot rounds inferred from observed offline edges (legacy nodes).
-    inferred: Mutex<HashMap<String, u64>>,
-    /// The generation whose autostart pass has already been claimed.
-    applied: Mutex<HashMap<String, u64>>,
-}
-
-impl NodeBootLedger {
-    /// This node's inferred generation (bumped only by
-    /// [`Self::note_offline_edge`]).
-    fn inferred_generation(&self, node_id: &str) -> u64 {
-        let mut guard = self.inferred.lock().unwrap_or_else(|e| e.into_inner());
-        *guard.entry(node_id.to_string()).or_insert(0)
-    }
-
-    /// Record that the node was observed offline: its next `NodeReady` is a
-    /// fresh boot rather than a presence re-assert.
-    pub fn note_offline_edge(&self, node_id: &str) {
-        let mut guard = self.inferred.lock().unwrap_or_else(|e| e.into_inner());
-        *guard.entry(node_id.to_string()).or_insert(0) += 1;
-    }
-
-    /// The generation to key boot-scoped work on: the node's own epoch when
-    /// it reports one, the inferred offline edge otherwise.
-    ///
-    /// The two live in separate value ranges, so a node that starts
-    /// reporting an epoch mid-life cannot alias a generation previously
-    /// inferred for it: epochs are offset above `u32::MAX`, a bound the
-    /// inferred counter (observed edges per Gateway process lifetime) never
-    /// reaches.
-    pub fn generation(&self, node_id: &str, boot_epoch: u32) -> u64 {
-        match boot_epoch {
-            0 => self.inferred_generation(node_id),
-            epoch => u64::from(u32::MAX) + u64::from(epoch),
-        }
-    }
-
-    /// Whether this `(node, boot generation)` still owes an autostart pass.
-    ///
-    /// Claims the generation, so N concurrent/duplicated `NodeReady`
-    /// messages for the same boot run exactly one pass. A duplicate pass
-    /// would be harmless (the node applies the set against its own table),
-    /// but it would be a control round-trip per message, and "the trigger is
-    /// an edge" is worth keeping true at the source.
-    pub fn claim_autostart_pass(&self, node_id: &str, boot_epoch: u32) -> bool {
-        let generation = self.generation(node_id, boot_epoch);
-        let mut guard = self.applied.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.get(node_id) {
-            Some(done) if *done == generation => false,
-            _ => {
-                guard.insert(node_id.to_string(), generation);
-                true
-            }
-        }
-    }
-}
-
-/// Historical ADR-055 §6.13.3 window. Disconnect no longer deletes a
-/// node's agents or the shared ownership table. A phone that cannot
-/// reach the broker used to arm this timer, the timer published empty
-/// retained topics, and the next Gateway start replayed those
-/// tombstones as uninstall — including for the PC node when that node
-/// had flapped in the same incident. Presence may go offline. Inventory
-/// and `agent_owners.json` stay until an explicit per-agent uninstall.
-pub const NODE_OFFLINE_REMOVAL_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
-
-/// How often the reconcile loop re-aligns `running_agents` to the
-/// authoritative `agent_registry` view. Cheap (a couple of `HashMap`
-/// walks) so a 5-second cadence is fine. The loop's first tick fires
-/// immediately (retained online snapshots from Runtimes may already
-/// be sitting in `agent_registry`); afterwards it is a pure
-/// interval — Gateway (re)connects converge through the dispatch
-/// event path (the broker replays retained statuses) with this loop
-/// as the backstop.
-pub const RECONCILE_INTERVAL_SECS: u64 = 5;
-
-/// Age beyond which a `running_agents` entry with no broker `online`
-/// backing is treated as stale and dropped. Entries younger than
-/// this are considered in-flight: the start path installs the entry
-/// as soon as the node acknowledges, but the Runtime still needs
-/// time to boot, connect and publish its retained `online` (cold
-/// boot after an OS wake can exceed one tick). Dropping such an
-/// entry would silently undo a start that is still progressing.
-pub const RECONCILE_STALE_GRACE_SECS: u64 = 2 * RECONCILE_INTERVAL_SECS;
-
-/// Per-node last-live-online-signal bookkeeping for the replay guard.
-///
-/// An offline signal is only treated as a stale replay when BOTH hold:
-/// - the Gateway MQTT client (re)connected within [`REPLAY_WINDOW`]
-///   (retained replays only exist right after a (re)subscribe), and
-/// - the node announced a live online signal AFTER that reconnect
-///   (the node re-announced, so an offline snapshot predating the
-///   reconnect is stale).
-///
-/// Synchronous (called from the dispatch path) — the timestamps must
-/// be visible to the demote checks in the same message-processing order
-/// the broker delivered the live signals, which is what makes the
-/// suppression deterministic.
-#[derive(Default)]
-pub struct NodeReplayGuard {
-    last_online_signal: std::sync::Mutex<
-        std::collections::HashMap<String, std::time::Instant>,
-    >,
-    last_gateway_reconnect: std::sync::Mutex<Option<std::time::Instant>>,
-}
-
-impl NodeReplayGuard {
-    /// Record a live online signal for `node_id` (`status=online` or a
-    /// non-empty `NodeReady`).
-    pub fn mark_online(&self, node_id: &str) {
-        self.last_online_signal
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(node_id.to_string(), std::time::Instant::now());
-    }
-
-    /// Record a Gateway MQTT client (re)connection (ConnAck).
-    ///
-    /// Called by the Gateway's own MQTT poll task; retained replays
-    /// only exist in the window following a (re)subscribe.
-    pub fn mark_gateway_reconnect(&self) {
-        *self
-            .last_gateway_reconnect
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-    }
-
-    /// Whether an offline signal for `node_id` is a stale replay.
-    ///
-    /// True only when the Gateway recently (re)connected AND the node
-    /// announced a live online signal after that reconnect — i.e. the
-    /// node already re-announced, so a queued offline snapshot
-    /// predating the reconnect must be ignored. A genuine offline (no
-    /// recent gateway reconnect, or a node that never re-announced) is
-    /// never suppressed.
-    pub fn is_replay(&self, node_id: &str) -> bool {
-        let reconnect = self
-            .last_gateway_reconnect
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let Some(gw_reconnect) = *reconnect else {
-            return false;
-        };
-        if gw_reconnect.elapsed() >= REPLAY_WINDOW {
-            return false;
-        }
-        let signals = self
-            .last_online_signal
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        matches!(signals.get(node_id), Some(t) if *t > gw_reconnect)
-    }
-
-    /// Drop the per-node bookkeeping (the node left the fleet for
-    /// good — ADR-055 §6.13.3). Keeps the map from growing with dead
-    /// node ids and clears any stale suppression state.
-    pub fn forget(&self, node_id: &str) {
-        self.last_online_signal
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(node_id);
-    }
-}
+use enroll::process_enroll_message;
+use ledger::node_ready_info_once;
+use reconcile::track_running_agent_for_status;
+use topic::{
+    extract_agent_events_instance_id, extract_agent_id_from_status_topic,
+    extract_enroll_topic_node_id, extract_installed_topic_ids, extract_node_id_from_ready_topic,
+    extract_node_id_from_status_topic,
+};
 
 /// Bundled dependencies for the MQTT dispatch layer.
 ///
@@ -327,6 +118,11 @@ pub struct DispatchContext {
     /// `if let Some(t) = ctx.inventory_trigger { t.notify(); }` so the
     /// absence is harmless.
     pub inventory_trigger: Option<crate::mqtt::InventoryNotifierTrigger>,
+    /// ADR-133 / G-001: per-node agent autostart. Boot constructs the
+    /// service, attaches ownership + node-control, and clones this Arc
+    /// into every dispatch context. `None` in tests that do not exercise
+    /// the NodeReady autostart path.
+    pub agent_autostart: Option<Arc<dyn crate::service::AgentAutostartService>>,
 }
 
 impl Default for DispatchContext {
@@ -352,6 +148,7 @@ impl Default for DispatchContext {
             operation_store: None,
             node_replay_guard: Arc::new(NodeReplayGuard::default()),
             node_boot_ledger: Arc::new(NodeBootLedger::default()),
+            agent_autostart: None,
         }
     }
 }
@@ -363,30 +160,6 @@ impl Default for DispatchContext {
 /// simply `None` and their topics are logged and skipped.
 pub fn handle_message(topic: &str, payload: &[u8], ctx: &DispatchContext) {
     handle_plaintext_message(topic, payload, ctx);
-}
-
-/// Topic pattern matcher.
-///
-/// Supports MQTT wildcard matching:
-/// - `+` matches a single level
-/// - `#` matches all remaining levels (must be the last character)
-pub fn topic_matches(filter: &str, topic: &str) -> bool {
-    let filter_parts: Vec<&str> = filter.split('/').collect();
-    let topic_parts: Vec<&str> = topic.split('/').collect();
-
-    for (i, fp) in filter_parts.iter().enumerate() {
-        if *fp == "#" {
-            return true; // matches everything remaining
-        }
-        if i >= topic_parts.len() {
-            return false;
-        }
-        if *fp != "+" && *fp != topic_parts[i] {
-            return false;
-        }
-    }
-
-    filter_parts.len() == topic_parts.len()
 }
 
 /// Handle a plain-text MQTT message (non-DataEnvelope payload).
@@ -688,9 +461,7 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         let payload_owned = payload.to_vec();
         let node_id_owned = node_id.clone();
         // Autostart handles, cloned before the task below moves what it needs.
-        let autostart_state = ctx.state.clone();
-        let autostart_owners = ctx.agent_owners.clone();
-        let autostart_control = ctx.node_control.clone();
+        let autostart_svc = ctx.agent_autostart.clone();
         let autostart_ledger = ctx.node_boot_ledger.clone();
         tokio::spawn(async move {
             let envelope = match DataEnvelope::decode(payload_owned.as_slice()) {
@@ -739,16 +510,12 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                     // Backgrounded: it waits for the retained inventory and
                     // then issues one control command.
                     if autostart_ledger.claim_autostart_pass(&node_id_owned, ready.boot_epoch) {
-                        let node_for_autostart = node_id_owned.clone();
-                        tokio::spawn(async move {
-                            crate::service::lifecycle::agent_autostart::autostart_node_agents(
-                                &autostart_state,
-                                autostart_owners,
-                                autostart_control.as_ref(),
-                                &node_for_autostart,
-                            )
-                            .await;
-                        });
+                        if let Some(svc) = autostart_svc {
+                            let node_for_autostart = node_id_owned.clone();
+                            tokio::spawn(async move {
+                                svc.autostart_node_agents(&node_for_autostart).await;
+                            });
+                        }
                     }
                 }
                 _ => {
@@ -1121,233 +888,6 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
     }
 }
 
-/// The handles node teardown needs — a deliberate subset of
-/// [`DispatchContext`] so the HTTP layer can run exactly the same cleanup
-/// without owning the whole dispatch context. Keeping it small is what lets
-/// `DELETE /api/nodes/{id}` and the MQTT-side cleanup share one
-/// implementation instead of two that drift apart.
-#[derive(Clone)]
-pub struct NodeCleanup {
-    pub agent_registry: SharedAgentRegistry,
-    pub node_registry: SharedNodeRegistry,
-    /// Publishes the retained clears. `None` in tests without a broker.
-    pub mqtt_client: Option<Arc<GatewayMqttClient>>,
-    pub state: SharedState,
-    pub bootstrap_registry: Option<SharedSubsystemReadinessRegistry>,
-    pub node_replay_guard: Arc<NodeReplayGuard>,
-    pub inventory_trigger: Option<crate::mqtt::InventoryNotifierTrigger>,
-}
-
-/// How much of a node's history teardown removes. The two scopes exist
-/// because the single behaviour that used to run on the offline grace
-/// timer conflated "this node is unreachable right now" with "this device
-/// was uninstalled", and wiped persisted per-agent data on a Wi-Fi blip
-/// (reverted 2026-11-19, `a158c410`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NodeRemoval {
-    /// Forget the node's PRESENCE: registry record, readiness subsystem,
-    /// the derived agent tables, and the retained topics. Gateway-owned
-    /// user data — `agent_owners` rows and persisted cron entries —
-    /// survives, because a re-enrolled device keeps its `node_id` and must
-    /// find those facts still there. Correct scope for an explicit delete.
-    Presence,
-    /// Also drop the durable per-agent data. Only correct when the device
-    /// is known to be gone for good — which nothing can establish
-    /// automatically, so no timer may pick this scope.
-    Full,
-}
-
-/// Full record cleanup for one explicitly removed node
-/// (ADR-055 §6.13.3).
-///
-/// `node_id` is the only scope. Installed and running rows hosted on
-/// any other node are left alone, and `agent_owners.json` is not
-/// rewritten here — a phone-node removal must not drop PC agents out
-/// of the shared ownership file.
-///
-/// Removes the `node.{id}` readiness subsystem (the orchestrator
-/// recomputes the aggregated phase on the deregister broadcast), the
-/// NodeRegistry record, every instance trace hosted on the node
-/// (install table, running table, agent registry, in-memory cron
-/// scheduler, persisted cron store), and clears the node's retained
-/// broker topics (status / info / ready / lsps / per-instance
-/// installed) so no replay or `nodes discover` scan can resurrect the
-/// ghost.
-///
-/// Convergent: every step first checks for real traces, and when none
-/// remain the call is a pure no-op. The retained-clear publications
-/// echo back through the dispatcher and re-enter this function; the
-/// trace check makes that echo a no-op, so cleanup cannot loop.
-pub async fn remove_node_records(ctx: &NodeCleanup, node_id: &str, scope: NodeRemoval) {
-    let subsystem = SubsystemId(format!("node.{}", node_id));
-
-    // Gather traces first (one read pass) so the no-op decision and
-    // the work list are consistent.
-    let (instances, running_instances, had_subsystem) = {
-        let gw = ctx.state.read().await;
-        let instances: Vec<String> = gw
-            .installed_agents
-            .values()
-            .filter(|i| i.node_id == node_id)
-            .map(|i| i.instance_id.clone())
-            .collect();
-        let running: Vec<String> = gw
-            .running_agents
-            .values()
-            .filter(|r| r.node_id == node_id)
-            .map(|r| r.instance_id.clone())
-            .collect();
-        let had_subsystem = ctx
-            .bootstrap_registry
-            .as_ref()
-            .map(|reg| reg.state(&subsystem).is_some())
-            .unwrap_or(false);
-        (instances, running, had_subsystem)
-    };
-    let had_registry_record = ctx.node_registry.read().await.get(node_id).is_some();
-
-    if instances.is_empty()
-        && running_instances.is_empty()
-        && !had_subsystem
-        && !had_registry_record
-    {
-        tracing::debug!(node_id, "Node cleanup found no traces — no-op");
-        return;
-    }
-
-    tracing::info!(
-        node_id,
-        instances = instances.len(),
-        running = running_instances.len(),
-        had_subsystem,
-        had_registry_record,
-        "Removing node records (ADR-055 §6.13.3)"
-    );
-
-    // 1) Readiness subsystem. `deregister` broadcasts a Deregistered
-    //    update, so the orchestrator recomputes the phase immediately
-    //    without the dead `node.{id}` required subsystem.
-    if let Some(registry) = ctx.bootstrap_registry.as_ref() {
-        registry.deregister(&subsystem);
-    }
-
-    // 2) NodeRegistry record + replay-guard bookkeeping.
-    ctx.node_registry.write().await.remove(node_id);
-    ctx.node_replay_guard.forget(node_id);
-
-    // 3) Per-instance tables (ADR-073 instance keys). Union install +
-    //    running so an entry surviving its install record is covered.
-    let mut all_instances = instances.clone();
-    for id in &running_instances {
-        if !all_instances.contains(id) {
-            all_instances.push(id.clone());
-        }
-    }
-    {
-        let mut gw = ctx.state.write().await;
-        for id in &all_instances {
-            gw.remove_installed(id);
-            gw.remove_running(id);
-            gw.cron_scheduler.unregister_agent(id);
-        }
-    }
-    // Do NOT prune `agent_owners` here. Offline cleanup is about live
-    // inventory / running tables; ownership is an audit + ACL fact that
-    // must survive Gateway restart and node flaps. Pruning on offline
-    // emptied `agent_owners.json` whenever a node missed the reconnect
-    // grace window (Desktop then hid every agent under ADR-087
-    // fail-closed). Ownership rows are removed only by the explicit
-    // uninstall handler. Clearing retained `…/installed` topics must
-    // not delete them — that echo is how a grace-window miss wipes
-    // the whole table.
-    // Bulk inventory clears from a permanently-offline node also need
-    // to wake the inventory notifier (Desktop subscribes to one signal
-    // per change; coalescing handles the burst on the publish side).
-    if let Some(t) = ctx.inventory_trigger.as_ref() {
-        t.notify();
-    }
-    {
-        let mut agents = ctx.agent_registry.write().await;
-        for id in &all_instances {
-            agents.remove(id);
-        }
-    }
-    // Persisted cron entries (blocking file I/O off the async runtime,
-    // same pattern as the HTTP uninstall path). Gated by `scope`: cron
-    // rows are durable user data, and a node that re-enrolls under the
-    // same id would otherwise come back to an emptied schedule.
-    let cron_store = match scope {
-        NodeRemoval::Full => ctx.state.read().await.cron_store.clone(),
-        NodeRemoval::Presence => None,
-    };
-    if let Some(store) = cron_store {
-        for id in &all_instances {
-            let store = store.clone();
-            let instance_id = id.clone();
-            match tokio::task::spawn_blocking(move || store.delete_by_agent(&instance_id)).await {
-                Ok(Ok(removed)) => {
-                    if removed > 0 {
-                        tracing::info!(
-                            node_id,
-                            instance_id = %id,
-                            removed,
-                            "Removed persisted cron entries for removed node"
-                        );
-                    }
-                }
-                Ok(Err(e)) => tracing::warn!(
-                    node_id,
-                    instance_id = %id,
-                    error = %e,
-                    "Failed to remove persisted cron entries"
-                ),
-                Err(e) => tracing::warn!(
-                    node_id,
-                    instance_id = %id,
-                    error = %e,
-                    "Cron store cleanup task failed"
-                ),
-            }
-        }
-    }
-
-    // 4) Clear the retained node topics. The empty payloads echo back
-    //    into the dispatcher and re-enter this function; the trace
-    //    check above turns that echo into a no-op.
-    if let Some(client) = ctx.mqtt_client.as_ref() {
-        let node_topics = [
-            acowork_core::node::node_status_topic(node_id),
-            acowork_core::node::node_info_topic(node_id),
-            acowork_core::node::node_ready_topic(node_id),
-            acowork_core::node::node_lsps_topic(node_id),
-        ];
-        for topic in node_topics {
-            if let Err(e) = client
-                .publish_raw(&topic, Vec::new(), MqttQoS::AtLeastOnce, true)
-                .await
-            {
-                tracing::warn!(node_id, topic, error = %e, "Failed to clear retained node topic");
-            }
-        }
-        for id in &all_instances {
-            let topic = acowork_core::node::node_agent_installed_topic(node_id, id);
-            if let Err(e) = client
-                .publish_raw(&topic, Vec::new(), MqttQoS::AtLeastOnce, true)
-                .await
-            {
-                tracing::warn!(
-                    node_id,
-                    topic,
-                    error = %e,
-                    "Failed to clear retained installed topic"
-                );
-            }
-        }
-    }
-
-    tracing::info!(node_id, "Node records removed");
-}
-
 /// Who should own an instance that just landed in inventory with no
 /// staged install row.
 ///
@@ -1369,651 +909,12 @@ fn owner_for_installed_instance(
     guard.get(node_id).and_then(|r| r.owner_user_id.clone())
 }
 
-/// Extract `(node_id, agent_id)` from
-/// `acowork/nodes/{node_id}/agents/{agent_id}/installed`.
-fn extract_installed_topic_ids(topic: &str) -> Option<(String, String)> {
-    let parts: Vec<&str> = topic.split('/').collect();
-    if parts.len() == 6
-        && parts[0] == "acowork"
-        && parts[1] == "nodes"
-        && parts[3] == "agents"
-        && parts[5] == "installed"
-    {
-        let node_id = parts[2];
-        let agent_id = parts[4];
-        if !node_id.is_empty() && !agent_id.is_empty() {
-            return Some((node_id.to_string(), agent_id.to_string()));
-        }
-    }
-    None
-}
-
-/// Extract the instance id from
-/// `acowork/nodes/{node_id}/agents/{instance_id}/events` — the reply
-/// channel of a per-agent Node command (ADR-055 §6.2). Used by the
-/// ADR-087 pending-install rollback: a failed install must drop its
-/// staged owner row, and only the topic carries the instance identity
-/// (the NodeEvent itself is keyed by `request_id`).
-fn extract_agent_events_instance_id(topic: &str) -> Option<String> {
-    let parts: Vec<&str> = topic.split('/').collect();
-    if parts.len() == 6
-        && parts[0] == "acowork"
-        && parts[1] == "nodes"
-        && parts[3] == "agents"
-        && parts[5] == "events"
-        && !parts[4].is_empty()
-    {
-        return Some(parts[4].to_string());
-    }
-    None
-}
-
-/// Extract `node_id` from `acowork/nodes/{node_id}/enroll`.
-fn extract_enroll_topic_node_id(topic: &str) -> Option<String> {
-    let parts: Vec<&str> = topic.split('/').collect();
-    if parts.len() == 4 && parts[0] == "acowork" && parts[1] == "nodes" && parts[3] == "enroll" {
-        let node_id = parts[2];
-        if !node_id.is_empty() {
-            return Some(node_id.to_string());
-        }
-    }
-    None
-}
-
-/// Extract `node_id` from `acowork/nodes/{node_id}/status`.
-fn extract_node_id_from_status_topic(topic: &str) -> Option<String> {
-    let parts: Vec<&str> = topic.split('/').collect();
-    if parts.len() == 4
-        && parts[0] == "acowork"
-        && parts[1] == "nodes"
-        && parts[3] == "status"
-    {
-        let node_id = parts[2];
-        if !node_id.is_empty() {
-            return Some(node_id.to_string());
-        }
-    }
-    None
-}
-
-/// Extract `node_id` from `acowork/nodes/{node_id}/ready` (ADR-059 §7.2).
-fn extract_node_id_from_ready_topic(topic: &str) -> Option<String> {
-    let parts: Vec<&str> = topic.split('/').collect();
-    if parts.len() == 4
-        && parts[0] == "acowork"
-        && parts[1] == "nodes"
-        && parts[3] == "ready"
-    {
-        let node_id = parts[2];
-        if !node_id.is_empty() {
-            return Some(node_id.to_string());
-        }
-    }
-    None
-}
-
-/// Outcome of the enrollment decision (ADR-055 Phase 5a).
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum EnrollDecision {
-    /// Accepted; `reuse` is true when the node re-enrolls (its existing
-    /// node token is reused). `consume_enrollment_token` is true when
-    /// the presented token is a one-time enrollment token that must be
-    /// consumed afterwards (false for a pre-issued node token — local-
-    /// node path).
-    Accept {
-        reuse: bool,
-        consume_enrollment_token: bool,
-    },
-    /// Rejected, with the reason surfaced in the `enroll_result`.
-    Reject { reason: String },
-}
-
-/// Pure read-only enrollment decision.
-///
-/// 1. When `auth_enabled`, the presented token must be either a valid
-///    (known, unexpired, unconsumed) one-time enrollment token — the
-///    standard path — OR the node's own long-lived token (pre-issued
-///    local-node credential; mirrors the broker CONNECT check).
-/// 2. ADR-075 D7: `node_id` is a globally-unique UUID v4, so there is
-///    no conflict detection — a node_id that already has a record
-///    reuses its token (idempotent re-enrollment), a fresh node_id is
-///    accepted and minted on first enrollment.
-///
-/// All side effects (token consumption, minting, registry write, reply)
-/// are performed by the caller after this returns.
-fn decide_enroll(
-    node_id: &str,
-    enrollment_token: Option<&str>,
-    auth_enabled: bool,
-    enrollment_store: Option<&EnrollmentTokenStore>,
-    node_store: Option<&NodeTokenStore>,
-) -> EnrollDecision {
-    let mut consume_enrollment_token = false;
-    if auth_enabled {
-        let Some(token) = enrollment_token else {
-            return EnrollDecision::Reject {
-                reason: "enrollment token required (mqtt.auth_enabled)".to_string(),
-            };
-        };
-        let valid_enrollment = enrollment_store.map(|s| s.validate_token(token))
-            == Some(TokenValidation::Valid);
-        let valid_node_token = node_store
-            .map(|s| s.node_token_matches(node_id, token))
-            .unwrap_or(false);
-        if valid_enrollment {
-            consume_enrollment_token = true;
-        } else if !valid_node_token {
-            let reason = match enrollment_store.map(|s| s.validate_token(token)) {
-                Some(TokenValidation::Expired) => "enrollment token expired",
-                Some(TokenValidation::Consumed) => "enrollment token already used",
-                Some(TokenValidation::Unknown) | None => "unknown enrollment token",
-                Some(TokenValidation::Valid) => unreachable!(),
-            };
-            return EnrollDecision::Reject {
-                reason: reason.to_string(),
-            };
-        }
-    }
-    // ADR-075 D7: UUID node_ids are globally unique — no conflict
-    // detection. A node_id that already has a record reuses its token;
-    // a fresh node_id is accepted and minted on first enrollment.
-    EnrollDecision::Accept {
-        reuse: node_store
-            .map(|s| s.get(node_id).is_some())
-            .unwrap_or(false),
-        consume_enrollment_token,
-    }
-}
-
-/// Parse a `DataEnvelope<NodeEnroll>` payload and enforce
-/// topic/payload consistency: the payload's node_id must equal the
-/// topic's node_id (otherwise a node could register a peer's identity).
-/// Returns the optional one-time enrollment token.
-fn parse_enroll_payload(payload: &[u8], topic_node_id: &str) -> Result<Option<String>, String> {
-    let envelope = DataEnvelope::decode(payload).map_err(|e| format!("bad DataEnvelope: {e}"))?;
-    let enroll = match envelope.payload {
-        Some(data_envelope::Payload::NodeEnroll(enroll)) => enroll,
-        _ => return Err("payload is not a NodeEnroll envelope".to_string()),
-    };
-    if enroll.node_id != topic_node_id {
-        return Err(format!(
-            "payload node_id '{}' does not match topic node_id '{}'",
-            enroll.node_id, topic_node_id
-        ));
-    }
-    let token = if enroll.enrollment_token.is_empty() {
-        None
-    } else {
-        Some(enroll.enrollment_token)
-    };
-    Ok(token)
-}
-
-/// Process an enrollment request end-to-end: validate → mint/reuse
-/// node token → record in NodeRegistry → reply `enroll_result`.
-///
-/// Runs on the tokio runtime; the std mutex guards (non-Send) are
-/// scoped so they never live across an await.
-#[allow(clippy::too_many_arguments)]
-async fn process_enroll_message(
-    payload: Vec<u8>,
-    node_id: String,
-    node_registry: SharedNodeRegistry,
-    mqtt_client: Option<Arc<GatewayMqttClient>>,
-    enrollment_tokens: Option<SharedEnrollmentTokenStore>,
-    node_tokens: Option<SharedNodeTokenStore>,
-    node_owners: Option<crate::startup::ownership::SharedOwnershipStore>,
-    auth_enabled: bool,
-    default_owner: Option<String>,
-) {
-    let enrollment_token = match parse_enroll_payload(&payload, &node_id) {
-        Ok(ok) => ok,
-        Err(error) => {
-            tracing::warn!(node_id = %node_id, error = %error, "dropping malformed enroll message");
-            return;
-        }
-    };
-
-    // Read-only decision; both guards drop before any await below
-    // (std::sync::MutexGuard is not Send, so it cannot cross a
-    // tokio::spawn boundary or an await point).
-    let decision = {
-        let enroll_guard = enrollment_tokens
-            .as_ref()
-            .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()));
-        let node_guard = node_tokens
-            .as_ref()
-            .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()));
-        decide_enroll(
-            &node_id,
-            enrollment_token.as_deref(),
-            auth_enabled,
-            enroll_guard.as_deref(),
-            node_guard.as_deref(),
-        )
-    };
-
-    match decision {
-        EnrollDecision::Reject { reason } => {
-            tracing::warn!(node_id = %node_id, reason = %reason, "Enrollment rejected");
-            publish_enroll_result(
-                &mqtt_client,
-                NodeEnrollResult {
-                    node_id,
-                    node_token: String::new(),
-                    status: "rejected".to_string(),
-                    message: reason,
-                },
-            )
-            .await;
-        }
-        EnrollDecision::Accept {
-            reuse,
-            consume_enrollment_token,
-        } => {
-            // Consume the one-time enrollment token when the decision
-            // says so (a pre-issued node token is long-lived and is
-            // left untouched). Validation ran under the same mutex
-            // scope above, so a failure here means concurrent use.
-            if auth_enabled && consume_enrollment_token {
-                let consumed = match (enrollment_token.as_deref(), enrollment_tokens.as_ref()) {
-                    (Some(token), Some(store)) => store
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .consume_token(token, &node_id),
-                    _ => false,
-                };
-                if !consumed {
-                    tracing::warn!(node_id = %node_id, "enrollment token consumption failed");
-                    publish_enroll_result(
-                        &mqtt_client,
-                        NodeEnrollResult {
-                            node_id,
-                            node_token: String::new(),
-                            status: "rejected".to_string(),
-                            message: "enrollment token already used".to_string(),
-                        },
-                    )
-                    .await;
-                    return;
-                }
-            }
-
-            // ADR-087 D2: bind the enrollment token's creator as the
-            // node owner (first enrollment wins — `put_if_absent` keeps
-            // a re-enroll from changing the owner). Tokens with no
-            // creator (CLI-issued, Gateway-spawned local node before an
-            // admin existed) fall back to the default owner, so no
-            // enroll path mints an ownerless node when an admin exists.
-            //
-            // Deliberately NOT gated on `consume_enrollment_token`. That
-            // guard made attribution a side effect of broker auth: with
-            // `[mqtt] auth_enabled = false` (the single-machine default)
-            // `decide_enroll` never consumes a token, so every node
-            // enrolled through this path stayed ownerless — and
-            // `can_view` is fail-closed on a missing row (ADR-087 D7).
-            // The device was online, registered, and republishing its
-            // readiness subsystem, yet absent from `GET /api/nodes` for
-            // every non-admin caller, with nothing logged. Attribution
-            // is a product decision, so it runs whenever an enroll was
-            // accepted.
-            if let Some(owners) = node_owners.as_ref() {
-                let presented = enrollment_token
-                    .as_deref()
-                    .filter(|t| !t.is_empty());
-                let owner = presented
-                    .and_then(|token| {
-                        enrollment_tokens.as_ref().and_then(|store| {
-                            store
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .token_owner(token)
-                        })
-                    })
-                    .or_else(|| default_owner.clone());
-                match owner {
-                    Some(owner) => {
-                        owners
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .put_if_absent(
-                                &node_id,
-                                crate::startup::ownership::OwnerRecord::new(Some(owner)),
-                            );
-                    }
-                    // Ownerless is correct only in Local mode, where no
-                    // account exists to attribute to and the machine is
-                    // the owner. A token that was actually presented but
-                    // resolves to nobody is the silent case worth
-                    // naming: the symptom is a device that is online and
-                    // invisible.
-                    None if presented.is_some() => {
-                        tracing::warn!(
-                            node_id = %node_id,
-                            "enrolled node could not be attributed (token creator unknown, no default owner) — non-admin callers will not see it until it is claimed"
-                        );
-                    }
-                    None => {
-                        tracing::debug!(
-                            node_id = %node_id,
-                            "enrolled node left ownerless (Local mode semantics)"
-                        );
-                    }
-                }
-            }
-
-            let node_token = match node_tokens.as_ref() {
-                Some(store) => store
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .upsert(&node_id),
-                // No store wired (unit tests): mint a one-off token so
-                // the handshake still completes with a usable credential.
-                None => crate::mqtt::enrollment::generate_token(),
-            };
-
-            // Registry write is a tokio RwLock — safe to await here;
-            // the std mutex guards above are already dropped.
-            node_registry
-                .write()
-                .await
-                .set_node_token(&node_id, node_token.clone());
-
-            if reuse {
-                tracing::debug!(node_id = %node_id, "Node enroll reuse (already enrolled)");
-            } else {
-                tracing::info!(node_id = %node_id, reuse, "Node enrolled");
-            }
-            publish_enroll_result(
-                &mqtt_client,
-                NodeEnrollResult {
-                    node_id,
-                    node_token,
-                    status: "ok".to_string(),
-                    message: String::new(),
-                },
-            )
-            .await;
-        }
-    }
-}
-
-/// Publish an `enroll_result` reply on `acowork/nodes/{id}/enroll_result`
-/// (QoS 1, not retained — the reply is per-request). No-op without a
-/// client (tests / broker-less dispatch).
-async fn publish_enroll_result(
-    mqtt_client: &Option<Arc<GatewayMqttClient>>,
-    result: NodeEnrollResult,
-) {
-    let Some(client) = mqtt_client else { return };
-    let node_id = result.node_id.clone();
-    let topic = acowork_core::node::node_enroll_result_topic(&node_id);
-    let envelope = DataEnvelope {
-        version: 1,
-        payload: Some(data_envelope::Payload::NodeEnrollResult(result)),
-    };
-    if let Err(e) = client
-        .publish_envelope(&topic, &envelope, MqttQoS::AtLeastOnce, false)
-        .await
-    {
-        tracing::warn!(node_id = %node_id, error = %e, "failed to publish enroll result");
-    }
-}
-
-/// Extract `agent_id` from `acowork/agents/{agent_id}/status`.
-///
-/// Unlike `extract_agent_id_from_topic` (which is permissive), this
-/// version requires the exact 4-segment shape of the status topic.
-fn extract_agent_id_from_status_topic(topic: &str) -> Option<String> {
-    let parts: Vec<&str> = topic.split('/').collect();
-    if parts.len() == 4 && parts[0] == "acowork" && parts[1] == "agents" && parts[3] == "status" {
-        let agent_id = parts[2];
-        if !agent_id.is_empty() {
-            return Some(agent_id.to_string());
-        }
-    }
-    None
-}
-
-/// Re-install (or keep) a `running_agents` entry on an online status
-/// transition. Symmetric counterpart of the `offline` branch in the
-/// status dispatch path.
-///
-/// **Why this exists**: the original code only removed the
-/// `running_agents` entry on `status=offline`. After an OS sleep/wake
-/// the broker fires LWT `offline` (which correctly removes the entry),
-/// then 100-300 ms later the Runtime reconnects and publishes
-/// `online` — but no path re-installed the entry, so the Gateway's
-/// view of "running" diverged from the broker's view of "online". The
-/// Desktop showed `休眠`, POST `/start` short-circuited via the
-/// ADR-055 idempotent fast-path (because `is_online` is true), and
-/// the user could not recover.
-///
-/// Idempotent: preserves the existing entry's `lifecycle`, `dev_mode`,
-/// `debug_state` and `started_at` fields if the entry already
-/// exists. The status dispatch handler refines `lifecycle` separately,
-/// so this helper only needs to install the bare-minimum liveness shape.
-///
-/// Auto-sleep was removed in Sept 2026 — this helper now only handles
-/// the online transition; `sleeping` no longer exists as a state.
-async fn track_running_agent_for_status(state: &SharedState, agent_id: &str) {
-    let mut gw = state.write().await;
-    if gw.running_agents.contains_key(agent_id) {
-        // Already tracked — keep the existing rich fields (ready,
-        // dev_mode, debug_state, started_at) and just return. Liveness
-        // is read from the AgentRegistry (MQTT), never re-derived here.
-        tracing::debug!(
-            agent_id,
-            "running_agents: entry already tracked; keeping rich fields"
-        );
-        return;
-    }
-    // The status topic (`acowork/agents/{id}/status`) carries no node
-    // identity, so the install record is the only place to learn which
-    // node hosts this Runtime. ADR-075 D6: only a MISSING record falls
-    // back to the `"local"` bookkeeping anchor — hardcoding it here
-    // mis-attributed remote-node Runtimes whenever the Gateway had to
-    // re-install the entry (restart / post-wake), which the Desktop's
-    // per-node grouping then surfaced as a bogus `local` node.
-    let (workspace, resolved_agent_id, node_id) = match gw.installed(agent_id) {
-        Some(i) => (
-            std::path::PathBuf::from(&i.install_path)
-                .join("workspace")
-                .to_string_lossy()
-                .to_string(),
-            i.agent_id.clone(),
-            i.node_id.clone(),
-        ),
-        None => (
-            String::new(),
-            agent_id.to_string(),
-            acowork_core::node::LOCAL_NODE_ID.to_string(),
-        ),
-    };
-    gw.add_running(crate::startup::state::RunningAgentInfo {
-        instance_id: agent_id.to_string(),
-        agent_id: resolved_agent_id,
-        // Node-hosted Runtimes are tracked with `pid = 0`; liveness
-        // is guaranteed by the MQTT broker's LWT registry, not by a
-        // local process probe.
-        pid: 0,
-        started_at: chrono::Utc::now(),
-        workspace,
-        // Hosting node from the install record, `"local"` only when the
-        // record is missing (ADR-075 D6).
-        node_id,
-        // ADR-085: the lifecycle starts at OFFLINE and is upgraded by
-        // the status envelope's `state` field the moment the next
-        // (retained) publish lands — Desktop capability gates read the
-        // state directly, no separate ready signal exists anymore.
-        lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::Offline,
-        lifecycle_detail: String::new(),
-        // Status is online-class; the Runtime's session has been resumed.
-        // dev_mode / debug_state default to off until refined by the
-        // start path / debug flow.
-        dev_mode: false,
-        debug_state: crate::startup::state::DebugState::Disabled,
-        debug_port: None,
-        workspace_config_json: None,
-        current_embed_dim: None,
-        migration: None,
-    });
-    tracing::info!(
-        agent_id,
-        "Auto-tracked node-hosted Runtime from status=online (pid=0, post-wake recovery)"
-    );
-}
-
-/// Best-effort full reconciliation pass.
-///
-/// Walks every installed agent, asks the AgentRegistry for the
-/// authoritative online/offline state, and re-aligns `running_agents`
-/// to match. Designed as the final safety net for the post-wake
-/// recovery flow:
-///
-/// 1. The Gateway MQTT client subscribes to `acowork/agents/+/status`.
-///    On every (re)connect the broker replays retained messages.
-/// 2. If the Gateway itself (or the broker) restarted while a Runtime
-///    was alive, the retained `online` snapshot re-installs the entry
-///    here in addition to the live event-driven path.
-/// 3. The `reconcile_loop` task in `gateway/mod.rs` calls this every
-///    `RECONCILE_INTERVAL` (its first tick fires immediately after
-///    the loop starts), so any divergence between `running_agents`
-///    (process view) and `agent_registry` (broker view) self-heals
-///    without user intervention. A Gateway (re)connect converges
-///    through the dispatch event path first — the broker replays
-///    retained statuses — with this loop as the interval backstop.
-///
-/// **Not a substitute** for the dispatch event handlers — those are
-/// the low-latency path. This is the consistency / idempotency
-/// backstop that catches everything the event path missed (e.g. a
-/// crash between the LWT `offline` and the live `online` re-publish).
-pub async fn reconcile_running_agents(state: &SharedState, agent_registry: &SharedAgentRegistry) {
-    let reg = agent_registry.read().await;
-    let online_set: std::collections::HashSet<String> = reg
-        .snapshot()
-        .into_iter()
-        .filter(|(_, s)| s.online)
-        .map(|(id, _)| id)
-        .collect();
-    drop(reg);
-
-    let mut gw = state.write().await;
-    // Install missing entries for every agent the broker reports as online.
-    let installed_ids: Vec<String> = gw.installed_agents.keys().cloned().collect();
-    for agent_id in &installed_ids {
-        if online_set.contains(agent_id) && !gw.running_agents.contains_key(agent_id) {
-            let workspace = gw
-                .installed(agent_id)
-                .map(|i| {
-                    std::path::PathBuf::from(&i.install_path)
-                        .join("workspace")
-                        .to_string_lossy()
-                        .to_string()
-                })
-                .unwrap_or_default();
-            let resolved_agent_id = gw
-                .installed(agent_id)
-                .map(|i| i.agent_id.clone())
-                .unwrap_or_else(|| agent_id.clone());
-            gw.add_running(crate::startup::state::RunningAgentInfo {
-                instance_id: agent_id.clone(),
-                agent_id: resolved_agent_id,
-                pid: 0,
-                started_at: chrono::Utc::now(),
-                workspace,
-                // ADR-075 D6: fallback anchor for the local node.
-                node_id: acowork_core::node::LOCAL_NODE_ID.to_string(),
-                lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::Offline,
-                lifecycle_detail: String::new(),
-                dev_mode: false,
-                debug_state: crate::startup::state::DebugState::Disabled,
-                debug_port: None,
-                workspace_config_json: None,
-                current_embed_dim: None,
-                migration: None,
-            });
-            tracing::info!(
-                agent_id = %agent_id,
-                "reconcile_running_agents: installed missing entry from broker online view"
-            );
-        }
-    }
-    // Drop stale entries that the broker no longer reports as online.
-    //
-    // Grace window: an entry younger than RECONCILE_STALE_GRACE_SECS
-    // is treated as in-flight — a just-acknowledged start whose
-    // Runtime has not published its retained `online` yet (cold boot
-    // after an OS wake can take longer than one tick). Dropping it
-    // would silently undo the start and flick the UI back to
-    // "stopped"; the next tick can drop it once it truly ages out.
-    let stale: Vec<String> = gw
-        .running_agents
-        .iter()
-        .filter(|(id, info)| {
-            if online_set.contains(id.as_str()) {
-                return false;
-            }
-            let age = chrono::Utc::now().signed_duration_since(info.started_at);
-            age.num_seconds() >= RECONCILE_STALE_GRACE_SECS as i64
-        })
-        .map(|(id, _)| id.clone())
-        .collect();
-    for agent_id in stale {
-        gw.remove_running(&agent_id);
-        tracing::info!(
-            agent_id = %agent_id,
-            grace_secs = RECONCILE_STALE_GRACE_SECS,
-            "reconcile_running_agents: dropped stale entry not present in broker online view"
-        );
-    }
-}
-
-/// Periodic reconcile loop (background task). Spawned by
-/// `Gateway::run` after the MQTT client connects.
-///
-/// Cadence: [`RECONCILE_INTERVAL_SECS`] (5 s by default). Each tick
-/// re-aligns `running_agents` with the authoritative
-/// `agent_registry` view. This is the consistency backstop for the
-/// dispatch event handlers: if a transition is missed (broker
-/// retained replay ordering, race between LWT `offline` and live
-/// `online`, etc.) the next tick self-heals without user
-/// intervention.
-///
-/// The helper body is a couple of `HashMap` walks and `GatewayState`
-/// helper calls — no I/O, no allocation in the hot path. We don't
-/// wrap it in a `catch_unwind`: a panic here means the gateway is
-/// in an undefined state and the right thing to do is let the
-/// task die and let the supervisor (or operator) restart the
-/// process. Tokio logs a loud warning on task death, which is the
-/// right observability surface.
-pub async fn run_reconcile_loop(state: SharedState, agent_registry: SharedAgentRegistry) {
-    let interval = std::time::Duration::from_secs(RECONCILE_INTERVAL_SECS);
-    let mut ticker = tokio::time::interval(interval);
-    // First tick fires immediately (the Gateway just started —
-    // any retained online snapshots from Runtimes that connected
-    // before the Gateway did are now sitting in `agent_registry`).
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    tracing::info!(
-        interval_secs = RECONCILE_INTERVAL_SECS,
-        "reconcile_loop: first tick (immediate)"
-    );
-    loop {
-        ticker.tick().await;
-        reconcile_running_agents(&state, &agent_registry).await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mqtt::enrollment::TokenValidation;
     use crate::startup::state::GatewayState;
     use std::sync::Arc;
-
-    /// Test-only instance identities (ADR-073: must be UUIDv4).
-    const INSTANCE_ARCHITECT: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
-    const INSTANCE_STALE: &str = "8c9d0e1f-2a3b-4c4c-8d5d-be6f7a8b9c0d";
-    const INSTANCE_BOOTING: &str = "9d0e1f2a-3b4c-4d5d-8e6e-cf7a8b9c0d1e";
     use tokio::sync::RwLock;
 
     fn test_state() -> SharedState {
@@ -2021,10 +922,6 @@ mod tests {
             "/tmp/acowork-dispatch-test-vault",
         )))
     }
-
-    /// Shared dispatch context wired with the given bootstrap registry
-    /// (the replay guard must be shared across messages, so build one
-    /// context per test rather than per call).
     fn ctx_with_registry(
         registry: crate::service::bootstrap::SharedSubsystemReadinessRegistry,
     ) -> DispatchContext {
@@ -2037,74 +934,6 @@ mod tests {
             ..Default::default()
         }
     }
-
-    /// The autostart trigger is the node's own boot epoch, not the
-    /// message count: the 5 s presence re-assert of the same boot owes
-    /// nothing, a new boot owes one pass.
-    #[test]
-    fn autostart_pass_is_claimed_once_per_node_boot_epoch() {
-        let ledger = NodeBootLedger::default();
-        assert!(
-            ledger.claim_autostart_pass("n-1", 5),
-            "first NodeReady of a boot owes a pass"
-        );
-        assert!(
-            !ledger.claim_autostart_pass("n-1", 5),
-            "presence re-assert of the same boot owes nothing"
-        );
-        assert!(!ledger.claim_autostart_pass("n-1", 5));
-        assert!(
-            ledger.claim_autostart_pass("n-1", 6),
-            "a new boot owes its own pass"
-        );
-        assert!(!ledger.claim_autostart_pass("n-1", 6));
-        // Per node, not per Gateway: another node's first boot is its own.
-        assert!(ledger.claim_autostart_pass("n-2", 5));
-    }
-
-    /// A node too old to report an epoch still gets exactly one pass per
-    /// observed offline edge — the weaker inference it had before the
-    /// field existed.
-    #[test]
-    fn node_without_boot_epoch_falls_back_to_the_offline_edge() {
-        let ledger = NodeBootLedger::default();
-        assert!(ledger.claim_autostart_pass("n-1", 0));
-        assert!(!ledger.claim_autostart_pass("n-1", 0));
-        ledger.note_offline_edge("n-1");
-        assert!(
-            ledger.claim_autostart_pass("n-1", 0),
-            "an observed offline edge marks a new inferred boot"
-        );
-        assert!(!ledger.claim_autostart_pass("n-1", 0));
-    }
-
-    /// The two generation sources must never alias: a node that starts
-    /// reporting an epoch after a while must not have its epoch read as an
-    /// already-applied inferred generation (which would skip its boot pass
-    /// silently).
-    #[test]
-    fn reported_epoch_cannot_alias_an_inferred_generation() {
-        let ledger = NodeBootLedger::default();
-        assert_eq!(ledger.generation("n-1", 0), 0);
-        for _ in 0..3 {
-            ledger.note_offline_edge("n-1");
-        }
-        assert_eq!(
-            ledger.generation("n-1", 0),
-            3,
-            "inferred generations stay small"
-        );
-        assert_eq!(
-            ledger.generation("n-1", 1),
-            u64::from(u32::MAX) + 1,
-            "epochs live above the inferred range"
-        );
-        assert!(
-            ledger.claim_autostart_pass("n-1", 1),
-            "a first epoch report on a node that had only inferred ones owes a pass"
-        );
-    }
-
     fn node_ready_payload(node_id: &str) -> Vec<u8> {
         let ready = acowork_core::mqtt_proto::NodeReady {
             node_id: node_id.to_string(),
@@ -2117,8 +946,6 @@ mod tests {
         };
         prost::Message::encode_to_vec(&envelope)
     }
-
-    /// ADR-085: build an `AgentStatus` envelope for status-topic dispatch tests.
     fn agent_status_payload(
         agent_id: &str,
         online: bool,
@@ -2139,7 +966,6 @@ mod tests {
         };
         prost::Message::encode_to_vec(&envelope)
     }
-
     #[tokio::test]
     async fn node_ready_replay_does_not_demote_reconnected_node() {
         // Regression for the ADR-059 §7.2 replay race: when the
@@ -2190,7 +1016,6 @@ mod tests {
             "stale offline replay must not demote a reconnected node"
         );
     }
-
     #[tokio::test]
     async fn node_offline_demotes_when_not_a_replay() {
         // A genuine offline signal (no recent live online signal) must
@@ -2209,7 +1034,6 @@ mod tests {
             "genuine offline must demote a ready node"
         );
     }
-
     #[tokio::test]
     async fn node_offline_demotes_even_after_gateway_reconnect_when_node_stayed_offline() {
         // The Gateway reconnected (replays exist) but the node never
@@ -2230,7 +1054,6 @@ mod tests {
             "offline must demote when the node never re-announced after the gateway reconnect"
         );
     }
-
     #[tokio::test]
     async fn node_offline_keeps_aggregate_phase_ready() {
         // Regression: a killed remote node used to demote its
@@ -2286,7 +1109,6 @@ mod tests {
             "an offline node must not drag the aggregate out of READY"
         );
     }
-
     #[tokio::test]
     async fn empty_status_payload_is_presence_only_and_keeps_node_records() {
         // A cleared retained status says "this node is not talking right
@@ -2319,7 +1141,6 @@ mod tests {
             "a cleared status must not drop the node record"
         );
     }
-
     #[tokio::test]
     async fn empty_ready_does_not_resurrect_removed_subsystem() {
         // The cleanup's own empty-ready publish must not re-create the
@@ -2337,7 +1158,6 @@ mod tests {
             "empty ready must not register a subsystem"
         );
     }
-
     #[tokio::test]
     async fn node_re_announcement_after_a_cleared_status_keeps_the_subsystem_ready() {
         // The clear → re-announce cycle a reconnecting node actually produces
@@ -2366,7 +1186,6 @@ mod tests {
             Some(crate::service::bootstrap::SubsystemState::Ready)
         );
     }
-
     #[tokio::test]
     async fn test_node_status_topic_updates_node_registry() {
         let http_reg = crate::http::proxy::new_shared_registry();
@@ -2389,11 +1208,6 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(node_reg.read().await.is_online("local"));
     }
-
-    /// ADR-085: a node-hosted Runtime that announces an online status
-    /// envelope without having been started through POST /start must be
-    /// auto-tracked as pid=0 (so GET /api/agents surfaces it as running),
-    /// and the envelope's `state` mirrors into `RunningAgentInfo.lifecycle`.
     #[tokio::test]
     async fn test_status_topic_auto_tracks_node_hosted_runtime() {
         let http_reg = crate::http::proxy::new_shared_registry();
@@ -2431,12 +1245,6 @@ mod tests {
             "status.state must mirror into RunningAgentInfo.lifecycle"
         );
     }
-
-    /// ADR-085 D3 / §8.1: a status envelope from a newer encoder with an
-    /// unknown `state` discriminant must degrade to `UNSPECIFIED` (never
-    /// an error, never a capability state) — every consumer gates
-    /// UNSPECIFIED like OFFLINE, so an unknown value cannot be misread
-    /// as "ready". The `detail` field must still ride through.
     #[tokio::test]
     async fn test_status_unknown_state_degrades_to_unspecified() {
         let http_reg = crate::http::proxy::new_shared_registry();
@@ -2483,9 +1291,6 @@ mod tests {
             "unknown discriminant must decode to UNSPECIFIED, never a capability state"
         );
     }
-
-    /// ADR-085 invariant 6: an `online=false` status envelope (the LWT path
-    /// — crash or clean exit) removes the tracked entry.
     #[tokio::test]
     async fn test_status_offline_envelope_removes_tracked_runtime() {
         let http_reg = crate::http::proxy::new_shared_registry();
@@ -2527,7 +1332,6 @@ mod tests {
             "online=false must remove the tracked Runtime (invariant 6)"
         );
     }
-
     #[tokio::test]
     async fn test_node_info_topic_updates_node_registry() {
         let http_reg = crate::http::proxy::new_shared_registry();
@@ -2573,7 +1377,6 @@ mod tests {
             Some("gpu-1".to_string())
         );
     }
-
     #[tokio::test]
     async fn test_node_lsps_topic_updates_node_registry() {
         let http_reg = crate::http::proxy::new_shared_registry();
@@ -2610,7 +1413,6 @@ mod tests {
             Some("http://192.168.1.10:19878".to_string())
         );
     }
-
     fn temp_test_dir(name: &str) -> std::path::PathBuf {
         let dir =
             crate::test_support::unique_temp_dir(format!("dispatch-{name}"));
@@ -2618,7 +1420,6 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
-
     fn enroll_payload(node_id: &str, token: Option<&str>) -> Vec<u8> {
         let enroll = acowork_core::mqtt_proto::NodeEnroll {
             node_id: node_id.to_string(),
@@ -2635,198 +1436,6 @@ mod tests {
         };
         prost::Message::encode_to_vec(&envelope)
     }
-
-    #[test]
-    fn extract_enroll_topic_node_id_ok() {
-        assert_eq!(
-            extract_enroll_topic_node_id("acowork/nodes/gpu-1/enroll"),
-            Some("gpu-1".to_string())
-        );
-        assert_eq!(extract_enroll_topic_node_id("acowork/nodes//enroll"), None);
-        assert_eq!(extract_enroll_topic_node_id("acowork/nodes/gpu-1/info"), None);
-        assert_eq!(extract_enroll_topic_node_id("acowork/nodes/gpu-1/enroll/x"), None);
-    }
-
-    #[test]
-    fn parse_enroll_payload_enforces_topic_consistency() {
-        let payload = enroll_payload("gpu-1", Some("tok-1"));
-        let token = parse_enroll_payload(&payload, "gpu-1").expect("valid enroll parses");
-        assert_eq!(token.as_deref(), Some("tok-1"));
-
-        // Topic/payload node_id mismatch must be rejected (a node
-        // cannot enroll under a peer's node_id via the topic).
-        assert!(parse_enroll_payload(&payload, "other-node").is_err());
-
-        // Empty enrollment token is normalized to None.
-        let no_token = enroll_payload("gpu-1", None);
-        let token = parse_enroll_payload(&no_token, "gpu-1").expect("token-less enroll parses");
-        assert!(token.is_none());
-
-        // Non-NodeEnroll envelope payloads are rejected.
-        let info = acowork_core::mqtt_proto::NodeInfo {
-            node_id: "gpu-1".to_string(),
-            hostname: "h".to_string(),
-            os: "macos".to_string(),
-            arch: "aarch64".to_string(),
-            node_version: "0.1.0".to_string(),
-            protocol_version: 1,
-            capabilities: vec![],
-            max_agents: 16,
-            agent_count: 0,
-            http_endpoint: "http://127.0.0.1:19900".to_string(),
-            node_name: "gpu-1".to_string(),
-            ..Default::default()
-        };
-        let envelope = DataEnvelope {
-            version: 1,
-            payload: Some(data_envelope::Payload::NodeInfo(info)),
-        };
-        assert!(
-            parse_enroll_payload(&prost::Message::encode_to_vec(&envelope), "gpu-1").is_err()
-        );
-    }
-
-    #[test]
-    fn decide_enroll_accepts_fresh_node_without_token_when_auth_disabled() {
-        let dir = temp_test_dir("decide-fresh");
-        let enrollment = EnrollmentTokenStore::load(&dir);
-        let node_store = NodeTokenStore::load(&dir);
-        let decision = decide_enroll("gpu-1", None, false, Some(&enrollment), Some(&node_store));
-        assert_eq!(
-            decision,
-            EnrollDecision::Accept {
-                reuse: false,
-                consume_enrollment_token: false,
-            }
-        );
-    }
-
-    #[test]
-    fn decide_enroll_accepts_preissued_node_token_without_consuming() {
-        // A node presenting its own long-lived node token (rather than a
-        // one-time enrollment token) must be accepted without consuming
-        // it. ADR-075 D7 removed the Gateway-side pre-issuing placeholder,
-        // but the branch it exercises is still reachable (a re-enrolling
-        // node that already holds its credential).
-        let dir = temp_test_dir("decide-preissued");
-        let enrollment = EnrollmentTokenStore::load(&dir);
-        let mut node_store = NodeTokenStore::load(&dir);
-        let preissued = node_store.upsert("local");
-
-        let decision = decide_enroll(
-            "local",
-            Some(&preissued),
-            true,
-            Some(&enrollment),
-            Some(&node_store),
-        );
-        assert_eq!(
-            decision,
-            EnrollDecision::Accept {
-                reuse: true,
-                consume_enrollment_token: false,
-            }
-        );
-    }
-
-    #[test]
-    fn decide_enroll_requires_token_when_auth_enabled() {
-        let dir = temp_test_dir("decide-token-required");
-        let enrollment = EnrollmentTokenStore::load(&dir);
-        let node_store = NodeTokenStore::load(&dir);
-        let decision = decide_enroll("gpu-1", None, true, Some(&enrollment), Some(&node_store));
-        assert!(matches!(
-            decision,
-            EnrollDecision::Reject { reason } if reason.contains("required")
-        ));
-    }
-
-    #[test]
-    fn decide_enroll_valid_unknown_consumed_expired_tokens() {
-        let dir = temp_test_dir("decide-token-states");
-        let mut enrollment = EnrollmentTokenStore::load(&dir);
-        let node_store = NodeTokenStore::load(&dir);
-
-        // Valid token → accept.
-        let valid = enrollment.create_token(std::time::Duration::from_secs(3600), None);
-        let decision = decide_enroll(
-            "gpu-1",
-            Some(&valid),
-            true,
-            Some(&enrollment),
-            Some(&node_store),
-        );
-        assert_eq!(
-            decision,
-            EnrollDecision::Accept {
-                reuse: false,
-                consume_enrollment_token: true,
-            }
-        );
-
-        // Unknown token → reject.
-        let decision = decide_enroll(
-            "gpu-1",
-            Some("not-a-real-token"),
-            true,
-            Some(&enrollment),
-            Some(&node_store),
-        );
-        assert!(matches!(
-            decision,
-            EnrollDecision::Reject { reason } if reason.contains("unknown")
-        ));
-
-        // Consumed token → reject.
-        assert!(enrollment.consume_token(&valid, "gpu-1"));
-        let decision = decide_enroll(
-            "gpu-1",
-            Some(&valid),
-            true,
-            Some(&enrollment),
-            Some(&node_store),
-        );
-        assert!(matches!(
-            decision,
-            EnrollDecision::Reject { reason } if reason.contains("already used")
-        ));
-
-        // Expired token (ttl = 0 → expires_at == now) → reject.
-        let expired = enrollment.create_token(std::time::Duration::ZERO, None);
-        let decision = decide_enroll(
-            "gpu-1",
-            Some(&expired),
-            true,
-            Some(&enrollment),
-            Some(&node_store),
-        );
-        assert!(matches!(
-            decision,
-            EnrollDecision::Reject { reason } if reason.contains("expired")
-        ));
-    }
-
-    #[test]
-    fn decide_enroll_reuses_token_for_re_enrolled_node() {
-        // ADR-075 D7: no conflict detection — a node_id that already
-        // has a record reuses its token (idempotent re-enrollment,
-        // e.g. after a Gateway restart).
-        let dir = temp_test_dir("decide-uid");
-        let enrollment = EnrollmentTokenStore::load(&dir);
-        let mut node_store = NodeTokenStore::load(&dir);
-        node_store.upsert("gpu-1");
-
-        // Re-enrollment → reuse (idempotent).
-        let decision = decide_enroll("gpu-1", None, false, Some(&enrollment), Some(&node_store));
-        assert_eq!(
-            decision,
-            EnrollDecision::Accept {
-                reuse: true,
-                consume_enrollment_token: false,
-            }
-        );
-    }
-
     #[tokio::test]
     async fn enroll_handshake_end_to_end() {
         // Real broker + auth: enroll → node token minted → registry
@@ -3034,507 +1643,6 @@ mod tests {
             "re-enroll must reuse the node token"
         );
     }
-
-    #[test]
-    fn test_topic_matches_exact() {
-        assert!(topic_matches("acowork/global/providers", "acowork/global/providers"));
-        assert!(!topic_matches("acowork/global/providers", "acowork/global/mcps"));
-    }
-
-    #[test]
-    fn test_topic_matches_single_wildcard() {
-        assert!(topic_matches("acowork/agents/+/status", "acowork/agents/com.example/status"));
-        assert!(topic_matches("acowork/agents/+/status", "acowork/agents/foo/status"));
-        assert!(!topic_matches("acowork/agents/+/status", "acowork/agents/foo/meta"));
-        assert!(!topic_matches("acowork/agents/+/status", "acowork/agents/foo/sessions/s1/config"));
-    }
-
-    #[test]
-    fn test_topic_matches_multi_wildcard() {
-        assert!(topic_matches("acowork/agents/+/sessions/+/messages/#", "acowork/agents/foo/sessions/s1/messages/chunk"));
-        assert!(topic_matches("acowork/global/#", "acowork/global/providers"));
-        assert!(topic_matches("acowork/global/#", "acowork/global/anything/deep"));
-        assert!(!topic_matches("acowork/global/#", "acowork/agents/foo/status"));
-    }
-
-    #[test]
-    fn test_topic_matches_edge_cases() {
-        // # must be last
-        assert!(topic_matches("#", "anything/at/all"));
-        // + matches exactly one level
-        assert!(!topic_matches("a/+", "a/b/c"));
-        assert!(topic_matches("a/+/c", "a/b/c"));
-    }
-
-    #[test]
-    fn extract_agent_id_from_status_topic_ok() {
-        assert_eq!(
-            extract_agent_id_from_status_topic("acowork/agents/com.example/status"),
-            Some("com.example".to_string())
-        );
-    }
-
-    #[test]
-    fn extract_agent_id_from_status_topic_rejects_extra_segments() {
-        // The permissive `extract_agent_id_from_topic` would accept
-        // this; the status variant must NOT (re-publish logic relies
-        // on the exact 4-segment shape).
-        assert_eq!(
-            extract_agent_id_from_status_topic(
-                "acowork/agents/com.example/sessions/s-1/messages/chunk",
-            ),
-            None,
-        );
-    }
-
-    #[test]
-    fn extract_agent_id_from_status_topic_rejects_wrong_topic() {
-        assert_eq!(extract_agent_id_from_status_topic("acowork/global/providers"), None);
-        assert_eq!(extract_agent_id_from_status_topic("acowork/agents//status"), None);
-    }
-
-    // ── 2026-09-07 incident follow-up: post-wake reconcile invariants ─────
-
-    /// `track_running_agent_for_status` is the symmetric counterpart of
-    /// the `offline` branch. The pre-fix bug only removed the
-    /// `running_agents` entry on `offline`, so an OS sleep/wake cycle
-    /// (LWT `offline` → Runtime reconnects → publishes `online`) left
-    /// the entry empty. The fast-path then 200'd but the UI still
-    /// showed 休眠. Pin the fix at the helper level so a future
-    /// refactor of the status handler cannot regress to the asymmetric
-    /// shape.
-    #[tokio::test]
-    async fn track_running_agent_for_status_installs_entry_on_online() {
-        let state = test_state();
-        // Seed an installed agent (the helper derives the workspace
-        // path from `installed_agents[agent_id].install_path`).
-        {
-            let mut gw = state.write().await;
-            gw.installed_agents.insert(
-                INSTANCE_ARCHITECT.to_string(),
-                crate::startup::state::AgentInfo {
-                    instance_id: INSTANCE_ARCHITECT.to_string(),
-                    agent_id: "com.acowork.architect".to_string(),
-                    version: "1.0.0".to_string(),
-                    name: "Architect".to_string(),
-                    install_path: "/tmp/pkg/architect".to_string(),
-                    manifest: acowork_core::AgentManifest {
-                        config: Default::default(),
-                        labels: Vec::new(),
-                        mcp_servers: Vec::new(),
-                        agent_id: "com.acowork.architect".to_string(),
-                        version: "1.0.0".to_string(),
-                        name: "Architect".to_string(),
-                                role: None,
-                        avatar: None,
-                        builtin_avatar: None,
-                        description: "test".to_string(),
-                        author: "test".to_string(),
-                        runtime_version: "0.1.0".to_string(),
-                        permissions: vec![],
-                        triggers: vec![],
-                        llm: Default::default(),
-                        memory: Default::default(),
-                        identity_deps: vec![],
-                        tools: vec![],
-                        capabilities: Default::default(),
-                        resources: Default::default(),
-                        sandbox: Default::default(),
-                        dev: false,
-                        skills: Default::default(),
-                    },
-                    node_id: acowork_core::node::LOCAL_NODE_ID.to_string(),
-                },
-            );
-        }
-
-        // No entry pre-condition.
-        assert!(
-            !state.read().await.is_running(INSTANCE_ARCHITECT),
-            "preflight: entry must NOT exist before the status transition"
-        );
-
-        // Dispatch the online-class status.
-        track_running_agent_for_status(&state, INSTANCE_ARCHITECT).await;
-
-        // Post-condition: entry installed, pid=0 (node-hosted).
-        let entry = state
-            .read()
-            .await
-            .running_agents
-            .get(INSTANCE_ARCHITECT)
-            .cloned()
-            .expect("entry must be installed after status=online");
-        assert_eq!(entry.pid, 0, "node-hosted Runtime is tracked with pid=0");
-    }
-
-    /// Minimal install record for `node_id` attribution tests.
-    fn installed_agent_info(node_id: &str) -> crate::startup::state::AgentInfo {
-        crate::startup::state::AgentInfo {
-            instance_id: INSTANCE_ARCHITECT.to_string(),
-            agent_id: "com.acowork.architect".to_string(),
-            version: "1.0.0".to_string(),
-            name: "Architect".to_string(),
-            install_path: "/tmp/pkg/architect".to_string(),
-            manifest: acowork_core::AgentManifest {
-                config: Default::default(),
-                labels: Vec::new(),
-                mcp_servers: Vec::new(),
-                agent_id: "com.acowork.architect".to_string(),
-                version: "1.0.0".to_string(),
-                name: "Architect".to_string(),
-                role: None,
-                avatar: None,
-                builtin_avatar: None,
-                description: "test".to_string(),
-                author: "test".to_string(),
-                runtime_version: "0.1.0".to_string(),
-                permissions: vec![],
-                triggers: vec![],
-                llm: Default::default(),
-                memory: Default::default(),
-                identity_deps: vec![],
-                tools: vec![],
-                capabilities: Default::default(),
-                resources: Default::default(),
-                sandbox: Default::default(),
-                dev: false,
-                skills: Default::default(),
-            },
-            node_id: node_id.to_string(),
-        }
-    }
-
-    /// ADR-075: the hosting node must be taken from the install record.
-    /// The status topic (`acowork/agents/{id}/status`) carries no node
-    /// identity, so hardcoding the `"local"` bookkeeping anchor made
-    /// every re-track (Gateway restart / post-wake) mis-attribute a
-    /// remote-node Runtime, which the Desktop's per-node grouping then
-    /// rendered as a bogus `local` node. `"local"` is only correct when
-    /// the record is genuinely absent.
-    #[tokio::test]
-    async fn track_running_agent_for_status_takes_node_id_from_install_record() {
-        const REMOTE: &str = "9f1c4e2a-1111-4bbb-8ccc-0123456789ab";
-        const UNKNOWN: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-
-        let state = test_state();
-        {
-            let mut gw = state.write().await;
-            gw.installed_agents
-                .insert(INSTANCE_ARCHITECT.to_string(), installed_agent_info(REMOTE));
-        }
-
-        track_running_agent_for_status(&state, INSTANCE_ARCHITECT).await;
-        let entry = state
-            .read()
-            .await
-            .running_agents
-            .get(INSTANCE_ARCHITECT)
-            .cloned()
-            .expect("entry must be installed");
-        assert_eq!(
-            entry.node_id, REMOTE,
-            "node_id must come from the install record, not the `local` anchor"
-        );
-
-        // No install record (inventory not aggregated yet) → the
-        // documented `local` fallback is the only correct answer.
-        track_running_agent_for_status(&state, UNKNOWN).await;
-        let entry = state
-            .read()
-            .await
-            .running_agents
-            .get(UNKNOWN)
-            .cloned()
-            .expect("entry must be installed");
-        assert_eq!(
-            entry.node_id,
-            acowork_core::node::LOCAL_NODE_ID,
-            "missing record must still fall back to the `local` anchor"
-        );
-    }
-
-    /// Repeated `online` signals on the same agent must be idempotent
-    /// — the existing entry's rich fields (started_at, dev_mode, etc.)
-    /// must be preserved across the second transition. Otherwise a
-    /// re-connection storm would reset `started_at` and the Desktop's
-    /// uptime displays would reset on every wake.
-    #[tokio::test]
-    async fn track_running_agent_for_status_is_idempotent_on_repeated_online() {
-        let state = test_state();
-        track_running_agent_for_status(&state, INSTANCE_ARCHITECT).await;
-        let started_at_first = state
-            .read()
-            .await
-            .running_agents
-            .get(INSTANCE_ARCHITECT)
-            .map(|e| e.started_at)
-            .expect("first online installs entry");
-
-        // Sleep so the timestamp would observably change if the helper
-        // naively re-inserted the entry.
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        track_running_agent_for_status(&state, INSTANCE_ARCHITECT).await;
-
-        let started_at_second = state
-            .read()
-            .await
-            .running_agents
-            .get(INSTANCE_ARCHITECT)
-            .map(|e| e.started_at)
-            .expect("entry must still exist after repeated online signal");
-        assert_eq!(
-            started_at_first, started_at_second,
-            "repeated online signals must NOT reset started_at"
-        );
-    }
-
-    /// `reconcile_running_agents` is the safety-net backstop for the
-    /// dispatch event handlers — it must re-install missing entries
-    /// from the broker's authoritative online view even when the
-    /// event-driven `track_running_agent_for_status` did not fire
-    /// (e.g. Gateway restart after a wake, retained replay ordering
-    /// race, etc.).
-    #[tokio::test]
-    async fn reconcile_running_agents_installs_missing_entry_from_broker_view() {
-        let state = test_state();
-        // Seed an installed agent.
-        {
-            let mut gw = state.write().await;
-            gw.installed_agents.insert(
-                INSTANCE_ARCHITECT.to_string(),
-                crate::startup::state::AgentInfo {
-                    instance_id: INSTANCE_ARCHITECT.to_string(),
-                    agent_id: "com.acowork.architect".to_string(),
-                    version: "1.0.0".to_string(),
-                    name: "Architect".to_string(),
-                    install_path: "/tmp/pkg/architect".to_string(),
-                    manifest: acowork_core::AgentManifest {
-                        config: Default::default(),
-                        labels: Vec::new(),
-                        mcp_servers: Vec::new(),
-                        agent_id: "com.acowork.architect".to_string(),
-                        version: "1.0.0".to_string(),
-                        name: "Architect".to_string(),
-                                role: None,
-                        avatar: None,
-                        builtin_avatar: None,
-                        description: "test".to_string(),
-                        author: "test".to_string(),
-                        runtime_version: "0.1.0".to_string(),
-                        permissions: vec![],
-                        triggers: vec![],
-                        llm: Default::default(),
-                        memory: Default::default(),
-                        identity_deps: vec![],
-                        tools: vec![],
-                        capabilities: Default::default(),
-                        resources: Default::default(),
-                        sandbox: Default::default(),
-                        dev: false,
-                        skills: Default::default(),
-                    },
-                    node_id: acowork_core::node::LOCAL_NODE_ID.to_string(),
-                },
-            );
-        }
-
-        // Simulate: the broker says `online` (e.g. a retained snapshot
-        // arrived while the Gateway's event handler was on a backoff),
-        // but `running_agents` has no entry — this is the 2026-09-07
-        // desync the user observed.
-        let reg = crate::mqtt::agent_registry::new_shared_registry();
-        let envelope = acowork_core::mqtt_proto::DataEnvelope {
-            version: 1,
-            payload: Some(
-                acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(
-                    acowork_core::mqtt_proto::AgentStatus {
-                        agent_id: "com.acowork.architect".to_string(),
-                        online: true,
-                        instance_id: INSTANCE_ARCHITECT.to_string(),
-                        node_id: acowork_core::node::LOCAL_NODE_ID.to_string(),
-                        state: 4,
-                        detail: String::new(),
-                    },
-                ),
-            ),
-        };
-        let payload = prost::Message::encode_to_vec(&envelope);
-        reg.write().await.update_from_mqtt(
-            &format!("acowork/agents/{}/status", INSTANCE_ARCHITECT),
-            &payload,
-        );
-        assert!(
-            reg.read().await.is_online(INSTANCE_ARCHITECT),
-            "preflight: broker says online"
-        );
-        assert!(
-            !state.read().await.is_running(INSTANCE_ARCHITECT),
-            "preflight: gateway says NOT running (DESYNC)"
-        );
-
-        reconcile_running_agents(&state, &reg).await;
-
-        let entry = state
-            .read()
-            .await
-            .running_agents
-            .get(INSTANCE_ARCHITECT)
-            .cloned()
-            .expect("reconcile must install the missing entry from broker online view");
-        assert_eq!(entry.pid, 0, "reconciled entry is node-hosted");
-    }
-
-    /// Stale `running_agents` entries (process view thinks X is
-    /// running, but the broker reports X offline) must be dropped —
-    /// otherwise the UI shows `running=true` for an agent whose MQTT
-    /// session is gone, and `POST /start` would short-circuit on a
-    /// stale entry.
-    #[tokio::test]
-    async fn reconcile_running_agents_drops_stale_entries_no_longer_in_broker_view() {
-        let state = test_state();
-        // Plant a stale entry: the agent is in `running_agents` but the
-        // broker has never seen it (fresh registry), and the entry is
-        // OLDER than the reconcile grace window — only then may
-        // reconcile drop it.
-        {
-            let mut gw = state.write().await;
-            gw.add_running(crate::startup::state::RunningAgentInfo {
-                instance_id: INSTANCE_STALE.to_string(),
-                agent_id: "com.acowork.stale".to_string(),
-                pid: 0,
-                started_at: chrono::Utc::now() - chrono::Duration::seconds(60),
-                workspace: String::new(),
-                // ADR-075 D6: fallback anchor for the local node.
-                node_id: acowork_core::node::LOCAL_NODE_ID.to_string(),
-                lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::SessionsReady,
-                lifecycle_detail: String::new(),
-                dev_mode: false,
-                debug_state: crate::startup::state::DebugState::Disabled,
-                debug_port: None,
-                workspace_config_json: None,
-                current_embed_dim: None,
-                migration: None,
-            });
-        }
-        // Empty broker registry — no agent is reported online.
-        let reg = crate::mqtt::agent_registry::new_shared_registry();
-
-        reconcile_running_agents(&state, &reg).await;
-
-        assert!(
-            !state.read().await.is_running(INSTANCE_STALE),
-            "stale entry must be dropped by reconcile (broker says offline)"
-        );
-    }
-
-    /// An entry YOUNGER than the grace window must survive reconcile
-    /// even when the broker has no `online` backing yet — this is the
-    /// in-flight window between a node acknowledging `start` and the
-    /// Runtime publishing its retained `online` (cold boot after an
-    /// OS wake can take longer than one reconcile tick). Dropping it
-    /// would silently undo a start that is still progressing.
-    #[tokio::test]
-    async fn reconcile_running_agents_preserves_fresh_in_flight_entries() {
-        let state = test_state();
-        // Plant a just-installed entry (started_at = now): the broker
-        // has no record of this agent yet, but the entry is younger
-        // than RECONCILE_STALE_GRACE_SECS.
-        {
-            let mut gw = state.write().await;
-            gw.add_running(crate::startup::state::RunningAgentInfo {
-                instance_id: INSTANCE_BOOTING.to_string(),
-                agent_id: "com.acowork.booting".to_string(),
-                pid: 0,
-                started_at: chrono::Utc::now(),
-                workspace: String::new(),
-                // ADR-075 D6: fallback anchor for the local node.
-                node_id: acowork_core::node::LOCAL_NODE_ID.to_string(),
-                lifecycle: acowork_core::mqtt_proto::AgentLifecycleState::Offline,
-                lifecycle_detail: String::new(),
-                dev_mode: false,
-                debug_state: crate::startup::state::DebugState::Disabled,
-                debug_port: None,
-                workspace_config_json: None,
-                current_embed_dim: None,
-                migration: None,
-            });
-        }
-        // Empty broker registry — no agent is reported online yet.
-        let reg = crate::mqtt::agent_registry::new_shared_registry();
-
-        reconcile_running_agents(&state, &reg).await;
-
-        assert!(
-            state.read().await.is_running(INSTANCE_BOOTING),
-            "in-flight entry younger than RECONCILE_STALE_GRACE_SECS must survive reconcile"
-        );
-    }
-
-    /// Reconciling against an empty broker view must NOT touch entries
-    /// that ARE in the broker's online view — the helper is
-    /// idempotent on the broker-authoritative set.
-    #[tokio::test]
-    async fn reconcile_running_agents_preserves_entries_consistent_with_broker_view() {
-        let state = test_state();
-        let reg = crate::mqtt::agent_registry::new_shared_registry();
-        let envelope = acowork_core::mqtt_proto::DataEnvelope {
-            version: 1,
-            payload: Some(
-                acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(
-                    acowork_core::mqtt_proto::AgentStatus {
-                        agent_id: "com.acowork.architect".to_string(),
-                        online: true,
-                        instance_id: INSTANCE_ARCHITECT.to_string(),
-                        node_id: acowork_core::node::LOCAL_NODE_ID.to_string(),
-                        state: 4,
-                        detail: String::new(),
-                    },
-                ),
-            ),
-        };
-        let payload = prost::Message::encode_to_vec(&envelope);
-        reg.write().await.update_from_mqtt(
-            &format!("acowork/agents/{}/status", INSTANCE_ARCHITECT),
-            &payload,
-        );
-
-        track_running_agent_for_status(&state, INSTANCE_ARCHITECT).await;
-        let started_at = state
-            .read()
-            .await
-            .running_agents
-            .get(INSTANCE_ARCHITECT)
-            .map(|e| e.started_at)
-            .expect("preflight: entry exists");
-
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        reconcile_running_agents(&state, &reg).await;
-
-        let entry = state
-            .read()
-            .await
-            .running_agents
-            .get(INSTANCE_ARCHITECT)
-            .cloned()
-            .expect("entry must still exist after idempotent reconcile");
-        assert_eq!(
-            entry.started_at, started_at,
-            "consistent entries must NOT be re-installed (started_at preserved)"
-        );
-    }
-
-    /// Regression: a Node's `acowork/nodes/+/agents/+/installed`
-    /// retained message must wake the inventory-change notifier so
-    /// the Desktop sidebar refetches without a tab-switch remount
-    /// (the bug that motivated this signal — see PR description).
-    ///
-    /// We exercise the dispatcher path by feeding a synthetic
-    /// retained payload and then polling the trigger's Notify
-    /// registry directly: every `Notify::notify_one()` increments an
-    /// internal counter that the standard `Notify` does not expose,
-    /// so we use a thin wrapper here. The trigger struct itself
-    /// is an `Arc<Notify>`; `Notify::notified()` is what we drive.
     #[tokio::test]
     async fn installed_inventory_aggregation_wakes_inventory_trigger() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3631,11 +1739,6 @@ mod tests {
 
         listener.abort();
     }
-
-    /// Regression: empty-payload `installed` retained message (the
-    /// node clearing its entry on uninstall) must also wake the
-    /// trigger — covers the "uninstall from remote node" case where
-    /// the Desktop sidebar must drop the entry in real time.
     #[tokio::test]
     async fn installed_inventory_empty_payload_wakes_inventory_trigger() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3734,9 +1837,6 @@ mod tests {
 
         listener.abort();
     }
-
-    // ── ADR-087 (revised): default-owner convergence points ───────────
-
     #[tokio::test]
     async fn enroll_with_ownerless_token_falls_back_to_default_owner() {
         // A CLI-issued (or pre-admin) enrollment token carries no owner.
@@ -3769,7 +1869,6 @@ mod tests {
             "ownerless token + default owner ⇒ bound node row"
         );
     }
-
     #[tokio::test]
     async fn enroll_attributes_owner_with_broker_auth_disabled() {
         // Regression: attribution must not depend on consuming the
@@ -3811,7 +1910,6 @@ mod tests {
              (and must win over `default_owner`)"
         );
     }
-
     #[tokio::test]
     async fn installed_landing_without_staged_row_gets_default_owner() {
         // A CLI install bypasses the HTTP staging (no pending row). The
@@ -3862,7 +1960,6 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }
-
     #[tokio::test]
     async fn installed_landing_without_default_owner_stays_rowless() {
         // Local mode (default_owner None): no row is minted — ownerless
@@ -3905,7 +2002,6 @@ mod tests {
             "no default owner ⇒ no minted row"
         );
     }
-
     #[tokio::test]
     async fn installed_landing_uses_node_owner_when_default_owner_missing() {
         const NODE_ID: &str = "1a1a1a1a-0000-4000-8000-00000000ab01";

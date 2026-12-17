@@ -1,5 +1,5 @@
 //! Middleware layer — the seam between the business interfaces and the
-//! data model (ADR-132).
+//! data model (ADR-133).
 //!
 //! Two sub-layers, dependencies pointing inward only:
 //!

@@ -1,4 +1,4 @@
-//! Thin [`SkillCatalogService`] over [`SkillLayers`] (ADR-132).
+//! Thin [`SkillCatalogService`] over [`SkillLayers`] (ADR-133).
 
 use std::path::Path;
 

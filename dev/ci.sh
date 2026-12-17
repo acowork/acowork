@@ -202,12 +202,12 @@ run_node_layer_redline() {
     echo "acowork-node layer red lines: OK"
 }
 
-# ADR-132: acowork-runtime layering aligned with acowork-node.
+# ADR-133: acowork-runtime layering aligned with acowork-node.
 # `model/` is pure data; `middleware/common/` is business-agnostic;
 # `service/` is traits + DTOs; `middleware/domain/` implements services;
 # `adapter/` is protocol only. Comment lines are ignored.
 run_runtime_layer_redline() {
-    echo "Checking acowork-runtime layer red lines (ADR-132)..."
+    echo "Checking acowork-runtime layer red lines (ADR-133)..."
     local violations
     # Empty dirs are fine during S0; skip if the path has no .rs yet.
     if [ -d acowork-runtime/src/model ] || [ -d acowork-runtime/src/middleware/common ]; then
@@ -310,10 +310,22 @@ run_gateway_layer_redline() {
         local domain_violations
         domain_violations=$(grep -rn "crate::" "$root/middleware/domain" --include="*.rs" 2>/dev/null \
             | grep -v ":[0-9]*:[[:space:]]*//" \
-            | grep -vE "crate::(model|middleware|service|startup|adapter|gateway|http|mqtt|handlers|cli|relay|intent|lifecycle|app|bootstrap|budget|capability|cron|vault|auth|probe|storage_watch|rate|resource_cache|interaction_store|operation_store|security|embedding_providers|util|config|error|test_support)" || true)
+            | grep -vE "crate::(model|middleware|service|startup|adapter|gateway|mqtt|cli|relay|intent|lifecycle|app|bootstrap|budget|capability|cron|vault|auth|probe|storage_watch|rate|resource_cache|interaction_store|operation_store|security|embedding_providers|util|config|error|test_support)" || true)
         if [ -n "$domain_violations" ]; then
             echo "ERROR: acowork-gateway middleware/domain/ references a forbidden crate path"
             echo "$domain_violations"
+            exit 1
+        fi
+        # Domain must not reach back into the HTTP adapter (policy helpers
+        # live in domain/intent; SharedState lives in startup).
+        local http_backref
+        http_backref=$(grep -rnE "crate::(http|adapter::http|handlers|adapter::handlers)" \
+            "$root/middleware/domain" --include="*.rs" 2>/dev/null \
+            | grep -v ":[0-9]*:[[:space:]]*//" \
+            | grep -v ":[0-9]*:[[:space:]]*/[/*]" || true)
+        if [ -n "$http_backref" ]; then
+            echo "ERROR: acowork-gateway middleware/domain/ must not import HTTP adapter paths"
+            echo "$http_backref"
             exit 1
         fi
     fi
@@ -325,7 +337,7 @@ run_gateway_layer_redline() {
         # Crate-root http/mqtt/app/… remain as public adapter re-exports.
         adapter_violations=$(grep -rn "crate::" "$root/adapter" --include="*.rs" 2>/dev/null \
             | grep -v ":[0-9]*:[[:space:]]*//" \
-            | grep -vE "crate::(adapter|service|model|startup|http|mqtt|handlers|cli|relay|app|config|error|test_support|LogReloadHandle)" || true)
+            | grep -vE "crate::(adapter|service|model|startup|http|mqtt|cli|relay|app|config|error|test_support|LogReloadHandle)" || true)
         if [ -n "$adapter_violations" ]; then
             echo "ERROR: acowork-gateway adapter/ must go through service (or peer adapter/model/startup); no domain bypass"
             echo "$adapter_violations"
@@ -396,7 +408,7 @@ run_mqtt_redline() {
 ADR009_FS_CEILING="
 startup/mod.rs:2
 adapter/http/agents.rs:4
-adapter/mqtt/dispatch.rs:3
+adapter/mqtt/dispatch/reconcile.rs:2
 "
 run_gateway_fs_redline() {
     echo "Checking ADR-009 Gateway filesystem-isolation red line..."
@@ -629,13 +641,13 @@ run_gateway_auth_scope_redline() {
     echo "Checking ADR-076 identity-injection red line..."
     local root="$SCRIPT_DIR/../core/acowork-gateway/src"
     local offenders
-    # The allowlist is the set of trusted writers. `intent_api.rs` joined it
-    # after ADR-076 §决策 4 was written: `pin_reference_rounds` forwards a
-    # scoped read to the Runtime (design 27 §8.2) and builds its header map
-    # from `verified_user` — the identity the middleware already verified — so
-    # it is a fourth trusted *writer*, not a second *authority*. The property
-    # the red line protects (never assert an identity from a client claim) is
-    # unchanged.
+    # The allowlist is the set of trusted writers. Intent HTTP joined it
+    # after ADR-076 §决策 4 was written: `pin_reference_rounds` (now in
+    # `adapter/http/intent/chat.rs`) forwards a scoped read to the Runtime
+    # (design 27 §8.2) and builds its header map from `verified_user` — the
+    # identity the middleware already verified — so it is a fourth trusted
+    # *writer*, not a second *authority*. The property the red line protects
+    # (never assert an identity from a client claim) is unchanged.
     #
     # A *forwarding* site is not a writer, and the two must not be conflated: a
     # proxy that strips this family now asks
@@ -652,9 +664,9 @@ run_gateway_auth_scope_redline() {
     offenders=$(scan_production \
         '(USER_SCOPE_HEADER|"x-user-id"|AUTH_USER_HEADER|AUTH_ROLE_HEADER|AUTH_AS_USER_HEADER|"x-auth-|ADMIN_SCOPE_HEADER|"x-acowork-scope-admin"|CHAT_SCOPE_HEADER|"x-acowork-chat-scope")' \
         "$root" \
-        '/http/(auth_middleware|user_proxy|doc_proxy|intent_api)\.rs$')
+        '/http/(auth_middleware|user_proxy|doc_proxy|intent_api\.rs|intent/)')
     if [ -n "$offenders" ]; then
-        echo "ERROR: identity header (constant or literal) referenced outside auth_middleware.rs / user_proxy.rs / doc_proxy.rs / intent_api.rs (ADR-076 §决策 4):"
+        echo "ERROR: identity header (constant or literal) referenced outside auth_middleware / user_proxy / doc_proxy / intent HTTP (ADR-076 §决策 4):"
         echo "$offenders"
         echo "The Gateway reverse proxy must never assert a user identity from a client claim —"
         echo "the scope is written only by the listed proxies, from the verified token."

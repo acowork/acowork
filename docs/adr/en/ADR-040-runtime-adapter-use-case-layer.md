@@ -2,7 +2,7 @@
 
 > **Chinese source of truth**: [ADR-040](../zh/ADR-040-runtime-adapter-use-case-layer.md)
 > **Terminology**: see [GLOSSARY.md](./GLOSSARY.md)
-> **Naming superseded**: directories and CI red lines live in [ADR-132](./ADR-132-runtime-layering-align-node.md) (`usecases` → `service`, aligned with acowork-node). The intent (adapters depend on traits; no direct lower-module calls) remains.
+> **Naming superseded**: directories and CI red lines live in [ADR-133](./ADR-133-runtime-gateway-layering-align-node.md) (`usecases` → `service`, aligned with acowork-node). The intent (adapters depend on traits; no direct lower-module calls) remains.
 
 ## Status
 

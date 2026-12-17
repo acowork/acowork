@@ -1,4 +1,4 @@
-//! Dispatch capability module — runtime-side message routing (ADR-132).
+//! Dispatch capability module — runtime-side message routing (ADR-133).
 //!
 //! `inbound_dispatch` is the inbound message dispatch table moved out of
 //! `startup::gateway_loop` so that loop only polls; `runtime_signal`,

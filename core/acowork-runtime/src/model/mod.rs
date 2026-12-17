@@ -1,4 +1,4 @@
-//! Data model layer — pure data and the invariants on it (ADR-132).
+//! Data model layer — pure data and the invariants on it (ADR-133).
 //!
 //! Nothing in this module may import another crate-internal module:
 //! no MQTT, no HTTP, no filesystem, no process spawning. Persistence

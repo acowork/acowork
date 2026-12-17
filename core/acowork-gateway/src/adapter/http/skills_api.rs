@@ -26,6 +26,7 @@ use axum::{
 use serde::Serialize;
 
 use crate::http::routes::{ApiError, AppState};
+use crate::service::node_lifecycle::check_reply;
 
 /// Build the skill import router.
 pub fn skills_routes() -> Router<AppState> {
@@ -109,8 +110,8 @@ pub async fn import_skill(
         )));
     }
 
-    let node_control = state
-        .node_control
+    let lifecycle = state
+        .node_lifecycle
         .clone()
         .ok_or_else(|| ApiError::internal("Node control plane unavailable (MQTT disabled)"))?;
     // ADR-073: resolve the route variable to the instance identity.
@@ -122,7 +123,7 @@ pub async fn import_skill(
     // ADR-075 Q2: unresolvable local node is a loud error, not a
     // dispatch into the non-routable "local" anchor.
     let node_id = crate::http::agents::resolve_agent_node_id(&state, &instance_id).await?;
-    let event = node_control
+    let event = lifecycle
         .skills_import(
             &node_id,
             &instance_id,
@@ -135,7 +136,7 @@ pub async fn import_skill(
             ApiError::internal(&format!("Skill import failed: {}", e))
         })?;
     let _ = std::fs::remove_file(&temp_file);
-    crate::mqtt::node_control::NodeControlClient::check_reply(&instance_id, &event)
+    check_reply(&instance_id, &event)
         .map_err(|e| ApiError::internal(&format!("Skill import failed: {}", e)))?;
 
     // The node reply carries "skill '{name}' imported".

@@ -27,7 +27,10 @@ use crate::http::auth_middleware::AuthContext;
 use crate::http::permission;
 use crate::http::routes::{ApiError, AppState, OperationAck};
 use crate::startup::state::GatewayState;
-use crate::mqtt::node_control::{NodeControlClient, NodeInstallDispatch, NodePackageSource};
+use crate::service::node_lifecycle::{
+    NodeInstallDispatch, NodeLifecycleService, NodePackageSource, check_reply,
+};
+use std::sync::Arc;
 use acowork_core::error_codes::StructuredErrorBody;
 use acowork_core::operation::{OperationId, OperationRecord};
 use acowork_core::AgentManifest;
@@ -358,8 +361,8 @@ pub async fn list_agents(
     // probing happens here: PID liveness is meaningless across host
     // boundaries.
     let registry_snapshot: std::collections::HashMap<String, crate::mqtt::agent_registry::AgentOnlineState> =
-        if let Some(ref reg) = state.agent_registry {
-            reg.read().await.snapshot().into_iter().collect()
+        if let Some(ref presence) = state.agent_presence {
+            presence.snapshot().await.into_iter().collect()
         } else {
             std::collections::HashMap::new()
         };
@@ -527,9 +530,10 @@ fn agent_owner_rec(
     state: &AppState,
     instance_id: &str,
 ) -> Option<crate::startup::ownership::OwnerRecord> {
-    ownership::lock_shared(&state.agent_owners)
+    state
+        .ownership
         .as_ref()
-        .and_then(|store| store.get(instance_id).cloned())
+        .and_then(|o| o.get_agent(instance_id))
 }
 
 /// `GET /api/agents/:id` — get agent detail
@@ -570,8 +574,8 @@ pub async fn get_agent_detail(
     // Liveness = MQTT network signal (AgentRegistry), identical to the
     // list view. `running_agents` is process-managed metadata only —
     // never a liveness probe.
-    let alive = if let Some(ref reg) = state.agent_registry {
-        reg.read().await.is_online(&info.instance_id)
+    let alive = if let Some(ref presence) = state.agent_presence {
+        presence.is_online(&info.instance_id).await
     } else {
         false
     };
@@ -827,17 +831,15 @@ pub(crate) async fn check_node_compatible(
     state: &AppState,
     node_id: &str,
 ) -> Result<(), ApiError> {
-    let Some(registry) = state.node_registry.as_ref() else {
-        // No node registry (MQTT disabled) — the command path fails later
+    let Some(topology) = state.node_topology.as_ref() else {
+        // No node topology (MQTT disabled) — the command path fails later
         // with a clearer "control plane unavailable" error.
         return Ok(());
     };
-    let reported = {
-        let reg = registry.read().await;
-        reg.get(node_id)
-            .and_then(|n| n.info.as_ref())
-            .map(|i| i.protocol_version)
-    };
+    let reported = topology
+        .get(node_id)
+        .await
+        .and_then(|n| n.info.map(|i| i.protocol_version));
     let Some(proto) = reported else {
         return Ok(());
     };
@@ -901,9 +903,12 @@ async fn get_agent_permissions(
         gw.resolve_installed_key(&id)
     }
     .ok_or_else(|| ApiError::not_found(&format!("no such agent instance: {id}")))?;
-    let store = ownership::lock_shared(&state.agent_owners)
+    let policy = state
+        .ownership
+        .as_ref()
         .ok_or_else(|| ApiError::internal("ownership store unavailable"))?;
-    let rec = store.get(&instance_id);
+    let held = policy.get_agent(&instance_id);
+    let rec = held.as_ref();
     let local = auth.is_none();
     let user_id = auth.as_ref().map(|a| a.0.user_id.clone()).unwrap_or_default();
     let is_admin = auth.as_ref().is_some_and(|a| a.0.is_admin());
@@ -972,9 +977,11 @@ async fn patch_agent_visibility(
     }
     .ok_or_else(|| ApiError::not_found(&format!("no such agent instance: {id}")))?;
     if vis == Visibility::Shared {
-        let store = ownership::lock_shared(&state.agent_owners)
+        let policy = state
+            .ownership
+            .as_ref()
             .ok_or_else(|| ApiError::internal("ownership store unavailable"))?;
-        if ownership::is_ownerless(store.get(&instance_id)) {
+        if ownership::is_ownerless(policy.get_agent(&instance_id).as_ref()) {
             // Reached only by a caller that skipped the
             // `can_set_visibility` bit the permissions endpoint
             // ships (ADR-087 D8) — the Desktop disables the switch in
@@ -986,7 +993,7 @@ async fn patch_agent_visibility(
             ));
         }
     }
-    edit_agent_owner(&state, &id, |rec| rec.visibility = vis).await?;
+    edit_agent_owner(&state, &id, move |rec| rec.visibility = vis).await?;
     Ok(Json(serde_json::json!({ "visibility": vs })))
 }
 
@@ -1008,7 +1015,8 @@ async fn patch_agent_guests(
     if guests.len() != list.len() {
         return Err(ApiError::bad_request("guests must be user-id strings"));
     }
-    edit_agent_owner(&state, &id, |rec| rec.guests = guests.clone())
+    let guests_for_store = guests.clone();
+    edit_agent_owner(&state, &id, move |rec| rec.guests = guests_for_store)
         .await?;
     Ok(Json(serde_json::json!({ "guests": guests })))
 }
@@ -1033,7 +1041,7 @@ async fn patch_agent_autostart(
         .get("enabled")
         .and_then(|v| v.as_bool())
         .ok_or_else(|| ApiError::bad_request("missing `enabled` boolean"))?;
-    edit_agent_owner(&state, &id, |rec| rec.auto_start = enabled).await?;
+    edit_agent_owner(&state, &id, move |rec| rec.auto_start = enabled).await?;
     Ok(Json(serde_json::json!({ "enabled": enabled })))
 }
 
@@ -1057,7 +1065,8 @@ async fn patch_agent_owner(
             ))
         }
     };
-    edit_agent_owner(&state, &id, |rec| rec.owner_user_id = new_owner.clone())
+    let owner_for_store = new_owner.clone();
+    edit_agent_owner(&state, &id, move |rec| rec.owner_user_id = owner_for_store)
         .await?;
     Ok(Json(serde_json::json!({ "owner_user_id": new_owner })))
 }
@@ -1089,8 +1098,11 @@ async fn claim_agent(
         // inventory. Awaited before the store lock so no guard crosses
         // an await point.
         let hosting = {
-            let rec_node = ownership::lock_shared(&state.agent_owners)
-                .and_then(|s| s.get(&instance_id).and_then(|r| r.node_id.clone()));
+            let rec_node = state
+                .ownership
+                .as_ref()
+                .and_then(|o| o.get_agent(&instance_id))
+                .and_then(|r| r.node_id);
             match rec_node {
                 Some(n) => Some(n),
                 None => {
@@ -1099,8 +1111,8 @@ async fn claim_agent(
                 }
             }
         };
-        let local = match state.node_registry.as_ref() {
-            Some(reg) => crate::mqtt::node_registry::local_node_id(reg).await,
+        let local = match state.node_topology.as_ref() {
+            Some(topo) => topo.local_node_id().await,
             None => None,
         };
         if hosting.is_none() || hosting != local {
@@ -1110,25 +1122,13 @@ async fn claim_agent(
             ));
         }
     }
-    let mut store = ownership::lock_shared(&state.agent_owners)
+    let policy = state
+        .ownership
+        .as_ref()
         .ok_or_else(|| ApiError::internal("ownership store unavailable"))?;
-    if store
-        .get(&instance_id)
-        .and_then(|r| r.owner_user_id.as_ref())
-        .is_some()
-    {
-        return Err(ApiError::conflict("agent already has an owner"));
-    }
-    let owner = ctx.user_id.clone();
-    store.upsert_with(
-        &instance_id,
-        || OwnerRecord::new(Some(owner.clone())),
-        |rec| {
-            if rec.owner_user_id.is_none() {
-                rec.owner_user_id = Some(owner.clone());
-            }
-        },
-    );
+    policy
+        .claim_agent(&instance_id, ctx.user_id.clone())
+        .map_err(|_| ApiError::conflict("agent already has an owner"))?;
     tracing::info!(instance_id = %instance_id, owner = %ctx.user_id, "ADR-087: ownerless agent claimed");
     Ok(Json(serde_json::json!({ "owner_user_id": ctx.user_id })))
 }
@@ -1140,7 +1140,7 @@ async fn claim_agent(
 /// row is created and `f` applied — this is the admin-claim path of D7
 /// (the middleware has already restricted this tier; the instance must
 /// exist in the inventory).
-async fn edit_agent_owner<F: FnOnce(&mut OwnerRecord)>(
+async fn edit_agent_owner<F: FnOnce(&mut OwnerRecord) + Send + 'static>(
     state: &AppState,
     raw_id: &str,
     f: F,
@@ -1150,9 +1150,11 @@ async fn edit_agent_owner<F: FnOnce(&mut OwnerRecord)>(
         gw.resolve_installed_key(raw_id)
     }
     .ok_or_else(|| ApiError::not_found(&format!("no such agent instance: {raw_id}")))?;
-    let mut store = ownership::lock_shared(&state.agent_owners)
+    let policy = state
+        .ownership
+        .as_ref()
         .ok_or_else(|| ApiError::internal("ownership store unavailable"))?;
-    store.upsert_with(&instance_id, || OwnerRecord::new(None), f);
+    policy.upsert_agent(&instance_id, Box::new(f));
     Ok(())
 }
 
@@ -1180,8 +1182,8 @@ pub async fn get_agent_lsp_endpoint(
     };
 
     let (endpoint, ready, reason) = {
-        let node = match state.node_registry.as_ref() {
-            Some(registry) => registry.read().await.get(&node_id).cloned(),
+        let node = match state.node_topology.as_ref() {
+            Some(topology) => topology.get(&node_id).await,
             None => None,
         };
         match node {
@@ -1310,10 +1312,10 @@ async fn read_agent_upload(mut multipart: Multipart) -> Result<AgentUploadForm, 
     })
 }
 
-/// The node control-plane client, or a loud failure when MQTT is off.
-fn node_control_client(state: &AppState) -> Result<NodeControlClient, ApiError> {
+/// The node lifecycle service, or a loud failure when MQTT is off.
+fn node_lifecycle(state: &AppState) -> Result<Arc<dyn NodeLifecycleService>, ApiError> {
     state
-        .node_control
+        .node_lifecycle
         .clone()
         .ok_or_else(|| ApiError::internal("Node control plane unavailable (MQTT disabled)"))
 }
@@ -1464,7 +1466,7 @@ pub async fn ensure_agent(
         ));
     }
 
-    let node_control = node_control_client(&state)?;
+    let lifecycle = node_lifecycle(&state)?;
     ensure_node_ready(&state, &node_id).await?;
     check_node_compatible(&state, &node_id).await?;
 
@@ -1477,11 +1479,11 @@ pub async fn ensure_agent(
     let instance_id = uuid::Uuid::new_v4().to_string();
     let record = OperationRecord::new(0);
     let operation_id = record.operation_id.clone();
-    if let Some(store) = state.operation_store.as_ref() {
-        store.insert(record);
+    if let Some(ops) = state.operations.as_ref() {
+        ops.insert(record);
     }
 
-    node_control
+    lifecycle
         .install_agent_by_url(NodeInstallDispatch {
             node_id: &node_id,
             instance_id: &instance_id,
@@ -1544,10 +1546,7 @@ pub async fn install_agent(
 
     // Dispatch the asynchronous install (fire-and-forget). Completion is
     // observed via the node's retained installed inventory, not here.
-    let node_control = state
-        .node_control
-        .clone()
-        .ok_or_else(|| ApiError::internal("Node control plane unavailable (MQTT disabled)"))?;
+    let lifecycle = node_lifecycle(&state)?;
     check_node_compatible(&state, &node_id).await?;
     // ADR-059 §2.3: the install command is a fire-and-forget MQTT
     // publish — if the target Node's control plane has not announced
@@ -1569,11 +1568,11 @@ pub async fn install_agent(
     // install ack so the client can address the instance immediately.
     ack.instance_id = Some(instance_id.clone());
     let operation_id = record.operation_id.clone();
-    if let Some(store) = state.operation_store.as_ref() {
-        store.insert(record);
+    if let Some(ops) = state.operations.as_ref() {
+        ops.insert(record);
     }
 
-    node_control
+    lifecycle
         .install_agent_by_url(NodeInstallDispatch {
             node_id: &node_id,
             instance_id: &instance_id,
@@ -1685,8 +1684,8 @@ async fn publish_to_registry(
     // optimisation only. `local_node_id()` is decided from protocol-visible
     // state (online + hostname); it is NOT an install target and never
     // depends on who spawned the node.
-    let local_node_id = match state.node_registry.as_ref() {
-        Some(reg) => crate::mqtt::node_registry::local_node_id(reg).await,
+    let local_node_id = match state.node_topology.as_ref() {
+        Some(topo) => topo.local_node_id().await,
         None => None,
     };
     let url_host = crate::startup::node_manager::dispatch_url_host(
@@ -1888,12 +1887,9 @@ pub async fn clone_agent(
         CloneModeParam::Full => "full",
     };
 
-    let node_control = state
-        .node_control
-        .clone()
-        .ok_or_else(|| ApiError::internal("Node control plane unavailable (MQTT disabled)"))?;
+    let lifecycle = node_lifecycle(&state)?;
     check_node_compatible(&state, &node_id).await?;
-    let event = node_control
+    let event = lifecycle
         .clone_agent(
             &node_id,
             &instance_id,
@@ -1904,7 +1900,7 @@ pub async fn clone_agent(
         )
         .await
         .map_err(|e| ApiError::internal(&format!("Clone failed: {}", e)))?;
-    crate::mqtt::node_control::NodeControlClient::check_reply(&instance_id, &event)
+    check_reply(&instance_id, &event)
         .map_err(|e| ApiError::internal(&format!("Clone failed: {}", e)))?;
 
     // The node reports the new install_path via result_json (JSON).
@@ -2021,12 +2017,9 @@ pub async fn upgrade_agent(
     }
 
     // Dispatch the asynchronous upgrade (fire-and-forget).
-    let node_control = state
-        .node_control
-        .clone()
-        .ok_or_else(|| ApiError::internal("Node control plane unavailable (MQTT disabled)"))?;
+    let lifecycle = node_lifecycle(&state)?;
     check_node_compatible(&state, &node_id).await?;
-    node_control
+    lifecycle
         .upgrade_agent_by_url(
             &node_id,
             &instance_id,
@@ -2074,9 +2067,7 @@ pub async fn uninstall_agent(
     // publish into a topic nobody subscribes to). The node clears the
     // retained installed-info entry; the Gateway drops the agent from
     // installed_agents via the dispatch aggregation path.
-    let node_control = state.node_control.clone().ok_or_else(|| {
-        ApiError::internal("Node control plane unavailable (MQTT disabled)")
-    })?;
+    let lifecycle = node_lifecycle(&state)?;
     let (instance_id, resolved_agent_id) =
         resolve_agent_identity(&state, &agent_id).await?;
     let node_id = resolve_agent_node_id(&state, &instance_id).await?;
@@ -2087,7 +2078,7 @@ pub async fn uninstall_agent(
         auth.as_ref().map(|e| &e.0),
         &node_id,
     )?;
-    let event = node_control
+    let event = lifecycle
         .uninstall_agent(
             &node_id,
             &instance_id,
@@ -2095,7 +2086,7 @@ pub async fn uninstall_agent(
         )
         .await
         .map_err(|e| ApiError::internal(&format!("Uninstall failed: {}", e)))?;
-    crate::mqtt::node_control::NodeControlClient::check_reply(&instance_id, &event)
+    check_reply(&instance_id, &event)
         .map_err(|e| ApiError::internal(&format!("Uninstall failed: {}", e)))?;
 
     // Drop the installed entry immediately (the node's retained clear is
@@ -2106,8 +2097,8 @@ pub async fn uninstall_agent(
     // Wake the inventory-change notifier — subscribers (Desktop) refetch
     // `GET /api/agents` on each signal so the sidebar reflects the
     // uninstall without polling or a tab-switch remount.
-    if let Some(t) = state.inventory_trigger.as_ref() {
-        t.notify();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.notify_inventory();
     }
 
     Ok(Json(MessageResponse {
@@ -2199,12 +2190,11 @@ pub async fn start_agent(
     //       start (stop first) until the broker view converges.
     //   registry offline ∧ running_agents MISSING   → not a
     //       fast-path candidate; fall through to node control.
-    if let Some(ref reg) = state.agent_registry {
+    if let Some(ref presence) = state.agent_presence {
         // Single read so we don't race the reconcile loop on
         // `running_agents` between the snapshot and the entry check.
         let (live_online, has_entry) = {
-            let reg_guard = reg.read().await;
-            let reg_online = reg_guard.is_online(&agent_id);
+            let reg_online = presence.is_online(&agent_id).await;
             let gw_guard = state.gateway_state.read().await;
             let in_running = gw_guard.is_running(&agent_id);
             (reg_online, in_running)
@@ -2236,9 +2226,12 @@ pub async fn start_agent(
                 agent_id,
                 "POST /start: registry online but running_agents missing (desync) — reconciling"
             );
+            // Reconcile still takes the raw SharedAgentRegistry (MQTT
+            // dispatch shape) — same Arc via presence escape hatch.
+            let reg = presence.shared_registry();
             crate::mqtt::dispatch::reconcile_running_agents(
                 &state.gateway_state,
-                reg,
+                &reg,
             )
             .await;
             let still_desynced = {
@@ -2291,7 +2284,7 @@ pub async fn start_agent(
     //   - STRUCTURAL failures (agent_not_installed on the node side,
     //     unknown_node, bad-request) carry NO retry hint; the user
     //     must act (e.g. install the agent package).
-    let node_control = state.node_control.clone().ok_or_else(|| {
+    let lifecycle = state.node_lifecycle.clone().ok_or_else(|| {
         // Broker disabled — there is no control plane. Unrecoverable
         // for this Gateway instance until the operator re-enables MQTT.
         ApiError::structured(
@@ -2314,7 +2307,7 @@ pub async fn start_agent(
     // retry loop for an agent installed on a remote node).
     let node_id = resolve_agent_node_id(&state, &instance_id).await?;
     check_node_compatible(&state, &node_id).await?;
-    let event = node_control
+    let event = lifecycle
         .start_agent(
             &node_id,
             &instance_id,
@@ -2323,7 +2316,7 @@ pub async fn start_agent(
         )
         .await
         .map_err(|e| map_node_control_error("start", &instance_id, e))?;
-    crate::mqtt::node_control::NodeControlClient::check_reply(&instance_id, &event)
+    check_reply(&instance_id, &event)
         .map_err(|e| ApiError::structured(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("Start rejected by node: {}", e),
@@ -2506,7 +2499,7 @@ pub async fn stop_agent(
     }
 
     // ADR-055 §6.2: delegate stop to the local node.
-    let node_control = state.node_control.clone().ok_or_else(|| {
+    let lifecycle = state.node_lifecycle.clone().ok_or_else(|| {
         ApiError::structured(
             StatusCode::SERVICE_UNAVAILABLE,
             "stop: node control plane unavailable (MQTT disabled)",
@@ -2522,7 +2515,7 @@ pub async fn stop_agent(
         resolve_agent_identity(&state, &agent_id).await?;
     // ADR-055 §6.2: route to the node hosting the instance.
     let node_id = resolve_agent_node_id(&state, &instance_id).await?;
-    let event = node_control
+    let event = lifecycle
         .stop_agent(
             &node_id,
             &instance_id,
@@ -2531,7 +2524,7 @@ pub async fn stop_agent(
         )
         .await
         .map_err(|e| map_node_control_error("stop", &instance_id, e))?;
-    crate::mqtt::node_control::NodeControlClient::check_reply(&instance_id, &event)
+    check_reply(&instance_id, &event)
         .map_err(|e| ApiError::structured(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("stop: node rejected command: {}", e),
@@ -2573,26 +2566,22 @@ pub async fn stop_agent(
         ),
     };
     let offline_bytes = prost::Message::encode_to_vec(&offline_envelope);
-    if let Some(reg) = &state.agent_registry {
-        reg.write().await.update_from_mqtt(&status_topic, &offline_bytes);
-    }
-    if let Some(client) = state.mqtt_gateway_client.as_ref()
-        && let Err(e) = client
-            .publish_envelope(
-                &status_topic,
-                &offline_envelope,
-                crate::mqtt::MqttQoS::AtLeastOnce,
-                true,
-            )
+    if let Some(presence) = &state.agent_presence {
+        presence
+            .apply_status_bytes(&status_topic, &offline_bytes)
+            .await;
+        if let Err(e) = presence
+            .publish_retained_status(&status_topic, &offline_envelope)
             .await
-    {
-        // Non-fatal: the registry is already updated and the LWT will
-        // still fire; only the Desktop's realtime push is degraded.
-        tracing::warn!(
-            instance_id = %instance_id,
-            error = %e,
-            "stop: failed to publish offline status"
-        );
+        {
+            // Non-fatal: the registry is already updated and the LWT will
+            // still fire; only the Desktop's realtime push is degraded.
+            tracing::warn!(
+                instance_id = %instance_id,
+                error = %e,
+                "stop: failed to publish offline status"
+            );
+        }
     }
 
     // Pre-emptively drop the running entry (mirrors the old stop path).
@@ -2658,7 +2647,7 @@ pub async fn restart_agent_in_debug(
     }
 
     // ADR-055 §6.2: restart-in-debug = node stop + node start(dev_mode).
-    let node_control = state.node_control.clone().ok_or_else(|| {
+    let lifecycle = state.node_lifecycle.clone().ok_or_else(|| {
         ApiError::structured(
             StatusCode::SERVICE_UNAVAILABLE,
             "restart-debug: node control plane unavailable (MQTT disabled)",
@@ -2676,7 +2665,7 @@ pub async fn restart_agent_in_debug(
         resolve_agent_identity(&state, &agent_id).await?;
     // ADR-055 §6.2: route to the node hosting the instance.
     let node_id = resolve_agent_node_id(&state, &instance_id).await?;
-    let stop_event = node_control
+    let stop_event = lifecycle
         .stop_agent(
             &node_id,
             &instance_id,
@@ -2685,7 +2674,7 @@ pub async fn restart_agent_in_debug(
         )
         .await
         .map_err(|e| map_node_control_error("restart-debug:stop", &instance_id, e))?;
-    crate::mqtt::node_control::NodeControlClient::check_reply(&instance_id, &stop_event)
+    check_reply(&instance_id, &stop_event)
         .map_err(|e| ApiError::structured(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("restart-debug: stop before restart failed: {}", e),
@@ -2699,7 +2688,7 @@ pub async fn restart_agent_in_debug(
     state.gateway_state.write().await.remove_running(&agent_id);
 
     // Start with dev_mode=true
-    let start_event = node_control
+    let start_event = lifecycle
         .start_agent(
             &node_id,
             &instance_id,
@@ -2708,7 +2697,7 @@ pub async fn restart_agent_in_debug(
         )
         .await
         .map_err(|e| map_node_control_error("restart-debug:start", &instance_id, e))?;
-    crate::mqtt::node_control::NodeControlClient::check_reply(&instance_id, &start_event)
+    check_reply(&instance_id, &start_event)
         .map_err(|e| ApiError::structured(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("restart-debug: start with dev_mode=true failed: {}", e),
@@ -2867,7 +2856,8 @@ mod tests {
         let dir = crate::test_support::unique_temp_dir(format!("agent-perms-{inst}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        state.agent_owners = Some(ownership::new_shared_agent_owners(&dir));
+        state.ownership =
+            Some(crate::service::ownership_policy::new_ownership_policy_in(&dir));
         state
             .gateway_state
             .write()
@@ -2943,8 +2933,8 @@ mod tests {
         let dir = crate::test_support::unique_temp_dir(format!("agent-node-{inst}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        state.agent_owners = Some(ownership::new_shared_agent_owners(&dir));
-        state.node_owners = Some(ownership::new_shared_node_owners(&dir));
+        state.ownership =
+            Some(crate::service::ownership_policy::new_ownership_policy_in(&dir));
         state
             .gateway_state
             .write()
@@ -2958,7 +2948,7 @@ mod tests {
                 manifest: test_manifest("com.foo.bar"),
                 node_id: node_id.to_string(),
             });
-        ownership::lock(&state.agent_owners.clone().unwrap()).put(
+        state.ownership.as_ref().unwrap().put_agent(
             inst,
             OwnerRecord {
                 owner_user_id: Some("alice".into()),
@@ -2975,7 +2965,7 @@ mod tests {
     }
 
     fn put_node(state: &AppState, node_id: &str, visibility: Visibility) {
-        ownership::lock(&state.node_owners.clone().unwrap()).put(
+        state.ownership.as_ref().unwrap().put_node(
             node_id,
             OwnerRecord {
                 owner_user_id: Some("alice".into()),
@@ -3064,7 +3054,7 @@ mod tests {
     async fn list_agents_shows_private_agent_to_its_guest() {
         let inst = "eeeeeeee-0b1b-4c2c-8d3d-9e4e5f6a7b8c";
         let state = state_with_installed(inst).await;
-        ownership::lock(&state.agent_owners.clone().unwrap()).put(
+        state.ownership.as_ref().unwrap().put_agent(
             inst,
             OwnerRecord {
                 owner_user_id: Some("alice".into()),
@@ -3129,7 +3119,7 @@ mod tests {
     async fn agent_permissions_owner_caller_gets_full_state_editable() {
         let inst = "aaaaaaaa-0b1b-4c2c-8d3d-9e4e5f6a7b8c";
         let state = state_with_installed(inst).await;
-        ownership::lock(&state.agent_owners.clone().unwrap()).put(
+        state.ownership.as_ref().unwrap().put_agent(
             inst,
             OwnerRecord {
                 owner_user_id: Some("alice".into()),
@@ -3159,7 +3149,7 @@ mod tests {
         // ADR-087 D9 R1: guests see the list, cannot change it.
         let inst = "bbbbbbbb-0b1b-4c2c-8d3d-9e4e5f6a7b8c";
         let state = state_with_installed(inst).await;
-        ownership::lock(&state.agent_owners.clone().unwrap()).put(
+        state.ownership.as_ref().unwrap().put_agent(
             inst,
             OwnerRecord {
                 owner_user_id: Some("alice".into()),
@@ -3215,7 +3205,7 @@ mod tests {
     async fn patch_agent_visibility_rejects_shared_on_ownerless_row() {
         let inst = "dddddddd-0b1b-4c2c-8d3d-9e4e5f6a7b8c";
         let state = state_with_installed(inst).await;
-        ownership::lock(&state.agent_owners.clone().unwrap()).put(
+        state.ownership.as_ref().unwrap().put_agent(
             inst,
             OwnerRecord {
                 owner_user_id: None,
@@ -3248,7 +3238,7 @@ mod tests {
     async fn patch_agent_visibility_allows_private_on_ownerless_row() {
         let inst = "eeeeeeee-0b1b-4c2c-8d3d-9e4e5f6a7b8c";
         let state = state_with_installed(inst).await;
-        ownership::lock(&state.agent_owners.clone().unwrap()).put(
+        state.ownership.as_ref().unwrap().put_agent(
             inst,
             OwnerRecord {
                 owner_user_id: None,
@@ -3266,9 +3256,13 @@ mod tests {
         )
         .await
         .expect("private on an ownerless row is the invariant's resting state");
-        let store = ownership::lock_shared(&state.agent_owners).unwrap();
         assert_eq!(
-            store.get(inst).map(|r| r.visibility),
+            state
+                .ownership
+                .as_ref()
+                .unwrap()
+                .get_agent(inst)
+                .map(|r| r.visibility),
             Some(Visibility::Private)
         );
     }
@@ -3280,7 +3274,7 @@ mod tests {
     async fn visibility_shared_persists_once_an_owner_is_claimed() {
         let inst = "ffffffff-0b1b-4c2c-8d3d-9e4e5f6a7b8c";
         let state = state_with_installed(inst).await;
-        ownership::lock(&state.agent_owners.clone().unwrap()).put(
+        state.ownership.as_ref().unwrap().put_agent(
             inst,
             OwnerRecord {
                 owner_user_id: None,
@@ -3307,8 +3301,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let store = ownership::lock_shared(&state.agent_owners).unwrap();
-        let rec = store.get(inst).unwrap();
+        let rec = state.ownership.as_ref().unwrap().get_agent(inst).unwrap();
         assert_eq!(rec.visibility, Visibility::Shared);
         assert_eq!(rec.owner_user_id.as_deref(), Some("babea202"));
     }
@@ -3323,7 +3316,7 @@ mod tests {
     async fn permissions_reports_an_ownerless_row_as_unpublishable() {
         let inst = "aaaaaaaa-0b1b-4c2c-8d3d-9e4e5f6a7b8c";
         let state = state_with_installed(inst).await;
-        ownership::lock(&state.agent_owners.clone().unwrap()).put(
+        state.ownership.as_ref().unwrap().put_agent(
             inst,
             OwnerRecord {
                 owner_user_id: None,
@@ -3356,7 +3349,7 @@ mod tests {
     async fn permissions_reports_an_owned_row_as_publishable() {
         let inst = "bbbbbbbb-0b1b-4c2c-8d3d-9e4e5f6a7b8c";
         let state = state_with_installed(inst).await;
-        ownership::lock(&state.agent_owners.clone().unwrap()).put(
+        state.ownership.as_ref().unwrap().put_agent(
             inst,
             OwnerRecord {
                 owner_user_id: Some("babea202".into()),
@@ -3436,6 +3429,10 @@ mod tests {
         );
 
         let mut state = AppState::new(gw, Arc::new(HttpAuth::new(false)));
+        state.agent_presence = Some(crate::service::agent_presence::new_agent_presence_service(
+            reg.clone(),
+            None,
+        ));
         state.agent_registry = Some(reg);
         state
     }

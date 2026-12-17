@@ -1,4 +1,4 @@
-//! Runtime configuration (ADR-132 model layer).
+//! Runtime configuration (ADR-133 model layer).
 //!
 //! CLI parsing lives in [`crate::adapter::cli`] — this module has no
 //! adapter dependency.

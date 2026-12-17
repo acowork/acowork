@@ -14,9 +14,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::sync::RwLock;
 
-use crate::startup::state::GatewayState;
+use crate::startup::state::SharedState;
 use crate::http::auth::HttpAuth;
 use acowork_core::StructuredErrorBody;
 use acowork_core::operation::{OperationId, OperationRecord, OperationState};
@@ -30,8 +29,8 @@ use acowork_core::operation::{OperationId, OperationRecord, OperationState};
 /// response.
 pub(crate) const GLOBAL_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
-/// Shared state for HTTP handlers
-pub type SharedHttpState = Arc<RwLock<GatewayState>>;
+/// Shared state for HTTP handlers — same as [`SharedState`] (G-003).
+pub type SharedHttpState = SharedState;
 
 /// Application state available to all HTTP handlers
 #[derive(Clone)]
@@ -45,65 +44,85 @@ pub struct AppState {
     /// ADR-033: MQTT Gateway client for publishing control commands to Runtime.
     pub mqtt_gateway_client: Option<Arc<crate::mqtt::GatewayMqttClient>>,
     /// ADR-033: MQTT global resources publisher trigger.
-    /// HTTP handlers call `.trigger()` after resource changes to republish.
+    /// Prefer [`Self::mqtt_signal`] for HTTP republish; kept for Probe
+    /// attach / dual-wire with the signal service.
     pub mqtt_publisher_trigger: Option<crate::mqtt::MqttPublisherTrigger>,
-    /// Inventory-change signal trigger. HTTP handlers that mutate the
-    /// aggregated `installed_agents` table (e.g. `uninstall_agent`) call
-    /// `.notify()` so the Gateway republishes `acowork/desktop/inventory`.
-    /// Subscribers (Desktop App) refetch `GET /api/agents` on each signal.
+    /// Inventory-change signal trigger. Prefer [`Self::mqtt_signal`] for
+    /// HTTP notify; dual-wired for MQTT dispatch / NodeCleanup.
     pub inventory_trigger: Option<crate::mqtt::InventoryNotifierTrigger>,
-    /// ADR-033: Runtime HTTP port registry for reverse proxy to Runtime localhost HTTP.
-    pub runtime_http_registry: Option<crate::http::proxy::SharedRuntimeHttpRegistry>,
+    /// ADR-133 / G-002: resource + inventory republish signals for HTTP.
+    pub mqtt_signal: Option<Arc<dyn crate::service::MqttSignalService>>,
+    /// ADR-033 / G-002: Runtime HTTP endpoint lookup for reverse proxy.
+    /// Writers / tests that need the full registry use
+    /// [`crate::service::RuntimeEndpointService::shared`].
+    pub runtime_endpoints: Option<Arc<dyn crate::service::RuntimeEndpointService>>,
     /// ADR-033: Agent registry tracking online/offline status from MQTT.
+    /// Prefer [`Self::agent_presence`] for HTTP; dual-wired for Intent
+    /// plane attach / NodeCleanup / reconcile.
     pub agent_registry: Option<crate::mqtt::agent_registry::SharedAgentRegistry>,
+    /// ADR-133 / G-002: agent online/offline presence for HTTP.
+    pub agent_presence: Option<Arc<dyn crate::service::AgentPresenceService>>,
     /// ADR-055: Node control-plane client (issues agent lifecycle
     /// commands to Node Agents and correlates the NodeEvent replies).
+    /// Kept for MQTT dispatch / IntentDeliveryPlane / autostart attach;
+    /// HTTP lifecycle handlers use [`Self::node_lifecycle`] instead.
     pub node_control: Option<crate::mqtt::node_control::NodeControlClient>,
+    /// ADR-133 / G-002: agent lifecycle commands (install/start/stop/…).
+    /// Assigned when [`Self::node_control`] is set at boot.
+    pub node_lifecycle: Option<std::sync::Arc<dyn crate::service::NodeLifecycleService>>,
     /// ADR-055: Node registry (LWT-driven online state + retained info
-    /// snapshots). Used by handlers that route to node-local HTTP
-    /// services (e.g. `/api/fs/browse?target={node_id}`, L7-1).
+    /// snapshots). Prefer [`Self::node_topology`] for HTTP; dual-wired
+    /// for MQTT dispatch / NodeCleanup.
     pub node_registry: Option<crate::mqtt::SharedNodeRegistry>,
+    /// ADR-133 / G-002: node topology (list/get/local/revoke/…).
+    pub node_topology: Option<Arc<dyn crate::service::NodeTopologyService>>,
     /// ADR-059 / ADR-133: bootstrap readiness (is_ready + snapshot).
     /// Registry is late-bound via [`BootstrapReadinessService::attach_registry`].
     pub bootstrap: Arc<dyn crate::service::BootstrapReadinessService>,
-    /// ADR-059 §6.2: operation store — tracks every accepted mutation
-    /// (install / provider write / identity write) from `Accepted` to
-    /// a terminal state, keyed by `operation_id`.
-    pub operation_store: Option<crate::service::operation_store::SharedOperationStore>,
+    /// ADR-059 §6.2 / G-002: operation tracker — Accepted → terminal
+    /// mutations keyed by `operation_id`. Same Arc MQTT dispatch holds.
+    pub operations: Option<Arc<dyn crate::service::OperationTrackerService>>,
     /// Peer-IP allowlist (security backstop, `[security].allowed_node_ips`).
     /// Populated at boot from the Gateway config; empty = allow everyone.
     /// Enforced by the `ip_allowlist_middleware` for requests that carry a
     /// real `ConnectInfo` (i.e. every request that arrived over TCP).
     pub ip_allowlist: crate::service::security::IpAllowlist,
-    /// Design doc 24 §6.3: relay tunnel client — runtime enable/disable
-    /// and status for the outbound WSS tunnel to an acowork-relay.
-    pub relay_client: Option<std::sync::Arc<crate::relay::RelayClient>>,
+    /// Design doc 24 §6.3 / G-002: relay tunnel enable / disable / status.
+    pub relay: Option<Arc<dyn crate::service::RelayTunnelService>>,
     /// ADR-055 Phase 5a: the long-lived per-node credential store
-    /// (`{data_dir}/node_tokens.json`). `DELETE /api/nodes/{id}` needs it
-    /// to REVOKE the token — without that the deletion is bookkeeping
-    /// only, and the device keeps a valid MQTT CONNECT password and a
-    /// valid `X-ACowork-Node-Token` for an id the Gateway just forgot.
+    /// (`{data_dir}/node_tokens.json`). Prefer
+    /// [`crate::service::NodeTopologyService::revoke_token`] for HTTP;
+    /// dual-wired for MQTT dispatch. Note: [`crate::http::proxy::node_token_for`]
+    /// still reads broker-auth SoT, not this slot.
     pub node_tokens: Option<crate::mqtt::SharedNodeTokenStore>,
-    /// Replay guard (ADR-059 §7.2): node teardown forgets the entry so
-    /// a deleted id cannot be brought back by a stale retained replay.
+    /// Replay guard (ADR-059 §7.2): prefer
+    /// [`crate::service::NodeTopologyService::forget_replay`] for HTTP;
+    /// dual-wired for MQTT dispatch / NodeCleanup.
     pub node_replay_guard: Option<Arc<crate::mqtt::dispatch::NodeReplayGuard>>,
+    /// ADR-087 / G-002: ownership policy (node/agent owners, pending
+    /// installs, enrollment tokens). Same Arcs MQTT enroll holds.
+    pub ownership: Option<std::sync::Arc<dyn crate::service::OwnershipPolicyService>>,
     /// ADR-087: node ownership table (`{data_dir}/node_owners.json`).
     /// Shared with the MQTT dispatch (enroll writes rows).
+    /// Prefer [`Self::ownership`] for new HTTP paths.
     pub node_owners: Option<crate::startup::ownership::SharedOwnershipStore>,
     /// ADR-087: agent instance ownership table (`{data_dir}/agent_owners.json`).
+    /// Prefer [`Self::ownership`] for new HTTP paths.
     pub agent_owners: Option<crate::startup::ownership::SharedOwnershipStore>,
     /// ADR-087 D7 / review M4: installs dispatched but not yet confirmed
     /// by the node's retained inventory. The owner row is committed when
     /// the instance first appears, dropped when the Node reports failure.
+    /// Prefer [`Self::ownership`] for new HTTP paths.
     pub pending_installs: Option<crate::startup::ownership::SharedPendingInstalls>,
     /// ADR-087 D2: enrollment token store — `POST /api/nodes/enrollment-tokens`
     /// mints tokens bound to the caller. Shared with the MQTT dispatch
-    /// (enroll consumes them).
+    /// (enroll consumes them). Prefer [`Self::ownership`] for new HTTP paths.
     pub enrollment_tokens: Option<crate::mqtt::SharedEnrollmentTokenStore>,
     /// ADR-103 D10.5: 24 h cache of protocol-probe verdicts, keyed by
     /// `(provider, model, protocol)`. Kept off `GatewayState` because it is
     /// derived metadata with a TTL, not configuration: nothing here is
-    /// persisted, and a restart simply re-probes.
+    /// persisted, and a restart simply re-probes. Same `Arc` is passed into
+    /// [`Self::probe`].
     pub probe_cache: Arc<crate::service::probe::ProbeCache>,
     /// ADR-112: HMAC key for workspace preview tickets. Random per process
     /// and never persisted — a restart invalidates every outstanding preview
@@ -123,6 +142,16 @@ pub struct AppState {
     pub cron: Arc<dyn crate::service::CronService>,
     /// ADR-133 / G-006: hosted-app install / start / stop / status.
     pub app_framework: Arc<dyn crate::service::AppFrameworkService>,
+    /// ADR-133 / G-001: Intent wake-then-deliver. Plane is late-bound via
+    /// [`crate::service::IntentDeliveryService::attach_plane`] after MQTT /
+    /// registry boot.
+    pub intent_delivery: Arc<dyn crate::service::IntentDeliveryService>,
+    /// ADR-133 / G-001: protocol probe orchestration. MQTT republish trigger
+    /// is late-bound via [`crate::service::ProbeService::attach_publisher`].
+    pub probe: Arc<dyn crate::service::ProbeService>,
+    /// ADR-133 / G-001: per-node agent autostart. Ownership + node-control
+    /// are late-bound via [`crate::service::AgentAutostartService::attach`].
+    pub agent_autostart: Arc<dyn crate::service::AgentAutostartService>,
 }
 
 impl AppState {
@@ -134,6 +163,15 @@ impl AppState {
             crate::service::bootstrap::new_gateway_bootstrap_readiness(gateway_state.clone());
         let app_framework =
             crate::service::hosted_app::new_gateway_app_framework(gateway_state.clone());
+        let intent_delivery =
+            crate::service::intent_delivery::new_gateway_intent_delivery(gateway_state.clone());
+        let probe_cache = Arc::new(crate::service::probe::ProbeCache::new());
+        let probe = crate::service::probe_service::new_gateway_probe_service(
+            gateway_state.clone(),
+            probe_cache.clone(),
+        );
+        let agent_autostart =
+            crate::service::agent_autostart::new_gateway_agent_autostart(gateway_state.clone());
         Self {
             gateway_state,
             auth,
@@ -141,21 +179,26 @@ impl AppState {
             mqtt_gateway_client: None,
             mqtt_publisher_trigger: None,
             inventory_trigger: None,
-            runtime_http_registry: None,
+            mqtt_signal: None,
+            runtime_endpoints: None,
             agent_registry: None,
+            agent_presence: None,
             node_control: None,
+            node_lifecycle: None,
             node_registry: None,
+            node_topology: None,
             bootstrap,
-            operation_store: None,
+            operations: None,
             ip_allowlist: crate::service::security::IpAllowlist::default(),
-            relay_client: None,
+            relay: None,
             node_tokens: None,
             node_replay_guard: None,
+            ownership: None,
             node_owners: None,
             agent_owners: None,
             pending_installs: None,
             enrollment_tokens: None,
-            probe_cache: Arc::new(crate::service::probe::ProbeCache::new()),
+            probe_cache,
             workspace_preview_secret: Arc::new(
                 crate::http::workspace_preview::PreviewTicketSecret::random(),
             ),
@@ -164,6 +207,9 @@ impl AppState {
             vault,
             cron,
             app_framework,
+            intent_delivery,
+            probe,
+            agent_autostart,
         }
     }
 }
@@ -619,11 +665,11 @@ pub struct MemoryServiceStatus {
 pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatusResponse> {
     let gw = state.gateway_state.read().await;
 
-    // ADR-033: Prefer AgentRegistry (MQTT LWT-based) for agent online count.
+    // ADR-033: Prefer AgentPresence (MQTT LWT-based) for agent online count.
     // It reflects the broker's protocol-level view via Will Message, which is
     // more accurate than the Gateway's process-level running_agents count.
-    let agents_running = if let Some(ref reg) = state.agent_registry {
-        reg.read().await.online_count()
+    let agents_running = if let Some(ref presence) = state.agent_presence {
+        presence.online_count().await
     } else {
         gw.running_agents.len()
     };
@@ -1005,6 +1051,8 @@ mod tests {
 
     use super::*;
     use axum::body::Body;
+    use crate::startup::state::GatewayState;
+    use tokio::sync::RwLock;
     use tower::ServiceExt;
 
     fn test_app_state() -> AppState {
@@ -1265,7 +1313,9 @@ mod tests {
     #[test]
     fn test_build_router_with_operation_store() {
         let mut state = test_app_state();
-        state.operation_store = Some(crate::service::operation_store::OperationStore::new_shared());
+        state.operations = Some(crate::service::operation_tracker::new_operation_tracker(
+            crate::service::operation_store::OperationStore::new_shared(),
+        ));
         let _router = build_router(state);
     }
 

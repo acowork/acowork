@@ -113,33 +113,31 @@ pub async fn get_updates(State(state): State<AppState>) -> Json<UpdatesResponse>
         version,
     };
 
-    let nodes = match state.node_registry.as_ref() {
-        Some(registry) => {
-            let registry = registry.read().await;
-            registry
-                .list_nodes()
-                .into_iter()
-                .map(|n| {
-                    let info = n.info;
-                    let version = info
-                        .as_ref()
-                        .map(|i| i.node_version.clone())
-                        .filter(|v| !v.is_empty());
-                    NodeUpdate {
-                        update_available: version
-                            .as_deref()
-                            .is_some_and(|v| outdated(v, &target)),
-                        node_id: n.node_id,
-                        node_name: n.node_name,
-                        hostname: info.as_ref().map(|i| i.hostname.clone()),
-                        online: n.online,
-                        os: info.as_ref().map(|i| i.os.clone()),
-                        arch: info.as_ref().map(|i| i.arch.clone()),
-                        version,
-                    }
-                })
-                .collect()
-        }
+    let nodes = match state.node_topology.as_ref() {
+        Some(topology) => topology
+            .list_nodes()
+            .await
+            .into_iter()
+            .map(|n| {
+                let info = n.info;
+                let version = info
+                    .as_ref()
+                    .map(|i| i.node_version.clone())
+                    .filter(|v| !v.is_empty());
+                NodeUpdate {
+                    update_available: version
+                        .as_deref()
+                        .is_some_and(|v| outdated(v, &target)),
+                    node_id: n.node_id,
+                    node_name: n.node_name,
+                    hostname: info.as_ref().map(|i| i.hostname.clone()),
+                    online: n.online,
+                    os: info.as_ref().map(|i| i.os.clone()),
+                    arch: info.as_ref().map(|i| i.arch.clone()),
+                    version,
+                }
+            })
+            .collect(),
         None => Vec::new(),
     };
 

@@ -153,9 +153,9 @@ pub async fn list_nodes(
     State(state): State<AppState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Json<Vec<NodeResponse>> {
-    let nodes = match state.node_registry.as_ref() {
-        Some(registry) => registry.read().await.list_nodes(),
-        // No node registry (MQTT disabled) — empty topology, not an error.
+    let nodes = match state.node_topology.as_ref() {
+        Some(topology) => topology.list_nodes().await,
+        // No node topology (MQTT disabled) — empty, not an error.
         None => Vec::new(),
     };
 
@@ -302,16 +302,17 @@ pub(crate) fn node_owner_rec(
     state: &AppState,
     node_id: &str,
 ) -> Option<crate::startup::ownership::OwnerRecord> {
-    ownership::lock_shared(&state.node_owners)
+    state
+        .ownership
         .as_ref()
-        .and_then(|store| store.get(node_id).cloned())
+        .and_then(|o| o.get_node(node_id))
 }
 
 /// Load a node's ownership row, apply `f`, persist. When the node has no
 /// row yet (legacy nodes enrolled before ADR-087), a default ownerless
 /// row is created and `f` applied — the D7 admin-claim path, symmetric
 /// with the agent side. The middleware has already gated this to admin.
-async fn edit_node_owner<F: FnOnce(&mut ownership::OwnerRecord)>(
+async fn edit_node_owner<F: FnOnce(&mut ownership::OwnerRecord) + Send + 'static>(
     state: &AppState,
     id: &str,
     f: F,
@@ -319,20 +320,19 @@ async fn edit_node_owner<F: FnOnce(&mut ownership::OwnerRecord)>(
     // Existence gate (mirrors the agent side's `resolve_installed_key`):
     // never create an ownership row for a node id that was never seen —
     // otherwise arbitrary PATCHes would litter the store with ghost rows.
-    let known = ownership::lock_shared(&state.node_owners)
-        .map(|s| s.get(id).is_some())
-        .unwrap_or(false);
-    let known = known
-        || match state.node_registry.as_ref() {
-            Some(reg) => reg.read().await.get(id).is_some(),
+    let policy = state
+        .ownership
+        .as_ref()
+        .ok_or_else(|| ApiError::internal("ownership store unavailable"))?;
+    let known = policy.get_node(id).is_some()
+        || match state.node_topology.as_ref() {
+            Some(topo) => topo.get(id).await.is_some(),
             None => false,
         };
     if !known {
         return Err(ApiError::not_found(&format!("no such node: {id}")));
     }
-    let mut store = ownership::lock_shared(&state.node_owners)
-        .ok_or_else(|| ApiError::internal("ownership store unavailable"))?;
-    store.upsert_with(id, || ownership::OwnerRecord::new(None), f);
+    policy.upsert_node(id, Box::new(f));
     Ok(())
 }
 
@@ -349,15 +349,12 @@ async fn create_enrollment_token(
         .and_then(|Json(v)| v.get("ttl_seconds").and_then(|x| x.as_u64()))
         .unwrap_or(3600)
         .min(86_400);
-    let store = state
-        .enrollment_tokens
+    let policy = state
+        .ownership
         .as_ref()
         .ok_or_else(|| ApiError::internal("enrollment token store unavailable"))?;
     let owner = auth.map(|e| e.0.user_id);
-    let plaintext = store
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .create_token(std::time::Duration::from_secs(ttl_secs), owner);
+    let plaintext = policy.mint_enrollment_token(std::time::Duration::from_secs(ttl_secs), owner);
     Ok(Json(serde_json::json!({ "token": plaintext })))
 }
 
@@ -373,12 +370,15 @@ async fn get_node_permissions(
     Path(id): Path<String>,
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let store = ownership::lock_shared(&state.node_owners)
+    let policy = state
+        .ownership
+        .as_ref()
         .ok_or_else(|| ApiError::internal("ownership store unavailable"))?;
     // No row = never attributed. In Local mode (no auth context) the
     // resource is implicitly manageable; in multi-user mode an
     // ownerless node is admin-only, so the dialog shows an empty state.
-    let rec = store.get(&id);
+    let held = policy.get_node(&id);
+    let rec = held.as_ref();
     let local = auth.is_none();
     let user_id = auth.as_ref().map(|a| a.0.user_id.clone()).unwrap_or_default();
     let is_admin = auth.as_ref().is_some_and(|a| a.0.is_admin());
@@ -492,9 +492,11 @@ async fn patch_node_visibility(
         }
     };
     if vis == Visibility::Public {
-        let store = ownership::lock_shared(&state.node_owners)
+        let policy = state
+            .ownership
+            .as_ref()
             .ok_or_else(|| ApiError::internal("ownership store unavailable"))?;
-        if ownership::is_ownerless(store.get(&id)) {
+        if ownership::is_ownerless(policy.get_node(&id).as_ref()) {
             // Non-UI fallback only — the Desktop reads
             // `can_set_visibility` and disables the switch.
             return Err(ApiError::conflict(
@@ -503,7 +505,7 @@ async fn patch_node_visibility(
             ));
         }
     }
-    edit_node_owner(&state, &id, |rec| rec.visibility = vis).await?;
+    edit_node_owner(&state, &id, move |rec| rec.visibility = vis).await?;
     Ok(Json(serde_json::json!({ "visibility": vs })))
 }
 
@@ -525,7 +527,8 @@ async fn patch_node_guests(
     if guests.len() != list.len() {
         return Err(ApiError::bad_request("guests must be user-id strings"));
     }
-    edit_node_owner(&state, &id, |rec| rec.guests = guests.clone()).await?;
+    let guests_for_store = guests.clone();
+    edit_node_owner(&state, &id, move |rec| rec.guests = guests_for_store).await?;
     Ok(Json(serde_json::json!({ "guests": guests })))
 }
 
@@ -546,7 +549,8 @@ async fn patch_node_owner(
             ))
         }
     };
-    edit_node_owner(&state, &id, |rec| rec.owner_user_id = new_owner.clone()).await?;
+    let owner_for_store = new_owner.clone();
+    edit_node_owner(&state, &id, move |rec| rec.owner_user_id = owner_for_store).await?;
     Ok(Json(serde_json::json!({ "owner_user_id": new_owner })))
 }
 
@@ -570,22 +574,23 @@ async fn claim_node(
     let ctx = auth
         .map(|e| e.0)
         .ok_or_else(|| ApiError::bad_request("claim requires a logged-in user"))?;
+    let policy = state
+        .ownership
+        .as_ref()
+        .ok_or_else(|| ApiError::internal("ownership store unavailable"))?;
     // Existence gate (mirrors `edit_node_owner`): never create a row for
     // a node id that was never seen.
-    let known = ownership::lock_shared(&state.node_owners)
-        .map(|s| s.get(&id).is_some())
-        .unwrap_or(false);
-    let known = known
-        || match state.node_registry.as_ref() {
-            Some(reg) => reg.read().await.get(&id).is_some(),
+    let known = policy.get_node(&id).is_some()
+        || match state.node_topology.as_ref() {
+            Some(topo) => topo.get(&id).await.is_some(),
             None => false,
         };
     if !known {
         return Err(ApiError::not_found(&format!("no such node: {id}")));
     }
     if !ctx.is_admin() {
-        let local = match state.node_registry.as_ref() {
-            Some(reg) => crate::mqtt::node_registry::local_node_id(reg).await,
+        let local = match state.node_topology.as_ref() {
+            Some(topo) => topo.local_node_id().await,
             None => None,
         };
         if local.as_deref() != Some(id.as_str()) {
@@ -594,21 +599,9 @@ async fn claim_node(
             ));
         }
     }
-    let mut store = ownership::lock_shared(&state.node_owners)
-        .ok_or_else(|| ApiError::internal("ownership store unavailable"))?;
-    if store
-        .get(&id)
-        .and_then(|r| r.owner_user_id.as_ref())
-        .is_some()
-    {
-        return Err(ApiError::conflict("node already has an owner"));
-    }
-    let owner = ctx.user_id.clone();
-    store.upsert_with(&id, || ownership::OwnerRecord::new(Some(owner.clone())), |rec| {
-        if rec.owner_user_id.is_none() {
-            rec.owner_user_id = Some(owner.clone());
-        }
-    });
+    policy
+        .claim_node(&id, ctx.user_id.clone())
+        .map_err(|_| ApiError::conflict("node already has an owner"))?;
     tracing::info!(node_id = %id, owner = %ctx.user_id, "ADR-087: ownerless node claimed");
     Ok(Json(serde_json::json!({ "owner_user_id": ctx.user_id })))
 }
@@ -652,14 +645,13 @@ async fn delete_node(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let ctx = auth.as_ref().map(|e| &e.0);
 
-    let registry = state
-        .node_registry
+    let topology = state
+        .node_topology
         .as_ref()
-        .ok_or_else(|| ApiError::internal("node registry unavailable"))?;
+        .ok_or_else(|| ApiError::internal("node topology unavailable"))?;
 
     {
-        let reg = registry.read().await;
-        let Some(node) = reg.get(&id) else {
+        let Some(node) = topology.get(&id).await else {
             return Err(ApiError::not_found(&format!("Node '{id}' is not known")));
         };
         if node.online {
@@ -667,7 +659,7 @@ async fn delete_node(
                 "Node '{id}' is online — stop it before deleting"
             )));
         }
-        if reg.is_local_node(&id) {
+        if topology.is_local_node(&id).await {
             return Err(ApiError::conflict(&format!(
                 "Node '{id}' is this machine's own node — the Gateway supervises it and will bring it back, so it cannot be deleted here"
             )));
@@ -684,20 +676,28 @@ async fn delete_node(
         )));
     }
 
+    // NodeCleanup still needs raw Arcs (MQTT dispatch shape) — dual-wire
+    // escape hatches from the DI services / blackboard.
     let cleanup = crate::mqtt::dispatch::NodeCleanup {
         agent_registry: state
-            .agent_registry
-            .clone()
+            .agent_presence
+            .as_ref()
+            .map(|p| p.shared_registry())
+            .or_else(|| state.agent_registry.clone())
             .ok_or_else(|| ApiError::internal("agent registry unavailable"))?,
-        node_registry: registry.clone(),
+        node_registry: topology.shared_registry(),
         mqtt_client: state.mqtt_gateway_client.clone(),
         state: state.gateway_state.clone(),
         bootstrap_registry: state.bootstrap.registry(),
-        node_replay_guard: state
-            .node_replay_guard
-            .clone()
+        node_replay_guard: topology
+            .shared_replay_guard()
+            .or_else(|| state.node_replay_guard.clone())
             .ok_or_else(|| ApiError::internal("node replay guard unavailable"))?,
-        inventory_trigger: state.inventory_trigger.clone(),
+        inventory_trigger: state
+            .mqtt_signal
+            .as_ref()
+            .and_then(|s| s.inventory_trigger())
+            .or_else(|| state.inventory_trigger.clone()),
     };
 
     // `Presence` scope: registry record, readiness subsystem, derived agent
@@ -714,19 +714,10 @@ async fn delete_node(
 
     // Revoke the credential: the only irreversible part, and the one with
     // real security weight.
-    let token_revoked = match state.node_tokens.as_ref() {
-        Some(store) => {
-            let mut store = store
-                .lock()
-                .map_err(|_| ApiError::internal("node token store poisoned"))?;
-            store.remove(&id)
-        }
-        // No store wired (auth disabled / tests): nothing to revoke.
-        None => false,
-    };
+    let token_revoked = topology.revoke_token(&id);
 
-    if let Some(mut owners) = ownership::lock_shared(&state.node_owners) {
-        owners.remove(&id);
+    if let Some(policy) = state.ownership.as_ref() {
+        policy.remove_node(&id);
     }
 
     tracing::info!(
@@ -781,7 +772,13 @@ mod tests {
             Arc::new(RwLock::new(gw_state)),
             Arc::new(crate::http::auth::HttpAuth::new(false)),
         );
-        state.node_registry = Some(new_shared_registry());
+        let reg = new_shared_registry();
+        state.node_topology = Some(crate::service::node_topology::new_node_topology_service(
+            reg.clone(),
+            None,
+            None,
+        ));
+        state.node_registry = Some(reg);
         state
     }
 
@@ -1063,8 +1060,8 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let store = ownership::new_shared_node_owners(&dir);
-        ownership::lock(&store).put(
+        let svc = crate::service::ownership_policy::new_ownership_policy_in(&dir);
+        svc.put_node(
             node_id,
             ownership::OwnerRecord {
                 owner_user_id: owner.map(|s| s.to_string()),
@@ -1075,7 +1072,7 @@ mod tests {
                 auto_start: true,
             },
         );
-        state.node_owners = Some(store);
+        state.ownership = Some(svc);
         state
     }
 
@@ -1167,8 +1164,8 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let store = ownership::new_shared_node_owners(&dir);
-        ownership::lock(&store).put(
+        let svc = crate::service::ownership_policy::new_ownership_policy_in(&dir);
+        svc.put_node(
             node_id,
             ownership::OwnerRecord {
                 owner_user_id: owner.map(|s| s.to_string()),
@@ -1179,7 +1176,7 @@ mod tests {
                 auto_start: true,
             },
         );
-        state.node_owners = Some(store);
+        state.ownership = Some(svc);
         state
     }
 
@@ -1270,8 +1267,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let store = ownership::lock_shared(&state.node_owners).unwrap();
-        let rec = store.get("gpu-1").unwrap();
+        let rec = state.ownership.as_ref().unwrap().get_node("gpu-1").unwrap();
         assert_eq!(rec.visibility, Visibility::Public);
         assert_eq!(rec.owner_user_id.as_deref(), Some("alice"));
     }
@@ -1474,9 +1470,15 @@ mod tests {
         .await
         .expect("admin claim of an ownerless node succeeds");
         assert_eq!(resp.0["owner_user_id"], "admin-1");
-        let store = ownership::lock_shared(&state.node_owners).unwrap();
         assert_eq!(
-            store.get("gpu-1").unwrap().owner_user_id.as_deref(),
+            state
+                .ownership
+                .as_ref()
+                .unwrap()
+                .get_node("gpu-1")
+                .unwrap()
+                .owner_user_id
+                .as_deref(),
             Some("admin-1")
         );
     }
@@ -1497,9 +1499,15 @@ mod tests {
         )
         .await;
         assert!(resp.is_err(), "an owned node is not claimable");
-        let store = ownership::lock_shared(&state.node_owners).unwrap();
         assert_eq!(
-            store.get("gpu-1").unwrap().owner_user_id.as_deref(),
+            state
+                .ownership
+                .as_ref()
+                .unwrap()
+                .get_node("gpu-1")
+                .unwrap()
+                .owner_user_id
+                .as_deref(),
             Some("alice"),
             "a rejected claim must not touch the row"
         );
@@ -1562,9 +1570,14 @@ mod tests {
     /// replay guard, an ownership row and a minted node token.
     fn delete_state(node_id: &str, owner: Option<&str>) -> AppState {
         let mut state = state_with_node_owner_pub(node_id, owner, &[], Visibility::Private);
-        state.agent_registry = Some(Arc::new(RwLock::new(
+        let agent_reg = Arc::new(RwLock::new(
             crate::mqtt::agent_registry::AgentRegistry::default(),
-        )));
+        ));
+        state.agent_presence = Some(crate::service::agent_presence::new_agent_presence_service(
+            agent_reg.clone(),
+            None,
+        ));
+        state.agent_registry = Some(agent_reg);
         state.node_replay_guard =
             Some(Arc::new(crate::mqtt::dispatch::NodeReplayGuard::default()));
         let dir = crate::test_support::unique_temp_dir(format!(
@@ -1575,7 +1588,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         state.node_tokens = Some(crate::mqtt::new_shared_node_token_store(&dir));
-        state.agent_owners = Some(crate::startup::ownership::new_shared_agent_owners(&dir));
+        // Rebuild topology so revoke_token / shared_replay_guard see the
+        // token store and replay guard (test_app_state wired topology
+        // without them).
+        let reg = state.node_registry.as_ref().unwrap().clone();
+        state.node_topology = Some(crate::service::node_topology::new_node_topology_service(
+            reg,
+            state.node_tokens.clone(),
+            state.node_replay_guard.clone(),
+        ));
+        // delete_state already wired ownership via state_with_node_owner_pub;
+        // agent put/assert paths use the same policy Arc.
         state
     }
 
@@ -1637,8 +1660,11 @@ mod tests {
             );
         }
         assert!(
-            ownership::lock(state.node_owners.as_ref().unwrap())
-                .get("gpu-1")
+            state
+                .ownership
+                .as_ref()
+                .unwrap()
+                .get_node("gpu-1")
                 .is_none(),
             "ownership row must be dropped"
         );
@@ -1780,20 +1806,17 @@ mod tests {
         // unrecoverable loss for a call that only forgets a presence.
         let state = delete_state("gpu-1", Some("alice"));
         mark_offline(&state, "gpu-1").await;
-        {
-            let mut owners = ownership::lock(state.agent_owners.as_ref().unwrap());
-            owners.put(
-                "i-on-gpu",
-                ownership::OwnerRecord {
-                    owner_user_id: Some("alice".to_string()),
-                    guests: Default::default(),
-                    visibility: Visibility::Private,
-                    created_at: chrono::Utc::now(),
-                    node_id: Some("gpu-1".to_string()),
-                    auto_start: true,
-                },
-            );
-        }
+        state.ownership.as_ref().unwrap().put_agent(
+            "i-on-gpu",
+            ownership::OwnerRecord {
+                owner_user_id: Some("alice".to_string()),
+                guests: Default::default(),
+                visibility: Visibility::Private,
+                created_at: chrono::Utc::now(),
+                node_id: Some("gpu-1".to_string()),
+                auto_start: true,
+            },
+        );
 
         let _ = delete_node(
             State(state.clone()),
@@ -1804,8 +1827,11 @@ mod tests {
         .expect("delete succeeds");
 
         assert!(
-            ownership::lock(state.agent_owners.as_ref().unwrap())
-                .get("i-on-gpu")
+            state
+                .ownership
+                .as_ref()
+                .unwrap()
+                .get_agent("i-on-gpu")
                 .is_some(),
             "agent ownership rows are not the node delete's business"
         );

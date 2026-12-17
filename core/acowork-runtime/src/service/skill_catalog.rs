@@ -1,4 +1,4 @@
-//! Skill catalog service — merged package + instance skill reads (ADR-132).
+//! Skill catalog service — merged package + instance skill reads (ADR-133).
 //!
 //! Wire DTOs stay in the HTTP adapter; this trait only exposes the
 //! registry load so adapters do not call [`crate::middleware::domain::skills`] directly.

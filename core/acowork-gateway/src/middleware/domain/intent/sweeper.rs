@@ -28,11 +28,16 @@
 //! instead of waiting out the deadline, because a dead Runtime cannot
 //! write back and the Chat surface would sit on a dead round for an hour.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use crate::http::routes::AppState;
 use crate::intent::mailbox::MailboxEntry;
-use crate::intent::{chat_client, delivery};
+use crate::intent::{chat_client, delivery, policy};
+use crate::mqtt::agent_registry::SharedAgentRegistry;
+use crate::mqtt::client::GatewayMqttClient;
+use crate::mqtt::node_control::NodeControlClient;
+use crate::service::OwnershipPolicyService;
+use crate::startup::state::SharedState;
 
 /// How often stale requests are looked for. Cheap (one pass over the
 /// mailbox) and five orders of magnitude below the default deadline.
@@ -55,21 +60,34 @@ const FALLBACK_BODY: &str = "No answer received before the response deadline —
 the responder's execution may have crashed or been lost. This is a system \
 fallback receipt (design 27 §5.5.1).";
 
-/// Start the loop. Called once from the HTTP server startup with the
-/// same AppState the delivery entry uses.
-pub fn spawn(state: AppState) {
+/// Dependencies the sweeper needs — deliberately **not** the HTTP `AppState`
+/// bag (domain must not import adapter).
+#[derive(Clone)]
+pub struct SweeperHandles {
+    pub gateway_state: SharedState,
+    pub agent_registry: Option<SharedAgentRegistry>,
+    pub node_control: Option<NodeControlClient>,
+    pub mqtt: Option<Arc<GatewayMqttClient>>,
+    pub ownership: Option<Arc<dyn OwnershipPolicyService>>,
+}
+
+/// Start the loop. Called once from Gateway HTTP boot with the same
+/// control-plane handles delivery uses.
+pub fn spawn(handles: SweeperHandles) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(SWEEP_INTERVAL).await;
-            sweep_once(&state).await;
+            sweep_once(&handles).await;
         }
     });
 }
 
-async fn sweep_once(state: &AppState) {
+async fn sweep_once(handles: &SweeperHandles) {
     let (mailbox, timeout_secs, user_port) = {
-        let gw = state.gateway_state.read().await;
-        let Some(mb) = gw.intent_mailbox.clone() else { return };
+        let gw = handles.gateway_state.read().await;
+        let Some(mb) = gw.intent_mailbox.clone() else {
+            return;
+        };
         let timeout = gw
             .config
             .as_ref()
@@ -82,7 +100,7 @@ async fn sweep_once(state: &AppState) {
     // would still be worth writing, but the next tick (plane up) then
     // finds the request already answered — keep both-or-nothing by
     // skipping until the plane is back.
-    if state.mqtt_gateway_client.is_none() || state.agent_registry.is_none() {
+    if handles.mqtt.is_none() || handles.agent_registry.is_none() {
         return;
     }
     // RFC3339 cutoff: same UTC clock and format as every mailbox stamp,
@@ -99,13 +117,13 @@ async fn sweep_once(state: &AppState) {
     for req in mailbox.stale_unanswered(&scan_cutoff) {
         let past_deadline = req.deadline_clock() < deadline_cutoff.as_str();
         if past_deadline {
-            emit_fallback_receipt(state, &mailbox, user_port, &req, FALLBACK_BODY).await;
+            emit_fallback_receipt(handles, &mailbox, user_port, &req, FALLBACK_BODY).await;
             continue;
         }
         // Deadline not reached: only a responder that is demonstrably gone
         // justifies closing the request early.
-        if responder_gone(state, &req.to_instance).await {
-            emit_fallback_receipt(state, &mailbox, user_port, &req, LIVENESS_BODY).await;
+        if responder_gone(handles, &req.to_instance).await {
+            emit_fallback_receipt(handles, &mailbox, user_port, &req, LIVENESS_BODY).await;
         }
     }
 }
@@ -123,12 +141,12 @@ fn liveness_grace_cutoff() -> String {
 /// status has simply not been observed yet — e.g. right after a Gateway
 /// restart, before the broker replays it — and guessing there would write
 /// a false `failed` receipt into a live conversation.
-async fn responder_gone(state: &AppState, target_instance: &str) -> bool {
-    let Some(registry) = state.agent_registry.as_ref() else {
+async fn responder_gone(handles: &SweeperHandles, target_instance: &str) -> bool {
+    let Some(registry) = handles.agent_registry.as_ref() else {
         return false;
     };
     let canonical = {
-        let gw = state.gateway_state.read().await;
+        let gw = handles.gateway_state.read().await;
         gw.resolve_installed_key(target_instance)
     };
     let Some(instance_id) = canonical else {
@@ -140,7 +158,7 @@ async fn responder_gone(state: &AppState, target_instance: &str) -> bool {
 }
 
 async fn emit_fallback_receipt(
-    state: &AppState,
+    handles: &SweeperHandles,
     mailbox: &crate::intent::mailbox::IntentMailbox,
     user_port: Option<u16>,
     req: &MailboxEntry,
@@ -188,15 +206,18 @@ async fn emit_fallback_receipt(
     //    response, skipped for task relays (§9-8) and human initiators
     //    (§5.1: the chat row renders for them; nobody is woken).
     let initiator_is_agent = {
-        let gw = state.gateway_state.read().await;
+        let gw = handles.gateway_state.read().await;
         gw.resolve_installed_key(&req.from_instance).is_some()
     };
     if !acowork_core::intent::is_task_conversation(&req.conversation_id) && initiator_is_agent {
         let ctx = delivery::DeliveryContext {
-            state: &state.gateway_state,
-            registry: state.agent_registry.as_ref().expect("checked in sweep_once"),
-            node_control: state.node_control.as_ref(),
-            mqtt: Some(state.mqtt_gateway_client.as_ref().expect("checked in sweep_once")),
+            state: &handles.gateway_state,
+            registry: handles
+                .agent_registry
+                .as_ref()
+                .expect("checked in sweep_once"),
+            node_control: handles.node_control.as_ref(),
+            mqtt: Some(handles.mqtt.as_ref().expect("checked in sweep_once")),
             mailbox: Some(mailbox),
         };
         // ADR-076 §决策 4 (rev.): the receipt is a `kind=response` delivery —
@@ -204,8 +225,13 @@ async fn emit_fallback_receipt(
         // the original one has closed, so the seed belongs here too. No
         // originator: the mailbox entry does not carry one, the ACL union
         // alone keeps the invariant (never-empty for agent-to-agent).
-        let aware_users =
-            crate::http::intent_api::aware_users_seed(state, &req.to_instance, &req.from_instance, None);
+        let ownership = handles.ownership.clone();
+        let aware_users = policy::aware_users_seed(
+            |id| ownership.as_ref().and_then(|p| p.get_agent(id)),
+            &req.to_instance,
+            &req.from_instance,
+            None,
+        );
         let dreq = delivery::DeliveryRequest {
             aware_users,
             message_id: receipt_id.clone(),
@@ -220,11 +246,7 @@ async fn emit_fallback_receipt(
             // live response does: the surface it was granted is the surface the
             // request recorded, and the origin's human presence is the fact the
             // initiator's turn needs in order to ask.
-            chat_grant: crate::http::intent_api::chat_grant(
-                &req.source_chat_session_id,
-                true,
-                req.has_human,
-            ),
+            chat_grant: policy::chat_grant(&req.source_chat_session_id, true, req.has_human),
             repo: String::new(),
             session_config_json: String::new(),
             kind: "response".to_string(),
@@ -258,9 +280,8 @@ async fn emit_fallback_receipt(
     }
     tracing::warn!(
         request_id = %req.message_id,
-        conversation_id = %req.conversation_id,
+        initiator = %req.from_instance,
         responder = %req.to_instance,
-        past_deadline = body == FALLBACK_BODY,
-        "Intent request closed by system fallback receipt (§7.1)"
+        "intent response deadline / liveness fallback receipt emitted"
     );
 }

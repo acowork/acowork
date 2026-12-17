@@ -1,6 +1,6 @@
 //! Session control service.
 //!
-//! ADR-040 / ADR-132: wraps session **lifecycle** behind a trait so adapters
+//! ADR-040 / ADR-133: wraps session **lifecycle** behind a trait so adapters
 //! do not depend on [`SessionManager`](crate::middleware::domain::agent::session::SessionManager)
 //! internals.
 //!

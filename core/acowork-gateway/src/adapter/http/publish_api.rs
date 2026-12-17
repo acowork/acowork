@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 use acowork_core::mqtt_proto::NodeEvent;
 
 use crate::http::routes::{ApiError, AppState};
-use crate::mqtt::node_control::{NodeInstallDispatch, NodePackageSource};
+use crate::service::node_lifecycle::{
+    NodeInstallDispatch, NodePackageSource, check_install_reply, check_reply,
+};
 
 /// Build the publish API router
 pub fn publish_routes() -> Router<AppState> {
@@ -61,15 +63,15 @@ pub async fn prepare_publish(
     let (instance_id, resolved_agent_id) =
         crate::http::agents::resolve_agent_identity(&state, &agent_id).await?;
     let node_id = node_id_of(&state, &instance_id).await?;
-    let node_control = state
-        .node_control
+    let lifecycle = state
+        .node_lifecycle
         .clone()
         .ok_or_else(|| ApiError::internal("Node control plane unavailable (MQTT disabled)"))?;
-    let event = node_control
+    let event = lifecycle
         .publish_prepare(&node_id, &instance_id, &resolved_agent_id, req.clean)
         .await
         .map_err(|e| ApiError::internal(&format!("Publish prepare failed: {}", e)))?;
-    crate::mqtt::node_control::NodeControlClient::check_reply(&instance_id, &event)
+    check_reply(&instance_id, &event)
         .map_err(|e| ApiError::internal(&format!("Publish prepare failed: {}", e)))?;
 
     Ok(Json(parse_result::<PrepareResponse>(&event)?))
@@ -104,12 +106,12 @@ pub async fn build_publish(
     let (instance_id, resolved_agent_id) =
         crate::http::agents::resolve_agent_identity(&state, &agent_id).await?;
     let node_id = node_id_of(&state, &instance_id).await?;
-    let node_control = state
-        .node_control
+    let lifecycle = state
+        .node_lifecycle
         .clone()
         .ok_or_else(|| ApiError::internal("Node control plane unavailable (MQTT disabled)"))?;
     // Empty output_dir → the node builds into its own packages_dir.
-    let event = node_control
+    let event = lifecycle
         .publish_build(
             &node_id,
             &instance_id,
@@ -120,7 +122,7 @@ pub async fn build_publish(
         )
         .await
         .map_err(|e| ApiError::internal(&format!("Publish build failed: {}", e)))?;
-    crate::mqtt::node_control::NodeControlClient::check_reply(&instance_id, &event)
+    check_reply(&instance_id, &event)
         .map_err(|e| ApiError::internal(&format!("Publish build failed: {}", e)))?;
 
     Ok(Json(parse_result::<BuildResponse>(&event)?))
@@ -177,7 +179,7 @@ pub async fn install_locally(
     // generates the identity.
     let instance_id = uuid::Uuid::new_v4().to_string();
 
-    let node_control = state.node_control.clone().ok_or_else(|| {
+    let lifecycle = state.node_lifecycle.clone().ok_or_else(|| {
         ApiError::internal("Node control plane unavailable (MQTT disabled)")
     })?;
     // ADR-113: the caller names the node. No "own-machine" resolution —
@@ -193,7 +195,7 @@ pub async fn install_locally(
     // before anything is published to its control topic.
     crate::http::agents::ensure_node_ready(&state, &req.node_id).await?;
     crate::http::agents::check_node_compatible(&state, &req.node_id).await?;
-    let event = node_control
+    let event = lifecycle
         .install_agent(NodeInstallDispatch {
             node_id: &req.node_id,
             instance_id: &instance_id,
@@ -211,7 +213,7 @@ pub async fn install_locally(
     // cron registration on the Gateway side) follows from the retained
     // `installed` inventory entry the node publishes when the install
     // lands.
-    crate::mqtt::node_control::NodeControlClient::check_install_reply(&instance_id, &event)
+    check_install_reply(&instance_id, &event)
         .map_err(|e| ApiError::internal(&format!("Install-locally failed: {}", e)))?;
 
     Ok((

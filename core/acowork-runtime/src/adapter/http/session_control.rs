@@ -678,7 +678,7 @@ pub(crate) async fn delete_session(
     // write — an intervener rescues a run, it does not erase the record of it.
     require_field(&meta, &scope, crate::middleware::domain::conversation::ConfigField::Delete)?;
 
-    // ADR-132: thin SessionControlService façade (same SessionManager call).
+    // ADR-133: thin SessionControlService façade (same SessionManager call).
     session_control(&state)
         .await?
         .delete_session(&sid)

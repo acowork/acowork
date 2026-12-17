@@ -13,7 +13,7 @@
 //!   publishes `acowork/global/{kind}` Retained topics.
 //! - **ACL** (`acl.rs`): Access control configuration (permissive in Phase 1).
 //! - **Agent Registry** (`agent_registry.rs`): Online status tracking via LWT.
-//! - **Dispatch** (`dispatch.rs`): Plain-text MQTT message dispatcher
+//! - **Dispatch** (`dispatch/`): Plain-text MQTT message dispatcher
 //!   (http_port registration + agent status update) with topic wildcard matcher.
 //!
 //! See `docs/zh/protocols/mqtt.md` for the full protocol specification.

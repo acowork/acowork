@@ -10,19 +10,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{RwLock, watch};
+use tokio::sync::watch;
 use tokio::time::sleep;
 
 use acowork_core::health::supervisor_defaults;
 use acowork_core::supervisor::{RestartHistory, backoff_with_jitter};
 
 use super::registry::{resolve_app_binary, AppProcessState};
-use crate::startup::state::GatewayState;
-
-pub type SharedState = Arc<RwLock<GatewayState>>;
+use crate::startup::state::SharedState;
 
 /// Stop signals for running generic supervisors (design doc 34 §6.10).
 static APP_STOP: Mutex<Option<HashMap<String, watch::Sender<bool>>>> = Mutex::new(None);

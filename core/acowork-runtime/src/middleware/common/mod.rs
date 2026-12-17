@@ -1,4 +1,4 @@
-//! Business-agnostic middleware (ADR-132).
+//! Business-agnostic middleware (ADR-133).
 //!
 //! Path guards, transport helpers, caches and store adapters that do not
 //! encode product rules. May only depend on [`crate::model`].

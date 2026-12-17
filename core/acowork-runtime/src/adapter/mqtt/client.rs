@@ -759,7 +759,7 @@ impl MqttClientHandler for RuntimeHandler {
                 // MQTT reconnect, and an unconditional notify() would
                 // reconnect every MCP server (respawning stdio children)
                 // on each broker flap.
-                // ADR-132: persist via the AgentToolsService cached on this
+                // ADR-133: persist via the AgentToolsService cached on this
                 // handler (same save_* underneath; debt D-018).
                 let catalog_changed = self.agent_tools.mcp_catalog_changed(&defs).await;
                 if let Err(e) = self.agent_tools.save_mcp_catalog(&defs).await
@@ -808,7 +808,7 @@ impl MqttClientHandler for RuntimeHandler {
                     };
                 drop(cache_write);
 
-                // ADR-132: persist via the AgentConfigService cached on this
+                // ADR-133: persist via the AgentConfigService cached on this
                 // handler (same save_* underneath; debt D-018).
                 if let Err(e) = self
                     .agent_config

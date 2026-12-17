@@ -426,8 +426,8 @@ async fn commit_catalog_push(
 
     // Hot-push MCP config to all running agents — handled by MQTT publisher trigger below.
     // ADR-033: Trigger MQTT global resource republish after resource change.
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     // ADR-059 §6: open a committed operation record so the client can
@@ -442,8 +442,8 @@ async fn commit_catalog_push(
     record.state = OperationState::Committed;
     record.resource_version = Some(resource_version);
     let ack = OperationAck::from_record(&record);
-    if let Some(store) = state.operation_store.as_ref() {
-        store.insert(record);
+    if let Some(ops) = state.operations.as_ref() {
+        ops.insert(record);
     }
     Ok(ack)
 }
@@ -507,8 +507,8 @@ async fn committed_ack(state: &AppState, expected_version: Option<u64>) -> Opera
     record.state = OperationState::Committed;
     record.resource_version = Some(resource_version);
     let ack = OperationAck::from_record(&record);
-    if let Some(store) = state.operation_store.as_ref() {
-        store.insert(record);
+    if let Some(ops) = state.operations.as_ref() {
+        ops.insert(record);
     }
     ack
 }
@@ -604,8 +604,8 @@ pub async fn update_catalog_entry(
 
     // Hot-push MCP config — handled by MQTT publisher trigger below.
     // ADR-033: Trigger MQTT global resource republish after resource change.
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     Ok(Json(MessageResponse {
@@ -640,8 +640,8 @@ pub async fn remove_catalog_entry(
 
     // Hot-push MCP config — handled by MQTT publisher trigger below.
     // ADR-033: Trigger MQTT global resource republish after resource change.
-    if let Some(ref trigger) = state.mqtt_publisher_trigger {
-        trigger.trigger();
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
     }
 
     Ok(Json(MessageResponse {

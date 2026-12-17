@@ -28,6 +28,7 @@ pub mod user_proxy;
 pub mod embedding_api;
 pub mod fs_browse;
 pub mod global_resources_api;
+pub mod intent;
 pub mod intent_api;
 pub mod mcp_catalog_api;
 pub mod mcp_presets;

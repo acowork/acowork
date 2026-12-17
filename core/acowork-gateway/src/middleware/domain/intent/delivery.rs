@@ -23,8 +23,7 @@ use std::time::{Duration, Instant};
 
 use acowork_core::mqtt_proto::{self, control_command::Command};
 
-use crate::gateway::state::GatewayState;
-use crate::handlers::server::SharedState;
+use crate::gateway::state::{GatewayState, SharedState};
 use crate::intent::mailbox::{AcceptanceReceipt, IntentMailbox, MailboxEntry};
 use crate::mqtt::agent_registry::SharedAgentRegistry;
 use crate::mqtt::GatewayMqttClient;
@@ -110,6 +109,70 @@ pub struct DeliveryContext<'a> {
     pub mailbox: Option<&'a IntentMailbox>,
 }
 
+/// Late-bound MQTT / registry / node-control plane for
+/// [`crate::service::IntentDeliveryService`].
+///
+/// Mailbox is read from [`GatewayState::intent_mailbox`] on each deliver —
+/// it is already on shared gateway state and does not need a second slot.
+#[derive(Clone)]
+pub struct IntentDeliveryPlane {
+    pub registry: SharedAgentRegistry,
+    pub node_control: Option<NodeControlClient>,
+    pub mqtt: Option<std::sync::Arc<GatewayMqttClient>>,
+}
+
+/// Production [`crate::service::IntentDeliveryService`] — shared gateway
+/// state for the mailbox plus a late-bound delivery plane.
+pub struct GatewayIntentDelivery {
+    state: SharedState,
+    plane: std::sync::Mutex<Option<IntentDeliveryPlane>>,
+}
+
+impl GatewayIntentDelivery {
+    pub fn new(state: SharedState) -> Self {
+        Self {
+            state,
+            plane: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::service::IntentDeliveryService for GatewayIntentDelivery {
+    fn attach_plane(&self, plane: IntentDeliveryPlane) {
+        *self
+            .plane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(plane);
+    }
+
+    async fn wake_and_deliver(
+        &self,
+        req: &DeliveryRequest,
+        wake_deadline: Duration,
+    ) -> Result<(), DeliveryError> {
+        let (registry, node_control, mqtt) = {
+            let guard = self.plane.lock().unwrap_or_else(|e| e.into_inner());
+            let plane = guard.as_ref().ok_or(DeliveryError::NoPublisher)?;
+            (
+                plane.registry.clone(),
+                plane.node_control.clone(),
+                plane.mqtt.clone(),
+            )
+        };
+        let mailbox = self.state.read().await.intent_mailbox.clone();
+        let ctx = DeliveryContext {
+            state: &self.state,
+            registry: &registry,
+            node_control: node_control.as_ref(),
+            mqtt: mqtt.as_deref(),
+            mailbox: mailbox.as_deref(),
+        };
+        // Free function — not the trait method (same name, different arity).
+        self::wake_and_deliver(&ctx, req, wake_deadline).await
+    }
+}
+
 /// What a delivery grants its receiver on the Chat side: the surface its turn
 /// may write into, and the answerability fact that must go with it.
 ///
@@ -150,7 +213,7 @@ pub struct DeliveryRequest {
     pub source_chat_session_id: String,
     /// What this delivery grants its **receiver**: the Chat its turn may write
     /// into, and the answerability fact that goes with it. Built by
-    /// [`crate::http::intent_api::chat_grant`] from the server-side roster —
+    /// [`crate::intent::policy::chat_grant`] from the server-side roster —
     /// the receiver's membership is the one fact the sender cannot forge.
     ///
     /// `ChatGrant::default()` (no surface) is the shape of a peer request

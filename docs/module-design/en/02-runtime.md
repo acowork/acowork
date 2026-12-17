@@ -2,7 +2,7 @@
 
 **Position**: Unified binary that loads .bot package and executes Bot logic. Each Bot is an independent process.
 
-## Layering (ADR-132, aligned with acowork-node)
+## Layering (ADR-133, aligned with acowork-node)
 
 ```text
 adapter/     # cli · http · mqtt — protocol translation; call service only
@@ -24,12 +24,12 @@ crates/acowork-runtime/
 └── src/
     ├── main.rs                    # CLI entry (clap) → adapter/cli
     ├── lib.rs                     # library entry
-    ├── adapter/                   # ADR-132: cli / http / mqtt
-    ├── service/                   # ADR-132: former usecases
-    ├── middleware/                # ADR-132: domain + common
+    ├── adapter/                   # ADR-133: cli / http / mqtt
+    ├── service/                   # ADR-133: former usecases
+    ├── middleware/                # ADR-133: domain + common
     │   ├── domain/                # capabilities (agent / package / tools / …)
     │   └── common/                # util and other non-business shared code
-    ├── model/                     # ADR-132: pure data
+    ├── model/                     # ADR-133: pure data
     │   ├── config.rs              # Agent Runtime config
     │   └── error.rs               # RuntimeError / SummaryError
     ├── agent/                     # → middleware/domain/agent/

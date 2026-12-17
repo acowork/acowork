@@ -873,6 +873,15 @@ impl crate::service::VaultService for GatewayVaultService {
         };
         unlock_vault_and_mark_ready(self.state.clone(), handle, republish, password, detail).await
     }
+
+    async fn get_key(&self, provider: &str) -> Result<String, String> {
+        self.state
+            .read()
+            .await
+            .vault
+            .get_key(provider)
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]

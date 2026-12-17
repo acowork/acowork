@@ -2,7 +2,7 @@
 //!
 //! Same bytes as the former `adapter::http::server::dispatch_session_action`
 //! body — moved here so HTTP handlers depend on the trait, not on
-//! locking `HttpState.dispatch_tx` themselves (ADR-132 D-005).
+//! locking `HttpState.dispatch_tx` themselves (ADR-133 D-005).
 
 use std::sync::Arc;
 

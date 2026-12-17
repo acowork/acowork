@@ -14,6 +14,15 @@ use crate::vault::VaultFacade;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::sync::Arc;
+use tokio::sync::RwLock;
+
+/// Shared gateway state handle (`Arc<RwLock<GatewayState>>`).
+///
+/// Canonical home for the type formerly defined under `adapter/handlers`
+/// (G-003): domain / startup / mqtt dispatch import this instead of
+/// reaching back into the adapter layer.
+pub type SharedState = Arc<RwLock<GatewayState>>;
+
 /// Debug-only handle to the MQTT broker.
 ///
 /// Wrapped in `tokio::sync::Mutex` because the `MqttBrokerHandle::shutdown`

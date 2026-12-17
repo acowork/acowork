@@ -43,9 +43,9 @@
 use if_watch::tokio::IfWatcher;
 use tokio_stream::StreamExt;
 
+use crate::adapter::mqtt::global_resources_publisher::MqttPublisherTrigger;
 use crate::config::detect_non_loopback_ip;
-use crate::http::routes::SharedHttpState;
-use crate::mqtt::global_resources_publisher::MqttPublisherTrigger;
+use crate::startup::state::SharedState;
 
 /// Configuration for the advertise-host watchdog.
 #[derive(Clone, Debug)]
@@ -81,7 +81,7 @@ pub struct AdvertiseWatchdogConfig {
 /// intentionally not exposed: the watchdog runs for the lifetime of
 /// the Gateway process.
 pub fn spawn_advertise_watchdog(
-    shared_state: SharedHttpState,
+    shared_state: SharedState,
     publisher_handle: MqttPublisherTrigger,
     cfg: AdvertiseWatchdogConfig,
 ) -> tokio::task::JoinHandle<()> {
@@ -93,7 +93,7 @@ pub fn spawn_advertise_watchdog(
 }
 
 async fn run_loop(
-    shared_state: SharedHttpState,
+    shared_state: SharedState,
     publisher_handle: MqttPublisherTrigger,
     cfg: AdvertiseWatchdogConfig,
 ) {
@@ -137,7 +137,7 @@ async fn run_loop(
 /// One reconciliation pass: detect current best IP, update state if
 /// changed, trigger republish.
 async fn reconcile(
-    shared_state: &SharedHttpState,
+    shared_state: &SharedState,
     publisher_handle: &MqttPublisherTrigger,
     cfg: &AdvertiseWatchdogConfig,
 ) {
@@ -215,10 +215,10 @@ mod tests {
         let _peek: Option<Result<IfEvent, std::io::Error>> = watcher.next().await;
     }
 
-    /// Helper: a SharedHttpState pre-loaded with the default
+    /// Helper: a SharedState pre-loaded with the default
     /// advertise_host ("127.0.0.1").
     #[allow(dead_code)]
-    fn fresh_state() -> SharedHttpState {
+    fn fresh_state() -> SharedState {
         Arc::new(RwLock::new(GatewayState::new("/tmp/adr080")))
     }
 

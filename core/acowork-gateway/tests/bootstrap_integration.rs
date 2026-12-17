@@ -393,7 +393,14 @@ async fn build_surface(port: u16, instance_id: &str) -> TestSurface {
     let node_control = NodeControlClient::new(Arc::new(gw_client.clone()));
     let mut app_state = AppState::new(gw_state.clone(), Arc::new(HttpAuth::new(false)));
     app_state.bootstrap.attach_registry(registry.clone());
-    app_state.operation_store = Some(operation_store.clone());
+    app_state.operations = Some(acowork_gateway::service::operation_tracker::new_operation_tracker(
+        operation_store.clone(),
+    ));
+    // Dual-wire with production boot: HTTP install paths use `node_lifecycle`,
+    // while MQTT / Intent plane still take the raw client.
+    app_state.node_lifecycle = Some(
+        acowork_gateway::service::node_lifecycle::new_node_lifecycle_service(node_control.clone()),
+    );
     app_state.node_control = Some(node_control);
 
     TestSurface {
@@ -917,7 +924,9 @@ async fn concurrent_provider_writes_carry_correct_versions() {
     let operation_store = OperationStore::new_shared();
 
     let mut app_state = AppState::new(shared_state.clone(), Arc::new(HttpAuth::new(false)));
-    app_state.operation_store = Some(operation_store.clone());
+    app_state.operations = Some(acowork_gateway::service::operation_tracker::new_operation_tracker(
+        operation_store.clone(),
+    ));
 
     // Concurrent mutations: 2 providers.
     let app_for_p1 = app_state.clone();

@@ -27,19 +27,15 @@
 //! [`crate::gateway::state::GatewayState::internal_service_token`].
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::RwLock;
 use tokio::time::sleep;
 
 use acowork_core::health::supervisor_defaults;
 use acowork_core::supervisor::{RestartHistory, backoff_with_jitter};
 
-use crate::gateway::state::GatewayState;
-
-/// Shared gateway state handle (same as the doc / PM supervisors).
-pub type SharedState = Arc<RwLock<GatewayState>>;
+/// Shared gateway state handle (canonical: [`crate::startup::state::SharedState`]).
+pub use crate::startup::state::SharedState;
 
 /// memory process runtime state (written into `GatewayState.memory_process`,
 /// read by the reverse proxy for the actual port).

@@ -19,7 +19,6 @@ pub mod startup;
 // ── Transitional crate-root aliases (ADR-133 S1/S3; shrink in S4) ─────────
 pub use adapter::app;
 pub use adapter::cli;
-pub use adapter::handlers;
 pub use adapter::http;
 pub use adapter::mqtt;
 pub use adapter::relay;

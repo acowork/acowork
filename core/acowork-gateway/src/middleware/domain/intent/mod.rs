@@ -11,8 +11,13 @@ pub mod chat_turn;
 pub mod gate;
 pub mod delivery;
 pub mod mailbox;
+pub mod policy;
 pub mod sweeper;
 pub mod privacy;
 
-pub use delivery::{DeliveryContext, DeliveryError, wake_and_deliver};
+pub use delivery::{
+    DeliveryContext, DeliveryError, DeliveryRequest, GatewayIntentDelivery, IntentDeliveryPlane,
+    wake_and_deliver,
+};
 pub use mailbox::{IntentMailbox, MailboxEntry};
+pub use policy::{aware_users_seed, chat_grant};

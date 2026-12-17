@@ -20,7 +20,7 @@ use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use acowork_gateway::gateway::state::{AgentInfo, GatewayState};
-use acowork_gateway::handlers::server::SharedState;
+use acowork_gateway::startup::state::SharedState;
 use acowork_gateway::intent::gate::{attribute_sender, permission_denial};
 use acowork_gateway::intent::delivery::{self, DeliveryContext, DeliveryRequest};
 use acowork_gateway::intent::mailbox::{IntentMailbox, MailboxEntry};
