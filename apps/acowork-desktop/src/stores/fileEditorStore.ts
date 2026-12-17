@@ -608,6 +608,13 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
         const fileName = relPath.split("/").pop() || relPath;
         const language = detectLanguage(fileName);
 
+        // A fresh tab is a fresh read: the blob LRU is path-keyed and only
+        // `refreshFile` invalidates it — after a close + on-disk edit (agent
+        // write, external editor) nothing ever does, so the preview would
+        // serve the old bytes forever. The already-open branch above returns
+        // early, so tab switching keeps its cache hit.
+        invalidateWorkspaceFileBlob(agentId, workspaceId, relPath);
+
         // Add placeholder file
         const newFile: OpenFile = {
             id: fileId,
@@ -697,6 +704,10 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
             });
             return;
         }
+
+        // Fresh tab = fresh read; see openFile. Without this a file edited
+        // while its tab was closed reopens with the LRU's stale bytes.
+        invalidateWorkspaceFileBlob(agentId, workspaceId, relPath);
 
         // Add a preview-mode placeholder
         const newFile: OpenFile = {

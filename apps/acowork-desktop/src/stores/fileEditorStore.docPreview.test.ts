@@ -76,6 +76,26 @@ describe("isDocPreviewFile", () => {
   });
 });
 
+describe("a fresh tab invalidates the blob LRU", () => {
+  it("openPreview / openFile both drop the cached bytes; a tab switch does not", async () => {
+    fetchSpy.mockResolvedValue({
+      ok: true,
+      json: async () => ({ content: "", size: 0, mimeType: "image/svg+xml" }),
+    });
+    await useFileEditorStore.getState().openPreview("a1", "ws1", "assets/app-icon.svg");
+    await useFileEditorStore.getState().openFile("a1", "ws1", "assets/logo.svg");
+    expect(h.invalidate.mock.calls).toEqual([
+      ["a1", "ws1", "assets/app-icon.svg"],
+      ["a1", "ws1", "assets/logo.svg"],
+    ]);
+    // Already open → switching tabs is a cache hit, not a disk read.
+    h.invalidate.mockClear();
+    await useFileEditorStore.getState().openPreview("a1", "ws1", "assets/app-icon.svg");
+    await useFileEditorStore.getState().openFile("a1", "ws1", "assets/logo.svg");
+    expect(h.invalidate).not.toHaveBeenCalled();
+  });
+});
+
 describe("document tabs skip the base64 content load", () => {
   it("openPreview on a pdf produces a ready, contentless tab with an inferred MIME — no fetch", async () => {
     await useFileEditorStore.getState().openPreview("a1", "ws1", "docs/report.pdf");
