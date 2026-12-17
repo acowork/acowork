@@ -17,7 +17,7 @@
 | 文件（整理后路径） | 大小 |
 |---|---|
 | `conversation/mod.rs`（原 `conversation.rs`） | ~~519 KB~~ → **拆分已启动并完成主切分**（见下） |
-| `agent/config.rs`（原 `agent_config.rs`，M-4 已改名） | 163 KB |
+| `agent/config/`（原 `config.rs` / `agent_config.rs`） | ~~163 KB~~ → **已拆**（见下） |
 | `workspace/git_query_impl.rs` | 87 KB |
 | `conversation/rounds.rs` | 72 KB |
 | `workspace/workspace_query_impl.rs` | 71 KB |
@@ -48,6 +48,23 @@
 对外路径 `crate::middleware::domain::conversation::Foo` 保持可用。
 
 验收：`CARGO_TARGET_DIR=target-e2e cargo check -p acowork-runtime --lib` 通过；`cargo test -p acowork-runtime --lib -- conversation::` → **182 passed / 0 failed**。跨模块后测试侧补了 imports，并将 `build_meta` / `write_meta` 提为 `pub(crate)`、字段访问改走既有 getter。
+
+### M-1 / agent/config 拆分进度（2026-12-17）
+
+已将 `agent/config.rs`（~4180 行 / ~170 KB）按**持久化文件边界**切到 `agent/config/` sibling modules，行为不变；`mod.rs` 只保留模块文档、`pub mod`、对外 `pub use`，以及原文件末尾的 `#[cfg(test)] mod tests`：
+
+| 新文件 | 约行数 | 职责 / 落盘文件 |
+|---|---|---|
+| `runtime.rs` | ~678 | `agent_config.json` — AgentConfig / ChatRouter / SessionDefaults / seed |
+| `mcp.rs` | ~689 | `agent_mcp.json` — AgentMcpConfig / find / catalog·active I/O / recommended |
+| `tools.rs` | ~418 | `agent_tools.json` — builtin tools enable 列表 |
+| `mcp_tools.rs` | ~247 | `agent_mcp_tools.json` — 每 server 工具 allowlist |
+| `provider.rs` | ~107 | `agent_provider.json` |
+| `mod.rs` | ~2.1k | 重导出 + 既有集成测试 |
+
+对外路径 `crate::middleware::domain::agent::config::Foo` 保持可用。
+
+验收：`cargo test -p acowork-runtime --lib config::` → **98 passed / 0 failed**。
 
 ## M-2 域内依赖方向没有红线 — **已落地（部分）**
 
@@ -108,7 +125,7 @@
 2. ~~M-1：`conversation` 主切分~~（2026-12-17 已落地，见上；后续可选：把 `mod.rs` 里的 `#[cfg(test)]` 迁出）。
 3. ~~M-4：命名约定 + `agent_config` → `config` / `config_impl`~~（2026-12-17 已落地，见上）。
 4. M-5 / M-6：随业务改动逐步补测试与消化坏味道。
-5. M-1 其余大文件（`agent/config.rs` / `rounds` / workspace impls 等）按同样「sibling + 重导出」模式推进。
+5. M-1 其余大文件（`rounds` / workspace impls / `inbound_dispatch` 等）按同样「sibling + 重导出」模式推进；`agent/config` 已拆完。
 
 ## 验收结果（2026-12-15，本次改动）
 
