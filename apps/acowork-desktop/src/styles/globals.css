@@ -2563,6 +2563,12 @@ input[type="radio"]:checked {
   color: var(--color-menu-icon);
 }
 
+/* A custom block inside a menu (the accent swatch grid). Its own padding,
+   no hover tint — the block brings its own controls. */
+.context-menu-content {
+  padding: 0.25rem 0.75rem 0.5rem;
+}
+
 /* Section caption inside a menu — names the group of rows below it. */
 .context-menu-header {
   padding: 0.25rem 0.75rem 0.125rem;

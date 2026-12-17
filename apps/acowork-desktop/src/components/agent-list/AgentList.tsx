@@ -16,6 +16,7 @@ import { ConnectPhoneDialog } from "../settings/ConnectPhoneDialog";
 import { PublishWizard } from "./PublishWizard";
 import { CreateWizard } from "./CreateWizard";
 import { AgentAvatar } from "../common/AgentAvatar";
+import { AccentSwatches } from "../common/AccentSwatches";
 import { Tooltip } from "../common/Tooltip";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
@@ -227,6 +228,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const gatewayRows = gatewayAddressOptions(gatewayUrl, gatewayUrlHistory, lastGoodUrl);
   const theme = useSettingsStore((s) => s.theme);
   const setTheme = useSettingsStore((s) => s.setTheme);
+  // The accent colour rides along in the same theme page — one place to
+  // restyle the app, not two.
+  const accentColor = useSettingsStore((s) => s.accentColor);
+  const customAccent = useSettingsStore((s) => s.customAccent);
+  const setAccentColor = useSettingsStore((s) => s.setAccentColor);
   // Theme packs are DOM state (a class on <html>), not store state — the
   // same listener set Settings ▸ Appearance subscribes to, so the two
   // doors to one state never disagree.
@@ -1228,6 +1234,27 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           keepOpen: true,
           onClick: () => setThemePack(pack.id),
         })),
+        {
+          key: "accent-header",
+          label: t("settings.accentColor"),
+          header: true,
+          dividerBefore: true,
+          onClick: () => {},
+        },
+        {
+          key: "accent-swatches",
+          // The eleven presets plus the custom slot = twelve swatches, laid
+          // out 4 × 3: one 12-wide strip does not fit the menu's width.
+          content: (
+            <AccentSwatches
+              value={accentColor}
+              customColor={customAccent}
+              onChange={setAccentColor}
+              className="grid-cols-4 w-[168px] gap-x-2 gap-y-3"
+            />
+          ),
+          onClick: () => {},
+        },
       ];
     }
     return [

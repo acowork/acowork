@@ -108,4 +108,22 @@ describe("AgentList account row", () => {
     fireEvent.click(screen.getByText("common.back"));
     expect(screen.getByText("account.switchAccount")).toBeTruthy();
   });
+
+  it("shows the accent colours in the same theme page, 4 × 3", () => {
+    render(<AgentList />);
+    fireEvent.click(screen.getByLabelText("account.menuAriaLabel"));
+    fireEvent.click(screen.getByText("titleBar.switchTheme"));
+
+    expect(screen.getByText("settings.accentColor")).toBeTruthy();
+    const grid = document.querySelector(".context-menu-content .grid") as HTMLElement;
+    expect(grid).toBeTruthy();
+    expect(grid.className).toContain("grid-cols-4");
+    // Eleven presets plus the custom slot.
+    expect(grid.querySelectorAll("button").length).toBe(12);
+
+    fireEvent.click(screen.getByLabelText("accentColors.blue"));
+    expect(useSettingsStore.getState().accentColor).toBe("#3b82f6");
+    // Picking a colour leaves the menu open — the other groups stay reachable.
+    expect(screen.getByText("settings.themePack")).toBeTruthy();
+  });
 });

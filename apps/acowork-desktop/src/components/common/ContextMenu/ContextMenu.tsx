@@ -171,7 +171,11 @@ function ContextMenuRow<TPayload>({
   return (
     <>
       {item.dividerBefore && <div className="context-menu-divider" />}
-      {item.header ? (
+      {item.content !== undefined ? (
+        /* A custom block (the accent swatch grid) — it brings its own
+           buttons, so it is NOT wrapped in a row button. */
+        <div className="context-menu-content">{item.content}</div>
+      ) : item.header ? (
         /* A section caption — not a row, so not a button: it must not
            take focus, must not be hoverable and must not be clickable. */
         <div className="context-menu-header">{item.label}</div>

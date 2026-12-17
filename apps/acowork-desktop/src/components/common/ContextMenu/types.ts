@@ -73,8 +73,8 @@ export interface ContextMenuItem<TPayload = undefined> {
   key: string;
   /** Lucide-style icon shown on the left of the label. Optional. */
   icon?: ReactNode;
-  /** Visible label — usually `t("...")`. */
-  label: ReactNode;
+  /** Visible label — usually `t("...")`. A `content` block carries no label. */
+  label?: ReactNode;
   /**
    * Click handler. The wrapper closes the menu after invocation. Receives
    * a `ContextMenuClickContext` so the handler can read the captured
@@ -106,4 +106,11 @@ export interface ContextMenuItem<TPayload = undefined> {
    * heading — instead of a clickable item.
    */
   header?: boolean;
+  /**
+   * A custom block rendered INSTEAD of a row — the accent swatch grid, not
+   * a label plus a handler. The menu's outside-click handler treats it as
+   * part of the menu (the click lands inside it), so picking a swatch
+   * leaves the menu open: the same contract `keepOpen` gives a row.
+   */
+  content?: ReactNode;
 }
