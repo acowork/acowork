@@ -210,6 +210,25 @@ pub enum Command {
         #[arg(long, env = "ACOWORK_NODE_PACKAGES_DIR")]
         packages_dir: Option<PathBuf>,
     },
+    /// Upgrade this machine's core binaries from a published release
+    /// (RELEASING.md §4).
+    ///
+    /// The standalone counterpart of the Desktop's one-click update: fetches
+    /// `acowork-core-<platform>.tar.gz`, verifies its signature against the
+    /// release key, and unpacks it over the binaries next to this executable.
+    /// Does NOT restart the Node — restart it (or its service unit) yourself to
+    /// run the new build.
+    SelfUpdate {
+        /// Release version to install (`0.1.5` or `v0.1.5`). The Gateway passes
+        /// its own `[update].target_version` when it triggers this over MQTT.
+        #[arg(long)]
+        version: String,
+        /// Release download prefix. Defaults to this project's GitHub
+        /// releases; a mirror (or a local fixture server) may stand in freely —
+        /// the signature is what decides, not the URL.
+        #[arg(long, env = "ACOWORK_UPDATE_BASE_URL")]
+        base_url: Option<String>,
+    },
 }
 
 /// Node-local agent subcommands (ADR-055 §6.13.2).
@@ -604,6 +623,28 @@ impl Cli {
                     .build()
                     .map_err(|e| NodeError::Config(format!("tokio runtime: {e}")))?;
                 rt.block_on(migrate_memory(&config, instance.as_deref(), force, json))
+            }
+            Some(Command::SelfUpdate {
+                version,
+                base_url,
+            }) => {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| NodeError::Config(format!("tokio runtime: {e}")))?;
+                let outcome = rt
+                    .block_on(crate::middleware::domain::self_update::apply_core_update(
+                        &version,
+                        base_url.as_deref(),
+                    ))
+                    .map_err(NodeError::Config)?;
+                println!(
+                    "Core {} installed ({} files).",
+                    outcome.version,
+                    outcome.replaced.len()
+                );
+                println!("Restart the Node to run the new build.");
+                Ok(())
             }
             None => {
                 // No subcommand = start (daemon in foreground), per

@@ -1530,7 +1530,26 @@ message NodeControlCommand {
     // is running is an eventually-consistent projection and must never be
     // the precondition of a state mutation.
     NodeEnsureAgents  ensure_agents  = 13;
+    // RELEASING.md §4: replace this machine's core binaries with the published
+    // release bundle. Node-scoped — the thing being upgraded is the node, not
+    // any agent on it.
+    NodeSelfUpdate    self_update    = 14;
   }
+}
+
+/// Upgrade the node's own core binaries from a published release bundle
+/// (RELEASING.md §4). Topic: acowork/nodes/{node_id}/control/self_update.
+///
+/// The node applies the bundle and keeps running the old image; a restart is
+/// what makes the new build live. Nothing here restarts the daemon — a Node
+/// that exits on its own is an outage on a machine with no service manager.
+message NodeSelfUpdate {
+  /// Version tag to install (`0.2.0`). Empty = the node cannot decide, and
+  /// refuses: guessing a version is guessing a URL.
+  string version = 1;
+  /// Release download prefix. Empty = the published GitHub releases. A mirror
+  /// may stand in freely — the signature, not the URL, decides what is trusted.
+  string base_url = 2;
 }
 
 /// Liveness probe. Topic: acowork/nodes/{node_id}/control/ping.

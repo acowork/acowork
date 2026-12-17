@@ -875,6 +875,7 @@
     "updateAvailable": "可升级至 v{{version}}",
     "updateNow": "立即升级",
     "updating": "升级中…",
+    "updateRestartRequired": "已替换，重启后生效",
     "testConnection": "测试连接",
     "testing": "测试中...",
     "connectToSeeAgents": "连接网关以查看运行中的 Bot",

@@ -233,6 +233,26 @@ pub enum Commands {
         #[arg(long, conflicts_with = "password_file")]
         password_stdin: bool,
     },
+
+    /// Upgrade this host's core binaries from a published release
+    /// (RELEASING.md §4).
+    ///
+    /// The standalone-host counterpart of the Desktop's one-click update:
+    /// downloads `acowork-core-<platform>.tar.gz` for the target version,
+    /// verifies its signature against the release key, and unpacks it over the
+    /// binaries next to this executable. Does NOT start or restart the Gateway
+    /// — restart it yourself (or your service manager) to run the new build.
+    SelfUpdate {
+        /// Version to install; defaults to `[update].target_version` in
+        /// gateway.toml (the same value `GET /api/updates` reports).
+        #[arg(long)]
+        version: Option<String>,
+        /// Release download prefix. Defaults to this project's GitHub
+        /// releases; point it at a mirror (or a local fixture server) freely —
+        /// the signature check is what decides, not the URL.
+        #[arg(long, env = "ACOWORK_UPDATE_BASE_URL")]
+        base_url: Option<String>,
+    },
 }
 
 /// Node Agent subcommands (ADR-055 §6.13.3).
@@ -327,6 +347,37 @@ impl Cli {
         //
         // ADR-114: there is no auth mode any more — the account system is
         // always present, so `admin-setup` is always available.
+
+        // `self-update` replaces the binaries next to this executable, so it
+        // must run *before* the Gateway exists: building one would spawn the
+        // supervisors and touch the data dirs for a command that only fetches
+        // and unpacks a tarball.
+        if let Some(Commands::SelfUpdate { version, base_url }) = &self.command {
+            let target = version
+                .clone()
+                .unwrap_or_else(|| config.update.target_version.clone());
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(GatewayError::Io)?;
+            let outcome = rt
+                .block_on(crate::startup::self_update::apply_core_update(
+                    &target,
+                    base_url.as_deref(),
+                ))
+                .map_err(GatewayError::Update)?;
+            println!(
+                "Core {} installed into {} ({} files).",
+                outcome.version,
+                acowork_core::update::bundle::install_dir()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default(),
+                outcome.replaced.len()
+            );
+            println!("Restart the Gateway to run the new build.");
+            return Ok(());
+        }
+
         let gateway = Gateway::new(config)?;
         match self.command {
             Some(Commands::Install { package, node }) => {
@@ -528,6 +579,8 @@ impl Cli {
                 println!("Admin password set. A running gateway picks it up within a few seconds.");
                 return Ok(());
             }
+            // Handled before `Gateway::new` — see the early return above.
+            Some(Commands::SelfUpdate { .. }) => unreachable!("self-update returns before the Gateway starts"),
             None => {
                 // ADR-076 §决策 12 v3: first-boot admin setup is an
                 // *independent* operation, decoupled from whether the

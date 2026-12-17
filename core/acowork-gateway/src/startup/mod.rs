@@ -5,6 +5,7 @@
 
 pub mod node_manager;
 pub mod ownership;
+pub mod self_update;
 pub mod state;
 
 use std::sync::Arc;

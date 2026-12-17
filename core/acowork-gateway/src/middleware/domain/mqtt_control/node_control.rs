@@ -36,6 +36,10 @@ use crate::mqtt::client::{GatewayMqttClient, MqttQoS};
 /// short-circuits the common "already running" case.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Timeout for a `self_update` command: the node downloads an ~80 MB release
+/// bundle and verifies it before it answers, which 10s never covers.
+const SELF_UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// Error type for node control-plane operations.
 #[derive(Debug, thiserror::Error)]
 pub enum NodeControlError {
@@ -127,6 +131,7 @@ impl NodeControlClient {
         self.send_on(
             node_agent_control_topic(node_id, instance_id, &cmd_name),
             command,
+            COMMAND_TIMEOUT,
         )
         .await
     }
@@ -138,7 +143,7 @@ impl NodeControlClient {
     /// travel on `acowork/nodes/{node}/control/{cmd}`.
     async fn send_node_scoped(&self, node_id: &str, command: NodeControlCommand) -> Result<NodeEvent, NodeControlError> {
         let cmd_name = command_name(&command);
-        self.send_on(node_control_topic(node_id, &cmd_name), command)
+        self.send_on(node_control_topic(node_id, &cmd_name), command, COMMAND_TIMEOUT)
             .await
     }
 
@@ -146,7 +151,16 @@ impl NodeControlClient {
     /// echoes its `request_id`. The reply is delivered by
     /// [`Self::handle_event`] regardless of which events topic it arrives
     /// on, so the address is the only thing the two callers differ in.
-    async fn send_on(&self, topic: String, command: NodeControlCommand) -> Result<NodeEvent, NodeControlError> {
+    ///
+    /// `timeout` is the caller's: a lifecycle command answers in
+    /// milliseconds (10s is generous), a self-update downloads an ~80 MB
+    /// bundle first and needs minutes.
+    async fn send_on(
+        &self,
+        topic: String,
+        command: NodeControlCommand,
+        timeout: Duration,
+    ) -> Result<NodeEvent, NodeControlError> {
         let request_id = command.request_id.clone();
 
         let (tx, rx) = oneshot::channel();
@@ -166,7 +180,7 @@ impl NodeControlClient {
         }
         tracing::debug!(topic = %topic, request_id = %request_id, "Published node control command");
 
-        match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(event)) => Ok(event),
             Ok(Err(_)) => {
                 // oneshot sender dropped — should not happen; treat as timeout.
@@ -216,6 +230,33 @@ impl NodeControlClient {
             },
         )
         .await
+    }
+
+    /// Replace a node's own core binaries with the published release bundle
+    /// for `version` (RELEASING.md §4).
+    ///
+    /// Node-scoped, and given its own (long) timeout: the node downloads and
+    /// verifies an ~80 MB bundle before it answers. The reply says the bundle
+    /// is on disk — the node keeps running the old image until it restarts.
+    pub async fn self_update_node(
+        &self,
+        node_id: &str,
+        version: &str,
+        base_url: &str,
+    ) -> Result<NodeEvent, NodeControlError> {
+        let command = NodeControlCommand {
+            node_id: node_id.to_string(),
+            request_id: Uuid::new_v4().to_string(),
+            command: Some(node_control_command::Command::SelfUpdate(
+                acowork_core::mqtt_proto::NodeSelfUpdate {
+                    version: version.to_string(),
+                    base_url: base_url.to_string(),
+                },
+            )),
+        };
+        let cmd_name = command_name(&command);
+        self.send_on(node_control_topic(node_id, &cmd_name), command, SELF_UPDATE_TIMEOUT)
+            .await
     }
 
     /// Start an agent Runtime on a node.
@@ -596,6 +637,7 @@ fn command_name(command: &NodeControlCommand) -> String {
         Some(node_control_command::Command::PublishPrepare(_)) => "publish_prepare",
         Some(node_control_command::Command::PublishBuild(_)) => "publish_build",
         Some(node_control_command::Command::EnsureAgents(_)) => "ensure",
+        Some(node_control_command::Command::SelfUpdate(_)) => "self_update",
         None => "unknown",
     }
     .to_string()
@@ -630,6 +672,18 @@ mod tests {
     #[test]
     fn generic_reply_rejects_in_progress() {
         assert!(NodeControlClient::check_reply("a", &event("in_progress")).is_err());
+    }
+
+    #[test]
+    fn command_name_self_update() {
+        let cmd = NodeControlCommand {
+            node_id: "local".to_string(),
+            request_id: "r".to_string(),
+            command: Some(node_control_command::Command::SelfUpdate(Default::default())),
+        };
+        // The topic segment and the node's control-topic parser must agree:
+        // `acowork/nodes/{id}/control/self_update`.
+        assert_eq!(command_name(&cmd), "self_update");
     }
 
     #[test]

@@ -34,8 +34,9 @@
 //! version), while inviting per-service upgrade buttons that ADR-055's
 //! single-build model cannot honour.
 
-use axum::{extract::State, routing::get, Json, Router};
+use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 use serde::Serialize;
+use serde_json::json;
 
 use crate::http::routes::AppState;
 
@@ -92,6 +93,16 @@ pub struct UpdatesResponse {
 /// unparseable target/current answers `false` — see `acowork_core::update`.
 fn outdated(current: &str, target: &str) -> bool {
     acowork_core::update::is_newer(target, current)
+}
+
+/// The release channel's target version as configured on this Gateway
+/// (`[update].target_version`); empty = unknown.
+async fn target_version(state: &AppState) -> String {
+    let gw = state.gateway_state.read().await;
+    gw.config
+        .as_ref()
+        .map(|c| c.update.target_version.trim().to_string())
+        .unwrap_or_default()
 }
 
 /// `GET /api/updates` — who is behind the release channel.
@@ -153,9 +164,126 @@ pub async fn get_updates(State(state): State<AppState>) -> Json<UpdatesResponse>
     })
 }
 
+/// `POST /api/updates/apply` — upgrade this Gateway host to the release
+/// channel's target version (RELEASING.md §4).
+///
+/// The admin-only write gate covers this route (`admin_gate`), because
+/// replacing the binaries on a deployment's gateway host is not something a
+/// plain account may ask for. The bundle's signature is still the thing that
+/// decides whether anything is unpacked.
+///
+/// Nothing restarts: the response says `restart_required`, and the caller (the
+/// Desktop settings panel, or the operator) restarts the process. On a host
+/// with no supervisor an exit here would be an outage, not an upgrade.
+pub async fn apply_update(State(state): State<AppState>) -> axum::response::Response {
+    let (target, current) = {
+        let gw = state.gateway_state.read().await;
+        let target = gw
+            .config
+            .as_ref()
+            .map(|c| c.update.target_version.trim().to_string())
+            .unwrap_or_default();
+        (target, env!("CARGO_PKG_VERSION").to_string())
+    };
+    if !outdated(&current, &target) {
+        // Already current (or the target is unknown): nothing to install, and
+        // saying so is not an error the panel should render red.
+        return (
+            StatusCode::OK,
+            Json(json!({ "status": "current", "version": current })),
+        )
+            .into_response();
+    }
+
+    match crate::startup::self_update::apply_core_update(&target, None).await {
+        Ok(outcome) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "applied",
+                "version": outcome.version,
+                "replaced": outcome.replaced,
+                "restart_required": true,
+            })),
+        )
+            .into_response(),
+        Err(message) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "status": "failed", "error": message })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/updates/nodes/{node_id}/apply` — upgrade one Node Agent to the
+/// release channel's target version.
+///
+/// Dispatched over the MQTT control plane (`self_update`), like every other
+/// node-scoped mutation: the Gateway never touches a node's files. The node
+/// verifies the bundle's signature itself and keeps running until it is
+/// restarted — the response says so rather than pretending the upgrade is live.
+pub async fn apply_node_update(
+    State(state): State<AppState>,
+    axum::extract::Path(node_id): axum::extract::Path<String>,
+) -> axum::response::Response {
+    let target = target_version(&state).await;
+    if target.is_empty() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "status": "unknown_target",
+                "error": "no [update].target_version configured on this Gateway",
+            })),
+        )
+            .into_response();
+    }
+    let Some(control) = state.node_control.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "status": "failed", "error": "node control plane unavailable (MQTT disabled)" })),
+        )
+            .into_response();
+    };
+
+    // Empty base URL: the node uses the published release host. A mirror is
+    // still reachable through `ACOWORK_UPDATE_BASE_URL` on the node itself.
+    match control.self_update_node(&node_id, &target, "").await {
+        Ok(event) if event.status == "ok" => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "applied",
+                "node_id": node_id,
+                "version": target,
+                "message": event.message,
+                "restart_required": true,
+            })),
+        )
+            .into_response(),
+        Ok(event) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "status": "failed",
+                "node_id": node_id,
+                "error": event.message,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "status": "failed", "node_id": node_id, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 /// Route definitions for the update-status API.
 pub fn update_routes() -> Router<AppState> {
-    Router::new().route("/api/updates", get(get_updates))
+    Router::new()
+        .route("/api/updates", get(get_updates))
+        .route("/api/updates/apply", axum::routing::post(apply_update))
+        .route(
+            "/api/updates/nodes/{node_id}/apply",
+            axum::routing::post(apply_node_update),
+        )
 }
 
 #[cfg(test)]

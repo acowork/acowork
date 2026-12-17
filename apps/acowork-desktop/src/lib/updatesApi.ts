@@ -117,3 +117,45 @@ export async function installDesktopUpdate(): Promise<void> {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("install_update");
 }
+
+/** What the Gateway answered to an apply request for its own host or a node. */
+export interface CoreUpdateResult {
+  /** `applied` (bundle on disk), `current` (nothing to do), `failed`. */
+  status: "applied" | "current" | "failed" | "unknown_target";
+  version?: string;
+  message?: string;
+  error?: string;
+  /** The binaries are replaced but the running process is still the old one. */
+  restart_required?: boolean;
+}
+
+/**
+ * Ask the Gateway to upgrade its own host's core binaries (RELEASING.md §4).
+ *
+ * The admin-only write gate covers this route, so a non-administrator gets a
+ * 403 whose `error` is rendered as-is — the panel does not decide who may
+ * replace a deployment's binaries.
+ */
+export function applyGatewayUpdate(gatewayUrl: string): Promise<CoreUpdateResult> {
+  return postApply(gatewayUrl, "/api/updates/apply");
+}
+
+/** Ask the Gateway to upgrade one Node Agent over the control plane. */
+export function applyNodeUpdate(gatewayUrl: string, nodeId: string): Promise<CoreUpdateResult> {
+  return postApply(gatewayUrl, `/api/updates/nodes/${encodeURIComponent(nodeId)}/apply`);
+}
+
+/** An apply downloads ~80 MB on the far side before it answers. */
+const APPLY_TIMEOUT_MS = 15 * 60 * 1000;
+
+async function postApply(gatewayUrl: string, path: string): Promise<CoreUpdateResult> {
+  const resp = await fetch(`${gatewayUrl}${path}`, {
+    method: "POST",
+    signal: AbortSignal.timeout(APPLY_TIMEOUT_MS),
+  });
+  const body = (await resp.json().catch(() => null)) as CoreUpdateResult | null;
+  if (!resp.ok || !body) {
+    throw new Error(body?.error ?? `HTTP ${resp.status}`);
+  }
+  return body;
+}

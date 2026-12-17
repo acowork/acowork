@@ -664,6 +664,7 @@
     "updateAvailable": "v{{version}} 업데이트 가능",
     "updateNow": "지금 업데이트",
     "updating": "업데이트 중…",
+    "updateRestartRequired": "설치 완료 — 재시작하면 적용됩니다",
     "testConnection": "연결 테스트",
     "testing": "테스트 중...",
     "connectToSeeAgents": "게이트웨이에 연결하여 실행 중인 Bot 확인",

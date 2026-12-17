@@ -9,6 +9,8 @@ import type { AgentListResponse, GatewayConfig, NodeInfo } from "../../lib/types
 import { fetchNodes } from "../../lib/gateway-api";
 import { nodePlatformIcon, nodePlatformSummary } from "../nodes/nodePlatform";
 import {
+  applyGatewayUpdate,
+  applyNodeUpdate,
   checkDesktopUpdate,
   desktopVersion,
   fetchUpdates,
@@ -643,7 +645,12 @@ export function GatewayTab() {
                 {/* The verdict is the Gateway's (`GET /api/updates`): this tab
                     only renders it. No update target configured → nothing. */}
                 {updates?.gateway.update_available && (
-                  <UpdateBadge version={updates.target} />
+                  <>
+                    <UpdateBadge version={updates.target} />
+                    {/* The Gateway host's own binaries. An administrator only:
+                        the route is behind the admin write gate. */}
+                    <UpdateApplyButton />
+                  </>
                 )}
               </div>
             )}
@@ -1070,9 +1077,14 @@ function NodesTree({
               !!id && outdatedNodeIds.has(id) ? updateTarget : "",
             )}
             trailing={
-              <span className="text-xs text-text-tertiary">
-                {nodeAgents.length}
-                {node?.max_agents !== undefined && <span className="text-text-tertiary">/{node.max_agents}</span>}
+              <span className="flex items-center gap-2 text-xs text-text-tertiary">
+                {node && node.online && outdatedNodeIds.has(id) && (
+                  <UpdateApplyButton nodeId={id} />
+                )}
+                <span>
+                  {nodeAgents.length}
+                  {node?.max_agents !== undefined && <span className="text-text-tertiary">/{node.max_agents}</span>}
+                </span>
               </span>
             }
             bodyClassName="bg-surface-subtle"
@@ -1105,6 +1117,63 @@ function UpdateBadge({ version }: { version: string }) {
   return (
     <span className="rounded bg-warning-surface-hover px-1.5 py-0.5 text-10 text-warning-quiet">
       {t("settings.updateAvailable", { version })}
+    </span>
+  );
+}
+
+/**
+ * "Update now" for a Gateway or node row (RELEASING.md §4).
+ *
+ * The verdict and the target both came from `GET /api/updates` — this button
+ * only sends the apply request and renders what the Gateway answered. Nothing
+ * restarts here: the replaced binaries take effect when the process restarts,
+ * so the success text says exactly that instead of implying the upgrade is
+ * live.
+ */
+function UpdateApplyButton({ nodeId }: { nodeId?: string }) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const apply = useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const gatewayUrl = getGatewayUrl();
+      const result = nodeId
+        ? await applyNodeUpdate(gatewayUrl, nodeId)
+        : await applyGatewayUpdate(gatewayUrl);
+      if (result.status === "failed" || result.status === "unknown_target") {
+        setError(result.error ?? result.status);
+      } else {
+        setDone(true);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [nodeId]);
+
+  if (done) {
+    return <span className="text-10 text-text-tertiary">{t("settings.updateRestartRequired")}</span>;
+  }
+  return (
+    <span className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        onClick={(e) => {
+          // The row toggles on click; an upgrade click is not a row toggle.
+          e.stopPropagation();
+          void apply();
+        }}
+        disabled={busy}
+        className="rounded btn-solid px-2 py-0.5 text-10 font-medium disabled:opacity-50"
+      >
+        {busy ? t("settings.updating") : t("settings.updateNow")}
+      </button>
+      {error && <span className="text-10 text-danger-text">{error}</span>}
     </span>
   );
 }

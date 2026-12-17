@@ -238,6 +238,20 @@ jobs:
           node dev/common/release_assets.mjs core
           node dev/common/release_assets.mjs fragment
 
+      # The standalone Gateway / Node upgrade verifies this signature with the
+      # key tauri.conf.json pins for the shell (`acowork-core`, module
+      # `update::bundle`) — one anchor for every artifact that replaces code on
+      # a machine. Without it the tarball is published but nothing may unpack
+      # it, so a missing .sig is a release bug, not a degraded mode.
+      - name: Sign the core bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=$(ls "$GITHUB_WORKSPACE"/release-assets/acowork-core-*.tar.gz)
+          (cd apps/acowork-desktop && npx tauri signer sign "$bundle")
+          test -s "${bundle}.sig"
+          ls -l "${bundle}.sig"
+
       - uses: actions/upload-artifact@v4
         with:
           name: installers-${{ matrix.os }}

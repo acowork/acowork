@@ -1245,6 +1245,7 @@
     "updateAvailable": "Update available: v{{version}}",
     "updateNow": "Update now",
     "updating": "Updating…",
+    "updateRestartRequired": "Installed — restart to run it",
     "testConnection": "Test Connection",
     "testing": "Testing...",
     "connectToSeeAgents": "Connect to Gateway to see running bots",

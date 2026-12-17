@@ -19,6 +19,7 @@ pub mod node_identity;
 pub mod package;
 pub mod package_content;
 pub mod runtime_directory;
+pub mod self_update;
 pub mod shell;
 pub mod sidecar;
 pub mod storage;

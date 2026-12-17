@@ -14,6 +14,7 @@ mod install;
 mod lifecycle;
 mod publish;
 mod reply;
+mod self_update;
 mod skills_import;
 mod uninstall;
 mod upgrade;
@@ -41,6 +42,7 @@ pub(super) fn agent_lifecycle_instance_id(command: Option<&node_control_command:
         // entry in the set is validated by the start path itself.
         Command::EnsureAgents(_) => return None,
         Command::Ping(_) => return None,
+        Command::SelfUpdate(_) => return None,
     })
 }
 
@@ -124,6 +126,7 @@ pub(crate) async fn handle_command(
             let ctx = launch_context(state, config, &reply.node_id, node_token).await;
             lifecycle::ensure_agents(&reply, &service, &ctx, cmd).await
         }
+        Some(Command::SelfUpdate(cmd)) => self_update::handle(&reply, cmd).await,
         Some(Command::Uninstall(cmd)) =>
             uninstall::handle(&reply, state, config, cmd).await,
         Some(Command::SkillsImport(cmd)) =>

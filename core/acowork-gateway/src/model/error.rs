@@ -39,6 +39,9 @@ pub enum GatewayError {
 
     #[error("Signature verification failed: {0}")]
     SignatureFailed(String),
+
+    #[error("Update error: {0}")]
+    Update(String),
 }
 
 pub type Result<T> = std::result::Result<T, GatewayError>;

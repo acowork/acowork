@@ -140,6 +140,12 @@ tiktoken-rs = "0.12"
 # ZIP
 zip = { version = "8.1", default-features = true, features = ["deflate-flate2"] }
 
+# Core bundle upgrade (update::bundle): verify with the same crate the Tauri
+# shell updater verifies with, unpack the published tar.gz.
+minisign-verify = "0.3"
+tar = "0.4"
+flate2 = "1"
+
 # Encoding
 base64 = "0.22"
 hex = "0.4"

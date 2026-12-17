@@ -1,4 +1,8 @@
-//! Version comparison for update checks.
+//! Version comparison for update checks, plus the core bundle upgrade.
+//!
+//! `bundle` is the standalone Gateway / Node install path (there is no Desktop
+//! installer there); this module is the shared "is there a newer version?"
+//! ordering both of them use to decide whether it is worth applying.
 //!
 //! Every component answers "is there a newer version?" about itself — the
 //! Gateway for its own machine, the Node Agent for a machine with no Gateway,
@@ -10,6 +14,8 @@
 //! Ordering is `semver`, never string order. The Desktop's service panel used
 //! to rank node versions with `Vec::sort`, which puts `0.10.0` *below* `0.9.0`
 //! — a fleet that all looks older than it is, forever.
+
+pub mod bundle;
 
 use semver::Version;
 

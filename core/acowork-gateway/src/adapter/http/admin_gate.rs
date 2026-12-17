@@ -51,6 +51,7 @@ const ADMIN_WRITE_PREFIXES: &[&str] = &[
     "/api/settings",            // cross-provider fallback chain
     "/api/cache",               // global cache cleanup
     "/api/vault",               // lock / unlock: one keystore, every account
+    "/api/updates",             // applying a release replaces this host's binaries
 ];
 
 /// Whether `method` + `path` is a mutation of deployment-global settings.
@@ -188,5 +189,13 @@ mod tests {
         assert!(!is_admin_write(&Method::GET, "/api/config"));
         // Per-account surfaces are not on the list and must stay untouched.
         assert!(!is_admin_write(&Method::PUT, "/api/user/profile"));
+        // Replacing this host's binaries (or a node's) is a deployment-wide
+        // write; reading the update status is not.
+        assert!(is_admin_write(&Method::POST, "/api/updates/apply"));
+        assert!(is_admin_write(
+            &Method::POST,
+            "/api/updates/nodes/abc/apply"
+        ));
+        assert!(!is_admin_write(&Method::GET, "/api/updates"));
     }
 }

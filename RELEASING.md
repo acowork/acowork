@@ -168,12 +168,34 @@ PR merged if agents changed.
   matrix entry. `releases/latest/download/latest.json` follows the Published
   Release only: a draft is invisible and a prerelease is skipped, which is what
   makes the existing draft → Publish flow double as staged rollout.
+- **A machine without the desktop app upgrades from
+  `acowork-core-<os>-<arch>.tar.gz`**, which the build job signs with the same
+  Ed25519 key as the shell (`TAURI_SIGNING_PRIVATE_KEY`, one trust anchor for
+  every artifact). The signature is checked against the key in
+  `tauri.conf.json` (`acowork-core`, module `update::bundle`), so a mirror may
+  serve the bytes — it cannot forge them.
+
+  ```bash
+  acowork-gateway self-update --version 0.1.5     # or defaults to [update].target_version
+  acowork-node self-update --version 0.1.5
+  ```
+
+  From the Desktop panel it is the **Update now** button on the Gateway row
+  (`POST /api/updates/apply`, admin-only) or on a node row behind the release
+  target (`POST /api/updates/nodes/{node_id}/apply`, dispatched over MQTT as the
+  `self_update` node command). Nothing restarts itself: the replaced binaries
+  take effect at the next start, because a Gateway or Node that exits on a host
+  with no supervisor is an outage rather than an upgrade. A binary inside a
+  macOS `.app` is refused outright — swapping files there breaks the bundle
+  seal, and the shell updater is the only thing that can re-seal it.
 - The updater points at `github.com`. In a network where that host is slow or
   blocked, `endpoints` needs a mirror added (it falls through only on a non-2xx
   answer, not on a timeout).
 - `acowork-core-<os>-<arch>.tar.gz` is published for machines that run Gateway
-  or Node **without** the desktop app. Nothing consumes it yet — self-update for
-  those hosts (signature check, restart owner, `auth_enabled`) is its own ADR.
+  or Node **without** the desktop app, and the self-update path above is its
+  installer. Two limits are deliberate: the restart stays manual (no process
+  manager is assumed), and the release bundle carries every sidecar, so an
+  upgrade replaces embed / pm / doc / user / memory / runtime / lsp-relay too.
 - Windows installer signing needs a decision before the first signed release.
   OS-level installer signing and `.bot` package signing are independent;
   v0.1.0 can ship unsigned installers without affecting package upgrades.
