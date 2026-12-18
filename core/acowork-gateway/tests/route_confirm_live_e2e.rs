@@ -660,6 +660,30 @@ runtime_version = "0.1.0"
         .grouped().spawn()
         .expect("spawn acowork-runtime"));
 
+    // The fake node's retained `AgentStatus` calls the instance `online` the
+    // moment it lands, so the Gateway already treats it as deliverable and
+    // publishes the Intent straight away — but a freshly spawned Runtime has
+    // not subscribed its control filter yet, and a non-retained publish to a
+    // topic nobody is listening on is a silent drop (ADR-085's cold-start
+    // race). Gate on the Runtime's own `sessions_ready` stamp: the same field
+    // the Desktop waits for before a chat can begin.
+    wait_for(
+        "the Runtime to report sessions_ready",
+        Duration::from_secs(60),
+        || {
+            let (code, _, raw) = http_get_auth(http, "/api/agents", &token);
+            code == 200
+                && json_parse_bytes(&raw)
+                    .as_array()
+                    .is_some_and(|list| {
+                        list.iter().any(|a| {
+                            a["instance_id"].as_str() == Some(instance.as_str())
+                                && a["lifecycle"].as_str() == Some("sessions_ready")
+                        })
+                    })
+        },
+    );
+
     let pair = default_pair(http, &token, &instance);
     let sid = pair["session_id"].as_str().expect("session_id").to_string();
 
