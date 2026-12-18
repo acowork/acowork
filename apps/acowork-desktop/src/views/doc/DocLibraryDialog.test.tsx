@@ -72,7 +72,7 @@ vi.mock("../pm/pmMembers", () => ({
 }));
 
 import { DocLibraryDialog } from "./DocLibraryDialog";
-import { LIBRARY_ICON_IDS } from "../../lib/libraryIcons";
+import { LIBRARY_ICON_IDS, LIBRARY_ICON_PAGE_SIZE } from "../../lib/libraryIcons";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -156,15 +156,20 @@ describe("DocLibraryDialog — create", () => {
     expect(screen.getByRole("button", { name: "book-open" })).toBeTruthy();
   });
 
-  it("renders every catalogue key as a pickable tile", () => {
+  it("renders every catalogue key as a pickable tile, one page at a time", () => {
     // The catalogue is data; a tile not rendered is a choice the user cannot
-    // make. This is what makes "add more icons" a one-file change.
+    // make. This is what makes "add more icons" a one-file change. Pages are
+    // reached from the page strip, so every key must be reachable through it.
     render(<DocLibraryDialog mode="create" onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "doc.library.iconPickerTitle" }));
     fireEvent.click(screen.getByText("Builtin"));
-    for (const id of LIBRARY_ICON_IDS) {
+    LIBRARY_ICON_IDS.forEach((id, index) => {
+      const page = Math.floor(index / LIBRARY_ICON_PAGE_SIZE);
+      if (index % LIBRARY_ICON_PAGE_SIZE === 0) {
+        fireEvent.click(screen.getByRole("button", { name: String(page + 1) }));
+      }
       expect(screen.getByRole("button", { name: id }), `missing tile: ${id}`).toBeTruthy();
-    }
+    });
   });
 
   it("does not offer the creator as a member candidate", () => {

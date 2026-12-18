@@ -5,13 +5,13 @@
  * - **Custom**：`+` 上传 + 已上传资产网格 + 默认 docs 图标（值 `null`）。
  *   新建对话框没有 `libraryId` 时，`+` 只把 `File` 交给调用方（object URL
  *   预览），真正上传发生在库落地之后。
- * - **Builtin**：`LIBRARY_ICONS` 静态网格（与 pm / workflow 同源）。
+ * - **Builtin**：`LIBRARY_ICONS` 分页网格（3 页 × 30，`LibraryIconGrid`，与 pm / workflow 同源）。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Pencil } from "lucide-react";
-import { LIBRARY_ICON_IDS, isLibraryCustomIcon } from "../../lib/libraryIcons";
+import { isLibraryCustomIcon } from "../../lib/libraryIcons";
 import {
   fetchLibraryIconAssets,
   resolveLibraryIconUrl,
@@ -24,6 +24,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { log } from "../../lib/logger";
 import { cn } from "../../lib/utils";
 import { LibraryIcon } from "../../components/common/LibraryIcon";
+import { LibraryIconGrid } from "../../components/common/LibraryIconGrid";
 
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
 
@@ -254,18 +255,7 @@ export function LibraryIconPicker({
                 )}
 
                 {tab === "builtin" && (
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {LIBRARY_ICON_IDS.map((id) => (
-                      <IconTile
-                        key={id}
-                        label={id}
-                        selected={value === id}
-                        onPick={() => decide(id)}
-                      >
-                        <LibraryIcon icon={id} size={20} />
-                      </IconTile>
-                    ))}
-                  </div>
+                  <LibraryIconGrid selectedId={value} onPick={decide} />
                 )}
               </OverlayScrollbar>
             </div>

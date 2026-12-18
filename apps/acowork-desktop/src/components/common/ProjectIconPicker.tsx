@@ -15,7 +15,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, Pencil } from "lucide-react";
+import { Pencil } from "lucide-react";
 import { AuthedImage } from "./AuthedImage";
 import { DefaultIcon } from "./ProjectAvatar";
 import {
@@ -24,7 +24,7 @@ import {
   type ProjectIconRef,
 } from "../../lib/projectIcon";
 import { BUILTIN_ICONS } from "../../lib/builtinIcons";
-import { LIBRARY_ICON_IDS, LIBRARY_ICONS } from "../../lib/libraryIcons";
+import { LIBRARY_ICONS } from "../../lib/libraryIcons";
 import {
   fetchProjectIconAssets,
   fetchWorkflowIconAssets,
@@ -34,9 +34,9 @@ import {
 } from "../../lib/pm-api";
 import { OverlayScrollbar } from "./OverlayScrollbar";
 import { LibraryIcon } from "./LibraryIcon";
+import { LibraryIconGrid } from "./LibraryIconGrid";
 import { useTranslation } from "../../i18n/useTranslation";
 import { log } from "../../lib/logger";
-import { cn } from "../../lib/utils";
 import type { PmProject, PmWorkflow } from "../../lib/pm-types";
 
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
@@ -371,33 +371,11 @@ export function ProjectIconPicker(props: ProjectIconPickerProps) {
                 )}
 
                 {tab === "builtin" && (
-                  <div className="grid grid-cols-5 gap-1.5">
-                    {LIBRARY_ICON_IDS.map((id) => {
-                      const selected = selectedBuiltinId === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          disabled={busy}
-                          onClick={() => select({ kind: "builtin", id })}
-                          aria-label={id}
-                          aria-pressed={selected}
-                          title={id}
-                          className={cn(
-                            "relative flex aspect-square items-center justify-center rounded-md p-1 transition-colors",
-                            selected
-                              ? "bg-accent/15 ring-1 ring-accent"
-                              : "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
-                          )}
-                        >
-                          <LibraryIcon icon={id} size={20} />
-                          {selected && (
-                            <Check className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full bg-btn-solid p-[1px] text-white" />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <LibraryIconGrid
+                    selectedId={selectedBuiltinId}
+                    disabled={busy}
+                    onPick={(id) => select({ kind: "builtin", id })}
+                  />
                 )}
 
                 {showClear && (

@@ -15,6 +15,8 @@ import {
   LIBRARY_DEFAULT_ICON_SRC,
   LIBRARY_ICONS,
   LIBRARY_ICON_IDS,
+  LIBRARY_ICON_PAGES,
+  LIBRARY_ICON_PAGE_SIZE,
 } from "./libraryIcons";
 
 /** Keys that already shipped and may therefore be stored on disk today. */
@@ -43,6 +45,15 @@ describe("LIBRARY_ICONS", () => {
 
   it("offers a usable spread of choices", () => {
     expect(LIBRARY_ICON_IDS.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it("fills three picker pages exactly — no ragged last page", () => {
+    // `LibraryIconGrid` renders a fixed 5 × 6 page; a short page leaves holes
+    // and an extra key needs a fourth page nobody asked for.
+    expect(LIBRARY_ICON_PAGE_SIZE).toBe(30);
+    expect(LIBRARY_ICON_PAGES).toBe(3);
+    expect(LIBRARY_ICON_IDS.length).toBe(LIBRARY_ICON_PAGE_SIZE * LIBRARY_ICON_PAGES);
+    expect(new Set(LIBRARY_ICON_IDS).size).toBe(LIBRARY_ICON_IDS.length);
   });
 
   it("never borrows the avatar set", () => {
