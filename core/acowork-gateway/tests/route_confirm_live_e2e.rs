@@ -511,10 +511,29 @@ fn fake_provider_server(
                     Ok(n) => raw.extend_from_slice(&buf[..n]),
                 }
             }
-            hits.fetch_add(1, Ordering::SeqCst);
             let is_models = head.starts_with("GET ") && head.contains("/models");
+            let body_text = String::from_utf8_lossy(&raw[body_start.min(raw.len())..]).into_owned();
+            // A tool-less completion is the background session-title call the
+            // router turn spawns (`loop_.rs`): it races the next router turn,
+            // so it must not eat a script entry — answer it plainly instead.
+            let is_title = !is_models && !body_text.contains("\"tools\"");
+            if !is_models && !is_title {
+                hits.fetch_add(1, Ordering::SeqCst);
+            }
             let resp_body = if is_models {
                 serde_json::json!({ "data": [{ "id": "e2e-chat" }] }).to_string()
+            } else if is_title {
+                serde_json::json!({
+                    "id": "e2e", "object": "chat.completion", "created": 0,
+                    "model": "e2e-chat",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "e2e title" },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7 }
+                })
+                .to_string()
             } else {
                 // The queue is drained back-to-front, so the script is
                 // stored reversed.
