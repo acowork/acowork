@@ -245,9 +245,135 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Android is the one mobile target that can ship outside a store: the APK is
+  # a release asset like the desktop installers, and the landing page links to
+  # it. iOS has no such option — it only reaches a device through the App Store
+  # — so there is no iOS job here.
+  #
+  # No core build, no ORT: acowork-mobile talks to a remote Gateway over HTTP
+  # and deliberately carries no acowork-core dependency (see its Cargo.toml),
+  # so this job is just the Tauri CLI, the NDK and Gradle.
+  build-android:
+    name: Mobile APK (Android)
+    needs: verify
+    runs-on: ubuntu-latest
+    env:
+      # An unsigned release APK is rejected by every phone ("App not
+      # installed"), so the keystore is not optional here the way
+      # WINDOWS_CERTIFICATE is. The four names mirror the
+      # acowork.release.* keys dev/android/apply_release_overlays.py reads.
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Android signing material present
+        shell: bash
+        run: |
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::$v is empty — see RELEASING.md §4."
+              exit 1
+            fi
+          done
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The SDK packages are pinned rather than taken from the runner image:
+      # compileSdk is 37 (what the Tauri template generates) and the image's
+      # preinstalled platform/NDK set drifts between image releases.
+      #
+      # android-actions/setup-android is deliberately NOT used: it rejects the
+      # image's preinstalled sdkmanager ("Wrong version in preinstalled
+      # sdkmanager"), falls back to its own copy and then exits 1 trying to
+      # accept the licences with no tty. The image already has the SDK and
+      # cmdline-tools, so the packages are installed directly.
+      - name: Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_HOME:-}" ] || [ ! -d "$ANDROID_HOME" ]; then
+            ANDROID_HOME=/usr/local/lib/android/sdk
+            echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          fi
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' \
+                     'platform-tools' 'ndk;26.1.10909125'
+          # Tauri's Gradle rust task reads the NDK from here; without it the
+          # build falls back to whatever version sits in $ANDROID_HOME/ndk.
+          echo "NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/acowork-mobile/package-lock.json
+
+      - name: Install npm dependencies
+        working-directory: apps/acowork-mobile
+        run: npm ci
+
+      # Same two files dev/android/sign_release.ps1 writes by hand on a
+      # developer machine, materialised from secrets: the keystore itself and
+      # the four properties the empty-safe signingConfigs block reads.
+      - name: Provide the release keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          ks="$RUNNER_TEMP/acowork-mobile.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ks"
+          mkdir -p "$HOME/.gradle"
+          {
+            echo "acowork.release.storeFile=$ks"
+            echo "acowork.release.storePassword=$ANDROID_KEYSTORE_PASSWORD"
+            echo "acowork.release.keyAlias=$ANDROID_KEY_ALIAS"
+            echo "acowork.release.keyPassword=$ANDROID_KEY_PASSWORD"
+          } >> "$HOME/.gradle/gradle.properties"
+
+      # gen/android is gitignored, so the script runs `tauri android init`
+      # first and then re-applies the icon / permission / release overlays —
+      # the same five steps a local build runs.
+      - name: Build the release APK
+        shell: bash
+        run: bash dev/android/build_mobile.sh --release-apk
+
+      - name: Collect the APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          apk=$(find apps/acowork-mobile/src-tauri/gen/android/app/build/outputs/apk \
+                -name '*.apk' -type f | xargs -r ls -t | head -1)
+          [ -n "$apk" ] || { echo "::error::no APK under app/build/outputs/apk"; exit 1; }
+          out="release-assets/acowork-mobile-$(cat VERSION)-android-arm64.apk"
+          cp -f "$apk" "$out"
+          ls -lh release-assets
+
+          # The check that makes the signing step mean something: an unsigned
+          # or debug-signed APK is a build that cannot be installed by anyone.
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
+          "$apksigner" verify --verbose --print-certs "$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-android
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
   publish:
     name: Draft GitHub Release
-    needs: [verify, build]
+    needs: [verify, build, build-android]
     # Drafts are cut from tags only. A dispatch run must never leave a release
     # behind unless someone explicitly asked for one.
     if: github.event_name == 'push' || inputs.publish

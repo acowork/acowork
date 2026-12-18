@@ -81,7 +81,6 @@ async fn connect_runtime(port: u16, agent_id: &str) -> (RuntimeMqttClient, Strin
         // topic are keyed on the instance id — the package `agent_id` is
         // display/payload only.
         instance_id: &instance_id,
-        agent_name: "Test Agent",
         agent_version: "1.0.0",
         config_json: "{}",
         available_cache: cache,
