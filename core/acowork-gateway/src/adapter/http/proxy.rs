@@ -303,6 +303,17 @@ pub fn proxy_routes() -> Router<AppState> {
             "/api/agents/{id}/skills/{name}/history",
             get(proxy_skill_history),
         )
+        // ADR-135 P3: in-package subagent catalog + capsule pin + read-only
+        // child transcript (Runtime owns hosts; Gateway forwards).
+        .route("/api/agents/{id}/subagents", get(proxy_list_subagents))
+        .route(
+            "/api/agents/{id}/subagents/{name}/capsule/{action}",
+            post(proxy_subagent_capsule),
+        )
+        .route(
+            "/api/agents/{id}/subagents/{name}/sessions/{sid}/messages",
+            get(proxy_subagent_session_messages),
+        )
         // ADR-009 §5 / §V-R: the agent's package content — avatar reads,
         // the publish wizard's manifest/avatar rewrite, image upload
         // (multipart) and file delete — is served by the **node**, which
@@ -1449,6 +1460,57 @@ async fn proxy_list_skills(
     headers: HeaderMap,
 ) -> Response {
     let path = format!("/agents/{}/skills", id);
+    let query = build_query_string(&params);
+    proxy_to_runtime(&state, &id, &path, &query, &headers).await
+}
+
+/// Reverse-proxy `GET /api/agents/{id}/subagents` to Runtime (ADR-135 P3).
+async fn proxy_list_subagents(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/agents/{}/subagents", id);
+    proxy_to_runtime(&state, &id, &path, "", &headers).await
+}
+
+/// Reverse-proxy capsule open/close (ADR-135 D13 R3/R5).
+async fn proxy_subagent_capsule(
+    State(state): State<AppState>,
+    Path((id, name, action)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!(
+        "/agents/{}/subagents/{}/capsule/{}",
+        id,
+        encode_path_segment(&name),
+        encode_path_segment(&action)
+    );
+    proxy_to_runtime_with_method(
+        &state,
+        &id,
+        &path,
+        "",
+        reqwest::Method::POST,
+        None,
+        &headers,
+    )
+    .await
+}
+
+/// Reverse-proxy read-only child transcript (ADR-135 D12 U3).
+async fn proxy_subagent_session_messages(
+    State(state): State<AppState>,
+    Path((id, name, sid)): Path<(String, String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!(
+        "/agents/{}/subagents/{}/sessions/{}/messages",
+        id,
+        encode_path_segment(&name),
+        encode_path_segment(&sid)
+    );
     let query = build_query_string(&params);
     proxy_to_runtime(&state, &id, &path, &query, &headers).await
 }

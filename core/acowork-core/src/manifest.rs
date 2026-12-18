@@ -47,6 +47,44 @@ impl SkillsConfig {
     }
 }
 
+/// Manifest `[subagents]` section — ADR-135 in-package subagent hosting.
+///
+/// Default is fully off (`enabled = false`): a package without this table
+/// behaves exactly as today. Host reclaim knobs (`host_idle_secs`,
+/// `max_live_hosts`) are declared here so packaging can ship defaults;
+/// Runtime applies them when hosts exist (P2+).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubagentsConfig {
+    /// Master switch. When false (default), `subagents/` is ignored.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Idle seconds before an unused host may drop core/MCP (ADR-135 D13).
+    /// `None` → Runtime default (300).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_idle_secs: Option<u64>,
+    /// Cap on simultaneously live hosts (ADR-135 D13). `None` → default (3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_live_hosts: Option<u32>,
+}
+
+impl SubagentsConfig {
+    pub const DEFAULT_HOST_IDLE_SECS: u64 = 300;
+    pub const DEFAULT_MAX_LIVE_HOSTS: u32 = 3;
+
+    /// True when the section is the all-default "off" value — omit on serialize.
+    pub fn is_default_off(&self) -> bool {
+        !self.enabled && self.host_idle_secs.is_none() && self.max_live_hosts.is_none()
+    }
+
+    pub fn host_idle_secs_or_default(&self) -> u64 {
+        self.host_idle_secs.unwrap_or(Self::DEFAULT_HOST_IDLE_SECS)
+    }
+
+    pub fn max_live_hosts_or_default(&self) -> u32 {
+        self.max_live_hosts.unwrap_or(Self::DEFAULT_MAX_LIVE_HOSTS)
+    }
+}
+
 /// Manifest `[config]` section — package-author defaults for
 /// `agent_config.json` (the Runtime-side per-agent config file).
 ///
@@ -421,6 +459,10 @@ pub struct ManifestDraft {
     /// Marks the package as locally authored (skips marketplace/sign checks).
     #[serde(default)]
     pub dev: bool,
+    /// ADR-135 D11: when true, write `[subagents] enabled = true` so the
+    /// package's `subagents/` tree is scanned at boot.
+    #[serde(default)]
+    pub enable_subagents: bool,
 }
 
 impl ManifestDraft {
@@ -524,6 +566,15 @@ impl ManifestDraft {
             sandbox: Default::default(),
             dev: self.dev,
             skills: Default::default(),
+            subagents: if self.enable_subagents {
+                SubagentsConfig {
+                    enabled: true,
+                    ..Default::default()
+                }
+            } else {
+                Default::default()
+            },
+
             config: self.config.clone().unwrap_or_default(),
             labels: self.labels.clone(),
             mcp_servers: self.mcp_servers.clone(),
@@ -656,6 +707,9 @@ pub struct AgentManifest {
     /// Skill configuration
     #[serde(default)]
     pub skills: SkillsConfig,
+    /// In-package subagent hosting (ADR-135). Default off.
+    #[serde(default, skip_serializing_if = "SubagentsConfig::is_default_off")]
+    pub subagents: SubagentsConfig,
     /// Package-author defaults for `agent_config.json` (the `[config]`
     /// section). Seeded by the Runtime on first start; never overwrites a
     /// value the user already set.
@@ -1483,6 +1537,7 @@ mod tests {
             action: "decompose".to_string(),
             description: "Break a task down".to_string(),
             skills: vec!["task-decomposition".to_string()],
+
             ..Default::default()
         }];
 
@@ -1515,6 +1570,7 @@ mod tests {
             action: "decompose".to_string(),
             description: "Break a task down".to_string(),
             skills: vec!["missing-skill".to_string()],
+
             ..Default::default()
         }];
         let err = d.build(&[]).unwrap_err();
@@ -1560,6 +1616,7 @@ mod tests {
                 action: "decompose".to_string(),
                 description: "Break a task down".to_string(),
                 skills: vec!["missing-skill".to_string()],
+
                 ..Default::default()
             },
         ];
@@ -1599,6 +1656,7 @@ mod tests {
             action: "decompose".to_string(),
             description: "Break a task down".to_string(),
             skills: vec!["decompose-skill".to_string()],
+
             ..Default::default()
         }];
         let skills = [skill("decompose-skill", &[])];
@@ -1665,6 +1723,47 @@ mod tests {
         assert!(manifest.permissions.is_empty());
         assert!(manifest.tools.is_empty());
         assert!(manifest.memory.enabled); // default true
+        // ADR-135: absent `[subagents]` → enabled false (zero behavior change)
+        assert!(!manifest.subagents.enabled);
+        assert!(manifest.subagents.is_default_off());
+    }
+
+    #[test]
+    fn test_manifest_subagents_section() {
+        let toml_str = r#"
+            agent_id = "com.example.orchestrator"
+            version = "1.0.0"
+            name = "Orchestrator"
+            description = "hosts specialists"
+            author = "test"
+            runtime_version = "0.1.0"
+
+            [subagents]
+            enabled = true
+            host_idle_secs = 120
+            max_live_hosts = 2
+        "#;
+        let manifest = AgentManifest::from_toml(toml_str).unwrap();
+        assert!(manifest.subagents.enabled);
+        assert_eq!(manifest.subagents.host_idle_secs, Some(120));
+        assert_eq!(manifest.subagents.max_live_hosts, Some(2));
+        assert_eq!(manifest.subagents.host_idle_secs_or_default(), 120);
+        assert_eq!(manifest.subagents.max_live_hosts_or_default(), 2);
+    }
+
+    #[test]
+    fn test_manifest_draft_enable_subagents() {
+        let draft = ManifestDraft {
+            agent_id: "com.test.host".into(),
+            name: "Host".into(),
+            enable_subagents: true,
+            ..Default::default()
+        };
+        let m = draft.build(&[]).expect("build");
+        assert!(m.subagents.enabled);
+        let toml = m.to_toml().unwrap();
+        assert!(toml.contains("[subagents]"), "{toml}");
+        assert!(toml.contains("enabled = true"), "{toml}");
     }
 
     #[test]

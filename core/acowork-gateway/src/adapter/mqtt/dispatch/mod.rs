@@ -1794,6 +1794,7 @@ mod tests {
                     sandbox: Default::default(),
                     dev: false,
                     skills: Default::default(),
+                    subagents: Default::default(),
                 },
                 node_id: "node-test".to_string(),
             });

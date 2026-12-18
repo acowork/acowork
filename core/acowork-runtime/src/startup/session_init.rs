@@ -1036,6 +1036,23 @@ pub(crate) async fn phase_b_init_session(
     // the slot being populated as soon as Phase B returns.
     *ctx.session_manager_slot.write().await = Some(session_manager_arc.clone());
 
+    // ADR-135 P2: install parent shares so `intent_send(subagent:…)` can
+    // build lazy hosts against this process's provider + cancel lookup.
+    if let Some(host) = ctx.subagent_host.clone() {
+        let shares = crate::middleware::domain::package::subagent_host::ParentShares {
+            provider: Arc::clone(&ctx.provider),
+            parent_config: config.clone(),
+            parent_permissions: ctx.loaded.manifest.permissions.clone(),
+            parent_instance_id: config.agent_instance_id.clone(),
+            parent_work_dir: std::path::PathBuf::from(&config.work_dir),
+            parent_sessions: ctx.session_manager_slot.clone(),
+            // D12 U4: child interactive cards rewrite onto this MQTT plane.
+            parent_chunk_tx: ctx.chunk_tx.clone(),
+        };
+        host.lock().await.install_parent_shares(shares);
+        tracing::info!("ADR-135: subagent parent shares installed");
+    }
+
     // D-011: publish SessionControl over the same SessionManager Arc HTTP
     // create/open/close/delete/visibility lock (no per-request `new(sm)`).
     {

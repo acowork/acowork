@@ -114,7 +114,7 @@ pub use manifest::{
     ManifestDraft,
     ManifestConsolidationQuality, ManifestDedupQuality, ManifestGraphReport, ManifestMemoryQuality,
     McpServerDecl, McpSourceKind, ProviderConfig, RagToolConfig, RoutingConfig, SkillDecl, SkillMode,
-    SkillsConfig, ToolDeclaration,
+    SkillsConfig, SubagentsConfig, ToolDeclaration,
 };
 pub use message_ref::{MessageRef, REF_KIND_CHAT_BACKGROUND, REF_KIND_REFERENCED_ROUND};
 pub use model_caps::{DEFAULT_MAX_OUTPUT_TOKENS_LIMIT, ModelCatalog};

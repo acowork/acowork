@@ -591,6 +591,23 @@
     "cloning": "克隆中...",
     "clone": "克隆"
   },
+  "mergeSubagents": {
+    "title": "合併子 Agent",
+    "blurb": "從本機庫選取若干 Bot，打成一個帶 subagents/ 的宿主包（ADR-135）。執行時不再多出實例。",
+    "hostAgentId": "宿主 Bot ID",
+    "hostName": "宿主顯示名",
+    "specialists": "專家包（本機庫）",
+    "loadingLibrary": "正在載入本機庫…",
+    "emptyLibrary": "本機庫沒有 .bot 包。請先把包裝進 Agent 庫。",
+    "selectedCount": "已選 {{count}} 個",
+    "defaultDescription": "帶包內子 Agent 的編排宿主",
+    "errorNoNode": "沒有可用節點 — 請先啟動或登記節點。",
+    "errorHostRequired": "需要填寫宿主 Bot ID 與名稱",
+    "errorPickSpecialists": "請至少選擇一個專家包",
+    "cancel": "取消",
+    "merge": "建立合併包",
+    "merging": "正在合併…"
+  },
   "settings": {
     "tabProfile": "我的資料",
     "tabGeneral": "一般",

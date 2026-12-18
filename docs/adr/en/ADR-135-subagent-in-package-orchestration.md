@@ -10,6 +10,9 @@
 - [ADR-009](./ADR-009-gateway-workspace-isolation.md) (Gateway boundary — never reads `install_path` directly)
 - [ADR-111](./ADR-111-one-agent-one-name-one-file.md) (a name has exactly one writer)
 - [ADR-133](./ADR-133-runtime-gateway-layering-align-node.md) (Runtime layering)
+- [ADR-106](./ADR-106-chat-execution-reference-projection.md) (Chat projects execution rounds; card writes land on the exec session / `answerable_by`)
+- [ADR-049](./ADR-049-session-status-substates.md) (live `session_state` vocabulary)
+- [ADR-044](./ADR-044-cancellation-token.md) (request-scoped `CancelHandle`; Stop cancels the current turn only)
 - Design 27 (Intent is a messaging mechanism, **not** a task state machine)
 
 ## 1. Problem
@@ -35,15 +38,75 @@ But today's intent **transport** only goes through the Gateway: the target must 
 | D2 | Location | `{package_dir}/subagents/<name>/` (**inside the package**), never `{work_dir}`. Rationale: package content is a signed deliverable replaced wholesale on upgrade, while `{work_dir}` is the instance writable layer — ADR-124 §1.3 invariant 8 already rejected unsigned deltas for skills (install-time validation looks at the package layer only). The directory name `<name>` is the addressing name (`[a-z0-9_-]{1,32}`, case-folded, duplicate → refused at load) |
 | D3 | Identity | A subagent has **no** `instance_id`: it registers with neither Gateway nor Node, never appears in `/api/agents`, holds no MQTT identity, opens no HTTP port, and its `triggers` are ignored. Its only address is `subagent:<name>`, valid inside the parent process. ADR-073's three-layer identity is **not** extended |
 | D4 | Unit of runtime | Not "one more struct in a core array" but a **subagent host**: `AgentCore` + its own session space + its own `work_dir`. The host is an **in-process, transport-less** tenant: core, sessions, tools, loop — and **no** HTTP router, MQTT client, chat router or workspace watcher |
-| D5 | Lifecycle | Startup only parses `subagents/*/manifest.toml` into a capability registry (**no** core, **no** provider stack, **no** MCP connection). The host is built on first dispatch and reclaimed on idle (reusing the existing `idle_timeout_secs` semantics) |
+| D5 | Lifecycle | Startup only parses `subagents/*/manifest.toml` into a capability registry (**no** core, **no** provider stack, **no** MCP connection). The host is built on first dispatch; idle reclaim is **D13** (**not** the retired Gateway `idle_timeout_secs`) |
 | D6 | Nesting depth | **Fixed at 1.** A host is injected with `depth = 1` and its `intent_send` rejects `subagent:` targets. A `subagents/` directory inside a subagent directory is ignored (not an error) |
 | D7 | Communication | **One tool, two transports**: the primary agent still sees only `intent_send`, with an unchanged parameter shape (`target` / `action` / `params` / `attachments` / `session_config` / `conversation_id`). A `target` starting with `subagent:` routes in-process; everything else takes today's Gateway path unchanged. Inbound reuses `deliver_intent_turn` (`core/acowork-runtime/src/middleware/domain/dispatch/inbound_dispatch.rs:1200`) rather than a second dispatch implementation |
 | D8 | Synchrony | In-process is **synchronous**: the tool call waits for the subagent's turn to finish and returns its last reply as the tool result (default timeout 600s, hard cap; timeout = explicit failed, never an empty result). The Gateway path keeps "delivery confirmed ≠ answered". The tool result must say `delivery: in-process \| gateway` so the primary model can tell them apart |
 | D9 | Permissions | A subagent's effective permissions are child manifest ∩ parent manifest (filesystem / network / shell / intent intersected independently), with a `gate.rs:43`-equivalent check redone in-process. A subagent's default `work_dir` is `{work_dir}/subagents/<name>/` unless the dispatch explicitly asks for the shared workspace |
 | D10 | Capability registration | At startup each subagent's `manifest.capabilities` (`core/acowork-core/src/manifest.rs:1330`: `description` / `skills` / `input_schema` / `output_schema`) is projected into a "available subagents" block of the primary agent's system prompt and into the `intent_send` tool description. Before dispatch, `params` is validated against `input_schema` — closing a gap that exists today (`manifest.capabilities` is only parsed and self-validated; nothing consumes it at runtime). A subagent without capabilities is still addressable but marked `capabilities: []` |
 | D11 | UI merge | "Merge N Bots into one" is a **build-time** Desktop action: it produces a **package** (`subagents/` + primary manifest), signed and published through the existing `dev/common/build-agent.sh`. No new runtime concept: the merged result is an ordinary Bot |
+| D12 | Desktop runtime UX | A subagent execution session **does not** enter the primary Session tab; the parent exec transcript uses a **lightweight bubble** as the entry; opened child sessions appear on a **secondary capsule strip** bound to the current parent exec session; the child transcript is **read-only**; approval / question cards **pass through to the parent exec session**; the child turn lifecycle must complete (a reply or an explicit failed). Details in §2.1 |
+| D13 | Host reclaim | In-process Runtime policy: keep D5 lazy build; drop core/MCP after idle (default `host_idle_secs=300`), keep `{work_dir}` and on-disk sessions; default `max_live_hosts=3` (LRU). Closing a capsule ≠ killing the host. Details §2.2 |
+| D14 | Interrupt cascade | A parent-turn `UserStop` **cascades** to a running child turn (ADR-044 `CancelHandle`); child → parent never reverse-cascades; timeout shares the terminal shape with a different reason; Stop neither closes capsules nor kills the host. Details §2.3 |
 
 **D10 injection budget**: at most 20 capabilities per subagent; `description` truncated; over budget marks `truncated: true` (in the spirit of ADR-124's `find` limit) — five subagents must not blow up the system prompt.
+
+### 2.1 D12 details — parent bubble, secondary capsules, read-only and auth pass-through
+
+Today's Session tab is fixed as: a **pinned Chat** + the **primary agent's execution session list** (`SessionTabBar` / `openSessionIds`). Putting child exec sessions on the same strip would collide with primary exec sessions and also violate D3 (a subagent has no instance identity and no session-list row).
+
+| # | Surface | Decision |
+|---|---|---|
+| U1 | Parent transcript bubble | One primary `subagent:` dispatch lands as a **standalone bubble** in the **parent exec session** transcript. The bubble is a lightweight entry — **not** a full Chat `ChatExecutionBlock` (no round folding / in-block continue / deliverables row). It shows only: the subagent name, a summary of the **latest assistant message**, and the child session's **live status** (ADR-049 `session_state`: running / waiting_approval / idle / failed, …) |
+| U2 | Click bubble | Opens that child exec session's read-only view and adds the child session to the secondary capsule strip of the current parent exec session (see U6) |
+| U3 | Child transcript read-only | The user **MUST NOT** insert a `user_message` into a child exec session: no composer, no in-block continue, no `can_write` write path. Scroll and copy are fine. Intervention happens only on the parent surface (U4) |
+| U4 | Auth pass-through | Tool approvals / question cards on the child session are **not answered on the child surface**. Cards project onto the **parent exec session** (and, if the parent is bound to Chat, into the Chat block per ADR-106). The user approves / answers on the parent; the write uses the parent's initiator identity and is forwarded down into the child host. Shape matches "Chat → exec session" pass-through: the decision write path always sits on the **upper** exec surface that owns `answerable_by`; the child surface never becomes a write path |
+| U5 | Session tab | **Unchanged**: still Chat + primary exec sessions. A child exec session **MUST NOT** enter `openSessionIds` / the primary strip / the history dropdown |
+| U6 | Secondary capsule strip | A second row **below** `SessionTabBar`, shown only when the **active tab is a parent exec session** and that parent has opened child exec sessions. Capsules = opened child sessions under that parent: switchable, closable (closing a capsule closes the view, does not kill the host). **Bound to the current parent exec session**: switching to another primary exec tab rebinds (or hides) the strip; **MUST NOT** share one capsule strip across parent hosts |
+| U7 | Complete lifecycle | A child turn MUST reach a terminal state with a reply that can be returned, or an explicit failed (timeout / denied / host error). The in-process intent contract applies: deliver + **wait for reply** (aligned with D8's synchronous tool result). A half-life of "delivered only, no answer" is not allowed |
+| U8 | Attention | While the child awaits authorization, the parent bubble and the matching capsule use the existing attention dot (ADR-049); the capsule may stay highlighted until the parent answers, then return to the summary state |
+
+**Rejected presentations**: promoting child exec sessions to first-class Session tabs; cloning the full Chat execution block for the parent bubble; sharing the secondary capsule strip across primary exec sessions.
+
+### 2.2 D13 details — lazy host build and reclaim
+
+Gateway per-agent `idle_timeout_secs` / auto-sleep was retired in Sept 2026. Host reclaim is an **in-process Runtime** policy and does not write back into the Gateway config surface.
+
+| # | Point | Decision |
+|---|---|---|
+| R1 | Lazy build | Keep D5: startup only parses manifests; build the host on the first `subagent:` dispatch |
+| R2 | What reclaim drops | Drop core / MCP / hot session tasks; **keep** `{work_dir}/subagents/<name>/` and on-disk sessions. A later dispatch rebuilds the host and can reopen existing sessions |
+| R3 | Idle condition | No running turn **and** no open secondary-capsule reference **and** time since last turn end ≥ `host_idle_secs` (default **300**) → reclaimable |
+| R4 | Live cap | At most **`max_live_hosts` (default 3)** live hosts; over the cap, reclaim idle hosts by LRU; if all are busy, wait for the next idle |
+| R5 | Closing a capsule | Closes the view only — **does not** reclaim or kill the host (same as D12 U6) |
+| R6 | Config | Primary manifest `[subagents]`: `host_idle_secs`, `max_live_hosts` (defaults 300 / 3) |
+| R7 | P0 calibration | Measure idle Runtime RSS (A), ΔRSS of a minimal lazy host (B), ΔRSS after one turn (C). Mechanism shape is fixed; tighten the default cap only if B is abnormally large, or relax `max_live_hosts` if B is tiny. **P0 measured (2026-12-18, this machine)**: A ≈ 25–57 MiB WorkingSet (many Runtimes co-resident; quiet individuals ≈ 25–30 MiB); scan+parse of 8 child manifests ≈ 1.6 MiB process Δ (`p0_scan_rss_calibration`, **not** host construction). Full host B/C wait on the slim `AgentCore` path (P2). Tool: `dev/common/adr135-p0-memory.ps1` |
+
+### 2.3 D14 details — parent interrupt cascades to the child turn
+
+Stop is a request-scoped `CancelHandle` (ADR-044): it cancels the current turn, not the session. While the parent blocks inside `intent_send(subagent:…)` waiting for the child reply, the cascade contract must be explicit.
+
+```
+User Stops the parent exec session's current turn
+  → parent CancelHandle (UserStop)
+  → if the current tool is an in-process subagent dispatch and the child host has a running turn
+      → issue the same UserStop on the child session
+      → child turn ends aborted/failed
+      → parent tool result = failed(reason=parent_interrupted), delivery: in-process
+  → parent turn finishes on the existing Stop path (aborted)
+```
+
+| # | Rule | Decision |
+|---|---|---|
+| C1 | Who may cascade | **Only** `CancellationReason::UserStop` (and the equivalent UI Stop). Parent-side compaction cancel and debug Pause **do not** cascade |
+| C2 | Child → parent | **No** reverse cascade. Child failure/timeout only affects the tool result; it does not Stop the parent |
+| C3 | Timeout | When the D8 deadline (default 600s) hits → Stop the child first, then give the parent `failed(timeout)`; same terminal shape as UserStop, different reason |
+| C4 | Stop while awaiting auth | Child cards already projected on the parent: parent Stop → cancel the child wait and supersede unanswered cards; parent bubble marks failed |
+| C5 | Capsules / host | Stop **does not** close capsules or kill the host; it only ends the current child turn; the read-only transcript may keep the aborted scene |
+| C6 | Race | If the child has already replied and the parent tool future has not resumed when Stop arrives → **keep the completed reply** (do not rewrite it to interrupted) |
+
+**Rejected**: stop only the parent while the child keeps running; Stop parent = kill the child host; child Stop killing the parent.
+
 
 ## 3. Invariants (MUST / MUST NOT)
 
@@ -54,8 +117,14 @@ But today's intent **transport** only goes through the Gateway: the target must 
 5. A `subagents/` directory inside a subagent directory **MUST** be ignored.
 6. Failures **MUST** be explicit: a manifest that fails to parse → that subagent is not registered, a startup log line, and a visible error row in the panel (**MUST NOT** be skipped silently); a dispatch timeout → failed.
 7. A subagent's secret reads and outbound network **MUST** go through the parent's authorization chain (same vault, same confirmation).
-8. A subagent's sessions **MUST** be separate from the parent's session space (not in the parent's session list, not in its chat sessions).
+8. A subagent's sessions **MUST** be separate from the parent's session space: not in the parent's session list, not in its chat sessions, and **not** in the Desktop primary Session tab / `openSessionIds` (D12 U5).
 9. Startup **MUST NOT** build provider stacks or MCP connections for a subagent (D5 lazy build).
+10. The user **MUST NOT** send a `user_message` to a child exec session; the child transcript is read-only to the user (D12 U3).
+11. Tool approvals / question cards on a child session **MUST** be answered via the parent exec session (and optional Chat projection); the child surface **MUST NOT** expose a write path (D12 U4).
+12. The secondary capsule strip **MUST** bind to the current parent exec session and **MUST NOT** display across parent hosts (D12 U6).
+13. A child turn **MUST** end with a terminal reply or an explicit failed; an in-process dispatch **MUST NOT** finish as "delivery confirmed only" (D12 U7 / D8).
+14. Host reclaim **MUST** follow D13 (in-process `host_idle_secs` / `max_live_hosts`); it **MUST NOT** depend on the retired Gateway `idle_timeout_secs`. Closing a capsule **MUST NOT** kill the host.
+15. A parent-turn `UserStop` **MUST** cascade to a running child turn; the child **MUST NOT** reverse-cascade Stop to the parent; compaction / Pause **MUST NOT** cascade (D14).
 
 ## 4. Topology
 
@@ -82,6 +151,12 @@ flowchart LR
 | Capability injection | `middleware/domain/package/prompt_builder.rs` | The "available subagents" block and the tool description come from one source, never two |
 | Panel | `GET /agents/{id}/subagents` | name / role / description / capabilities / `origin: package` / load errors |
 | Merge entry | `apps/acowork-desktop` (after CreateWizard) | Produces a package only; no new runtime concept |
+| Parent bubble | Parent exec transcript (Desktop) | Lightweight bubble: subagent name + latest assistant summary + `session_state`; click opens the read-only child view (D12 U1/U2) |
+| Secondary capsule strip | Below `SessionTabBar` (Desktop) | Only opened child sessions under the current parent exec session; switchable/closable; not in `openSessionIds` (D12 U5/U6) |
+| Read-only child view | Desktop (reuse transcript rendering, no composer) | No user insert; approval cards are not answered here (D12 U3/U4) |
+| Auth pass-through | Runtime → parent exec session write path (aligned with ADR-106) | Child cards project to the parent; `answerable_by` remains the parent initiator; writes forward into the child host (D12 U4) |
+| Host reclaim | Runtime `SubagentHost` lifecycle | `host_idle_secs` / `max_live_hosts`; drop core/MCP, keep work_dir (D13) |
+| Interrupt cascade | Parent `CancelHandle` → child session UserStop | Aligned with ADR-044; tool result `parent_interrupted` / `timeout` (D14) |
 
 **Process-global state that must be bucketed per host (explicit debt list)**:
 
@@ -103,27 +178,36 @@ flowchart LR
 | A dedicated `spawn_subagent` tool with a task state machine | Directly contradicts Design 27's "intent is not a task state machine"; the primary agent would have to learn two mental models |
 | Registering subagents as instances and routing through the Gateway | Extends three registries (the exact class of problem in ADR-073 §2.2) plus a mailbox and a permission gate, for parent–child pairs that never need cross-machine reachability |
 | Turning `SessionManager` / the HTTP server multi-tenant | ~17k lines of hot-path refactoring whose only payoff is port and I/O reuse — and a subagent has no transport surface to reuse |
+| Child exec sessions on the primary Session tab | Mixes with primary exec tabs, violates "no list identity" and D12 U5; users cannot tell hosts apart |
+| Cloning the Chat execution block for the parent bubble | The Chat block carries round folding / in-block continue / deliverables; the child bubble only needs latest assistant + live status (D12 U1) |
+| Sharing the secondary capsule strip across primary exec sessions | Auth pass-through and the open set both hang off the parent exec session; cross-parent display would mix hosts (D12 U6) |
+| Reusing Gateway `idle_timeout_secs` to reclaim hosts | Auto-sleep is retired; reclaim must be an in-process Runtime policy (D13) |
+| Stop only the parent / Stop parent kills host / child kills parent | Wasteful, too heavy, or kills the main dialogue; violates D14 |
 
 ## 7. Phasing and rollback
 
-- **P0 (no production change)**: measure an idle Runtime's resident memory (decides whether D5 lazy build is required); a read-only `subagents/` scan plus manifest parsing.
+- **P0 (no production change)**: measure idle Runtime RSS and minimal-host ΔRSS (D13 R7 calibration; **does not** change mechanism shape); a read-only `subagents/` scan plus manifest parsing.
 - **P1**: package format + loading + capability registration in the primary context (**visible only, not dispatchable**). Rollback = flip the switch off.
-- **P2**: in-process dispatch (synchronous `intent_send`) + lazy host build + permission intersection + per-host bucketing.
-- **P3**: `GET /agents/{id}/subagents` + the Desktop merge entry.
-- **Switch**: primary manifest `[subagents] enabled` (default **false**, staged rollout). Rollback = flip it off: `subagents/` is ignored and behaviour equals today.
+- **P2**: in-process dispatch (synchronous `intent_send`) + lazy host build/reclaim (D13) + interrupt cascade (D14) + permission intersection + per-host bucketing + complete lifecycle (D12 U7).
+- **P3**: `GET /agents/{id}/subagents` + Desktop runtime UX (lightweight bubble + secondary capsule strip + read-only child view + auth pass-through, D12) + the Desktop merge entry (D11).
+- **Switch**: primary manifest `[subagents] enabled` (default **false**); optional `host_idle_secs` / `max_live_hosts` (defaults 300 / 3). Rollback = flip `enabled` off: `subagents/` is ignored and behaviour equals today.
 - **Upgrade**: `subagents/` is replaced wholesale with the package (like `skills/`); data under `{work_dir}/subagents/<name>/` is preserved (ADR-111's workspace-retention semantics).
 
 **Falsifiable acceptance**:
 
 1. After loading a merged package, `/api/agents` gains no new entry (D3).
-2. The primary context shows the "available subagents" block; one `intent_send(target="subagent:x")` returns the subagent's reply inside the **same** tool call (D7/D8).
+2. The primary context shows the "available subagents" block; one `intent_send(target="subagent:x")` returns the subagent's reply inside the **same** tool call (D7/D8/D12 U7).
 3. A subagent requesting a path the parent may not read → refused (D9).
 4. A subagent calling `intent_send(target="subagent:y")` → refused (D6).
 5. After a package upgrade the subagent definition is replaced wholesale while `{work_dir}/subagents/x/` data survives (D2).
 6. A package without `subagents/` shows zero change across the full regression suite.
+7. A child exec session does not appear in the primary Session tab / `openSessionIds`; the secondary capsules rebind only with the current parent exec session (D12 U5/U6).
+8. The parent bubble shows only the latest assistant summary + live status; the child view has no composer / no user insert (D12 U1/U3).
+9. While the child awaits authorization, answering on the parent exec session (or Chat projection) forwards the decision; the child surface has no approve write path (D12 U4).
+10. An idle host beyond `host_idle_secs` with no capsule reference is reclaimed and ΔRSS falls; a later dispatch rebuilds it (D13).
+11. Stopping the parent while waiting on a child → child aborted + parent tool `failed(parent_interrupted)`; child failure does not Stop the parent; a Stop after the child has replied does not rewrite that reply (D14).
 
-## 8. Open (must be answered before P2)
+## 8. Closed open items
 
-- **Measured resident memory** (P0 output; sets the lazy-build and reclamation thresholds).
-- **Parent interrupt vs. a running child turn**: the proposal is to forward the same interrupt semantics to a running child host; a timing contract is needed.
-- **Visibility of a subagent's sessions**: the proposal is a read-only transcript under the parent session, never a row in the session list (decide at P3).
+- **Resident memory**: mechanism is D13; P0 only calibrates the default numbers (R7), it does not change the shape.
+- **Parent interrupt ↔ child turn**: settled as the D14 cascade contract.

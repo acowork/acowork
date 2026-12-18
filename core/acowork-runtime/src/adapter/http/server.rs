@@ -133,6 +133,31 @@ pub type SharedConversationIndex =
 pub type SharedRagProvider =
     Arc<std::sync::RwLock<Option<Arc<dyn acowork_core::rag::RagProvider>>>>;
 
+/// ADR-135 P3: late-bind slot for the in-process subagent host manager.
+/// Created empty in `RuntimeHttpServer::start`; Phase A fills it when
+/// `[subagents] enabled`. `GET /agents/{id}/subagents` reads the catalog.
+pub type SharedSubagentHostSlot = Arc<
+    tokio::sync::RwLock<
+        Option<
+            Arc<
+                tokio::sync::Mutex<
+                    crate::middleware::domain::package::subagent_host::SubagentHostManager,
+                >,
+            >,
+        >,
+    >,
+>;
+
+/// ADR-135 D12 U4: card router Arc mirrored out of the host-manager mutex
+/// so parent approval write-back never waits on an in-flight sync turn.
+pub type SharedSubagentCardRouterSlot = Arc<
+    tokio::sync::RwLock<
+        Option<
+            Arc<crate::middleware::domain::package::subagent_host::SubagentCardRouter>,
+        >,
+    >,
+>;
+
 // `SharedEmbedDimension` — a u64 slot holding the model's width — is retired.
 // It was written once, when the provider was built, and never again. After a model
 // switch the memory panel therefore reported a width the process no longer used, and
@@ -376,6 +401,10 @@ pub(crate) struct HttpState {
     /// [`Self::mqtt_client`] — the watcher set holds a clone of the
     /// same slot.
     pub(crate) workspace_watchers: crate::middleware::domain::workspace::SharedWorkspaceWatcherSet,
+    /// ADR-135 P3: in-process subagent catalog / host manager (late-bind).
+    pub(crate) subagent_host: SharedSubagentHostSlot,
+    /// ADR-135 D12 U4: projected-card write-back router (late-bind).
+    pub(crate) subagent_card_router: SharedSubagentCardRouterSlot,
 }
 
 /// Handle to the running HTTP server.
@@ -403,6 +432,11 @@ pub struct RuntimeHttpServer {
     /// `HttpState` (debt D-011).
     pub session_control_slot:
         Arc<tokio::sync::Mutex<Option<Arc<dyn crate::service::SessionControlService>>>>,
+    /// ADR-135 P3: subagent host slot — the **same** Arc on `HttpState`.
+    /// `agent_init` fills it after the `[subagents]` scan.
+    pub subagent_host_slot: SharedSubagentHostSlot,
+    /// ADR-135 D12 U4: card router slot — the **same** Arc on `HttpState`.
+    pub subagent_card_router_slot: SharedSubagentCardRouterSlot,
     /// The join handle for the server task. Dropping this aborts the server.
     _handle: tokio::task::JoinHandle<()>,
 }
@@ -625,6 +659,10 @@ impl RuntimeHttpServer {
         let rag_query: Arc<dyn crate::service::RagQueryService> = Arc::new(
             crate::middleware::domain::RuntimeRagQueryService::new(rag_provider.clone()),
         );
+        // ADR-135 P3: empty until Phase A installs the host manager.
+        let subagent_host: SharedSubagentHostSlot = Arc::new(tokio::sync::RwLock::new(None));
+        let subagent_card_router: SharedSubagentCardRouterSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
         // ADR-122: chunked upload stores + their TTL sweep. Same reasoning as
         // `mcp_notifier` above — created here so the ~10 `start` call sites
         // (mostly tests) need no new argument.
@@ -675,6 +713,8 @@ impl RuntimeHttpServer {
             agent_core,
             workspace_watchers: workspace_watchers.clone(),
             mcp_notifier: mcp_notifier.clone(),
+            subagent_host: subagent_host.clone(),
+            subagent_card_router: subagent_card_router.clone(),
         };
 
         // ADR-076 §决策 4: the session **control** plane lives here now,
@@ -1062,6 +1102,16 @@ impl RuntimeHttpServer {
             // N3: RAG query - direct query bypassing LLM (for debugging).
             .route("/agents/{id}/rag/status", get(get_rag_status))
             .route("/agents/{id}/rag/query", post(post_rag_query))
+            // ADR-135 P3: in-package subagent catalog (+ load errors).
+            .route("/agents/{id}/subagents", get(get_agent_subagents))
+            .route(
+                "/agents/{id}/subagents/{name}/capsule/{action}",
+                post(post_subagent_capsule),
+            )
+            .route(
+                "/agents/{id}/subagents/{name}/sessions/{sid}/messages",
+                get(get_subagent_session_messages),
+            )
             // Shell risk rules — read effective content or write user override.
             .route(
                 "/agents/{id}/shell-risk-rules",
@@ -1142,6 +1192,8 @@ impl RuntimeHttpServer {
             mcp_notifier: mcp_notifier.clone(),
             chat_usage_slot: chat_usage,
             session_control_slot: session_control,
+            subagent_host_slot: subagent_host,
+            subagent_card_router_slot: subagent_card_router,
             _handle: handle,
         })
     }
@@ -3411,6 +3463,23 @@ pub(crate) async fn dispatch_session_action(
     session_id: &str,
     msg: InboundMessage,
 ) -> bool {
+    // ADR-135 D12 U4: parent-facing approval/answer for a projected child
+    // card must land on the child host inbound, not the parent session table.
+    // Uses the card-router slot (not the host-manager mutex) so write-back
+    // is never blocked by an in-flight sync `intent_send` turn.
+    let projected_rid = match &msg {
+        InboundMessage::ApprovalDecision { request_id, .. }
+        | InboundMessage::QuestionAnswer { request_id, .. } => Some(request_id.clone()),
+        _ => None,
+    };
+    if let Some(rid) = projected_rid {
+        let router_slot = state.subagent_card_router.read().await;
+        if let Some(router) = router_slot.as_ref() {
+            if router.deliver_projected_answer(&rid, msg.clone()).await {
+                return true;
+            }
+        }
+    }
     state
         .session_action
         .enqueue(label, session_id, msg)
@@ -4299,6 +4368,134 @@ async fn get_rag_status(
         "provider_name": status.provider_name,
         "agent_id": state.agent_id,
     }))
+}
+
+/// `GET /agents/{id}/subagents` — ADR-135 P3 panel catalog.
+///
+/// Returns package specialists + boot-scan errors. When `[subagents]` is
+/// off (or the host manager was never installed), returns an empty
+/// disabled payload so the Desktop can hide the section without a 404.
+async fn get_agent_subagents(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.instance_matches(&id) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "agent not found" })),
+        ));
+    }
+    let guard = state.subagent_host.read().await;
+    let Some(host) = guard.as_ref() else {
+        return Ok(Json(serde_json::json!({
+            "enabled": false,
+            "subagents": [],
+            "errors": [],
+        })));
+    };
+    let mgr = host.lock().await;
+    Ok(Json(mgr.catalog_snapshot()))
+}
+
+/// `POST /agents/{id}/subagents/{name}/capsule/{open|close}` — D13 R3/R5 pin.
+async fn post_subagent_capsule(
+    State(state): State<HttpState>,
+    Path((id, name, action)): Path<(String, String, String)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.instance_matches(&id) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "agent not found" })),
+        ));
+    }
+    let guard = state.subagent_host.read().await;
+    let Some(host) = guard.as_ref() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "subagents not enabled" })),
+        ));
+    };
+    let mut mgr = host.lock().await;
+    match action.as_str() {
+        "open" => mgr.open_capsule(&name),
+        "close" => mgr.close_capsule(&name),
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "action must be open or close" })),
+            ));
+        }
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "name": name, "action": action })))
+}
+
+/// `GET /agents/{id}/subagents/{name}/sessions/{sid}/messages` — read-only
+/// child transcript (D12 U3). Returns 404 when the host was reclaimed or
+/// the session is unknown.
+async fn get_subagent_session_messages(
+    State(state): State<HttpState>,
+    Path((id, name, sid)): Path<(String, String, String)>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.instance_matches(&id) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "agent not found" })),
+        ));
+    }
+    let offset: u64 = params
+        .get("offset")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let limit: u32 = params
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(50)
+        .min(200);
+    let from_tail = params
+        .get("from_tail")
+        .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+        .unwrap_or(true);
+
+    let guard = state.subagent_host.read().await;
+    let Some(host) = guard.as_ref() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "subagents not enabled" })),
+        ));
+    };
+    let mgr = host.lock().await;
+    let Some(path) = mgr.session_messages_path(&name, &sid).await else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "subagent session not found (host reclaimed or unknown)",
+                "name": name,
+                "session_id": sid,
+            })),
+        ));
+    };
+    drop(mgr);
+    drop(guard);
+
+    let page = crate::middleware::domain::conversation::read::read_messages_paginated(
+        &path, offset, limit, from_tail,
+    )
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+    })?;
+    Ok(Json(serde_json::json!({
+        "name": name,
+        "session_id": sid,
+        "messages": page.messages,
+        "offset": page.offset,
+        "limit": page.limit,
+        "total": page.total,
+        "readonly": true,
+    })))
 }
 
 // ── N3: RAG direct query endpoint ──────────────────────────────

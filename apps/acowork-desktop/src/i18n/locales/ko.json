@@ -591,6 +591,23 @@
     "cloning": "복제 중...",
     "clone": "복제"
   },
+  "mergeSubagents": {
+    "title": "전문가 병합",
+    "blurb": "로컬 라이브러리 Bot을 골라 subagents/ 가 있는 호스트 패키지를 만듭니다(ADR-135). 런타임에 인스턴스가 늘지 않습니다.",
+    "hostAgentId": "호스트 Bot ID",
+    "hostName": "호스트 표시 이름",
+    "specialists": "전문가 (로컬 라이브러리)",
+    "loadingLibrary": "라이브러리 로드 중…",
+    "emptyLibrary": "로컬 .bot 패키지가 없습니다. 먼저 에이전트 라이브러리에 추가하세요.",
+    "selectedCount": "{{count}}개 선택",
+    "defaultDescription": "패키지 내 서브에이전트가 있는 오케스트레이터",
+    "errorNoNode": "사용 가능한 노드가 없습니다. 노드를 시작하거나 등록하세요.",
+    "errorHostRequired": "호스트 Bot ID와 이름이 필요합니다",
+    "errorPickSpecialists": "전문가 패키지를 하나 이상 선택하세요",
+    "cancel": "취소",
+    "merge": "병합 Bot 만들기",
+    "merging": "병합 중…"
+  },
   "settings": {
     "tabProfile": "내 프로필",
     "tabGeneral": "일반",

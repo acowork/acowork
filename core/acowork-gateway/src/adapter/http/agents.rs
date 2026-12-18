@@ -2837,6 +2837,7 @@ mod tests {
             sandbox: Default::default(),
             dev: false,
             skills: Default::default(),
+            subagents: Default::default(),
         }
     }
 

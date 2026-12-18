@@ -374,6 +374,18 @@ impl Permission {
         }
     }
 
+    /// ADR-135 D9: clamp a child manifest's declared permissions to what the
+    /// parent already holds. Keeps each child permission only when some parent
+    /// permission [`matches`](Self::matches) it (broad parent covers narrow
+    /// child; narrow parent does **not** cover a broader child declaration).
+    pub fn intersect_sets(parent: &[Permission], child: &[Permission]) -> Vec<Permission> {
+        child
+            .iter()
+            .filter(|c| parent.iter().any(|p| p.matches(c)))
+            .cloned()
+            .collect()
+    }
+
     /// Get the category of this permission (e.g., "network", "filesystem")
     pub fn category(&self) -> &str {
         match self {
@@ -593,6 +605,57 @@ mod tests {
         let network = Permission::Network(None);
         let shell = Permission::Shell;
         assert!(!network.matches(&shell));
+    }
+
+    #[test]
+    fn intersect_sets_keeps_child_covered_by_parent() {
+        let parent = vec![
+            Permission::Network(None),
+            Permission::FilesystemRead(Some("~/docs".into())),
+            Permission::Shell,
+        ];
+        let child = vec![
+            Permission::Network(Some("https://api.example.com".into())),
+            Permission::FilesystemRead(Some("~/docs".into())),
+            Permission::Shell,
+            Permission::Wasm,
+        ];
+        let out = Permission::intersect_sets(&parent, &child);
+        assert_eq!(
+            out,
+            vec![
+                Permission::Network(Some("https://api.example.com".into())),
+                Permission::FilesystemRead(Some("~/docs".into())),
+                Permission::Shell,
+            ]
+        );
+    }
+
+    #[test]
+    fn intersect_sets_rejects_broader_child_than_parent() {
+        let parent = vec![Permission::FilesystemRead(Some("~/docs".into()))];
+        let child = vec![Permission::FilesystemRead(None)];
+        assert!(Permission::intersect_sets(&parent, &child).is_empty());
+    }
+
+    #[test]
+    fn intersect_sets_shell_only_when_both_have_it() {
+        let parent = vec![Permission::Network(None)];
+        let child = vec![Permission::Shell];
+        assert!(Permission::intersect_sets(&parent, &child).is_empty());
+
+        let parent = vec![Permission::Shell];
+        let child = vec![Permission::Shell];
+        assert_eq!(
+            Permission::intersect_sets(&parent, &child),
+            vec![Permission::Shell]
+        );
+    }
+
+    #[test]
+    fn intersect_sets_empty_either_side_is_empty() {
+        assert!(Permission::intersect_sets(&[], &[Permission::Shell]).is_empty());
+        assert!(Permission::intersect_sets(&[Permission::Shell], &[]).is_empty());
     }
 
     #[test]

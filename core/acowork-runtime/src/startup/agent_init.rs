@@ -250,6 +250,12 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // hooks reconcile the same Arc. Publishing goes through the same
     // `mqtt_client_slot` the HTTP server holds.
     let mut workspace_watcher_set: Option<crate::middleware::domain::workspace::SharedWorkspaceWatcherSet> = None;
+    // ADR-135 P3: adopt the HTTP server's empty subagent slot so Phase A's
+    // scan can fill the same Arc handlers read.
+    let mut subagent_host_slot: Option<crate::adapter::http::server::SharedSubagentHostSlot> = None;
+    let mut subagent_card_router_slot: Option<
+        crate::adapter::http::server::SharedSubagentCardRouterSlot,
+    > = None;
 
     // ADR-069 follow-up: shared MCP config notifier. When the HTTP
     // server starts it creates the notifier (and exposes it on the
@@ -331,6 +337,8 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                 // Phase B fills the same Arcs handlers lock.
                 chat_usage_slot = server.chat_usage_slot.clone();
                 session_control_slot = server.session_control_slot.clone();
+                subagent_host_slot = Some(server.subagent_host_slot.clone());
+                subagent_card_router_slot = Some(server.subagent_card_router_slot.clone());
                 tracing::info!(port = server.port, "Runtime HTTP server started");
                 std::mem::forget(server);
             }
@@ -960,6 +968,41 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         }
     };
 
+    // ── Step 3.5: ADR-135 — subagent catalog + host manager ──────────
+    //
+    // Scan when `[subagents] enabled`; otherwise zero behavior change.
+    // Prompt block + intent_send tool description share one source.
+    // Host manager is created here (empty hosts); Phase B installs
+    // parent shares so `subagent:` dispatch can run in-process.
+    let prepared_subagents = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+        &loaded.package_dir,
+        &loaded.manifest.subagents,
+    );
+    // Create the manager whenever `[subagents] enabled`, even if every child
+    // failed to load — P3 `GET …/subagents` must still surface `errors`.
+    let subagent_host: Option<
+        std::sync::Arc<
+            tokio::sync::Mutex<crate::middleware::domain::package::subagent_host::SubagentHostManager>,
+        >,
+    > = if loaded.manifest.subagents.enabled {
+        let mgr_inner =
+            crate::middleware::domain::package::subagent_host::SubagentHostManager::from_prepared(
+                &prepared_subagents,
+                loaded.manifest.subagents.clone(),
+            );
+        let router = mgr_inner.card_router();
+        let mgr = std::sync::Arc::new(tokio::sync::Mutex::new(mgr_inner));
+        if let Some(slot) = subagent_host_slot.as_ref() {
+            *slot.write().await = Some(mgr.clone());
+        }
+        if let Some(slot) = subagent_card_router_slot.as_ref() {
+            *slot.write().await = Some(router);
+        }
+        Some(mgr)
+    } else {
+        None
+    };
+
     // ── Step 4: Build tool registry + activate by manifest ──────────
 
     let mut registry = ToolRegistry::new();
@@ -974,6 +1017,9 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             .clone()
             .unwrap_or_else(|| "127.0.0.1".to_string()),
         node_token: config.mqtt_password.clone().unwrap_or_default(),
+        subagents_catalog: prepared_subagents.tool_catalog.clone(),
+        subagent_host: subagent_host.clone(),
+        is_subagent_context: false,
     };
     // ADR-126: one job registry per agent; shared by shell tools and AgentCore.
     // Logs live under `{work_dir}/logs/shell-jobs` (ADR-123 Runtime `logs`).
@@ -1203,9 +1249,24 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         &crate::middleware::domain::skills::SkillLayers::new(&loaded.package_dir, &config.work_dir),
         skill_mode,
     )?;
+    // ADR-135 P1: append the available-subagents block to the dialog base
+    // (same catalog as intent_send). Kept in `system_prompt` rather than a
+    // new ContextBuilder section so hot-reload / override paths stay one write.
+    let system_prompt_base = match &prepared_subagents.prompt_block {
+        Some(block) if !block.is_empty() => {
+            let mut base = prompt_parts.base.clone();
+            if !base.is_empty() {
+                base.push_str("\n\n---\n\n");
+            }
+            base.push_str(block);
+            base
+        }
+        _ => prompt_parts.base.clone(),
+    };
     tracing::debug!(
-        base_len = prompt_parts.base.len(),
+        base_len = system_prompt_base.len(),
         has_skills = prompt_parts.skills_summary.is_some(),
+        has_subagents = prepared_subagents.prompt_block.is_some(),
         "System prompt built"
     );
 
@@ -1317,7 +1378,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         }
     };
 
-    let mut context_builder = ContextBuilder::new(prompt_parts.base.clone())
+    let mut context_builder = ContextBuilder::new(system_prompt_base.clone())
         .with_identity(identity_context.clone())
         .with_tools(tool_definitions.clone());
     context_builder = context_builder.with_override_model(resolved_model.clone());
@@ -1387,7 +1448,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         shell_jobs,
         active_tools,
         full_tool_specs,
-        system_prompt: prompt_parts.base.clone(),
+        system_prompt: system_prompt_base.clone(),
         // ADR-094: Progressive-mode skills summary is stored on the
         // boot context so Phase B (SessionManagerConfig + per-session
         // ContextBuilder) seeds it. Without this, the summary would
@@ -1444,6 +1505,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         rag_provider_slot,
         debug_service_slot,
         session_manager_slot,
+        subagent_host,
         // ADR-058: same Arc as the one cloned into the HTTP server —
         // Phase C reads it via `ctx.workspace_watcher_set`.
         workspace_watcher_set,

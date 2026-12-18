@@ -163,7 +163,23 @@ impl RuntimePromptOpsService {
                 return false;
             }
         };
-        let system_prompt = prompt_parts.base.clone();
+        // ADR-135 P1: re-project the subagent catalog into the dialog base
+        // when `[subagents] enabled` (same path as boot).
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            &rt.package_dir,
+            &manifest.subagents,
+        );
+        let system_prompt = match &prepared.prompt_block {
+            Some(block) if !block.is_empty() => {
+                let mut base = prompt_parts.base;
+                if !base.is_empty() {
+                    base.push_str("\n\n---\n\n");
+                }
+                base.push_str(block);
+                base
+            }
+            _ => prompt_parts.base,
+        };
         dispatch_agent_level(
             &rt.dispatch,
             &rt.agent_id,

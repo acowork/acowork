@@ -113,6 +113,12 @@ import { AskQuestionCard } from "./AskQuestionCard";
 import { DebugPausedBanner } from "./DebugPausedBanner";
 import { RetryWaitBanner } from "./RetryWaitBanner";
 import { SessionTabBar } from "./SessionTabBar";
+import { SubagentCapsuleBar } from "./SubagentCapsuleBar";
+import {
+  SubagentReadonlyView,
+  useSubagentReadonlyActive,
+} from "./SubagentReadonlyView";
+import { approvalMatchesSession } from "./ExploreBlock";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { DocumentChip } from "./DocumentChip";
 import { AttachmentChipRow } from "./AttachmentChipRow";
@@ -398,6 +404,8 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   // id.  This is the same `useChatStore` selector that used to live
   // ~310 lines lower.
   const currentSessionId = useChatStore((s) => selectedAgentId ? s.agentStates[selectedAgentId]?.activeSessionId ?? null : null);
+  /** ADR-135 D12 U3: child capsule selected — parent transcript + composer hide. */
+  const subagentReadonly = useSubagentReadonlyActive(selectedAgentId ?? "");
   /**
    * ADR-076 §决策 4: is the active session writable by the signed-in
    * account? Resolved by the shared hook so every session-scoped write
@@ -462,6 +470,24 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   // breaks React.memo on every transcript row that receives them.
   const pendingApproval = sessionState?.pendingApproval ?? EMPTY_APPROVALS;
   const pendingQuestions = sessionState?.pendingQuestions ?? EMPTY_QUESTIONS;
+  /**
+   * ADR-135 D12 U4: child tool approvals are projected onto the parent
+   * session_id but their tool_call_id never matches a parent explore row.
+   * Render those as standalone cards (AskQuestion already works this way).
+   */
+  const projectedApprovals = useMemo(() => {
+    const toolCallIds = new Set(
+      messages
+        .filter((m) => m.type === "tool_call" && m.toolCallId)
+        .map((m) => m.toolCallId as string),
+    );
+    return Object.values(pendingApproval).filter((a) => {
+      if (!approvalMatchesSession(a, currentSessionId)) return false;
+      const id = a.tool_call_id;
+      if (id && toolCallIds.has(id)) return false;
+      return true;
+    });
+  }, [pendingApproval, messages, currentSessionId]);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   // Reset to first question when the list changes (new question arrives)
   useEffect(() => {
@@ -2309,6 +2335,8 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
         {/* ADR-015: Session tab bar — skipped when embedded: AgentPage
             renders the unified strip (pinned chat tab + exec tabs) above. */}
         {selectedAgentId && !embedded && <SessionTabBar agentId={selectedAgentId} />}
+        {/* ADR-135 D12 U5/U6: secondary capsules (not in openSessionIds). */}
+        {selectedAgentId && !embedded && <SubagentCapsuleBar agentId={selectedAgentId} />}
         {/* Messages area with drawer overlay */}
         <div
           className="relative flex flex-1 flex-col overflow-hidden"
@@ -2346,13 +2374,75 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               Sits above the scroll container but below the jump-to-top
               button (same z-10, earlier in DOM). pointer-events-none so
               it never blocks selection or wheel scrolling. */}
-          {chatScrolledFromTop && (
+          {selectedAgentId && subagentReadonly && (
+            <div className="absolute inset-0 z-20">
+              <SubagentReadonlyView agentId={selectedAgentId} />
+            </div>
+          )}
+          {/* ADR-135 D12 U4: keep projected cards above the capsule overlay
+              so Allow/Deny / AskQuestion stay clickable while the child is open. */}
+          {subagentReadonly && (projectedApprovals.length > 0 || pendingQuestions.length > 0) && (
+            <div
+              className="absolute inset-x-0 bottom-0 z-30 space-y-2 border-t border-warning-border/30 bg-bg/95 px-4 py-3 backdrop-blur-sm"
+              data-testid="subagent-projected-cards"
+            >
+              {projectedApprovals.map((approval) => (
+                <div
+                  key={approval.request_id}
+                  className="rounded-lg border border-warning-border/40 bg-warning-surface/40 px-3 py-2"
+                  data-testid="subagent-projected-approvals"
+                >
+                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-warning-quiet">
+                    Subagent tool approval
+                  </div>
+                  <div className="text-sm text-fg">
+                    <span className="font-medium">{approval.tool_name}</span>
+                    {approval.shell_command?.preview || approval.params_summary ? (
+                      <span className="ml-2 text-fg-quiet">
+                        {approval.shell_command?.preview || approval.params_summary}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      className="rounded bg-danger/15 px-2.5 py-1 text-xs text-danger hover:bg-danger/25"
+                      onClick={() => void handleToolApprove("deny", approval)}
+                    >
+                      Deny
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded bg-accent/15 px-2.5 py-1 text-xs text-accent hover:bg-accent/25"
+                      onClick={() => void handleToolApprove("allow", approval)}
+                    >
+                      Allow
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {pendingQuestions.length > 0 && (
+                <div className="space-y-1">
+                  <AskQuestionCard
+                    key={pendingQuestions[currentQuestionIndex]?.request_id}
+                    event={pendingQuestions[currentQuestionIndex]}
+                    agentId={selectedAgentId ?? ""}
+                    sessionId={currentSessionId}
+                    onAnswer={handleQuestionAnswer}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+          {chatScrolledFromTop && !subagentReadonly && (
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 top-0 z-10 h-2 bg-linear-to-b from-black/3 to-transparent dark:from-black/40"
             />
           )}
+          {/* ADR-135: parent transcript hidden under read-only child overlay. */}
           <OverlayScrollbar
+            containerClassName={subagentReadonly ? "invisible pointer-events-none" : undefined}
             viewportRef={messagesContainerRef}
             // The turn rail IS the transcript's position indicator now; the
             // floating thumb would paint a second one on the same edge.
@@ -2617,7 +2707,48 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 </div>
               </div>
             )}
-            {pendingQuestions.length > 0 && (
+            {/* ADR-135 D12 U4: projected subagent approvals (no parent tool row).
+                Hidden under capsule overlay — that path uses the z-30 strip above. */}
+            {!subagentReadonly && projectedApprovals.length > 0 && (
+              <div className="space-y-2 px-4" data-testid="subagent-projected-approvals">
+                {projectedApprovals.map((approval) => (
+                  <div
+                    key={approval.request_id}
+                    className="rounded-lg border border-warning-border/40 bg-warning-surface/40 px-3 py-2"
+                  >
+                    <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-warning-quiet">
+                      Subagent tool approval
+                    </div>
+                    <div className="text-sm text-fg">
+                      <span className="font-medium">{approval.tool_name}</span>
+                      {approval.shell_command?.preview || approval.params_summary ? (
+                        <span className="ml-2 text-fg-quiet">
+                          {approval.shell_command?.preview || approval.params_summary}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        className="rounded bg-danger/15 px-2.5 py-1 text-xs text-danger hover:bg-danger/25"
+                        onClick={() => void handleToolApprove("deny", approval)}
+                      >
+                        Deny
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded bg-accent/15 px-2.5 py-1 text-xs text-accent hover:bg-accent/25"
+                        onClick={() => void handleToolApprove("allow", approval)}
+                      >
+                        Allow
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {/* Hidden under capsule overlay — that path uses the z-30 strip above. */}
+            {!subagentReadonly && pendingQuestions.length > 0 && (
               <div className="space-y-1">
                 {/* Progress indicator */}
                 <div className="flex items-center gap-2 px-1">
@@ -2844,8 +2975,9 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             everything that belongs to the message being written stays INSIDE it:
             skill badge, attachment chips, banners, the field, `+` and the three
             icon buttons. Model / reasoning / workspace sit BELOW the capsule on
-            the page background, where the responsive fold still owns them. */}
-        <div className={COMPOSER_WRAP_CN}>
+            the page background, where the responsive fold still owns them.
+            ADR-135 D12 U3: hidden while a subagent capsule is active. */}
+        {!subagentReadonly && <div className={COMPOSER_WRAP_CN}>
           <div className={COMPOSER_SHELL_CN}>
             {/* Active skill badge */}
             {activeSkill && (
@@ -3121,7 +3253,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             onClose={textareaMenu.close}
           />
 
-        </div>
+        </div>}
       </div>
 
       {/* Image unsupported dialog */}

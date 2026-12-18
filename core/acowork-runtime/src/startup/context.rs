@@ -321,6 +321,16 @@ pub(crate) struct AgentBootContext {
     /// use-case slots.
     pub session_manager_slot: crate::adapter::http::server::SharedSessionManagerSlot,
 
+    /// ADR-135 P2: in-process subagent host manager. Created in Phase A
+    /// when `[subagents] enabled` and the scan has entries; Phase B
+    /// installs parent shares (provider + permissions + session slot).
+    /// `None` when subagents are off — zero behavior change.
+    pub subagent_host: Option<
+        Arc<
+            tokio::sync::Mutex<crate::middleware::domain::package::subagent_host::SubagentHostManager>,
+        >,
+    >,
+
     /// ADR-058: workspace FS watcher set. Created empty in Phase A
     /// (same Arc as the one cloned into the Runtime HTTP server);
     /// Phase C reconciles it against the shared `WorkspaceResolver`

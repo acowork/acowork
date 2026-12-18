@@ -299,6 +299,7 @@ mod tests {
                 sandbox: Default::default(),
                 dev: false,
                 skills: Default::default(),
+                subagents: Default::default(),
             },
             node_id: node_id.to_string(),
         }
@@ -342,6 +343,7 @@ mod tests {
                         sandbox: Default::default(),
                         dev: false,
                         skills: Default::default(),
+                        subagents: Default::default(),
                     },
                     node_id: acowork_core::node::LOCAL_NODE_ID.to_string(),
                 },
@@ -475,6 +477,7 @@ mod tests {
                         sandbox: Default::default(),
                         dev: false,
                         skills: Default::default(),
+                        subagents: Default::default(),
                     },
                     node_id: acowork_core::node::LOCAL_NODE_ID.to_string(),
                 },

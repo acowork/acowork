@@ -209,6 +209,9 @@ mod tests {
                 instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
                 gateway_host: "127.0.0.1".to_string(),
                 node_token: String::new(),
+                subagents_catalog: None,
+                subagent_host: None,
+                is_subagent_context: false,
             },
             // ADR-094: the `load_skill` tool is constructed with a package
             // dir; in tests we point it at an empty tempdir (no skills/

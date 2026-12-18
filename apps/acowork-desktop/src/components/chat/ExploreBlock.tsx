@@ -12,6 +12,16 @@ import {
   ShellJobCompletedCard,
   shellJobCompletedFromMeta,
 } from "./ShellJobCompletedCard";
+import { useAgentStore } from "../../stores/agentStore";
+import { useChatStore } from "../../stores/chatStore";
+import {
+  parseInProcessSubagentResult,
+  parseSubagentTargetFromCall,
+  subagentStatusLabel,
+  useSubagentCapsuleStore,
+  type SubagentLiveStatus,
+} from "../../stores/subagentCapsuleStore";
+import { getProcessingPhase } from "../../lib/types";
 
 interface ExploreBlockProps {
   items: ChatMessage[];
@@ -347,7 +357,7 @@ export function summarizeToolCall(
 
 /** Check if a specific approval event belongs to the current session.
  *  If session_id is absent (old Runtime), assume it matches (backward compat). */
-function approvalMatchesSession(
+export function approvalMatchesSession(
   approval: ToolApprovalNeededEvent,
   currentSessionId?: string | null,
 ): boolean {
@@ -1047,6 +1057,16 @@ function ToolCallItem({ call, result, pendingApproval, currentSessionId, onAppro
           )}
         </button>
       </div>
+      {/* ADR-135 D12 U1/U8: lightweight subagent bubble (live + terminal). */}
+      {toolName === "intent_send" && (
+        <SubagentLightBubble
+          callContent={call.content}
+          resultContent={result?.content}
+          isPending={isPendingResult}
+          isError={!!isError}
+          isSuccess={!!isSuccess}
+        />
+      )}
       {showDetails && (
         <div className="mt-0.5 ml-5 space-y-0.5">
           {/* Call params */}
@@ -1064,5 +1084,119 @@ function ToolCallItem({ call, result, pendingApproval, currentSessionId, onAppro
         </div>
       )}
     </div>
+  );
+}
+
+function SubagentLightBubble({
+  callContent,
+  resultContent,
+  isPending,
+  isError,
+  isSuccess,
+}: {
+  callContent: string;
+  resultContent?: string;
+  isPending: boolean;
+  isError: boolean;
+  isSuccess: boolean;
+}) {
+  const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
+  const parentSessionId = useChatStore((s) =>
+    selectedAgentId ? s.agentStates[selectedAgentId]?.activeSessionId ?? null : null,
+  );
+  const sessionStatus = useChatStore((s) => {
+    if (!selectedAgentId || !parentSessionId) return null;
+    return s.agentStates[selectedAgentId]?.sessionStates[parentSessionId]?.sessionStatus ?? null;
+  });
+  const pendingApproval = useChatStore((s) => {
+    if (!selectedAgentId || !parentSessionId) return null;
+    return s.agentStates[selectedAgentId]?.sessionStates[parentSessionId]?.pendingApproval ?? null;
+  });
+  const openCapsule = useSubagentCapsuleStore((s) => s.openCapsule);
+  const patchCapsule = useSubagentCapsuleStore((s) => s.patchCapsule);
+
+  const fromCall = parseSubagentTargetFromCall(callContent);
+  const parsed = resultContent ? parseInProcessSubagentResult(resultContent) : null;
+  const name = parsed?.name ?? fromCall;
+  if (!name || !selectedAgentId || !parentSessionId) return null;
+
+  // Parent session often stays `tool_executing` while blocked in sync
+  // intent_send; projected child cards still land in `pendingApproval`.
+  const hasProjectedCard =
+    !!pendingApproval && Object.keys(pendingApproval).length > 0;
+  const phase = getProcessingPhase(sessionStatus);
+
+  let status: SubagentLiveStatus = "idle";
+  if (isError) status = "failed";
+  else if (isPending) {
+    status =
+      hasProjectedCard || phase === "waiting_approval"
+        ? "waiting_approval"
+        : "running";
+  } else if (isSuccess) status = "idle";
+
+  const needsAttention = status === "waiting_approval";
+  const summary = parsed?.reply.trim().slice(0, 240) ?? "";
+  const canOpen = !!parsed?.sessionId;
+
+  // Keep an already-open capsule's live status in sync (U8).
+  useEffect(() => {
+    patchCapsule(selectedAgentId, parentSessionId, name, { liveStatus: status });
+  }, [selectedAgentId, parentSessionId, name, status, patchCapsule]);
+
+  return (
+    <button
+      type="button"
+      disabled={!canOpen}
+      className={`ml-5 mt-1 flex max-w-md flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-colors ${
+        needsAttention
+          ? "border-danger/50 bg-danger/5 ring-1 ring-danger/30"
+          : "border-accent/30 bg-accent/5 hover:border-accent/60"
+      } ${!canOpen ? "cursor-default opacity-90" : ""}`}
+      data-testid="subagent-light-bubble"
+      data-status={status}
+      data-attention={needsAttention ? "true" : "false"}
+      onClick={() => {
+        if (!parsed) return;
+        openCapsule(selectedAgentId, {
+          name: parsed.name,
+          childSessionId: parsed.sessionId,
+          summary: parsed.reply.trim(),
+          parentSessionId,
+          liveStatus: status,
+        });
+      }}
+    >
+      <span className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-accent">
+        <span>subagent:{name}</span>
+        <span
+          className={`rounded px-1 py-px text-[9px] font-normal normal-case tracking-normal ${
+            needsAttention
+              ? "bg-danger/15 text-danger"
+              : status === "running"
+                ? "bg-warning/15 text-warning"
+                : status === "failed"
+                  ? "bg-danger/10 text-danger"
+                  : "bg-surface-muted text-fg-quiet"
+          }`}
+        >
+          {subagentStatusLabel(status)}
+        </span>
+        {needsAttention && (
+          <span
+            className="h-1.5 w-1.5 rounded-full bg-danger-solid"
+            data-testid="subagent-bubble-attention-dot"
+            aria-label="Needs approval"
+          />
+        )}
+      </span>
+      <span className="line-clamp-3 text-xs text-fg-quiet">
+        {isPending
+          ? needsAttention
+            ? "Waiting for tool approval on parent…"
+            : "Running…"
+          : summary || (isError ? "Failed" : "Open read-only transcript")}
+      </span>
+    </button>
   );
 }

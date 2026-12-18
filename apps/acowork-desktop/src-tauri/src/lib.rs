@@ -695,6 +695,7 @@ pub fn run() {
             // only — remote/relay answers `remote_skipped`, never an error).
             commands::publish::save_publish_to_library,
             commands::create::create_agent,
+            commands::create::merge_subagents_package,
             commands::create::preview_manifest,
             commands::create::list_builtin_tools,
             commands::create::parse_skill_zip_preview,

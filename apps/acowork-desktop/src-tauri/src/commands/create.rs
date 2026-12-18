@@ -296,6 +296,15 @@ fn strip_yaml_scalar_quotes(s: &str) -> &str {
 ///
 /// This wrapper adds the one thing a draft cannot carry: the raw skill ZIP
 /// bytes, which are filesystem content rather than declaration.
+/// One in-package specialist ZIP for ADR-135 D11 merge.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct SubagentPackageInput {
+    /// Addressing name under `subagents/<name>/` (`[a-z0-9_-]{1,32}`).
+    pub name: String,
+    /// Full `.bot` / ZIP bytes of a specialist package (same shape as a Bot).
+    pub zip_bytes: Vec<u8>,
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct CreateAgentDraft {
     #[serde(flatten)]
@@ -303,6 +312,9 @@ pub struct CreateAgentDraft {
     /// Raw ZIP bytes for each uploaded skill.
     #[serde(default)]
     pub skill_files: Vec<Vec<u8>>,
+    /// ADR-135 D11: specialist packages embedded under `subagents/<name>/`.
+    #[serde(default)]
+    pub subagent_packages: Vec<SubagentPackageInput>,
 }
 
 /// Result of `preview_manifest` — the real TOML plus the graph verdict.
@@ -382,13 +394,19 @@ pub async fn create_agent(
     let decls: Vec<acowork_core::manifest::SkillDecl> =
         parsed_skills.iter().map(|s| s.to_skill_decl()).collect();
 
+    // ADR-135 D11: embedding specialists forces `[subagents] enabled`.
+    let mut manifest_draft = draft.manifest.clone();
+    if !draft.subagent_packages.is_empty() {
+        manifest_draft.enable_subagents = true;
+    }
+
     // Build the manifest through the shared domain builder + `AgentManifest`,
     // so the wire schema is identical to what the Gateway parses. `build`
     // runs `validate()` (reverse-domain agent_id, non-empty version/name/
     // runtime_version, label format, mcp declaration forms) and the ADR-104
     // capability→skill graph check, so bad input surfaces here rather than as
     // a confusing Gateway 400.
-    let manifest = draft.manifest.build(&decls)?;
+    let manifest = manifest_draft.build(&decls)?;
     let manifest_toml = manifest
         .to_toml()
         .map_err(|e| format!("Failed to serialize manifest: {e}"))?;
@@ -421,6 +439,21 @@ pub async fn create_agent(
             .map_err(|e| format!("Failed to create skills dir: {}", e))?;
         for (bytes, skill) in draft.skill_files.iter().zip(parsed_skills.iter()) {
             extract_skill_zip(bytes, &skills_root.join(&skill.name))?;
+        }
+    }
+
+    // ADR-135 D11: embed specialist packages under `subagents/<name>/`.
+    if !draft.subagent_packages.is_empty() {
+        let sub_root = temp_dir.join("subagents");
+        std::fs::create_dir_all(&sub_root)
+            .map_err(|e| format!("Failed to create subagents dir: {e}"))?;
+        let mut seen = std::collections::HashSet::new();
+        for pkg in &draft.subagent_packages {
+            let name = normalize_merge_subagent_name(&pkg.name)?;
+            if !seen.insert(name.clone()) {
+                return Err(format!("Duplicate subagent name '{name}'"));
+            }
+            extract_bot_package(&pkg.zip_bytes, &sub_root.join(&name))?;
         }
     }
 
@@ -484,15 +517,179 @@ pub async fn create_agent(
 
     Ok(agent_id)
 }
+
+/// ADR-135 D11: build a host Bot from library `.bot` paths + install it.
+///
+/// `specialist_paths` are absolute paths inside the local agent library
+/// (same paths `list_local_agent_packages` returns). Each package is
+/// unpacked under `subagents/<name>/` where `name` defaults to the last
+/// segment of the package `agent_id` (normalized).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct MergeSubagentsRequest {
+    pub host_agent_id: String,
+    pub host_name: String,
+    #[serde(default)]
+    pub host_description: Option<String>,
+    /// Absolute `.bot` paths (local library).
+    pub specialist_paths: Vec<String>,
+    /// Optional explicit names aligned with `specialist_paths` (same length
+    /// or empty = derive from each package's `agent_id`).
+    #[serde(default)]
+    pub specialist_names: Vec<String>,
+    pub node_id: String,
+}
+
+#[tauri::command]
+pub async fn merge_subagents_package(
+    state: State<'_, AppState>,
+    req: MergeSubagentsRequest,
+) -> Result<String, String> {
+    crate::commands::agent::require_node_id(&req.node_id)?;
+    if req.specialist_paths.is_empty() {
+        return Err("Pick at least one specialist package".into());
+    }
+    if !req.specialist_names.is_empty() && req.specialist_names.len() != req.specialist_paths.len()
+    {
+        return Err("specialist_names length must match specialist_paths".into());
+    }
+
+    let mut subagent_packages = Vec::with_capacity(req.specialist_paths.len());
+    for (i, path) in req.specialist_paths.iter().enumerate() {
+        let p = std::path::PathBuf::from(path);
+        if !p.is_file() {
+            return Err(format!("Specialist package not found: {path}"));
+        }
+        let bytes = std::fs::read(&p).map_err(|e| format!("Failed to read {path}: {e}"))?;
+        let name = if let Some(n) = req.specialist_names.get(i).map(|s| s.trim()).filter(|s| !s.is_empty())
+        {
+            n.to_string()
+        } else {
+            derive_subagent_name_from_bot(&bytes)?
+        };
+        subagent_packages.push(SubagentPackageInput {
+            name,
+            zip_bytes: bytes,
+        });
+    }
+
+    let draft = CreateAgentDraft {
+        manifest: acowork_core::manifest::ManifestDraft {
+            agent_id: req.host_agent_id,
+            name: req.host_name,
+            description: req.host_description,
+            enable_subagents: true,
+            dev: true,
+            ..Default::default()
+        },
+        skill_files: Vec::new(),
+        subagent_packages,
+    };
+    create_agent(state, draft, req.node_id).await
+}
+
+/// ADR-135 D2 name rules (mirrored for Desktop merge; Runtime has the same).
+fn normalize_merge_subagent_name(raw: &str) -> Result<String, String> {
+    let folded = raw.trim().to_ascii_lowercase();
+    if folded.is_empty() {
+        return Err("subagent name must not be empty".into());
+    }
+    if folded.len() > 32 {
+        return Err(format!(
+            "subagent name must be 1–32 chars, got {}",
+            folded.len()
+        ));
+    }
+    if !folded
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    {
+        return Err(format!(
+            "subagent name '{folded}' must match [a-z0-9_-]{{1,32}}"
+        ));
+    }
+    Ok(folded)
+}
+
+fn derive_subagent_name_from_bot(zip_bytes: &[u8]) -> Result<String, String> {
+    let agent_id = read_agent_id_from_bot(zip_bytes)?;
+    let leaf = agent_id
+        .rsplit('.')
+        .next()
+        .unwrap_or(agent_id.as_str())
+        .trim();
+    let candidate = leaf
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    let trimmed = candidate.trim_matches('-').to_string();
+    normalize_merge_subagent_name(&trimmed)
+}
+
+fn read_agent_id_from_bot(zip_bytes: &[u8]) -> Result<String, String> {
+    let cursor = std::io::Cursor::new(zip_bytes);
+    let mut archive = zip::ZipArchive::new(cursor)
+        .map_err(|e| format!("Specialist is not a valid ZIP/.bot: {e}"))?;
+    let mut manifest_name: Option<String> = None;
+    for i in 0..archive.len() {
+        let name = archive
+            .by_index(i)
+            .map_err(|e| format!("Failed to read zip entry: {e}"))?
+            .name()
+            .replace('\\', "/");
+        if name == "manifest.toml" || name.ends_with("/manifest.toml") {
+            manifest_name = Some(name);
+            break;
+        }
+    }
+    let manifest_name =
+        manifest_name.ok_or_else(|| "Specialist package has no manifest.toml".to_string())?;
+    let mut file = archive
+        .by_name(&manifest_name)
+        .map_err(|e| format!("Failed to open manifest.toml: {e}"))?;
+    let mut content = String::new();
+    file.read_to_string(&mut content)
+        .map_err(|e| format!("Failed to read manifest.toml: {e}"))?;
+    // Minimal parse — avoid pulling full AgentManifest for one field.
+    for line in content.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("agent_id") {
+            let rest = rest.trim().trim_start_matches('=').trim();
+            let id = rest.trim_matches('"').trim_matches('\'').trim();
+            if !id.is_empty() {
+                return Ok(id.to_string());
+            }
+        }
+    }
+    Err("Specialist manifest.toml has no agent_id".into())
+}
+
+/// Unpack a full Bot `.bot` into `dest_dir` (ADR-135 child package tree).
+fn extract_bot_package(zip_bytes: &[u8], dest_dir: &std::path::Path) -> Result<(), String> {
+    // Same wrapper-strip logic as skills — .bot archives often have one
+    // top-level directory.
+    extract_skill_zip(zip_bytes, dest_dir)?;
+    if !dest_dir.join("manifest.toml").is_file() {
+        return Err(format!(
+            "Extracted specialist at {} is missing manifest.toml",
+            dest_dir.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Extract every entry of `zip_bytes` into `dest_dir`. The packager
 /// may wrap the skill in a single top-level directory; we strip that
 /// prefix so the result is `skills/{name}/SKILL.md` etc., never
 /// `skills/{name}/{wrapper}/SKILL.md`.
 ///
-/// `ponytail:` This is a small ad-hoc extractor — we do not need
-/// zip-slip protection (we only read entries we just wrote to a
-/// fresh `temp_dir/skills/{name}/` we own) nor symlink handling
-/// (skill packages are content-only).
+/// Rejects zip-slip (`..` / absolute) paths — merge uploads are
+/// untrusted bytes, not just packages we authored.
 fn extract_skill_zip(zip_bytes: &[u8], dest_dir: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Failed to create skill dir: {}", e))?;
@@ -538,7 +735,7 @@ fn extract_skill_zip(zip_bytes: &[u8], dest_dir: &std::path::Path) -> Result<(),
         if stripped.is_empty() {
             continue;
         }
-        let out_path = dest_dir.join(stripped);
+        let out_path = safe_extract_path(dest_dir, stripped)?;
         if file.is_dir() {
             std::fs::create_dir_all(&out_path)
                 .map_err(|e| format!("Failed to create dir {:?}: {}", out_path, e))?;
@@ -555,6 +752,29 @@ fn extract_skill_zip(zip_bytes: &[u8], dest_dir: &std::path::Path) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// Join `relative` under `dest_dir`, refusing `..` / absolute / prefix escapes.
+fn safe_extract_path(dest_dir: &std::path::Path, relative: &str) -> Result<std::path::PathBuf, String> {
+    if relative.contains('\0') {
+        return Err("ZIP entry name contains NUL".into());
+    }
+    let rel = std::path::Path::new(relative);
+    if rel.is_absolute() {
+        return Err(format!("ZIP entry refuses absolute path: {relative}"));
+    }
+    for c in rel.components() {
+        match c {
+            std::path::Component::Normal(_) | std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                return Err(format!("ZIP entry refuses parent path: {relative}"));
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Err(format!("ZIP entry refuses rooted path: {relative}"));
+            }
+        }
+    }
+    Ok(dest_dir.join(rel))
 }
 
 /// Recursively add a directory's contents to a zip archive

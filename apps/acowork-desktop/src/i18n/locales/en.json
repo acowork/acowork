@@ -802,6 +802,23 @@
     "cloning": "Cloning...",
     "clone": "Clone"
   },
+  "mergeSubagents": {
+    "title": "Merge specialists",
+    "blurb": "Build one host Bot that embeds selected library packages as in-package subagents (ADR-135). Runtime loads them from subagents/ — no extra instances.",
+    "hostAgentId": "Host Bot ID",
+    "hostName": "Host display name",
+    "specialists": "Specialists (local library)",
+    "loadingLibrary": "Loading library…",
+    "emptyLibrary": "No local .bot packages found. Add packages to the agent library first.",
+    "selectedCount": "{{count}} selected",
+    "defaultDescription": "Orchestrator with in-package specialists",
+    "errorNoNode": "No usable node — start or enroll a node first.",
+    "errorHostRequired": "Host Bot ID and name are required",
+    "errorPickSpecialists": "Select at least one specialist package",
+    "cancel": "Cancel",
+    "merge": "Create merged Bot",
+    "merging": "Merging…"
+  },
   "createWizard": {
     "headerTitle": "Create New Bot",
     "stepBasic": "Basic",

@@ -311,6 +311,17 @@ pub fn classify(method: &Method, rest: &str) -> (Op, Tier) {
     if matches!(method, &Method::GET | &Method::HEAD) && matches!(head, "status" | "health") {
         return (Op::View, Tier::Agent);
     }
+    // ADR-135 P3: in-package subagent catalog / capsule pin / child
+    // transcript. Reads are `view`; capsule open/close is chat-tier `use`
+    // (does not rewrite the agent — only pins D13 reclaim). No other
+    // writes are registered under this head.
+    if head == "subagents" {
+        return if matches!(method, &Method::GET | &Method::HEAD) {
+            (Op::View, Tier::Agent)
+        } else {
+            (Op::Use, Tier::Agent)
+        };
+    }
     // Agent-*defining* configuration -- prompts / skills / model / providers
     // / mcp / tools / risk rules / avatar / cron / workspace / manifest.
     // Changing these rewrites what the agent *is*, so writes are `manage`;
@@ -1032,6 +1043,7 @@ mod tests {
                 sandbox: Default::default(),
                 dev: false,
                 skills: Default::default(),
+                subagents: Default::default(),
             };
             let mut gw = state.gateway_state.write().await;
             gw.installed_agents.insert(
