@@ -1368,6 +1368,83 @@ async fn proxy_to_node(
             .into_response();
     };
 
+    let path = format!("/agents/{id}{sub_path}");
+    let path_and_query = if query.is_empty() {
+        path.clone()
+    } else {
+        format!("{path}?{query}")
+    };
+
+    // ADR-134 §4 / OQ1: tunnel when online; never fall through to a
+    // loopback advertise on a non-local node (would hit the Gateway host).
+    let is_local = match state.node_topology.as_ref() {
+        Some(topo) => topo.is_local_node(&node_id).await,
+        None => false,
+    };
+    let advertise = match state.node_topology.as_ref() {
+        Some(topo) => topo
+            .get(&node_id)
+            .await
+            .and_then(|n| n.info.map(|i| i.http_endpoint))
+            .filter(|ep| !ep.is_empty()),
+        None => None,
+    };
+    match crate::adapter::node_tunnel::resolve_data_plane(
+        &state.node_tunnel_registry,
+        &node_id,
+        is_local,
+        advertise.as_deref(),
+    ) {
+        crate::adapter::node_tunnel::NodeDataPlane::Tunnel => {
+            let registry = state.node_tunnel_registry.as_ref().unwrap();
+            let mut hdrs = headers.clone();
+            if let Some(node_token) = resolve_node_token(state, id).await
+                && let Ok(v) = HeaderValue::from_str(&node_token)
+            {
+                hdrs.insert("X-ACowork-Node-Token", v);
+            }
+            return match crate::adapter::node_tunnel::proxy_http_via_tunnel(
+                registry,
+                &node_id,
+                &method,
+                &path_and_query,
+                &hdrs,
+                body.as_deref(),
+            )
+            .await
+            {
+                Ok(resp) => resp,
+                Err(e) => {
+                    tracing::warn!(agent_id = id, node_id = %node_id, error = %e, "tunnel proxy failed");
+                    crate::adapter::node_tunnel::tunnel_error_response(e)
+                }
+            };
+        }
+        crate::adapter::node_tunnel::NodeDataPlane::Unavailable { reason } => {
+            tracing::warn!(
+                agent_id = id,
+                node_id = %node_id,
+                reason,
+                "node data plane unavailable (no tunnel, advertise not dialable)"
+            );
+            let mut response = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "error": "Node data plane unavailable",
+                    "code": "tunnel_not_established",
+                    "detail": reason,
+                    "node_id": node_id,
+                })),
+            )
+                .into_response();
+            response
+                .headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from_static("2"));
+            return response;
+        }
+        crate::adapter::node_tunnel::NodeDataPlane::Direct => {}
+    }
+
     let base = match node_http_endpoint(state, &node_id).await {
         Ok(base) => base,
         Err(e) => {
@@ -1380,12 +1457,7 @@ async fn proxy_to_node(
         }
     };
 
-    let path = format!("/agents/{id}{sub_path}");
-    let target_url = if query.is_empty() {
-        format!("{base}{path}")
-    } else {
-        format!("{base}{path}?{query}")
-    };
+    let target_url = format!("{base}{path_and_query}");
 
     let client = runtime_http_client();
     let mut request = client.request(method, &target_url);

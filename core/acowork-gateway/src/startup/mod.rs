@@ -887,6 +887,22 @@ impl Gateway {
         }
         let enrollment_tokens = crate::mqtt::new_shared_enrollment_store(&data_dir_path);
         let node_tokens = crate::mqtt::new_shared_node_token_store(&data_dir_path);
+        // ADR-134: load the TOFU pin table once and share it with MQTT
+        // enroll (pubkey cross-check) and the HTTP `/node-tunnel` acceptor.
+        let node_tunnel_pins = {
+            let pins_path = data_dir_path.join("node_tunnel_pins.json");
+            match crate::node_tunnel::NodeTunnelPinStore::load_or_empty(&pins_path) {
+                Ok(pins) => Some(std::sync::Arc::new(pins)),
+                Err(e) => {
+                    tracing::error!(
+                        error = %e,
+                        path = %pins_path.display(),
+                        "node-tunnel: failed to load pin store at boot; pin checks disabled"
+                    );
+                    None
+                }
+            }
+        };
         // ADR-059 §7.2 replay guard. Created with the other shared stores
         // rather than inside the MQTT block: it is read by every dispatch
         // message AND by the HTTP node-delete path, and a per-message guard
@@ -1183,6 +1199,7 @@ impl Gateway {
             // below).
             let enrollment_tokens_for_dispatch = enrollment_tokens.clone();
             let node_tokens_for_dispatch = node_tokens.clone();
+            let node_tunnel_pins_for_dispatch = node_tunnel_pins.clone();
             // ADR-087: ownership stores — clone before the move-closure;
             // the originals stay available for the HTTP server below.
             let node_owners_for_dispatch = node_owners.clone();
@@ -1225,6 +1242,7 @@ impl Gateway {
                 let state_for_dispatch = state_for_dispatch.clone();
                 let enrollment_tokens_for_cb = enrollment_tokens_for_dispatch.clone();
                 let node_tokens_for_cb = node_tokens_for_dispatch.clone();
+                let node_tunnel_pins_for_cb = node_tunnel_pins_for_dispatch.clone();
                 let node_owners_for_cb = node_owners_for_dispatch.clone();
                 let agent_owners_for_cb = agent_owners_for_dispatch.clone();
                 let pending_installs_for_cb = pending_installs_for_dispatch.clone();
@@ -1274,6 +1292,7 @@ impl Gateway {
                         // the broker is accepting messages anyway.
                         inventory_trigger,
                         agent_autostart: Some(agent_autostart_for_cb),
+                        node_tunnel_pins: node_tunnel_pins_for_cb,
                     };
                     crate::mqtt::dispatch::handle_message(&topic, &payload, &dispatch_ctx);
                 });
@@ -1614,6 +1633,7 @@ impl Gateway {
         // bootstrap token below, so hand the spawn a clone.
         let enrollment_tokens_for_http = enrollment_tokens.clone();
         let agent_autostart_for_http = Some(agent_autostart.clone());
+        let node_tunnel_pins_for_http = node_tunnel_pins.clone();
         let http_handle = tokio::spawn(async move {
             if let Err(e) = crate::http::server::start_http_server(
                 &http_config,
@@ -1639,6 +1659,7 @@ impl Gateway {
                 node_tokens.clone(),
                 node_replay_guard.clone(),
                 agent_autostart_for_http,
+                node_tunnel_pins_for_http,
             )
             .await
             {
@@ -2002,6 +2023,7 @@ mod tests {
             security: crate::config::SecurityConfig::default(),
             shell: crate::config::ShellConfig::default(),
             relay: crate::config::RelayClientConfig::default(),
+            node_tunnel: crate::config::NodeTunnelConfig::default(),
             apps: crate::config::AppsConfig::default(),
             cache: crate::config::CacheConfig::default(),
             update: crate::config::UpdateConfig::default(),

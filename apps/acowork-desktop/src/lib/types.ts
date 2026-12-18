@@ -171,6 +171,16 @@ export interface NodeInfo {
    */
   lsp_endpoint?: string;
   /**
+   * ADR-134: how the Gateway reaches this node's data plane
+   * (`local` / `tunnel` / `direct` / `unavailable`). Absent on Gateways
+   * predating ADR-134 — treat as `direct`. Tunnel-mode nodes refuse LSP (503),
+   * and `unavailable` means the Gateway will not dial this node at all
+   * (tunnel required but offline, or an unusable advertise) — see `link_reason`.
+   */
+  link_mode?: "local" | "tunnel" | "direct" | "unavailable";
+  /** ADR-134: why the preferred path is unavailable, when applicable. */
+  link_reason?: string;
+  /**
    * ADR-087 D8: caller may manage this node (owner / guest / admin, or
    * anyone in Local mode). Server-computed — gates the node-group-header
    * permissions icon. Optional: absent on Gateways predating ADR-087.

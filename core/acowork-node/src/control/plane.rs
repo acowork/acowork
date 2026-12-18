@@ -42,17 +42,63 @@ impl NodeControlPlane {
         config.ensure_dirs()?;
 
         let gateway_addr = config.gateway_addr();
-        let identity = NodeIdentity::load_or_create(
+        let mut identity = NodeIdentity::load_or_create(
             &config.home,
             config.name.as_deref(),
             Some(&gateway_addr),
         )?;
+        // ADR-134: mint/persist the tunnel device key before dialling.
+        if identity.ensure_device_seed() {
+            identity.save(&config.home)?;
+        }
         let node_id = identity.node_id.clone();
         tracing::info!(
             node_id = %node_id,
             gateway = %gateway_addr,
             "Node Agent starting"
         );
+
+        // ADR-134: optional reverse tunnel. When set, MQTT dials the
+        // Node-local bridge instead of `--gateway` host:port.
+        let mut mqtt_host = config.gateway_host.clone();
+        let mut mqtt_port = config.gateway_mqtt_port;
+        let _tunnel_handle = if let Some(url) = config.gateway_tunnel.clone() {
+            let sk = identity.device_signing_key()?;
+            let handle = crate::adapter::node_tunnel::spawn_node_tunnel(
+                url,
+                node_id.clone(),
+                sk,
+                config.proxy_port,
+            );
+            // Wait for the tunnel handshake to complete and the loopback
+            // MQTT bridge listener to publish its port. The Node opens one
+            // stream per local MQTT TCP connection, so a later reconnect
+            // needs no coordination with the Gateway.
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            let bridge_port = loop {
+                if let Some(p) = *handle.mqtt_bridge_port.lock() {
+                    break p;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    handle.abort();
+                    return Err(NodeError::Config(
+                        "node-tunnel: MQTT bridge did not come up within 30s \
+                         (is the Gateway accepting /node-tunnel with node_tunnel.enabled=true?)"
+                            .into(),
+                    ));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            };
+            mqtt_host = "127.0.0.1".into();
+            mqtt_port = bridge_port;
+            tracing::info!(
+                bridge_port,
+                "node-tunnel up; MQTT will dial the local bridge"
+            );
+            Some(handle)
+        } else {
+            None
+        };
 
         let node_state = {
             let s = crate::state::NodeState::new(config.max_agents);
@@ -372,8 +418,8 @@ impl NodeControlPlane {
         });
 
         let client = NodeMqttClient::connect(
-            &config.gateway_host,
-            config.gateway_mqtt_port,
+            &mqtt_host,
+            mqtt_port,
             &node_id,
             mqtt_credentials,
             // ADR-059 §7.2: poll-task disconnect clears this retained

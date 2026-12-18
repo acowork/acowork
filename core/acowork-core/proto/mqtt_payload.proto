@@ -1759,6 +1759,10 @@ message NodeEnroll {
   /// message). The Gateway stores only its sha256 hash and marks it
   /// consumed on success.
   string enrollment_token = 7;
+  /// ADR-134: Ed25519 device pubkey (URL-safe base64) for the reverse
+  /// tunnel. Empty when the Node has no tunnel key yet. The Gateway
+  /// checks it against the TOFU pin table when present.
+  string device_pubkey = 8;
 }
 
 /// Gateway → Node enrollment reply (ADR-055 §6.12, Phase 5a).

@@ -80,7 +80,7 @@ impl NodeIdentity {
             None => acowork_core::node::node_name_from_hostname(&acowork_core::node::system_hostname()),
         };
 
-        let identity = Self {
+        let mut identity = Self {
             node_id: Uuid::new_v4().to_string(),
             node_name,
             node_token: None,
@@ -88,7 +88,11 @@ impl NodeIdentity {
             enrollment: EnrollmentState::Created,
             created_at: Utc::now(),
             enrolled_at: None,
+            device_seed: None,
         };
+        // ADR-134: mint the tunnel device key with the identity so a later
+        // `--gateway-tunnel` start never races a missing seed.
+        identity.ensure_device_seed();
         identity.save(home)?;
         tracing::info!(
             node_id = %identity.node_id,

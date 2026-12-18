@@ -112,6 +112,7 @@ mod tests {
             enrollment: EnrollmentState::Enrolled,
             created_at: chrono::Utc::now(),
             enrolled_at: None,
+            device_seed: None,
         }));
         let config = NodeConfig { home: home.to_path_buf(), ..NodeConfig::default() };
         let node = Arc::new(NodeState::new(8));

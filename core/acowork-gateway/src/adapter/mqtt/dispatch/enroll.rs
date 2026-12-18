@@ -85,11 +85,22 @@ pub(super) fn decide_enroll(
     }
 }
 
+/// Parsed fields from a `DataEnvelope<NodeEnroll>` (ADR-055 / ADR-134).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ParsedEnroll {
+    /// Optional one-time enrollment token (or re-presented node token).
+    pub enrollment_token: Option<String>,
+    /// ADR-134: optional Ed25519 device pubkey (URL-safe base64).
+    pub device_pubkey: Option<String>,
+}
+
 /// Parse a `DataEnvelope<NodeEnroll>` payload and enforce
 /// topic/payload consistency: the payload's node_id must equal the
 /// topic's node_id (otherwise a node could register a peer's identity).
-/// Returns the optional one-time enrollment token.
-pub(super) fn parse_enroll_payload(payload: &[u8], topic_node_id: &str) -> Result<Option<String>, String> {
+pub(super) fn parse_enroll_payload(
+    payload: &[u8],
+    topic_node_id: &str,
+) -> Result<ParsedEnroll, String> {
     let envelope = DataEnvelope::decode(payload).map_err(|e| format!("bad DataEnvelope: {e}"))?;
     let enroll = match envelope.payload {
         Some(data_envelope::Payload::NodeEnroll(enroll)) => enroll,
@@ -101,12 +112,50 @@ pub(super) fn parse_enroll_payload(payload: &[u8], topic_node_id: &str) -> Resul
             enroll.node_id, topic_node_id
         ));
     }
-    let token = if enroll.enrollment_token.is_empty() {
+    let enrollment_token = if enroll.enrollment_token.is_empty() {
         None
     } else {
         Some(enroll.enrollment_token)
     };
-    Ok(token)
+    let device_pubkey = if enroll.device_pubkey.is_empty() {
+        None
+    } else {
+        Some(enroll.device_pubkey)
+    };
+    Ok(ParsedEnroll {
+        enrollment_token,
+        device_pubkey,
+    })
+}
+
+/// ADR-134: bind the enroll `device_pubkey` to the pin table.
+///
+/// Enroll is where the pin is **written** when it is missing, and where it is
+/// **checked** when it exists (ADR-134 §5.2: "LAN 上已 enroll、后改走隧道：
+/// Hello 的 pubkey 必须等于 enroll 时登记的值"). Pinning only on the first
+/// Hello left a hole: a node enrolled on the LAN had no recorded key, so
+/// whoever connected first could pin any key and then pass this very check.
+///
+/// - Key presented, no pin yet → pin it, accept.
+/// - Key presented, pin exists → must match, or the key was swapped.
+/// - No key presented, pin exists → reject (omitting the field must not be
+///   a way around the pin).
+/// - Pin store unavailable → skip (the accept path already disabled tunnels).
+pub(super) fn check_device_pubkey_pin(
+    node_id: &str,
+    device_pubkey: Option<&str>,
+    pins: Option<&crate::adapter::node_tunnel::NodeTunnelPinStore>,
+) -> Result<(), String> {
+    let Some(store) = pins else {
+        return Ok(());
+    };
+    let Some(presented) = device_pubkey.filter(|p| !p.is_empty()) else {
+        return match store.get(node_id) {
+            Some(_) => Err(acowork_core::node_tunnel::proto::REASON_PUBKEY_MISMATCH.into()),
+            None => Ok(()),
+        };
+    };
+    store.tofu_pin(node_id, presented).map(|_| ())
 }
 
 /// Process an enrollment request end-to-end: validate → mint/reuse
@@ -125,14 +174,16 @@ pub(super) async fn process_enroll_message(
     node_owners: Option<crate::startup::ownership::SharedOwnershipStore>,
     auth_enabled: bool,
     default_owner: Option<String>,
+    node_tunnel_pins: Option<Arc<crate::adapter::node_tunnel::NodeTunnelPinStore>>,
 ) {
-    let enrollment_token = match parse_enroll_payload(&payload, &node_id) {
+    let parsed = match parse_enroll_payload(&payload, &node_id) {
         Ok(ok) => ok,
         Err(error) => {
             tracing::warn!(node_id = %node_id, error = %error, "dropping malformed enroll message");
             return;
         }
     };
+    let enrollment_token = parsed.enrollment_token;
 
     // Read-only decision; both guards drop before any await below
     // (std::sync::MutexGuard is not Send, so it cannot cross a
@@ -171,6 +222,32 @@ pub(super) async fn process_enroll_message(
             reuse,
             consume_enrollment_token,
         } => {
+            // ADR-134 §5.2: bind the device key at enrollment — a node that
+            // enrolled over the LAN is pinned before it ever opens a tunnel,
+            // so a later tunnel Hello cannot silently swap the key. Runs only
+            // for an *accepted* enroll: otherwise an unauthorized caller could
+            // squat a node_id's pin before the real machine enrolls. It also
+            // runs before the one-time token is consumed, so a rejected key
+            // does not burn the operator's token.
+            if let Err(reason) = check_device_pubkey_pin(
+                &node_id,
+                parsed.device_pubkey.as_deref(),
+                node_tunnel_pins.as_deref(),
+            ) {
+                tracing::warn!(node_id = %node_id, reason = %reason, "Enrollment rejected (device pubkey)");
+                publish_enroll_result(
+                    &mqtt_client,
+                    NodeEnrollResult {
+                        node_id,
+                        node_token: String::new(),
+                        status: "rejected".to_string(),
+                        message: reason,
+                    },
+                )
+                .await;
+                return;
+            }
+
             // Consume the one-time enrollment token when the decision
             // says so (a pre-issued node token is long-lived and is
             // left untouched). Validation ran under the same mutex
@@ -342,6 +419,7 @@ mod tests {
             protocol_version: 1,
             capabilities: vec![],
             enrollment_token: token.unwrap_or("").to_string(),
+            device_pubkey: String::new(),
         };
         let envelope = DataEnvelope {
             version: 1,
@@ -352,8 +430,9 @@ mod tests {
     #[test]
     fn parse_enroll_payload_enforces_topic_consistency() {
         let payload = enroll_payload("gpu-1", Some("tok-1"));
-        let token = parse_enroll_payload(&payload, "gpu-1").expect("valid enroll parses");
-        assert_eq!(token.as_deref(), Some("tok-1"));
+        let parsed = parse_enroll_payload(&payload, "gpu-1").expect("valid enroll parses");
+        assert_eq!(parsed.enrollment_token.as_deref(), Some("tok-1"));
+        assert!(parsed.device_pubkey.is_none());
 
         // Topic/payload node_id mismatch must be rejected (a node
         // cannot enroll under a peer's node_id via the topic).
@@ -361,8 +440,8 @@ mod tests {
 
         // Empty enrollment token is normalized to None.
         let no_token = enroll_payload("gpu-1", None);
-        let token = parse_enroll_payload(&no_token, "gpu-1").expect("token-less enroll parses");
-        assert!(token.is_none());
+        let parsed = parse_enroll_payload(&no_token, "gpu-1").expect("token-less enroll parses");
+        assert!(parsed.enrollment_token.is_none());
 
         // Non-NodeEnroll envelope payloads are rejected.
         let info = acowork_core::mqtt_proto::NodeInfo {
@@ -387,6 +466,26 @@ mod tests {
             parse_enroll_payload(&prost::Message::encode_to_vec(&envelope), "gpu-1").is_err()
         );
     }
+
+    #[test]
+    fn check_device_pubkey_pin_rejects_mismatch() {
+        let dir = temp_test_dir("enroll-pin");
+        let pins = crate::adapter::node_tunnel::NodeTunnelPinStore::load_or_empty(
+            dir.join("node_tunnel_pins.json"),
+        )
+        .unwrap();
+        pins.tofu_pin("gpu-1", "pinned-key").unwrap();
+        assert!(check_device_pubkey_pin("gpu-1", Some("pinned-key"), Some(&pins)).is_ok());
+        assert!(check_device_pubkey_pin("gpu-1", Some("other-key"), Some(&pins)).is_err());
+        assert!(check_device_pubkey_pin("gpu-1", None, Some(&pins)).is_err());
+        assert!(check_device_pubkey_pin("gpu-2", Some("new-key"), Some(&pins)).is_ok());
+        // §5.2: the enroll-time key becomes the pin, so a later tunnel Hello
+        // (or a second enroll) cannot swap it.
+        assert_eq!(pins.get("gpu-2").as_deref(), Some("new-key"));
+        assert!(check_device_pubkey_pin("gpu-2", Some("swapped"), Some(&pins)).is_err());
+        assert!(check_device_pubkey_pin("gpu-2", None, Some(&pins)).is_err());
+    }
+
     #[test]
     fn decide_enroll_accepts_fresh_node_without_token_when_auth_disabled() {
         let dir = temp_test_dir("decide-fresh");

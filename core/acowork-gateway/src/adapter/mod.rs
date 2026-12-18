@@ -8,4 +8,5 @@ pub mod app;
 pub mod cli;
 pub mod http;
 pub mod mqtt;
+pub mod node_tunnel;
 pub mod relay;

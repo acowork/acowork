@@ -261,28 +261,49 @@ pub async fn start_remote_http_listener(
     // wrap it — MQTT authenticates at CONNECT, inside the bridged
     // protocol. The remote-origin guard is layered last and therefore
     // sees every request, including `/mqtt`.
-    let app = crate::http::routes::build_router(state)
-        .route(
-            "/mqtt",
-            get(move |ws: WebSocketUpgrade| {
-                let target = mqtt_target;
-                async move {
-                    // Echo the `mqtt` WebSocket subprotocol. rumqttc's
-                    // Ws/Wss transports send `Sec-WebSocket-Protocol:
-                    // mqtt` and REJECT the handshake unless the server
-                    // echoes it back (rumqttc `validate_response_headers`
-                    // → SubprotocolHeaderMissing). Axum only selects a
-                    // subprotocol when `.protocols()` is called — without
-                    // this, every rumqttc-based client (the M4 Desktop
-                    // relay path) fails the upgrade. Caught by the M6
-                    // full-path e2e; the M3 e2e used a bare tungstenite
-                    // client without a subprotocol, so it passed either way.
-                    ws.protocols(["mqtt"])
-                        .on_upgrade(move |socket| bridge_mqtt(socket, target))
-                }
-            }),
-        )
-        .layer(axum::middleware::from_fn(remote_origin_guard));
+    let mut app = crate::http::routes::build_router(state.clone()).route(
+        "/mqtt",
+        get(move |ws: WebSocketUpgrade| {
+            let target = mqtt_target;
+            async move {
+                // Echo the `mqtt` WebSocket subprotocol. rumqttc's
+                // Ws/Wss transports send `Sec-WebSocket-Protocol:
+                // mqtt` and REJECT the handshake unless the server
+                // echoes it back (rumqttc `validate_response_headers`
+                // → SubprotocolHeaderMissing). Axum only selects a
+                // subprotocol when `.protocols()` is called — without
+                // this, every rumqttc-based client (the M4 Desktop
+                // relay path) fails the upgrade. Caught by the M6
+                // full-path e2e; the M3 e2e used a bare tungstenite
+                // client without a subprotocol, so it passed either way.
+                ws.protocols(["mqtt"])
+                    .on_upgrade(move |socket| bridge_mqtt(socket, target))
+            }
+        }),
+    );
+    // ADR-134: same post-router mount as the main listener — device-key
+    // handshake only; remote_origin_guard still wraps it (Allow for GET).
+    if let (Some(registry), Some(pins)) = (
+        state.node_tunnel_registry.clone(),
+        state.node_tunnel_pins.clone(),
+    ) {
+        let mqtt_port = {
+            let gw = state.gateway_state.read().await;
+            gw.config
+                .as_ref()
+                .map(|c| c.mqtt.port)
+                .unwrap_or(acowork_core::defaults::GATEWAY_MQTT_PORT)
+        };
+        let accept = crate::adapter::node_tunnel::NodeTunnelAcceptState {
+            registry,
+            pins,
+            enabled: state.node_tunnel_enabled,
+            ip_allowlist: state.ip_allowlist.clone(),
+            mqtt_broker: SocketAddr::from(([127, 0, 0, 1], mqtt_port)),
+        };
+        app = crate::adapter::node_tunnel::mount_node_tunnel_route(app, accept);
+    }
+    let app = app.layer(axum::middleware::from_fn(remote_origin_guard));
 
     tracing::info!(
         http = %addr,

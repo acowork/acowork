@@ -82,6 +82,10 @@ pub struct NodeConfig {
     /// (`--shell <path>`). `None` = detect (`pwsh > Git Bash > powershell >
     /// cmd` on Windows, `$SHELL > bash > sh` on Unix).
     pub shell_program: Option<String>,
+    /// ADR-134: reverse-tunnel URL (`ws://` / `wss://…/node-tunnel`).
+    /// When set, MQTT dials the local tunnel bridge and `--gateway`
+    /// host:port is not used for dialling.
+    pub gateway_tunnel: Option<String>,
 }
 
 impl Default for NodeConfig {
@@ -105,6 +109,7 @@ impl Default for NodeConfig {
             log_file_count: 20,
             shell_enabled: true,
             shell_program: None,
+            gateway_tunnel: None,
         }
     }
 }

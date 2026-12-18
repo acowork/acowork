@@ -229,7 +229,13 @@ export function LspTab() {
     fetchNodes()
       .then((nodes) => {
         if (cancelled) return;
-        setLspNodes(nodes.filter((n) => n.online));
+        // ADR-134: tunnel-mode nodes refuse LSP (503), and an `unavailable`
+        // node is one the Gateway will not dial at all — neither can serve LSP.
+        setLspNodes(
+          nodes.filter(
+            (n) => n.online && n.link_mode !== "tunnel" && n.link_mode !== "unavailable",
+          ),
+        );
       })
       .catch(() => {
         if (!cancelled) setLspNodes([]);

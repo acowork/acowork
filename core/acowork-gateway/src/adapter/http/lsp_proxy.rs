@@ -114,6 +114,21 @@ pub async fn proxy_lsp_relay(
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
     body: axum::body::Bytes,
 ) -> Response {
+    // ADR-134: LSP is disabled over the reverse tunnel (niche; Desktop
+    // LspTab filters tunnel nodes). Answer 503 rather than attempting a
+    // doomed dial of an unreachable advertise_host.
+    if crate::adapter::node_tunnel::tunnel_online(&state.node_tunnel_registry, &node_id) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "LSP is not available over a node reverse tunnel",
+                "node_id": node_id,
+                "code": "lsp_tunnel_disabled",
+            })),
+        )
+            .into_response();
+    }
+
     let target = match resolve_relay_target(&state, &node_id, auth.as_ref()).await {
         Ok(t) => t,
         Err(e) => return e.into(),
@@ -437,5 +452,52 @@ mod tests {
         assert!(matches!(&t, tungstenite::Message::Text(s) if s.as_str() == "hello"));
         let b = map_to_tungstenite(AxumMessage::Binary(vec![1u8, 2, 3].into()));
         assert!(matches!(&b, tungstenite::Message::Binary(v) if v.as_ref() == [1u8, 2, 3]));
+    }
+
+    #[tokio::test]
+    async fn lsp_is_503_when_node_tunnel_online() {
+        use crate::http::auth::HttpAuth;
+        use crate::http::routes::AppState;
+        use crate::adapter::node_tunnel::NodeTunnelRegistry;
+        use acowork_core::relay::driver::spawn_driver;
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use std::sync::Arc;
+        use tokio_util::compat::TokioAsyncReadCompatExt as _;
+        use tower::ServiceExt as _;
+
+        let (a, _b) = tokio::io::duplex(1024);
+        let (handle, _inbound, task) =
+            spawn_driver(a.compat(), yamux::Config::default(), yamux::Mode::Server, 4);
+        let registry = Arc::new(NodeTunnelRegistry::new());
+        let node_id = "tunnel-node-1";
+        let epoch = registry.next_epoch();
+        registry.insert(node_id.to_string(), epoch, handle, vec![task]);
+        assert!(registry.is_online(node_id));
+
+        let mut state = AppState::new(
+            Arc::new(tokio::sync::RwLock::new(
+                crate::startup::state::GatewayState::new("/tmp/acowork-lsp-tunnel-test"),
+            )),
+            Arc::new(HttpAuth::new(false)),
+        );
+        state.node_tunnel_registry = Some(registry);
+
+        let app = lsp_proxy_routes().with_state(state);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/nodes/{node_id}/lsp/rust"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["code"], "lsp_tunnel_disabled");
     }
 }

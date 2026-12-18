@@ -10,5 +10,6 @@
 
 pub mod cli;
 pub mod http;
+pub mod node_tunnel;
 pub mod os_service;
 pub mod mqtt;

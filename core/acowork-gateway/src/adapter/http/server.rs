@@ -171,6 +171,9 @@ pub(crate) async fn start_http_server(
     // ADR-133 / G-001: boot-constructed autostart service shared with MQTT
     // dispatch. `None` keeps `AppState::new`'s instance (tests / MQTT off).
     agent_autostart: Option<std::sync::Arc<dyn crate::service::AgentAutostartService>>,
+    // ADR-134: pin store loaded once in `Gateway::run` and shared with
+    // MQTT enroll. `None` disables tunnel accept (load failure at boot).
+    node_tunnel_pins: Option<std::sync::Arc<crate::adapter::node_tunnel::NodeTunnelPinStore>>,
 ) -> Result<(), GatewayError> {
     if !http_config.enabled {
         tracing::info!("HTTP API disabled by configuration");
@@ -260,6 +263,25 @@ pub(crate) async fn start_http_server(
         pending_installs.clone(),
         enrollment_tokens.clone(),
     ));
+    // ADR-134: Node reverse-tunnel accept side (registry + shared TOFU pins).
+    {
+        let enabled = {
+            let gw = app_state.gateway_state.read().await;
+            gw.config
+                .as_ref()
+                .map(|c| c.node_tunnel.enabled)
+                .unwrap_or(false)
+        };
+        app_state.node_tunnel_pins = node_tunnel_pins;
+        app_state.node_tunnel_registry =
+            Some(std::sync::Arc::new(crate::adapter::node_tunnel::NodeTunnelRegistry::new()));
+        app_state.node_tunnel_enabled = enabled && app_state.node_tunnel_pins.is_some();
+        if app_state.node_tunnel_enabled {
+            tracing::info!("node-tunnel accept enabled at /node-tunnel (ADR-134)");
+        } else if enabled {
+            tracing::warn!("node-tunnel enabled in config but pin store unavailable; accept disabled");
+        }
+    }
     app_state.node_owners = Some(node_owners);
     app_state.agent_owners = Some(agent_owners);
     app_state.enrollment_tokens = Some(enrollment_tokens);
@@ -382,6 +404,32 @@ pub(crate) async fn start_http_server(
             )
         }
         None => app,
+    };
+
+    // ADR-134: Node reverse tunnel — AFTER build_router (no bearer gate),
+    // same mounting pattern as `/mqtt`.
+    let app = match (
+        app_state_for_remote.node_tunnel_registry.clone(),
+        app_state_for_remote.node_tunnel_pins.clone(),
+    ) {
+        (Some(registry), Some(pins)) => {
+            let mqtt_port = {
+                let gw = app_state_for_remote.gateway_state.read().await;
+                gw.config
+                    .as_ref()
+                    .map(|c| c.mqtt.port)
+                    .unwrap_or(acowork_core::defaults::GATEWAY_MQTT_PORT)
+            };
+            let accept = crate::adapter::node_tunnel::NodeTunnelAcceptState {
+                registry,
+                pins,
+                enabled: app_state_for_remote.node_tunnel_enabled,
+                ip_allowlist: app_state_for_remote.ip_allowlist.clone(),
+                mqtt_broker: SocketAddr::from(([127, 0, 0, 1], mqtt_port)),
+            };
+            crate::adapter::node_tunnel::mount_node_tunnel_route(app, accept)
+        }
+        _ => app,
     };
 
     // Design doc 24 §7.2 (M3): remote-origin loopback listener, running

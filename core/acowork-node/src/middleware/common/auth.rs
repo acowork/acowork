@@ -137,6 +137,7 @@ mod tests {
             enrollment: EnrollmentState::Enrolled,
             created_at: chrono::Utc::now(),
             enrolled_at: None,
+            device_seed: None,
         }))
     }
 

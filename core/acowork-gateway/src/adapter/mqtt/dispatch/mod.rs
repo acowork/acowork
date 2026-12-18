@@ -123,6 +123,10 @@ pub struct DispatchContext {
     /// into every dispatch context. `None` in tests that do not exercise
     /// the NodeReady autostart path.
     pub agent_autostart: Option<Arc<dyn crate::service::AgentAutostartService>>,
+    /// ADR-134: TOFU pin table for reverse-tunnel device pubkeys. When
+    /// `NodeEnroll.device_pubkey` is present, enroll cross-checks it here
+    /// so a post-TOFU key swap cannot mint a node token.
+    pub node_tunnel_pins: Option<std::sync::Arc<crate::adapter::node_tunnel::NodeTunnelPinStore>>,
 }
 
 impl Default for DispatchContext {
@@ -149,6 +153,7 @@ impl Default for DispatchContext {
             node_replay_guard: Arc::new(NodeReplayGuard::default()),
             node_boot_ledger: Arc::new(NodeBootLedger::default()),
             agent_autostart: None,
+            node_tunnel_pins: None,
         }
     }
 }
@@ -563,6 +568,7 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         let node_store = ctx.node_tokens.clone();
         let node_owners_store = ctx.node_owners.clone();
         let default_owner = ctx.default_owner.clone();
+        let node_tunnel_pins = ctx.node_tunnel_pins.clone();
         // `auth_enabled` is a Copy bool — hoist it out of the context
         // before the `'static` spawn so the task does not borrow `ctx`.
         let auth_enabled = ctx.auth_enabled;
@@ -578,6 +584,7 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                 node_owners_store,
                 auth_enabled,
                 default_owner,
+                node_tunnel_pins,
             )
             .await;
         });
@@ -1429,6 +1436,7 @@ mod tests {
             protocol_version: 1,
             capabilities: vec![],
             enrollment_token: token.unwrap_or("").to_string(),
+            device_pubkey: String::new(),
         };
         let envelope = DataEnvelope {
             version: 1,
@@ -1860,6 +1868,7 @@ mod tests {
             Some(owners.clone()),
             true,
             Some("admin-1".to_string()),
+            None,
         )
         .await;
         let rec = owners.lock().unwrap().get("gpu-9").cloned();
@@ -1900,6 +1909,7 @@ mod tests {
             Some(owners.clone()),
             false,
             Some("admin-1".to_string()),
+            None,
         )
         .await;
         let rec = owners.lock().unwrap().get("phone-3").cloned();

@@ -322,7 +322,8 @@ use crate::adapter::http::state::{NodeHttpState};
                 enrollment: EnrollmentState::Enrolled,
                 created_at: chrono::Utc::now(),
                 enrolled_at: None,
-            })),
+                device_seed: None,
+        })),
             // Not under test here: an empty registry and a relay handle that
             // does not point at a live relay.
             lsp: crate::middleware::domain::lsp_registry::for_tests(std::path::Path::new("."), None),
