@@ -1,0 +1,203 @@
+# ADR-134: A Reverse Tunnel for the External Node's Data Plane
+
+**Status**: Accepted (2026-12-18; Proposed 2026-12-16; 2026-12-17 review revision + compliance boundary; 2026-12-18 settled first-connect trust / control protocol / mounting / CLI)
+**Date**: 2026-12-16
+**Decider**: admin (task `t-9f821074`)
+**Prerequisites**:
+- [ADR-055](./ADR-055-remote-runtime-node-topology.md) (remote Node topology — the Gateway → Node `:19900` reverse proxy is today's only data path)
+- [ADR-088](./ADR-088-cloud-hub-application-layer-remote-access.md) / design 24 (the relay is a self-hosted BYO tier, protocol frozen at `proto=1`)
+- [ADR-009](./ADR-009-gateway-workspace-isolation.md) (Gateway boundary; it MUST NOT read `install_path` directly)
+- [ADR-034](./ADR-034-mqtt-http-boundary.md) (one semantic, one transport)
+- [ADR-130](./ADR-130-device-node-remote-shell.md) (shell is explicitly allowed over the relay path)
+
+## 1. Problem
+
+The Gateway → Node reverse proxy (`Node :19900`: `/agents/{id}/*`, workspace file read/write, shell WS) runs in the
+"Gateway dials the Node" direction, while an external Node only has outbound connectivity — so the proxy always fails:
+an external device can be a client but not a node. The control plane is blocked too: the relay's remote listener
+accepts only `user:{name}:desktop|mobile:{id}` on its strict MQTT auth (`broker.rs` `check_remote_connect_auth`); `node:*` is rejected.
+
+## 2. Decision
+
+**The data plane rides a reverse tunnel**: the Node dials outbound WS (WSS through the relay, TLS terminated at the relay
+edge; plain `ws://` to the main listener when co-located / on the LAN) — **no new port**. It runs yamux over that tunnel;
+stream direction is decided by the **first-byte stream tag** (§5.1): the Gateway opens streams for HTTP, the Node opens
+streams for MQTT, and each side `copy_bidirectional`s the stream to its own endpoint (HTTP → Node `127.0.0.1:19900`;
+MQTT → the Gateway's main broker). MQTT control traffic rides the same tunnel.
+
+| Point | Decision | Rationale |
+|---|---|---|
+| Transport | Reverse tunnel (yamux over WS/WSS) | Reuses `acowork-core::relay::{driver,ws_stream}`; the relay is a pure byte pipe (`core/acowork-relay/src/entry.rs`) — **zero change** |
+| Reverse proxy | Kept; still the main path | The tunnel is how the Gateway *reaches* the Node, not a replacement; covers the whole `:19900` surface |
+| Auth | Ed25519 device key, challenge-response | `auth_enabled` defaults to false; MQTT is plaintext; relay mode A is plaintext → node_token is not enough |
+| LSP | Disabled in tunnel mode (503) | Niche; its only cross-network consumer is Desktop `LspTab` |
+| shell | Kept | ADR-130 §3.3 already allows the relay path; the 20s heartbeat exists |
+| Routing | Decided **per node**, never by Gateway startup mode | The Gateway has no LAN/WAN switch |
+| Topology | **No relay by default**: the Node dials WSS straight to the Gateway's public entry; **the Gateway behind NAT has only one option — the customer's self-hosted (BYO) in-country relay**, no other fallback | Running a public relay = providing tunnelling/interconnect access, a licensed telecom service |
+
+## 3. Topology
+
+```mermaid
+flowchart LR
+  D["Desktop"] -->|"HTTP / WS"| G["Gateway :19876 main listener"]
+  G -->|"local: reqwest"| N1["Node :19900 (same host / LAN)"]
+  G -->|"tunnel: yamux stream"| N2["Node (external)"]
+  N2 -->|"loopback"| R2["Runtime"]
+  N2 -.->|"outbound WSS /node-tunnel"| RL["relay device domain"]
+  RL -.->|"byte pipe -> :19877"| G
+```
+
+## 4. Routing contract (the Gateway decides alone; fixed at request start, never drifts)
+
+| Order | Condition | `link_mode` |
+|---|---|---|
+| 1 | `NodeRegistry::is_local_node(node_id)` (this machine's anchor, `node_registry.rs`) | `local` |
+| 2 | that node is online in the tunnel registry | `tunnel` |
+| 3 | otherwise | `direct` |
+
+**MUST NOT** treat "`http_endpoint` is loopback" as local: `advertise_host` defaults to `127.0.0.1`
+(`acowork-node` `model/config.rs`), so an external node that never changed it is misclassified as local and the
+Gateway calls `:19900` on its own machine (hitting the local node). `/api/nodes` gains `link_mode`; Desktop
+`LspTab` filters out `tunnel` nodes. When the tunnel is unreachable and the node is neither local nor direct,
+`/api/nodes` **MUST** give a readable reason (no relay / tunnel not established) and MUST NOT time out silently.
+
+## 5. Contract and touch points
+
+### 5.1 Control protocol (**new module; MUST NOT be stuffed into relay `ControlFrame`**)
+
+- Lives in `acowork-core::node_tunnel` (sibling of `relay`). **Reuse only**
+  `relay::{driver, ws_stream, PIPE_IDLE_TIMEOUT, TEARDOWN_GRACE, STREAM_TAG_HTTP, STREAM_TAG_MQTT}`;
+  **MUST NOT** reuse `relay::proto::ControlFrame` / `PROOF_PREFIX`.
+- Stream 0 is the control stream (ndjson): `Hello{node_id,pubkey,proto_version,caps}` → `Challenge{nonce}` →
+  `Proof{sig}` → `Ok|Rejected`; then `Ping`/`Pong` **MUST be < 60s** (`PIPE_IDLE_TIMEOUT`).
+- Domain-separation prefix: `acowork-node-tunnel-proof:` (**not** `acowork-relay-proof:`), so a signature cannot
+  be replayed across protocols.
+- Data-stream direction is decided by the **first-byte stream tag**; there is no "only the Gateway opens streams"
+  rule:
+  - Stream 0 (no tag) is the control stream, **opened by the Node** → Gateway handshake + Ping.
+  - `STREAM_TAG_HTTP 0x01`: **Gateway-opened** → the Node `copy_bidirectional`s it to `127.0.0.1:19900`. The tunnel is a
+    byte pipe and HTTP/1.1 belongs to a hyper client (chunked / keep-alive / `HEAD` / `204` / `304` / trailers);
+    the Gateway keeps a per-session keep-alive pool (one pooled connection = one yamux stream + one HTTP connection),
+    so a request no longer pays the three round trips of stream open + TCP connect + HTTP handshake.
+  - `STREAM_TAG_MQTT 0x02`: **Node-opened** → the Gateway bridges it to the main broker
+    (`127.0.0.1:{mqtt_port}`, **not** the remote strict listener). The Node opens one stream per local MQTT TCP
+    connection, including reconnects, so the Gateway never has to guess whether another stream is needed.
+  - A Node-opened `STREAM_TAG_HTTP` stream is refused and closed immediately (that direction allows MQTT only);
+    at most 8 concurrent MQTT bridges per tunnel.
+- Tunnel lifecycle: at most one tunnel per node (newest wins, old closes immediately); "online" = a Pong within 60s;
+  reconnect backs off exponentially (60s cap); `link_mode` and node-online share one source.
+
+### 5.2 First-connect trust chain (settled)
+
+An external Node **MAY enroll outbound-only**. Order is fixed:
+
+1. Node generates and persists a device key (`identity.json` gains fields; the private key never leaves the machine).
+2. Node dials `/node-tunnel` and sends `Hello{node_id,pubkey,…}`.
+3. Gateway: **if that `node_id` is already pinned → pubkey MUST match, else `Rejected`**; **if unpinned → TOFU-write
+   the pin table** (same TOFU shape as design 24 for Gateway↔relay), then send `Challenge`.
+4. Valid `Proof` → `Ok`; Gateway marks the node tunnel-online.
+5. Node starts a loopback MQTT bridge; the MQTT client dials that bridge; enroll rides
+   `STREAM_TAG_MQTT` into the **main** broker (not the remote strict listener — `check_remote_connect_auth` needs
+   no loosening).
+6. `NodeEnroll` gains optional `device_pubkey`; the pin table is the single source of truth: **already pinned →
+   must match** (mismatch, or a missing pubkey, fails the enroll — stops a post-TOFU key swap); **not pinned → the
+   presented `device_pubkey` is written into the pin table**, so a LAN enrollment pins the key before any tunnel
+   Hello arrives. The check runs only for an **accepted** enroll and before the one-time token is consumed, so an
+   unauthorized caller cannot squat a `node_id`'s pin and a rejected key does not burn the operator's token.
+
+Already enrolled on the LAN, later switched to tunnel: Hello's pubkey MUST equal the enrolled pin; otherwise
+Rejected until ops clear the pin / re-enroll.
+
+P1 does **TOFU binding only**; key rotation (mirror relay `RotateKey` semantics under the node-tunnel prefix) is P2.
+
+### 5.3 `/node-tunnel` mounting and auth (aligned with `/mqtt`)
+
+- **One route, two mounts**: main listener `:19876` and remote listener `127.0.0.1:{relay.remote_http_port}`.
+- **Mounted after `build_router`** (identical to `/mqtt` — see `server.rs` LAN MQTT bridge / `remote_listener.rs`):
+  **outside** the HTTP bearer / permission / admin layers. Device auth completes only on the control-stream handshake.
+- **No** user JWT, **no** `X-ACowork-Node-Token` (the remote surface already rejects that header). No other remote-listener
+  path is opened to `node:*`.
+- When the main listener's outermost peer-IP allowlist would be skipped because the route sits outside the layer stack,
+  the handler re-checks the allowlist (same pattern as `lan_mqtt_bridge`).
+
+### 5.4 CLI (settled)
+
+| Flag | Meaning |
+|---|---|
+| `--gateway host:port` | **Unchanged**: MQTT broker address (LAN / direct). Still parsed by `split_gateway` (`adapter/cli.rs`). |
+| `--gateway-tunnel <ws\|wss URL>` | **Sole tunnel opt-in**. When set: MQTT dials **only** the Node-local bridge; `--gateway`'s host:port is **not** used for dialling (may remain for display/logs, or be omitted with the tunnel URL host used as the display name). |
+
+Do **not** overload `--gateway` with `wss://` — that would fork the existing `host:port` contract. In tunnel mode
+`--gateway-http` does not participate in data-plane reachability (the Gateway hits `:19900` through the tunnel).
+
+### 5.5 Other touch points
+
+- **Prerequisites (inside P1)**: `NodeIdentity` gains a persisted device-key field; `NodeEnroll` (`mqtt_payload.proto`)
+  gains optional `device_pubkey`.
+- **Change surface**: Gateway `proxy.rs` / `shell_proxy.rs` (tunnel over yamux) / `lsp_proxy.rs` (tunnel → 503; optional defence in depth:
+  the Node tunnel endpoint also rejects `/lsp/*`, `/relay/*`). **Runtime and the Node reverse-proxy router do not change**;
+  Desktop sees no breaking change: `link_mode` gains `unavailable` and `LspTab` filters both `tunnel` and
+  `unavailable`.
+- Config on both sides: `node_tunnel.enabled` (Gateway refuses the handshake / Node does not dial).
+  Gateway defaults to **false** — `/node-tunnel` sits outside the bearer gate, so enabling it must be a deliberate
+  decision; turning it off is the rollback. Node still dials only when `--gateway-tunnel` is set (which accepts
+  `ws://` / `wss://` only — anything else is a startup error).
+- **Handshake hardening**: the control stream, `Hello` and `Proof` each carry a 10s deadline, and at most 64
+  tunnels are accepted concurrently (503 beyond that) — the route is outside the bearer gate, so an unauthenticated
+  peer must not be able to hold a yamux driver and its tasks open by never sending a frame.
+- **Session epochs**: `NodeTunnelRegistry` hands out a monotonic epoch per tunnel; `touch` / `remove_if_current`
+  must match it, so a stale control loop cannot tear down a newer session.
+- **HTTP over the tunnel**: request bodies stay fully buffered (callers hand us `&[u8]`), response bodies **stream**;
+  `RESPONSE_HEADER_TIMEOUT` 30s, `CONNECT_TIMEOUT` 5s, 32 concurrent requests per node (the backpressure valve),
+  idle connections dropped after 30s.
+- **The pin table lives in the model layer** (`model/node_tunnel_pins.rs`): check + persist + in-memory publish
+  happen under one lock, persist first, publish second.
+
+## 6. Rejected
+
+| Option | Why rejected |
+|---|---|
+| HTTP-over-MQTT | ~90 handlers would need two paths; violates ADR-034 (one semantic, one transport); flow control, chunking and dedup rebuilt on pub/sub; the MQTT packet ceiling (10 MiB) and 1 MiB in-flight window stall large files |
+| Port mapping / Tailscale | Exposes `:19900`; fallback only |
+| WebRTC / QUIC P2P | Already a non-goal in design 24 §1.3 |
+| Move everything to MQTT events and delete the proxy | Huge change, breaks existing contracts, and ADR-009 forbids the Gateway reading `install_path` |
+| Reuse `relay::ControlFrame` for the Node handshake | Roles are reversed and the PROOF prefix would cross protocols; a new module costs less than the confusion |
+
+## 7. Phases and rollback
+
+- **P0 spike (no production change)**: reuse / extend the `relay_full_path_e2e` harness to prove byte transparency —
+  64 MiB upload, 2 MiB chunks, shell WS idle for 5 minutes. Rollback = none needed.
+- **P1**: device key + `--gateway-tunnel` + tunnel + per-node routing + `link_mode`; `node_tunnel.enabled` on both sides.
+  **P1 ships both forms**: A direct and B BYO relay; **the platform hosts no relay**. Rollback = switch it off, behaviour equals today.
+- **P1 acceptance**: one WAN-mode case (node outbound only, no inbound port) covering the `/agents` list, workspace file
+  read/write and shell WS.
+- **P2**: direct↔tunnel failover, `Body::from_stream` streaming, per-node metrics, device-key rotation.
+- Mixed versions are safe: an old Node has no tunnel → today's behaviour; a new Node meeting an old Gateway → handshake
+  404 → backoff reconnect, harmless.
+
+## 8. Risks and open questions
+
+- **R1** The relay's per-connection rate limiting assumes short-lived clients (design 24 §5.5); a long-lived tunnel must
+  be confirmed not to trip it (hit a BYO relay with a long-lived connection during P1 acceptance).
+- **R2** One TCP, one yamux: a large file transfer blocks the same node's shell keystrokes (head-of-line), accepted for
+  v1, measured in P2.
+- **R3** Full buffering + 64 MiB: WAN latency is visible.
+- **OQ1** Whether to fall back to `direct` when the tunnel is down (decided in P2; P1 = no fallback, the request fails
+  and `/api/nodes` states the reason).
+
+## 9. Compliance boundary (mainland China)
+
+| Form | Operated by | Verdict | Basis |
+|---|---|---|---|
+| A direct (**P1 main line**) | the Gateway's own public entry (registered domain + TLS 443) | **Compliant**: an ordinary client/server connection, no third-party relay, no tunnelling | — |
+| B BYO relay | the customer's own in-country ECS (`acowork-relay` is already the BYO tier, never bundled into Desktop builds) | **Compliant** provided: in-country ECS + ICP registration + **self-use** (no access/interconnect service offered to others) | [`docs/runbooks/relay-selfhost-cn-deploy.md`](../../runbooks/relay-selfhost-cn-deploy.md) §0.1/§0.3: self-built self-use is not a telecom business and needs no value-added telecom licence; ICP registration is required |
+| C platform-operated public relay | ACowork | **Not done**: offering tunnelling/interconnect access is a telecom business requiring a value-added telecom licence | product red line |
+| D offshore relay | — | **Not done**: cross-border data + a domain that cannot be registered | data-export compliance |
+
+Further red lines: standard TLS 443 + WebSocket only, no protocol obfuscation; the relay stays a pure byte pipe (no HTTP
+parsing) and persists no content; connection metadata logs are retained ≥ 6 months per the Cybersecurity Law, owned by
+whoever operates the relay (the customer).
+
+**Form coverage matrix (settled)**: Gateway publicly reachable → A; **Gateway behind NAT → B only** (customer-built
+in-country relay), no third fallback; neither available → an external Node is **not supported**, LAN nodes keep using
+`direct`. In that case `/api/nodes` MUST give a readable reason (no relay / tunnel not established) and MUST NOT fail silently.

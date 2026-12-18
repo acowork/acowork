@@ -1,0 +1,149 @@
+# ADR-134：外网 Node 的数据面反向隧道
+
+**状态**：Accepted（2026-12-18；2026-12-16 Proposed；2026-12-17 评审修订 + 合规边界；2026-12-18 收口首连信任 / 控制协议 / 挂载 / CLI）
+**日期**：2026-12-16
+**决策者**：admin（任务 `t-9f821074`）
+**前置**：
+- [ADR-055](./ADR-055-remote-runtime-node-topology.md)（远程 Node 拓扑 —— Gateway → Node `:19900` 反代是今天的唯一数据通路）
+- [ADR-088](./ADR-088-cloud-hub-application-layer-remote-access.md) / 设计 24（relay 定位为自托管 BYO 档，协议冻结在 `proto=1`）
+- [ADR-009](./ADR-009-gateway-workspace-isolation.md)（Gateway 边界，不得直读 `install_path`）
+- [ADR-034](./ADR-034-mqtt-http-boundary.md)（同一语义只用一条传输）
+- [ADR-130](./ADR-130-device-node-remote-shell.md)（shell 显式允许走 relay 路径）
+
+## 1. 问题
+
+Gateway → Node 的反向代理（`Node :19900`：`/agents/{id}/*`、工作区文件读写、shell WS）方向是「Gateway 主动连 Node」，
+外网 Node 只有出站连通，反代必然失败：外网设备只能做客户端、不能做 node 节点。
+控制面同样受阻：relay 远程 listener 的严格 MQTT 鉴权只接受 `user:{name}:desktop|mobile:{id}`（`broker.rs` `check_remote_connect_auth`），`node:*` 被拒。
+
+## 2. 决策
+
+**数据面走反向隧道**：Node 主动出站 WS（经 relay 时为 WSS，TLS 终止在 relay 边缘；同机/内网直连是主 listener 的 `ws://`），**零新端口**；
+隧道上跑 yamux，流的方向由**流首字节 tag** 决定（见 §5.1）：Gateway 为 HTTP 开流，Node 为 MQTT 开流，两侧各自把流
+`copy_bidirectional` 到对端（HTTP → Node `127.0.0.1:19900`；MQTT → Gateway 主 broker）。控制面 MQTT 同隧道承载。
+
+| 决策点 | 结论 | 理由 |
+|---|---|---|
+| 传输 | 反向隧道（yamux over WS/WSS） | 复用 `acowork-core::relay::{driver,ws_stream}`；relay 是纯字节管道（`core/acowork-relay/src/entry.rs`），**零改动** |
+| 反代 | 保留，仍是主路径 | 隧道只是「Gateway 抵达 Node 的传输」，不是替代；覆盖 `:19900` 全部表面 |
+| 鉴权 | Ed25519 设备密钥挑战-应答 | `auth_enabled` 默认 false；MQTT 明文；relay 模式 A 可见明文 → node_token 不够 |
+| LSP | 隧道模式禁用（503） | 小众；唯一跨网消费者是 Desktop `LspTab` |
+| shell | 保留 | ADR-130 §3.3 已放行 relay 路径；20s 心跳已存在 |
+| 选路 | 按**节点**判定，不看 Gateway 启动模式 | Gateway 无 LAN/WAN 开关 |
+| 拓扑 | **无中转优先**：Node 出站 WSS 直连 Gateway 的公网入口；**Gateway 在 NAT 后 → 只有客户自建（BYO）境内 relay 一条路，无其他兜底** | 平台运营公共 relay = 提供内网穿透/组网接入，属经营电信业务 |
+
+## 3. 拓扑
+
+```mermaid
+flowchart LR
+  D["Desktop"] -->|"HTTP / WS"| G["Gateway :19876 主 listener"]
+  G -->|"local: reqwest"| N1["Node :19900（本机/内网）"]
+  G -->|"tunnel: yamux 流"| N2["Node（外网）"]
+  N2 -->|"loopback"| R2["Runtime"]
+  N2 -.->|"出站 WSS /node-tunnel"| RL["relay 设备域"]
+  RL -.->|"字节管道 → :19877"| G
+```
+
+## 4. 选路契约（Gateway 单方裁决，请求起始定死、不漂移）
+
+| 序 | 条件 | `link_mode` |
+|---|---|---|
+| 1 | `NodeRegistry::is_local_node(node_id)`（本机锚点，`node_registry.rs`） | `local` |
+| 2 | 隧道注册表中该 node 在线 | `tunnel` |
+| 3 | 其余 | `direct` |
+
+**不得**用「`http_endpoint` 是 loopback」判 local：`advertise_host` 默认 `127.0.0.1`（`acowork-node` `model/config.rs`），外网 node 未改配置时会被误判为 local，Gateway 转而去打自己机器的 `:19900`（打到本机 node）。
+`/api/nodes` 新增 `link_mode`（`local` / `tunnel` / `direct` / `unavailable`）与 `link_reason`；Desktop `LspTab` 过滤 `tunnel` 与 `unavailable`。隧道不可达且非 local/direct 时，`link_mode = unavailable` 且 **必须**给出可读原因（`tunnel not established` / `tunnel disabled on this Gateway`），不得静默超时。
+
+## 5. 契约与落点
+
+### 5.1 控制协议（**新模块，禁止塞进 relay `ControlFrame`**）
+
+- 落点：`acowork-core::node_tunnel`（与 `relay` 并列）。**只复用** `relay::{driver, ws_stream, PIPE_IDLE_TIMEOUT, TEARDOWN_GRACE, STREAM_TAG_HTTP, STREAM_TAG_MQTT}`；**不得**复用 `relay::proto::ControlFrame` / `PROOF_PREFIX`。
+- 流 0 = 控制流（ndjson）：`Hello{node_id,pubkey,proto_version,caps}` → `Challenge{nonce}` → `Proof{sig}` → `Ok|Rejected`；其后 `Ping`/`Pong` **必须 < 60s**（`PIPE_IDLE_TIMEOUT`）。
+- 签名域分离前缀：`acowork-node-tunnel-proof:`（**不是** `acowork-relay-proof:`），防止跨协议签名复用。
+- 数据流方向由**流首字节 tag** 决定，不再有「只有 Gateway 能开流」的约束：
+  - 流 0（无 tag）= 控制流，**Node 开** → Gateway 握手 + Ping。
+  - `STREAM_TAG_HTTP 0x01`：**Gateway 开** → Node `copy_bidirectional` 到 `127.0.0.1:19900`。隧道只是字节管道，HTTP/1.1 由 hyper 客户端负责（chunked / keep-alive / `HEAD` / `204` / `304` / trailers）；Gateway 按会话持有 keep-alive 连接池（一条池化连接 = 一条 yamux 流 + 一条 HTTP 连接），一份请求不再付「开流 + 建连 + 握手」三个 RTT。
+  - `STREAM_TAG_MQTT 0x02`：**Node 开** → Gateway 桥接到主 broker（`127.0.0.1:{mqtt_port}`，**不经** remote strict listener）。Node 每建立一条本地 MQTT TCP 连接（含重连）就开一条流，Gateway 无需猜「还要不要再开一条」。
+  - Gateway 拒绝 Node 开的 `STREAM_TAG_HTTP` 流并立即 close（该方向只允许 MQTT）；单隧道并发 MQTT 桥接上限 8，超出即拒绝。
+- 隧道生命周期：同一 node 至多一条（新的胜出、旧的立即关闭）；「在线」= 控制流最近一次 Pong 在 60s 内；断线指数退避重连（上限 60s）；`link_mode` 与 node online 同源。
+
+### 5.2 首连信任链（已定案）
+
+外网 Node **允许纯出站首次 enroll**，顺序固定：
+
+1. Node 本地生成并落盘设备密钥（`identity.json` 增字段；私钥不出机）。
+2. Node 拨 `/node-tunnel`，发 `Hello{node_id,pubkey,…}`。
+3. Gateway：**已 pin 过该 `node_id` 的 pubkey → 必须匹配，否则 `Rejected`**；**未 pin → TOFU 写入 pin 表**（同设计 24 对 Gateway↔relay 的 TOFU），再发 `Challenge`。
+4. `Proof` 通过 → `Ok`；Gateway 把该 node 标为隧道在线。
+5. Node 起 loopback MQTT 桥；MQTT 客户端连本地桥，enroll 帧经隧道 `STREAM_TAG_MQTT` 进主 broker（**不经** remote strict listener，**不必**放宽 `check_remote_connect_auth`）。
+6. `NodeEnroll` 增可选 `device_pubkey`；Gateway 把 pin 表当唯一事实：**已 pin → 必须匹配**（不匹配或未带 pubkey → enroll 失败，防 TOFU 后偷换钥）；**未 pin → 以该 `device_pubkey` 写入 pin**（LAN 侧 enroll 也立刻钉钥，隧道 Hello 随后无法换钥）。该检查只在 enroll **被接受**之后、一次性 token 被消费之前执行 —— 未授权调用者不能抢注某个 `node_id` 的 pin，被拒的密钥也不会烧掉运营的 token。
+
+LAN 上已 enroll、后改走隧道：Hello 的 pubkey 必须等于 enroll 时登记的值；否则 Rejected，需运营侧清 pin / 重 enroll。
+
+P1 **只做 TOFU 绑定**；密钥轮换（镜像 relay 的 `RotateKey` 语义、但用 node-tunnel 前缀）留 P2。
+
+### 5.3 `/node-tunnel` 挂载与鉴权（对齐 `/mqtt`）
+
+- **一条路由、两处挂载**：主 listener `:19876` 与远程 listener `127.0.0.1:{relay.remote_http_port}`。
+- **挂在 `build_router` 之后**（与 `/mqtt` 完全同构，见 `server.rs` LAN MQTT bridge / `remote_listener.rs`）：**不经过** HTTP bearer / permission / admin 层。设备鉴权只在控制流握手完成。
+- **禁止**用户 JWT、**禁止** `X-ACowork-Node-Token`（remote 面本就拒该头）。远程 listener 其余路径**不放开** `node:*`。
+- 主 listener 上仍受最外层 peer-IP allowlist 约束时：handler 内再检一次 allowlist（同 `lan_mqtt_bridge`），避免「路由在 layer 外」漏检。
+
+### 5.4 CLI（已定案，二选一收口）
+
+| 参数 | 语义 |
+|---|---|
+| `--gateway host:port` | **不变**：MQTT broker 地址（LAN / direct）。解析仍走 `split_gateway`（`adapter/cli.rs`）。 |
+| `--gateway-tunnel <ws\|wss URL>` | **隧道唯一开关**。出现即隧道模式：MQTT **只**连 Node 本地桥；`--gateway` 的 host:port **不再用于拨号**（仍可写，供展示/日志，或省略时用 tunnel URL 的 host 作展示名）。 |
+
+不把 `wss://` 塞进 `--gateway`，避免与现有 `host:port` 合约分叉。`--gateway-http` 在隧道模式下不参与数据面抵达（Gateway 经隧道打 `:19900`）。
+
+### 5.5 其余落点
+
+- **前置项（P1 内）**：`NodeIdentity` 加设备密钥字段落盘；`NodeEnroll`（`mqtt_payload.proto`）加可选 `device_pubkey`。
+- **改动收敛**：Gateway `proxy.rs` / `shell_proxy.rs`（tunnel 走 yamux）/ `lsp_proxy.rs`（tunnel → 503；可选纵深：Node 隧道落点拒 `/lsp/*`、`/relay/*`）。**Runtime、Node 反代 router 不动**；Desktop 无破坏性变更：`link_mode` 联合类型增加 `unavailable`，`LspTab` 同时过滤 `tunnel` 与 `unavailable`。
+- 两侧配置：`node_tunnel.enabled`（Gateway 拒绝握手 / Node 不拨号）。Gateway **默认 false** —— `/node-tunnel` 挂在 bearer 门禁之外，开它必须是一次显式决定；关掉即回到今天的行为。Node 侧仍以 `--gateway-tunnel` 为拨号开关（只接受 `ws://` / `wss://`，非法值启动即报错）。
+- **握手硬化**：控制流、`Hello`、`Proof` 各步都有 10s 超时；并发隧道上限 64（超出 503）—— 路由在 bearer 之外，不能让未鉴权对端靠「不发帧」长期占用 yamux driver 与任务。
+- **会话世代**：`NodeTunnelRegistry` 为每条隧道分配单调 epoch，`touch` / `remove_if_current` 必须 epoch 匹配，旧控制循环不能摘掉新会话。
+- **HTTP over tunnel**：请求体仍全缓冲（调用方给的是 `&[u8]`），响应体**流式**；`RESPONSE_HEADER_TIMEOUT` 30s、`CONNECT_TIMEOUT` 5s、每节点并发 32（背压阀）、空闲连接 30s 后丢弃。
+- **pin 表归 model 层**（`model/node_tunnel_pins.rs`）：检查 + 落盘 + 内存发布在同一把锁下，先落盘后发布。
+
+## 6. 被否决
+
+| 方案 | 否决理由 |
+|---|---|
+| HTTP-over-MQTT | ~90 个 handler 要双路径；违反 ADR-034「同一语义一条传输」；pub/sub 上重造流控/分片/去重；MQTT 包上限 10 MiB、in-flight 1 MiB 卡死大文件 |
+| 端口映射 / Tailscale | 暴露 `:19900`；仅作兜底 |
+| WebRTC / QUIC P2P | 设计 24 §1.3 已列非目标 |
+| 全改 MQTT 事件、消灭反代 | 改动极大、破坏既有契约，且 ADR-009 禁止 Gateway 直读 `install_path` |
+| 复用 `relay::ControlFrame` 做 Node 握手 | 角色相反、PROOF 前缀会串协议；维护成本高于新模块 |
+
+## 7. 分期与回滚
+
+- **P0 spike（零生产改动）**：复用 / 旁路 `relay_full_path_e2e` harness 验字节透明——64 MiB 上传、2 MiB 分片、shell WS 空闲 5 分钟。回滚 = 无。
+- **P1**：设备密钥 + `--gateway-tunnel` + 隧道 + 每节点选路 + `link_mode`；两侧 `node_tunnel.enabled`。**同时交付** A 直连与 B BYO relay；**平台不托管 relay**。回滚 = 关开关，行为等同今天。
+- **P1 验收**：增一条 WAN 模式用例（node 只出站、无入向端口），覆盖 `/agents` 列表、工作区文件读写、shell WS。
+- **P2**：direct↔tunnel 故障切换、`Body::from_stream` 流式化、按 node 指标、设备密钥轮换。
+- 混版安全：老 Node 无隧道 → 保持今天；新 Node 遇老 Gateway → 握手 404 → 退避重连，无害。
+
+## 8. 风险与开放问题
+
+- **R1** relay 连接级限流按短连接客户端设计（设计 24 §5.5），常开隧道需确认不被误伤（P1 验收时对着 BYO relay 打一次长连接）。
+- **R2** 单 TCP 单 yamux：大文件传输阻塞同节点 shell 键击（HoL），v1 接受，P2 观测。
+- **R3** 全缓冲 + 64 MiB：WAN 延迟明显。
+- **OQ1** 隧道离线时是否允许回退 `direct`（P2 决定；P1 = 不回退，请求失败并在 `/api/nodes` 标明原因）。
+
+## 9. 合规边界（中国大陆）
+
+| 形态 | 谁运营 | 结论 | 依据 |
+|---|---|---|---|
+| A 直连（**P1 主线**） | Gateway 自己的公网入口（已备案域名 + TLS 443） | **合规**：普通 C/S 连接，无第三方中转、无穿透 | — |
+| B BYO relay | 客户自建的境内 ECS（`acowork-relay` 本就是 BYO 档，不进 Desktop 构建） | **合规**，前提：境内 ECS + ICP 备案 + **自用**（不向他人提供接入/组网） | [`docs/runbooks/relay-selfhost-cn-deploy.md`](../../runbooks/relay-selfhost-cn-deploy.md) §0.1/§0.3：「自用自建不构成经营电信业务，不需要增值电信业务经营许可证（牌照）」；备案必需 |
+| C 平台自营公共 relay | ACowork | **不做**：对外提供内网穿透/组网接入属经营电信业务，需增值电信业务经营许可证 | 产品红线 |
+| D 境外 relay | — | **不做**：跨境数据 + 域名无法备案 | 出境合规 |
+
+其余红线：只用标准 TLS 443 + WebSocket，不做协议混淆；relay 保持纯字节管道（不解析 HTTP）、不落盘内容；连接元数据日志按网安法留存 ≥ 6 个月，由 relay 运营方（即客户）负责。
+
+**形态覆盖矩阵（已定案）**：Gateway 公网可达 → A；**Gateway 在 NAT 后 → 只有 B**（客户自建境内 relay），不提供第三种兜底；两者都不具备 → 外网 Node **不支持**，LAN 内 node 照旧 `direct`。此情形 `/api/nodes` 必须给出可读原因（无 relay / 隧道未建立），不能静默超时。

@@ -6,7 +6,7 @@
 > these files are translations maintained alongside it. When the two disagree, the Chinese
 > document governs.
 
-**Coverage**: 120 / 120 documents translated.
+**Coverage**: 126 / 126 documents translated.
 
 Numbering notes: `037` is unused; `132` was merged into `133` and its number retired; `061` and `062` each have two files (a decision and its
 companion report), so the count exceeds the number of unique ADR numbers.
@@ -45,6 +45,8 @@ ADRs are not a sequence to be read front to back. Suggested entry points:
 | Who may open an interactive shell on a device's node, and why the relay path is deliberately left open | [ADR-130](./ADR-130-device-node-remote-shell.md) |
 | How compaction keeps a contiguous tail instead of scattered fragments, and why the summary request replays the real one | [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) |
 | How Runtime and Gateway layers match Node (`adapter` / `service` / `middleware` / `model`) | [ADR-133](./ADR-133-runtime-gateway-layering-align-node.md) |
+| How a node that can only dial outbound is still reached by the Gateway — and why a Gateway behind NAT needs the customer's own relay | [ADR-134](./ADR-134-node-data-plane-reverse-tunnel.md) |
+| How one Bot hosts several specialist subagents inside one package, and why they are in-process with no instance identity | [ADR-135](./ADR-135-subagent-in-package-orchestration.md) |
 
 ## Index
 
@@ -174,6 +176,8 @@ ADRs are not a sequence to be read front to back. Suggested entry points:
 | 130 | [ADR-130](./ADR-130-device-node-remote-shell.md) | Device-Node Remote Shell — owner ∨ admin, Explicitly Allowed Through the Relay — `can_shell` is its own predicate (admin ∨ owner) decided only in the Gateway, `shell_access` is server-computed, the Gateway stays stateless and never parses frames, and `remote_origin_policy` allows the path on purpose | Accepted (2026-12-07; admin allowed, relay allowed, `portable-pty` approved) | [zh](../zh/ADR-130-device-node-remote-shell.md) |
 | 131 | [ADR-131](./ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) | Compaction Keeps One Contiguous Tail; the Summary Request Reuses the Real Request — `tail_budget = overflow + headroom` replaces the non-contiguous level picking, the level ladder becomes rising headroom (10K → 20K → 40K) + an L5 floor, the summary request replays system + tools + structured messages with one instruction appended, and `max-tokens` / `tool_calls` / missing `<summary>` all become failures | Proposed (2026-12-10; partially supersedes ADR-061 §3.3 and its retention shape) | [zh](../zh/ADR-131-compaction-tail-retention-and-cache-friendly-summary.md) |
 | 133 | [ADR-133](./ADR-133-runtime-gateway-layering-align-node.md) | Runtime + Gateway Strict Layering Aligned with acowork-node — `adapter` / `service` / `middleware/{domain,common}` / `model`; ADR-040 usecases rename; CI layer red lines (merges former ADR-133, number retired) | Accepted (2026-12-14; merged 2026-12-16) | [zh](../zh/ADR-133-runtime-gateway-layering-align-node.md) |
+| 134 | [ADR-134](./ADR-134-node-data-plane-reverse-tunnel.md) | A Reverse Tunnel for the External Node's Data Plane — yamux over an outbound WS/WSS tunnel with an Ed25519 device-key handshake; per-node routing (`local` / `tunnel` / `direct`); LSP 503 while shell stays; MQTT rides the same tunnel; behind NAT the only option is a customer-built relay | Accepted (2026-12-18; first-connect / control proto / mount / CLI settled) | [zh](../zh/ADR-134-node-data-plane-reverse-tunnel.md) |
+| 135 | [ADR-135](./ADR-135-subagent-in-package-orchestration.md) | In-Package Subagents — One Primary with Many Secondary — a subagent is a complete agent directory under `{package_dir}/subagents/<name>/`; no `instance_id`, no Gateway/Node registration, no transport surface; capability registry injected into the primary prompt; `intent_send` with a `subagent:` target routes in-process and synchronously (one tool, two transports); effective permissions = child ∩ parent; depth fixed at 1; hosts built lazily; merged result is an ordinary Bot | Proposed (2026-12-17) | [zh](../zh/ADR-135-subagent-in-package-orchestration.md) |
 
 ---
 
