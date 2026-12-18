@@ -148,6 +148,13 @@ fn two_runtime_instances_same_package_coexist_on_one_broker() {
     let broker = start_broker("127.0.0.1", port).expect("broker start");
 
     let rt = tokio::runtime::Runtime::new().unwrap();
+    // `start_broker` hands back a supervisor thread, not a listening socket:
+    // the collector below would be refused and its eventloop dead before the
+    // runtimes publish anything.
+    assert!(
+        rt.block_on(broker.wait_listening(Duration::from_secs(30))),
+        "broker did not start listening"
+    );
     rt.block_on(async {
         // ── 1) Start the wildcard status collector BEFORE either
         //    runtime publishes so retained replays are not lost. ──

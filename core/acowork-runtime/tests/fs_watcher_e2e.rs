@@ -133,6 +133,13 @@ fn fs_watcher_full_chain_e2e() {
     let broker = start_broker("127.0.0.1", port).expect("broker start");
 
     let rt = tokio::runtime::Runtime::new().unwrap();
+    // `start_broker` hands back a supervisor thread, not a listening socket:
+    // the subscribers below would be refused and their eventloops dead before
+    // the first event.
+    assert!(
+        rt.block_on(broker.wait_listening(Duration::from_secs(30))),
+        "broker did not start listening"
+    );
     rt.block_on(async move {
         // ── Desktop-side subscriber, subscribed BEFORE the watcher exists
         //    (QoS 1 non-retained events are lost for absent subscribers).
@@ -368,6 +375,13 @@ fn fs_watcher_two_instances_route_to_separate_topics() {
     let broker = start_broker("127.0.0.1", port).expect("broker start");
 
     let rt = tokio::runtime::Runtime::new().unwrap();
+    // `start_broker` hands back a supervisor thread, not a listening socket:
+    // the subscribers below would be refused and their eventloops dead before
+    // the first event.
+    assert!(
+        rt.block_on(broker.wait_listening(Duration::from_secs(30))),
+        "broker did not start listening"
+    );
     rt.block_on(async move {
         // ── One subscriber per instance, subscribed BEFORE the
         //    watchers exist so the non-retained events are not lost. ──
