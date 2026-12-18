@@ -147,7 +147,6 @@ fn fs_watcher_full_chain_e2e() {
             agent_id: AGENT_ID,
             // ADR-073: broker client id = instance id (never the package id).
             instance_id: INSTANCE_ID,
-            agent_name: "Test Agent",
             agent_version: "1.0.0",
             config_json: "{}",
             available_cache: new_shared_cache(),
@@ -385,7 +384,6 @@ fn fs_watcher_two_instances_route_to_separate_topics() {
             port,
             agent_id: AGENT_ID,
             instance_id: INSTANCE_ID,
-            agent_name: "Test Agent",
             agent_version: "1.0.0",
             config_json: "{}",
             available_cache: new_shared_cache(),
@@ -412,7 +410,6 @@ fn fs_watcher_two_instances_route_to_separate_topics() {
             port,
             agent_id: AGENT_ID,
             instance_id: INSTANCE_ID_B,
-            agent_name: "Test Agent",
             agent_version: "1.0.0",
             config_json: "{}",
             available_cache: new_shared_cache(),

@@ -122,7 +122,6 @@ fn runtime_connect_cfg<'a>(
         port,
         agent_id,
         instance_id,
-        agent_name: "Shared Agent",
         agent_version: "1.0.0",
         config_json: "{}",
         available_cache: new_shared_cache(),
