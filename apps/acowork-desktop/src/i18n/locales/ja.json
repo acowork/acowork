@@ -1017,7 +1017,6 @@
     "chatRouter": "Chat Session ルーター",
     "promptsSkills": "プロンプトとスキル",
     "builtinTools": "組み込みツール",
-    "mcpRecommended": "推奨 MCP",
     "mcpServers": "MCPサーバー",
     "workspace": "ワークスペース",
     "panelsDialog": "Bot パネル",
