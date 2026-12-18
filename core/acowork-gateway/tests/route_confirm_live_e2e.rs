@@ -755,22 +755,20 @@ runtime_version = "0.1.0"
 
     // The card row, written by the router's own `emit_session_choice`: it
     // must thread under m2 and name the session the create turn opened.
-    let mut asked = String::new();
     let exec_for_assert = exec.clone();
     // Hand-rolled rather than `wait_for` so a timeout carries the two facts a
     // reviewer needs: the rows that did arrive, and the router's own decisions.
     let card_deadline = Instant::now() + Duration::from_secs(120);
-    let mut last_rows = serde_json::Value::Null;
-    loop {
+    let asked: String = loop {
         let page = messages(http, &token, &sid);
-        last_rows = page["messages"].clone();
-        if let Some(rows) = page["messages"].as_array()
-            && let Some(row) = rows.iter().find(|r| {
+        let rows = page["messages"].clone();
+        if let Some(list) = rows.as_array()
+            && let Some(row) = list.iter().find(|r| {
                 r["meta"]["notice_type"].as_str() == Some("confirm_continue")
                     && r["meta"]["in_reply_to"].as_str() == Some("live-m2")
             })
         {
-            asked = row["meta"]["message_id"].as_str().unwrap_or_default().to_string();
+            let id = row["meta"]["message_id"].as_str().unwrap_or_default().to_string();
             let named = row["meta"]["options"]
                 .as_array()
                 .map(|o| {
@@ -778,8 +776,8 @@ runtime_version = "0.1.0"
                         .any(|x| x["session_id"].as_str() == Some(exec_for_assert.as_str()))
                 })
                 .unwrap_or(false);
-            if !asked.is_empty() && row["kind"].as_str() == Some("system_notice") && named {
-                break;
+            if !id.is_empty() && row["kind"].as_str() == Some("system_notice") && named {
+                break id;
             }
         }
         assert!(
@@ -788,11 +786,11 @@ runtime_version = "0.1.0"
              chat rows: {}, router decisions:\n{}",
             hits.load(Ordering::SeqCst),
             exec_for_assert,
-            serde_json::to_string_pretty(&last_rows).unwrap_or_default(),
+            serde_json::to_string_pretty(&rows).unwrap_or_default(),
             fs::read_to_string(&decisions).unwrap_or_else(|e| format!("<no decision log: {e}>")),
         );
         sleep(Duration::from_millis(100));
-    }
+    };
     assert!(
         hits.load(Ordering::SeqCst) >= 2,
         "the fake provider was called {} times — the router turns did not run through the provider transport",
