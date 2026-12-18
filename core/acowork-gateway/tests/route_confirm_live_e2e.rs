@@ -513,16 +513,18 @@ fn fake_provider_server(
             }
             let is_models = head.starts_with("GET ") && head.contains("/models");
             let body_text = String::from_utf8_lossy(&raw[body_start.min(raw.len())..]).into_owned();
-            // A tool-less completion is the background session-title call the
-            // router turn spawns (`loop_.rs`): it races the next router turn,
-            // so it must not eat a script entry — answer it plainly instead.
-            let is_title = !is_models && !body_text.contains("\"tools\"");
-            if !is_models && !is_title {
+            // Only the router's own completions draw from the script. Two other
+            // callers hit this provider concurrently — the background
+            // session-title call (`loop_.rs`) and the exec session's real agent
+            // turn — and either would otherwise steal the next script entry
+            // depending on who wins the race. Both get a plain stop instead.
+            let is_router = !is_models && body_text.contains("exec_session_route_confirm");
+            if is_router {
                 hits.fetch_add(1, Ordering::SeqCst);
             }
             let resp_body = if is_models {
                 serde_json::json!({ "data": [{ "id": "e2e-chat" }] }).to_string()
-            } else if is_title {
+            } else if !is_router {
                 serde_json::json!({
                     "id": "e2e", "object": "chat.completion", "created": 0,
                     "model": "e2e-chat",
