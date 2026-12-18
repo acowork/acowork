@@ -111,9 +111,7 @@ fn widen_startup_grace() {
 
 /// `doc.log` in the supervisor's temp dir is the child's captured stderr — the
 /// only record of why a doc that never reaches `/health` went down, so a
-/// timeout message carries its tail with it. An *empty* file means the child
-/// died before its first log line (or never spawned), which says nothing
-/// about why — then re-run the same command by hand and report what it says.
+/// timeout message carries its tail with it.
 fn doc_log_tail(tmp: &tempfile::TempDir) -> String {
     let path = tmp.path().join("logs").join("doc.log");
     let text = match std::fs::read_to_string(&path) {
@@ -122,65 +120,10 @@ fn doc_log_tail(tmp: &tempfile::TempDir) -> String {
     };
     let lines: Vec<&str> = text.lines().collect();
     let from = lines.len().saturating_sub(30);
-    let mut out = format!(
+    format!(
         "\n--- {} ({} bytes) ---\n{}",
         path.display(),
         text.len(),
-        lines[from..].join("\n")
-    );
-    if text.is_empty() {
-        out.push_str(&probe_doc_spawn(tmp));
-    }
-    out
-}
-
-/// Run the supervisor's doc command directly and report what happens — a
-/// 20 s version of the child with its stderr in hand.
-fn probe_doc_spawn(tmp: &tempfile::TempDir) -> String {
-    let port = free_port();
-    let port_file = tmp.path().join("probe.port");
-    let err_path = tmp.path().join("probe.stderr");
-    let err_file = std::fs::File::create(&err_path).expect("probe stderr file");
-    let mut child = match Command::new(doc_binary())
-        .args(["--host", "127.0.0.1"])
-        .arg("--port")
-        .arg(port.to_string())
-        .arg("--port-file")
-        .arg(&port_file)
-        .args(["--gateway-health-url", "http://127.0.0.1:9/health"])
-        .args(["--log-level", "info"])
-        .args(["--mqtt-host", "127.0.0.1", "--mqtt-port", "19875"])
-        .arg("--data-dir")
-        .arg(tmp.path().join("probe-data"))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::from(err_file))
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => return format!("\nprobe: spawn of {:?} failed: {e}", doc_binary()),
-    };
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut ready = false;
-    let mut exit = None;
-    while Instant::now() < deadline {
-        if port_file.exists() {
-            ready = true;
-            break;
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            exit = Some(status);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    let _ = child.kill();
-    let err = std::fs::read_to_string(&err_path).unwrap_or_default();
-    let lines: Vec<&str> = err.lines().collect();
-    let from = lines.len().saturating_sub(20);
-    format!(
-        "\nprobe: ready={ready} exit={exit:?} stderr({} bytes)={}\n{}",
-        err.len(),
-        err_path.display(),
         lines[from..].join("\n")
     )
 }
