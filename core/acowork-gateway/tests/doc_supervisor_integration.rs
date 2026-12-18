@@ -109,6 +109,21 @@ fn widen_startup_grace() {
     });
 }
 
+/// `doc.log` in the supervisor's temp dir is the child's captured stderr — the
+/// only record of why a doc that never reaches `/health` went down, so a
+/// timeout message carries its tail with it.
+fn doc_log_tail(tmp: &tempfile::TempDir) -> String {
+    let path = tmp.path().join("logs").join("doc.log");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let lines: Vec<&str> = text.lines().collect();
+            let from = lines.len().saturating_sub(30);
+            format!("\n--- {} ---\n{}", path.display(), lines[from..].join("\n"))
+        }
+        Err(e) => format!("\n(no doc.log at {}: {e})", path.display()),
+    }
+}
+
 /// Start the doc supervisor on a fresh temp dir; returns state handle + cfg.
 fn start_supervisor(port: u16) -> (Arc<RwLock<GatewayState>>, tempfile::TempDir) {
     widen_startup_grace();
@@ -140,11 +155,11 @@ fn start_supervisor(port: u16) -> (Arc<RwLock<GatewayState>>, tempfile::TempDir)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn supervisor_spawns_doc_and_reports_port() {
     let port = free_port();
-    let (state, _tmp) = start_supervisor(port);
+    let (state, tmp) = start_supervisor(port);
 
     let proc = wait_doc_process(&state, WAIT_BUDGET)
         .await
-        .expect("doc_process should be populated after startup grace");
+        .unwrap_or_else(|| panic!("doc_process not ready in time{}", doc_log_tail(&tmp)));
     assert!(proc.ready, "doc_process should be ready");
     assert_eq!(proc.port, port, "doc should bind the requested free port");
 
@@ -161,11 +176,11 @@ async fn supervisor_spawns_doc_and_reports_port() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn supervisor_restarts_doc_after_kill() {
     let port = free_port();
-    let (state, _tmp) = start_supervisor(port);
+    let (state, tmp) = start_supervisor(port);
 
     let first = wait_doc_process(&state, WAIT_BUDGET)
         .await
-        .expect("doc_process should be populated after startup grace");
+        .unwrap_or_else(|| panic!("doc_process not ready in time{}", doc_log_tail(&tmp)));
     assert!(first.ready);
     assert!(reqwest::get(format!("http://127.0.0.1:{}/health", first.port))
         .await
@@ -179,7 +194,7 @@ async fn supervisor_restarts_doc_after_kill() {
     // genuinely *new* process (the old Some may linger a moment after kill).
     let second = wait_doc_process_pid(&state, first.pid, WAIT_BUDGET)
         .await
-        .expect("doc_process should be repopulated after auto-restart");
+        .unwrap_or_else(|| panic!("doc_process never respawned{}", doc_log_tail(&tmp)));
     // Allow the restart to bind a fresh port (the old port may be in
     // TIME_WAIT), so only require readiness + reachable health.
     assert!(second.ready, "restarted doc should be ready");
