@@ -345,7 +345,7 @@ mod tests {
         .0;
         assert!(!patched.enabled);
 
-        remove_cron(
+        let _ = remove_cron(
             State(state.clone()),
             Path((instance.into(), added.id.clone())),
         )
