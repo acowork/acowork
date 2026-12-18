@@ -39,6 +39,42 @@ pub const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// gone even though its socket still looks open (half-open connection).
 pub const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long **one** Ping may stay unanswered before the peer counts as gone.
+///
+/// Not [`PONG_TIMEOUT`]: one missed answer proves nothing. A Ping is one frame
+/// in the same queue as the terminal output, and its Pong is one frame inside
+/// the peer's read loop — a peer that is busy (a background tab throttled to
+/// 1 Hz, or a client still chewing through a 20 000-line flood) answers tens of
+/// seconds late, and measuring that as death destroys a live session. Three
+/// keepalive intervals of silence *with the Ping outstanding* is a claim only a
+/// dead or wedged peer makes; a healthy one has moved bytes in that time.
+pub const PONG_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Is a missing Pong proof that the peer is gone?
+///
+/// Two facts, both needed — neither alone says anything:
+///
+/// 1. **A Ping is out and unanswered.** It has to be a Ping that really left
+///    the socket (a stalled send fails and ends the session by itself), and it
+///    stays outstanding until a Pong comes back: re-arming the clock on every
+///    keepalive tick would make the flag mean "we are pinging", which is
+///    always true and therefore proves nothing.
+/// 2. **Nothing has moved in either direction for `patience`.** `quiet_for` is
+///    time since the last byte in *either* direction
+///    (`ShellSession::idle_for`) — output and input both reset it, so a flood
+///    or an active client is life evidence no matter what its Pong queue is
+///    doing. Backpressure is not death.
+///
+/// (1) is what keeps (2) honest: a Pong is not a byte in either direction, so
+/// `quiet_for` alone would reclaim every quiet-but-healthy session — the
+/// answer to our own Ping is exactly the thing that clears (1). Between them:
+/// a peer that answers is alive; a peer that is silent while a Ping sits
+/// unanswered has stopped participating, and the 20-minute idle watchdog is the
+/// backstop for anything slower than that.
+pub fn pong_is_overdue(pong_outstanding: bool, quiet_for: Duration, patience: Duration) -> bool {
+    pong_outstanding && quiet_for > patience
+}
+
 /// How often the session loop asks the OS whether the shell child is still
 /// alive. This is the *authority* on "the shell exited": the PTY read half
 /// reports EOF on Unix but not on Windows, where the ConPTY output pipe stays
@@ -110,6 +146,11 @@ pub struct SessionLimits {
     /// The startup gate: how long a created-but-unexecuted child may stay
     /// silent before the spawn is retried (see [`STARTUP_LIVENESS`]).
     pub startup_liveness: Duration,
+    /// WS keepalive cadence and how long one unanswered Ping may stand. Both
+    /// are limits a session obeys, so a test can compress them and prove the
+    /// half-open path in seconds instead of a minute.
+    pub ping_interval: Duration,
+    pub pong_patience: Duration,
 }
 
 impl Default for SessionLimits {
@@ -119,6 +160,8 @@ impl Default for SessionLimits {
             max_lifetime: MAX_LIFETIME,
             watchdog_tick: TIMEOUT_TICK,
             startup_liveness: STARTUP_LIVENESS,
+            ping_interval: PING_INTERVAL,
+            pong_patience: PONG_PATIENCE,
         }
     }
 }
@@ -162,6 +205,15 @@ const _: () = assert!(
     "WS keepalive must be well inside the relay's 60 s pipe idle timeout"
 );
 
+/// The patience must outlast several keepalive intervals: it exists to ride
+/// out a late answer, so a window as short as one interval would be no
+/// patience at all. (The relay invariant above is about the Ping *cadence*
+/// and is unaffected by this one.)
+const _: () = assert!(
+    PONG_PATIENCE.as_secs() > 2 * PING_INTERVAL.as_secs(),
+    "the pong patience must outlast at least two keepalive intervals"
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +247,23 @@ mod tests {
             STARTUP_LIVENESS > STARTUP_POLL,
             "the deadline must outlast at least one poll, or no child is ever judged"
         );
+    }
+
+    #[test]
+    fn a_missing_pong_reclaims_only_a_peer_silent_with_a_ping_outstanding() {
+        let patience = PONG_PATIENCE;
+        let long_quiet = patience + Duration::from_secs(1);
+
+        // Half-open connection: a Ping is out unanswered and nothing moved.
+        assert!(pong_is_overdue(true, long_quiet, patience));
+        // The flood: a Ping is out and late, but bytes moved a moment ago —
+        // backpressure, not death.
+        assert!(!pong_is_overdue(true, Duration::from_millis(200), patience));
+        // Boundary: inside the patience window nothing is decided.
+        assert!(!pong_is_overdue(true, patience, patience));
+        // Quiet but healthy: the peer answers, so no Ping is outstanding. The
+        // idle watchdog owns this case, not the keepalive.
+        assert!(!pong_is_overdue(false, Duration::from_secs(3600), patience));
     }
 
     #[test]
