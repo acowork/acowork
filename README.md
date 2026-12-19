@@ -20,7 +20,7 @@
 ---
 
 <p align="center">
-  <img src="assets/collab-map.svg" alt="ACowork collaboration map: people and bots share one project plan, one workflow and one document, while the bots run on PCs, phones and embedded devices." width="100%" />
+  <img src="assets/collab-map.svg" alt="ACowork collaboration map: people and bots share one project plan, one workflow and one document, while the bots run on PCs, phones and embedded devices." width="440" />
   <br />
   <em>One workspace, one project plan — people and bots work the same plan, the same workflow, the same document. The bots take the grind; you keep the decisions and the approvals.</em>
 </p>
