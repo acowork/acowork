@@ -594,7 +594,7 @@
   },
   "mergeSubagents": {
     "title": "スペシャリストを統合",
-    "blurb": "ローカルライブラリの Bot を選び、subagents/ 付きのホストパッケージを作成します（ADR-135）。実行時に追加インスタンスは増えません。",
+    "blurb": "ローカルライブラリの Bot を選び、subagents/（サブ Bot 入り）のホストパッケージを作成します（ADR-135）。実行時に追加インスタンスは増えません。",
     "hostAgentId": "ホスト Bot ID",
     "hostName": "ホスト表示名",
     "specialists": "スペシャリスト（ローカルライブラリ）",

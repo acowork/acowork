@@ -593,7 +593,7 @@
   },
   "mergeSubagents": {
     "title": "전문가 병합",
-    "blurb": "로컬 라이브러리 Bot을 골라 subagents/ 가 있는 호스트 패키지를 만듭니다(ADR-135). 런타임에 인스턴스가 늘지 않습니다.",
+    "blurb": "로컬 라이브러리 Bot을 골라 subagents/(서브 Bot 포함) 호스트 패키지를 만듭니다(ADR-135). 런타임에 인스턴스가 늘지 않습니다.",
     "hostAgentId": "호스트 Bot ID",
     "hostName": "호스트 표시 이름",
     "specialists": "전문가 (로컬 라이브러리)",

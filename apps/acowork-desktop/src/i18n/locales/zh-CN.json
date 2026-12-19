@@ -803,15 +803,15 @@
     "clone": "克隆"
   },
   "mergeSubagents": {
-    "title": "合并子 Agent",
+    "title": "合并子 Bot",
     "blurb": "从本地库选取若干 Bot，打成一个带 subagents/ 的宿主包（ADR-135）。运行态不再多出实例。",
     "hostAgentId": "宿主 Bot ID",
     "hostName": "宿主显示名",
     "specialists": "专家包（本地库）",
     "loadingLibrary": "正在加载本地库…",
-    "emptyLibrary": "本地库没有 .bot 包。请先把包放进 Agent 库。",
+    "emptyLibrary": "本地库没有 .bot 包。请先把包放进 Bot 库。",
     "selectedCount": "已选 {{count}} 个",
-    "defaultDescription": "带包内子 Agent 的编排宿主",
+    "defaultDescription": "带包内子 Bot 的编排宿主",
     "errorNoNode": "没有可用节点 — 请先启动或登记节点。",
     "errorHostRequired": "需要填写宿主 Bot ID 与名称",
     "errorPickSpecialists": "请至少选择一个专家包",
