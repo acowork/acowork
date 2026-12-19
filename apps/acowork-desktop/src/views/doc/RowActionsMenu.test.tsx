@@ -10,6 +10,7 @@ vi.mock("../../i18n/useTranslation", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+import { useRef } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { RowActionsMenu, type RowAction } from "./RowActionsMenu";
 
@@ -76,6 +77,25 @@ describe("RowActionsMenu", () => {
     open();
     fireEvent.mouseDown(screen.getByTestId("outside"));
     expect(screen.queryByRole("menuitem")).toBeNull();
+  });
+
+  it("opens the same menu from a right-click on the row", () => {
+    const onSelect = vi.fn();
+    function Row() {
+      const ref = useRef<HTMLDivElement>(null);
+      return (
+        <div ref={ref} data-testid="row">
+          <RowActionsMenu
+            contextTarget={ref}
+            actions={[{ key: "add-to-chat", icon: null, label: "add-to-chat", onSelect }]}
+          />
+        </div>
+      );
+    }
+    render(<Row />);
+    fireEvent.contextMenu(screen.getByTestId("row"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "add-to-chat" }));
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
   it("ArrowDown walks the items from the trigger", () => {

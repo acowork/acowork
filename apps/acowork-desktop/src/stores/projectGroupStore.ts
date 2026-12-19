@@ -122,13 +122,18 @@ export function useActiveGroupProjectId(): string | undefined {
  *  apart — `w-…` workflow, `p-…` project (`define_id!` in pm `types.rs`). */
 export type GroupBucket = "chat" | "project" | "workflow";
 
+/** `w-…` = a workflow's group chat; the container id IS the workflow id. */
+export function isWorkflowGroupId(containerId?: string | null): boolean {
+  return !!containerId?.startsWith("w-");
+}
+
 export function splitGroupsByKind(
   groups: ChatSessionInfo[],
 ): Record<GroupBucket, ChatSessionInfo[]> {
   const out: Record<GroupBucket, ChatSessionInfo[]> = { chat: [], project: [], workflow: [] };
   for (const g of groups) {
     out[
-      g.kind === "user_group" ? "chat" : g.project_id?.startsWith("w-") ? "workflow" : "project"
+      g.kind === "user_group" ? "chat" : isWorkflowGroupId(g.project_id) ? "workflow" : "project"
     ].push(g);
   }
   return out;

@@ -80,9 +80,10 @@ export interface PanelVisibility {
 
 /**
  * What the pinned right pane renders: the workspace, and nothing else.
- * Setup / Status / Memory / Tasks moved into `AgentPanelsDialog`; the two
- * lists are disjoint on purpose (see `panelsDialogTabs`), so one tab can
- * never be on screen in two places at once.
+ * Setup / Status / Memory moved into `AgentPanelsDialog`; the two lists are
+ * disjoint on purpose (see `panelsDialogTabs`), so one tab can never be on
+ * screen in two places at once. Tasks moved to the explorer's own source
+ * switch (Workspace | Docs | Tasks).
  */
 export const PINNED_PANEL_TABS: readonly PanelTab[] = ["workspace"];
 
@@ -105,7 +106,6 @@ const DIALOG_PANEL_TABS: readonly PanelTab[] = [
     ...SETUP_SECTION_TABS,
     "status",
     "memory",
-    "tasks",
 ];
 const DIALOG_PANEL_TABS_DEBUG: readonly PanelTab[] = [...DIALOG_PANEL_TABS, "debug"];
 

@@ -71,6 +71,11 @@ interface UnifiedCommandPaletteProps {
   onCreateAccount?: () => void;
   onPickAgent?: (agentId: string) => void;
   onPickGroup?: (sessionId: string) => void;
+  /** Open straight at the project-picker step, and hand the picked project to
+   *  the caller's own task dialog instead of navigating to the Projects view.
+   *  The Tasks panel's `+` is the one entry that already knows it is "new
+   *  task" — only the project is open. */
+  startPickingProject?: boolean;
 }
 
 interface PaletteItem {
@@ -113,6 +118,7 @@ export function UnifiedCommandPalette({
   onCreateAccount,
   onPickAgent,
   onPickGroup,
+  startPickingProject,
 }: UnifiedCommandPaletteProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
@@ -162,10 +168,10 @@ export function UnifiedCommandPalette({
     if (!open) return;
     setQuery("");
     setActiveIndex(0);
-    setPickingProject(false);
+    setPickingProject(!!startPickingProject);
     const id = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(id);
-  }, [open, mode]);
+  }, [open, mode, startPickingProject]);
 
   // The project list feeds the "New task" step; a palette opened before the
   // PM views ever mounted would otherwise offer an empty picker.
@@ -542,6 +548,13 @@ export function UnifiedCommandPalette({
             // Same host as new-project: the task dialog is rendered by
             // ProjectsView, so the flag is set and the view mounts around it.
             usePmTaskDetailStore.getState().openCreate({ projectId: p.id });
+            // Opened from a Tasks panel: that panel hosts the task dialog
+            // itself, so the palette only gets out of the way — jumping to the
+            // Projects view would drag the user off the conversation.
+            if (startPickingProject) {
+              onClose();
+              return;
+            }
             setActivePane("projects");
             selectProject(p.id);
             jump("projects");
@@ -578,6 +591,7 @@ export function UnifiedCommandPalette({
     onCreateAccount,
     onPickAgent,
     onPickGroup,
+    startPickingProject,
     openProjectCreate,
     openWorkflowCreate,
     setActivePane,

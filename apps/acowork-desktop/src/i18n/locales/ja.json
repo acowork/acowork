@@ -2125,6 +2125,7 @@
     "emptyDesc": "最初のプロジェクトを作成して始めましょう。",
     "workflowsEmptyTitle": "ワークフローがまだありません",
     "workflowsEmptyDesc": "最初のワークフローを作成して始めましょう。",
+    "workflowGroupNoRun": "実行中のワークフロー実行はありません",
     "newProject": "新規プロジェクト",
     "newProjectTitleRequired": "プロジェクト名を入力してください",
     "newProjectPlaceholder": "プロジェクト名",

@@ -2544,6 +2544,7 @@
     "workflowPeriod_weekly": "每周",
     "workflowStartAt": "开始时间",
     "workflowNextRun": "下次运行",
+    "workflowGroupNoRun": "当前没有正在执行的一轮",
     "workflowScheduleSave": "保存",
     "workflowScheduleStartRequired": "请填写开始时间",
     "workflowModeLabel": "编辑或运行",

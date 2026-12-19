@@ -1,6 +1,6 @@
 /**
  * ViewSettingsRail smoke — the shared 40px gear rail used by the pm / docs
- * views (and, via GroupRightNavBar, group chat).
+ * views.
  *
  * Pins the two behaviors the panels rely on:
  *   1. exactly one tile, clicks forwarded to `onToggle` (open/close cycle);

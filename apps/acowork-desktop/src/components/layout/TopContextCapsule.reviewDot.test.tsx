@@ -1,13 +1,12 @@
 /**
- * Clicking the bot capsule while it wears the review dot must land the
- * agent-panels dialog ON the page the dot belongs to.
+ * Clicking the bot capsule while it wears the review dot must put the tasks
+ * in front of the user.
  *
- * The dot says "a card is waiting for your decision"; opening on the
- * remembered page (say Status) and leaving the user to find the dot themselves
- * is the extra click this pins out. The decision is made in the capsule, not
- * in the dialog: the capsule already holds the count, while the dialog only
- * starts fetching one after it mounts — deciding there would open on the
- * remembered page and snap to Tasks a round trip later.
+ * The dot says "a card is waiting for your decision". Tasks is no longer a
+ * dialog page (it lives in the right panel's Workspace | Docs | Tasks
+ * switch), so the capsule flips that source to Tasks while it opens the
+ * dialog. Decided HERE, not further down: this capsule already holds the
+ * count, the dialog fetches none.
  *
  * The chat surface itself is not reachable here (Gateway / Tauri), so this
  * file only pins the click → store transition.
@@ -58,14 +57,18 @@ beforeEach(() => {
   vi.mocked(pmApi.listPendingReviews).mockResolvedValue([]);
   useAgentStore.setState({ selectedAgentId: AGENT, agents: { [AGENT]: storage } });
   // A remembered page that is NOT Tasks — the case the request is about.
-  useLayoutStore.setState({ panelsDialogOpen: false, activePanelTab: "status" });
+  useLayoutStore.setState({
+    panelsDialogOpen: false,
+    activePanelTab: "status",
+    explorerSource: "workspace",
+  });
 });
 afterEach(cleanup);
 
 const capsule = () => screen.getByTestId("top-context-capsule");
 
 describe("TopContextCapsule review dot", () => {
-  it("opens the dialog on Tasks when the capsule wears the dot", async () => {
+  it("lands the right panel on Tasks when the capsule wears the dot", async () => {
     vi.mocked(pmApi.listPendingReviews).mockResolvedValue([pendingTask]);
     render(<TopContextCapsule view="chat" />);
 
@@ -73,10 +76,10 @@ describe("TopContextCapsule review dot", () => {
     fireEvent.click(capsule());
 
     expect(useLayoutStore.getState().panelsDialogOpen).toBe(true);
-    expect(useLayoutStore.getState().activePanelTab).toBe("tasks");
+    expect(useLayoutStore.getState().explorerSource).toBe("tasks");
   });
 
-  it("leaves the remembered page alone when there is nothing to review", async () => {
+  it("leaves the remembered source alone when there is nothing to review", async () => {
     render(<TopContextCapsule view="chat" />);
 
     // Let the count resolve BEFORE the click: a pending promise settling
@@ -86,6 +89,6 @@ describe("TopContextCapsule review dot", () => {
     fireEvent.click(capsule());
 
     expect(useLayoutStore.getState().panelsDialogOpen).toBe(true);
-    expect(useLayoutStore.getState().activePanelTab).toBe("status");
+    expect(useLayoutStore.getState().explorerSource).toBe("workspace");
   });
 });

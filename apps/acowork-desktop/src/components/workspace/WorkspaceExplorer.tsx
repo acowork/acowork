@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { Search, RefreshCw, FolderOpen, FilePlus, FolderPlus, X, MessageSquarePlus, FileSearch, TextSearch, CaseSensitive, WholeWord, SquareTerminal, BookOpen } from "lucide-react";
+import { Search, RefreshCw, FolderOpen, FilePlus, FolderPlus, X, MessageSquarePlus, FileSearch, TextSearch, CaseSensitive, WholeWord, SquareTerminal, BookOpen, ListChecks } from "lucide-react";
 import { useAgentStore } from "../../stores/agentStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useFileTreeStore, treeKey, isReadyNode, workspaceRootKey, type TreeEntry, getCachedWorkspaceRoot } from "../../stores/fileTree";
@@ -31,6 +31,8 @@ import { fileContentSearchUrl } from "../search/GlobalSearchDialog";
 import { openNodeShellTab } from "../../lib/shellTabs";
 import { shellAccessLabelKey, shellIconState } from "../../lib/shellAccess";
 import { DocTreeSidebar } from "../../views/doc/DocTreeSidebar";
+import { AgentTasksPanel } from "../../views/pm/AgentTasksPanel";
+import { usePendingReviewCount } from "../layout/usePendingReviewCount";
 
 export type { ExplorerSource };
 
@@ -178,11 +180,16 @@ export function WorkspaceExplorer() {
     const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
     const fontSize = useSettingsStore((s) => s.fontSize);
     const selectedAgent = useAgentStore((s) => s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta : undefined);
-    // Workspace | Docs dual-source switch — layoutStore so the choice
+    // Workspace | Docs | Tasks source switch — layoutStore so the choice
     // survives the file-pane auto-collapse remount of this panel.
     const explorerSource = useLayoutStore((s) => s.explorerSource);
     const setExplorerSource = useLayoutStore((s) => s.setExplorerSource);
     const isDocsSource = explorerSource === "docs";
+    const isTasksSource = explorerSource === "tasks";
+    // 任务状态红点：这个 bot 名下等人裁决的任务数，与标题栏胶囊同源同口径。
+    // The dot is only needed while its tab is NOT the one on screen — the
+    // approval cards are already in front of the user then.
+    const pendingReview = usePendingReviewCount(selectedAgentId ?? null);
     const invalidateTreeCache = useFileTreeStore((s) => s.invalidate);
     const fetchTree = useFileTreeStore((s) => s.fetch);
     // Authoritative refresh after a successful server-side mutation (create /
@@ -1053,11 +1060,11 @@ export function WorkspaceExplorer() {
 
     // Docs is Gateway-owned and does not need a running agent. Workspace
     // browsing still does — show the empty state only for that source.
-    const workspaceNeedsAgent = !isDocsSource && !selectedAgent?.alive;
+    const workspaceNeedsAgent = !isDocsSource && !isTasksSource && !selectedAgent?.alive;
 
     return (
         <div className="flat-surface flex min-h-0 flex-1 flex-col overflow-hidden bg-right-panel">
-            {/* Source switcher: Workspace | Docs. Not a RightPanel tab —
+            {/* Source switcher: Workspace | Docs | Tasks. Not a RightPanel tab —
                 ADR-108 keeps the pinned rail single-purpose; this is a
                 browse-source control inside that purpose.
                 Shared `CapsuleSegmented`: one capsule track, the current
@@ -1067,9 +1074,21 @@ export function WorkspaceExplorer() {
                     items={[
                         { id: "workspace" as const, label: t("workspace.explorer.sourceWorkspace"), Icon: FolderOpen },
                         { id: "docs" as const, label: t("workspace.explorer.sourceDocs"), Icon: BookOpen },
+                        { id: "tasks" as const, label: t("rightPanel.tasks"), Icon: ListChecks },
                     ].map(({ id, label, Icon }) => ({
                         key: id,
-                        label: <span className="truncate">{label}</span>,
+                        label: (
+                            <span className="inline-flex min-w-0 items-center gap-1">
+                                <span className="truncate">{label}</span>
+                                {id === "tasks" && !isTasksSource && pendingReview > 0 && (
+                                    <span
+                                        aria-hidden
+                                        data-testid="explorer-tasks-review-dot"
+                                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-destructive)]"
+                                    />
+                                )}
+                            </span>
+                        ),
                         icon: <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />,
                         testId: `explorer-source-${id}`,
                     }))}
@@ -1081,7 +1100,9 @@ export function WorkspaceExplorer() {
                 />
             </div>
 
-            {isDocsSource ? (
+            {isTasksSource ? (
+                selectedAgentId && <AgentTasksPanel agentId={selectedAgentId} />
+            ) : isDocsSource ? (
                 <DocTreeSidebar openInEditorPanel fillHeight />
             ) : workspaceNeedsAgent ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-right-panel p-6 text-text-tertiary">

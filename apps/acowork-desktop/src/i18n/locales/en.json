@@ -2533,6 +2533,7 @@
     "workflowPeriod_weekly": "Weekly",
     "workflowStartAt": "Start at",
     "workflowNextRun": "Next run",
+    "workflowGroupNoRun": "No workflow run in progress",
     "workflowScheduleSave": "Save",
     "workflowScheduleStartRequired": "Start time is required",
     "workflowModeLabel": "Edit or run the workflow",

@@ -24,6 +24,7 @@ import {
   Heart,
   Link2,
   Loader2,
+  MessageSquarePlus,
   Pencil,
   Plus,
   RefreshCw,
@@ -36,6 +37,8 @@ import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useDocHealthStore } from "../../stores/doc/healthStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useToast } from "../../components/common/ToastProvider";
+import { attachWorkspaceRef, useAddToChatTarget } from "../../lib/addToChat";
+import { useAgentStore } from "../../stores/agentStore";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { cn } from "../../lib/utils";
 import { listRowHover, listRowSelected } from "../../lib/ui-styles";
@@ -1181,6 +1184,12 @@ function DocRow({
   const download = useDocDownloads();
   const activateDocsView = useActivateDocsView();
   const openMode = useDocTreeOpenMode();
+  // 「添加到对话」的落点：右侧面板和 Chat 同屏，所以这一页里的 add to chat
+  // 和文件树的那个是同一件事（见 `lib/addToChat`）。按行订阅，和上面两个
+  // 布尔选择器同理 —— 逐层透传要改四层签名。
+  const addToChatTarget = useAddToChatTarget(useAgentStore((s) => s.selectedAgentId));
+  const rowRef = useRef<HTMLDivElement>(null);
+  const docLibraryPath = docPathOf(parentPath, docFileName(doc));
   const requestOpen = useDocEditorStore((s) => s.requestOpen);
   const openDocEntry = useFileEditorStore((s) => s.openDocEntry);
   // 按行订阅而不是逐层透传：两个选择器都只返回布尔值，`openingDocId` 只在
@@ -1232,6 +1241,7 @@ function DocRow({
   return (
     <div role="treeitem" aria-selected={selected} aria-busy={openingThis || undefined}>
       <div
+        ref={rowRef}
         className={cn(
           cn("group flex items-center gap-1 rounded-md py-1 pr-1 text-text-secondary", listRowHover),
           selected &&
@@ -1299,7 +1309,31 @@ function DocRow({
           />
           <span className="hidden items-center group-hover:flex group-focus-within:flex has-[.row-menu-open]:flex">
             <RowActionsMenu
+              contextTarget={rowRef}
               actions={[
+                // 只在右侧面板出现：文档库自己那一页旁边没有对话（`openMode`
+                // 是 `docs-view`），那里放一个没有落点的入口只会变成灰按钮。
+                ...(openMode === "editor-panel"
+                  ? [
+                      {
+                        key: "add-to-chat",
+                        icon: <MessageSquarePlus className="h-3.5 w-3.5" />,
+                        label: t("workspace.contextMenu.addToChat"),
+                        // 没有可落笔的会话（未选中 bot / 只读会话）就没有落点。
+                        disabled: addToChatTarget === null,
+                        onSelect: () =>
+                          attachWorkspaceRef(addToChatTarget, {
+                            // 库内路径就是这个文档在对话里的可点地址：agent 用
+                            // `doc_read` 读的也是它，`doc:` 前缀只是让同 id 的
+                            // 文件引用与文档引用不互相顶掉。
+                            id: `doc:${doc.doc_id}`,
+                            type: "file",
+                            name: doc.name,
+                            absPath: docLibraryPath,
+                          }),
+                      },
+                    ]
+                  : []),
                 {
                   key: "rename",
                   icon: <Pencil className="h-3.5 w-3.5" />,
@@ -1318,8 +1352,7 @@ function DocRow({
                   key: "copy-path",
                   icon: <Link2 className="h-3.5 w-3.5" />,
                   label: t("doc.copyPath"),
-                  onSelect: () =>
-                    copyPath(docPathOf(parentPath, docFileName(doc))),
+                  onSelect: () => copyPath(docLibraryPath),
                 },
                 {
                   key: "copy-to",

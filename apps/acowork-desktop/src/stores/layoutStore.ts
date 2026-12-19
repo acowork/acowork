@@ -75,9 +75,10 @@ export type SettingsTabId =
  * Browse source inside the pinned right-rail files panel (WorkspaceExplorer).
  * Named `workspace` (not "local") because the Runtime root may live on a
  * remote Node. Lives in layoutStore so auto-collapse / remount of the rail
- * (file pane borrow) does not reset the user's Workspace | Docs choice.
+ * (file pane borrow) does not reset the user's Workspace | Docs | Tasks choice.
+ * `tasks` = this bot's tasks (PM data, no Runtime involvement).
  */
-export type ExplorerSource = "workspace" | "docs";
+export type ExplorerSource = "workspace" | "docs" | "tasks";
 
 interface LayoutState {
     /** Selected tab of the agent-panels dialog (see `panelsDialogOpen`). The
@@ -86,7 +87,7 @@ interface LayoutState {
     setActivePanelTab: (tab: PanelTab) => void;
 
     /**
-     * WorkspaceExplorer source switch (Workspace | Docs). Session UI state —
+     * WorkspaceExplorer source switch (Workspace | Docs | Tasks). Session UI state —
      * survives right-rail collapse/remount; not written to prefs (a cold
      * start still opens on Workspace).
      */
@@ -395,6 +396,12 @@ export function selectChatInbox<
 export interface TreePalette {
     open: boolean;
     mode: PaletteMode;
+    /**
+     * Open straight at the "pick a project for the new task" step instead of
+     * the create list. The Tasks panel's `+` already knows the intent is "new
+     * task", only the project is unknown (its board is cross-project).
+     */
+    pickProject?: boolean;
 }
 
 const DOCKED_APPS_KEY = "acowork.dockedAppIds";

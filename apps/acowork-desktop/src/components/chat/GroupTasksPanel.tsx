@@ -9,13 +9,13 @@
 
 import { paneGutterClass, paneResizeHandleClass, paneResizeHitClass } from "../layout/layoutGeometry";
 import { useEffect } from "react";
-import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { useActiveGroupProjectId } from "../../stores/projectGroupStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { projectScope, sameScope, usePmBoardStore } from "../../stores/pm/boardStore";
 import { TasksColumnFlow } from "../../views/pm/TasksColumnFlow";
+import { usePmTaskDetailStore } from "../../stores/pm/taskDetailStore";
 import { parseBoardPageSize } from "../../lib/pm-board-settings";
 
 interface GroupTasksPanelProps {
@@ -27,7 +27,6 @@ interface GroupTasksPanelProps {
 }
 
 export function GroupTasksPanel({ width, onResizeStart, overlay = false }: GroupTasksPanelProps) {
-  const { t } = useTranslation();
   const projectId = useActiveGroupProjectId();
   const pageSize = usePmProjectStore(
     (s) => parseBoardPageSize(s.projects.find((p) => p.id === projectId)?.metadata),
@@ -36,6 +35,8 @@ export function GroupTasksPanel({ width, onResizeStart, overlay = false }: Group
 
   const boardScope = usePmBoardStore((s) => s.scope);
   const loadTasks = usePmBoardStore((s) => s.loadTasks);
+  // 新建任务：项目已知，`+` 按下直接弹新建框（bot 那份要先选项目）。
+  const openCreate = usePmTaskDetailStore((s) => s.openCreate);
 
   // 群聊视图不加载 PM 项目列表，这里补一次（30s 缓存，重复挂载不折腾）。
   // 列表只用来读每页数量，读不到就按默认值走。
@@ -67,12 +68,14 @@ export function GroupTasksPanel({ width, onResizeStart, overlay = false }: Group
       )}
 
       <div className={cn(CAPSULE_PANE_CN, "flex-1 bg-right-panel")}>
-        {/* 面板头 —— 与群成员面板 / agent 右面板同一个 pane 头语法 */}
-        <div className="flex min-h-[var(--ui-list-header-h)] shrink-0 items-center border-b border-border-divider px-[var(--tab-px)] text-[length:var(--tab-font-size)] font-medium leading-[var(--tab-line-height)] text-text-tertiary">
-          <span className="min-w-0 flex-1 truncate">{t("groupTasks.title")}</span>
-        </div>
-
-        <TasksColumnFlow ready={ready} pageSize={pageSize} scopeKey={projectId ?? ""} />
+        {/* 面板头去掉了：这一页现在是 `GroupRightPanel` 里的 Tasks tab，
+            顶上的胶囊已经写着它的名字。 */}
+        <TasksColumnFlow
+          ready={ready}
+          pageSize={pageSize}
+          scopeKey={projectId ?? ""}
+          onNewTask={projectId ? () => openCreate({ projectId }) : undefined}
+        />
       </div>
     </div>
   );

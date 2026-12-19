@@ -2116,6 +2116,7 @@
     "emptyDesc": "建立你的第一個專案，開始使用看板。",
     "workflowsEmptyTitle": "還沒有工作流",
     "workflowsEmptyDesc": "建立你的第一個工作流，開始編排任務。",
+    "workflowGroupNoRun": "目前沒有正在執行的一輪",
     "newProject": "新增專案",
     "newProjectTitleRequired": "請輸入專案標題",
     "newProjectPlaceholder": "專案標題",

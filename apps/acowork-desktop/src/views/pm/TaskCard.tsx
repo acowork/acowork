@@ -166,7 +166,9 @@ export function TaskCard({
         }}
         className={cn(
           // clean-style soft card — one fill, no hairline shell / two-tone bands.
-          "group w-full overflow-hidden rounded-[14px] bg-black/[0.04] text-left transition-colors dark:bg-white/[0.07]",
+          // `dialog-radius`: a card is a frame, so capsule mode steps its corner
+          // with the column it sits in (14 → 18px, styles/globals.css).
+          "dialog-radius group w-full overflow-hidden rounded-[14px] bg-black/[0.04] text-left transition-colors dark:bg-white/[0.07]",
           "hover:bg-black/[0.06] dark:hover:bg-white/[0.09]",
           "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]",
           // Inset ring so overflow parents never clip the review outline.

@@ -26,7 +26,15 @@
  * matches every other popup in the app.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import { Ellipsis } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -58,6 +66,11 @@ interface RowActionsMenuProps {
   disabled?: boolean;
   /** Panel width in px. The menu is text-labelled, so it needs a floor. */
   width?: number;
+  /**
+   * 行元素：给它挂上右键（`contextmenu`）也打开**同一个**菜单，锚点是鼠标位置。
+   * `⋯` 与右键一份动作表 —— 两处各列一份迟早会漏掉其中一项。
+   */
+  contextTarget?: RefObject<HTMLElement | null>;
 }
 
 export function RowActionsMenu({
@@ -65,12 +78,15 @@ export function RowActionsMenu({
   actions,
   disabled,
   width = 180,
+  contextTarget,
 }: RowActionsMenuProps) {
   const { t } = useTranslation();
   const label = ariaLabel ?? t("doc.rowActions");
 
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  // 右键打开时的锚点（视口坐标）；null = 跟 `⋯` 按钮对齐。
+  const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -78,8 +94,11 @@ export function RowActionsMenu({
   const measure = useCallback(() => {
     const anchorEl = triggerRef.current;
     const panelEl = panelRef.current;
-    if (!anchorEl || !panelEl) return;
-    const r = anchorEl.getBoundingClientRect();
+    if (!panelEl) return;
+    const r = pointer
+      ? { left: pointer.x, right: pointer.x, top: pointer.y, bottom: pointer.y }
+      : anchorEl?.getBoundingClientRect();
+    if (!r) return;
     const direction =
       window.innerHeight - r.bottom >= panelEl.offsetHeight + DROPDOWN_EDGE_GAP ||
       r.top < panelEl.offsetHeight + DROPDOWN_EDGE_GAP
@@ -96,7 +115,7 @@ export function RowActionsMenu({
       align: "left",
     });
     setPos({ top: placement.top, left: placement.left });
-  }, []);
+  }, [pointer]);
 
   // First frame must already be placed: an unmeasured panel would flash at
   // (0,0). `visibility: hidden` until `pos` exists covers that.
@@ -127,8 +146,24 @@ export function RowActionsMenu({
   const close = useCallback((restoreFocus: boolean) => {
     setOpen(false);
     setPos(null);
+    setPointer(null);
     if (restoreFocus) triggerRef.current?.focus();
   }, []);
+
+  // 右键 → 同一个菜单，锚在鼠标处。`disabled`（文档服务离线）时让浏览器
+  // 默认菜单接管，和 `⋯` 按钮一样是「不可用」而不是「没反应」。
+  useEffect(() => {
+    const el = contextTarget?.current;
+    if (!el || disabled) return;
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setPointer({ x: e.clientX, y: e.clientY });
+      setOpen(true);
+    };
+    el.addEventListener("contextmenu", onContextMenu);
+    return () => el.removeEventListener("contextmenu", onContextMenu);
+  }, [contextTarget, disabled]);
 
   useEffect(() => {
     if (!open) return;
@@ -176,6 +211,7 @@ export function RowActionsMenu({
         disabled={disabled}
         onClick={(e) => {
           e.stopPropagation();
+          setPointer(null);
           setOpen((v) => !v);
         }}
         onKeyDown={(e) => {

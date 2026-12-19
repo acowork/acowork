@@ -214,6 +214,40 @@ describe("UnifiedCommandPalette", () => {
     }
   });
 
+  // The Tasks panel's `+` already knows it is "new task" — only the project is
+  // open. It opens straight at the picker and stays on the caller's view: that
+  // panel hosts the task dialog itself.
+  it("startPickingProject opens the picker directly and stays put", () => {
+    fxProjects.list = [{ id: "p1", title: "Alpha" }];
+    openTaskCreate.mockClear();
+    setActivePane.mockClear();
+    const onNavigate = vi.fn();
+    const onClose = vi.fn();
+    try {
+      render(
+        <UnifiedCommandPalette
+          open
+          mode="create"
+          startPickingProject
+          onClose={onClose}
+          onNavigate={onNavigate}
+          onBrowseGallery={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByPlaceholderText("workbench.palettePickProject")).toBeTruthy();
+      expect(screen.queryByText("pm.newProject")).toBeNull();
+
+      fireEvent.click(screen.getByText("Alpha"));
+      expect(openTaskCreate).toHaveBeenCalledWith({ projectId: "p1" });
+      expect(onClose).toHaveBeenCalled();
+      expect(onNavigate).not.toHaveBeenCalled();
+      expect(setActivePane).not.toHaveBeenCalled();
+    } finally {
+      fxProjects.list = [];
+    }
+  });
+
   it("new workflow lands on projects so ProjectsView can host the create dialog", () => {
     openWorkflowCreate.mockClear();
     setActivePane.mockClear();

@@ -2007,6 +2007,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       <UnifiedCommandPalette
         open={palette.open}
         mode={palette.mode}
+        startPickingProject={palette.pickProject}
         onClose={() => setPalette({ open: false, mode: palette.mode })}
         onNavigate={(view) => onViewChange?.(view)}
         onCreateAgent={() => setShowCreateWizard(true)}

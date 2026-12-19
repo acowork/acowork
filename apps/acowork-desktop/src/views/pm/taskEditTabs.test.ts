@@ -26,6 +26,13 @@ describe("visibleTaskTabs", () => {
     expect(visibleTaskTabs(false)).toEqual(["basic", "related"]);
   });
 
+  it("a new task keeps 文件上传 when the dialog buffers the files", () => {
+    // The picked files are queued and posted once the create call returns the
+    // task id, so the tab is reachable before the row exists — while 提交记录,
+    // a read of that row's timeline, is still not.
+    expect(visibleTaskTabs(false, true)).toEqual(["basic", "related", "files"]);
+  });
+
   it("always keeps 基本信息 — a tab strip with nothing reachable is not a strip", () => {
     for (const hasRow of [true, false]) {
       expect(visibleTaskTabs(hasRow)).toContain("basic");
