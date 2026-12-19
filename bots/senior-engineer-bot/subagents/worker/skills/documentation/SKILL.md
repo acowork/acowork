@@ -16,7 +16,6 @@ tool_deps:
   - doc_grep
   - doc_search
   - doc_write
-  - mcp_memory__memory_recall
 ---
 
 # Documentation Skill
@@ -25,7 +24,6 @@ tool_deps:
 
 1. **Understand what needs documentation**
    - Use `doc_read` and `doc_search` to examine the existing documentation and design notes for the system that needs documenting
-   - Use `mcp_memory__memory_recall` to retrieve any prior documentation decisions, style guides, or templates
    - Determine the documentation type:
      - **API Reference**: Auto-generated from code annotations (rustdoc, JSDoc, docstrings)
      - **Architecture Decision Record (ADR)**: Why a particular technical choice was made
@@ -112,4 +110,3 @@ For ADRs specifically:
 - Code examples > prose explanations — show, don't tell
 - When documenting APIs, include: parameters, return values, error conditions, and at least one example
 - Keep documentation close to the code it describes — colocated docs stay up to date
-- Use `mcp_memory__memory_store` to save documentation patterns and style decisions for consistency

@@ -45,17 +45,13 @@ pub struct IntentSendConfig {
     /// when `[subagents] enabled` is false.
     pub subagents_catalog: Option<String>,
     /// ADR-135 P2: late-bound in-process host manager. `None` when
-    /// subagents are disabled or this tool runs inside a child host
-    /// (depth=1 — nested `subagent:` is rejected via
-    /// [`Self::is_subagent_context`]).
+    /// `[subagents]` is disabled. Child hosts do not register this tool
+    /// at all (D6) — only the primary agent may intent-talk.
     pub subagent_host: Option<
         std::sync::Arc<
             tokio::sync::Mutex<crate::middleware::domain::package::subagent_host::SubagentHostManager>,
         >,
     >,
-    /// ADR-135 D6: true on child-host tool registries — any
-    /// `subagent:` target is rejected (depth=1).
-    pub is_subagent_context: bool,
 }
 
 impl std::fmt::Debug for IntentSendConfig {
@@ -66,7 +62,6 @@ impl std::fmt::Debug for IntentSendConfig {
             .field("node_token_set", &(!self.node_token.is_empty()))
             .field("subagents_catalog", &self.subagents_catalog.is_some())
             .field("subagent_host", &self.subagent_host.is_some())
-            .field("is_subagent_context", &self.is_subagent_context)
             .finish()
     }
 }
@@ -316,13 +311,8 @@ impl Tool for IntentSendTool {
         };
 
         // ADR-135: `subagent:<name>` is in-process (D7/D8), not Gateway.
+        // Only primary agents register this tool (D6) — child hosts omit it.
         if let Some(raw_name) = target.strip_prefix("subagent:") {
-            if self.config.is_subagent_context {
-                return Ok(Self::fail(format!(
-                    "Target '{target}' is rejected: in-package subagents cannot \
-                     nest further (ADR-135 D6, depth=1)."
-                )));
-            }
             let Some(host) = self.config.subagent_host.clone() else {
                 return Ok(Self::fail(format!(
                     "Target '{target}' names an in-package subagent, but \
@@ -378,8 +368,9 @@ impl Tool for IntentSendTool {
                     Err(e) => return Ok(Self::fail(e)),
                 }
             };
+            let mut turn = turn;
             let wait =
-                crate::middleware::domain::package::subagent_host::wait_for_subagent_turn(&turn)
+                crate::middleware::domain::package::subagent_host::wait_for_subagent_turn(&mut turn)
                     .await;
             let outcome = {
                 let mut guard = host.lock().await;
@@ -589,7 +580,6 @@ mod tests {
             node_token: String::new(),
             subagents_catalog: None,
             subagent_host: None,
-            is_subagent_context: false,
         })
     }
 
@@ -611,7 +601,6 @@ mod tests {
             node_token: String::new(),
             subagents_catalog: Some(" `subagent:researcher` (Researcher);".into()),
             subagent_host: None,
-            is_subagent_context: false,
         });
         let result = tool
             .execute_with_context(
@@ -627,31 +616,6 @@ mod tests {
         let err = result.error.expect("error");
         assert!(err.contains("[subagents]"), "error: {err}");
         assert!(tool.spec().description.contains("subagent:researcher"));
-    }
-
-    #[tokio::test]
-    async fn test_intent_send_rejects_nested_subagent_depth() {
-        let tool = IntentSendTool::new(IntentSendConfig {
-            instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
-            gateway_host: "127.0.0.1".to_string(),
-            node_token: String::new(),
-            subagents_catalog: None,
-            subagent_host: None,
-            is_subagent_context: true,
-        });
-        let result = tool
-            .execute_with_context(
-                serde_json::json!({
-                    "target": "subagent:nested",
-                    "action": "x"
-                }),
-                &ToolContext::default(),
-            )
-            .await
-            .unwrap();
-        assert!(!result.ok);
-        let err = result.error.expect("error");
-        assert!(err.contains("depth=1"), "error: {err}");
     }
 
     #[tokio::test]
@@ -724,7 +688,6 @@ mod tests {
             node_token: String::new(),
             subagents_catalog: None,
             subagent_host: None,
-            is_subagent_context: false,
         });
         let result = tool
             .execute_with_context(

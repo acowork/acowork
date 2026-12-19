@@ -1,12 +1,8 @@
-//! ADR-135: in-package subagent scan + prompt/tool catalog projection.
+//! ADR-135: dual-source subagent scan + prompt/tool catalog projection.
 //!
-//! [`scan_subagents`] builds a capability registry without constructing
-//! `AgentCore`, providers, or MCP connections (D5 / invariant 9). Nested
-//! `subagents/` under a child directory are ignored (D6).
-//!
-//! The catalog is injected into the primary system prompt and the
-//! `intent_send` tool description; P2 dispatches `subagent:` in-process
-//! via [`super::subagent_host`].
+//! Definitions come from the package root and/or the parent work_dir
+//! instance root (D2). Nested `subagents/` under a child definition are
+//! ignored (D6). Catalog feeds the primary system prompt and `intent_send`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -18,6 +14,22 @@ use super::loader::load_manifest;
 
 /// Max length of a subagent directory / addressing name (ADR-135 D2).
 pub const SUBAGENT_NAME_MAX_LEN: usize = 32;
+
+/// Where a subagent definition was loaded from (ADR-135 D2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentOrigin {
+    Package,
+    Instance,
+}
+
+impl SubagentOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Package => "package",
+            Self::Instance => "instance",
+        }
+    }
+}
 
 /// One capability row projected from a child manifest (P1 injects these).
 #[derive(Debug, Clone, PartialEq)]
@@ -32,14 +44,16 @@ pub struct SubagentCapabilitySummary {
     pub input_schema: Option<serde_json::Value>,
 }
 
-/// A successfully parsed in-package subagent (not yet a live host).
+/// A successfully parsed subagent definition (not yet a live host).
 #[derive(Debug, Clone)]
 pub struct SubagentEntry {
     /// Addressing name after case-fold (`subagent:<name>`).
     pub name: String,
     /// Directory name as found on disk (may differ in case from [`Self::name`]).
     pub dir_name: String,
+    /// Definition root (package or instance) — prompts/skills/manifest live here.
     pub package_dir: PathBuf,
+    pub origin: SubagentOrigin,
     pub agent_id: String,
     pub display_name: String,
     pub role: Option<String>,
@@ -93,12 +107,21 @@ pub fn normalize_subagent_name(raw: &str) -> Result<String, String> {
     Ok(folded)
 }
 
-/// Scan `{package_dir}/subagents/*/` — parse manifests, collect errors, no host build.
-///
-/// Missing or empty `subagents/` → empty ok result. Nested `subagents/` inside a
-/// child package directory are not walked.
+/// Scan `{package_dir}/subagents/*/` as package-origin definitions.
 pub fn scan_subagents(package_dir: &Path) -> SubagentScanResult {
-    let root = package_dir.join("subagents");
+    scan_subagents_root(&package_dir.join("subagents"), SubagentOrigin::Package)
+}
+
+/// Scan `{parent_work_dir}/subagents/*/` as instance-origin definitions.
+pub fn scan_instance_subagents(parent_work_dir: &Path) -> SubagentScanResult {
+    scan_subagents_root(
+        &parent_work_dir.join("subagents"),
+        SubagentOrigin::Instance,
+    )
+}
+
+/// Scan one `subagents/` root with a fixed origin. Missing/empty → ok empty.
+fn scan_subagents_root(root: &Path, origin: SubagentOrigin) -> SubagentScanResult {
     if !root.exists() {
         return SubagentScanResult::default();
     }
@@ -107,21 +130,21 @@ pub fn scan_subagents(package_dir: &Path) -> SubagentScanResult {
             entries: Vec::new(),
             errors: vec![SubagentLoadError {
                 name: None,
-                path: root,
+                path: root.to_path_buf(),
                 message: "subagents path exists but is not a directory".into(),
             }],
         };
     }
 
     let mut dirs: Vec<PathBuf> = Vec::new();
-    let read = match fs::read_dir(&root) {
+    let read = match fs::read_dir(root) {
         Ok(rd) => rd,
         Err(e) => {
             return SubagentScanResult {
                 entries: Vec::new(),
                 errors: vec![SubagentLoadError {
                     name: None,
-                    path: root,
+                    path: root.to_path_buf(),
                     message: format!("failed to read subagents dir: {e}"),
                 }],
             };
@@ -134,15 +157,13 @@ pub fn scan_subagents(package_dir: &Path) -> SubagentScanResult {
                 if path.is_dir() {
                     dirs.push(path);
                 }
-                // Non-directories are ignored (not errors) — leftover files must not
-                // fail the whole scan.
             }
             Err(e) => {
                 return SubagentScanResult {
                     entries: Vec::new(),
                     errors: vec![SubagentLoadError {
                         name: None,
-                        path: root,
+                        path: root.to_path_buf(),
                         message: format!("failed to read subagents entry: {e}"),
                     }],
                 };
@@ -150,15 +171,33 @@ pub fn scan_subagents(package_dir: &Path) -> SubagentScanResult {
         }
     }
     dirs.sort();
-    register_subagent_dirs(dirs)
+    register_subagent_dirs(dirs, origin)
+}
+
+/// Merge package + instance scans. Same name → **instance overrides package** (D2).
+pub fn merge_subagent_scans(
+    package: SubagentScanResult,
+    instance: SubagentScanResult,
+) -> SubagentScanResult {
+    let mut by_name: HashMap<String, SubagentEntry> = HashMap::new();
+    for e in package.entries {
+        by_name.insert(e.name.clone(), e);
+    }
+    for e in instance.entries {
+        by_name.insert(e.name.clone(), e);
+    }
+    let mut entries: Vec<SubagentEntry> = by_name.into_values().collect();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut errors = package.errors;
+    errors.extend(instance.errors);
+    SubagentScanResult { entries, errors }
 }
 
 /// Register an already-collected list of child package directories (one level).
-///
-/// Separated from [`scan_subagents`] so tests can feed two paths whose
-/// directory names case-fold equal — on case-insensitive filesystems
-/// (Windows) `read_dir` cannot observe two such siblings under one parent.
-pub(crate) fn register_subagent_dirs(mut dirs: Vec<PathBuf>) -> SubagentScanResult {
+pub(crate) fn register_subagent_dirs(
+    mut dirs: Vec<PathBuf>,
+    origin: SubagentOrigin,
+) -> SubagentScanResult {
     dirs.sort();
     let mut result = SubagentScanResult::default();
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
@@ -175,6 +214,11 @@ pub(crate) fn register_subagent_dirs(mut dirs: Vec<PathBuf>) -> SubagentScanResu
                 continue;
             }
         };
+
+        // Instance root may contain only workspace/ leftovers — require a manifest.
+        if origin == SubagentOrigin::Instance && !dir.join("manifest.toml").is_file() {
+            continue;
+        }
 
         let name = match normalize_subagent_name(&dir_name) {
             Ok(n) => n,
@@ -200,7 +244,7 @@ pub(crate) fn register_subagent_dirs(mut dirs: Vec<PathBuf>) -> SubagentScanResu
             continue;
         }
 
-        match load_subagent_entry(&dir, &name, &dir_name) {
+        match load_subagent_entry(&dir, &name, &dir_name, origin) {
             Ok(entry) => {
                 seen.insert(name, dir.clone());
                 result.entries.push(entry);
@@ -218,10 +262,21 @@ pub(crate) fn register_subagent_dirs(mut dirs: Vec<PathBuf>) -> SubagentScanResu
     result
 }
 
-fn load_subagent_entry(dir: &Path, name: &str, dir_name: &str) -> Result<SubagentEntry, String> {
+fn load_subagent_entry(
+    dir: &Path,
+    name: &str,
+    dir_name: &str,
+    origin: SubagentOrigin,
+) -> Result<SubagentEntry, String> {
     let manifest = load_manifest(dir).map_err(|e| e.to_string())?;
     manifest.validate().map_err(|e| e.to_string())?;
-    Ok(entry_from_manifest(manifest, name, dir_name, dir.to_path_buf()))
+    Ok(entry_from_manifest(
+        manifest,
+        name,
+        dir_name,
+        dir.to_path_buf(),
+        origin,
+    ))
 }
 
 /// ADR-135 D10: at most this many capabilities listed per subagent in prompts.
@@ -311,17 +366,24 @@ pub fn format_subagents_tool_catalog(scan: &SubagentScanResult) -> Option<String
     Some(out)
 }
 
-/// When `[subagents] enabled`, scan and build prompt/tool projections.
+/// When `[subagents] enabled`, scan package + instance roots and build projections.
 ///
-/// Disabled or missing table → empty scan + no projection (zero behavior change).
+/// Disabled → empty (zero behavior change). `parent_work_dir` may be `None`
+/// when only the package root is available (tests / prompt hot-reload without
+/// a live work_dir).
 pub fn prepare_subagents_for_boot(
     package_dir: &Path,
+    parent_work_dir: Option<&Path>,
     cfg: &acowork_core::SubagentsConfig,
 ) -> PreparedSubagents {
     if !cfg.enabled {
         return PreparedSubagents::default();
     }
-    let scan = scan_subagents(package_dir);
+    let package = scan_subagents(package_dir);
+    let instance = parent_work_dir
+        .map(scan_instance_subagents)
+        .unwrap_or_default();
+    let scan = merge_subagent_scans(package, instance);
     for err in &scan.errors {
         tracing::warn!(
             name = ?err.name,
@@ -335,7 +397,7 @@ pub fn prepare_subagents_for_boot(
         errors = scan.errors.len(),
         host_idle_secs = cfg.host_idle_secs_or_default(),
         max_live_hosts = cfg.max_live_hosts_or_default(),
-        "ADR-135: subagents scanned"
+        "ADR-135: subagents scanned (package + instance)"
     );
     let prompt_block = format_available_subagents_block(&scan);
     let tool_catalog = format_subagents_tool_catalog(&scan);
@@ -388,14 +450,14 @@ fn validate_against_simple_schema(
     schema: &serde_json::Value,
     path: &str,
 ) -> Result<(), String> {
-    if let Some(types) = schema_type_list(schema) {
-        if !types.iter().any(|t| value_matches_type(instance, t)) {
-            return Err(format!(
-                "{path}: expected type {}, got {}",
-                types.join("|"),
-                json_type_name(instance)
-            ));
-        }
+    if let Some(types) = schema_type_list(schema)
+        && !types.iter().any(|t| value_matches_type(instance, t))
+    {
+        return Err(format!(
+            "{path}: expected type {}, got {}",
+            types.join("|"),
+            json_type_name(instance)
+        ));
     }
 
     if let Some(required) = schema.get("required").and_then(|v| v.as_array()) {
@@ -410,21 +472,21 @@ fn validate_against_simple_schema(
         }
     }
 
-    if let Some(props) = schema.get("properties").and_then(|v| v.as_object()) {
-        if let Some(obj) = instance.as_object() {
-            for (key, prop_schema) in props {
-                if let Some(val) = obj.get(key) {
-                    validate_against_simple_schema(val, prop_schema, &format!("{path}.{key}"))?;
-                }
+    if let Some(props) = schema.get("properties").and_then(|v| v.as_object())
+        && let Some(obj) = instance.as_object()
+    {
+        for (key, prop_schema) in props {
+            if let Some(val) = obj.get(key) {
+                validate_against_simple_schema(val, prop_schema, &format!("{path}.{key}"))?;
             }
         }
     }
 
-    if let Some(items) = schema.get("items") {
-        if let Some(arr) = instance.as_array() {
-            for (i, item) in arr.iter().enumerate() {
-                validate_against_simple_schema(item, items, &format!("{path}[{i}]"))?;
-            }
+    if let Some(items) = schema.get("items")
+        && let Some(arr) = instance.as_array()
+    {
+        for (i, item) in arr.iter().enumerate() {
+            validate_against_simple_schema(item, items, &format!("{path}[{i}]"))?;
         }
     }
 
@@ -476,6 +538,7 @@ fn entry_from_manifest(
     name: &str,
     dir_name: &str,
     package_dir: PathBuf,
+    origin: SubagentOrigin,
 ) -> SubagentEntry {
     let mut capabilities: Vec<SubagentCapabilitySummary> = manifest
         .capabilities
@@ -495,12 +558,23 @@ fn entry_from_manifest(
         name: name.to_string(),
         dir_name: dir_name.to_string(),
         package_dir,
+        origin,
         agent_id: manifest.agent_id,
         display_name: manifest.name,
         role: manifest.role,
         description: manifest.description,
         capabilities,
     }
+}
+
+/// Child host work_dir (ADR-135 D9): `{parent}/subagents/<name>/workspace`.
+pub fn subagent_workspace_dir(parent_work_dir: &Path, name: &str) -> PathBuf {
+    parent_work_dir.join("subagents").join(name).join("workspace")
+}
+
+/// Instance definition root: `{parent}/subagents/<name>/`.
+pub fn subagent_instance_definition_dir(parent_work_dir: &Path, name: &str) -> PathBuf {
+    parent_work_dir.join("subagents").join(name)
 }
 
 #[cfg(test)]
@@ -562,6 +636,7 @@ description = "Look things up"
             name: "researcher".into(),
             dir_name: "researcher".into(),
             package_dir: PathBuf::from("/tmp/x"),
+            origin: SubagentOrigin::Package,
             agent_id: "com.test.x".into(),
             display_name: "X".into(),
             role: None,
@@ -696,7 +771,7 @@ description = "Look things up"
         )
         .unwrap();
 
-        let r = register_subagent_dirs(vec![a, b]);
+        let r = register_subagent_dirs(vec![a, b], SubagentOrigin::Package);
         assert_eq!(r.entries.len(), 1, "first wins: {:?}", r.entries);
         assert_eq!(r.entries[0].name, "reviewer");
         assert_eq!(r.errors.len(), 1);
@@ -729,6 +804,72 @@ description = "Look things up"
     }
 
     #[test]
+    fn instance_overrides_package_same_name() {
+        let pkg = temp_pkg();
+        write_child(
+            &pkg,
+            "researcher",
+            &minimal_manifest("com.test.pkg", "PkgResearcher"),
+        );
+        let work = temp_pkg();
+        let inst = work.join("subagents").join("researcher");
+        fs::create_dir_all(&inst).unwrap();
+        fs::write(
+            inst.join("manifest.toml"),
+            minimal_manifest("com.test.inst", "InstResearcher"),
+        )
+        .unwrap();
+
+        let mut cfg = acowork_core::SubagentsConfig::default();
+        cfg.enabled = true;
+        let prep = prepare_subagents_for_boot(&pkg, Some(&work), &cfg);
+        assert_eq!(prep.scan.entries.len(), 1);
+        let e = &prep.scan.entries[0];
+        assert_eq!(e.name, "researcher");
+        assert_eq!(e.origin, SubagentOrigin::Instance);
+        assert_eq!(e.agent_id, "com.test.inst");
+        assert_eq!(e.display_name, "InstResearcher");
+    }
+
+    #[test]
+    fn instance_only_and_package_only_merge() {
+        let pkg = temp_pkg();
+        write_child(
+            &pkg,
+            "alpha",
+            &minimal_manifest("com.test.alpha", "Alpha"),
+        );
+        let work = temp_pkg();
+        let inst = work.join("subagents").join("beta");
+        fs::create_dir_all(&inst).unwrap();
+        fs::write(
+            inst.join("manifest.toml"),
+            minimal_manifest("com.test.beta", "Beta"),
+        )
+        .unwrap();
+
+        let mut cfg = acowork_core::SubagentsConfig::default();
+        cfg.enabled = true;
+        let prep = prepare_subagents_for_boot(&pkg, Some(&work), &cfg);
+        let names: Vec<_> = prep.scan.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "beta"]);
+        assert_eq!(
+            prep.scan.entries[0].origin,
+            SubagentOrigin::Package
+        );
+        assert_eq!(
+            prep.scan.entries[1].origin,
+            SubagentOrigin::Instance
+        );
+    }
+
+    #[test]
+    fn workspace_dir_helper_ends_with_workspace() {
+        let p = subagent_workspace_dir(Path::new("/parent"), "researcher");
+        assert!(p.ends_with("subagents/researcher/workspace") || p.ends_with(r"subagents\researcher\workspace"));
+    }
+
+    #[test]
     fn prepare_disabled_is_noop() {
         let pkg = temp_pkg();
         write_child(
@@ -736,7 +877,11 @@ description = "Look things up"
             "researcher",
             &minimal_with_cap("com.test.researcher", "Researcher"),
         );
-        let prep = prepare_subagents_for_boot(&pkg, &acowork_core::SubagentsConfig::default());
+        let prep = prepare_subagents_for_boot(
+            &pkg,
+            None,
+            &acowork_core::SubagentsConfig::default(),
+        );
         assert!(prep.scan.is_empty());
         assert!(prep.prompt_block.is_none());
         assert!(prep.tool_catalog.is_none());
@@ -752,7 +897,7 @@ description = "Look things up"
         );
         let mut cfg = acowork_core::SubagentsConfig::default();
         cfg.enabled = true;
-        let prep = prepare_subagents_for_boot(&pkg, &cfg);
+        let prep = prepare_subagents_for_boot(&pkg, None, &cfg);
         assert_eq!(prep.scan.entries.len(), 1);
         let block = prep.prompt_block.expect("prompt block");
         assert!(block.contains("subagent:researcher"));

@@ -232,6 +232,7 @@ async fn apply_mcp_pass(
             id,
             scheduled.attempt,
             scheduled.delay_ms,
+            None, // primary agent scope
         );
     }
 

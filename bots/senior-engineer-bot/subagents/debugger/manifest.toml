@@ -1,0 +1,84 @@
+# SSE specialist — debugger (ADR-135)
+
+agent_id = "com.acowork.senior-engineer.debugger"
+version = "1.0.0"
+name = "Debugger"
+role = "Debugger"
+description = "Systematic root-cause analysis with reproduction, hypotheses, regression tests, and verified fixes."
+author = "ACowork Team"
+runtime_version = "0.1.0"
+labels = ["engineering", "debug"]
+
+[[permissions]]
+type = "FilesystemRead"
+
+[[permissions]]
+type = "FilesystemWrite"
+
+[[permissions]]
+type = "Network"
+
+[[permissions]]
+type = "Shell"
+
+[[tools]]
+name = "file_read"
+
+[[tools]]
+name = "image_read"
+
+[[tools]]
+name = "file_edit"
+
+[[tools]]
+name = "doc_reader"
+
+[[tools]]
+name = "file_write"
+
+[[tools]]
+name = "glob_search"
+
+[[tools]]
+name = "content_search"
+
+[[tools]]
+name = "bash"
+
+[[tools]]
+name = "powershell"
+
+[[tools]]
+name = "shell"
+
+[[tools]]
+name = "ask_user_question"
+
+[[tools]]
+name = "todo_write"
+
+[[tools]]
+name = "load_skill"
+
+[llm]
+temperature = 0.1
+max_tokens = 32768
+context_window = 232000
+
+[config]
+temperature = 0.2
+max_iterations = 400
+
+[memory]
+enabled = false
+
+[[mcp_servers]]
+hosted = "doc"
+why = "Read cited repro notes; rarely write a post-mortem doc when asked"
+tools = [
+  "doc_list", "doc_search", "doc_grep", "doc_read", "doc_stat", "doc_write", "doc_edit",
+]
+
+[capabilities.debug]
+description = "Reproduce, isolate root cause, add a failing regression, apply a minimal verified fix, and report evidence"
+skills = ["debugging"]

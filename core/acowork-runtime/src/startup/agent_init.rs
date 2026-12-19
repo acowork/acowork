@@ -976,6 +976,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // parent shares so `subagent:` dispatch can run in-process.
     let prepared_subagents = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
         &loaded.package_dir,
+        Some(std::path::Path::new(&config.work_dir)),
         &loaded.manifest.subagents,
     );
     // Create the manager whenever `[subagents] enabled`, even if every child
@@ -1019,7 +1020,6 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         node_token: config.mqtt_password.clone().unwrap_or_default(),
         subagents_catalog: prepared_subagents.tool_catalog.clone(),
         subagent_host: subagent_host.clone(),
-        is_subagent_context: false,
     };
     // ADR-126: one job registry per agent; shared by shell tools and AgentCore.
     // Logs live under `{work_dir}/logs/shell-jobs` (ADR-123 Runtime `logs`).
@@ -1045,6 +1045,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             changes: Some(instance_changes.clone()),
             dispatch: http_dispatch_shared.clone(),
             core_slot: agent_core_shared.clone(),
+            subagent_host: subagent_host.clone(),
         },
         std::sync::Arc::clone(&shell_jobs),
     ) {

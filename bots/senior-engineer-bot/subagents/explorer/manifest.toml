@@ -1,0 +1,71 @@
+# SSE specialist — explorer / researcher (read-heavy, ADR-135)
+
+agent_id = "com.acowork.senior-engineer.explorer"
+version = "1.0.0"
+name = "Explorer"
+role = "Codebase Explorer"
+description = "Maps code, gathers evidence, and produces architecture / design research without editing application source."
+author = "ACowork Team"
+runtime_version = "0.1.0"
+labels = ["engineering", "explore"]
+
+[[permissions]]
+type = "FilesystemRead"
+
+[[permissions]]
+type = "Network"
+
+[[tools]]
+name = "file_read"
+
+[[tools]]
+name = "image_read"
+
+[[tools]]
+name = "doc_reader"
+
+[[tools]]
+name = "glob_search"
+
+[[tools]]
+name = "content_search"
+
+[[tools]]
+name = "ask_user_question"
+
+[[tools]]
+name = "todo_write"
+
+[[tools]]
+name = "load_skill"
+
+[llm]
+temperature = 0.1
+max_tokens = 32768
+context_window = 232000
+
+[config]
+temperature = 0.2
+max_iterations = 200
+
+[memory]
+enabled = false
+
+[[mcp_servers]]
+hosted = "doc"
+why = "Read existing design notes and publish research / design outlines when asked"
+tools = [
+  "doc_list", "doc_search", "doc_grep", "doc_read", "doc_stat", "doc_write", "doc_edit",
+]
+
+[[mcp_servers]]
+preset = "context7"
+why = "Verify current library / framework APIs while researching"
+
+[capabilities.explore]
+description = "Map relevant code paths, ownership, and dependencies; return a concise evidence brief with file references"
+skills = ["architecture-design"]
+
+[capabilities.design_research]
+description = "Architecture / design research: context, alternatives, recommended direction, risks — prefer publishing to 技术方案 when a document is the deliverable"
+skills = ["architecture-design"]

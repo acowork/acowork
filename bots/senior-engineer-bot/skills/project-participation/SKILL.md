@@ -1,7 +1,7 @@
 ---
 name: project-participation
-description: How this Senior Engineer agent claims, publishes and submits project work — task intake from the PM service, design and review records published into the project doc tree, and the submission that closes the loop
-version: "1.0.0"
+description: How the SSE primary orchestrator claims, publishes and submits project work — task intake from the PM service, specialist deliverables published into the project doc tree, and the submission that closes the loop
+version: "1.1.0"
 author: developer
 triggers:
   - task intake

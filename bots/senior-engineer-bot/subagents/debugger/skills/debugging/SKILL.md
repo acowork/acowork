@@ -17,8 +17,6 @@ tool_deps:
   - doc_grep
   - doc_search
   - shell
-  - mcp_memory__memory_recall
-  - mcp_memory__memory_store
 ---
 
 # Debugging Skill
@@ -32,7 +30,6 @@ If you cannot explain why the bug happens, do not change production code except 
 ## Execution Steps
 
 1. **Reproduce and capture facts**
-   - Use `mcp_memory__memory_recall` to check whether a similar issue, convention, or known failure mode exists
    - Use `file_read` to inspect relevant source, tests, and configuration, and `doc_read`/`doc_search` for the docs it depends on
    - Use `shell` to run the exact failing command or scenario
    - Record environment, inputs, expected behavior, actual behavior, logs, stack traces, and frequency
@@ -80,12 +77,11 @@ If you cannot explain why the bug happens, do not change production code except 
    - Use `shell` to run the regression test and confirm it passes
    - Run relevant existing tests, lint, and type checks
    - Re-run the original reproduction steps
-   - Use `mcp_memory__memory_store` to persist non-obvious root causes, project-specific failure modes, and debugging insights
 
 ## Output
 
-This is the shape of the `pm_submit_task` text, not a document: a task like this owes no file,
-and the submission text plus the diff are the record (`project-participation` has the contract).
+Return this shape in the final reply for the primary to submit — a debug task usually
+owes no document; the submission text plus the diff are the record.
 
 ```markdown
 ## Debug Report

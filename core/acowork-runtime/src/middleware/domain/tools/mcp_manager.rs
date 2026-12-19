@@ -340,6 +340,18 @@ pub async fn connect_mcp_with_reconcile_and_filter(
     configs: &[McpServerConfigDef],
     node_token: Option<&str>,
 ) -> McpPass {
+    connect_mcp_with_reconcile_and_filter_for_host(work_dir, configs, node_token, None).await
+}
+
+/// Same funnel as [`connect_mcp_with_reconcile_and_filter`], but records
+/// `mcp_status` under an ADR-135 host scope (`None` = primary,
+/// `Some(name)` = subagent host → keys `subagent:<name>/<server>`).
+pub async fn connect_mcp_with_reconcile_and_filter_for_host(
+    work_dir: &Path,
+    configs: &[McpServerConfigDef],
+    node_token: Option<&str>,
+    host: Option<&str>,
+) -> McpPass {
     // Identity is taken *before* the I/O so it orders the pass by when it
     // started: a pass launched at a later instant carries the newer id, which
     // is what makes a stale result droppable.
@@ -347,7 +359,7 @@ pub async fn connect_mcp_with_reconcile_and_filter(
     let configs = resolve_node_token_template(work_dir, configs, node_token);
     // Report the pass as in flight before the I/O: a handshake that hangs for
     // seconds is a state the Tools panel must be able to name.
-    crate::middleware::domain::tools::mcp::mcp_status::begin_attempt(&configs);
+    crate::middleware::domain::tools::mcp::mcp_status::begin_attempt(&configs, host);
     let (registry, failures) = McpRegistry::connect_all(&configs)
         .await
         .expect("connect_all is non-fatal and should never fail");
@@ -393,10 +405,13 @@ pub async fn connect_mcp_with_reconcile_and_filter(
     // all pass through here.
     // Recorded with this pass's id: a late result from an older pass must not
     // overwrite what a newer one already reported (see `mcp_status`).
-    let outcome_applied = crate::middleware::domain::tools::mcp::mcp_status::record_outcome(&configs, &failures, id);
+    let outcome_applied = crate::middleware::domain::tools::mcp::mcp_status::record_outcome(
+        &configs, &failures, id, host,
+    );
 
     tracing::info!(
         pass_id = id,
+        host = host.unwrap_or("primary"),
         outcome_applied,
         server_count = registry.server_count(),
         exposed_tool_count = wrappers.len(),

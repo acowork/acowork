@@ -1,0 +1,63 @@
+# SSE specialist — reviewer (read-heavy, ADR-135)
+
+agent_id = "com.acowork.senior-engineer.reviewer"
+version = "1.0.0"
+name = "Reviewer"
+role = "Code Reviewer"
+description = "Reviews diffs and designs for correctness, security, tests, and maintainability; does not implement fixes."
+author = "ACowork Team"
+runtime_version = "0.1.0"
+labels = ["engineering", "review"]
+
+[[permissions]]
+type = "FilesystemRead"
+
+[[permissions]]
+type = "Network"
+
+[[tools]]
+name = "file_read"
+
+[[tools]]
+name = "image_read"
+
+[[tools]]
+name = "doc_reader"
+
+[[tools]]
+name = "glob_search"
+
+[[tools]]
+name = "content_search"
+
+[[tools]]
+name = "ask_user_question"
+
+[[tools]]
+name = "todo_write"
+
+[[tools]]
+name = "load_skill"
+
+[llm]
+temperature = 0.1
+max_tokens = 32768
+context_window = 232000
+
+[config]
+temperature = 0.2
+max_iterations = 200
+
+[memory]
+enabled = false
+
+[[mcp_servers]]
+hosted = "doc"
+why = "Read cited designs and publish review conclusions into 评审 when that is the deliverable"
+tools = [
+  "doc_list", "doc_search", "doc_grep", "doc_read", "doc_stat", "doc_write", "doc_edit",
+]
+
+[capabilities.review]
+description = "Severity-ranked code / PR review with evidence, impact, and concrete recommendations"
+skills = ["code-review"]

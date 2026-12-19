@@ -23,12 +23,13 @@ pub const READ_ACTION: &str = "find";
 
 /// The actions that change instance state — every one of them asks a human.
 /// `find` is the only read action and is deliberately absent.
-pub const WRITE_ACTIONS: [&str; 5] = [
+pub const WRITE_ACTIONS: [&str; 6] = [
     "rename",
     "install_mcp",
     "uninstall_mcp",
     "install_skill",
     "uninstall_skill",
+    "install_subagent",
 ];
 
 /// At most this many write attempts per tool-call round.

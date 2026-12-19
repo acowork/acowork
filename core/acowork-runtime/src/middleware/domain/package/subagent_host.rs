@@ -47,6 +47,10 @@ pub const SUBAGENT_TURN_TIMEOUT: Duration = Duration::from_secs(600);
 #[derive(Clone)]
 pub struct ParentShares {
     pub provider: Arc<dyn Provider>,
+    /// Primary [`AgentCore`] — child hosts adopt its provider plane
+    /// (vault / list / fallback / compat / health) by Arc share.
+    /// `None` only in unit tests that drive a MockProvider without a parent SM.
+    pub parent_core: Option<Arc<AgentCore>>,
     pub parent_config: RuntimeConfig,
     pub parent_permissions: Vec<Permission>,
     pub parent_instance_id: String,
@@ -239,6 +243,118 @@ impl SubagentCardRouter {
     }
 }
 
+/// ADR-135 D8 / D12 U7: terminal of one child turn, taken from the agent-loop
+/// chunk plane (`Done` / `Error` / `Stopped`) — **not** a post-hoc JSONL scrape.
+///
+/// SessionTask already emits `ChunkEvent::Done { content }` with the
+/// `agent_loop.run()` return value after the turn persists. Scraping the
+/// conversation file races flush and can yield an empty tool result while the
+/// envelope still claims "replied" — which violates U7 ("must not end as
+/// delivery confirmed only").
+#[derive(Debug, Clone)]
+enum TurnTerminal {
+    Done { content: String },
+    Error { user_message: String, detail: String },
+    Stopped { content: String },
+}
+
+/// Per child `session_id` oneshot waiters registered for the in-flight
+/// `intent_send(subagent:…)` dispatch. The host chunk bridge observes
+/// terminal events and completes the matching waiter.
+///
+/// **Only `Done` / `Stopped` complete the waiter immediately.** Mid-turn
+/// `ChunkEvent::Error` is also used for non-fatal diagnostics (e.g. missing
+/// model capabilities for context-usage display) — those must not steal the
+/// Done channel. Hard failures still surface: SessionTask emits Error and
+/// leaves the session Idle without Done; the wait Idle path then takes the
+/// stashed Error.
+struct TurnTerminalHub {
+    waiters: Mutex<HashMap<String, tokio::sync::oneshot::Sender<TurnTerminal>>>,
+    /// Last Error seen for a session while a waiter is registered.
+    pending_errors: Mutex<HashMap<String, TurnTerminal>>,
+}
+
+impl TurnTerminalHub {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            waiters: Mutex::new(HashMap::new()),
+            pending_errors: Mutex::new(HashMap::new()),
+        })
+    }
+
+    async fn register(
+        &self,
+        session_id: &str,
+        tx: tokio::sync::oneshot::Sender<TurnTerminal>,
+    ) {
+        self.pending_errors.lock().await.remove(session_id);
+        self.waiters
+            .lock()
+            .await
+            .insert(session_id.to_string(), tx);
+    }
+
+    async fn cancel(&self, session_id: &str) {
+        self.waiters.lock().await.remove(session_id);
+        self.pending_errors.lock().await.remove(session_id);
+    }
+
+    async fn take_pending_error(&self, session_id: &str) -> Option<TurnTerminal> {
+        self.pending_errors.lock().await.remove(session_id)
+    }
+
+    async fn observe(&self, evt: &SessionChunkEvent) {
+        match &evt.event {
+            ChunkEvent::Done { content, .. } => {
+                self.pending_errors.lock().await.remove(&evt.session_id);
+                self.complete(
+                    &evt.session_id,
+                    TurnTerminal::Done {
+                        content: content.clone(),
+                    },
+                )
+                .await;
+            }
+            ChunkEvent::Stopped { content } => {
+                self.pending_errors.lock().await.remove(&evt.session_id);
+                self.complete(
+                    &evt.session_id,
+                    TurnTerminal::Stopped {
+                        content: content.clone(),
+                    },
+                )
+                .await;
+            }
+            ChunkEvent::Error {
+                user_message,
+                detail,
+                ..
+            } => {
+                // Stash only — Completing here would drop Done from a turn
+                // that still succeeds after a mid-loop diagnostic Error.
+                let has_waiter = self.waiters.lock().await.contains_key(&evt.session_id);
+                if has_waiter {
+                    self.pending_errors.lock().await.insert(
+                        evt.session_id.clone(),
+                        TurnTerminal::Error {
+                            user_message: user_message.clone(),
+                            detail: detail.clone(),
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn complete(&self, session_id: &str, terminal: TurnTerminal) {
+        let tx = self.waiters.lock().await.remove(session_id);
+        if let Some(tx) = tx {
+            let _ = tx.send(terminal);
+        }
+    }
+}
+
 /// One live in-process specialist.
 pub struct SubagentHost {
     pub name: String,
@@ -263,6 +379,8 @@ pub struct SubagentHostManager {
     capsule_refs: HashMap<String, u32>,
     /// ADR-135 D12 U4 card projection + write-back router.
     card_router: Arc<SubagentCardRouter>,
+    /// ADR-135 D8: Done/Error/Stopped → in-process tool result body.
+    terminal_hub: Arc<TurnTerminalHub>,
 }
 
 /// Inputs for one synchronous in-process dispatch.
@@ -295,9 +413,13 @@ pub struct SubagentTurnWait {
     child_cancel: Option<CancelHandle>,
     parent_cancel: Option<CancelHandle>,
     card_router: Arc<SubagentCardRouter>,
+    /// Filled by the host chunk bridge when SessionTask emits Done/Error/Stopped.
+    terminal_rx: Option<tokio::sync::oneshot::Receiver<TurnTerminal>>,
+    terminal_hub: Arc<TurnTerminalHub>,
 }
 
-/// Outcome of waiting for a child turn to go idle.
+/// Low-level status wait (tests / progress probe). Prefer
+/// [`SubagentTurnResult`] for the in-process tool contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitOutcome {
     Idle,
@@ -305,9 +427,30 @@ pub enum WaitOutcome {
     Timeout,
 }
 
+/// ADR-135 D8/U7: result of waiting for a child turn — always a terminal
+/// reply body, an explicit failure, or interrupt/timeout. Never "delivery
+/// confirmed with empty scrape".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubagentTurnResult {
+    Replied { content: String },
+    Failed { reason: String },
+    ParentInterrupted,
+    Timeout,
+}
+
 /// Wait for a started child turn without holding the host-manager mutex.
-pub async fn wait_for_subagent_turn(turn: &SubagentTurnWait) -> WaitOutcome {
-    wait_for_turn_complete(
+///
+/// Primary signal is the agent-loop terminal chunk (`Done` / `Error` /
+/// `Stopped`). Session Idle is only a fallback grace window so a lost
+/// chunk cannot hang forever — and Idle alone without a terminal is
+/// [`SubagentTurnResult::Failed`] (U7).
+pub async fn wait_for_subagent_turn(turn: &mut SubagentTurnWait) -> SubagentTurnResult {
+    let Some(mut terminal_rx) = turn.terminal_rx.take() else {
+        return SubagentTurnResult::Failed {
+            reason: "internal: missing turn terminal channel".into(),
+        };
+    };
+    let status_fut = wait_for_turn_complete(
         turn.status_rx.clone(),
         turn.parent_cancel.as_ref(),
         SUBAGENT_TURN_TIMEOUT,
@@ -316,8 +459,91 @@ pub async fn wait_for_subagent_turn(turn: &SubagentTurnWait) -> WaitOutcome {
             session_id: turn.session_id.clone(),
             baseline: turn.baseline_assistant_fp.clone(),
         }),
+    );
+    tokio::pin!(status_fut);
+
+    tokio::select! {
+        biased;
+        term = &mut terminal_rx => {
+            match term {
+                Ok(t) => map_terminal(t),
+                Err(_) => SubagentTurnResult::Failed {
+                    reason: "subagent terminal channel closed before reply".into(),
+                },
+            }
+        }
+        status = &mut status_fut => {
+            match status {
+                WaitOutcome::ParentInterrupted => SubagentTurnResult::ParentInterrupted,
+                WaitOutcome::Timeout => SubagentTurnResult::Timeout,
+                WaitOutcome::Idle => {
+                    // Done normally precedes Idle; give the chunk bridge a
+                    // short grace so we do not mis-report Incomplete.
+                    match tokio::time::timeout(
+                        Duration::from_millis(500),
+                        terminal_rx,
+                    )
+                    .await
+                    {
+                        Ok(Ok(t)) => map_terminal(t),
+                        Ok(Err(_)) | Err(_) => {
+                            if let Some(err) =
+                                turn.terminal_hub.take_pending_error(&turn.session_id).await
+                            {
+                                map_terminal(err)
+                            } else {
+                                SubagentTurnResult::Failed {
+                                    reason: "subagent turn went idle without a terminal reply \
+                                             (ADR-135 D12 U7)"
+                                        .into(),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn map_terminal(term: TurnTerminal) -> SubagentTurnResult {
+    match term {
+        TurnTerminal::Done { content } => SubagentTurnResult::Replied { content },
+        TurnTerminal::Error {
+            user_message,
+            detail,
+        } => SubagentTurnResult::Failed {
+            reason: if detail.is_empty() {
+                user_message
+            } else {
+                format!("{user_message}: {detail}")
+            },
+        },
+        TurnTerminal::Stopped { content } => {
+            if content.trim().is_empty() {
+                SubagentTurnResult::Failed {
+                    reason: "subagent stopped before producing a reply".into(),
+                }
+            } else {
+                SubagentTurnResult::Replied { content }
+            }
+        }
+    }
+}
+
+/// Format the in-process tool result: **reply body first**, envelope footer
+/// last — so the primary model sees the specialist's answer before metadata.
+fn format_in_process_tool_result(
+    name: &str,
+    session_id: &str,
+    conversation_id: &str,
+    reply: &str,
+) -> String {
+    format!(
+        "{reply}\n\n---\nSubagent '{name}' (delivery: in-process, session_id: {session_id}, \
+         conversation_id: {conversation_id}). For a follow-up in the same conversation pass \
+         conversation_id: \"{conversation_id}\"."
     )
-    .await
 }
 
 /// Detect turn completion via conversation growth when status skips Active.
@@ -342,6 +568,7 @@ impl SubagentHostManager {
             shares: None,
             capsule_refs: HashMap::new(),
             card_router: SubagentCardRouter::new(),
+            terminal_hub: TurnTerminalHub::new(),
         }
     }
 
@@ -351,19 +578,92 @@ impl SubagentHostManager {
         Arc::clone(&self.card_router)
     }
 
-    /// Look up a live host's conversation file for a child session (P3 read-only view).
+    /// Conversation JSONL for a child session (P3 read-only view).
+    ///
+    /// Prefers a live host handle; if the host was reclaimed (D13) falls back
+    /// to `{workspace}/conversations/{session_id}.jsonl` on disk so the
+    /// capsule transcript remains readable.
     pub async fn session_messages_path(
         &self,
         name: &str,
         session_id: &str,
     ) -> Option<PathBuf> {
-        let host = self.hosts.get(name)?;
-        let sm = host.sessions.lock().await;
-        let handle = sm.get_session(session_id)?;
-        handle
-            .conversation
-            .as_ref()
-            .map(|c| c.session_path().to_path_buf())
+        if let Some(host) = self.hosts.get(name) {
+            let sm = host.sessions.lock().await;
+            if let Some(path) = sm.get_session(session_id).and_then(|h| {
+                h.conversation
+                    .as_ref()
+                    .map(|c| c.session_path().to_path_buf())
+            }) {
+                return Some(path);
+            }
+        }
+        let parent = self.shares.as_ref()?.parent_work_dir.clone();
+        let path = crate::middleware::domain::package::subagents::subagent_workspace_dir(
+            &parent, name,
+        )
+        .join("conversations")
+        .join(format!("{session_id}.jsonl"));
+        if path.is_file() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `<name>` is in the dual-source registry (ADR-135 D15 Setup guard).
+    pub fn catalog_has(&self, name: &str) -> bool {
+        self.registry.contains_key(name)
+    }
+
+    /// ADR-135 D15: ensure the child Setup workspace exists and has seeded
+    /// `config/` files **before** the host is ever dispatched.
+    ///
+    /// Setup UI reads `{work_dir}/subagents/<name>/workspace/config/*` via
+    /// `?subagent=`. Those files used to appear only inside [`Self::ensure_host`],
+    /// so opening Tools/MCP for a never-dispatched child showed empty lists.
+    /// This path is idempotent and does not construct a host.
+    ///
+    /// `parent_work_dir` is the primary agent's work_dir (HTTP `HttpState.work_dir`).
+    pub fn ensure_setup_workspace(
+        &self,
+        name: &str,
+        parent_work_dir: &Path,
+    ) -> Result<PathBuf, String> {
+        let name = normalize_subagent_name(name)?;
+        let entry = self
+            .registry
+            .get(&name)
+            .ok_or_else(|| format!("unknown subagent '{name}'"))?;
+
+        let work_dir = crate::middleware::domain::package::subagents::subagent_workspace_dir(
+            parent_work_dir,
+            &name,
+        );
+        std::fs::create_dir_all(work_dir.join("config"))
+            .map_err(|e| format!("create subagent setup work_dir: {e}"))?;
+
+        let manifest = load_manifest(&entry.package_dir)
+            .map_err(|e| format!("load subagent manifest for Setup seed: {e}"))?;
+        let code_names: Vec<String> = acowork_core::tools::BUILTIN_TOOLS
+            .iter()
+            .map(|t| t.name.to_string())
+            .filter(|n| !is_child_forbidden_tool(n))
+            .collect();
+        let manifest_names: Vec<String> = manifest
+            .builtin_tool_names()
+            .into_iter()
+            .filter(|n| !is_child_forbidden_tool(n))
+            .collect();
+
+        seed_child_workspace_configs(
+            &work_dir,
+            Some(parent_work_dir),
+            &code_names,
+            &manifest_names,
+            &manifest.mcp_servers,
+        )?;
+        Ok(work_dir)
     }
 
     /// ADR-135 P3 panel payload: package catalog + load errors + live flags.
@@ -392,7 +692,7 @@ impl SubagentHostManager {
                     "description": e.description,
                     "agent_id": e.agent_id,
                     "capabilities": caps,
-                    "origin": "package",
+                    "origin": e.origin.as_str(),
                     "live": self.hosts.contains_key(&e.name),
                 })
             })
@@ -498,7 +798,7 @@ impl SubagentHostManager {
                 .unwrap_or_else(Instant::now)
         });
         for name in &victims {
-            self.drop_host(name);
+            self.drop_host(name).await;
         }
         victims
     }
@@ -531,6 +831,10 @@ impl SubagentHostManager {
 
         let shares = self.shares.as_ref().expect("checked above").clone();
         let parent_cancel = lookup_parent_cancel(&shares, req.parent_session_id.as_deref()).await;
+        // Parent exec session's (model, provider, effort, account) — seed the
+        // child so build_provider_for rebuilds against the same key/vault.
+        let parent_seed =
+            lookup_parent_session_seed(&shares, req.parent_session_id.as_deref()).await;
 
         let sessions = {
             let host = self
@@ -552,18 +856,22 @@ impl SubagentHostManager {
             &message_id,
         );
 
-        let (session_id, status_rx, child_cancel, baseline_assistant_fp) = {
+        let (session_id, status_rx, child_cancel, baseline_assistant_fp, terminal_rx) = {
             let mut sm = sessions.lock().await;
             let (sid, opened_new) = sm
                 .route_intent_session(
                     &routing_key,
-                    None,
+                    parent_seed.as_ref().and_then(|s| s.to_session_seed()),
                     None,
                     Some(&shares.parent_instance_id),
                     &[],
                 )
                 .await
                 .map_err(|e| format!("failed to open subagent session: {e}"))?;
+            // Reused child sessions keep their own config (ADR-099) — but a
+            // session created before provider-plane share had an empty model
+            // / wrong account and would keep failing. Stamp when missing.
+            ensure_child_session_llm(&sm, &sid, parent_seed.as_ref());
             let content = render_intent_message(
                 &shares.parent_instance_id,
                 &req.action,
@@ -606,10 +914,16 @@ impl SubagentHostManager {
             status_rx.mark_unchanged();
             // Fingerprint BEFORE deliver — after would include the new reply.
             let baseline_assistant_fp = assistant_fingerprint_locked(&sm, &sid);
-            sm.send_routed_intent(&sid, msg, RoutedIntent::NextTurn)
-                .map_err(|e| format!("failed to deliver subagent intent: {e}"))?;
+            // Register Done/Error/Stopped waiter BEFORE deliver so we cannot
+            // miss a fast mock turn's terminal chunk.
+            let (term_tx, term_rx) = tokio::sync::oneshot::channel();
+            self.terminal_hub.register(&sid, term_tx).await;
+            if let Err(e) = sm.send_routed_intent(&sid, msg, RoutedIntent::NextTurn) {
+                self.terminal_hub.cancel(&sid).await;
+                return Err(format!("failed to deliver subagent intent: {e}"));
+            }
             let child_cancel = sm.cancel_handle(&sid);
-            (sid, status_rx, child_cancel, baseline_assistant_fp)
+            (sid, status_rx, child_cancel, baseline_assistant_fp, term_rx)
         };
 
         // D12 U4: bind child→parent projection for the duration of this turn.
@@ -634,6 +948,8 @@ impl SubagentHostManager {
             child_cancel,
             parent_cancel,
             card_router: Arc::clone(&self.card_router),
+            terminal_rx: Some(terminal_rx),
+            terminal_hub: Arc::clone(&self.terminal_hub),
         })
     }
 
@@ -641,9 +957,11 @@ impl SubagentHostManager {
     pub async fn finish_dispatch(
         &mut self,
         turn: SubagentTurnWait,
-        wait: WaitOutcome,
+        wait: SubagentTurnResult,
     ) -> Result<SubagentDispatchOk, String> {
         turn.card_router.unbind_projection(&turn.session_id).await;
+        // Drop any leftover waiter so a late Done cannot cross turns.
+        turn.terminal_hub.cancel(&turn.session_id).await;
 
         let mut drop_guard = ChildStopOnDrop {
             sessions: Arc::clone(&turn.sessions),
@@ -652,34 +970,27 @@ impl SubagentHostManager {
         };
 
         let outcome = match wait {
-            WaitOutcome::Idle => {
+            SubagentTurnResult::Replied { content } => {
                 drop_guard.disarm();
-                // D12 U7 / D8: Errored is not active — do not report as ok.
-                let errored = {
-                    let sm = turn.sessions.lock().await;
-                    sm.get_session(&turn.session_id)
-                        .map(|h| h.status_rx.borrow().is_errored())
-                        .unwrap_or(false)
-                };
-                if errored {
-                    Err(format!(
-                        "subagent '{}' failed (session_id: {}, conversation_id: {})",
-                        turn.name, turn.session_id, turn.conversation_id
-                    ))
-                } else {
-                    let reply = scrape_last_assistant(&turn.sessions, &turn.session_id).await;
-                    Ok(SubagentDispatchOk {
-                        content: format!(
-                            "Subagent '{}' replied (delivery: in-process, session_id: {}, conversation_id: {}). \
-                             For a follow-up in the same conversation pass conversation_id: \"{}\".\n{reply}",
-                            turn.name, turn.session_id, turn.conversation_id, turn.conversation_id
-                        ),
-                        session_id: turn.session_id.clone(),
-                        conversation_id: turn.conversation_id.clone(),
-                    })
-                }
+                Ok(SubagentDispatchOk {
+                    content: format_in_process_tool_result(
+                        &turn.name,
+                        &turn.session_id,
+                        &turn.conversation_id,
+                        &content,
+                    ),
+                    session_id: turn.session_id.clone(),
+                    conversation_id: turn.conversation_id.clone(),
+                })
             }
-            WaitOutcome::ParentInterrupted => {
+            SubagentTurnResult::Failed { reason } => {
+                drop_guard.disarm();
+                Err(format!(
+                    "subagent '{}' failed (session_id: {}, conversation_id: {}): {reason}",
+                    turn.name, turn.session_id, turn.conversation_id
+                ))
+            }
+            SubagentTurnResult::ParentInterrupted => {
                 cancel_child(
                     turn.child_cancel.as_ref(),
                     &turn.session_id,
@@ -688,7 +999,7 @@ impl SubagentHostManager {
                 drop_guard.disarm();
                 Err("parent_interrupted".into())
             }
-            WaitOutcome::Timeout => {
+            SubagentTurnResult::Timeout => {
                 cancel_child(turn.child_cancel.as_ref(), &turn.session_id, "timeout");
                 drop_guard.disarm();
                 Err("timeout".into())
@@ -706,8 +1017,8 @@ impl SubagentHostManager {
         &mut self,
         req: SubagentDispatchRequest,
     ) -> Result<SubagentDispatchOk, String> {
-        let turn = self.start_dispatch(req).await?;
-        let wait = wait_for_subagent_turn(&turn).await;
+        let mut turn = self.start_dispatch(req).await?;
+        let wait = wait_for_subagent_turn(&mut turn).await;
         self.finish_dispatch(turn, wait).await
     }
 
@@ -726,18 +1037,115 @@ impl SubagentHostManager {
         !sm.any_session_active()
     }
 
-    /// Unload core/sessions; keep `work_dir` on disk (D13 R2).
-    fn drop_host(&mut self, name: &str) {
+    /// Replace the in-memory registry from a fresh dual-root scan (D16).
+    /// Live hosts are left alone; unknown names drop from the catalog only.
+    pub fn refresh_registry(&mut self, package_dir: &Path, parent_work_dir: &Path) {
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            package_dir,
+            Some(parent_work_dir),
+            &self.cfg,
+        );
+        let mut registry = HashMap::new();
+        for entry in &prepared.scan.entries {
+            registry.insert(entry.name.clone(), entry.clone());
+        }
+        self.registry = registry;
+        self.load_errors = prepared.scan.errors.clone();
+    }
+
+    /// Unload core/sessions/MCP; keep definition + workspace on disk (D13 R2).
+    async fn drop_host(&mut self, name: &str) {
         if let Some(host) = self.hosts.remove(name) {
             if let Some(abort) = host.bridge_abort {
                 abort.abort();
             }
+            // Drop child MCP transports before the SessionManager goes away
+            // so stdio children are not left orphaned (ADR-135 §5 debt).
+            {
+                let mut sessions = host.sessions.lock().await;
+                sessions.disconnect_mcp_servers().await;
+            }
+            crate::middleware::domain::tools::mcp::mcp_status::clear_host(Some(name));
             tracing::info!(
                 subagent = %name,
                 work_dir = %host.work_dir.display(),
                 "ADR-135 D13: reclaimed subagent host (work_dir retained)"
             );
         }
+    }
+
+    /// ADR-135: reconnect MCP for a child host from its workspace
+    /// `agent_mcp.json`. Used by Setup `PUT /mcp-servers` / `PUT /mcp-tools`
+    /// with `?subagent=`.
+    ///
+    /// When the host is not live yet (Setup toggled MCP before the first
+    /// dispatch), construct it first — otherwise ensure/probe can succeed
+    /// while `agent_mcp_tools.json` stays empty and the panel shows
+    /// "No tools - not connected" forever.
+    pub async fn reconnect_host_mcp(&mut self, name: &str) -> Result<(), String> {
+        let name = normalize_subagent_name(name)?;
+        if !self.hosts.contains_key(&name) {
+            tracing::info!(
+                subagent = %name,
+                "ADR-135: Setup MCP reconnect — constructing child host"
+            );
+            // `ensure_host` seeds config and runs `connect_host_mcp`.
+            return self.ensure_host(&name).await;
+        }
+        self.connect_host_mcp(&name).await
+    }
+
+    /// Connect (or re-connect) MCP for one live child host.
+    async fn connect_host_mcp(&mut self, name: &str) -> Result<(), String> {
+        let host = self
+            .hosts
+            .get(name)
+            .ok_or_else(|| format!("subagent host '{name}' is not live"))?;
+        let work_dir = host.work_dir.clone();
+        let sessions = Arc::clone(&host.sessions);
+        let node_token = self
+            .shares
+            .as_ref()
+            .and_then(|s| s.parent_config.mqtt_password.clone());
+
+        {
+            let mut sm = sessions.lock().await;
+            sm.disconnect_mcp_servers().await;
+        }
+        crate::middleware::domain::tools::mcp::mcp_status::clear_host(Some(name));
+
+        let configs =
+            crate::middleware::domain::agent::config::load_active_mcp_configs(&work_dir);
+        if configs.is_empty() {
+            tracing::info!(
+                subagent = %name,
+                "ADR-135: child MCP — no active servers, tools cleared"
+            );
+            return Ok(());
+        }
+
+        let pass = crate::middleware::domain::tools::mcp_manager::connect_mcp_with_reconcile_and_filter_for_host(
+            &work_dir,
+            &configs,
+            node_token.as_deref(),
+            Some(name),
+        )
+        .await;
+
+        {
+            let mut sm = sessions.lock().await;
+            sm.apply_mcp_connection_result(
+                pass.registry,
+                pass.wrappers,
+                pass.specs,
+                pass.failures,
+            );
+        }
+        tracing::info!(
+            subagent = %name,
+            "ADR-135: child MCP connect applied"
+        );
+        Ok(())
     }
 
     /// R4: if at `max_live_hosts`, reclaim R3-eligible hosts LRU until there
@@ -766,7 +1174,7 @@ impl SubagentHostManager {
                 );
                 break;
             };
-            self.drop_host(&victim);
+            self.drop_host(&victim).await;
         }
     }
 
@@ -786,8 +1194,12 @@ impl SubagentHostManager {
             .ok_or_else(|| "parent shares not installed".to_string())?
             .clone();
 
-        let work_dir = shares.parent_work_dir.join("subagents").join(name);
-        std::fs::create_dir_all(&work_dir)
+        // D9: unified child work_dir under …/subagents/<name>/workspace/
+        let work_dir = crate::middleware::domain::package::subagents::subagent_workspace_dir(
+            &shares.parent_work_dir,
+            name,
+        );
+        std::fs::create_dir_all(work_dir.join("config"))
             .map_err(|e| format!("create subagent work_dir: {e}"))?;
 
         let mut manifest = load_manifest(&entry.package_dir)
@@ -811,6 +1223,8 @@ impl SubagentHostManager {
         let shell_jobs = Arc::new(crate::middleware::domain::tools::shell_jobs::ShellJobManager::new(
             &config.work_dir,
         ));
+        // Dummy config — intent_send is stripped below (ADR-135 D6: only the
+        // primary agent may intent-talk to other primary agents).
         let child_intent = IntentSendConfig {
             instance_id: config.agent_instance_id.clone(),
             gateway_host: config
@@ -820,7 +1234,6 @@ impl SubagentHostManager {
             node_token: config.mqtt_password.clone().unwrap_or_default(),
             subagents_catalog: None,
             subagent_host: None,
-            is_subagent_context: true,
         };
         let mut registry = ToolRegistry::new();
         for tool in builtin::all_builtin_tools(
@@ -835,37 +1248,54 @@ impl SubagentHostManager {
                 changes: None,
                 dispatch: Arc::new(tokio::sync::Mutex::new(None)),
                 core_slot: Arc::new(std::sync::RwLock::new(None)),
+                subagent_host: None,
             },
             Arc::clone(&shell_jobs),
         ) {
+            // D6 / D15: no intent plane, no memory / rag-memory tools on children.
+            if is_child_forbidden_tool(&tool.name()) {
+                continue;
+            }
             registry.register(tool);
         }
 
         let code_names: Vec<String> = registry.all().iter().map(|t| t.name()).collect();
-        let manifest_names = manifest.builtin_tool_names();
-        let enabled = crate::middleware::domain::agent::config::init_tools_config_from_manifest(
+        let manifest_names: Vec<String> = manifest
+            .builtin_tool_names()
+            .into_iter()
+            .filter(|n| !is_child_forbidden_tool(n))
+            .collect();
+
+        // D15: seed/merge child workspace config (tools / mcp / agent_config).
+        let enabled = seed_child_workspace_configs(
+            &work_dir,
+            Some(shares.parent_work_dir.as_path()),
             &code_names,
             &manifest_names,
-        );
-        // Empty [[tools]] would disable everything; enable all for specialists
-        // that omit the section so a reply-only MockProvider path still works
-        // with protected tools (intent_send is always merged).
-        let enabled = if manifest_names.is_empty() {
-            crate::middleware::domain::agent::config::all_enabled_tools_config(&code_names)
-        } else {
-            enabled
-        };
+            &manifest.mcp_servers,
+        )?;
         let active_tools = registry.activate(&manifest, &resolver, 60, &enabled);
 
         let system_prompt = build_system_prompt(&entry.package_dir)
             .map_err(|e| format!("build subagent system prompt: {e}"))?;
 
-        let core = Arc::new(AgentCore::new(
+        let mut core = AgentCore::new(
             config.clone(),
             manifest,
             Arc::clone(&shares.provider),
             active_tools,
-        ));
+        );
+        // Adopt the full parent provider plane (vault + list + fallback +
+        // compat + health) — same Arcs the primary sessions use. Content
+        // copies kept missing fields (empty model → 403; then vault → 401).
+        if let Some(parent) = shares.parent_core.as_ref() {
+            core.share_provider_plane_from(parent);
+        } else {
+            // Fallback when parent_core was not installed (should not happen
+            // in production after Phase B) — still try via the SM slot.
+            adopt_provider_plane_via_sessions(&shares, &mut core).await;
+        }
+        let core = Arc::new(core);
 
         // Local chunk plane only — bridge rewrites interactive cards onto
         // the parent MQTT session (D12 U4). No child MQTT client.
@@ -896,12 +1326,31 @@ impl SubagentHostManager {
         };
         let mut sessions = SessionManager::new(Arc::clone(&core), sm_config);
         sessions.set_resolver(resolver);
+        // Apply the child's own agent_config (first-init seed or Setup edits)
+        // onto the live core — same path the primary uses at Phase B.
+        if let Ok(Some(cfg)) =
+            crate::middleware::domain::agent::config::load_agent_config(&work_dir)
+        {
+            let overrides =
+                crate::middleware::domain::agent::session::session_manager::RuntimeConfigOverrides::from(
+                    &cfg,
+                );
+            if !overrides.is_empty() {
+                sessions.apply_runtime_config_override(&overrides);
+            }
+        }
+        // make_mut may have replaced the template Arc — keep host.core in sync.
+        let core = sessions.core();
         let sessions = Arc::new(Mutex::new(sessions));
 
         let router = Arc::clone(&self.card_router);
+        let terminal_hub = Arc::clone(&self.terminal_hub);
         let sessions_for_bridge = Arc::clone(&sessions);
         let bridge = tokio::spawn(async move {
             while let Some(evt) = child_chunk_rx.recv().await {
+                // D8: complete the in-process waiter from the same Done the
+                // SessionTask emits — before U4 card projection.
+                terminal_hub.observe(&evt).await;
                 router
                     .project_child_event(evt, &sessions_for_bridge)
                     .await;
@@ -919,9 +1368,159 @@ impl SubagentHostManager {
                 bridge_abort: Some(bridge.abort_handle()),
             },
         );
+        // ADR-135: wire child MCP from the child's agent_mcp.json (scoped
+        // status keys). Failures are logged inside the connect funnel —
+        // host construction still succeeds so Setup / dispatch can proceed.
+        if let Err(e) = self.connect_host_mcp(name).await {
+            tracing::warn!(
+                subagent = %name,
+                error = %e,
+                "ADR-135: child MCP connect failed at ensure_host"
+            );
+        }
         tracing::info!(subagent = %name, "ADR-135: subagent host constructed");
         Ok(())
     }
+}
+
+/// Tools forbidden on child hosts (ADR-135 D6 + D15).
+fn is_child_forbidden_tool(name: &str) -> bool {
+    name == "intent_send"
+        || name == "rag_query"
+        || name.starts_with("memory_")
+}
+
+/// Seed/merge child workspace config files under `{work_dir}/config/`.
+///
+/// When `parent_work_dir` is set, an empty/missing child MCP catalog is
+/// mirrored from the parent so Setup can list the same Gateway catalog
+/// servers the primary sees (ADR-135 D15: child = configurable subset).
+/// Returns the resolved builtin tool enable list for activate().
+fn seed_child_workspace_configs(
+    work_dir: &Path,
+    parent_work_dir: Option<&Path>,
+    code_names: &[String],
+    manifest_names: &[String],
+    recommended: &[acowork_core::manifest::McpServerDecl],
+) -> Result<Vec<crate::middleware::domain::agent::config::AgentToolEntry>, String> {
+    use crate::middleware::domain::agent::config::{
+        all_enabled_tools_config, init_tools_config_from_manifest, load_agent_config,
+        load_agent_mcp_config, load_agent_mcp_tools_config, load_agent_tools_config,
+        merge_tools_config, save_agent_config, save_agent_mcp_config, save_agent_mcp_tools_config,
+        save_agent_tools_config, AgentConfig, AgentMcpConfig, AgentMcpToolsConfig,
+        AgentToolsConfig,
+    };
+
+    let enabled = match load_agent_tools_config(work_dir) {
+        Ok(Some(persisted)) => {
+            let merged = merge_tools_config(code_names, &persisted.tools);
+            let _ = save_agent_tools_config(
+                work_dir,
+                &AgentToolsConfig {
+                    tools: merged.clone(),
+                },
+            );
+            merged
+        }
+        Ok(None) => {
+            let initial = if manifest_names.is_empty() {
+                all_enabled_tools_config(code_names)
+            } else {
+                init_tools_config_from_manifest(code_names, manifest_names)
+            };
+            let _ = save_agent_tools_config(
+                work_dir,
+                &AgentToolsConfig {
+                    tools: initial.clone(),
+                },
+            );
+            initial
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "subagent agent_tools.json parse failed — seeding from manifest");
+            if manifest_names.is_empty() {
+                all_enabled_tools_config(code_names)
+            } else {
+                init_tools_config_from_manifest(code_names, manifest_names)
+            }
+        }
+    };
+
+    // ADR-135 D15: child owns its agent_config.json after first materialization.
+    // First init only — copy the parent's knobs once; later Setup edits stay
+    // on the child and must never be overwritten by a parent sync.
+    match load_agent_config(work_dir) {
+        Ok(None) => {
+            let seeded = parent_work_dir
+                .and_then(|p| load_agent_config(p).ok().flatten())
+                .map(child_agent_config_from_parent)
+                .unwrap_or_default();
+            let _ = save_agent_config(work_dir, &seeded);
+        }
+        Ok(Some(_)) => {
+            // Already initialized — leave the child's file alone.
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "subagent agent_config.json parse failed — seeding defaults");
+            let _ = save_agent_config(work_dir, &AgentConfig::default());
+        }
+    }
+
+    // MCP: seed or refresh catalog from parent so Tools panel is not blank.
+    // Preserve the child's active_names / local / dismissed when present.
+    let parent_mcp = parent_work_dir
+        .and_then(|p| load_agent_mcp_config(p).ok().flatten());
+    let parent_catalog = parent_mcp
+        .as_ref()
+        .map(|c| c.catalog.clone())
+        .unwrap_or_default();
+    match load_agent_mcp_config(work_dir) {
+        Ok(None) => {
+            let seeded = AgentMcpConfig {
+                catalog: parent_catalog,
+                local: Vec::new(),
+                active_names: None,
+                recommended: recommended.to_vec(),
+                dismissed: Vec::new(),
+            };
+            let _ = save_agent_mcp_config(work_dir, &seeded);
+        }
+        Ok(Some(mut cfg)) => {
+            let mut dirty = false;
+            if cfg.catalog.is_empty() && !parent_catalog.is_empty() {
+                cfg.catalog = parent_catalog;
+                dirty = true;
+            }
+            // Manifest projection — refresh so package upgrades land.
+            if cfg.recommended != recommended {
+                cfg.recommended = recommended.to_vec();
+                dirty = true;
+            }
+            if dirty {
+                let _ = save_agent_mcp_config(work_dir, &cfg);
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "subagent agent_mcp.json parse failed — reseeding");
+            let seeded = AgentMcpConfig {
+                catalog: parent_catalog,
+                local: Vec::new(),
+                active_names: None,
+                recommended: recommended.to_vec(),
+                dismissed: Vec::new(),
+            };
+            let _ = save_agent_mcp_config(work_dir, &seeded);
+        }
+    }
+
+    if load_agent_mcp_tools_config(work_dir)
+        .map(|o| o.is_none())
+        .unwrap_or(true)
+    {
+        let _ = save_agent_mcp_tools_config(work_dir, &AgentMcpToolsConfig::default());
+    }
+
+    Ok(enabled)
 }
 
 /// ADR-135 D14 C1: only human Stop cascades; Pause / compaction / etc. do not.
@@ -1002,12 +1601,11 @@ async fn wait_for_turn_complete(
                     std::future::pending::<()>().await;
                 }
             } => {
-                if let Some(c) = parent_cancel {
-                    if let Some(out) =
+                if let Some(c) = parent_cancel
+                    && let Some(out) =
                         resolve_parent_cancel(&status_rx, saw_active, c, &mut watch_parent)
-                    {
-                        return out;
-                    }
+                {
+                    return out;
                 }
             }
             _ = &mut deadline => return WaitOutcome::Timeout,
@@ -1028,14 +1626,14 @@ async fn wait_for_turn_complete(
                 }
             }
             _ = tokio::time::sleep(Duration::from_millis(50)), if progress.is_some() && !saw_active => {
-                if let Some(p) = &progress {
-                    if !status_rx.borrow().is_active() {
-                        let fp = assistant_fingerprint(&p.sessions, &p.session_id).await;
-                        if fp.0 > p.baseline.0
-                            || (fp.0 > 0 && fp.0 == p.baseline.0 && fp.1 != p.baseline.1)
-                        {
-                            return WaitOutcome::Idle;
-                        }
+                if let Some(p) = &progress
+                    && !status_rx.borrow().is_active()
+                {
+                    let fp = assistant_fingerprint(&p.sessions, &p.session_id).await;
+                    if fp.0 > p.baseline.0
+                        || (fp.0 > 0 && fp.0 == p.baseline.0 && fp.1 != p.baseline.1)
+                    {
+                        return WaitOutcome::Idle;
                     }
                 }
             }
@@ -1057,6 +1655,175 @@ async fn lookup_parent_cancel(
     sm.cancel_handle(sid)
 }
 
+/// First-init projection: parent knobs the child may start with.
+/// Identity / chat_router / search stay child-local (D15 hides those in Setup).
+fn child_agent_config_from_parent(
+    parent: crate::middleware::domain::agent::config::AgentConfig,
+) -> crate::middleware::domain::agent::config::AgentConfig {
+    crate::middleware::domain::agent::config::AgentConfig {
+        default_model: parent.default_model,
+        default_provider: parent.default_provider,
+        default_reasoning_effort: parent.default_reasoning_effort,
+        max_output_tokens: parent.max_output_tokens,
+        max_iterations: parent.max_iterations,
+        temperature: parent.temperature,
+        context_window: parent.context_window,
+        shell_approval_threshold: parent.shell_approval_threshold,
+        approval_timeout_secs: parent.approval_timeout_secs,
+        compression_ratio_threshold: parent.compression_ratio_threshold,
+        session_language: parent.session_language,
+        ..Default::default()
+    }
+}
+
+/// Last-resort adopt when [`ParentShares::parent_core`] is missing but the
+/// SessionManager slot is already filled (ordering race / older install).
+async fn adopt_provider_plane_via_sessions(shares: &ParentShares, child: &mut AgentCore) {
+    let guard = shares.parent_sessions.read().await;
+    let Some(sm) = guard.as_ref() else {
+        return;
+    };
+    let sm = sm.lock().await;
+    child.share_provider_plane_from(&sm.core());
+}
+
+/// LLM wiring inherited from the parent exec turn for one child dispatch.
+#[derive(Debug, Clone, Default)]
+struct ParentLlmSeed {
+    model: Option<String>,
+    provider: Option<String>,
+    reasoning_effort: Option<String>,
+    account_id: Option<String>,
+}
+
+impl ParentLlmSeed {
+    fn to_session_seed(
+        &self,
+    ) -> Option<crate::middleware::domain::agent::session::intent_routing::SessionSeed> {
+        if self.model.is_none()
+            && self.provider.is_none()
+            && self.reasoning_effort.is_none()
+        {
+            return None;
+        }
+        Some(
+            crate::middleware::domain::agent::session::intent_routing::SessionSeed {
+                model: self.model.clone(),
+                provider: self.provider.clone(),
+                workspace: None,
+                reasoning_effort: self.reasoning_effort.clone(),
+            },
+        )
+    }
+}
+
+/// Build LLM seed from the parent exec session that issued `intent_send`.
+async fn lookup_parent_session_seed(
+    shares: &ParentShares,
+    parent_session_id: Option<&str>,
+) -> Option<ParentLlmSeed> {
+    let guard = shares.parent_sessions.read().await;
+    let sm = guard.as_ref()?;
+    let sm = sm.lock().await;
+
+    let mut seed = ParentLlmSeed::default();
+
+    if let Some(sid) = parent_session_id.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(handle) = sm.get_session(sid)
+    {
+        if let Some(conv) = &handle.conversation {
+            seed.model = conv.model().filter(|s| !s.trim().is_empty());
+            seed.provider = conv.provider().filter(|s| !s.trim().is_empty());
+            seed.reasoning_effort =
+                conv.reasoning_effort().filter(|s| !s.trim().is_empty());
+            seed.account_id = conv.account_id().filter(|s| !s.trim().is_empty());
+        }
+        if seed.model.is_none() {
+            let snap = handle.snapshot();
+            seed.model = snap.model.filter(|s| !s.trim().is_empty());
+            if seed.provider.is_none() {
+                seed.provider = snap.provider.filter(|s| !s.trim().is_empty());
+            }
+            if seed.account_id.is_none() {
+                seed.account_id = snap.account_id.filter(|s| !s.trim().is_empty());
+            }
+        }
+    }
+
+    if seed.model.is_none() {
+        let (m, p) = sm.current_model_and_provider();
+        seed.model = m.filter(|s| !s.trim().is_empty());
+        if seed.provider.is_none() {
+            seed.provider = p.filter(|s| !s.trim().is_empty());
+        }
+    }
+    if seed.account_id.is_none() {
+        seed.account_id = sm.current_account_id();
+    }
+
+    if seed.model.is_none() {
+        let defaults =
+            crate::middleware::domain::agent::config::AgentSessionDefaults::load(
+                &shares.parent_work_dir,
+            );
+        seed.model = defaults.model;
+        if seed.provider.is_none() {
+            seed.provider = defaults.provider;
+        }
+        if seed.reasoning_effort.is_none() {
+            seed.reasoning_effort = defaults.reasoning_effort;
+        }
+    }
+
+    if seed.model.is_none()
+        && seed.provider.is_none()
+        && seed.reasoning_effort.is_none()
+        && seed.account_id.is_none()
+    {
+        return None;
+    }
+    Some(seed)
+}
+
+/// Stamp parent LLM wiring onto a child session that still lacks a model.
+fn ensure_child_session_llm(
+    sm: &SessionManager,
+    session_id: &str,
+    seed: Option<&ParentLlmSeed>,
+) {
+    let Some(seed) = seed else {
+        return;
+    };
+    let Some(model) = seed.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let handle = match sm.get_session(session_id) {
+        Some(h) => h,
+        None => return,
+    };
+    let existing = handle
+        .conversation
+        .as_ref()
+        .and_then(|c| c.model())
+        .filter(|s| !s.trim().is_empty());
+    if existing.is_some() {
+        return;
+    }
+    if let Err(e) = sm.route_model_switch(
+        session_id,
+        model.to_string(),
+        seed.provider.clone(),
+        seed.account_id.clone(),
+    ) {
+        tracing::warn!(
+            session_id = %session_id,
+            model = %model,
+            error = %e,
+            "ADR-135: failed to stamp parent model onto child session"
+        );
+    }
+}
+
 fn cancel_child(handle: Option<&CancelHandle>, session_id: &str, reason: &str) {
     if let Some(h) = handle {
         h.cancel(CancellationReason::UserStop {
@@ -1067,21 +1834,6 @@ fn cancel_child(handle: Option<&CancelHandle>, session_id: &str, reason: &str) {
             reason: reason.to_string(),
         });
     }
-}
-
-async fn scrape_last_assistant(sessions: &Mutex<SessionManager>, session_id: &str) -> String {
-    let path = {
-        let sm = sessions.lock().await;
-        let handle = match sm.get_session(session_id) {
-            Some(h) => h,
-            None => return String::new(),
-        };
-        match &handle.conversation {
-            Some(conv) => conv.session_path().to_path_buf(),
-            None => return String::new(),
-        }
-    };
-    scrape_assistant_from_path(&path)
 }
 
 /// `(assistant_count, last_assistant_id)` for progress probes.
@@ -1120,19 +1872,6 @@ fn assistant_fingerprint_from_path(path: &Path) -> (usize, String) {
         .map(|m| m.id.clone())
         .unwrap_or_default();
     (assistants.len(), last_id)
-}
-
-fn scrape_assistant_from_path(path: &Path) -> String {
-    let page = match read_messages_paginated(path, 0, 64, true) {
-        Ok(p) => p,
-        Err(_) => return String::new(),
-    };
-    page.messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "assistant")
-        .map(|m| m.content.clone())
-        .unwrap_or_default()
 }
 
 /// On drop (tool future cancelled / panic), Stop the child session (D14).
@@ -1208,6 +1947,7 @@ type = "Shell"
         write_child_pkg(dir.path(), "researcher");
         let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
             dir.path(),
+            None,
             &SubagentsConfig {
                 enabled: true,
                 ..Default::default()
@@ -1225,6 +1965,7 @@ type = "Shell"
             Arc::new(tokio::sync::RwLock::new(None));
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text("hello from child")),
+            parent_core: None,
             parent_config: RuntimeConfig {
                 agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
                 work_dir: work.path().to_string_lossy().into(),
@@ -1255,6 +1996,7 @@ type = "Shell"
         write_child_pkg(dir.path(), "researcher");
         let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
             dir.path(),
+            None,
             &SubagentsConfig {
                 enabled: true,
                 ..Default::default()
@@ -1273,6 +2015,7 @@ type = "Shell"
             Arc::new(tokio::sync::RwLock::new(None));
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text("hello from child")),
+            parent_core: None,
             parent_config: RuntimeConfig {
                 agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
                 work_dir: work.path().to_string_lossy().into(),
@@ -1295,11 +2038,19 @@ type = "Shell"
             .await
             .expect("dispatch");
         assert!(
-            ok.content.contains("hello from child") || ok.content.contains("delivery: in-process"),
-            "content={}",
+            ok.content.contains("hello from child"),
+            "tool result must carry Done body, got: {}",
             ok.content
         );
-        assert!(ok.content.contains("delivery: in-process"), "{}", ok.content);
+        assert!(
+            ok.content.contains("delivery: in-process"),
+            "{}",
+            ok.content
+        );
+        // Body before envelope footer (primary model reads the answer first).
+        let body_at = ok.content.find("hello from child").expect("body");
+        let footer_at = ok.content.find("---\nSubagent").expect("footer");
+        assert!(body_at < footer_at, "reply must precede envelope footer");
     }
 
     #[tokio::test]
@@ -1308,6 +2059,7 @@ type = "Shell"
         write_child_pkg(dir.path(), "researcher");
         let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
             dir.path(),
+            None,
             &SubagentsConfig {
                 enabled: true,
                 ..Default::default()
@@ -1363,6 +2115,7 @@ type = "Shell"
         mgr.install_parent_shares(ParentShares {
             // Slow/infinite provider is unnecessary — pre-cancelled parent wins.
             provider: Arc::new(MockProvider::single_text("should not matter")),
+            parent_core: None,
             parent_config: RuntimeConfig {
                 agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
                 work_dir: work.path().to_string_lossy().into(),
@@ -1395,12 +2148,13 @@ type = "Shell"
         reply: &str,
     ) -> SubagentHostManager {
         let prepared =
-            crate::middleware::domain::package::subagents::prepare_subagents_for_boot(pkg, &cfg);
+            crate::middleware::domain::package::subagents::prepare_subagents_for_boot(pkg, None, &cfg);
         let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
         let slot: crate::adapter::http::server::SharedSessionManagerSlot =
             Arc::new(tokio::sync::RwLock::new(None));
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text(reply)),
+            parent_core: None,
             parent_config: RuntimeConfig {
                 agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
                 work_dir: work.to_string_lossy().into(),
@@ -1428,7 +2182,11 @@ type = "Shell"
             ..Default::default()
         };
         let prepared =
-            crate::middleware::domain::package::subagents::prepare_subagents_for_boot(dir.path(), &cfg);
+            crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+                dir.path(),
+                None,
+                &cfg,
+            );
         let mgr = SubagentHostManager::from_prepared(&prepared, cfg);
         let snap = mgr.catalog_snapshot();
         assert_eq!(snap["enabled"], true);
@@ -1468,7 +2226,11 @@ type = "Shell"
         .expect("dispatch");
         // host_idle_secs=0 → post-dispatch reclaim drops the host.
         assert!(!mgr.has_live_host("researcher"));
-        let work_dir = work.path().join("subagents").join("researcher");
+        let work_dir = work
+            .path()
+            .join("subagents")
+            .join("researcher")
+            .join("workspace");
         assert!(work_dir.is_dir(), "work_dir must survive reclaim");
         // Marker file: reclaim must not wipe the directory.
         std::fs::write(work_dir.join("kept.txt"), b"alive").unwrap();
@@ -1570,7 +2332,11 @@ type = "Shell"
             "alpha should be LRU-reclaimed to make room"
         );
         assert!(
-            work.path().join("subagents").join("alpha").is_dir(),
+            work.path()
+                .join("subagents")
+                .join("alpha")
+                .join("workspace")
+                .is_dir(),
             "evicted host work_dir retained"
         );
     }
@@ -1584,6 +2350,7 @@ type = "Shell"
         let prepared =
             crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
                 dir.path(),
+                None,
                 &SubagentsConfig {
                     enabled: true,
                     ..Default::default()
@@ -1600,6 +2367,7 @@ type = "Shell"
             Arc::new(tokio::sync::RwLock::new(None));
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text("ok")),
+            parent_core: None,
             parent_config: RuntimeConfig {
                 agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
                 work_dir: work.path().to_string_lossy().into(),
@@ -1698,13 +2466,14 @@ type = "Shell"
         );
     }
 
-    /// D7: same conversation_id reuses the child session.
+    /// D6: child hosts never expose intent_send.
     #[tokio::test]
-    async fn dispatch_reuses_conversation_session() {
+    async fn child_host_omits_intent_send() {
         let dir = tempdir().unwrap();
         write_child_pkg(dir.path(), "researcher");
         let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
             dir.path(),
+            None,
             &SubagentsConfig {
                 enabled: true,
                 ..Default::default()
@@ -1722,6 +2491,84 @@ type = "Shell"
             Arc::new(tokio::sync::RwLock::new(None));
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text("hello from child")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+        // First dispatch builds the host.
+        let _ = mgr
+            .dispatch(SubagentDispatchRequest {
+                name: "researcher".into(),
+                action: "research".into(),
+                params: serde_json::json!({"q": "ping"}),
+                conversation_id: None,
+                parent_session_id: None,
+            })
+            .await
+            .expect("dispatch");
+        let host = mgr.hosts.get("researcher").expect("host");
+        let names: Vec<String> = host.core.builtin_tools.iter().map(|t| t.name()).collect();
+        assert!(
+            !names.iter().any(|n| n == "intent_send"),
+            "child must not register intent_send; got {names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n.starts_with("memory_") || n == "rag_query"),
+            "child must not register memory/rag tools; got {names:?}"
+        );
+        assert!(
+            host.work_dir.ends_with(
+                std::path::Path::new("subagents")
+                    .join("researcher")
+                    .join("workspace")
+            ),
+            "work_dir must be …/subagents/<name>/workspace; got {}",
+            host.work_dir.display()
+        );
+        assert!(
+            host.work_dir.join("config").join("agent_tools.json").is_file(),
+            "child workspace must seed agent_tools.json"
+        );
+        assert!(
+            host.work_dir.join("config").join("agent_config.json").is_file(),
+            "child workspace must seed agent_config.json"
+        );
+    }
+
+    /// D7: same conversation_id reuses the child session.
+    #[tokio::test]
+    async fn dispatch_reuses_conversation_session() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), "researcher");
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            dir.path(),
+            None,
+            &SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let mut mgr = SubagentHostManager::from_prepared(
+            &prepared,
+            SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("hello from child")),
+            parent_core: None,
             parent_config: RuntimeConfig {
                 agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
                 work_dir: work.path().to_string_lossy().into(),
@@ -1757,6 +2604,145 @@ type = "Shell"
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(first.conversation_id, conv);
         assert_eq!(second.conversation_id, conv);
+    }
+
+    /// Regression: child host must share the parent's entire provider plane
+    /// (vault / list / fallback / health / compat) — not a piecemeal copy.
+    /// Empty vault was 401 "No API-key"; empty list was empty model → 403.
+    #[tokio::test]
+    async fn child_host_shares_parent_provider_plane_arcs() {
+        use acowork_core::protocol::{
+            ModelCapabilitiesInfo, ProviderKeyEntry, ProviderListItem, ProviderModelEntry,
+            ProtocolType,
+        };
+
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), "researcher");
+        let work = tempdir().unwrap();
+        let prepared =
+            crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+                dir.path(),
+                None,
+                &SubagentsConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+            );
+        let mut mgr = SubagentHostManager::from_prepared(
+            &prepared,
+            SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+
+        let parent_provider: Arc<dyn Provider> =
+            Arc::new(MockProvider::single_text("from shared plane"));
+        let parent_core = AgentCore::new(
+            RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            crate::middleware::domain::package::loader::load_manifest(
+                &dir.path().join("subagents").join("researcher"),
+            )
+            .expect("parent manifest"),
+            Arc::clone(&parent_provider),
+            vec![],
+        );
+        parent_core.set_provider_list(vec![ProviderListItem {
+            id: "custom-qwenai".into(),
+            base_url: "https://example.invalid/v1".into(),
+            protocol_type: ProtocolType::OpenAI,
+            models: vec![ProviderModelEntry {
+                id: "deepseek-v4.1-flash-1214".into(),
+                capabilities: ModelCapabilitiesInfo {
+                    context_window: 128_000,
+                    max_output_tokens: 4096,
+                    max_input_tokens: None,
+                    supports_tool_calling: true,
+                    supports_reasoning: None,
+                    supports_attachment: None,
+                    supports_temperature: None,
+                    cost: None,
+                    modalities: None,
+                    name: None,
+                    family: None,
+                    knowledge_cutoff: None,
+                    default_reasoning_effort: None,
+                    thinking_mode: None,
+                    reasoning_efforts: None,
+                },
+                max_output_tokens_limit: 4096,
+                protocol_type: None,
+                base_url: None,
+                protocol_probe: None,
+            }],
+            custom: true,
+        }]);
+        {
+            let mut vault = parent_core.provider_key_vault.write().unwrap();
+            vault.insert(
+                "custom-qwenai".into(),
+                vec![ProviderKeyEntry {
+                    provider_id: "custom-qwenai".into(),
+                    account_id: "acct-1".into(),
+                    api_key: "secret-key-must-reach-child".into(),
+                }],
+            );
+        }
+        *parent_core.default_fallback_models.write().unwrap() =
+            vec![("custom-qwenai".into(), "deepseek-v4.1-flash-1214".into())];
+        let parent_core = Arc::new(parent_core);
+
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::clone(&parent_provider),
+            parent_core: Some(Arc::clone(&parent_core)),
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+
+        // ensure_host via Setup MCP reconnect — avoid a full LLM dispatch
+        // (shared list would rebuild a real HTTP provider and hang).
+        mgr.reconnect_host_mcp("researcher")
+            .await
+            .expect("ensure_host via reconnect");
+
+        let child = &mgr.hosts.get("researcher").expect("host").core;
+        assert!(
+            Arc::ptr_eq(&child.provider_key_vault, &parent_core.provider_key_vault),
+            "vault Arc must be shared — content copy regresses to 401"
+        );
+        assert!(
+            Arc::ptr_eq(&child.global_provider_list, &parent_core.global_provider_list),
+            "provider list Arc must be shared — empty list regresses to blank model"
+        );
+        assert!(
+            Arc::ptr_eq(
+                &child.default_fallback_models,
+                &parent_core.default_fallback_models
+            ),
+            "fallback ladder Arc must be shared"
+        );
+        assert!(
+            Arc::ptr_eq(&child.model_health, &parent_core.model_health),
+            "model health Arc must be shared"
+        );
+        assert_eq!(
+            child.get_provider_api_key("custom-qwenai").as_deref(),
+            Some("secret-key-must-reach-child")
+        );
     }
 
     /// D14 C1: parent Pause must not cascade as ParentInterrupted.
@@ -1795,5 +2781,90 @@ type = "Shell"
         });
         let outcome = wait.await.expect("join");
         assert_eq!(outcome, WaitOutcome::Idle);
+    }
+
+    /// D15 Setup: seed child workspace without constructing a host, and
+    /// mirror the parent's MCP catalog so Tools/MCP panels are not blank.
+    #[test]
+    fn ensure_setup_workspace_seeds_tools_and_mirrors_parent_mcp() {
+        use crate::middleware::domain::agent::config::{
+            load_agent_mcp_config, load_agent_tools_config, save_agent_mcp_config, AgentMcpConfig,
+        };
+        use acowork_core::protocol::{McpServerConfigDef, McpTransportDef};
+
+        let pkg = tempdir().unwrap();
+        write_child_pkg(pkg.path(), "researcher");
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            pkg.path(),
+            None,
+            &SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let mgr = SubagentHostManager::from_prepared(
+            &prepared,
+            SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+
+        let parent = tempdir().unwrap();
+        let parent_mcp = AgentMcpConfig {
+            catalog: vec![McpServerConfigDef {
+                name: "pm".into(),
+                display_name: None,
+                transport: McpTransportDef::Http,
+                url: Some("http://127.0.0.1:1".into()),
+                command: String::new(),
+                args: vec![],
+                env: std::collections::HashMap::new(),
+                headers: std::collections::HashMap::new(),
+                tool_timeout_secs: None,
+                install: None,
+                required_secrets: vec![],
+                origin: None,
+            }],
+            local: Vec::new(),
+            active_names: Some(vec!["pm".into()]),
+            recommended: Vec::new(),
+            dismissed: Vec::new(),
+        };
+        save_agent_mcp_config(parent.path(), &parent_mcp).unwrap();
+
+        let child_wd = mgr
+            .ensure_setup_workspace("researcher", parent.path())
+            .expect("seed setup workspace");
+        assert!(
+            child_wd.join("config").join("agent_tools.json").is_file(),
+            "Setup must seed agent_tools.json without ensure_host"
+        );
+        let tools = load_agent_tools_config(&child_wd)
+            .unwrap()
+            .expect("tools present");
+        assert!(
+            !tools.tools.is_empty(),
+            "builtin tool list must not be empty after Setup seed"
+        );
+        assert!(
+            !tools.tools.iter().any(|t| t.name == "intent_send"),
+            "child Setup must not enable intent_send"
+        );
+
+        let child_mcp = load_agent_mcp_config(&child_wd)
+            .unwrap()
+            .expect("mcp present");
+        assert_eq!(
+            child_mcp.catalog.len(),
+            1,
+            "child MCP catalog must mirror parent"
+        );
+        assert_eq!(child_mcp.catalog[0].name, "pm");
+        assert!(
+            child_mcp.active_names.is_none() || child_mcp.active_names.as_ref().unwrap().is_empty(),
+            "fresh child must not inherit parent's active set"
+        );
+        assert!(mgr.hosts.is_empty(), "Setup seed must not construct a host");
     }
 }

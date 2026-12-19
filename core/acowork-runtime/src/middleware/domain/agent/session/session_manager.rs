@@ -2874,6 +2874,14 @@ impl SessionManager {
     /// is performed in a background task and results are applied asynchronously
     /// when ready — so the Gateway message loop can start immediately without
     /// blocking on MCP timeouts.
+    /// ADR-135: tear down MCP transports for a reclaimed / reconnecting host.
+    pub async fn disconnect_mcp_servers(&mut self) {
+        self.mcp_manager.disconnect().await;
+        self.mcp_tools = None;
+        self.broadcast(SessionMessage::UpdateMcpTools { mcp_tools: None });
+        self.rebuild_full_tool_specs_with_mcp();
+    }
+
     pub fn apply_mcp_connection_result(
         &mut self,
         registry: Arc<McpRegistry>,

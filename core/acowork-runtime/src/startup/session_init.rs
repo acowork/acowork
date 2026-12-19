@@ -1039,8 +1039,10 @@ pub(crate) async fn phase_b_init_session(
     // ADR-135 P2: install parent shares so `intent_send(subagent:…)` can
     // build lazy hosts against this process's provider + cancel lookup.
     if let Some(host) = ctx.subagent_host.clone() {
+        let parent_core = session_manager_arc.lock().await.core();
         let shares = crate::middleware::domain::package::subagent_host::ParentShares {
             provider: Arc::clone(&ctx.provider),
+            parent_core: Some(parent_core),
             parent_config: config.clone(),
             parent_permissions: ctx.loaded.manifest.permissions.clone(),
             parent_instance_id: config.agent_instance_id.clone(),

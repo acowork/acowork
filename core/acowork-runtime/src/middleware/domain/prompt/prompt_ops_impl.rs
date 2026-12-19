@@ -167,6 +167,7 @@ impl RuntimePromptOpsService {
         // when `[subagents] enabled` (same path as boot).
         let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
             &rt.package_dir,
+            Some(rt.work_dir.as_path()),
             &manifest.subagents,
         );
         let system_prompt = match &prepared.prompt_block {

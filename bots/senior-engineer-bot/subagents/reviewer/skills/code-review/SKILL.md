@@ -14,10 +14,6 @@ tool_deps:
   - doc_edit
   - doc_grep
   - doc_search
-  - pm_get_task
-  - pm_add_activity
-  - mcp_memory__memory_recall
-  - mcp_memory__memory_store
 ---
 
 # Code Review Skill
@@ -31,7 +27,6 @@ Critical and Important issues must be resolved before proceeding unless the user
 ## Execution Steps
 
 1. **Understand scope and intent**
-   - Use `mcp_memory__memory_recall` to retrieve project-specific coding standards, architectural boundaries, and prior review feedback
    - Use `file_read` to inspect changed files, surrounding context, tests, and relevant interfaces, and `doc_read`/`doc_search` for the docs they cite
    - Identify change type: bug fix, feature, refactor, config, dependency, docs, or generated artifact
    - Identify claimed behavior and acceptance criteria from the request, commit message, or PR description
@@ -77,13 +72,12 @@ Critical and Important issues must be resolved before proceeding unless the user
      - **Question**: ambiguity requiring clarification
    - Provide concrete recommendations with file and line references when possible
    - Acknowledge good decisions worth preserving
-   - Use `mcp_memory__memory_store` for recurring project review findings and conventions
 
 ## Output
 
-One file, published once into `{doc_path}/评审/{YYYY-MM-DD}-{slug}.md` — this is the task's deliverable, not a record of
-doing it. Outline it: headings and bullets, ≤ ~80 lines unless the material is long-form.
-See `rules.md` → *Document output*.
+When the brief asks for a review document, publish once into
+`{doc_path}/评审/{YYYY-MM-DD}-{slug}.md` (outline, ≤ ~80 lines). Otherwise return
+the same shape in the final reply for the primary orchestrator.
 
 ```markdown
 ## Code Review Report

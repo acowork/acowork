@@ -240,6 +240,11 @@ pub struct AgentListResponse {
     pub visibility: String,
     /// ADR-087: the caller's user id is in this agent's guest list.
     pub is_guest: bool,
+    /// Node-local package directory (ADR-135 specialists: Desktop may
+    /// embed this tree under `subagents/` when the library has no `.bot`).
+    /// Empty when unknown. Cross-host: only readable on the hosting node.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub install_path: String,
 }
 
 /// Agent detail response
@@ -470,6 +475,7 @@ pub async fn list_agents(
                 can_use,
                 visibility: visibility.to_string(),
                 is_guest,
+                install_path: info.install_path.clone(),
             };
             Some(resp)
         })

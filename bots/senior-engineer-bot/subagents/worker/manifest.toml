@@ -1,0 +1,96 @@
+# SSE specialist — worker / implementer (ADR-135)
+
+agent_id = "com.acowork.senior-engineer.worker"
+version = "1.0.0"
+name = "Worker"
+role = "Implementation Engineer"
+description = "Implements features, refactors, tests, and documentation after the approach is clear."
+author = "ACowork Team"
+runtime_version = "0.1.0"
+labels = ["engineering", "implement"]
+
+[[permissions]]
+type = "FilesystemRead"
+
+[[permissions]]
+type = "FilesystemWrite"
+
+[[permissions]]
+type = "Network"
+
+[[permissions]]
+type = "Shell"
+
+[[tools]]
+name = "file_read"
+
+[[tools]]
+name = "image_read"
+
+[[tools]]
+name = "file_edit"
+
+[[tools]]
+name = "doc_reader"
+
+[[tools]]
+name = "file_write"
+
+[[tools]]
+name = "glob_search"
+
+[[tools]]
+name = "content_search"
+
+[[tools]]
+name = "bash"
+
+[[tools]]
+name = "powershell"
+
+[[tools]]
+name = "shell"
+
+[[tools]]
+name = "ask_user_question"
+
+[[tools]]
+name = "todo_write"
+
+[[tools]]
+name = "load_skill"
+
+[llm]
+temperature = 0.1
+max_tokens = 32768
+context_window = 232000
+
+[config]
+temperature = 0.2
+max_iterations = 500
+
+[memory]
+enabled = false
+
+[[mcp_servers]]
+hosted = "doc"
+why = "Publish ADRs / guides when documentation is the deliverable"
+tools = [
+  "doc_list", "doc_search", "doc_grep", "doc_read", "doc_stat", "doc_write", "doc_edit", "doc_move",
+]
+
+[[mcp_servers]]
+preset = "context7"
+why = "Confirm library APIs while implementing"
+
+[capabilities.implement]
+description = "Implement a scoped change with tests and verification; return what changed and how it was proven"
+skills = ["testing", "refactoring"]
+
+[capabilities.refactor]
+description = "Behavior-preserving refactor with characterization tests and small reversible steps"
+skills = ["refactoring", "testing"]
+
+[capabilities.document]
+description = "Write accurate technical documentation (API, ADR, guide, README) from verified facts"
+skills = ["documentation"]

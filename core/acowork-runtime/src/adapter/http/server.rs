@@ -3033,9 +3033,96 @@ async fn read_file(
 ///
 /// Returns 503 when the late-bind slot is still empty (Phase B
 /// hasn't run yet) — mirrors every other ADR-040 use-case slot.
+#[derive(Debug, Deserialize, Default)]
+struct SetupTargetQuery {
+    /// ADR-135 D15: when set, read/write the child workspace under
+    /// `{work_dir}/subagents/<name>/workspace/`.
+    subagent: Option<String>,
+}
+
+impl SetupTargetQuery {
+    fn name(&self) -> Option<&str> {
+        self.subagent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
+/// Resolve Setup / tools work_dir. Unknown `subagent` names → 404.
+///
+/// ADR-135 D15: also seeds child `config/` (tools / MCP / agent_config) so
+/// Setup Tools/MCP are populated even before the first in-process dispatch.
+async fn resolve_setup_work_dir(
+    state: &HttpState,
+    subagent: Option<&str>,
+) -> Result<PathBuf, (StatusCode, Json<serde_json::Value>)> {
+    let Some(raw) = subagent.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(state.work_dir.clone());
+    };
+    let name = crate::middleware::domain::package::subagents::normalize_subagent_name(raw)
+        .map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": e })),
+            )
+        })?;
+    let slot = state.subagent_host.read().await;
+    let Some(mgr) = slot.as_ref() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "subagent host not ready",
+            })),
+        ));
+    };
+    let guard = mgr.lock().await;
+    guard
+        .ensure_setup_workspace(&name, &state.work_dir)
+        .map_err(|e| {
+            let status = if e.starts_with("unknown subagent") {
+                StatusCode::NOT_FOUND
+            } else if e.contains("must match") || e.contains("must be") || e.contains("must not") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(serde_json::json!({ "error": e })))
+        })
+}
+
+/// Primary late-bound tools svc, or a child-scoped svc when `?subagent=` is set.
+async fn resolve_tools_service(
+    state: &HttpState,
+    q: &SetupTargetQuery,
+) -> Result<
+    std::sync::Arc<dyn crate::service::AgentToolsService>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    if let Some(name) = q.name() {
+        let work_dir = resolve_setup_work_dir(state, Some(name)).await?;
+        return Ok(std::sync::Arc::new(
+            crate::middleware::domain::RuntimeAgentToolsService::new(work_dir),
+        ));
+    }
+    state
+        .agent_tools
+        .lock()
+        .await
+        .as_ref()
+        .cloned()
+        .ok_or((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "agent tools service not ready"
+            })),
+        ))
+}
+
 async fn get_agent_config(
     State(state): State<HttpState>,
     Path(id): Path<String>,
+    Query(q): Query<SetupTargetQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let matches = state.instance_matches(&id);
     if !matches {
@@ -3049,6 +3136,23 @@ async fn get_agent_config(
             "work_dir": state.work_dir,
         })));
     }
+
+    // ADR-135 D15: child Setup reads the child workspace config file.
+    if let Some(name) = q.name() {
+        let work_dir = resolve_setup_work_dir(&state, Some(name)).await?;
+        let config = crate::middleware::domain::agent::config::load_agent_config(&work_dir)
+            .ok()
+            .flatten();
+        return Ok(Json(serde_json::json!({
+            "agent_id": state.agent_id,
+            "matches": true,
+            "config": config,
+            "manifest_path": work_dir.join("manifest.toml"),
+            "work_dir": work_dir,
+            "subagent": name,
+        })));
+    }
+
     let resp = state
         .agent_config
         .lock()
@@ -3102,6 +3206,7 @@ async fn get_agent_config(
 async fn put_agent_config(
     State(state): State<HttpState>,
     Path(id): Path<String>,
+    Query(q): Query<SetupTargetQuery>,
     Json(req): Json<UpdateAgentConfigRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     // ADR-034: path `id` must match this Runtime's instance identity. A mismatch
@@ -3117,6 +3222,51 @@ async fn put_agent_config(
                 ),
             })),
         ));
+    }
+
+    // ADR-135 D15: child Setup persists only under the child workspace;
+    // no primary MQTT republish / session broadcast.
+    if let Some(name) = q.name() {
+        let work_dir = resolve_setup_work_dir(&state, Some(name)).await?;
+        let mut body = crate::service::PutAgentConfigBody::from_request_fields(
+            req.max_output_tokens,
+            req.max_iterations,
+            req.max_sessions,
+            req.temperature,
+            req.context_window,
+            req.shell_approval_threshold,
+            req.approval_timeout_secs,
+            req.compression_ratio_threshold,
+            req.session_language,
+            // Child subset: ignore chat-router fields (D15).
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        body.patches
+            .extend(crate::service::PutAgentConfigBody::session_default_patches(
+                req.default_model,
+                req.default_provider,
+                req.default_reasoning_effort,
+            ));
+        use crate::service::AgentConfigService;
+        let child_svc =
+            crate::middleware::domain::agent::config_impl::RuntimeAgentConfigService::new(work_dir);
+        child_svc.put_config(&id, body).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "error": format!("subagent agent_config.json persistence failed: {}", e),
+                })),
+            )
+        })?;
+        return Ok(Json(serde_json::json!({
+            "agent_id": state.agent_id,
+            "accepted": true,
+            "subagent": name,
+        })));
     }
 
     // 1. Hand the per-field patches to the use-case trait. The impl
@@ -3474,10 +3624,10 @@ pub(crate) async fn dispatch_session_action(
     };
     if let Some(rid) = projected_rid {
         let router_slot = state.subagent_card_router.read().await;
-        if let Some(router) = router_slot.as_ref() {
-            if router.deliver_projected_answer(&rid, msg.clone()).await {
-                return true;
-            }
+        if let Some(router) = router_slot.as_ref()
+            && router.deliver_projected_answer(&rid, msg.clone()).await
+        {
+            return true;
         }
     }
     state
@@ -3552,6 +3702,7 @@ async fn broadcast_builtin_tools_update(
 async fn get_agent_tools(
     State(state): State<HttpState>,
     Path(id): Path<String>,
+    Query(q): Query<SetupTargetQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let matches = state.instance_matches(&id);
     if !matches {
@@ -3565,18 +3716,7 @@ async fn get_agent_tools(
             "recommended": [],
         })));
     }
-    let svc = state
-        .agent_tools
-        .lock()
-        .await
-        .as_ref()
-        .ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "agent tools service not ready"
-            })),
-        ))?
-        .clone();
+    let svc = resolve_tools_service(&state, &q).await?;
     let resp = svc.get_merged_tools(&id).await;
     Ok(Json(serde_json::json!({
         "agent_id": resp.agent_id,
@@ -3616,6 +3756,7 @@ async fn get_agent_tools(
 async fn get_agent_mcp_servers(
     State(state): State<HttpState>,
     Path(id): Path<String>,
+    Query(q): Query<SetupTargetQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if !state.instance_matches(&id) {
         return Err((
@@ -3632,18 +3773,7 @@ async fn get_agent_mcp_servers(
     // thin protocol converter (path-match + JSON shape) — the file
     // I/O, `active_names` resolution, and any future cross-field
     // validation live in [`crate::middleware::domain::RuntimeAgentToolsService`].
-    let svc = state
-        .agent_tools
-        .lock()
-        .await
-        .as_ref()
-        .ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "agent tools service not ready"
-            })),
-        ))?
-        .clone();
+    let svc = resolve_tools_service(&state, &q).await?;
     let resp = svc.get_mcp_servers(&id).await;
     Ok(Json(serde_json::json!({
         "agent_id": resp.agent_id,
@@ -3672,6 +3802,7 @@ async fn get_agent_mcp_servers(
 async fn put_agent_mcp_servers(
     State(state): State<HttpState>,
     Path(id): Path<String>,
+    Query(q): Query<SetupTargetQuery>,
     Json(req): Json<UpdateMcpServersRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if !state.instance_matches(&id) {
@@ -3690,63 +3821,115 @@ async fn put_agent_mcp_servers(
     // [`crate::middleware::domain::RuntimeAgentToolsService`]. The handler is
     // now a thin protocol converter that maps service errors to HTTP
     // status codes.
-    let svc = state
-        .agent_tools
-        .lock()
-        .await
-        .as_ref()
-        .ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "agent tools service not ready"
-            })),
-        ))?
-        .clone();
+    let work_dir = resolve_setup_work_dir(&state, q.name()).await?;
+    let svc = resolve_tools_service(&state, &q).await?;
     let body = crate::service::PutMcpServersBody {
         servers: req.servers,
     };
+    // Child Setup: never poke the primary MCP notifier. Stdio ensure
+    // completion still needs a reconnect — subscribe a one-shot child
+    // notifier so `spawn_ensure` can wake `reconnect_host_mcp` after the
+    // handshake succeeds (immediate reconnect would race the probe).
+    let child_name = q.name().map(str::to_string);
+    let (notifier, child_ensure_waiter) = if let Some(name) = child_name.clone() {
+        let (child_notifier, mut rx) =
+            crate::middleware::domain::tools::mcp::mcp_notify::McpConfigNotifier::new();
+        let _ = rx.borrow_and_update();
+        let slot = state.subagent_host.clone();
+        let waiter = tokio::spawn(async move {
+            if rx.changed().await.is_err() {
+                return;
+            }
+            let guard = slot.read().await;
+            let Some(host) = guard.as_ref() else {
+                return;
+            };
+            let mut mgr = host.lock().await;
+            if let Err(e) = mgr.reconnect_host_mcp(&name).await {
+                tracing::warn!(
+                    subagent = %name,
+                    error = %e,
+                    "ADR-135: child MCP reconnect after ensure notify failed"
+                );
+            }
+        });
+        (Some(Arc::new(child_notifier)), Some(waiter))
+    } else {
+        (state.mcp_notifier.clone(), None)
+    };
     // Diff, clear_status, reconnect notify, and ensure live in
     // `AgentToolsService::apply_mcp_server_selection` (same order).
-    match svc
+    let applied = match svc
         .apply_mcp_server_selection(
             &id,
-            std::path::Path::new(&state.work_dir),
+            &work_dir,
             body,
-            state.mcp_notifier.clone(),
+            notifier,
         )
         .await
     {
-        Ok(applied) => {
-            let resp = applied.response;
-            Ok(Json(serde_json::json!({
-                "agent_id": resp.agent_id,
-                "active_servers": resp.active_servers,
-                "unavailable_servers": resp.unavailable_servers,
-                "ensuring": applied.ensuring,
-            })))
+        Ok(applied) => applied,
+        Err(err) => {
+            if let Some(waiter) = child_ensure_waiter {
+                waiter.abort();
+            }
+            return match err {
+                crate::service::AgentToolsError::UnknownServers(unknown) => Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": "unknown MCP server names (not in catalog+local)",
+                        "unknown": unknown,
+                    })),
+                )),
+                crate::service::AgentToolsError::UnknownRecommendation(key) => Err((
+                    // Stale client from a previous package version; it refetches.
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({
+                        "error": "unknown MCP recommendation key",
+                        "key": key,
+                    })),
+                )),
+                crate::service::AgentToolsError::Persistence(msg) => Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "error": format!("failed to persist agent_mcp.json: {}", msg),
+                    })),
+                )),
+            };
         }
-        Err(crate::service::AgentToolsError::UnknownServers(unknown)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "unknown MCP server names (not in catalog+local)",
-                "unknown": unknown,
-            })),
-        )),
-        Err(crate::service::AgentToolsError::UnknownRecommendation(key)) => Err((
-            // Stale client from a previous package version; it refetches.
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({
-                "error": "unknown MCP recommendation key",
-                "key": key,
-            })),
-        )),
-        Err(crate::service::AgentToolsError::Persistence(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "error": format!("failed to persist agent_mcp.json: {}", msg),
-            })),
-        )),
+    };
+
+    if let Some(name) = child_name.as_deref() {
+        if applied.ensuring.is_empty() {
+            // HTTP / already-usable: connect now. Abort the unused
+            // ensure waiter so it does not hang on a silent channel.
+            if let Some(waiter) = child_ensure_waiter {
+                waiter.abort();
+            }
+            let slot = state.subagent_host.read().await;
+            if let Some(host) = slot.as_ref() {
+                let mut mgr = host.lock().await;
+                if let Err(e) = mgr.reconnect_host_mcp(name).await {
+                    tracing::warn!(
+                        subagent = %name,
+                        error = %e,
+                        "ADR-135: child MCP reconnect after PUT /mcp-servers failed"
+                    );
+                }
+            }
+        }
+        // else: stdio ensure in flight — waiter reconnects on notify.
+    } else if let Some(waiter) = child_ensure_waiter {
+        waiter.abort();
     }
+
+    let resp = applied.response;
+    Ok(Json(serde_json::json!({
+        "agent_id": resp.agent_id,
+        "active_servers": resp.active_servers,
+        "unavailable_servers": resp.unavailable_servers,
+        "ensuring": applied.ensuring,
+    })))
 }
 
 /// `PUT /agents/{id}/mcp-recommendations/{key}` — dismiss or restore a
@@ -3909,6 +4092,7 @@ async fn post_agent_mcp_reconnect(
 async fn get_agent_mcp_tools(
     State(state): State<HttpState>,
     Path(id): Path<String>,
+    Query(q): Query<SetupTargetQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if !state.instance_matches(&id) {
         return Err((
@@ -3921,18 +4105,7 @@ async fn get_agent_mcp_tools(
             })),
         ));
     }
-    let svc = state
-        .agent_tools
-        .lock()
-        .await
-        .as_ref()
-        .ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "agent tools service not ready"
-            })),
-        ))?
-        .clone();
+    let svc = resolve_tools_service(&state, &q).await?;
     let resp = svc.get_mcp_tools(&id).await;
     Ok(Json(serde_json::json!({
         "agent_id": resp.agent_id,
@@ -3944,7 +4117,7 @@ async fn get_agent_mcp_tools(
         // `failed{error}`. Absent means "connected on the last pass". The
         // Tools panel renders it instead of showing an enabled switch with an
         // empty body and no reason.
-        "server_status": crate::middleware::domain::tools::mcp::mcp_status::snapshot(),
+        "server_status": crate::middleware::domain::tools::mcp::mcp_status::snapshot(q.name()),
     })))
 }
 
@@ -3956,6 +4129,7 @@ async fn get_agent_mcp_tools(
 async fn put_agent_mcp_tools(
     State(state): State<HttpState>,
     Path(id): Path<String>,
+    Query(q): Query<SetupTargetQuery>,
     Json(req): Json<crate::service::PutMcpToolsBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if !state.instance_matches(&id) {
@@ -3969,20 +4143,28 @@ async fn put_agent_mcp_tools(
             })),
         ));
     }
-    let svc = state
-        .agent_tools
-        .lock()
-        .await
-        .as_ref()
-        .ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "agent tools service not ready"
-            })),
-        ))?
-        .clone();
+    let svc = resolve_tools_service(&state, &q).await?;
     match svc.put_mcp_tools(&id, req).await {
         Ok(resp) => {
+            // Child MCP tool toggles: persist under the child workspace, then
+            // reconnect the live host (if any). Never poke the primary notifier.
+            if let Some(name) = q.name() {
+                let slot = state.subagent_host.read().await;
+                if let Some(host) = slot.as_ref() {
+                    let mut mgr = host.lock().await;
+                    if let Err(e) = mgr.reconnect_host_mcp(name).await {
+                        tracing::warn!(
+                            subagent = %name,
+                            error = %e,
+                            "ADR-135: child MCP reconnect after PUT /mcp-tools failed"
+                        );
+                    }
+                }
+                return Ok(Json(serde_json::json!({
+                    "agent_id": resp.agent_id,
+                    "servers": resp.servers,
+                })));
+            }
             // ADR-069 follow-up: after persisting the per-tool opt-in
             // list, signal the gateway loop to reconnect MCP servers so
             // the new `enabled` filter is applied to the live
@@ -4106,6 +4288,7 @@ async fn get_agent_providers(
 async fn get_agent_builtin_tools(
     State(state): State<HttpState>,
     Path(id): Path<String>,
+    Query(q): Query<SetupTargetQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if !state.instance_matches(&id) {
         return Err((
@@ -4118,18 +4301,7 @@ async fn get_agent_builtin_tools(
             })),
         ));
     }
-    let svc = state
-        .agent_tools
-        .lock()
-        .await
-        .as_ref()
-        .ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "agent tools service not ready"
-            })),
-        ))?
-        .clone();
+    let svc = resolve_tools_service(&state, &q).await?;
     let resp = svc.get_builtin_tools(&id).await;
     Ok(Json(serde_json::json!({
         "agent_id": resp.agent_id,
@@ -4144,6 +4316,7 @@ async fn get_agent_builtin_tools(
 async fn put_agent_builtin_tools(
     State(state): State<HttpState>,
     Path(id): Path<String>,
+    Query(q): Query<SetupTargetQuery>,
     Json(req): Json<UpdateAgentBuiltinToolsRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if !state.instance_matches(&id) {
@@ -4157,29 +4330,21 @@ async fn put_agent_builtin_tools(
             })),
         ));
     }
-    let svc = state
-        .agent_tools
-        .lock()
-        .await
-        .as_ref()
-        .ok_or((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "agent tools service not ready"
-            })),
-        ))?
-        .clone();
+    let svc = resolve_tools_service(&state, &q).await?;
     let body = crate::service::PutBuiltinToolsBody {
         builtin_tools: req.builtin_tools,
     };
     match svc.put_builtin_tools(&id, body).await {
         Ok(resp) => {
-            // ADR-029/ADR-052: broadcast the new enabled flags to all
-            // sessions AND sync the shared AgentCore template so
-            // sessions created after this PUT inherit the new flags -
-            // see [`broadcast_builtin_tools_update`] doc and
-            // `SessionManager::apply_builtin_tools_enabled`.
-            broadcast_builtin_tools_update(&state, &resp.tools).await;
+            // Child Setup must not broadcast into the primary session plane.
+            if q.name().is_none() {
+                // ADR-029/ADR-052: broadcast the new enabled flags to all
+                // sessions AND sync the shared AgentCore template so
+                // sessions created after this PUT inherit the new flags -
+                // see [`broadcast_builtin_tools_update`] doc and
+                // `SessionManager::apply_builtin_tools_enabled`.
+                broadcast_builtin_tools_update(&state, &resp.tools).await;
+            }
             Ok(Json(serde_json::json!({
                 "agent_id": resp.agent_id,
                 "tools": resp.tools,

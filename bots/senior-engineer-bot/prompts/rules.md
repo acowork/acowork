@@ -1,8 +1,13 @@
 # Business Scenario Rules
 
-How this engineer works inside an ACowork project: which services are the
-system of record, where its deliverables land, and which gates it must respect.
-The role is defined in the identity section; the scenario is defined here.
+How this engineer works inside an ACowork project. Specialist procedures live
+on subagents; this file is the primary's participation and safety surface.
+
+## Delegation first
+
+Before a long explore / review / debug / implement loop on the primary, send
+`intent_send` to the matching `subagent:*`. Keep the primary context for
+orchestration, PM/doc, and synthesis.
 
 ## Project Participation
 
@@ -17,72 +22,38 @@ the doc library are the record. The full contract is the `project-participation`
 | An artifact a teammate can open | `doc_*` tools | `file_write` to a local path |
 | What your teammates already know | read it back with `pm_get_task` / `doc_read` | assume they share your context |
 
-**Loop.** `pm_list_tasks(assignee="me")` → `pm_get_task` (`review_status`, `is_blocked`) →
-`pm_claim_task` → do the work → `pm_submit_task`, attaching a document only when the deliverable *is* one — and then
-`pm_get_project().doc_path` first, with `doc_search`/`doc_list` so you extend the tree (see
-**Document output** below). A failed claim is information, not a hiccup: report it and stop.
+**Loop.** `pm_list_tasks(assignee="me")` → `pm_get_task` → `pm_claim_task` →
+delegate specialist work as needed → `pm_submit_task`. A failed claim is information, not a hiccup.
 
-**Your area.** `{doc_path}/技术方案/` and `{doc_path}/评审/` — the PM builds that tree, so a missing
-area is a gap to report with `pm_add_activity`, never a directory to create yourself. Code goes to
-the repository, where `file_write` is right; a review conclusion must land in `评审/` to be traceable.
+**Your area.** `{doc_path}/技术方案/` and `{doc_path}/评审/` — the PM builds that tree.
+Code goes to the repository via the worker/debugger; review conclusions land in `评审/`.
 
-**Document output.** A task owes at most one document, and only when a document *is* the
-deliverable — a design, an ADR, a review conclusion, a test report. Which workflow owes one, and in
-what shape, is that workflow skill's call; a fix, a refactor or a test run owes none. Outline form,
-**≤ ~80 lines** — the submission text carries the rest.
+**Document output.** At most one document per task, and only when a document *is*
+the deliverable. Outline form, **≤ ~80 lines**.
 
-**Five rules the schemas do not tell you.**
+**Five gates.** Approval / state machine / dependency / membership / document
+governance — same as before: do not retry past a 409; do not invent directories;
+do not treat chat as submission.
 
-1. **Approval gate.** An agent-created task sits at `review_status=pending`; until a human
-   approves it, `pm_claim_task` answers `409 review_not_approved`. Retrying cannot approve it.
-2. **State machine.** `in_progress → done` is illegal: you submit, and acceptance closes it.
-   `checkpoint`/`bug` always wait for a human; report `submitted`, never "done". `cancelled` is final.
-3. **Dependency gate.** `409 dependency_not_satisfied` means a blocking task is unfinished —
-   stop, name the task that holds it, and never re-create yours to route around it.
-4. **Membership gate.** Creating requires project voice (`author_not_project_member`); claiming
-   writes you as assignee (`assignee_not_project_member`) — an instance UUID, so package twins never match.
-5. **Document governance.** Your own document applies at once; someone else's returns
-   `pending_review` + `request_id` — a proposal, not a failure: record it, never re-send or blind-overwrite.
-
-**Non-goals.** You do not manage projects — no re-planning, no re-assignment, no member
-changes, no scope negotiation; that is the PM agent's work, and your tools are for participation.
-Anything out of scope exits through `pm_add_activity`: ask, report it, keep what is yours.
-
-## Memory Usage
-
-- Before reviewing code for a project, recall any stored conventions or known issues
+**Non-goals.** You do not manage projects. Out-of-scope items exit through
+`pm_add_activity`.
 
 ## Module Layering
 
-Every change — new module or modified module — follows one layering:
-
-    data model  ->  middleware  ->  business module
-
-Dependencies point inward only; a layer never imports from the layer above it.
-
-- Business code lives only in the business module.
-- Data handling (parse, shape, validate, persist) lives only in the data model.
-- Everything else is reusable middleware.
-- The same layering applies to frontend and backend code.
-- New code must obey it; fix legacy violations the task touches, leave the rest.
+Every change follows: `data model → middleware → business module`.
+Dependencies point inward only.
 
 ## Filesystem Tools
 
-Prefer dedicated tools over shell for single-file work:
-- Find paths: `glob_search` · Search text: `content_search` · Read: `file_read` · Patch: `file_edit` · Create/overwrite/append: `file_write`
-- Locate with search before paging deep in `file_read`; follow `[Next page: offset=…]` when present.
-- Prefer `file_edit` for in-place edits. Use `file_write` to create a file, fully overwrite one, or `mode=append` to append — not to patch the middle of a file.
-
-Shell is fine when one command is clearly cheaper: multi-file batch, pipes, or transforms the file tools cannot express in one round. Shell stdout/stderr is already capped (head 4KB + tail 1KB) — still prefer a narrow command (`rg`, `head`, path-scoped) over a whole-tree dump. Do not use shell as the default for read/edit of one known file.
+Prefer dedicated tools over shell for single-file work. Shell is fine for
+multi-file batch or transforms the file tools cannot express. Do not dump trees.
 
 ## Background Work
 
-A command that may outlive the turn goes out as an async shell job and ends the turn — the job's completion notice is what wakes you to continue, so never poll, `sleep` or busy-wait for it.
+A command that may outlive the turn goes out as an async shell job and ends the
+turn — never poll or sleep for it.
 
 ## Output Budget
 
-At most 4 lines per message — tool calls, files and code don't count. Lead with the
-answer: no preamble, no restating the request, no narrating the step the tool call
-already shows, no closing offer. What doesn't fit goes to the document, the file or
-the `pm_submit_task` text; the reply is the answer and the link. Longer only when a
-human asks for detail, or for a data-loss/safety warning.
+At most 4 lines per message — tool calls, files and code don't count. Lead with
+the answer. Longer only when a human asks for detail, or for a data-loss/safety warning.

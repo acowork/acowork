@@ -2442,10 +2442,12 @@ async fn proxy_rename_workspace_item(
 async fn proxy_get_config(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    raw_query: axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let path = format!("/agents/{}/config", id);
-    proxy_to_runtime(&state, &id, &path, "", &headers).await
+    let query = raw_query.0.as_deref().unwrap_or("");
+    proxy_to_runtime(&state, &id, &path, query, &headers).await
 }
 
 /// Reverse-proxy `PUT /api/agents/{id}/config`
@@ -2469,10 +2471,12 @@ async fn proxy_get_config(
 async fn proxy_put_config(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    raw_query: axum::extract::RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let path = format!("/agents/{}/config", id);
+    let query = raw_query.0.as_deref().unwrap_or("");
     let payload: Option<Vec<u8>> = if body.is_empty() {
         None
     } else {
@@ -2482,7 +2486,7 @@ async fn proxy_put_config(
         &state,
         &id,
         &path,
-        "",
+        query,
         reqwest::Method::PUT,
         payload,
         &headers,
@@ -2495,10 +2499,12 @@ async fn proxy_put_config(
 async fn proxy_get_tools(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    raw_query: axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let path = format!("/agents/{}/tools", id);
-    proxy_to_runtime(&state, &id, &path, "", &headers).await
+    let query = raw_query.0.as_deref().unwrap_or("");
+    proxy_to_runtime(&state, &id, &path, query, &headers).await
 }
 
 /// Reverse-proxy `GET /api/agents/{id}/builtin-tools`
@@ -2506,10 +2512,12 @@ async fn proxy_get_tools(
 async fn proxy_get_builtin_tools(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    raw_query: axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let path = format!("/agents/{}/builtin-tools", id);
-    proxy_to_runtime(&state, &id, &path, "", &headers).await
+    let query = raw_query.0.as_deref().unwrap_or("");
+    proxy_to_runtime(&state, &id, &path, query, &headers).await
 }
 
 /// Reverse-proxy `PUT /api/agents/{id}/builtin-tools`
@@ -2523,10 +2531,12 @@ async fn proxy_get_builtin_tools(
 async fn proxy_put_builtin_tools(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    raw_query: axum::extract::RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let path = format!("/agents/{}/builtin-tools", id);
+    let query = raw_query.0.as_deref().unwrap_or("");
     let payload: Option<Vec<u8>> = if body.is_empty() {
         None
     } else {
@@ -2536,7 +2546,7 @@ async fn proxy_put_builtin_tools(
         &state,
         &id,
         &path,
-        "",
+        query,
         reqwest::Method::PUT,
         payload,
         &headers,
@@ -2571,10 +2581,12 @@ async fn proxy_get_status(
 async fn proxy_get_mcp_servers(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    raw_query: axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let path = format!("/agents/{}/mcp-servers", id);
-    proxy_to_runtime(&state, &id, &path, "", &headers).await
+    let query = raw_query.0.as_deref().unwrap_or("");
+    proxy_to_runtime(&state, &id, &path, query, &headers).await
 }
 
 /// Reverse-proxy `PUT /api/agents/{id}/mcp-recommendations/{key}` (ADR-104)
@@ -2642,10 +2654,12 @@ async fn proxy_post_mcp_reconnect(
 async fn proxy_put_mcp_servers(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    raw_query: axum::extract::RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let path = format!("/agents/{}/mcp-servers", id);
+    let query = raw_query.0.as_deref().unwrap_or("");
     let payload: Option<Vec<u8>> = if body.is_empty() {
         None
     } else {
@@ -2655,7 +2669,7 @@ async fn proxy_put_mcp_servers(
         &state,
         &id,
         &path,
-        "",
+        query,
         reqwest::Method::PUT,
         payload,
         &headers,
@@ -2678,10 +2692,12 @@ async fn proxy_put_mcp_servers(
 async fn proxy_get_mcp_tools(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    raw_query: axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let path = format!("/agents/{}/mcp-tools", id);
-    proxy_to_runtime(&state, &id, &path, "", &headers).await
+    let query = raw_query.0.as_deref().unwrap_or("");
+    proxy_to_runtime(&state, &id, &path, query, &headers).await
 }
 
 /// Reverse-proxy `PUT /api/agents/{id}/mcp-tools`
@@ -2689,10 +2705,12 @@ async fn proxy_get_mcp_tools(
 async fn proxy_put_mcp_tools(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    raw_query: axum::extract::RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let path = format!("/agents/{}/mcp-tools", id);
+    let query = raw_query.0.as_deref().unwrap_or("");
     let payload: Option<Vec<u8>> = if body.is_empty() {
         None
     } else {
@@ -2702,7 +2720,7 @@ async fn proxy_put_mcp_tools(
         &state,
         &id,
         &path,
-        "",
+        query,
         reqwest::Method::PUT,
         payload,
         &headers,

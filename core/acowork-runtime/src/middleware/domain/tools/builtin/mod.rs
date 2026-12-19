@@ -211,7 +211,6 @@ mod tests {
                 node_token: String::new(),
                 subagents_catalog: None,
                 subagent_host: None,
-                is_subagent_context: false,
             },
             // ADR-094: the `load_skill` tool is constructed with a package
             // dir; in tests we point it at an empty tempdir (no skills/
@@ -226,6 +225,7 @@ mod tests {
                 changes: None,
                 dispatch: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
                 core_slot: std::sync::Arc::new(std::sync::RwLock::new(None)),
+                subagent_host: None,
             },
             Arc::new(crate::middleware::domain::tools::shell_jobs::ShellJobManager::new(dir.path())),
         )

@@ -1,22 +1,23 @@
 //! `self_evolve` — the agent's one tool for changing its own instance state
 //! (ADR-124).
 //!
-//! Six actions, closed set, one function each:
+//! Seven actions, closed set, one function each:
 //!
 //! ```text
-//! find            { query, kind? }              read  — MCP rows + skill rows
-//! rename          { name }                      write — instance_identity::apply_name
-//! install_mcp     { name?, spec? }              write — mcp_install_service
-//! uninstall_mcp   { name }                      write — agent_mcp.json#local
-//! install_skill   { path, name? }               write — {work_dir}/skills/<name>/SKILL.md
-//! uninstall_skill { name }                      write — delete the instance-layer dir
+//! find              { query, kind? }              read  — MCP rows + skill rows
+//! rename            { name }                      write — instance_identity::apply_name
+//! install_mcp       { name?, spec? }              write — mcp_install_service
+//! uninstall_mcp     { name }                      write — agent_mcp.json#local
+//! install_skill     { path, name? }               write — {work_dir}/skills/<name>/SKILL.md
+//! uninstall_skill   { name }                      write — delete the instance-layer dir
+//! install_subagent  { name, path }                write — {work_dir}/subagents/<name>/
 //! ```
 //!
 //! Everything writable lands in the **instance layer** ([`Self::agent_home`]):
-//! `config/agent_config.json`, `config/agent_mcp.json`, `skills/`. The `.bot`
-//! package directory is read-only here — a package upgrade replaces it
-//! wholesale (ADR-124 fact 13), so writing there would silently lose the
-//! agent's own work.
+//! `config/agent_config.json`, `config/agent_mcp.json`, `skills/`,
+//! `subagents/<name>/` (ADR-135 D16). The `.bot` package directory is
+//! read-only here — a package upgrade replaces it wholesale (ADR-124 fact 13),
+//! so writing there would silently lose the agent's own work.
 //!
 //! `find` is the only read action and has **no list-all mode**: skills are
 //! already in the system prompt (Progressive summary) and the tool list is
@@ -35,13 +36,16 @@
 //! what the model is told about it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use acowork_core::tools::traits::{Tool, ToolResult, ToolSpec};
 use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::{json, Value};
+use tokio::sync::Mutex;
 
 use crate::middleware::domain::agent::level_config::{SharedAgentCore, SharedDispatchSender};
+use crate::middleware::domain::package::subagent_host::SubagentHostManager;
 use crate::middleware::domain::agent::config::{self as agent_config, FindKind, FIND_MATCH_LIMIT};
 use crate::middleware::domain::dispatch::instance_change::InstanceChangeRef;
 use crate::middleware::domain::tools::mcp::mcp_notify::McpNotifyRef;
@@ -147,6 +151,8 @@ pub struct SelfEvolveTool {
     /// Late-bind `AgentCore` slot, so a rename also reaches the live
     /// `{{agent_name}}` (ADR-111: one field, one writer).
     core_slot: SharedAgentCore,
+    /// ADR-135 D16: refresh the in-process subagent registry after install.
+    subagent_host: Option<Arc<Mutex<SubagentHostManager>>>,
 }
 
 /// Everything `self_evolve` needs from the runtime that is not a plain path:
@@ -170,6 +176,8 @@ pub struct SelfEvolveDeps {
     /// Late-bind `AgentCore` slot, so a rename also reaches the live
     /// `{{agent_name}}` (ADR-111: one field, one writer).
     pub core_slot: SharedAgentCore,
+    /// ADR-135 D16: optional host manager for live catalog refresh.
+    pub subagent_host: Option<Arc<Mutex<SubagentHostManager>>>,
 }
 
 impl SelfEvolveTool {
@@ -186,6 +194,7 @@ impl SelfEvolveTool {
             instance_changes: deps.changes,
             dispatch: deps.dispatch,
             core_slot: deps.core_slot,
+            subagent_host: deps.subagent_host,
         }
     }
 
@@ -193,7 +202,8 @@ impl SelfEvolveTool {
         ToolSpec {
             name: self_change::SELF_EVOLVE_TOOL.to_string(),
             description: "Change this agent's own instance state: its name, its MCP \
-                servers, and its own skills. One tool, dispatched by 'action'. \
+                servers, its own skills, and instance-layer subagents (ADR-135). \
+                One tool, dispatched by 'action'. \
                 'find' searches MCP servers and skills by keyword and reports, per \
                 hit, whether it is installed, where it came from, whether it is \
                 active and whether it can be uninstalled; it takes a required \
@@ -207,7 +217,10 @@ impl SelfEvolveTool {
                 own skills layer and returns its instructions so they can be used \
                 immediately; reinstalling the same name overwrites it, and \
                 overriding a skill the package ships is reported as such. \
-                'uninstall_skill' deletes a skill this agent installed. Nothing \
+                'uninstall_skill' deletes a skill this agent installed. \
+                'install_subagent' copies a local agent directory (with \
+                manifest.toml) into {work_dir}/subagents/<name>/ so it overrides \
+                any package subagent of the same name. Nothing \
                 here writes the shipped .bot package, and all writes take effect \
                 without a restart."
                 .to_string(),
@@ -222,7 +235,8 @@ impl SelfEvolveTool {
                             "install_mcp",
                             "uninstall_mcp",
                             "install_skill",
-                            "uninstall_skill"
+                            "uninstall_skill",
+                            "install_subagent"
                         ],
                         "description": "Which operation to run"
                     },
@@ -237,11 +251,11 @@ impl SelfEvolveTool {
                     },
                     "name": {
                         "type": "string",
-                        "description": "rename: the new instance name. install_mcp: server name to resolve. uninstall_mcp / uninstall_skill: the target to remove. install_skill: the expected skill name — when present it must match the file's frontmatter `name`."
+                        "description": "rename: the new instance name. install_mcp: server name to resolve. uninstall_mcp / uninstall_skill: the target to remove. install_skill: the expected skill name — when present it must match the file's frontmatter `name`. install_subagent: addressing name (a-z0-9_-, ≤32)."
                     },
                     "path": {
                         "type": "string",
-                        "description": "install_skill: local path to an existing SKILL.md file (UTF-8, at most 16 KB). Relative paths resolve against the agent home."
+                        "description": "install_skill: local path to an existing SKILL.md file (UTF-8, at most 16 KB). install_subagent: local directory containing manifest.toml. Relative paths resolve against the agent home."
                     },
                     "spec": {
                         "type": "object",
@@ -751,6 +765,145 @@ impl SelfEvolveTool {
         }))
     }
 
+    // ── install_subagent (write) ─────────────────────────────────────
+
+    /// Install (or overwrite) an instance-layer subagent definition
+    /// under `{agent_home}/subagents/<name>/` (ADR-135 D16). Does not
+    /// touch the package layer; same-name instance wins at scan time.
+    async fn install_subagent(&self, params: &Value) -> Result<Value, StructuredError> {
+        let name = Self::require_name(
+            params,
+            "install_subagent",
+            "pass a valid addressing name (a-z, 0-9, _, -, max 32)",
+        )?;
+        let name = crate::middleware::domain::package::subagents::normalize_subagent_name(&name)
+            .map_err(|e| {
+                StructuredError::new("invalid_subagent_name", e).hint(
+                    "subagent names are case-folded to lowercase and must match [a-z0-9_-]{1,32}",
+                )
+            })?;
+
+        let raw = params
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if raw.is_empty() {
+            return Err(StructuredError::new(
+                "missing_path",
+                "install_subagent needs a non-empty 'path' to a directory with manifest.toml",
+            )
+            .hint("relative paths resolve against the agent home"));
+        }
+
+        let source = self.resolve_input_path(raw);
+        // Path-escape guard: refuse if the resolved path escapes agent_home
+        // when the caller passed a relative path with `..`. Absolute paths
+        // are allowed (same contract as install_skill).
+        if !Path::new(raw).is_absolute() {
+            let home = self
+                .agent_home
+                .canonicalize()
+                .unwrap_or_else(|_| self.agent_home.clone());
+            let cand = source.canonicalize().unwrap_or_else(|_| source.clone());
+            if !cand.starts_with(&home) {
+                return Err(StructuredError::new(
+                    "path_escape",
+                    format!("{} is outside the agent home", source.display()),
+                )
+                .hint("relative paths must stay under the agent home"));
+            }
+        }
+
+        let meta = std::fs::metadata(&source).map_err(|e| {
+            StructuredError::new(
+                "path_not_found",
+                format!("cannot read {}: {e}", source.display()),
+            )
+        })?;
+        if !meta.is_dir() {
+            return Err(StructuredError::new(
+                "not_a_directory",
+                format!("{} is not a directory", source.display()),
+            )
+            .hint("pass a full agent directory (manifest.toml + prompts/skills)"));
+        }
+        if !source.join("manifest.toml").is_file() {
+            return Err(StructuredError::new(
+                "missing_manifest",
+                format!("{} has no manifest.toml", source.display()),
+            ));
+        }
+
+        // Validate before write.
+        let manifest = crate::middleware::domain::package::loader::load_manifest(&source)
+            .map_err(|e| StructuredError::new("invalid_manifest", e.to_string()))?;
+        manifest
+            .validate()
+            .map_err(|e| StructuredError::new("invalid_manifest", e.to_string()))?;
+
+        let dest = crate::middleware::domain::package::subagents::subagent_instance_definition_dir(
+            &self.agent_home,
+            &name,
+        );
+
+        let overwrote = dest.join("manifest.toml").is_file();
+        // Preserve existing workspace/ across reinstall.
+        let workspace = dest.join("workspace");
+        let workspace_stash = if workspace.is_dir() {
+            let stash = self.agent_home.join(format!(".subagent-ws-stash-{name}"));
+            let _ = std::fs::remove_dir_all(&stash);
+            std::fs::rename(&workspace, &stash).ok();
+            Some(stash)
+        } else {
+            None
+        };
+
+        let tmp = self.agent_home.join(format!(".subagent-installing-{name}"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        if let Err(e) = copy_subagent_definition(&source, &tmp) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            if let Some(stash) = workspace_stash {
+                let _ = std::fs::rename(&stash, &workspace);
+            }
+            return Err(StructuredError::new("write_failed", e));
+        }
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::remove_dir_all(&dest);
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            if let Some(stash) = workspace_stash {
+                let _ = std::fs::rename(&stash, &workspace);
+            }
+            return Err(StructuredError::new(
+                "write_failed",
+                format!("cannot finalize {}: {e}", dest.display()),
+            ));
+        }
+        if let Some(stash) = workspace_stash {
+            let _ = std::fs::rename(&stash, dest.join("workspace"));
+        }
+
+        let mut registry_refreshed = false;
+        if let Some(host) = &self.subagent_host {
+            let mut mgr = host.lock().await;
+            mgr.refresh_registry(&self.package_dir, &self.agent_home);
+            registry_refreshed = true;
+        }
+
+        Ok(json!({
+            "name": name,
+            "path": dest.display().to_string(),
+            "origin": "instance",
+            "overwrote_existing": overwrote,
+            "agent_id": manifest.agent_id,
+            "display_name": manifest.name,
+            "registry_refreshed": registry_refreshed,
+        }))
+    }
+
     // ── uninstall_skill (write) ──────────────────────────────────────
 
     /// Delete a skill this agent installed. A packaged skill is not
@@ -858,6 +1011,33 @@ fn error_result(err: &StructuredError) -> ToolResult {
     }
 }
 
+/// Copy a subagent definition directory, skipping nested `workspace/` and
+/// nested `subagents/` (ADR-135 D6 — no subagent-of-subagent).
+fn copy_subagent_definition(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
+    let read = std::fs::read_dir(src).map_err(|e| format!("read {}: {e}", src.display()))?;
+    for entry in read {
+        let entry = entry.map_err(|e| format!("read entry: {e}"))?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == "workspace" || name_str == "subagents" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("stat {}: {e}", from.display()))?;
+        if ft.is_dir() {
+            copy_subagent_definition(&from, &to)?;
+        } else if ft.is_file() {
+            std::fs::copy(&from, &to)
+                .map_err(|e| format!("copy {} -> {}: {e}", from.display(), to.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The audit line's `projection` column: `Some("failed")` when a rename left
 /// the node projection pending (ADR-124 §10.2), `None` for every other action.
 ///
@@ -900,13 +1080,14 @@ impl Tool for SelfEvolveTool {
             "uninstall_mcp" => self.uninstall_mcp(&params).await,
             "install_skill" => self.install_skill(&params).await,
             "uninstall_skill" => self.uninstall_skill(&params).await,
+            "install_subagent" => self.install_subagent(&params).await,
             other => Err(StructuredError::new(
                 "unknown_action",
                 format!("unknown action {other:?}"),
             )
             .hint(
                 "the action set is closed: find, rename, install_mcp, uninstall_mcp, \
-                 install_skill, uninstall_skill",
+                 install_skill, uninstall_skill, install_subagent",
             )),
         };
 
@@ -981,6 +1162,7 @@ mod tests {
                     changes: None,
                     dispatch,
                     core_slot,
+                    subagent_host: None,
                 },
             ),
             dir,
@@ -1013,6 +1195,7 @@ mod tests {
                     changes: Some(Arc::new(changes)),
                     dispatch: Arc::new(tokio::sync::Mutex::new(None)),
                     core_slot: Arc::new(RwLock::new(None)),
+                    subagent_host: None,
                 },
             ),
             dir,
@@ -1608,6 +1791,47 @@ mod tests {
             .contains("install_skill"));
     }
 
+    #[tokio::test]
+    async fn install_subagent_writes_instance_definition() {
+        let (tool, _dir) = tool("install-subagent");
+        let src = tool.agent_home.join("src-child");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("manifest.toml"),
+            r#"
+agent_id = "com.test.specialist"
+version = "1.0.0"
+name = "Specialist"
+description = "test"
+author = "test"
+runtime_version = "0.1.0"
+"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(src.join("prompts")).unwrap();
+        std::fs::write(src.join("prompts").join("system.md"), "you are a specialist").unwrap();
+
+        let result = tool
+            .execute(
+                json!({
+                    "action": "install_subagent",
+                    "name": "Specialist",
+                    "path": "src-child"
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(result.ok, "{:?}", result.error);
+        let body = payload(&result);
+        assert_eq!(body["name"], "specialist");
+        assert_eq!(body["origin"], "instance");
+        let dest = tool.agent_home.join("subagents").join("specialist");
+        assert!(dest.join("manifest.toml").is_file());
+        assert!(dest.join("prompts").join("system.md").is_file());
+        assert!(!dest.join("workspace").exists());
+    }
+
     #[test]
     fn spec_advertises_the_closed_action_set() {
         let spec = SelfEvolveTool::spec_value();
@@ -1626,7 +1850,8 @@ mod tests {
                 "install_mcp",
                 "uninstall_mcp",
                 "install_skill",
-                "uninstall_skill"
+                "uninstall_skill",
+                "install_subagent"
             ]
         );
         assert_eq!(spec.input_schema["required"], json!(["action"]));

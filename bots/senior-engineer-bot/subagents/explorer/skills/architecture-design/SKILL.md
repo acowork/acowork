@@ -16,8 +16,6 @@ tool_deps:
   - doc_grep
   - doc_search
   - doc_write
-  - mcp_memory__memory_store
-  - mcp_memory__memory_recall
 ---
 
 # Architecture Design Skill
@@ -31,7 +29,6 @@ Architecture is trade-off management. Always document the choice, rejected alter
 ## Execution Steps
 
 1. **Explore project context**
-   - Use `mcp_memory__memory_recall` to retrieve prior architectural decisions, constraints, conventions, and known risks
    - Use `doc_read` and `doc_search` to inspect the existing docs, and `file_read` to inspect source structure, module boundaries, interfaces, tests, and deployment assumptions
    - Identify whether this is a new system, an extension, a migration, or a redesign
    - If the request spans multiple independent subsystems, propose decomposition before designing details
@@ -69,8 +66,7 @@ Architecture is trade-off management. Always document the choice, rejected alter
    - If rollback is unclear, mark the design incomplete
 
 7. **Write and self-review the design**
-   - Publish to `{doc_path}/技术方案/{slug}.md` (see `project-participation`) — this design is the task's one document.
-   - Use `mcp_memory__memory_store` to persist accepted decisions, rejected alternatives, risks, and assumptions
+   - Publish to `{doc_path}/技术方案/{slug}.md` when a design document is the deliverable; otherwise return the outline in the final reply for the primary to place.
    - Self-review the design for placeholders, contradictions, ambiguous requirements, missing tests, and oversized scope
    - If the design has unresolved material questions, surface them before implementation planning
 

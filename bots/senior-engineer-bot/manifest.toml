@@ -1,11 +1,11 @@
-# Senior Software Engineer Agent
-# A multi-skilled senior engineer for code review, architecture, debugging, refactoring, testing, and documentation.
+# Senior Software Engineer Agent — primary orchestrator (ADR-135)
+# Specialists live under subagents/{explorer,reviewer,debugger,worker}.
 
 agent_id = "com.acowork.senior-engineer"
-version = "1.3.8"
+version = "1.4.0"
 name = "SSE"
 role = "Senior Software Engineer"
-description = "An experienced senior software engineer capable of code review, architecture design, debugging, refactoring, testing, and documentation."
+description = "Orchestrates in-package engineering specialists (explorer, reviewer, debugger, worker) for design, review, debugging, and implementation."
 author = "ACowork Team"
 runtime_version = "0.1.0"
 dev = false
@@ -26,22 +26,9 @@ type = "Network"
 [[permissions]]
 type = "Shell"
 
-# Built-in tool opt-in declarations.
-# Each [[tools]] entry seeds `agent_tools.json` with `enabled = true` on first start.
-# Tools NOT listed here are registered in code but kept disabled (opt-in model).
-#
-# Conditionally-registered tools (no-ops when runtime lacks the required capability):
-#   - `codebase`  : requires an LSP Relay endpoint
-#   - shell tools : names are platform-detected. We declare all three (`bash`,
-#                   `powershell`, `shell`) so a senior engineer always has shell
-#                   access on every platform — `init_tools_config_from_manifest`
-#                   silently drops names that the runtime hasn't registered.
+# Primary = orchestrator. Prefer `intent_send` → `subagent:*` for deep work.
+# Keep light FS/search + PM/doc + shell for intake, synthesis, and tiny follow-ups.
 
-# --- Filesystem ---
-# `file_read` is declared for the skills that inspect repository sources
-# (architecture-design, code-review, debugging, refactoring, testing).
-# `file_write` is declared here and nowhere else: these skills produce
-# repository source, not documents.
 [[tools]]
 name = "file_read"
 
@@ -63,7 +50,6 @@ name = "glob_search"
 [[tools]]
 name = "content_search"
 
-# --- Shell (platform-detected; declare all three for cross-platform opt-in) ---
 [[tools]]
 name = "bash"
 
@@ -73,18 +59,15 @@ name = "powershell"
 [[tools]]
 name = "shell"
 
-# --- Inter-agent messaging ---
 [[tools]]
 name = "intent_send"
 
-# --- Workflow primitives ---
 [[tools]]
 name = "ask_user_question"
 
 [[tools]]
 name = "todo_write"
 
-# --- Advanced ---
 [[tools]]
 name = "load_skill"
 
@@ -101,9 +84,6 @@ fallback_order = ["openai", "claude"]
 max_output_tokens = 32000
 exceeded_action = "warn"
 
-
-# Behaviour defaults for agent_config.json. Seeded only into fields the user
-# has not set; never overwrites a user value.
 [config]
 temperature = 0.3
 context_window = 232000
@@ -121,22 +101,19 @@ idle_timeout_secs = 3600
 [sandbox]
 enabled = false
 
-# Recommended MCP servers. A recommendation, not an installation — the user
-# confirms install/activation in the Tools panel.
+# ADR-135: enable in-package specialists (four hosts).
+[subagents]
+enabled = true
+host_idle_secs = 300
+max_live_hosts = 4
 
 [[mcp_servers]]
 hosted = "memory"
-why = "Recall architecture decisions and earlier debugging findings"
+why = "Recall architecture decisions and earlier debugging findings across sessions"
 
 [[mcp_servers]]
 hosted = "pm"
 why = "Claim, work and submit project tasks — the participation surface, not the management one"
-# The task tools this agent needs to take part in a project: see the queue it
-# was given, read the task and its acceptance criteria, claim it, report
-# progress and blockers, and submit the result. The management-plane tools
-# (creating projects, changing tasks, managing the roster) stay with the PM
-# agent, so the boundary is enforced by the declaration itself rather than by
-# prose the model might ignore.
 tools = [
   "pm_list_tasks", "pm_get_task", "pm_get_project", "pm_claim_task",
   "pm_submit_task", "pm_add_activity", "pm_list_activity",
@@ -145,13 +122,6 @@ tools = [
 [[mcp_servers]]
 hosted = "doc"
 why = "Deliverables go into the shared project document tree instead of local files"
-# The same reasoning as `pm` above: this agent reads and writes the shared
-# document tree, and moves a finished document to its final name. Deleting is
-# left out because removal is the owner's decision, and creating directories
-# is left out because the project tree has one owner — the PM agent builds it
-# once, so a participant never ends up in charge of a directory it created.
-# The code itself still lands in the repository through `file_write` — the
-# document tree carries the reasoning, the review verdict and the post-mortem.
 tools = [
   "doc_list", "doc_search", "doc_grep", "doc_read", "doc_stat", "doc_write", "doc_edit", "doc_move",
   "doc_list_requests", "doc_check_request",
@@ -161,23 +131,8 @@ tools = [
 preset = "context7"
 why = "Check current, version-specific library APIs before recommending code"
 
-[capabilities.code_review]
-description = "Perform a thorough code review with actionable feedback"
-skills = ["code-review"]
-
-[capabilities.architecture_design]
-description = "Design system architecture with module breakdown and interface definitions"
-skills = ["architecture-design"]
-
-[capabilities.debug_assist]
-description = "Debug and troubleshoot issues with systematic root-cause analysis"
-
-# The participation capability is listed last because it is the one every other
-# capability in this package runs inside: a project task is claimed, its
-# deliverable published to the project document tree, and its result
-# submitted through the task service. Declaring it is what makes the
-# participation skill ship-checked at packaging time and what makes it show in
-# the capability panel.
+# Primary capability: project participation. Specialist work is addressed as
+# `subagent:<name>` actions declared on each child manifest (ADR-135 D10).
 [capabilities.project_participation]
 description = "Claim, publish and submit work in a project: accept a dispatched task, publish its deliverable to the project document tree, record blockers and handoffs as activity, and submit the result"
 skills = ["project-participation"]

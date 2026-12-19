@@ -779,6 +779,32 @@ impl AgentCore {
         )
     }
 
+    /// ADR-135: adopt the parent's live provider plane onto a freshly built
+    /// child [`AgentCore`].
+    ///
+    /// Child hosts call [`Self::new`] which starts with empty vault / list /
+    /// fallback / compat / health. Piecemeal content copies kept regressing
+    /// (empty model → 403 region; then model ok but vault empty → 401 no
+    /// key). Sharing the **same** `Arc`s is the contract: Gateway MQTT
+    /// updates on the primary reach every subagent host without a second
+    /// sync path, and `build_provider_for` on a child session resolves the
+    /// same keys the parent turn just used.
+    ///
+    /// Does **not** share tools, prompts, work_dir, or MCP — those stay
+    /// child-local (D9 / D15).
+    pub(crate) fn share_provider_plane_from(&mut self, parent: &Self) {
+        self.provider = Arc::clone(&parent.provider);
+        self.global_provider_list = Arc::clone(&parent.global_provider_list);
+        self.model_catalog = Arc::clone(&parent.model_catalog);
+        self.provider_list_version = Arc::clone(&parent.provider_list_version);
+        self.provider_key_vault = Arc::clone(&parent.provider_key_vault);
+        self.model_health = Arc::clone(&parent.model_health);
+        self.compat_cache = parent.compat_cache.clone();
+        self.responses_compat_cache = parent.responses_compat_cache.clone();
+        self.anthropic_compat_cache = parent.anthropic_compat_cache.clone();
+        self.default_fallback_models = Arc::clone(&parent.default_fallback_models);
+    }
+
     /// Replace the provider list and rebuild the capability index in one step.
     ///
     /// THE write entry point for [`Self::global_provider_list`]. Keeping the

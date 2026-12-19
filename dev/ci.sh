@@ -1164,10 +1164,12 @@ run_ort_api_redline() {
 # The allowlist is a CONSTANT, not a heuristic: a fourth entry requires
 # amending §4.4 of the plan first. `testing` is here because its deliverable is
 # test files; `debugging`/`refactoring` because their fix is the source change.
+# ADR-135 moved those three skills into the subagent definitions that own them
+# (`subagents/<host>/skills/<skill>/`), so the pairs carry the host segment.
 AGENT_SKILL_FILE_WRITE_ALLOWLIST="
-senior-engineer-bot/skills/debugging
-senior-engineer-bot/skills/refactoring
-senior-engineer-bot/skills/testing
+senior-engineer-bot/subagents/debugger/skills/debugging
+senior-engineer-bot/subagents/worker/skills/refactoring
+senior-engineer-bot/subagents/worker/skills/testing
 "
 # The packages §4.1 of the plan converts. `github.ponytail`, `document-manager`
 # and the older `agnes-*` / `project-manager` packages are out of scope: their
@@ -1193,7 +1195,9 @@ run_agent_skill_tool_redline() {
     done
 
     for pkg in $AGENT_SKILL_PACKAGES; do
-        for path in "$root"/bots/"$pkg"/skills/*/SKILL.md; do
+        # A subagent definition (ADR-135 D1) is an agent dir isomorphic to a
+        # standalone bot package, so its skills/ obey the same rule.
+        for path in "$root"/bots/"$pkg"/skills/*/SKILL.md "$root"/bots/"$pkg"/subagents/*/skills/*/SKILL.md; do
             [ -f "$path" ] || continue
             # project-participation names `file_write` once, in a Role line that
             # says where code goes; it is not a persistence instruction and it
