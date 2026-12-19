@@ -2867,4 +2867,104 @@ type = "Shell"
         );
         assert!(mgr.hosts.is_empty(), "Setup seed must not construct a host");
     }
+
+    /// D9/D15 + §7 item 13: the child owns its `agent_config.json` — the first
+    /// materialization copies the parent's knobs once; a later seed keeps the
+    /// child's own edits and never fills in fields from the parent.
+    #[test]
+    fn agent_config_inherits_parent_once_only() {
+        use crate::middleware::domain::agent::config::{
+            load_agent_config, save_agent_config, AgentConfig,
+        };
+
+        let pkg = tempdir().unwrap();
+        write_child_pkg(pkg.path(), "researcher");
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            pkg.path(),
+            None,
+            &SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let mgr = SubagentHostManager::from_prepared(
+            &prepared,
+            SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+
+        let parent = tempdir().unwrap();
+        save_agent_config(
+            parent.path(),
+            &AgentConfig {
+                default_model: Some("MiniMax-M4".into()),
+                default_provider: Some("custom-minimax".into()),
+                temperature: Some(0.2),
+                session_language: Some("zh-CN".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let child_wd = mgr
+            .ensure_setup_workspace("researcher", parent.path())
+            .expect("ensure_setup_workspace first call failed");
+        assert!(
+            child_wd
+                .to_string_lossy()
+                .replace('\\', "/")
+                .ends_with("/subagents/researcher/workspace"),
+            "D9/§7 #13: child work_dir layout, got {}",
+            child_wd.display()
+        );
+        let first = load_agent_config(&child_wd).unwrap().expect("seeded");
+        assert_eq!(first.default_model.as_deref(), Some("MiniMax-M4"));
+        assert_eq!(first.default_provider.as_deref(), Some("custom-minimax"));
+        assert_eq!(first.temperature, Some(0.2));
+        assert_eq!(first.session_language.as_deref(), Some("zh-CN"));
+
+        // Child Setup edit — must survive a second seed pass.
+        save_agent_config(
+            &child_wd,
+            &AgentConfig {
+                default_model: Some("child-picked-model".into()),
+                default_provider: Some("child-provider".into()),
+                temperature: Some(0.9),
+                session_language: Some("ja-JP".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Parent changes too — must not leak into the child on re-seed, not
+        // even into the fields the child has left unset (max_output_tokens).
+        save_agent_config(
+            parent.path(),
+            &AgentConfig {
+                default_model: Some("parent-changed".into()),
+                session_language: Some("en-US".into()),
+                max_output_tokens: Some(4321),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let second_wd = mgr
+            .ensure_setup_workspace("researcher", parent.path())
+            .expect("ensure_setup_workspace second call failed");
+        assert_eq!(second_wd, child_wd, "child work_dir must be stable");
+        let second = load_agent_config(&child_wd).unwrap().expect("kept");
+        assert_eq!(
+            second.default_model.as_deref(),
+            Some("child-picked-model"),
+            "second seed must not overwrite child agent_config"
+        );
+        assert_eq!(second.temperature, Some(0.9));
+        assert_eq!(second.session_language.as_deref(), Some("ja-JP"));
+        assert_eq!(
+            second.max_output_tokens, None,
+            "second seed must not fill in fields the child left unset"
+        );
+    }
 }
