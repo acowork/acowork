@@ -21,15 +21,17 @@ describe("mcpStore perServerLoading", () => {
     vi.restoreAllMocks();
   });
 
-  it("toggleServer marks the targeted server as reconcile-pending", async () => {
-    // Stub the PUT so it resolves 200 without touching the network.
+  it("toggleServer clears reconcile-pending when the server is not ensuring", async () => {
+    // HTTP / hosted MCP ack with empty `ensuring` — no watchEnsure will
+    // clear the spinner, so setActiveServers must drop it itself.
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
         Promise.resolve({
           ok: true,
           status: 200,
-          json: () => Promise.resolve({ active_servers: ["pm"] }),
+          json: () =>
+            Promise.resolve({ active_servers: ["pm"], ensuring: [] }),
         }),
       ),
     );
@@ -38,9 +40,41 @@ describe("mcpStore perServerLoading", () => {
 
     expect(
       useMcpStore.getState().perServerLoading[AGENT]?.["pm"],
-    ).toBe(true);
-    // Active list reflects the optimistic write.
+    ).toBe(false);
     expect(useMcpStore.getState().activeServers[AGENT]).toEqual(["pm"]);
+  });
+
+  it("toggleServer keeps reconcile-pending while ensure is in flight", async () => {
+    // `ensuring` means watchEnsure owns the spinner lifecycle — do not
+    // clear on PUT ack. First ensure poll returns usable so no interval
+    // is left behind for other tests.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (String(url).includes("/mcp-ensure/")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ state: "usable" }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              active_servers: ["playwright"],
+              ensuring: ["playwright"],
+            }),
+        });
+      }),
+    );
+
+    await useMcpStore.getState().toggleServer(AGENT, "playwright");
+
+    expect(
+      useMcpStore.getState().perServerLoading[AGENT]?.["playwright"],
+    ).toBe(true);
   });
 
   it("clearServerLoading drops the flag and is idempotent", () => {
@@ -154,15 +188,27 @@ describe("mcpStore perServerLoading", () => {
 
 describe("mcpStore perServerLoading identity", () => {
   it("re-marking a server that is already reconcile-pending keeps the slice identity", async () => {
+    // Keep the flag alive across toggles via `ensuring` (ensure owns clear).
     vi.stubGlobal(
       "fetch",
-      vi.fn(() =>
-        Promise.resolve({
+      vi.fn((url: string) => {
+        if (String(url).includes("/mcp-ensure/")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ state: "usable" }),
+          });
+        }
+        return Promise.resolve({
           ok: true,
           status: 200,
-          json: () => Promise.resolve({ active_servers: ["pm"] }),
-        }),
-      ),
+          json: () =>
+            Promise.resolve({
+              active_servers: ["pm"],
+              ensuring: ["pm"],
+            }),
+        });
+      }),
     );
 
     await useMcpStore.getState().toggleServer(AGENT, "pm");

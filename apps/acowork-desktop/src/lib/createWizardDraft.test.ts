@@ -271,6 +271,50 @@ describe("toCreateAgentDraft", () => {
     expect(draft.config).toBeUndefined();
     expect(draft.mcp_servers).toEqual([]);
     expect(draft.labels).toEqual([]);
+    expect(draft.subagent_library_paths).toEqual([]);
+    expect(draft.subagent_package_dirs).toEqual([]);
+  });
+
+  it("forwards specialist library paths for ADR-135 embed", () => {
+    const draft = toCreateAgentDraft(
+      state({
+        specialists: [
+          {
+            path: "E:/lib/qa.bot",
+            source: "library",
+            agentId: "com.acowork.quality-assurance",
+            displayName: "QA",
+          },
+        ],
+      }),
+    );
+    expect(draft.subagent_library_paths).toEqual(["E:/lib/qa.bot"]);
+    expect(draft.subagent_package_dirs).toEqual([]);
+  });
+
+  it("forwards Hub-installed package dirs for ADR-135 embed", () => {
+    const draft = toCreateAgentDraft(
+      state({
+        specialists: [
+          {
+            path: "E:/packages/com.acowork.researcher/inst-1",
+            source: "installed",
+            agentId: "com.acowork.researcher",
+            displayName: "Researcher",
+          },
+          {
+            path: "E:/lib/qa.bot",
+            source: "library",
+            agentId: "com.acowork.quality-assurance",
+            displayName: "QA",
+          },
+        ],
+      }),
+    );
+    expect(draft.subagent_library_paths).toEqual(["E:/lib/qa.bot"]);
+    expect(draft.subagent_package_dirs).toEqual([
+      "E:/packages/com.acowork.researcher/inst-1",
+    ]);
   });
 });
 
@@ -324,6 +368,27 @@ describe("stepIssues — config", () => {
 describe("stepIssues — tools", () => {
   it("is always satisfiable (every choice there is optional)", () => {
     expect(stepIssues("tools", state())).toEqual([]);
+  });
+});
+
+describe("stepIssues — specialists", () => {
+  it("never blocks (optional embed)", () => {
+    expect(stepIssues("specialists", state())).toEqual([]);
+    expect(
+      stepIssues(
+        "specialists",
+        state({
+          specialists: [
+            {
+              path: "C:/lib/a.bot",
+              source: "library",
+              agentId: "com.example.a",
+              displayName: "A",
+            },
+          ],
+        }),
+      ),
+    ).toEqual([]);
   });
 });
 

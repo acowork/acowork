@@ -4,7 +4,7 @@
 //! `lib/createWizardDraft.test.ts` — repeating them here would test the same
 //! function twice. This suite covers what only a rendered dialog can show:
 //!
-//!   1. all five steps exist and the gate is what stops the user
+//!   1. all six steps exist and the gate is what stops the user
 //!   2. the four new input kinds (labels / `[config]` / `[[mcp_servers]]` /
 //!      `[capabilities.*]`) actually reach the draft
 //!   3. **preview and create send the same draft** — the single-construction
@@ -39,6 +39,19 @@ vi.mock("../../lib/hostedMcpTools", async () => {
 
 import { CreateWizard } from "./CreateWizard";
 import type { McpPreset } from "../../lib/mcpPresets";
+import type { NodeInfo } from "../../lib/types";
+import { useAgentStore } from "../../stores/agentStore";
+
+function node(id: string, name?: string): NodeInfo {
+  return {
+    node_id: id,
+    online: true,
+    control_ready: true,
+    can_manage: true,
+    node_name: name ?? id,
+    capabilities: [],
+  };
+}
 
 const PRESET: McpPreset = {
   id: "brave-search",
@@ -80,6 +93,8 @@ function wireInvoke(overrides: Record<string, (args: unknown) => unknown> = {}) 
     switch (cmd) {
       case "list_builtin_tools":
         return BUILTIN_TOOLS;
+      case "list_local_agent_packages":
+        return { rows: [], warning: null };
       case "parse_skill_zip_preview":
         return { name: "requirements-analysis", description: "Collect requirements", tool_deps: ["file_read"] };
       case "preview_manifest":
@@ -101,8 +116,10 @@ function lastDraftFor(cmd: string): Record<string, unknown> {
 let onCreated: ReturnType<typeof vi.fn>;
 let onClose: ReturnType<typeof vi.fn>;
 
-function renderWizard() {
-  return render(<CreateWizard open nodeId="n1" onCreated={onCreated} onClose={onClose} />);
+function renderWizard(initialNodeId: string | null = "n1") {
+  return render(
+    <CreateWizard open initialNodeId={initialNodeId} onCreated={onCreated} onClose={onClose} />,
+  );
 }
 
 const next = () => screen.getByRole("button", { name: /Next|下一步|次へ/ });
@@ -115,6 +132,7 @@ async function fillBasics(agentId = "com.example.agent", name = "Agent") {
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
+  useAgentStore.setState({ agents: {}, nodes: [node("n1", "Workstation")] });
   invoke.mockReset();
   fetchMcpPresets.mockReset();
   fetchMcpPresets.mockResolvedValue([PRESET]);
@@ -126,9 +144,16 @@ beforeEach(async () => {
 });
 
 describe("CreateWizard — step rail", () => {
-  it("offers all five steps, including the three that were missing", () => {
+  it("offers all six steps, including specialists before preview", () => {
     renderWizard();
-    for (const label of ["Basic", "Model & Params", "Tools & MCP", "Skills & Capabilities", "Preview"]) {
+    for (const label of [
+      "Basic",
+      "Model & Params",
+      "Tools & MCP",
+      "Skills & Capabilities",
+      "Specialists",
+      "Preview",
+    ]) {
       expect(screen.getByText(label), label).toBeTruthy();
     }
   });
@@ -631,12 +656,14 @@ describe("CreateWizard — step 4: skills and capabilities", () => {
   });
 });
 
-describe("CreateWizard — step 5: preview and create", () => {
+describe("CreateWizard — preview and create", () => {
   /** `configure` runs on step 1, i.e. while the identity fields exist. */
   async function goToPreview(configure?: () => Promise<void> | void) {
     renderWizard();
     await fillBasics();
     if (configure) await configure();
+    // basic → config → tools → skills → specialists → preview
+    fireEvent.click(next());
     fireEvent.click(next());
     fireEvent.click(next());
     fireEvent.click(next());
@@ -716,6 +743,46 @@ describe("CreateWizard — step 5: preview and create", () => {
   });
 });
 
+describe("CreateWizard — target node", () => {
+  it("shows the single usable node as plain text (no dropdown)", () => {
+    renderWizard();
+    expect(screen.getByText("Install to")).toBeTruthy();
+    expect(screen.getByText("Workstation")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Install to" })).toBeNull();
+  });
+
+  it("shows a dropdown when more than one usable node exists", async () => {
+    useAgentStore.setState({
+      nodes: [node("n1", "Workstation"), node("n2", "Laptop")],
+    });
+    renderWizard("n2");
+    const select = screen.getByRole("combobox", { name: "Install to" }) as HTMLSelectElement;
+    expect(select.value).toBe("n2");
+    fireEvent.change(select, { target: { value: "n1" } });
+    expect(select.value).toBe("n1");
+  });
+
+  it("disables Create when no usable node is available", async () => {
+    useAgentStore.setState({ nodes: [] });
+    await goToPreviewViaBasics();
+    expect((screen.getByRole("button", { name: "Create Bot" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+});
+
+/** Shared path to preview for target-node tests (basics only). */
+async function goToPreviewViaBasics() {
+  renderWizard(null);
+  await fillBasics();
+  fireEvent.click(next());
+  fireEvent.click(next());
+  fireEvent.click(next());
+  fireEvent.click(next());
+  fireEvent.click(next());
+  await waitFor(() => expect(screen.getByText("Review your bot")).toBeTruthy());
+}
+
 describe("CreateWizard — reset", () => {
   it("clears the draft when reopened", async () => {
     const { rerender } = renderWizard();
@@ -724,8 +791,8 @@ describe("CreateWizard — reset", () => {
     fireEvent.keyDown(screen.getByLabelText("Labels"), { key: "Enter" });
     expect(screen.getByRole("button", { name: "Remove label agile" })).toBeTruthy();
 
-    rerender(<CreateWizard open={false} nodeId="n1" onCreated={onCreated} onClose={onClose} />);
-    rerender(<CreateWizard open nodeId="n1" onCreated={onCreated} onClose={onClose} />);
+    rerender(<CreateWizard open={false} initialNodeId="n1" onCreated={onCreated} onClose={onClose} />);
+    rerender(<CreateWizard open initialNodeId="n1" onCreated={onCreated} onClose={onClose} />);
 
     expect((screen.getByLabelText("Bot ID") as HTMLInputElement).value).toBe("");
     expect(screen.queryByRole("button", { name: "Remove label agile" })).toBeNull();

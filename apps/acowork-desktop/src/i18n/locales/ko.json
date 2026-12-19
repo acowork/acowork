@@ -591,23 +591,6 @@
     "cloning": "복제 중...",
     "clone": "복제"
   },
-  "mergeSubagents": {
-    "title": "전문가 병합",
-    "blurb": "로컬 라이브러리 Bot을 골라 subagents/ 가 있는 호스트 패키지를 만듭니다(ADR-135). 런타임에 인스턴스가 늘지 않습니다.",
-    "hostAgentId": "호스트 Bot ID",
-    "hostName": "호스트 표시 이름",
-    "specialists": "전문가 (로컬 라이브러리)",
-    "loadingLibrary": "라이브러리 로드 중…",
-    "emptyLibrary": "로컬 .bot 패키지가 없습니다. 먼저 에이전트 라이브러리에 추가하세요.",
-    "selectedCount": "{{count}}개 선택",
-    "defaultDescription": "패키지 내 서브에이전트가 있는 오케스트레이터",
-    "errorNoNode": "사용 가능한 노드가 없습니다. 노드를 시작하거나 등록하세요.",
-    "errorHostRequired": "호스트 Bot ID와 이름이 필요합니다",
-    "errorPickSpecialists": "전문가 패키지를 하나 이상 선택하세요",
-    "cancel": "취소",
-    "merge": "병합 Bot 만들기",
-    "merging": "병합 중…"
-  },
   "settings": {
     "tabProfile": "내 프로필",
     "tabGeneral": "일반",
@@ -781,6 +764,8 @@
     "changesNotSaved": "{{count}}개 변경 사항 저장 전...",
     "allChangesSaved": "모든 변경 사항 저장됨",
     "resetToDefaults": "기본값으로 초기화",
+    "setupTarget": "Bot",
+    "setupTargetPrimary": "기본 Bot",
     "resetAgentSetup": "Bot 설정 초기화",
     "reset": "초기화",
     "compressionRatioThreshold": "압축 비율 임계값",
@@ -1763,7 +1748,14 @@
     "stepConfig": "모델 및 파라미터",
     "stepTools": "도구 및 MCP",
     "stepSkills": "스킬 및 기능",
+    "stepSpecialists": "전문가",
     "stepPreview": "미리보기",
+    "specialistsHint": "선택 사항: 라이브러리 .bot 또는 Hub에서 설치한 Bot을 이 Bot의 패키지 내 서브 Bot으로 넣습니다(ADR-135). 런타임은 패키지 안에서 로드하며 인스턴스가 늘지 않습니다. 건너뛰면 일반 Bot입니다.",
+    "specialistsLoading": "전문가 목록 로드 중…",
+    "specialistsEmpty": "선택 가능한 전문가가 없습니다. Hub에서 Bot을 설치하거나 .bot을 라이브러리에 추가하세요.",
+    "specialistsInstalled": "설치됨",
+    "specialistsSelected": "{{count}}개 선택",
+    "previewSpecialists": "{{count}}개의 전문가 패키지를 이 Bot 안에 포함합니다.",
     "fieldAgentId": "Bot ID",
     "fieldAgentIdHint": "역방향 도메인, 예: com.example.myagent",
     "fieldName": "이름",
@@ -2771,5 +2763,25 @@
       "ok": "확인",
       "cancel": "취소"
     }
+  },
+  "subagent": {
+    "readOnly": "읽기 전용",
+    "backToParent": "상위 세션으로 돌아가기",
+    "loading": "로드 중…",
+    "noMessages": "아직 메시지가 없습니다.",
+    "hostReclaimed": "호스트가 회수되었거나 세션을 사용할 수 없습니다 — 마지막 요약을 표시합니다.",
+    "statusRunning": "실행 중",
+    "statusWaitingApproval": "승인 대기",
+    "statusIdle": "유휴",
+    "statusFailed": "실패",
+    "needsApproval": "승인 필요",
+    "bodyWaitingApproval": "상위 세션에서 도구 승인을 기다리는 중…",
+    "bodyRunning": "실행 중…",
+    "bodyFailed": "실패",
+    "bodyOpenTranscript": "읽기 전용 기록 열기",
+    "capsuleBarLabel": "전문가",
+    "shortWaiting": "대기",
+    "shortRunning": "실행",
+    "closeCapsule": "{{name}} 닫기"
   }
 }

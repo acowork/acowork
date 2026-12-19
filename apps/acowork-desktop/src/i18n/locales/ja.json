@@ -592,23 +592,6 @@
     "cloning": "クローン中...",
     "clone": "クローン"
   },
-  "mergeSubagents": {
-    "title": "スペシャリストを統合",
-    "blurb": "ローカルライブラリの Bot を選び、subagents/ 付きのホストパッケージを作成します（ADR-135）。実行時に追加インスタンスは増えません。",
-    "hostAgentId": "ホスト Bot ID",
-    "hostName": "ホスト表示名",
-    "specialists": "スペシャリスト（ローカルライブラリ）",
-    "loadingLibrary": "ライブラリを読み込み中…",
-    "emptyLibrary": "ローカルに .bot がありません。先にエージェントライブラリへ追加してください。",
-    "selectedCount": "{{count}} 件選択",
-    "defaultDescription": "パッケージ内サブエージェント付きオーケストレータ",
-    "errorNoNode": "利用可能なノードがありません。ノードを起動または登録してください。",
-    "errorHostRequired": "ホストの Bot ID と名前が必要です",
-    "errorPickSpecialists": "スペシャリストを 1 つ以上選択してください",
-    "cancel": "キャンセル",
-    "merge": "統合 Bot を作成",
-    "merging": "統合中…"
-  },
   "settings": {
     "tabProfile": "マイプロフィール",
     "tabGeneral": "一般",
@@ -783,6 +766,8 @@
     "changesNotSaved": "{{count}} 件の変更は未保存です...",
     "allChangesSaved": "すべての変更が保存されました",
     "resetToDefaults": "デフォルトに戻す",
+    "setupTarget": "Bot",
+    "setupTargetPrimary": "メイン Bot",
     "resetAgentSetup": "Bot設定をリセット",
     "reset": "リセット",
     "compressionRatioThreshold": "圧縮率しきい値",
@@ -1762,7 +1747,14 @@
     "stepConfig": "モデルとパラメータ",
     "stepTools": "ツールと MCP",
     "stepSkills": "スキルとケイパビリティ",
+    "stepSpecialists": "スペシャリスト",
     "stepPreview": "プレビュー",
+    "specialistsHint": "任意：ライブラリの .bot または Hub からインストール済みの Bot を、この Bot のパッケージ内サブ Bot として埋め込みます（ADR-135）。実行時はパッケージ内から読み込み、追加インスタンスは増えません。スキップすれば通常の Bot です。",
+    "specialistsLoading": "スペシャリストを読み込み中…",
+    "specialistsEmpty": "選べるスペシャリストがありません。先に Hub からインストールするか、.bot をライブラリへ追加してください。",
+    "specialistsInstalled": "インストール済み",
+    "specialistsSelected": "{{count}} 件選択",
+    "previewSpecialists": "{{count}} 個のスペシャリストパッケージをこの Bot に埋め込みます。",
     "fieldAgentId": "Bot ID",
     "fieldAgentIdHint": "逆ドメイン形式（例: com.example.myagent）",
     "fieldName": "名前",
@@ -2770,5 +2762,25 @@
       "ok": "OK",
       "cancel": "キャンセル"
     }
+  },
+  "subagent": {
+    "readOnly": "読み取り専用",
+    "backToParent": "親セッションに戻る",
+    "loading": "読み込み中…",
+    "noMessages": "メッセージはまだありません。",
+    "hostReclaimed": "ホストが解放されたか、セッションを利用できません — 最後の要約を表示します。",
+    "statusRunning": "実行中",
+    "statusWaitingApproval": "承認待ち",
+    "statusIdle": "アイドル",
+    "statusFailed": "失敗",
+    "needsApproval": "承認が必要",
+    "bodyWaitingApproval": "親セッションでのツール承認待ち…",
+    "bodyRunning": "実行中…",
+    "bodyFailed": "失敗",
+    "bodyOpenTranscript": "読み取り専用の履歴を開く",
+    "capsuleBarLabel": "スペシャリスト",
+    "shortWaiting": "待機",
+    "shortRunning": "実行",
+    "closeCapsule": "{{name}} を閉じる"
   }
 }

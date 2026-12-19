@@ -315,6 +315,15 @@ pub struct CreateAgentDraft {
     /// ADR-135 D11: specialist packages embedded under `subagents/<name>/`.
     #[serde(default)]
     pub subagent_packages: Vec<SubagentPackageInput>,
+    /// Absolute local-library `.bot` paths (Create wizard specialists step).
+    /// Resolved to [`SubagentPackageInput`] before embedding — same derivation
+    /// as the retired standalone merge dialog.
+    #[serde(default)]
+    pub subagent_library_paths: Vec<String>,
+    /// Absolute Node install directories (Hub-installed agents). Copied into
+    /// `subagents/<name>/` excluding `workspace/` (instance runtime data).
+    #[serde(default)]
+    pub subagent_package_dirs: Vec<String>,
 }
 
 /// Result of `preview_manifest` — the real TOML plus the graph verdict.
@@ -358,7 +367,15 @@ pub async fn preview_manifest(draft: CreateAgentDraft) -> Result<ManifestPreview
     let parsed = parse_skill_files(&draft.skill_files)?;
     let decls: Vec<acowork_core::manifest::SkillDecl> =
         parsed.iter().map(|s| s.to_skill_decl()).collect();
-    let manifest = draft.manifest.build(&decls)?;
+    // Same enable flag create_agent would set — preview must show `[subagents]`.
+    let mut manifest_draft = draft.manifest.clone();
+    if !draft.subagent_packages.is_empty()
+        || !draft.subagent_library_paths.is_empty()
+        || !draft.subagent_package_dirs.is_empty()
+    {
+        manifest_draft.enable_subagents = true;
+    }
+    let manifest = manifest_draft.build(&decls)?;
     let toml = manifest
         .to_toml()
         .map_err(|e| format!("Failed to serialize manifest: {e}"))?;
@@ -372,6 +389,92 @@ pub async fn preview_manifest(draft: CreateAgentDraft) -> Result<ManifestPreview
         errors: report.errors,
         warnings: report.warnings,
     })
+}
+
+/// Combine explicit ZIP inputs with local-library paths into one embed list.
+fn resolve_subagent_packages(draft: &CreateAgentDraft) -> Result<Vec<SubagentPackageInput>, String> {
+    let mut out = draft.subagent_packages.clone();
+    for path in &draft.subagent_library_paths {
+        let p = std::path::PathBuf::from(path);
+        if !p.is_file() {
+            return Err(format!("Specialist package not found: {path}"));
+        }
+        let bytes = std::fs::read(&p).map_err(|e| format!("Failed to read {path}: {e}"))?;
+        let name = derive_subagent_name_from_bot(&bytes)?;
+        out.push(SubagentPackageInput {
+            name,
+            zip_bytes: bytes,
+        });
+    }
+    Ok(out)
+}
+
+/// Copy an installed package directory into `dest`, skipping `workspace/`.
+fn copy_package_dir(src: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    if !src.join("manifest.toml").is_file() {
+        return Err(format!(
+            "Specialist dir {} is missing manifest.toml",
+            src.display()
+        ));
+    }
+    copy_dir_filtered(src, dest)?;
+    Ok(())
+}
+
+fn copy_dir_filtered(src: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+    for entry in std::fs::read_dir(src).map_err(|e| format!("read {}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("read entry: {e}"))?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        // Instance runtime data — not part of the package definition.
+        if name_str == "workspace" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dest.join(&name);
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("stat {}: {e}", from.display()))?;
+        if ft.is_dir() {
+            copy_dir_filtered(&from, &to)?;
+        } else if ft.is_file() {
+            std::fs::copy(&from, &to)
+                .map_err(|e| format!("copy {} → {}: {e}", from.display(), to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn derive_subagent_name_from_dir(dir: &std::path::Path) -> Result<String, String> {
+    let manifest = std::fs::read_to_string(dir.join("manifest.toml"))
+        .map_err(|e| format!("read {}/manifest.toml: {e}", dir.display()))?;
+    let agent_id = manifest
+        .lines()
+        .find_map(|line| {
+            let t = line.trim();
+            t.strip_prefix("agent_id")
+                .and_then(|rest| rest.trim().strip_prefix('='))
+                .map(|v| v.trim().trim_matches('"').to_string())
+        })
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("no agent_id in {}/manifest.toml", dir.display()))?;
+    let leaf = agent_id
+        .rsplit('.')
+        .next()
+        .unwrap_or(agent_id.as_str())
+        .trim();
+    let candidate = leaf
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    normalize_merge_subagent_name(candidate.trim_matches('-'))
 }
 
 /// Create a new agent skeleton, zip it, and install via Gateway.
@@ -394,9 +497,11 @@ pub async fn create_agent(
     let decls: Vec<acowork_core::manifest::SkillDecl> =
         parsed_skills.iter().map(|s| s.to_skill_decl()).collect();
 
+    let subagent_packages = resolve_subagent_packages(&draft)?;
+
     // ADR-135 D11: embedding specialists forces `[subagents] enabled`.
     let mut manifest_draft = draft.manifest.clone();
-    if !draft.subagent_packages.is_empty() {
+    if !subagent_packages.is_empty() || !draft.subagent_package_dirs.is_empty() {
         manifest_draft.enable_subagents = true;
     }
 
@@ -443,17 +548,29 @@ pub async fn create_agent(
     }
 
     // ADR-135 D11: embed specialist packages under `subagents/<name>/`.
-    if !draft.subagent_packages.is_empty() {
+    let has_dirs = !draft.subagent_package_dirs.is_empty();
+    if !subagent_packages.is_empty() || has_dirs {
         let sub_root = temp_dir.join("subagents");
         std::fs::create_dir_all(&sub_root)
             .map_err(|e| format!("Failed to create subagents dir: {e}"))?;
         let mut seen = std::collections::HashSet::new();
-        for pkg in &draft.subagent_packages {
+        for pkg in &subagent_packages {
             let name = normalize_merge_subagent_name(&pkg.name)?;
             if !seen.insert(name.clone()) {
                 return Err(format!("Duplicate subagent name '{name}'"));
             }
             extract_bot_package(&pkg.zip_bytes, &sub_root.join(&name))?;
+        }
+        for dir in &draft.subagent_package_dirs {
+            let src = std::path::PathBuf::from(dir);
+            if !src.is_dir() {
+                return Err(format!("Specialist package dir not found: {dir}"));
+            }
+            let name = derive_subagent_name_from_dir(&src)?;
+            if !seen.insert(name.clone()) {
+                return Err(format!("Duplicate subagent name '{name}'"));
+            }
+            copy_package_dir(&src, &sub_root.join(&name))?;
         }
     }
 
@@ -583,6 +700,8 @@ pub async fn merge_subagents_package(
         },
         skill_files: Vec::new(),
         subagent_packages,
+        subagent_library_paths: Vec::new(),
+        subagent_package_dirs: Vec::new(),
     };
     create_agent(state, draft, req.node_id).await
 }

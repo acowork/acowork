@@ -25,7 +25,7 @@
  * `debug` is the exception — it renders `AgentDebugPanel` directly, because
  * that code left `RightPanel` with the pane's debug tab.
  */
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   CalendarClock,
   Cpu,
@@ -47,15 +47,23 @@ import {
 } from "../../lib/dialogChrome";
 import { cn } from "../../lib/utils";
 import { interactiveHover, listRowSelectedTint } from "../../lib/ui-styles";
+import { getGatewayUrl } from "../../lib/config";
 import { useAgentStore } from "../../stores/agentStore";
 import { useLayoutStore, type PanelTab } from "../../stores/layoutStore";
-import { panelsDialogTabs } from "../layout/rightPanelGate";
+import { panelsDialogTabsForTarget } from "../layout/rightPanelGate";
 import { OutlineSettingsIcon } from "../common/SettingsIcon";
 import { OutlineGaugeIcon } from "../common/GaugeIcon";
 import { OutlineDatabaseIcon } from "../common/DatabaseIcon";
 import { OutlineBugIcon } from "../common/BugIcon";
+import { Dropdown } from "../common/Dropdown";
 import { AgentDebugPanel } from "../debug/AgentDebugPanel";
 import { RightPanel } from "./RightPanel";
+
+type SubagentCatalogEntry = {
+  name: string;
+  display_name?: string;
+  origin?: string;
+};
 
 const NAV_ICONS: Partial<Record<PanelTab, ReactNode>> = {
   setup: <OutlineSettingsIcon className="h-4 w-4" />,
@@ -78,10 +86,17 @@ export function AgentPanelsDialog() {
   const setOpen = useLayoutStore((s) => s.setPanelsDialogOpen);
   const activeTab = useLayoutStore((s) => s.activePanelTab);
   const setActiveTab = useLayoutStore((s) => s.setActivePanelTab);
+  const setupTarget = useLayoutStore((s) => s.setupTarget);
+  const setSetupTarget = useLayoutStore((s) => s.setSetupTarget);
   const requestSetupReset = useLayoutStore((s) => s.requestSetupReset);
   const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
-  const close = () => setOpen(false);
+  const close = () => {
+    setSetupTarget(null);
+    setOpen(false);
+  };
   useEscapeClose(open, close);
+
+  const [subagents, setSubagents] = useState<SubagentCatalogEntry[]>([]);
 
   // Whether the Debug page may be offered. Derived here rather than taken as a
   // prop: the dialog already subscribes to the selection, and AppLayout's own
@@ -89,8 +104,35 @@ export function AgentPanelsDialog() {
   const debugMode = useAgentStore((s) =>
     s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta.debug_state === "enabled" : false,
   );
-  const tabs = panelsDialogTabs(debugMode);
+  const tabs = panelsDialogTabsForTarget(debugMode, setupTarget);
   const current = tabs.includes(activeTab) ? activeTab : tabs[0];
+
+  // ADR-135 D15: catalog for Primary | subagent:… dropdown.
+  useEffect(() => {
+    if (!open || !selectedAgentId) return;
+    let cancelled = false;
+    fetch(`${getGatewayUrl()}/api/agents/${selectedAgentId}/subagents`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (cancelled || !body) return;
+        const list = Array.isArray(body.subagents) ? body.subagents : [];
+        setSubagents(
+          list
+            .filter((e: SubagentCatalogEntry) => e?.name)
+            .map((e: SubagentCatalogEntry) => ({
+              name: e.name,
+              display_name: e.display_name,
+              origin: e.origin,
+            })),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setSubagents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, selectedAgentId]);
 
   // The remembered tab can be one this dialog does not carry (`workspace`,
   // the pre-dialog default). Land it on a real one so the memory panel's
@@ -98,6 +140,11 @@ export function AgentPanelsDialog() {
   useEffect(() => {
     if (open && !tabs.includes(activeTab)) setActiveTab(tabs[0]);
   }, [open, activeTab, tabs, setActiveTab]);
+
+  // Drop onto a visible page when switching to a subagent target.
+  useEffect(() => {
+    if (setupTarget && !tabs.includes(activeTab)) setActiveTab(tabs[0] ?? "setup");
+  }, [setupTarget, tabs, activeTab, setActiveTab]);
 
   if (!open || !selectedAgentId) return null;
 
@@ -165,10 +212,37 @@ export function AgentPanelsDialog() {
         </nav>
 
         <div className="dialog-panel-surface relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-modal-surface">
-          <div className="flex shrink-0 items-center justify-between gap-2 px-7 pb-4 pt-[22px] pr-14">
-            <h2 className="min-w-0 truncate text-xl font-bold tracking-tight text-text-primary">
+          <div className="flex shrink-0 items-center gap-3 px-7 pb-4 pt-[22px] pr-14">
+            <h2 className="min-w-0 flex-1 truncate text-xl font-bold tracking-tight text-text-primary">
               {t(`rightPanel.${current}`)}
             </h2>
+            {subagents.length > 0 && (
+              <div className="flex shrink-0 items-center gap-2 text-[length:var(--ui-text-chrome)] text-text-secondary">
+                <span className="shrink-0">{t("agentSetup.setupTarget")}</span>
+                <Dropdown
+                  data-testid="setup-target-select"
+                  aria-label={t("agentSetup.setupTarget")}
+                  size="small"
+                  className="w-auto min-w-[8rem] max-w-[14rem] pl-2.5 pr-1.5"
+                  value={setupTarget ?? ""}
+                  onChange={(v) => setSetupTarget(v === "" ? null : v)}
+                  options={[
+                    {
+                      value: "",
+                      label: t("agentSetup.setupTargetPrimary"),
+                    },
+                    ...subagents.map((s) => ({
+                      value: s.name,
+                      label: s.display_name
+                        ? `${s.display_name}${s.origin ? ` · ${s.origin}` : ""}`
+                        : s.origin
+                          ? `${s.name} · ${s.origin}`
+                          : s.name,
+                    })),
+                  ]}
+                />
+              </div>
+            )}
           </div>
           <button
             type="button"

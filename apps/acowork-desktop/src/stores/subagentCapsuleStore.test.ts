@@ -22,6 +22,17 @@ describe("parseSubagentTargetFromCall", () => {
 });
 
 describe("parseInProcessSubagentResult", () => {
+  it("parses reply-first footer format (Done channel)", () => {
+    const raw =
+      'Theme verified on desktop.\n\n---\nSubagent \'researcher\' (delivery: in-process, session_id: abc-123, conversation_id: conv-1). For a follow-up in the same conversation pass conversation_id: "conv-1".';
+    expect(parseInProcessSubagentResult(raw)).toEqual({
+      name: "researcher",
+      sessionId: "abc-123",
+      conversationId: "conv-1",
+      reply: "Theme verified on desktop.",
+    });
+  });
+
   it("parses legacy delivery line", () => {
     const raw =
       "Subagent 'researcher' replied (delivery: in-process, session_id: abc-123):\nhello";
@@ -33,7 +44,7 @@ describe("parseInProcessSubagentResult", () => {
     });
   });
 
-  it("parses conversation_id follow-up line", () => {
+  it("parses legacy conversation_id follow-up line", () => {
     const raw =
       'Subagent \'researcher\' replied (delivery: in-process, session_id: abc-123, conversation_id: conv-1). For a follow-up in the same conversation pass conversation_id: "conv-1".\nhello';
     expect(parseInProcessSubagentResult(raw)).toEqual({

@@ -10,13 +10,14 @@
 //! including the ADR-059 `dependency_not_ready` retry and the wait for the
 //! Gateway inventory to actually flip.
 
+use std::path::Path;
 use std::time::Instant;
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::commands::agent::{INSTALL_WAIT_SECS, submit_with_retry};
-use crate::commands::agent_library::UpgradeResult;
+use crate::commands::agent_library::{self, UpgradeResult};
 use crate::gateway_client::{EnsureAck, OperationAck};
 use crate::hub_client::{self, HubIndex, LocalPackageInfo};
 use crate::state::AppState;
@@ -82,6 +83,7 @@ pub async fn inspect_local_package(package_path: String) -> Result<LocalPackageI
 /// `/install` answers a bare `OperationAck`.
 #[tauri::command]
 pub async fn install_from_hub(
+    app: AppHandle,
     state: State<'_, AppState>,
     agent_id: String,
     package_file: String,
@@ -116,6 +118,12 @@ pub async fn install_from_hub(
         "[{label}] downloaded {} bytes for {package_file} — checksum and manifest id ok",
         bytes.len()
     );
+
+    // ADR-135: also seed the Desktop agent-library so Create → Specialists
+    // can pick Hub-installed packages without a separate export step.
+    if let Err(e) = save_hub_bytes_to_library(&app, &package_file, &bytes) {
+        tracing::warn!("[{label}] library seed skipped: {e}");
+    }
 
     let result = if ensure {
         let state_for_op = state.clone();
@@ -233,6 +241,32 @@ pub async fn upgrade_from_hub(
         started.elapsed().as_secs_f64()
     );
     Ok(result)
+}
+
+/// Write Hub package bytes into the Desktop agent-library under the same
+/// file name the catalog used. Best-effort — install must not fail if the
+/// library dir is unwritable; Create → Specialists can still use
+/// `install_path` for already-installed instances.
+fn save_hub_bytes_to_library(
+    app: &AppHandle,
+    package_file: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let file_name = Path::new(package_file)
+        .file_name()
+        .ok_or_else(|| format!("Hub package_file has no file name: {package_file}"))?;
+    let library = agent_library::library_dir(app)?;
+    std::fs::create_dir_all(&library)
+        .map_err(|e| format!("Failed to create {}: {e}", library.display()))?;
+    let target = library.join(file_name);
+    std::fs::write(&target, bytes)
+        .map_err(|e| format!("Failed to write {}: {e}", target.display()))?;
+    tracing::info!(
+        "[HUB] seeded agent-library with {} ({} bytes)",
+        target.display(),
+        bytes.len()
+    );
+    Ok(())
 }
 
 /// Wait until the instance lands in the Gateway inventory (ADR-059 §6).

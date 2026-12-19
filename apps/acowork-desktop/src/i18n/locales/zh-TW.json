@@ -591,23 +591,6 @@
     "cloning": "克隆中...",
     "clone": "克隆"
   },
-  "mergeSubagents": {
-    "title": "合併子 Agent",
-    "blurb": "從本機庫選取若干 Bot，打成一個帶 subagents/ 的宿主包（ADR-135）。執行時不再多出實例。",
-    "hostAgentId": "宿主 Bot ID",
-    "hostName": "宿主顯示名",
-    "specialists": "專家包（本機庫）",
-    "loadingLibrary": "正在載入本機庫…",
-    "emptyLibrary": "本機庫沒有 .bot 包。請先把包裝進 Agent 庫。",
-    "selectedCount": "已選 {{count}} 個",
-    "defaultDescription": "帶包內子 Agent 的編排宿主",
-    "errorNoNode": "沒有可用節點 — 請先啟動或登記節點。",
-    "errorHostRequired": "需要填寫宿主 Bot ID 與名稱",
-    "errorPickSpecialists": "請至少選擇一個專家包",
-    "cancel": "取消",
-    "merge": "建立合併包",
-    "merging": "正在合併…"
-  },
   "settings": {
     "tabProfile": "我的資料",
     "tabGeneral": "一般",
@@ -782,6 +765,8 @@
     "changesNotSaved": "{{count}} 項變更尚未儲存...",
     "allChangesSaved": "所有變更已儲存",
     "resetToDefaults": "恢復預設",
+    "setupTarget": "Bot",
+    "setupTargetPrimary": "主 Bot",
     "resetAgentSetup": "重設 Bot 設定",
     "reset": "重設",
     "compressionRatioThreshold": "壓縮比閾值",
@@ -1753,7 +1738,14 @@
     "stepConfig": "模型與參數",
     "stepTools": "工具與 MCP",
     "stepSkills": "技能與能力",
+    "stepSpecialists": "專家包",
     "stepPreview": "預覽",
+    "specialistsHint": "可選：把本機庫 .bot 或已從 Hub 安裝的 Bot 嵌為包內子 Bot（ADR-135）。執行時從包內載入，不會多出實例。跳過則建立普通 Bot。",
+    "specialistsLoading": "正在載入專家列表…",
+    "specialistsEmpty": "暫無可選專家。請先從 Hub 安裝 Bot，或把 .bot 放進本機庫。",
+    "specialistsInstalled": "已安裝",
+    "specialistsSelected": "已選 {{count}} 個",
+    "previewSpecialists": "將嵌入 {{count}} 個專家包到本 Bot 內。",
     "fieldAgentId": "Bot ID",
     "fieldAgentIdHint": "反向網域，例如 com.example.myagent",
     "fieldName": "名稱",
@@ -2807,5 +2799,25 @@
       "ok": "知道了",
       "cancel": "取消"
     }
+  },
+  "subagent": {
+    "readOnly": "唯讀",
+    "backToParent": "返回主會話",
+    "loading": "載入中…",
+    "noMessages": "尚無訊息。",
+    "hostReclaimed": "宿主已回收或會話不可用 — 顯示最後一次摘要。",
+    "statusRunning": "執行中",
+    "statusWaitingApproval": "待審批",
+    "statusIdle": "閒置",
+    "statusFailed": "失敗",
+    "needsApproval": "待審批",
+    "bodyWaitingApproval": "等待在主會話審批工具…",
+    "bodyRunning": "執行中…",
+    "bodyFailed": "失敗",
+    "bodyOpenTranscript": "開啟唯讀會話記錄",
+    "capsuleBarLabel": "專家",
+    "shortWaiting": "待",
+    "shortRunning": "執行",
+    "closeCapsule": "關閉 {{name}}"
   }
 }

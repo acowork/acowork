@@ -158,6 +158,13 @@ interface LayoutState {
     setPanelsDialogOpen: (open: boolean) => void;
 
     /**
+     * ADR-135 D15: which agent the Setup dialog edits.
+     * `null` = primary; otherwise a subagent addressing name (`subagent:<name>` without prefix).
+     */
+    setupTarget: string | null;
+    setSetupTarget: (target: string | null) => void;
+
+    /**
      * Monotonically-increasing counter for "reset this bot's setup" requests.
      * The dialog's nav carries the Reset button; the Setup panel owns the
      * reset itself (it has to drop the pending debounced writes first), so it
@@ -561,6 +568,9 @@ export const useLayoutStore = create<LayoutState>((set) => ({
 
     panelsDialogOpen: false,
     setPanelsDialogOpen: (open) => set({ panelsDialogOpen: open }),
+
+    setupTarget: null,
+    setSetupTarget: (target) => set({ setupTarget: target }),
 
     setupResetSeq: 0,
     requestSetupReset: () => set((st) => ({ setupResetSeq: st.setupResetSeq + 1 })),

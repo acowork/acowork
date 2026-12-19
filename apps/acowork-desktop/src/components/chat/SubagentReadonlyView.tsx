@@ -1,30 +1,140 @@
 /**
- * ADR-135 D12 U3: read-only child transcript — no composer, no user insert.
+ * ADR-135 D12 U3: read-only child transcript.
+ *
+ * Reuses the same ConversationEntry → ChatMessage → foldMessages →
+ * MessageBubble / ExploreBlock pipeline as the parent exec session.
+ * No composer, no approval write path (U3/U4).
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   fetchSubagentMessages,
   useSubagentCapsuleStore,
   type SubagentCapsule,
 } from "../../stores/subagentCapsuleStore";
-import { useChatStore } from "../../stores/chatStore";
+import { useChatStore, convertConversationEntry } from "../../stores/chatStore";
+import { useAgentStore } from "../../stores/agentStore";
+import type { ChatMessage, ConversationEntry } from "../../lib/types";
+import { foldMessages, type MessageBlock } from "./messageFolder";
+import { MessageBubble } from "./MessageBubble";
+import { ExploreBlock } from "./ExploreBlock";
+import { OverlayScrollbar } from "../common/OverlayScrollbar";
+import { useTranslation } from "../../i18n/useTranslation";
+import { UserWithAttachmentsBubble } from "./UserWithAttachmentsBubble";
+import { CHAT_INDENT_CSS } from "./blockLayout";
+import { AgentAvatar } from "../common/AgentAvatar";
+import { AVATAR_CSS } from "../../lib/ui-styles";
+import { shouldShowAgentAvatar } from "./avatarAnchor";
 
 type Props = {
   agentId: string;
 };
 
-type Row = {
-  id?: string;
-  role?: string;
-  content?: string;
-};
+function entriesToMessages(
+  entries: ConversationEntry[],
+  agentId: string,
+): ChatMessage[] {
+  return entries
+    .map((e) => convertConversationEntry(e, agentId))
+    .filter((m): m is ChatMessage => m !== null);
+}
+
+function ReadonlyBlock({
+  block,
+  blockIndex,
+  blocks,
+  agentId,
+  agentName,
+  childSessionId,
+}: {
+  block: MessageBlock;
+  blockIndex: number;
+  blocks: readonly MessageBlock[];
+  agentId: string;
+  agentName: string;
+  childSessionId: string;
+}) {
+  const agent = useAgentStore((s) => s.agents[agentId]?.meta);
+
+  if (block.type === "explore_group" || block.type === "explore_stub") {
+    return (
+      <div className={CHAT_INDENT_CSS}>
+        <ExploreBlock
+          items={block.items}
+          isStreaming={false}
+          settled={!block.open}
+          currentSessionId={childSessionId}
+          stub={
+            block.type === "explore_stub"
+              ? block.items[0]?.exploreStub
+              : undefined
+          }
+        />
+      </div>
+    );
+  }
+
+  if (block.type === "user_with_parts") {
+    const userMessage = block.items[0];
+    if (!userMessage) return null;
+    return (
+      <UserWithAttachmentsBubble
+        userMessage={userMessage}
+        parts={block.items.slice(1)}
+        liveUserName={agentName}
+        liveUserAvatarUrl={agent?.avatar}
+        liveUserBuiltinAvatarId={agent?.builtin_avatar}
+        currentSessionId={childSessionId}
+        agentId={agentId}
+        speakerKind="agent"
+        senderAgentId={agentId}
+        senderAgentVersion={agent?.version ?? null}
+      />
+    );
+  }
+
+  const message = block.items[0];
+  if (!message) return null;
+
+  const showAvatar = shouldShowAgentAvatar(blocks, blockIndex);
+
+  return (
+    <div className="flex gap-2">
+      {showAvatar ? (
+        <div className={AVATAR_CSS}>
+          <AgentAvatar
+            agentId={agentId}
+            displayName={agentName}
+            avatarUrl={agent?.avatar ?? null}
+            builtinAvatarId={agent?.builtin_avatar}
+            version={agent?.version}
+            size={28}
+          />
+        </div>
+      ) : message.type === "user" || message.type === "assistant" ? (
+        <div className="w-7 shrink-0" />
+      ) : null}
+      <div className={`min-w-0 flex-1 ${CHAT_INDENT_CSS}`}>
+        <MessageBubble
+          message={message}
+          currentSessionId={childSessionId}
+          speakerKind="agent"
+          senderAgentId={agentId}
+          senderAgentVersion={agent?.version ?? null}
+          liveUserName={agentName}
+        />
+      </div>
+    </div>
+  );
+}
 
 export function SubagentReadonlyView({ agentId }: Props) {
+  const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
   const byParent = useSubagentCapsuleStore((s) => s.agents[agentId]?.byParent ?? {});
   const setActive = useSubagentCapsuleStore((s) => s.setActive);
+  const agentName = useAgentStore((s) => s.agents[agentId]?.meta?.name) ?? "subagent";
 
   const capsule: SubagentCapsule | null = (() => {
     if (!parentSessionId || !activeKey) return null;
@@ -32,13 +142,13 @@ export function SubagentReadonlyView({ agentId }: Props) {
     return (byParent[parentSessionId] ?? []).find((c) => c.name === name) ?? null;
   })();
 
-  const [rows, setRows] = useState<Row[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!capsule) {
-      setRows([]);
+      setMessages([]);
       setError(null);
       return;
     }
@@ -54,16 +164,20 @@ export function SubagentReadonlyView({ agentId }: Props) {
       if (cancelled) return;
       setLoading(false);
       if (!page) {
-        setError("Host reclaimed or session unavailable — showing last summary.");
-        setRows([]);
+        setError("hostReclaimed");
+        setMessages([]);
         return;
       }
-      setRows(page.messages as Row[]);
+      setMessages(
+        entriesToMessages(page.messages as ConversationEntry[], agentId),
+      );
     })();
     return () => {
       cancelled = true;
     };
   }, [agentId, capsule?.name, capsule?.childSessionId]);
+
+  const blocks = useMemo(() => foldMessages(messages), [messages]);
 
   if (!capsule) return null;
 
@@ -74,22 +188,22 @@ export function SubagentReadonlyView({ agentId }: Props) {
     >
       <div className="flex items-center gap-2 border-b border-border px-4 py-2">
         <span className="text-sm font-medium text-fg">subagent:{capsule.name}</span>
-        <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] uppercase text-fg-quiet">
-          read-only
+        <span className="rounded bg-surface-muted px-1.5 py-0.5 text-10 uppercase text-fg-quiet">
+          {t("subagent.readOnly")}
         </span>
         <button
           type="button"
           className="ml-auto text-xs text-accent hover:underline"
           onClick={() => setActive(agentId, null)}
         >
-          Back to parent
+          {t("subagent.backToParent")}
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-        {loading && <p className="text-sm text-fg-quiet">Loading…</p>}
+      <OverlayScrollbar className="px-4 py-3 space-y-3">
+        {loading && <p className="text-sm text-fg-quiet">{t("subagent.loading")}</p>}
         {error && (
           <div className="rounded border border-border bg-surface-muted p-3 text-sm text-fg-quiet">
-            <p>{error}</p>
+            <p>{t(`subagent.${error}`)}</p>
             {capsule.summary ? (
               <pre className="mt-2 whitespace-pre-wrap text-fg">{capsule.summary}</pre>
             ) : null}
@@ -97,21 +211,21 @@ export function SubagentReadonlyView({ agentId }: Props) {
         )}
         {!loading &&
           !error &&
-          rows.map((r, i) => (
-            <div
-              key={r.id ?? i}
-              className="rounded border border-border/50 bg-surface-muted/30 px-3 py-2"
-            >
-              <div className="mb-1 text-[10px] uppercase tracking-wide text-fg-quiet">
-                {r.role ?? "message"}
-              </div>
-              <div className="whitespace-pre-wrap text-sm text-fg">{r.content ?? ""}</div>
-            </div>
+          blocks.map((block, i) => (
+            <ReadonlyBlock
+              key={block.blockId}
+              block={block}
+              blockIndex={i}
+              blocks={blocks}
+              agentId={agentId}
+              agentName={agentName}
+              childSessionId={capsule.childSessionId}
+            />
           ))}
-        {!loading && !error && rows.length === 0 && (
-          <p className="text-sm text-fg-quiet">No messages yet.</p>
+        {!loading && !error && blocks.length === 0 && (
+          <p className="text-sm text-fg-quiet">{t("subagent.noMessages")}</p>
         )}
-      </div>
+      </OverlayScrollbar>
       {/* D12 U3: no composer */}
     </div>
   );

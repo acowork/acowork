@@ -23,6 +23,7 @@
  * returns.
  */
 import { getGatewayUrl } from "./config";
+import { withSetupTargetQuery } from "./setupTarget";
 import { with503Retry } from "./httpRetry";
 import { log } from "./logger";
 import { getSessionToolPolicy, putSessionToolPolicy } from "./session-control";
@@ -540,9 +541,13 @@ export function nextMcpTools(
 export async function setAgentBuiltinTools(
   agentId: string,
   enabledNames: string[],
+  setupTarget?: string | null,
 ): Promise<void> {
   const resp = await fetch(
-    `${getGatewayUrl()}/api/agents/${agentId}/builtin-tools`,
+    withSetupTargetQuery(
+      `${getGatewayUrl()}/api/agents/${agentId}/builtin-tools`,
+      setupTarget ?? null,
+    ),
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -564,14 +569,21 @@ export async function setAgentBuiltinTools(
 export async function setAgentMcpTools(
   agentId: string,
   servers: McpToolsServers,
+  setupTarget?: string | null,
 ): Promise<void> {
   const resp = await with503Retry(
     () =>
-      fetch(`${getGatewayUrl()}/api/agents/${agentId}/mcp-tools`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ servers }),
-      }),
+      fetch(
+        withSetupTargetQuery(
+          `${getGatewayUrl()}/api/agents/${agentId}/mcp-tools`,
+          setupTarget ?? null,
+        ),
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ servers }),
+        },
+      ),
     { tag: `setAgentMcpTools(${agentId})`, logger: log },
   );
   if (!resp.ok) {

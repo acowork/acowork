@@ -16,6 +16,7 @@ import { useChatSessionStore } from "./chatSessionStore";
 import { log } from "../lib/logger";
 import { with503Retry } from "../lib/httpRetry";
 import { changedFields, patchEntry } from "../lib/identityPatch";
+import { setupProfileStorageKey } from "../lib/setupTarget";
 import * as sessionControl from "../lib/session-control";
 
 // ── One-shot "agent came online" waiters (event-driven, no polling) ──────
@@ -129,6 +130,8 @@ const DEFAULT_PROFILE: AgentProfileSettings = {
 };
 
 const STORAGE_KEY = "acowork-agent-profiles";
+/** ADR-135 D15: Setup profiles for subagent targets (`agentId::sub:name`). */
+const SUBAGENT_PROFILES_KEY = "acowork-subagent-profiles";
 
 function loadAllProfiles(): Record<string, AgentProfileSettings> {
   try {
@@ -150,6 +153,31 @@ function loadAllProfiles(): Record<string, AgentProfileSettings> {
 function saveAllProfiles(profiles: Record<string, AgentProfileSettings>) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(profiles));
+  } catch {
+    // silently ignore
+  }
+}
+
+function loadSubagentProfiles(): Record<string, AgentProfileSettings> {
+  try {
+    const raw = localStorage.getItem(SUBAGENT_PROFILES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, Partial<AgentProfileSettings>>;
+      const result: Record<string, AgentProfileSettings> = {};
+      for (const [key, s] of Object.entries(parsed)) {
+        result[key] = normalizeProfile(s);
+      }
+      return result;
+    }
+  } catch {
+    // localStorage unavailable or corrupted
+  }
+  return {};
+}
+
+function saveSubagentProfiles(profiles: Record<string, AgentProfileSettings>) {
+  try {
+    localStorage.setItem(SUBAGENT_PROFILES_KEY, JSON.stringify(profiles));
   } catch {
     // silently ignore
   }
@@ -717,10 +745,21 @@ interface AgentStoreState {
   patchAgentMeta: (agentId: string, meta: Partial<Pick<AgentInfo, "name" | "version" | "avatar" | "builtin_avatar" | "role" | "debug_state">>) => void;
 
   // ── Profile actions ──
+  //
+  // Optional `setupTarget` (ADR-135 D15): when set, reads/writes a
+  // separate slot (`agentId::sub:<name>`) so Primary and a subagent never
+  // share one in-memory / localStorage profile.
 
-  getProfile: (agentId: string) => AgentProfileSettings;
-  setProfile: (agentId: string, settings: Partial<AgentProfileSettings>) => void;
-  resetProfile: (agentId: string) => void;
+  getProfile: (agentId: string, setupTarget?: string | null) => AgentProfileSettings;
+  setProfile: (
+    agentId: string,
+    settings: Partial<AgentProfileSettings>,
+    setupTarget?: string | null,
+  ) => void;
+  resetProfile: (agentId: string, setupTarget?: string | null) => void;
+
+  /** In-memory + persisted Setup profiles for subagent targets. */
+  subagentProfiles: Record<string, AgentProfileSettings>;
 
   // ── UI actions ──
 
@@ -747,6 +786,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   isSessionPanelOpen: false,
   startingAgentIds: new Set<string>(),
   lastStartupFailure: {},
+  subagentProfiles: loadSubagentProfiles(),
 
   // ════════════════════════════════════════════════════════════════════════
   // Agent meta actions
@@ -2072,12 +2112,29 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   // Profile actions
   // ════════════════════════════════════════════════════════════════════════
 
-  getProfile: (agentId) => {
+  getProfile: (agentId, setupTarget) => {
+    if (setupTarget) {
+      const key = setupProfileStorageKey(agentId, setupTarget);
+      return get().subagentProfiles[key] ?? { ...DEFAULT_PROFILE };
+    }
     const storage = get().agents[agentId];
     return storage?.profile ?? { ...DEFAULT_PROFILE };
   },
 
-  setProfile: (agentId, settings) => {
+  setProfile: (agentId, settings, setupTarget) => {
+    if (setupTarget) {
+      const key = setupProfileStorageKey(agentId, setupTarget);
+      set((state) => {
+        const updated: AgentProfileSettings = {
+          ...(state.subagentProfiles[key] ?? DEFAULT_PROFILE),
+          ...settings,
+        };
+        const next = { ...state.subagentProfiles, [key]: updated };
+        saveSubagentProfiles(next);
+        return { subagentProfiles: next };
+      });
+      return;
+    }
     set((state) => {
       const existing = state.agents[agentId];
       if (!existing) return state;
@@ -2094,7 +2151,17 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     });
   },
 
-  resetProfile: (agentId) => {
+  resetProfile: (agentId, setupTarget) => {
+    if (setupTarget) {
+      const key = setupProfileStorageKey(agentId, setupTarget);
+      set((state) => {
+        const next = { ...state.subagentProfiles };
+        delete next[key];
+        saveSubagentProfiles(next);
+        return { subagentProfiles: next };
+      });
+      return;
+    }
     set((state) => {
       const existing = state.agents[agentId];
       if (!existing) return state;

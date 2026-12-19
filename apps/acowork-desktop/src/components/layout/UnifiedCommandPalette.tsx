@@ -11,7 +11,6 @@ import {
   AppWindow,
   FileText,
   FolderKanban,
-  GitMerge,
   ListTodo,
   MessageSquare,
   PackagePlus,
@@ -56,8 +55,6 @@ interface UnifiedCommandPaletteProps {
   onClose: () => void;
   onNavigate: (view: NavView) => void;
   onCreateAgent?: () => void;
-  /** ADR-135 D11: open merge-specialists dialog. */
-  onMergeSubagents?: () => void;
   onInstallAgent?: () => void;
   onCreateGroup?: () => void;
   onCreateLibrary?: () => void;
@@ -108,7 +105,6 @@ export function UnifiedCommandPalette({
   onClose,
   onNavigate,
   onCreateAgent,
-  onMergeSubagents,
   onInstallAgent,
   onCreateGroup,
   onCreateLibrary,
@@ -230,17 +226,6 @@ export function UnifiedCommandPalette({
         createOnly: true,
         run: () => {
           onInstallAgent?.();
-          onClose();
-        },
-      },
-      {
-        id: "merge-subagents",
-        title: t("mergeSubagents.title"),
-        subtitle: t("common.create"),
-        icon: <GitMerge className="h-4 w-4" />,
-        createOnly: true,
-        run: () => {
-          onMergeSubagents?.();
           onClose();
         },
       },
@@ -523,7 +508,6 @@ export function UnifiedCommandPalette({
       if (it.id === "new-group" && !onCreateGroup) return false;
       if (it.id === "new-bot" && !onCreateAgent) return false;
       if (it.id === "install-bot" && !onInstallAgent) return false;
-      if (it.id === "merge-subagents" && !onMergeSubagents) return false;
       if (it.id === "new-doclib" && !onCreateLibrary) return false;
       if (it.id === "install-app" && !onBrowseGallery) return false;
       if (it.id === "start-local-node" && !onCreateLocalNode) return false;
@@ -581,7 +565,6 @@ export function UnifiedCommandPalette({
     onNavigate,
     onClose,
     onCreateAgent,
-    onMergeSubagents,
     onInstallAgent,
     onCreateGroup,
     onCreateLibrary,

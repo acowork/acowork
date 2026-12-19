@@ -9,6 +9,7 @@ import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from "../common/UserAvatar";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { AuthedImage } from "../common/AuthedImage";
 import { getGatewayUrl } from "../../lib/config";
+import { withSetupTargetQuery } from "../../lib/setupTarget";
 import { httpApiError } from "../../lib/api-error";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -194,10 +195,13 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
   const { addToast } = useToast();
   const { agents, selectedAgentId, applyAgentIdentity } = useAgentStore();
   const { getProfile, setProfile, resetProfile } = useAgentStore();
+  const setupTarget = useLayoutStore((s) => s.setupTarget);
 
   const storage = selectedAgentId ? agents[selectedAgentId] : null;
   const selectedAgent = storage?.meta ?? null;
-  const profile = selectedAgentId ? getProfile(selectedAgentId) : null;
+  const profile = selectedAgentId
+    ? getProfile(selectedAgentId, setupTarget)
+    : null;
 
   // Fetch agent runtime config from Gateway API on mount
   const [_configLoading, setConfigLoading] = useState(false);
@@ -214,8 +218,20 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
     new Map(),
   );
   const pendingValuesRef = useRef<
-    Map<string, { agentId: string; field: WiredField; value: unknown; version: number }>
+    Map<
+      string,
+      {
+        agentId: string;
+        field: WiredField;
+        value: unknown;
+        version: number;
+        /** Captured at schedule time so a target switch cannot retarget the PUT. */
+        setupTarget: string | null;
+      }
+    >
   >(new Map());
+  const setupTargetRef = useRef(setupTarget);
+  setupTargetRef.current = setupTarget;
   const fieldVersionsRef = useRef<Map<string, number>>(new Map());
   const inFlightCountsRef = useRef<Map<string, number>>(new Map());
   const writeChainsRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -395,12 +411,17 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
     return () => { cancelled = true; };
   }, [selectedAgentId]);
 
-  // Fetch agent runtime config on mount
+  // Fetch agent runtime config on mount (and when Setup target changes).
   useEffect(() => {
     if (!selectedAgentId) return;
     let cancelled = false;
     setConfigLoading(true);
-    fetch(`${getGatewayUrl()}/api/agents/${selectedAgentId}/config`)
+    fetch(
+      withSetupTargetQuery(
+        `${getGatewayUrl()}/api/agents/${selectedAgentId}/config`,
+        setupTarget,
+      ),
+    )
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled || !data) return;
@@ -410,14 +431,14 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         // Do NOT inline another cfg-cast here — the drift between
         // two such blocks is exactly how fields used to get missed.
         const patch = buildProfilePatchFromServerConfig(data);
-        setProfile(selectedAgentId, patch);
+        setProfile(selectedAgentId, patch, setupTarget);
       })
       .catch((err) => {
         if (!cancelled) log.debug("[AgentSetup] Agent not ready:", err);
       })
       .finally(() => { if (!cancelled) setConfigLoading(false); });
     return () => { cancelled = true; };
-  }, [selectedAgentId]);
+  }, [selectedAgentId, setupTarget]);
 
   // The router-budget draft belongs to one agent: switching agents must not
   // carry a half-typed number into the next agent's field.
@@ -431,7 +452,12 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
     const handler = (e: Event) => {
       const ce = e as CustomEvent<{ agentId: string }>;
       if (ce.detail?.agentId === selectedAgentId) {
-        fetch(`${getGatewayUrl()}/api/agents/${selectedAgentId}/config`)
+        fetch(
+          withSetupTargetQuery(
+            `${getGatewayUrl()}/api/agents/${selectedAgentId}/config`,
+            setupTarget,
+          ),
+        )
           .then((res) => (res.ok ? res.json() : null))
           .then((data) => {
             if (!data) return;
@@ -440,14 +466,14 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
             // every successful PUT, so the clobber-to-undefined path
             // is closed by the typeof-guard inside the helper.
             const patch = buildProfilePatchFromServerConfig(data);
-            setProfile(selectedAgentId, patch);
+            setProfile(selectedAgentId, patch, setupTarget);
           })
           .catch(() => { });
       }
     };
     window.addEventListener('acowork:refresh-agent-config', handler);
     return () => window.removeEventListener('acowork:refresh-agent-config', handler);
-  }, [selectedAgentId]);
+  }, [selectedAgentId, setupTarget]);
 
   // ── Write-through persistence (ADR-052 follow-up) ──────────────────
   //
@@ -478,6 +504,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
       field: WiredField,
       value: unknown,
       version: number,
+      target: string | null,
     ) => {
       const key = `${agentId}:${field}`;
       inFlightCountsRef.current.set(
@@ -490,7 +517,10 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         const previousWrite = writeChainsRef.current.get(key) ?? Promise.resolve();
         const write = previousWrite.catch(() => {}).then(async () => {
           const res = await fetch(
-            `${getGatewayUrl()}/api/agents/${agentId}/config`,
+            withSetupTargetQuery(
+              `${getGatewayUrl()}/api/agents/${agentId}/config`,
+              target,
+            ),
             {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
@@ -541,9 +571,13 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
             prevValuesRef.current.delete(key);
           } else if (!pendingValuesRef.current.has(key)) {
             if (prevValuesRef.current.has(key)) {
-              useAgentStore.getState().setProfile(agentId, {
-                [field]: prevValuesRef.current.get(key),
-              } as Partial<AgentProfileSettings>);
+              useAgentStore.getState().setProfile(
+                agentId,
+                {
+                  [field]: prevValuesRef.current.get(key),
+                } as Partial<AgentProfileSettings>,
+                target,
+              );
             }
             prevValuesRef.current.delete(key);
           }
@@ -566,13 +600,20 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
       if (!selectedAgentId) return;
       const agentId = selectedAgentId;
       const key = `${agentId}:${field}`;
+      const target = setupTargetRef.current;
       if (!prevValuesRef.current.has(key)) {
-        prevValuesRef.current.set(key, getProfile(agentId)[field]);
+        prevValuesRef.current.set(key, getProfile(agentId, target)[field]);
       }
       const version = (fieldVersionsRef.current.get(key) ?? 0) + 1;
       fieldVersionsRef.current.set(key, version);
-      setProfile(agentId, { [field]: value } as Partial<AgentProfileSettings>);
-      pendingValuesRef.current.set(key, { agentId, field, value, version });
+      setProfile(agentId, { [field]: value } as Partial<AgentProfileSettings>, target);
+      pendingValuesRef.current.set(key, {
+        agentId,
+        field,
+        value,
+        version,
+        setupTarget: target,
+      });
       setPendingFields((prev) => new Set(prev).add(key));
 
       const existing = debounceTimersRef.current.get(key);
@@ -593,6 +634,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
             pending.field,
             pending.value,
             pending.version,
+            pending.setupTarget,
           );
         }
       }, DEBOUNCE_BY_FIELD[field]);
@@ -600,6 +642,32 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
     },
     [selectedAgentId, setProfile, getProfile, putField],
   );
+
+  // Flush pending writes when Setup target switches (Primary ↔ subagent)
+  // so a debounced PUT cannot land on the wrong workspace.
+  useEffect(() => {
+    if (!selectedAgentId) return;
+    const flushedKeys = flushPendingWrites(
+      selectedAgentId,
+      debounceTimersRef.current,
+      pendingValuesRef.current,
+      (pending) => {
+        void putField(
+          pending.agentId,
+          pending.field,
+          pending.value,
+          pending.version,
+          pending.setupTarget,
+        );
+      },
+    );
+    if (flushedKeys.length === 0) return;
+    setPendingFields((prev) => {
+      const next = new Set(prev);
+      flushedKeys.forEach((key) => next.delete(key));
+      return next;
+    });
+  }, [setupTarget, selectedAgentId, putField]);
 
   // Flush pending writes when the setup tab unmounts or the selected
   // agent changes; never cancel an optimistic edit without persisting it.
@@ -616,6 +684,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
             pending.field,
             pending.value,
             pending.version,
+            pending.setupTarget,
           );
         },
       );
@@ -646,7 +715,9 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
   // driven directly off `profile.temperature` so write-through updates
   // trigger it too.
   useEffect(() => {
-    if (!selectedAgentId) return;
+    // Child Setup profiles must not rewrite the primary chat session's
+    // live temperature (ADR-135 D15 isolation).
+    if (!selectedAgentId || setupTarget) return;
     const newTemp = profile?.temperature ?? null;
     const chatStore = useChatStore.getState();
     const agentState = chatStore.agentStates[selectedAgentId];
@@ -669,7 +740,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         },
       },
     });
-  }, [selectedAgentId, profile?.temperature]);
+  }, [selectedAgentId, setupTarget, profile?.temperature]);
 
   // ── Avatar selection handlers ──────────────────────────────────────
 
@@ -1700,7 +1771,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
                   .map(([, write]) => write.catch(() => {})),
               );
               // Clear local state first so the UI updates immediately.
-              resetProfile(selectedAgentId);
+              resetProfile(selectedAgentId, setupTarget);
               // Push all wired fields as JSON-null → runtime maps null to
               // `FieldPatch::Clear` for each, which drops the on-disk
               // entry (`skip_serializing_if = Option::is_none`). Next
@@ -1719,7 +1790,10 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
                   return next;
                 });
                 const res = await fetch(
-                  `${getGatewayUrl()}/api/agents/${selectedAgentId}/config`,
+                  withSetupTargetQuery(
+                    `${getGatewayUrl()}/api/agents/${selectedAgentId}/config`,
+                    setupTarget,
+                  ),
                   {
                     method: "PUT",
                     headers: { "Content-Type": "application/json" },

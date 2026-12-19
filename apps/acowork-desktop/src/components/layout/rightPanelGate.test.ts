@@ -14,6 +14,8 @@ import {
     memoryTabFallback,
     panelsDialogTab,
     panelsDialogTabs,
+    panelsDialogTabsForTarget,
+    PRIMARY_ONLY_SETUP_TABS,
     PINNED_PANEL_TABS,
     workspacePanelVisible,
 } from "./rightPanelGate";
@@ -151,5 +153,29 @@ describe("workspacePanelVisible", () => {
     it("is false when nothing is on screen", () => {
         expect(workspacePanelVisible({ activePanelTab: "workspace", rightPanelCollapsed: true, hoverPanelTab: null }))
             .toBe(false);
+    });
+});
+
+describe("panelsDialogTabsForTarget (ADR-135 D15)", () => {
+    it("primary target keeps memory / permissions / schedules / chatRouter", () => {
+        const tabs = panelsDialogTabsForTarget(false, null);
+        for (const id of PRIMARY_ONLY_SETUP_TABS) {
+            expect(tabs).toContain(id);
+        }
+        expect(tabs).toEqual(panelsDialogTabs(false));
+    });
+
+    it("subagent target hides primary-only sections", () => {
+        const tabs = panelsDialogTabsForTarget(false, "researcher");
+        for (const id of PRIMARY_ONLY_SETUP_TABS) {
+            expect(tabs).not.toContain(id);
+        }
+        expect(tabs).toContain("setup");
+        expect(tabs).toContain("sessionParams");
+        expect(tabs).toContain("modelParams");
+        expect(tabs).toContain("promptsSkills");
+        expect(tabs).toContain("builtinTools");
+        expect(tabs).toContain("mcpServers");
+        expect(tabs).toContain("status");
     });
 });

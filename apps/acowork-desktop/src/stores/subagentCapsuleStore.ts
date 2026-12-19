@@ -65,8 +65,19 @@ function capsuleKey(parentSessionId: string, name: string): string {
 export function parseInProcessSubagentResult(
   content: string,
 ): { name: string; sessionId: string; conversationId?: string; reply: string } | null {
-  // Accept legacy `session_id: x):\n` and current
-  // `session_id: x, conversation_id: y). …\n` shapes.
+  // Current (ADR-135 D8): reply body first, envelope footer after `---`.
+  const footer = content.match(
+    /\n---\nSubagent '([^']+)' \(delivery: in-process, session_id: ([^,)\s]+)(?:, conversation_id: ([^,)\s]+))?\)[^\n]*\s*$/,
+  );
+  if (footer && footer.index !== undefined) {
+    return {
+      name: footer[1],
+      sessionId: footer[2],
+      conversationId: footer[3] || undefined,
+      reply: content.slice(0, footer.index).replace(/\s+$/, ""),
+    };
+  }
+  // Legacy: envelope header then body (pre-Done-channel format).
   const m = content.match(
     /^Subagent '([^']+)' replied \(delivery: in-process, session_id: ([^,)\s]+)(?:, conversation_id: ([^,)\s]+))?\)[^\n]*\n([\s\S]*)$/,
   );

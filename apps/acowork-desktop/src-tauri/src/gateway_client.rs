@@ -1574,6 +1574,10 @@ pub struct AgentListEntry {
     /// Last user interaction time (RFC 3339).  Drives the frontend auto-select
     /// logic: on webview reload the agent with the largest value is selected.
     pub last_interaction_at: Option<String>,
+    /// Node-local package directory (ADR-135 Create → Specialists). Empty when
+    /// the Gateway omits it. Cross-host paths are only readable on that node.
+    #[serde(default)]
+    pub install_path: String,
 }
 
 /// Agent detail response

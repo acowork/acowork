@@ -12,10 +12,12 @@
 
 import { create } from "zustand";
 import { getGatewayUrl } from "../lib/config";
+import { withSetupTargetQuery } from "../lib/setupTarget";
 import { with503Retry } from "../lib/httpRetry";
 import { log } from "../lib/logger";
 import { emitAgentConfigRefresh } from "../lib/refresh";
 import { patchEntry } from "../lib/identityPatch";
+import { useLayoutStore } from "./layoutStore";
 import type {
   McpCatalogEntryResponse,
   McpServerConfigDef,
@@ -386,7 +388,13 @@ export const useMcpStore = create<McpStore>((set, get) => ({
       // discovered after an agent starts. Retrying rides out the boot
       // window instead of blanking the MCP server list.
       const resp = await with503Retry(
-        () => fetch(`${getGatewayUrl()}/api/agents/${encodeURIComponent(agentId)}/tools`),
+        () =>
+          fetch(
+            withSetupTargetQuery(
+              `${getGatewayUrl()}/api/agents/${encodeURIComponent(agentId)}/tools`,
+              useLayoutStore.getState().setupTarget,
+            ),
+          ),
         { tag: `McpStore.loadActiveServers(${agentId})`, logger: log },
       );
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -439,7 +447,10 @@ export const useMcpStore = create<McpStore>((set, get) => ({
     }));
     try {
       const resp = await fetch(
-        `${getGatewayUrl()}/api/agents/${encodeURIComponent(agentId)}/mcp-servers`,
+        withSetupTargetQuery(
+          `${getGatewayUrl()}/api/agents/${encodeURIComponent(agentId)}/mcp-servers`,
+          useLayoutStore.getState().setupTarget,
+        ),
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -500,8 +511,29 @@ export const useMcpStore = create<McpStore>((set, get) => ({
         for (const name of ensuring) {
           void get().watchEnsure(agentId, name);
         }
+        // HTTP / hosted / already-usable servers are not in `ensuring`, so
+        // no watchEnsure will ever emit a refresh or clear the toggle
+        // spinner. Clear their reconcile-pending flag here and ask Setup
+        // to re-read `/mcp-tools` so a background connect can paint
+        // connecting/failed/tools instead of spinning "View logs" forever
+        // (EnhancedSearch-class remote MCP).
+        for (const name of serverNames) {
+          if (!previous.includes(name) && !ensuring.includes(name)) {
+            get().clearServerLoading(agentId, name);
+          }
+        }
+        emitAgentConfigRefresh(agentId);
+        // Primary reconnect is async after PUT; one delayed re-read picks
+        // up connecting → tools/failed. Child Setup with a live host has
+        // already finished reconnect before the ack — this is a cheap no-op.
+        window.setTimeout(() => emitAgentConfigRefresh(agentId), 1200);
       } catch {
         // Non-JSON ack — nothing to watch; the toggle itself succeeded.
+        // Still clear pending spinners / refresh so the panel cannot stick.
+        for (const name of serverNames) {
+          if (!previous.includes(name)) get().clearServerLoading(agentId, name);
+        }
+        emitAgentConfigRefresh(agentId);
       }
     } catch (e: unknown) {
       // Aborted by a newer call → don't touch the optimistic state; the

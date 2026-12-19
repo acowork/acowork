@@ -97,6 +97,16 @@ export interface CreateAgentDraftWire {
   mcp_servers: McpServerDeclWire[];
   capabilities: DraftCapabilityWire[];
   skill_files: number[][];
+  /**
+   * Absolute local-library `.bot` paths (ADR-135 D11). Rust reads them and
+   * embeds under `subagents/<name>/`, forcing `[subagents] enabled`.
+   */
+  subagent_library_paths: string[];
+  /**
+   * Absolute Node install directories for Hub-installed agents (ADR-135).
+   * Copied into `subagents/<name>/` excluding `workspace/`.
+   */
+  subagent_package_dirs: string[];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -170,6 +180,21 @@ export interface SkillEntry {
   bytes: number[];
 }
 
+/**
+ * One specialist picked for in-package embed (ADR-135 D11).
+ * `source` decides which wire field carries `path` — library `.bot` vs
+ * Hub-installed package directory.
+ */
+export interface SpecialistPick {
+  path: string;
+  /** `"library"` → `subagent_library_paths`; `"installed"` → `subagent_package_dirs`. */
+  source: "library" | "installed";
+  /** Manifest `agent_id` when known (for list subtitle / dedupe). */
+  agentId: string;
+  /** Display name from the library row or installed agent. */
+  displayName: string;
+}
+
 export interface WizardState {
   agentId: string;
   name: string;
@@ -183,6 +208,8 @@ export interface WizardState {
   mcp: McpPick[];
   capabilities: CapabilityInput[];
   skills: SkillEntry[];
+  /** Optional embedded specialists — empty = ordinary Create. */
+  specialists: SpecialistPick[];
 }
 
 export const EMPTY_WIZARD_STATE: WizardState = {
@@ -202,6 +229,7 @@ export const EMPTY_WIZARD_STATE: WizardState = {
   mcp: [],
   capabilities: [],
   skills: [],
+  specialists: [],
 };
 
 /* -------------------------------------------------------------------------- */
@@ -373,6 +401,12 @@ export function toCreateAgentDraft(state: WizardState): CreateAgentDraftWire {
     mcp_servers: mcpServersFromPicks(state.mcp),
     capabilities: capabilitiesFromInput(state.capabilities),
     skill_files: state.skills.map((s) => s.bytes),
+    subagent_library_paths: state.specialists
+      .filter((s) => s.source === "library")
+      .map((s) => s.path),
+    subagent_package_dirs: state.specialists
+      .filter((s) => s.source === "installed")
+      .map((s) => s.path),
   };
   const role = opt(state.role);
   if (role) draft.role = role;
@@ -391,7 +425,13 @@ export function toCreateAgentDraft(state: WizardState): CreateAgentDraftWire {
 /* Step gating                                                                */
 /* -------------------------------------------------------------------------- */
 
-export type WizardStepKey = "basic" | "config" | "tools" | "skills" | "preview";
+export type WizardStepKey =
+  | "basic"
+  | "config"
+  | "tools"
+  | "skills"
+  | "specialists"
+  | "preview";
 
 /**
  * Why a step cannot be left. Codes (not sentences) so the component renders
@@ -487,6 +527,10 @@ export function stepIssues(
       }
       break;
     }
+    case "specialists":
+      // Optional: skip with zero picks = ordinary Create; any pick is valid
+      // (Rust derives names and rejects bad ZIPs at create time).
+      break;
     case "preview":
       break;
   }

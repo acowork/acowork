@@ -1,4 +1,4 @@
-//! ADR-104: the Create Agent wizard — five steps, one draft.
+//! ADR-104: the Create Agent wizard — six steps, one draft.
 //!
 //! ## What changed and why
 //!
@@ -20,15 +20,22 @@
 //!    ("" ≠ 0, absent ≠ empty) and the per-step gate are pure functions with
 //!    their own tests. A dialog that both decides and draws is untestable.
 //!
+//! ADR-135 D11: a **specialists** step (after skills) optionally embeds
+//! packages under `subagents/` from (1) the Desktop agent-library `.bot`
+//! files and (2) Hub-installed local package dirs (`install_path`). That
+//! replaces the bare standalone Merge dialog — the host still gets the
+//! full Create draft.
+//!
 //! ## Step contract
 //!
-//! | step    | declares                                   | may advance when            |
-//! |---------|--------------------------------------------|-----------------------------|
-//! | basic   | identity + `labels`                        | id/name valid, ≤12 labels   |
-//! | config  | `[config]` defaults                        | every filled field in range |
-//! | tools   | `[[tools]]` + `[[mcp_servers]]`            | always (all optional)        |
-//! | skills  | skill ZIPs + `[capabilities.*]`            | zips parsed, actions valid  |
-//! | preview | —                                          | Rust reports no error       |
+//! | step         | declares                                   | may advance when            |
+//! |--------------|--------------------------------------------|-----------------------------|
+//! | basic        | identity + `labels`                        | id/name valid, ≤12 labels   |
+//! | config       | `[config]` defaults                        | every filled field in range |
+//! | tools        | `[[tools]]` + `[[mcp_servers]]`            | always (all optional)        |
+//! | skills       | skill ZIPs + `[capabilities.*]`            | zips parsed, actions valid  |
+//! | specialists  | optional in-package subagents              | always (all optional)        |
+//! | preview      | —                                          | Rust reports no error       |
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -40,6 +47,7 @@ import {
   SlidersHorizontal,
   Wrench,
   PackagePlus,
+  GitMerge,
   Check,
   ChevronDown,
   ChevronRight,
@@ -72,19 +80,42 @@ import {
   type CapabilityInput,
   type McpPick,
   type SkillEntry,
+  type SpecialistPick,
   type StepIssue,
   type WizardState,
   type WizardStepKey,
 } from "../../lib/createWizardDraft";
 import { MAX_LABELS, configFieldError, isValidAgentId, isValidLabel } from "../../lib/manifestRules";
+import {
+  listLocalAgentPackages,
+  type LocalAgentRow,
+} from "../../lib/agentHub";
+import { useAgentStore } from "../../stores/agentStore";
+import { Dropdown } from "../common/Dropdown";
+import { usableNodesOf } from "../nodes/nodeAvailability";
+import { listRowHover } from "../../lib/ui-styles";
+import { OverlayScrollbar } from "../common/OverlayScrollbar";
+
+/** Unified row for the specialists checklist (library `.bot` or installed dir). */
+interface SpecialistRow {
+  path: string;
+  source: "library" | "installed";
+  agentId: string;
+  displayName: string;
+  subtitle: string;
+}
 
 interface CreateWizardProps {
   open: boolean;
   onCreated: (agentId: string) => void;
   onClose: () => void;
-  /** ADR-113: explicit install target from protocol state. `null` when
-   *  there is no usable node — creating then has to be blocked. */
-  nodeId: string | null;
+  /**
+   * Preferred install target when the dialog opens (e.g. a node-group
+   * entry). The wizard owns the live selection — same ADR-113 rule as
+   * AgentLibraryDialog: usable nodes from protocol state, dropdown only
+   * when more than one is available.
+   */
+  initialNodeId?: string | null;
 }
 
 interface BuiltinToolInfo {
@@ -119,6 +150,7 @@ const STEP_ICONS: StepIcon[] = [
   { key: "config", icon: SlidersHorizontal, i18nKey: "stepConfig" },
   { key: "tools", icon: Wrench, i18nKey: "stepTools" },
   { key: "skills", icon: PackagePlus, i18nKey: "stepSkills" },
+  { key: "specialists", icon: GitMerge, i18nKey: "stepSpecialists" },
   { key: "preview", icon: Check, i18nKey: "stepPreview" },
 ];
 
@@ -129,7 +161,7 @@ function nextUid(prefix: string): string {
   return `${prefix}-${uidCounter}`;
 }
 
-export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardProps) {
+export function CreateWizard({ open, onCreated, onClose, initialNodeId = null }: CreateWizardProps) {
   const { t } = useTranslation();
   const STEPS = STEP_ICONS.map((s) => ({ ...s, label: t(`createWizard.${s.i18nKey}`) }));
 
@@ -139,6 +171,8 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
   const [error, setError] = useState<string | null>(null);
   /** A label the user typed that `manifest::is_valid_label` would refuse. */
   const [labelError, setLabelError] = useState<string | null>(null);
+  /** Live install target — seeded from `initialNodeId` / first usable node. */
+  const [targetNodeId, setTargetNodeId] = useState<string | null>(null);
 
   const [builtinTools, setBuiltinTools] = useState<BuiltinToolInfo[]>([]);
   const [presets, setPresets] = useState<McpPreset[]>([]);
@@ -160,6 +194,18 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
   const [preview, setPreview] = useState<ManifestPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
+
+  /** Local library `.bot` rows for the specialists step (ADR-135 D11). */
+  const [libraryRows, setLibraryRows] = useState<LocalAgentRow[]>([]);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryWarning, setLibraryWarning] = useState<string | null>(null);
+
+  /** Installed agents (Hub → Node) — keyed by instance in the store. */
+  const installedAgents = useAgentStore((s) => s.agents);
+  const nodes = useAgentStore((s) => s.nodes);
+  const usableNodes = useMemo(() => usableNodesOf(nodes), [nodes]);
+  const noAvailableNode = usableNodes.length === 0;
+  const targetNode = usableNodes.find((n) => n.node_id === targetNodeId) ?? null;
 
   /**
    * Has the user tried to leave this step? The blocking-issue list stays
@@ -196,7 +242,47 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
     setHostedToolsFailed({});
     setHostedToolsLoading({});
     setOpenToolPicks(new Set());
+    setLibraryRows([]);
+    setLibraryWarning(null);
+    setTargetNodeId(null);
     toolsTouched.current = false;
+  }, [open]);
+
+  // Seed / repair the install target whenever the dialog opens or topology
+  // moves — same contract as AgentLibraryDialog (prefer entry-point node).
+  useEffect(() => {
+    if (!open) return;
+    if (targetNodeId && usableNodes.some((n) => n.node_id === targetNodeId)) return;
+    const preferred =
+      initialNodeId && usableNodes.some((n) => n.node_id === initialNodeId)
+        ? initialNodeId
+        : usableNodes.length > 0
+          ? usableNodes[0].node_id
+          : null;
+    setTargetNodeId(preferred);
+  }, [open, usableNodes, initialNodeId, targetNodeId]);
+
+  // Local library for the specialists step — load once per open so toggling
+  // back does not re-hit disk on every visit.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setLibraryLoading(true);
+    void listLocalAgentPackages()
+      .then((list) => {
+        if (cancelled) return;
+        setLibraryRows(list.rows.filter((r) => !r.error && r.path));
+        setLibraryWarning(list.warning);
+      })
+      .catch((e) => {
+        if (!cancelled) setLibraryWarning(String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLibraryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   // Static catalogs, loaded once per open: the builtin tool list comes from
@@ -425,6 +511,78 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
     }));
   };
 
+  /* ---- specialists (ADR-135 D11) --------------------------------------- */
+
+  /**
+   * Library `.bot` rows + Hub-installed package dirs, deduped by `agent_id`
+   * (library wins — a clean archive beats copying a live install tree).
+   * Only the create-target node's installs are offered: `install_path` is
+   * node-local and Desktop can only read dirs on this machine.
+   */
+  const specialistRows = useMemo((): SpecialistRow[] => {
+    const byAgentId = new Map<string, SpecialistRow>();
+    const push = (row: SpecialistRow) => {
+      const key = row.agentId || row.path;
+      if (!key) return;
+      const existing = byAgentId.get(key);
+      if (!existing) {
+        byAgentId.set(key, row);
+        return;
+      }
+      // Prefer a clean library `.bot` over copying a live install tree.
+      if (existing.source === "installed" && row.source === "library") {
+        byAgentId.set(key, row);
+      }
+    };
+
+    for (const row of libraryRows) {
+      push({
+        path: row.path,
+        source: "library",
+        agentId: row.agent_id ?? "",
+        displayName: row.name || row.agent_id || row.file_name,
+        subtitle: row.agent_id || row.file_name,
+      });
+    }
+
+    for (const storage of Object.values(installedAgents)) {
+      const meta = storage.meta;
+      const installPath = meta.install_path?.trim() ?? "";
+      if (!installPath) continue;
+      // Cross-host: only the create-target node's package tree is readable here.
+      if (targetNodeId && meta.node_id && meta.node_id !== targetNodeId) continue;
+      push({
+        path: installPath,
+        source: "installed",
+        agentId: meta.agent_id,
+        displayName: meta.name || meta.agent_id,
+        subtitle: meta.agent_id,
+      });
+    }
+
+    return Array.from(byAgentId.values()).sort((a, b) =>
+      a.displayName.localeCompare(b.displayName, undefined, { sensitivity: "base" }),
+    );
+  }, [libraryRows, installedAgents, targetNodeId]);
+
+  const toggleSpecialist = (row: SpecialistRow) => {
+    const pick: SpecialistPick = {
+      path: row.path,
+      source: row.source,
+      agentId: row.agentId,
+      displayName: row.displayName,
+    };
+    setState((prev) => {
+      const on = prev.specialists.some((s) => s.path === row.path);
+      return {
+        ...prev,
+        specialists: on
+          ? prev.specialists.filter((s) => s.path !== row.path)
+          : [...prev.specialists, pick],
+      };
+    });
+  };
+
   /* ---- MCP picks ------------------------------------------------------- */
 
   const toggleHosted = (id: string) => {
@@ -558,7 +716,7 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
   }, [open, step, loadPreview]);
 
   const handleCreate = async () => {
-    if (!nodeId) {
+    if (!targetNodeId || noAvailableNode) {
       setError(t("agentHub.noAvailableNode"));
       return;
     }
@@ -567,7 +725,7 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
     try {
       const agentId = await invoke<string>("create_agent", {
         draft: toCreateAgentDraft(draftState),
-        nodeId,
+        nodeId: targetNodeId,
       });
       onCreated(agentId);
     } catch (e) {
@@ -629,8 +787,8 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
           </button>
         </div>
 
-        {/* Step rail */}
-        <div className="flex items-center gap-0 overflow-x-auto border-b border-border-divider px-5 min-h-[var(--ui-dialog-zone-h)]">
+        {/* Step rail — keep dialog at max-w-3xl; fit six steps by tightening chips only. */}
+        <div className="flex items-center gap-0 border-b border-border-divider px-4 min-h-[var(--ui-dialog-zone-h)]">
           {STEPS.map((s, i) => {
             const Icon = s.icon;
             const active = s.key === step;
@@ -639,19 +797,19 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
               <div key={s.key} className="flex shrink-0 items-center">
                 <div
                   className={cn(
-                    "flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
+                    "flex items-center gap-1 rounded-full px-1.5 py-1 text-xs font-medium transition-colors",
                     active && "bg-surface-hover text-text",
                     passed && "bg-ok-surface text-ok",
                     !active && !passed && "text-text-tertiary",
                   )}
                 >
-                  {passed ? <Check className="h-3 w-3" /> : <Icon className="h-3 w-3" />}
+                  {passed ? <Check className="h-3 w-3 shrink-0" /> : <Icon className="h-3 w-3 shrink-0" />}
                   {s.label}
                 </div>
                 {i < STEPS.length - 1 && (
                   <div
                     className={cn(
-                      "mx-1 h-px w-4",
+                      "mx-0.5 h-px w-2.5",
                       i < stepIndex ? "bg-ok/40" : "bg-surface-hover",
                     )}
                   />
@@ -1262,8 +1420,75 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
             </div>
           )}
 
+          {step === "specialists" && (
+            <div className="space-y-3">
+              <p className="text-xs text-text-tertiary">{t("createWizard.specialistsHint")}</p>
+              {libraryLoading ? (
+                <p className="text-xs text-text-tertiary">{t("createWizard.specialistsLoading")}</p>
+              ) : (
+                <OverlayScrollbar
+                  maxHeight={280}
+                  containerClassName="overflow-hidden rounded-md border border-border-divider bg-input-bg"
+                  className="px-1.5 py-1.5"
+                >
+                  {specialistRows.length === 0 ? (
+                    <p className="px-2 py-2 text-[length:var(--ui-text-chrome)] text-text-tertiary">
+                      {libraryWarning || t("createWizard.specialistsEmpty")}
+                    </p>
+                  ) : (
+                    <ul className="space-y-0.5">
+                      {specialistRows.map((row) => {
+                        const checked = state.specialists.some((s) => s.path === row.path);
+                        return (
+                          <li key={`${row.source}:${row.path}`}>
+                            <label
+                              className={cn(
+                                "flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5",
+                                listRowHover,
+                                busy && "cursor-not-allowed opacity-60",
+                              )}
+                            >
+                              <input
+                                type="checkbox"
+                                className="mt-0.5 accent-[var(--color-accent)]"
+                                checked={checked}
+                                disabled={busy}
+                                onChange={() => toggleSpecialist(row)}
+                              />
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-[length:var(--ui-text-size)] text-text">
+                                  {row.displayName}
+                                </span>
+                                <span className="block truncate text-[length:var(--ui-text-chrome)] text-text-tertiary">
+                                  {row.subtitle}
+                                  {row.source === "installed"
+                                    ? ` · ${t("createWizard.specialistsInstalled")}`
+                                    : ""}
+                                </span>
+                              </span>
+                            </label>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </OverlayScrollbar>
+              )}
+              {state.specialists.length > 0 && (
+                <p className="text-[length:var(--ui-text-chrome)] text-text-tertiary">
+                  {t("createWizard.specialistsSelected", { count: state.specialists.length })}
+                </p>
+              )}
+            </div>
+          )}
+
           {step === "preview" && (
             <div className="space-y-3">
+              {state.specialists.length > 0 && (
+                <p className="text-xs text-text-tertiary">
+                  {t("createWizard.previewSpecialists", { count: state.specialists.length })}
+                </p>
+              )}
               <h3 className="text-xs font-medium text-text-secondary">{t("createWizard.previewTitle")}</h3>
               {previewBusy ? (
                 <p className="text-xs text-text-tertiary">{t("createWizard.previewLoading")}</p>
@@ -1307,8 +1532,8 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
           {error && <ErrorBox message={error} onClose={() => setError(null)} />}
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between border-t border-border-divider px-5 min-h-[var(--ui-dialog-zone-h)]">
+        {/* Footer — target node (ADR-113) + nav, same install-target rule as Hub. */}
+        <div className="flex items-center gap-3 border-t border-border-divider px-5 min-h-[var(--ui-dialog-zone-h)]">
           <button
             onClick={stepIndex === 0 ? onClose : handleBack}
             disabled={busy}
@@ -1317,13 +1542,41 @@ export function CreateWizard({ open, onCreated, onClose, nodeId }: CreateWizardP
             {stepIndex === 0 ? t("common.cancel") : t("common.back")}
           </button>
 
+          <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-text-tertiary">
+            <span className="shrink-0">{t("agentHub.targetNode")}</span>
+            {usableNodes.length > 1 ? (
+              <Dropdown
+                value={targetNodeId ?? ""}
+                onChange={(v) => setTargetNodeId(v || null)}
+                disabled={busy}
+                aria-label={t("agentHub.targetNode")}
+                size="small"
+                className="w-auto rounded-md px-2 py-1 text-xs text-text"
+                options={usableNodes.map((node) => ({
+                  value: node.node_id,
+                  label: node.node_name ?? node.hostname ?? node.node_id,
+                }))}
+              />
+            ) : (
+              <span className="truncate text-text-secondary">
+                {targetNode
+                  ? targetNode.node_name ?? targetNode.hostname ?? targetNode.node_id
+                  : t("agentHub.targetNone")}
+              </span>
+            )}
+          </div>
+
           {/* The Next button stays enabled on an invalid step: clicking it is
               what reveals the problems. Disabling it would leave the user
-              with a dead button and no explanation. */}
+              with a dead button and no explanation. Create still needs a
+              usable target node. */}
           <button
             onClick={handleNext}
-            disabled={busy || (isLast && (previewBusy || !!previewError))}
-            className="flex items-center gap-2 rounded btn-accent px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={
+              busy ||
+              (isLast && (previewBusy || !!previewError || noAvailableNode || !targetNodeId))
+            }
+            className="flex shrink-0 items-center gap-2 rounded btn-accent px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
           >
             {busy ? (
               <>

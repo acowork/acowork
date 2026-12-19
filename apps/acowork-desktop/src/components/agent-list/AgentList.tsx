@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, useMemo, useCallback, useSyncExternalStore, Fragment } from "react";
 
 import { useAgentStore } from "../../stores/agentStore";
-import { isStaleOfflineNode, usableNodesOf } from "../nodes/nodeAvailability";
+import { isStaleOfflineNode } from "../nodes/nodeAvailability";
 import { nodePlatformIcon } from "../nodes/nodePlatform";
 import { useChatStore } from "../../stores/chatStore";
 import { splitGroupsByKind, useProjectGroupStore, useUnreadChatTotal, type GroupBucket } from "../../stores/projectGroupStore";
@@ -15,7 +15,6 @@ import { RemoteNodeEnrollDialog } from "../nodes/RemoteNodeEnrollDialog";
 import { ConnectPhoneDialog } from "../settings/ConnectPhoneDialog";
 import { PublishWizard } from "./PublishWizard";
 import { CreateWizard } from "./CreateWizard";
-import { MergeSubagentsDialog } from "./MergeSubagentsDialog";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { AccentSwatches } from "../common/AccentSwatches";
 import { Tooltip } from "../common/Tooltip";
@@ -323,8 +322,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
 
   // Create wizard state
   const [showCreateWizard, setShowCreateWizard] = useState(false);
-  /** ADR-135 D11: merge library bots into one host with subagents/. */
-  const [showMergeSubagents, setShowMergeSubagents] = useState(false);
   const [docLibraryCreateOpen, setDocLibraryCreateOpen] = useState(false);
 
   // ADR-059: realtime trigger for `/api/nodes` refetch. Every retained
@@ -1975,10 +1972,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         onClose={() => setPublishTarget(null)}
       />
 
-      {/* Create wizard */}
+      {/* Create wizard — owns its own target-node selection (ADR-113). */}
       <CreateWizard
         open={showCreateWizard}
-        nodeId={usableNodesOf(nodes)[0]?.node_id ?? null}
         onCreated={(agentId) => {
           setShowCreateWizard(false);
           addToast({ type: "success", message: t("agentList.agentCreated", { agentId }) });
@@ -1990,20 +1986,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         onClose={() => setShowCreateWizard(false)}
       />
 
-      <MergeSubagentsDialog
-        open={showMergeSubagents}
-        nodeId={usableNodesOf(nodes)[0]?.node_id ?? null}
-        onMerged={(agentId) => {
-          setShowMergeSubagents(false);
-          addToast({ type: "success", message: t("agentList.agentCreated", { agentId }) });
-          void fetchAgents().then(() => {
-            showChatPane();
-            selectAgent(agentId);
-          });
-        }}
-        onClose={() => setShowMergeSubagents(false)}
-      />
-
       <UnifiedCommandPalette
         open={palette.open}
         mode={palette.mode}
@@ -2011,7 +1993,6 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         onClose={() => setPalette({ open: false, mode: palette.mode })}
         onNavigate={(view) => onViewChange?.(view)}
         onCreateAgent={() => setShowCreateWizard(true)}
-        onMergeSubagents={() => setShowMergeSubagents(true)}
         onInstallAgent={() => setLibraryDialog({ open: true })}
         onCreateGroup={
           selfAccount ? () => setNewGroupOpen(true) : undefined

@@ -12,6 +12,10 @@ import { MessageBubble } from "./MessageBubble";
 import { UserWithAttachmentsBubble } from "./UserWithAttachmentsBubble";
 import { ChatDeliverablesRow } from "./ChatDeliverablesRow";
 import { ChatPendingJobsRow } from "./ChatPendingJobsRow";
+import {
+  SubagentJobCard,
+  collectSubagentJobsFromExploreItems,
+} from "./SubagentJobCard";
 import { isDeliverablesRow, isRevocationsRow } from "../../lib/deliverableFiles";
 import type { BackgroundShellJob } from "../../stores/chatStore";
 import type { MessageBlock } from "./messageFolder";
@@ -841,33 +845,44 @@ export const VirtualMessageList = React.forwardRef<
                   // single flag ensures a future internal change in
                   // ExploreBlock cannot regress this scope again.
                   const liveThoughtAttaches = isThinking && isLastGroup;
+                  // ADR-135 D12 U1: subagent cards sit below the Explore fold
+                  // (shell-job style), not nested inside the collapsed steps.
+                  const subagentJobs = collectSubagentJobsFromExploreItems(item.items);
                   return (
-                    <div style={{ marginLeft: CHAT_INDENT_CSS }}>
-                      <ExploreBlock
-                        items={item.items}
-                        isStreaming={isStreamingGroup}
-                        pendingApproval={pendingApproval}
-                        currentSessionId={currentSessionId}
-                        onApprove={onApprove}
-                        onCancelTool={onCancelTool}
-                        toolProgress={toolProgress}
-                        settled={settled}
-                        isThinking={liveThoughtAttaches}
-                        thinkingContent={liveThoughtAttaches ? thinkingContent : ""}
-                        thinkingStartTime={liveThoughtAttaches ? thinkingStartTime : null}
-                        isLive={item.isLive}
-                        // t-01412679: lazy-stub plumbing — cache lookup by
-                        // stub id, fetch bound to (stubId, stub) on the store.
-                        stub={item.stub}
-                        details={item.stubId ? exploreDetails?.[item.stubId]?.rows : undefined}
-                        detailError={item.stubId ? exploreDetails?.[item.stubId]?.error : undefined}
-                        onFetchDetail={item.stubId && item.stub ? () => onFetchExploreDetail?.(item.stubId!, item.stub!) : undefined}
-                        // A locate hit inside a collapsed lazy block is the
-                        // reader asking for that row: open it (its expand then
-                        // pulls the detail). Same lifetime as the highlight.
-                        autoExpand={highlightBlockIndex === virtualRow.index}
-                      />
-                    </div>
+                    <>
+                      <div style={{ marginLeft: CHAT_INDENT_CSS }}>
+                        <ExploreBlock
+                          items={item.items}
+                          isStreaming={isStreamingGroup}
+                          pendingApproval={pendingApproval}
+                          currentSessionId={currentSessionId}
+                          onApprove={onApprove}
+                          onCancelTool={onCancelTool}
+                          toolProgress={toolProgress}
+                          settled={settled}
+                          isThinking={liveThoughtAttaches}
+                          thinkingContent={liveThoughtAttaches ? thinkingContent : ""}
+                          thinkingStartTime={liveThoughtAttaches ? thinkingStartTime : null}
+                          isLive={item.isLive}
+                          // t-01412679: lazy-stub plumbing — cache lookup by
+                          // stub id, fetch bound to (stubId, stub) on the store.
+                          stub={item.stub}
+                          details={item.stubId ? exploreDetails?.[item.stubId]?.rows : undefined}
+                          detailError={item.stubId ? exploreDetails?.[item.stubId]?.error : undefined}
+                          onFetchDetail={item.stubId && item.stub ? () => onFetchExploreDetail?.(item.stubId!, item.stub!) : undefined}
+                          // A locate hit inside a collapsed lazy block is the
+                          // reader asking for that row: open it (its expand then
+                          // pulls the detail). Same lifetime as the highlight.
+                          autoExpand={highlightBlockIndex === virtualRow.index}
+                        />
+                      </div>
+                      {subagentJobs.map((job, i) => (
+                        <SubagentJobCard
+                          key={`subagent-job-${virtualRow.index}-${i}`}
+                          {...job}
+                        />
+                      ))}
+                    </>
                   );
                 })()}
 

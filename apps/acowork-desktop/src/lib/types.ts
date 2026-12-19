@@ -453,6 +453,12 @@ export interface AgentInfo {
   visibility?: string;
   /** ADR-087: caller is on this agent's guest list. */
   is_guest?: boolean;
+  /**
+   * Node-local package directory. Used by Create → Specialists to embed
+   * Hub-installed agents that are not yet in the Desktop agent-library.
+   * Empty/absent when the Gateway omits it (older builds).
+   */
+  install_path?: string;
 }
 
 /** Agent detail response */
@@ -2867,6 +2873,8 @@ export interface CreateAgentDraftPayload {
   dev: boolean;
   /** Raw skill ZIP bytes, one entry per uploaded skill. */
   skill_files: number[][];
+  /** Absolute local-library `.bot` paths embedded as in-package subagents. */
+  subagent_library_paths?: string[];
 }
 
 /** Result of `preview_manifest` — the real TOML plus the graph verdict. */

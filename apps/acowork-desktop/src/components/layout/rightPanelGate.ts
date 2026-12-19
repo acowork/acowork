@@ -109,8 +109,26 @@ const DIALOG_PANEL_TABS: readonly PanelTab[] = [
 ];
 const DIALOG_PANEL_TABS_DEBUG: readonly PanelTab[] = [...DIALOG_PANEL_TABS, "debug"];
 
+/** Primary-only Setup sections (ADR-135 D15) — hidden when editing a subagent. */
+export const PRIMARY_ONLY_SETUP_TABS: readonly PanelTab[] = [
+  "permissions",
+  "schedules",
+  "chatRouter",
+  "memory",
+];
+
 export function panelsDialogTabs(debugMode: boolean): readonly PanelTab[] {
   return debugMode ? DIALOG_PANEL_TABS_DEBUG : DIALOG_PANEL_TABS;
+}
+
+/** Dialog tabs for the current Setup target (primary vs subagent). */
+export function panelsDialogTabsForTarget(
+  debugMode: boolean,
+  setupTarget: string | null,
+): readonly PanelTab[] {
+  const tabs = panelsDialogTabs(debugMode);
+  if (!setupTarget) return tabs;
+  return tabs.filter((t) => !PRIMARY_ONLY_SETUP_TABS.includes(t));
 }
 
 /**

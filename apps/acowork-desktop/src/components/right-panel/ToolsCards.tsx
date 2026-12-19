@@ -4,7 +4,9 @@ import { Loader2, RefreshCw, Terminal } from "lucide-react";
 import { useAgentStore } from "../../stores/agentStore";
 import { useMcpStore, mcpEnsureKey, type McpEnsureStatus } from "../../stores/mcpStore";
 import { getGatewayUrl } from "../../lib/config";
+import { withSetupTargetQuery } from "../../lib/setupTarget";
 import { with503Retry } from "../../lib/httpRetry";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { log } from "../../lib/logger";
 import { setAgentMcpTools } from "../../lib/toolInventory";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -518,6 +520,7 @@ export function EnsureLogsDialog({ serverName, logs, hint, onClose }: EnsureLogs
 export function ToolsCards({ section }: { section: AgentSetupSection }) {
   const { t } = useTranslation();
   const { selectedAgentId } = useAgentStore();
+  const setupTarget = useLayoutStore((s) => s.setupTarget);
 
   // MCP server activation — per-agent selectors.
   // The toggle list is rendered from the per-agent merged MCP list
@@ -632,7 +635,13 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
       if (!selectedAgentId) return null;
       try {
         const resp = await with503Retry(
-          () => fetch(`${getGatewayUrl()}/api/agents/${selectedAgentId}/mcp-tools`),
+          () =>
+            fetch(
+              withSetupTargetQuery(
+                `${getGatewayUrl()}/api/agents/${selectedAgentId}/mcp-tools`,
+                useLayoutStore.getState().setupTarget,
+              ),
+            ),
           { tag: `ToolsCards.mcpTools(${selectedAgentId})`, logger: log },
         );
         if (!resp.ok) return null;
@@ -675,7 +684,13 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
     (async () => {
       try {
         const resp = await with503Retry(
-          () => fetch(`${getGatewayUrl()}/api/agents/${selectedAgentId}/tools`),
+          () =>
+            fetch(
+              withSetupTargetQuery(
+                `${getGatewayUrl()}/api/agents/${selectedAgentId}/tools`,
+                useLayoutStore.getState().setupTarget,
+              ),
+            ),
           { tag: `ToolsCards.fetchTools(${selectedAgentId})`, logger: log },
         );
         if (resp.ok && !cancelled) {
@@ -719,7 +734,7 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
     })();
 
     return () => { cancelled = true; };
-  }, [selectedAgentId, reloadToken]);
+  }, [selectedAgentId, reloadToken, setupTarget]);
 
   // Refresh on global events (e.g. after MCP toggle)
   useEffect(() => {
@@ -729,7 +744,10 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
       if (ce.detail?.agentId !== selectedAgentId) return;
       try {
         const resp = await fetch(
-          `${getGatewayUrl()}/api/agents/${selectedAgentId}/tools`,
+          withSetupTargetQuery(
+            `${getGatewayUrl()}/api/agents/${selectedAgentId}/tools`,
+            useLayoutStore.getState().setupTarget,
+          ),
         );
         if (!resp.ok) return;
         const data = await resp.json();
@@ -772,7 +790,16 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
                 if (!pending[serverName]) continue;
                 const isOn = liveActive.includes(serverName);
                 const hasTools = (fresh.servers[serverName] ?? []).length > 0;
-                if (isOn ? hasTools : true) {
+                const state = fresh.status[serverName]?.state;
+                // Hand off to the connecting/failed/retrying badge once the
+                // Runtime has a status — do not keep the "View logs" spinner
+                // forever waiting for tool rows that a hung HTTP MCP never
+                // writes (EnhancedSearch-class).
+                const hasRuntimeStatus =
+                  state === "connecting" ||
+                  state === "failed" ||
+                  state === "retrying";
+                if (!isOn || hasTools || hasRuntimeStatus) {
                   clearServerLoading(selectedAgentId, serverName);
                 }
               }
@@ -803,7 +830,10 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
       // reverse-proxies the path to the Runtime, so the desktop just
       // hits the matched endpoint.
       await fetch(
-        `${getGatewayUrl()}/api/agents/${selectedAgentId}/builtin-tools`,
+        withSetupTargetQuery(
+          `${getGatewayUrl()}/api/agents/${selectedAgentId}/builtin-tools`,
+          setupTarget,
+        ),
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -835,7 +865,7 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
     try {
       // The write lives in `lib/toolInventory.ts` — the one place that owns the
       // agent-layer writes, so this card and the Chat `+` menu cannot drift.
-      await setAgentMcpTools(selectedAgentId, next);
+      await setAgentMcpTools(selectedAgentId, next, setupTarget);
     } catch {
       // The optimistic flip in `toggleMcpTool` is a lie when the write did not
       // land: re-read the Runtime's list so the switch snaps back to what is

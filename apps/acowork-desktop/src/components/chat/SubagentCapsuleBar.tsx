@@ -14,10 +14,22 @@ import {
 } from "../../stores/subagentCapsuleStore";
 import { useChatStore } from "../../stores/chatStore";
 import { getProcessingPhase, type ToolApprovalNeededEvent } from "../../lib/types";
+import { useTranslation } from "../../i18n/useTranslation";
 
 type Props = {
   agentId: string;
 };
+
+/** Stable empties — Zustand `?? []` / `?? {}` would re-render forever. */
+const EMPTY_MESSAGES: {
+  type?: string;
+  toolName?: string;
+  toolCallId?: string;
+  content?: string;
+}[] = [];
+const EMPTY_BY_PARENT: Record<string, SubagentCapsule[]> = {};
+const EMPTY_CAPSULES: SubagentCapsule[] = [];
+const EMPTY_APPROVALS: Record<string, ToolApprovalNeededEvent> = {};
 
 function approvalMatchesSession(
   approval: ToolApprovalNeededEvent,
@@ -46,35 +58,41 @@ function inFlightSubagentName(
 }
 
 export function SubagentCapsuleBar({ agentId }: Props) {
+  const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const messages = useChatStore((s) => {
-    if (!parentSessionId) return [];
-    return s.agentStates[agentId]?.sessionStates[parentSessionId]?.messages ?? [];
+    if (!parentSessionId) return EMPTY_MESSAGES;
+    return (
+      s.agentStates[agentId]?.sessionStates[parentSessionId]?.messages ?? EMPTY_MESSAGES
+    );
   });
   const sessionStatus = useChatStore((s) => {
     if (!parentSessionId) return null;
     return s.agentStates[agentId]?.sessionStates[parentSessionId]?.sessionStatus ?? null;
   });
   const pendingApproval = useChatStore((s) => {
-    if (!parentSessionId) return null;
-    return s.agentStates[agentId]?.sessionStates[parentSessionId]?.pendingApproval ?? null;
+    if (!parentSessionId) return EMPTY_APPROVALS;
+    return (
+      s.agentStates[agentId]?.sessionStates[parentSessionId]?.pendingApproval ??
+      EMPTY_APPROVALS
+    );
   });
-  const byParent = useSubagentCapsuleStore((s) => s.agents[agentId]?.byParent ?? {});
+  const byParent = useSubagentCapsuleStore(
+    (s) => s.agents[agentId]?.byParent ?? EMPTY_BY_PARENT,
+  );
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
   const setActive = useSubagentCapsuleStore((s) => s.setActive);
   const closeCapsule = useSubagentCapsuleStore((s) => s.closeCapsule);
 
   const capsules: SubagentCapsule[] = parentSessionId
-    ? (byParent[parentSessionId] ?? [])
-    : [];
+    ? (byParent[parentSessionId] ?? EMPTY_CAPSULES)
+    : EMPTY_CAPSULES;
 
   const phase = getProcessingPhase(sessionStatus);
   const flightName = inFlightSubagentName(messages);
-  const hasPendingCard =
-    pendingApproval != null &&
-    Object.values(pendingApproval).some((a) =>
-      approvalMatchesSession(a, parentSessionId),
-    );
+  const hasPendingCard = Object.values(pendingApproval).some((a) =>
+    approvalMatchesSession(a, parentSessionId),
+  );
   // Parent may stay tool_executing during sync intent_send; cards still land.
   const hasHumanWait = hasPendingCard || phase === "waiting_approval";
   /** Sync intent_send ⇒ at most one in-flight specialist; attribute wait to it. */
@@ -87,8 +105,8 @@ export function SubagentCapsuleBar({ agentId }: Props) {
       className="flex items-center gap-1.5 border-b border-border/60 bg-surface-muted/40 px-3 py-1.5"
       data-testid="subagent-capsule-bar"
     >
-      <span className="mr-1 shrink-0 text-[10px] uppercase tracking-wide text-fg-quiet">
-        Subagents
+      <span className="mr-1 shrink-0 text-10 uppercase tracking-wide text-fg-quiet">
+        {t("subagent.capsuleBarLabel")}
       </span>
       {capsules.map((c) => {
         const key = `${c.parentSessionId}::${c.name}`;
@@ -121,13 +139,17 @@ export function SubagentCapsuleBar({ agentId }: Props) {
               <span
                 className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-danger-solid"
                 data-testid="subagent-capsule-attention-dot"
-                aria-label="Needs approval"
+                aria-label={t("subagent.needsApproval")}
               />
             )}
             <span className="truncate">{c.name}</span>
             {status && status !== "idle" && (
-              <span className="shrink-0 text-[9px] uppercase tracking-wide text-fg-quiet opacity-70">
-                {status === "waiting_approval" ? "wait" : status === "running" ? "run" : status}
+              <span className="shrink-0 text-9 uppercase tracking-wide text-fg-quiet opacity-70">
+                {status === "waiting_approval"
+                  ? t("subagent.shortWaiting")
+                  : status === "running"
+                    ? t("subagent.shortRunning")
+                    : t(`subagent.status${status.charAt(0).toUpperCase()}${status.slice(1)}`)}
               </span>
             )}
             <span
@@ -144,7 +166,7 @@ export function SubagentCapsuleBar({ agentId }: Props) {
                   closeCapsule(agentId, c.parentSessionId, c.name);
                 }
               }}
-              aria-label={`Close ${c.name}`}
+              aria-label={t("subagent.closeCapsule", { name: c.name })}
             >
               <X size={10} />
             </span>

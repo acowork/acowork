@@ -802,23 +802,6 @@
     "cloning": "克隆中...",
     "clone": "克隆"
   },
-  "mergeSubagents": {
-    "title": "合并子 Agent",
-    "blurb": "从本地库选取若干 Bot，打成一个带 subagents/ 的宿主包（ADR-135）。运行态不再多出实例。",
-    "hostAgentId": "宿主 Bot ID",
-    "hostName": "宿主显示名",
-    "specialists": "专家包（本地库）",
-    "loadingLibrary": "正在加载本地库…",
-    "emptyLibrary": "本地库没有 .bot 包。请先把包放进 Agent 库。",
-    "selectedCount": "已选 {{count}} 个",
-    "defaultDescription": "带包内子 Agent 的编排宿主",
-    "errorNoNode": "没有可用节点 — 请先启动或登记节点。",
-    "errorHostRequired": "需要填写宿主 Bot ID 与名称",
-    "errorPickSpecialists": "请至少选择一个专家包",
-    "cancel": "取消",
-    "merge": "创建合并包",
-    "merging": "正在合并…"
-  },
   "settings": {
     "tabProfile": "我的资料",
     "tabGeneral": "通用",
@@ -1069,6 +1052,8 @@
     "changesNotSaved": "{{count}} 项更改尚未保存...",
     "allChangesSaved": "所有更改已保存",
     "resetToDefaults": "恢复默认",
+    "setupTarget": "Bot",
+    "setupTargetPrimary": "主 Bot",
     "resetAgentSetup": "重置 Bot 设置",
     "reset": "重置",
     "temperature": "温度",
@@ -2074,7 +2059,14 @@
     "stepConfig": "模型与参数",
     "stepTools": "工具与 MCP",
     "stepSkills": "技能与能力",
+    "stepSpecialists": "专家包",
     "stepPreview": "预览",
+    "specialistsHint": "可选：把本地库 .bot 或已从 Hub 安装的 Bot 嵌为包内子 Bot（ADR-135）。运行态从包内加载，不会多出实例。跳过则创建普通 Bot。",
+    "specialistsLoading": "正在加载专家列表…",
+    "specialistsEmpty": "暂无可选专家。请先从 Hub 安装 Bot，或把 .bot 放进本地库。",
+    "specialistsInstalled": "已安装",
+    "specialistsSelected": "已选 {{count}} 个",
+    "previewSpecialists": "将嵌入 {{count}} 个专家包到本 Bot 内。",
     "fieldAgentId": "Bot ID",
     "fieldAgentIdHint": "反向域名，例如 com.example.myagent",
     "fieldName": "名称",
@@ -3433,5 +3425,25 @@
       "ok": "知道了",
       "cancel": "取消"
     }
+  },
+  "subagent": {
+    "readOnly": "只读",
+    "backToParent": "返回主会话",
+    "loading": "加载中…",
+    "noMessages": "暂无消息。",
+    "hostReclaimed": "宿主已回收或会话不可用 — 显示最后一次摘要。",
+    "statusRunning": "运行中",
+    "statusWaitingApproval": "待审批",
+    "statusIdle": "空闲",
+    "statusFailed": "失败",
+    "needsApproval": "待审批",
+    "bodyWaitingApproval": "等待在主会话审批工具…",
+    "bodyRunning": "运行中…",
+    "bodyFailed": "失败",
+    "bodyOpenTranscript": "打开只读会话记录",
+    "capsuleBarLabel": "专家",
+    "shortWaiting": "待",
+    "shortRunning": "运行",
+    "closeCapsule": "关闭 {{name}}"
   }
 }
