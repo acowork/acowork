@@ -17,6 +17,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Plus, Search, Trash2 } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { ListBox, ExpandableRow } from "../common/list";
 import {
@@ -177,7 +178,7 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
               ariaLabel={t("groupMembers.title")}
               meta={
                 container ? (
-                  <span className="shrink-0 rounded bg-panel-inset px-1.5 py-0.5 text-10 text-text-tertiary">
+                  <span className="shrink-0 rounded-full bg-panel-inset px-1.5 py-0.5 text-10 text-text-tertiary">
                     {members.length}
                   </span>
                 ) : undefined
@@ -185,7 +186,7 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
               bodyClassName="rounded-b-md border-t border-border-divider bg-panel-inset px-3 py-3 space-y-3"
             >
               {/* Search filter */}
-              <div className="flex items-center gap-2 rounded-md border border-border-outer bg-panel-block px-2">
+              <div className={cn(CONTROL_SURFACE_CLASS, "flex items-center gap-2 rounded-md border border-border-outer bg-panel-block px-2")}>
                 <Search className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
                 <input
                   value={query}
@@ -218,7 +219,7 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
                     aria-label={t("groupMembers.add")}
                     className="flex w-16 shrink-0 flex-col items-center gap-1"
                   >
-                    <span className="flex h-11 w-11 items-center justify-center rounded-lg border border-dashed border-border-outer text-text-tertiary transition-colors hover:border-[var(--color-accent)]/50 hover:text-[var(--color-accent)]">
+                    <span className="flex h-11 w-11 items-center justify-center rounded-full border border-dashed border-border-outer text-text-tertiary transition-colors hover:border-[var(--color-accent)]/50 hover:text-[var(--color-accent)]">
                       <Plus size={18} />
                     </span>
                     <span className="w-full truncate text-center text-10 text-text-secondary">

@@ -49,6 +49,9 @@ const mocks = vi.hoisted(() => ({
   setMode: vi.fn(),
   refresh: vi.fn(async () => {}),
   uploadAttachment: vi.fn(async () => ({ id: "att-1" }) as unknown as PmAttachmentMeta),
+  /** `pm-api.uploadAttachment` — the create-mode path posts directly, because
+   *  the store's own uploader needs a frame that already carries a task id. */
+  apiUploadAttachment: vi.fn(async () => ({ id: "att-new" }) as unknown as PmAttachmentMeta),
   deleteAttachment: vi.fn(async () => true),
   addReply: vi.fn(async () => true),
   removeTask: vi.fn(),
@@ -157,6 +160,7 @@ vi.mock("../../lib/pm-api", () => ({
   attachmentUrl: (id: string) => `/api/pm/attachments/${id}`,
   deleteTask: (...args: unknown[]) => mocks.deleteTask(...args),
   retryTaskDispatch: (...args: unknown[]) => mocks.retryTaskDispatch(...args),
+  uploadAttachment: (...args: unknown[]) => mocks.apiUploadAttachment(...args),
 }));
 
 // 提交历史区有自己的测试（TaskActivity.test.tsx）；在对话框测试里它是一个
@@ -291,12 +295,14 @@ beforeEach(() => {
   mocks.pop.mockClear();
   mocks.setMode.mockClear();
   mocks.uploadAttachment.mockClear();
+  mocks.apiUploadAttachment.mockClear();
   mocks.deleteAttachment.mockClear();
   mocks.removeTask.mockClear();
   mocks.deleteTask.mockClear();
   // Re-seed the save seam: a test that swaps it for a failing one must not
   // leak that failure into the next test.
   mocks.save = vi.fn(async () => ({ ok: true, taskId: "t-new" }));
+  mocks.apiUploadAttachment = vi.fn(async () => ({ id: "att-new" }) as unknown as PmAttachmentMeta);
   mocks.reset.mockClear();
   mocks.setStartAt.mockClear();
   mocks.setDueAt.mockClear();
@@ -308,8 +314,8 @@ const queryDeleteButton = () => screen.queryByRole("button", { name: "pm.task.de
 
 describe("chrome — the box the user asked to keep", () => {
   it("is a fixed-height box, so nothing resizes it when sections appear", () => {
-    const { container } = render(<TaskEditDialog onClose={() => {}} />);
-    const cls = container.querySelector('[role="dialog"]')?.className ?? "";
+    render(<TaskEditDialog onClose={() => {}} />);
+    const cls = document.querySelector('[role="dialog"]')?.className ?? "";
     expect(cls).toContain("h-[600px]");
     expect(cls).toContain("max-h-[90vh]");
     // No max-h-only panel: content-driven height is what made the old shell jump.
@@ -317,8 +323,8 @@ describe("chrome — the box the user asked to keep", () => {
   });
 
   it("keeps the retired form's width and centre placement", () => {
-    const { container } = render(<TaskEditDialog onClose={() => {}} />);
-    const panel = container.querySelector('[role="dialog"]');
+    render(<TaskEditDialog onClose={() => {}} />);
+    const panel = document.querySelector('[role="dialog"]');
     expect(panel?.className).toContain("max-w-[640px]");
     expect(panel?.className).toContain("relative z-10");
     expect(panel?.parentElement?.className).toContain("items-center");
@@ -327,9 +333,9 @@ describe("chrome — the box the user asked to keep", () => {
   // 信息量太大堆一屏是这次要修的问题（缺陷 t-f23fd817）。标签栏是 GlobalSearchDialog
   // 那套外壳：标题行下面一条固定高的分隔行，正文滚动。
   it("carries a tab strip under the title", () => {
-    const { container } = render(<TaskEditDialog onClose={() => {}} />);
+    render(<TaskEditDialog onClose={() => {}} />);
     const strip = screen.getByRole("tablist");
-    const header = container.querySelector('[role="dialog"] > header');
+    const header = document.querySelector('[role="dialog"] > header');
     // Directly under the header, and never part of the scrolling body.
     expect(header?.nextElementSibling).toBe(strip);
     expect(strip.className).toContain("border-b");
@@ -362,14 +368,19 @@ describe("chrome — the box the user asked to keep", () => {
     ]);
   });
 
-  it("a new task only gets the two tabs it can fill", () => {
-    // 文件上传 posts to /tasks/{tid}/attachments and 提交记录 reads
-    // /tasks/{tid}/activity — no id, no tab.
+  it("a new task drops only 提交记录 — 文件上传 is queued until the row exists", () => {
+    // 提交记录 reads /tasks/{tid}/activity — no id, no tab. 文件上传 posts to the
+    // same keyed endpoint, but the dialog buffers the picked files and sends
+    // them right after create returns the id.
     mocks.mode = "create";
     mocks.detail = null;
     render(<TaskEditDialog onClose={() => {}} />);
     const labels = screen.getAllByRole("tab").map((el) => el.textContent);
-    expect(labels).toEqual(["pm.task.tabs.basic", "pm.task.tabs.related"]);
+    expect(labels).toEqual([
+      "pm.task.tabs.basic",
+      "pm.task.tabs.related",
+      "pm.task.tabs.files",
+    ]);
   });
 
   // 一行要么排满，要么它就是半行空档。类型 / 优先级 / 状态 一行，指派给 + 两个
@@ -394,8 +405,8 @@ describe("chrome — the box the user asked to keep", () => {
   // `YYYY-MM-DDTHH:mm`。
   it("the date fields are the design-system picker, not a native date input", () => {
     mocks.values = { startAt: "2026-11-06T08:30" };
-    const { container } = render(<TaskEditDialog onClose={() => {}} />);
-    expect(container.querySelector('input[type="date"]')).toBeNull();
+    render(<TaskEditDialog onClose={() => {}} />);
+    expect(document.querySelector('input[type="date"]')).toBeNull();
     const triggers = screen.getAllByTestId("date-picker-trigger");
     expect(triggers).toHaveLength(2);
     expect(triggers[0].textContent).toContain("2026-11-06");
@@ -426,8 +437,8 @@ describe("chrome — the box the user asked to keep", () => {
   });
 
   it("the title spans the full width", () => {
-    const { container } = render(<TaskEditDialog onClose={() => {}} />);
-    const cell = Array.from(container.querySelectorAll("label")).find((el) =>
+    render(<TaskEditDialog onClose={() => {}} />);
+    const cell = Array.from(document.querySelectorAll("label")).find((el) =>
       (el.querySelector("span")?.textContent ?? "").trim().startsWith("pm.task.title"),
     );
     // Its wrapper is the plain column, not one of the multi-column grids.
@@ -596,15 +607,20 @@ describe("the three carried-over capabilities", () => {
     expect(deleteButton()).toBeTruthy();
   });
 
-  it("create mode offers none of them — there is no task id to attach to", () => {
+  it("create mode offers 文件上传 but not the other row-backed sections", () => {
     mocks.mode = "create";
     mocks.detail = null;
     render(<TaskEditDialog onClose={() => {}} />);
-    expect(screen.queryByText("pm.task.uploadAttachment")).toBeNull();
+    // 文件上传 stays: the picked files are buffered and posted right after the
+    // create call returns the id (see the queue tests below).
+    openTab("files");
+    expect(screen.getByText("pm.task.uploadAttachment")).toBeTruthy();
     expect(screen.queryByTestId("activity-section")).toBeNull();
+    openTab("related");
     expect(screen.queryByTestId("subtask-tree")).toBeNull();
     expect(queryDeleteButton()).toBeNull();
     // but the form itself is the same form
+    openTab("basic");
     expect(screen.getByText("pm.task.title")).toBeTruthy();
   });
 
@@ -614,7 +630,8 @@ describe("the three carried-over capabilities", () => {
     mocks.mode = "create";
     render(<TaskEditDialog onClose={() => {}} />);
     expect(screen.queryByTestId("subtask-tree")).toBeNull();
-    expect(screen.queryByText("pm.task.uploadAttachment")).toBeNull();
+    openTab("related");
+    expect(screen.queryByTestId("subtask-tree")).toBeNull();
   });
 
   it("a new task speaks about no row — not even a cached one", () => {
@@ -638,6 +655,42 @@ describe("the three carried-over capabilities", () => {
     const file = new File(["data"], "shot.png", { type: "image/png" });
     fireEvent.change(input, { target: { files: [file] } });
     await waitFor(() => expect(mocks.uploadAttachment).toHaveBeenCalledWith(file));
+  });
+
+  it("create mode queues the picked files and posts them once the task has an id", async () => {
+    mocks.mode = "create";
+    mocks.detail = null;
+    const onClose = vi.fn();
+    render(<TaskEditDialog onClose={onClose} />);
+    openTab("files");
+    const input = screen.getByLabelText("pm.task.uploadAttachment") as HTMLInputElement;
+    const file = new File(["data"], "brief.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [file] } });
+
+    // Buffered locally — nothing can be posted before the row exists.
+    expect(screen.getByText("brief.pdf")).toBeTruthy();
+    expect(mocks.uploadAttachment).not.toHaveBeenCalled();
+    expect(mocks.apiUploadAttachment).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("pm.task.save"));
+    await waitFor(() => expect(mocks.apiUploadAttachment).toHaveBeenCalledWith("t-new", file));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("a queued file can be dropped before saving", async () => {
+    mocks.mode = "create";
+    mocks.detail = null;
+    render(<TaskEditDialog onClose={() => {}} />);
+    openTab("files");
+    const input = screen.getByLabelText("pm.task.uploadAttachment") as HTMLInputElement;
+    const file = new File(["data"], "brief.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [file] } });
+    fireEvent.click(screen.getByLabelText("pm.task.deleteAttachment"));
+    expect(screen.queryByText("brief.pdf")).toBeNull();
+
+    fireEvent.click(screen.getByText("pm.task.save"));
+    await waitFor(() => expect(mocks.save).toHaveBeenCalled());
+    expect(mocks.apiUploadAttachment).not.toHaveBeenCalled();
   });
 
   it("deleting an attachment asks first", () => {
@@ -822,8 +875,8 @@ describe("leaving a dirty form", () => {
   it("discarding from ESC or the backdrop leaves too", () => {
     mocks.dirty = true;
     const onClose = vi.fn();
-    const { container } = render(<TaskEditDialog onClose={onClose} />);
-    fireEvent.click(container.querySelector(".absolute.inset-0")!);
+    render(<TaskEditDialog onClose={onClose} />);
+    fireEvent.click(document.querySelector(".absolute.inset-0")!);
     fireEvent.click(screen.getByText("pm.task.discardChangesConfirm"));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("pm.task.discardChangesTitle")).toBeNull();
@@ -838,15 +891,15 @@ describe("leaving a dirty form", () => {
 
   it("so does the backdrop", () => {
     mocks.dirty = true;
-    const { container } = render(<TaskEditDialog onClose={() => {}} />);
-    fireEvent.click(container.querySelector(".absolute.inset-0")!);
+    render(<TaskEditDialog onClose={() => {}} />);
+    fireEvent.click(document.querySelector(".absolute.inset-0")!);
     expect(screen.getByText("pm.task.discardChangesTitle")).toBeTruthy();
   });
 
   it("a clean backdrop click closes straight away", () => {
     const onClose = vi.fn();
-    const { container } = render(<TaskEditDialog onClose={onClose} />);
-    fireEvent.click(container.querySelector(".absolute.inset-0")!);
+    render(<TaskEditDialog onClose={onClose} />);
+    fireEvent.click(document.querySelector(".absolute.inset-0")!);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

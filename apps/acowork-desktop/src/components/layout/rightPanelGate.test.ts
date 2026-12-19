@@ -82,7 +82,6 @@ describe("panelsDialogTabs", () => {
             ...SETUP_SECTION_TABS,
             "status",
             "memory",
-            "tasks",
         ]);
         for (const tab of PINNED_PANEL_TABS) {
             expect(panelsDialogTabs(false)).not.toContain(tab);

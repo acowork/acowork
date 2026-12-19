@@ -21,7 +21,9 @@
  */
 
 import { useCallback, useMemo, useState } from "react";
+import { Plus } from "lucide-react";
 import { DndContext } from "@dnd-kit/core";
+import { useTranslation } from "../../i18n/useTranslation";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { usePmBoardStore } from "../../stores/pm/boardStore";
 import { usePmTaskDetailStore } from "../../stores/pm/taskDetailStore";
@@ -38,6 +40,12 @@ interface TasksColumnFlowProps {
   pageSize: number;
   /** 页码归属：换作用域时页码归零（与 `KanbanBoard` 同一条约定）。 */
   scopeKey: string;
+  /**
+   * 新建任务入口（不传就不画那颗 `+`）。项目面板里项目已知，直接建；bot 面板
+   * 是跨项目作用域，得先弹一层选项目 —— 所以宿主自己决定这颗 `+` 按下之后
+   * 干什么，`anchor` 是按钮本身，要挂弹层的宿主拿它定位。
+   */
+  onNewTask?: (anchor: HTMLElement) => void;
 }
 
 /** 页码表为空时的稳定引用（selector 契约 / memo 依赖都吃这一套）。 */
@@ -52,7 +60,8 @@ const EMPTY_TASKS: PmTaskResponse[] = [];
 /** 无传感器：这个流程里没有拖拽（见文件头）。 */
 const NO_SENSORS: [] = [];
 
-export function TasksColumnFlow({ ready, pageSize, scopeKey }: TasksColumnFlowProps) {
+export function TasksColumnFlow({ ready, pageSize, scopeKey, onNewTask }: TasksColumnFlowProps) {
+  const { t } = useTranslation();
   const tasks = usePmBoardStore((s) => s.tasks);
   // ADR-125 D12：与看板同一条规则 —— 影响面在拥有整份数组的这一层算一次。
   const blastRadiusById = useRejectionBlastRadius(tasks);
@@ -124,6 +133,24 @@ export function TasksColumnFlow({ ready, pageSize, scopeKey }: TasksColumnFlowPr
 
   return (
     <DndContext sensors={NO_SENSORS}>
+      {/* 整宽 `+`，与 PM 侧栏底部那颗同款（`PmSidebar`）：同样的按钮类、同样的
+          3.5 字形。上下都留 8px，与卡片的 `p-2` 对齐。 */}
+      {onNewTask && (
+        <div className="shrink-0 px-2 pt-2">
+          <button
+            type="button"
+            data-testid="tasks-new"
+            aria-label={t("pm.newTask")}
+            aria-haspopup="dialog"
+            title={t("pm.newTask")}
+            onClick={(e) => onNewTask(e.currentTarget)}
+            className="flex h-8 w-full items-center justify-center rounded-full px-0 text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 focus-visible:bg-nav-control"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* 每张卡按内容高度排（`KanbanColumn` 里是 `flex-none`），所以几张卡
           同时展开可能比面板高 —— 这一层负责整个面板滚动，卡片内部的高度
           上限由各列自己管。 */}

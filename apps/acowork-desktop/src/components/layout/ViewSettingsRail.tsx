@@ -1,9 +1,8 @@
 /**
  * ViewSettingsRail — the generic 40px right rail carrying a single
- * settings gear that toggles a context-settings panel. The pattern comes
- * from `GroupRightNavBar` (the group-chat members toggle) and is shared by
- * the pm / docs views, whose right panel hosts project-/document-scoped
- * settings instead of the agent-config tabs.
+ * settings gear that toggles a context-settings panel, used by the pm / docs
+ * views, whose right panel hosts project-/document-scoped settings instead of
+ * the agent-config tabs.
  *
  * The active state mirrors `RightNavBar`: the gear reads filled (with the
  * center hole preserved via the shared SVG mask) while the panel is open,

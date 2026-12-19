@@ -11,8 +11,10 @@
  *
  * Gating is a server fact, not a layout preference: attachments upload to
  * `POST /tasks/{tid}/attachments` (core/acowork-pm/src/api/routes.rs:106) and
- * children need a parent id, so 文件上传 / 子任务 / 删除 only exist once the row
- * is persisted.
+ * children need a parent id, so 子任务 / 删除 only exist once the row is
+ * persisted. 文件上传 exists in both modes, but pays the same price differently:
+ * a new task has no id yet, so the picked files wait in a local queue and are
+ * posted in order the moment the create call returns the row (see `handleSave`).
  *
  * The body is TABS (基本信息 / 关联任务 / 文件上传 / 提交记录), on the same
  * shell as GlobalSearchDialog: a fixed-height strip under the title and one
@@ -55,6 +57,7 @@
  * the reason reaches the server as `_comment`, exactly as on a task card.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Trash2, Play } from "lucide-react";
 import { usePmTaskDetailStore, type TaskFrame } from "../../stores/pm/taskDetailStore";
 import { usePmBoardStore } from "../../stores/pm/boardStore";
@@ -76,7 +79,7 @@ import { StyledInput, StyledTextarea } from "../../components/common/StyledInput
 import { DateTimePicker } from "../../components/common/DateTimePicker";
 import { Dropdown } from "../../components/common/Dropdown";
 import { showToast } from "../../components/common/ToastProvider";
-import { attachmentUrl, deleteTask, retryTaskDispatch } from "../../lib/pm-api";
+import { attachmentUrl, deleteTask, retryTaskDispatch, uploadAttachment as pmApiUploadAttachment } from "../../lib/pm-api";
 import { canViewExecSession, openTaskExecSession } from "../../lib/pmTaskExecSession";
 import { taskOrigin } from "../../lib/pm-my-todo";
 import { useActorLabel } from "./pmMembers";
@@ -196,6 +199,9 @@ function TaskDialogPane({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  // 新建态没有 task id，附件接口按 id 寻址 —— 这里先攒在本地，保存成功、
+  // 服务端把 id 交回来之后按顺序补发（`handleSave`）。
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [openingExec, setOpeningExec] = useState(false);
   const [confirmDeleteAtt, setConfirmDeleteAtt] = useState<string | null>(null);
@@ -316,6 +322,24 @@ function TaskDialogPane({
       return;
     }
     showToast({ type: "success", message: t("pm.task.taskSaved") });
+    if (pendingFiles.length > 0) {
+      // 新建态选的文件此刻才拿得到 task id（附件接口按 id 寻址）。任务本身
+      // 已经落库，上传失败只报一条错误 —— 不回滚任务，也不把弹框留在这里。
+      const failed: string[] = [];
+      for (const file of pendingFiles) {
+        try {
+          await pmApiUploadAttachment(outcome.taskId, file);
+        } catch {
+          failed.push(file.name);
+        }
+      }
+      if (failed.length > 0) {
+        showToast({
+          type: "error",
+          message: `${t("pm.task.attachmentUploadFailed")}: ${failed.join(", ")}`,
+        });
+      }
+    }
     // 保存成功 → 关闭**这一层**弹框。行已经在服务端了，这一层没有留下的理由；
     // 下面那层（父任务）还在原地，接着干活。栈底那层保存 = 整个关掉。
     resetForm();
@@ -325,7 +349,7 @@ function TaskDialogPane({
       void refreshBelowTop();
       pop();
     } else onClose();
-  }, [form, resetForm, depth, pop, onClose, refreshBelowTop, t]);
+  }, [form, resetForm, depth, pop, onClose, refreshBelowTop, t, pendingFiles]);
 
   const handleDelete = useCallback(async () => {
     if (!detail) return;
@@ -385,13 +409,18 @@ function TaskDialogPane({
 
   const handleUpload = useCallback(
     async (file: File) => {
+      // 新建态：没有行可挂，先放进待上传清单，保存时一起发。
+      if (isCreate) {
+        setPendingFiles((prev) => [...prev, file]);
+        return;
+      }
       const meta = await uploadAttachment(file);
       showToast({
         type: meta ? "success" : "error",
         message: meta ? t("pm.task.attachmentUploaded") : t("pm.task.attachmentUploadFailed"),
       });
     },
-    [uploadAttachment, t],
+    [isCreate, uploadAttachment, t],
   );
 
   const handleDeleteAttachment = useCallback(
@@ -414,7 +443,7 @@ function TaskDialogPane({
 
   // Which tabs this form can fill (a server fact, see `visibleTaskTabs`), and
   // where the open tab lands if the strip changes underneath it.
-  const tabs = visibleTaskTabs(hasRow);
+  const tabs = visibleTaskTabs(hasRow, isCreate);
   const activeTab = resolveTaskTab(tab, tabs);
 
   // The row the panels may speak about. `detail` alone is not it: 新建任务 can be
@@ -423,7 +452,13 @@ function TaskDialogPane({
   // row's would be a lie about the row being written.
   const row = hasRow ? detail : null;
 
-  return (
+  // Portaled to `document.body`: this is a viewport-fixed modal, but the
+  // pill-radius rule is scoped by ANCESTOR (`:root.radius-pill … :not(
+  // .flat-surface *)` in styles/globals.css). Hosted by a Tasks panel inside
+  // the workspace explorer's `flat-surface` subtree, this same dialog came out
+  // with square-ish buttons while the copy opened from the projects view kept
+  // its capsules. One dialog, one home — the body.
+  return createPortal(
     <>
       <div
         className="fixed inset-0 flex items-center justify-center"
@@ -565,13 +600,17 @@ function TaskDialogPane({
 
               {/* 文件上传 / 提交记录 只对已落盘的行开放（`visibleTaskTabs`
                   已经把这两个标签从新建表单里摘掉了），`row` 只是空值收窄。 */}
-              {activeTab === "files" && row && (
+              {activeTab === "files" && (row || isCreate) && (
                 <Attachments
                   attachments={attachments}
                   uploading={uploading}
                   fileInputRef={fileInputRef}
                   onUpload={handleUpload}
                   onDelete={(aid) => setConfirmDeleteAtt(aid)}
+                  pending={isCreate ? pendingFiles : undefined}
+                  onRemovePending={(index) =>
+                    setPendingFiles((prev) => prev.filter((_, i) => i !== index))
+                  }
                 />
               )}
 
@@ -708,7 +747,8 @@ function TaskDialogPane({
           }}
         />
       )}
-    </>
+    </>,
+    document.body,
   );
 }
 
@@ -1080,12 +1120,17 @@ function Attachments({
   fileInputRef,
   onUpload,
   onDelete,
+  pending,
+  onRemovePending,
 }: {
   attachments: PmAttachmentMeta[];
   uploading: boolean;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   onUpload: (file: File) => void | Promise<void>;
   onDelete: (aid: string) => void;
+  /** 新建态：已选、还没上传的文件（没有 task id 可寻址）。 */
+  pending?: File[];
+  onRemovePending?: (index: number) => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -1114,7 +1159,30 @@ function Attachments({
         />
       </div>
 
-      {attachments.length === 0 ? (
+      {pending && pending.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5">
+          {pending.map((file, index) => (
+            <li
+              key={`${file.name}-${index}`}
+              className="flex items-center gap-1 rounded-md border border-border-outer bg-panel-block px-2 py-1 text-11 text-text-secondary"
+            >
+              <span className="max-w-[180px] truncate">{file.name}</span>
+              <span className="text-9 text-text-tertiary">{formatBytes(file.size)}</span>
+              <button
+                type="button"
+                aria-label={t("pm.task.deleteAttachment")}
+                title={t("pm.task.deleteAttachment")}
+                onClick={() => onRemovePending?.(index)}
+                className="text-text-tertiary hover:text-danger-icon"
+              >
+                ✕
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {attachments.length === 0 && (pending?.length ?? 0) === 0 ? (
         <p className="text-xs text-text-tertiary">{t("pm.task.noAttachments")}</p>
       ) : (
         <ul className="grid grid-cols-3 gap-2">

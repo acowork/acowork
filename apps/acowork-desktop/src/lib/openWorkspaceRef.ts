@@ -37,6 +37,7 @@
 
 import {
     notifyLinkNotFound,
+    openDocLinkOrNotify,
     openFirstResolved,
     resolveAssetAcrossWorkspaces,
 } from "../components/editor/markdownLinkResolver";
@@ -150,7 +151,10 @@ async function openWithAction(
 ): Promise<void> {
     const candidates = resolveAssetAcrossWorkspaces(agentId, currentWorkspaceId, "", absPath);
     if (candidates.length === 0) {
-        notifyLinkNotFound(absPath);
+        // 第二段：文档库。从右侧面板「Add to Chat」进来的文档引用没有工作区
+        // 文件可解析（它是一条库内路径），和聊天里指向文档库的 markdown 链接
+        // 是同一个地址、同一个第二段（`openDocLinkOrNotify` 自带解释与提示）。
+        await openDocLinkOrNotify(absPath);
         return;
     }
     const result = await openFirstResolved(agentId, candidates, action);

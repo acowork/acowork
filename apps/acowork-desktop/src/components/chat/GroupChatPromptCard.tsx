@@ -122,7 +122,7 @@ export function GroupChatPromptCard({ sessionId }: { sessionId: string }) {
 
   const badge =
     loading || error ? null : (
-      <span className="shrink-0 rounded bg-panel-inset px-1.5 py-0.5 text-10 text-text-tertiary">
+      <span className="shrink-0 rounded-full bg-panel-inset px-1.5 py-0.5 text-10 text-text-tertiary">
         {isDefault ? t("groupChatPrompt.isDefault") : t("groupChatPrompt.custom")}
       </span>
     );

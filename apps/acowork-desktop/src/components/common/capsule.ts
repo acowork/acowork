@@ -42,13 +42,18 @@ export const CAPSULE_PANE_CN =
  * it keeps a real corner in every radius mode: the same 14px the Settings
  * soft surface and the board cards wear.
  *
+ * `dialog-radius` makes capsule mode step that corner up with every other
+ * frame (18px, see styles/globals.css): a board column sits right next to the
+ * General panel's `ListBox` cards, and 14px beside 18px read as two different
+ * UIs in one 320px panel.
+ *
  * A nested panel must NOT reach for `CAPSULE_PANE_CN`: `pane-radius` is
  * window chrome, and pill mode zeroes it (`:root.radius-pill .pane-radius`)
  * — which is exactly how the pm list capsule lost the corner its board
  * sibling kept. Name the step, don't re-spell the literal.
  */
 export const NESTED_PANEL_CN =
-  "flex min-h-0 flex-col overflow-hidden rounded-[14px]";
+  "dialog-radius flex min-h-0 flex-col overflow-hidden rounded-[14px]";
 
 /**
  * The surface ladder every pane in the app walks — four steps, no fifth.

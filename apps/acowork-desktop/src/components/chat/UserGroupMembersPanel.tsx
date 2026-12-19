@@ -26,6 +26,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Check, Crown, LogOut, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
+import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
 import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_STD_MAX_CLASS } from "../../lib/dialogChrome";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
@@ -226,7 +227,7 @@ export function UserGroupMembersPanel({ group, width, onResizeStart, overlay = f
               title={t("groupMembers.title")}
               ariaLabel={t("groupMembers.title")}
               meta={
-                <span className="shrink-0 rounded bg-panel-inset px-1.5 py-0.5 text-10 text-text-tertiary">
+                <span className="shrink-0 rounded-full bg-panel-inset px-1.5 py-0.5 text-10 text-text-tertiary">
                   {participants.length}
                 </span>
               }
@@ -337,7 +338,7 @@ export function UserGroupMembersPanel({ group, width, onResizeStart, overlay = f
                 aria-label={t("groupMembers.add")}
                 className="flex w-16 shrink-0 flex-col items-center gap-1"
               >
-                <span className="flex h-11 w-11 items-center justify-center rounded-lg border border-dashed border-border-outer text-text-tertiary transition-colors hover:border-[var(--color-accent)]/50 hover:text-[var(--color-accent)]">
+                <span className="flex h-11 w-11 items-center justify-center rounded-full border border-dashed border-border-outer text-text-tertiary transition-colors hover:border-[var(--color-accent)]/50 hover:text-[var(--color-accent)]">
                   <Plus size={18} />
                 </span>
                 <span className="w-full truncate text-center text-10 text-text-secondary">
@@ -624,7 +625,7 @@ function InviteDialog({
         </header>
 
         <div className="border-b border-border-divider px-5 py-3">
-          <div className="flex items-center gap-2 rounded-md border border-border-outer bg-panel-block px-2">
+          <div className={cn(CONTROL_SURFACE_CLASS, "flex items-center gap-2 rounded-md border border-border-outer bg-panel-block px-2")}>
             <Search className="h-3.5 w-3.5 shrink-0 text-text-tertiary" />
             <input
               autoFocus

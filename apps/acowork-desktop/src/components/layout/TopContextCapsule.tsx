@@ -115,7 +115,7 @@ export function TopContextCapsule({ view }: { view: NavView }) {
   const requestExtensionsHome = useLayoutStore((s) => s.requestExtensionsHome);
   const setHostedAppId = useLayoutStore((s) => s.setHostedAppId);
   const setPanelsDialogOpen = useLayoutStore((s) => s.setPanelsDialogOpen);
-  const setActivePanelTab = useLayoutStore((s) => s.setActivePanelTab);
+  const setExplorerSource = useLayoutStore((s) => s.setExplorerSource);
   const gridOpen = useLayoutStore((s) => s.chatGridOpen);
   // 待审批的任务：胶囊上挂一颗红点，用户点进来就能直接看到要裁决的卡片。
   const pendingReview = usePendingReviewCount(
@@ -201,7 +201,7 @@ export function TopContextCapsule({ view }: { view: NavView }) {
   // A bot wins over a group: the stores keep them mutually exclusive, but the
   // agent selection is the one the middle pane actually renders.
   // The bot capsule is the entry to the agent-panels dialog (Setup / Status /
-  // Memory / Tasks). Two class names are load-bearing:
+  // Memory). Two class names are load-bearing:
   //   - `pointer-events-auto`: the title bar wraps this capsule in a
   //     `pointer-events-none` centring layer, so without it the button would
   //     paint but never receive the click;
@@ -216,13 +216,12 @@ export function TopContextCapsule({ view }: { view: NavView }) {
           type="button"
           data-testid="top-context-capsule"
           onClick={() => {
-            // A dot means "a card is waiting for YOUR decision" — open the
-            // dialog on that page instead of making the user hunt for it.
-            // Decided HERE, not in the dialog: this capsule holds the count
-            // already, while the dialog only starts fetching one after it
-            // mounts, so deciding there would open on the remembered page and
-            // then snap to Tasks a round trip later.
-            if (pendingReview > 0) setActivePanelTab("tasks");
+            // A dot means "a card is waiting for YOUR decision" — put the
+            // right panel's Tasks source on screen so the cards are right
+            // there once the dialog closes. Tasks left the dialog (it lives in
+            // the explorer's Workspace | Docs | Tasks switch now), and the
+            // count is only known HERE — the dialog no longer fetches one.
+            if (pendingReview > 0) setExplorerSource("tasks");
             setPanelsDialogOpen(true);
           }}
           aria-haspopup="dialog"

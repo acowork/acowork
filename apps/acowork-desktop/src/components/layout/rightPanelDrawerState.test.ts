@@ -85,7 +85,6 @@ describe("isPanelTabKey", () => {
   });
 
   it("drops the rails that are not agent panels, so a pm peek cannot leak into the panel visibility rules", () => {
-    expect(isPanelTabKey("group_members")).toBeNull();
     expect(isPanelTabKey("view_pm")).toBeNull();
     expect(isPanelTabKey("view_docs")).toBeNull();
     expect(isPanelTabKey(null)).toBeNull();

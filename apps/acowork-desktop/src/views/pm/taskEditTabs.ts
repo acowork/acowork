@@ -41,18 +41,21 @@ export const TASK_EDIT_TAB_I18N: Record<TaskEditTab, string> = {
  * `hasRow` is "the task id exists on the server", not "the user is editing":
  *  - 文件上传 posts to `POST /tasks/{tid}/attachments`.
  *  - 提交记录 reads `GET /tasks/{tid}/activity`.
- * A NEW task has no id yet, so both would be empty boxes that fail on the
- * first write. They are dropped from the strip entirely rather than shown as
- * disabled placeholders — a hidden tab beats a tab that errors (ADR-101's rule
- * for GlobalSearchDialog's memory tab).
+ *
+ * A NEW task has no id yet, so 提交记录 — a read of that timeline — stays out of
+ * the strip (a hidden tab beats a tab that errors). 文件上传 is kept there via
+ * `allowFiles`: the dialog buffers the picked files locally and posts them the
+ * moment the create call hands back the id, so the user can attach before
+ * saving instead of saving, reopening the task, and attaching then.
  *
  * 关联任务 stays in both modes: the parent picker and the dependency picker
  * write create-time fields; only the child list needs a persisted row, and the
  * panel simply leaves it out.
  */
-export function visibleTaskTabs(hasRow: boolean): TaskEditTab[] {
+export function visibleTaskTabs(hasRow: boolean, allowFiles = false): TaskEditTab[] {
   return TASK_EDIT_TAB_ORDER.filter(
-    (tab) => hasRow || (tab !== "files" && tab !== "submissions"),
+    (tab) =>
+      hasRow || (tab !== "submissions" && (tab !== "files" || allowFiles)),
   );
 }
 

@@ -140,7 +140,7 @@ export function GroupResponderCard({
   const stale = !!responder && !named;
 
   const badge = loading || error ? null : (
-    <span className="shrink-0 rounded bg-panel-inset px-1.5 py-0.5 text-10 text-text-tertiary">
+    <span className="shrink-0 rounded-full bg-panel-inset px-1.5 py-0.5 text-10 text-text-tertiary">
       {named ? named.name : t("groupResponder.valueNone")}
     </span>
   );

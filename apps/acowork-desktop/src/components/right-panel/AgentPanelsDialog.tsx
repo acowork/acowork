@@ -30,7 +30,6 @@ import {
   CalendarClock,
   Cpu,
   FileText,
-  ListChecks,
   RotateCcw,
   Route,
   Server,
@@ -51,7 +50,6 @@ import { interactiveHover, listRowSelectedTint } from "../../lib/ui-styles";
 import { useAgentStore } from "../../stores/agentStore";
 import { useLayoutStore, type PanelTab } from "../../stores/layoutStore";
 import { panelsDialogTabs } from "../layout/rightPanelGate";
-import { usePendingReviewCount } from "../layout/usePendingReviewCount";
 import { OutlineSettingsIcon } from "../common/SettingsIcon";
 import { OutlineGaugeIcon } from "../common/GaugeIcon";
 import { OutlineDatabaseIcon } from "../common/DatabaseIcon";
@@ -71,7 +69,6 @@ const NAV_ICONS: Partial<Record<PanelTab, ReactNode>> = {
   mcpServers: <Server className="h-4 w-4" />,
   status: <OutlineGaugeIcon className="h-4 w-4" />,
   memory: <OutlineDatabaseIcon className="h-4 w-4" />,
-  tasks: <ListChecks className="h-4 w-4" />,
   debug: <OutlineBugIcon className="h-4 w-4" />,
 };
 
@@ -85,13 +82,6 @@ export function AgentPanelsDialog() {
   const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
   const close = () => setOpen(false);
   useEscapeClose(open, close);
-
-  // 待审批的任务数：Tasks 那一行挂红点，和标题栏胶囊上的那颗同源同口径，
-  // 否则用户点进 dialog 反而看不到红点来自哪一页。
-  // Only while the dialog is open: the capsule above already keeps a copy of
-  // this count, so a second always-on watcher would be a second request for
-  // the same list.
-  const pendingReview = usePendingReviewCount(open ? selectedAgentId : null);
 
   // Whether the Debug page may be offered. Derived here rather than taken as a
   // prop: the dialog already subscribes to the selection, and AppLayout's own
@@ -148,13 +138,6 @@ export function AgentPanelsDialog() {
                 </span>
                 <span className="flex min-w-0 flex-1 items-center gap-1.5">
                   <span className="min-w-0 truncate">{t(`rightPanel.${id}`)}</span>
-                  {id === "tasks" && pendingReview > 0 && (
-                    <span
-                      aria-hidden
-                      data-testid="panels-dialog-tasks-review-dot"
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--color-destructive)]"
-                    />
-                  )}
                 </span>
               </button>
             );

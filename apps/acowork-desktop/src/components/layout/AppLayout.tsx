@@ -4,12 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 import type { NavView } from "../../lib/types";
 import { TitleBar } from "./TitleBar";
 import { AgentList } from "../agent-list/AgentList";
-import { GroupMembersPanel } from "../chat/GroupMembersPanel";
-import { GroupTasksPanel } from "../chat/GroupTasksPanel";
+import { GroupRightPanel } from "../chat/GroupRightPanel";
 import { MiddleChatPane } from "./MiddleChatPane";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { RightPanel } from "../right-panel/RightPanel";
-import { type GroupPanelTab } from "./GroupRightNavBar";
 import { RightPanelDrawer } from "./RightPanelDrawer";
 import { AgentPanelsDialog } from "../right-panel/AgentPanelsDialog";
 import { useAgentDebugSession } from "../debug/useAgentDebugSession";
@@ -158,10 +156,6 @@ export function AppLayout() {
   // width budget agrees with what is actually mounted.
   const chatGridOpen = useLayoutStore((s) => s.chatGridOpen);
   const setRightPanelCollapsed = useLayoutStore((s) => s.setRightPanelCollapsed);
-  // Which surface the group chat's one right slot holds (members by default,
-  // i.e. exactly what the single tile used to show). Not persisted: it is a
-  // question about the panel, not about the window's geometry.
-  const [groupPanelTab] = useState<GroupPanelTab>("members");
   const pmPanelOpen = useLayoutStore((s) => s.pmPanelOpen);
   const setPmPanelOpen = useLayoutStore((s) => s.setPmPanelOpen);
   const pmActivePane = usePmWorkflowStore((s) => s.activePane);
@@ -203,19 +197,12 @@ export function AppLayout() {
   // nothing" — a narrower bound than the drag path, for the same policy.
   const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
   const activeGroupId = useProjectGroupStore((s) => s.activeGroupId);
-  // A `user_user` pair (the smallest group) renders through GroupChatPanel but
-  // has no members surface to manage — hide the group right-panel / settings
-  // tile for it and keep the 40px rail as an empty placeholder.
-  const activeIsDm = useProjectGroupStore(
-    (s) => s.activeGroupId != null && s.dms.some((d) => d.session_id === s.activeGroupId),
-  );
   // Width the right panel actually occupies in the chat-view row. Mirrors the
-  // render conditions on `<RightPanel>` / `<GroupMembersPanel>` below
-  // (`!rightPanelCollapsed && (selectedAgentId || (activeGroupId &&
-  // !activeIsDm))`) — counting it while it is not mounted would clamp the
+  // render conditions on `<RightPanel>` / `<GroupRightPanel>` below
+  // (`!rightPanelCollapsed && (selectedAgentId || activeGroupId)`) — counting it while it is not mounted would clamp the
   // file pane against ~340px that nothing is using.
   const rightSlotOccupied =
-    !chatGridOpen && (!!selectedAgentId || (!!activeGroupId && !activeIsDm));
+    !chatGridOpen && (!!selectedAgentId || !!activeGroupId);
   const rightPaneWidth = !rightPanelCollapsed && rightSlotOccupied ? rightWidth : 0;
 
   // ── Live window width ────────────────────────────────────────────────
@@ -519,7 +506,7 @@ export function AppLayout() {
   useAgentDebugSession();
   // Middle-panel routing: agent session wins; otherwise an open group / DM
   // chat session takes the pane. An explicit empty state at the bottom
-  // handles "neither". (`activeGroupId` / `activeIsDm` are resolved further
+  // handles "neither". (`activeGroupId` is resolved further
   // up, next to the right-pane width they feed.)
 
   // ── Right-side hover drawer ───────────────────────────────────────────
@@ -536,7 +523,7 @@ export function AppLayout() {
     (currentView === "chat" &&
       rightPanelCollapsed &&
       !chatGridOpen &&
-      (!!selectedAgentId || (!!activeGroupId && !activeIsDm))) ||
+      (!!selectedAgentId || !!activeGroupId)) ||
     (currentView === "projects" && !pmPanelOpen && !pmNoContainerPane) ||
     (currentView === "docs" && !docPanelOpen);
   // The peek belongs to a view AND its subject: peeking the workspace tree of
@@ -600,10 +587,6 @@ export function AppLayout() {
    *  case here and one `onHoverStart` on its tile. */
   const drawerContent = (key: DrawerKey) => {
     switch (key) {
-      case "group_members":
-        return <GroupMembersPanel key={key} width={rightWidth} overlay />;
-      case "group_tasks":
-        return <GroupTasksPanel key={key} width={rightWidth} overlay />;
       case "view_pm":
         return <PmSettingsPanel key={key} width={rightWidth} overlay onClose={() => setPmPanelOpen(true)} />;
       case "view_docs":
@@ -1281,7 +1264,7 @@ export function AppLayout() {
   const titleRightZone =
     (currentView === "chat" &&
       !rightPanelCollapsed &&
-      (!!selectedAgentId || (!!activeGroupId && !activeIsDm))) ||
+      (!!selectedAgentId || !!activeGroupId)) ||
     (currentView === "projects" && pmPanelOpen && !pmNoContainerPane) ||
     // Docs only — Apps home / hosted apps do not own Doc Settings.
     (currentView === "docs" && docPanelOpen)
@@ -1420,12 +1403,8 @@ export function AppLayout() {
                   <RightPanel width={rightWidth} onResizeStart={handleMouseDownRight} activeTab={activeTab} onTabChange={setActiveTab} tabs={PINNED_PANEL_TABS} />
                 )}
 
-                {!rightPanelCollapsed && !chatGridOpen && !selectedAgentId && activeGroupId && !activeIsDm && (
-                  groupPanelTab === "tasks" ? (
-                    <GroupTasksPanel width={rightWidth} onResizeStart={handleMouseDownRight} />
-                  ) : (
-                    <GroupMembersPanel width={rightWidth} onResizeStart={handleMouseDownRight} />
-                  )
+                {!rightPanelCollapsed && !chatGridOpen && !selectedAgentId && activeGroupId && (
+                  <GroupRightPanel width={rightWidth} onResizeStart={handleMouseDownRight} />
                 )}
               </>
             )}
