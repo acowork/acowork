@@ -35,19 +35,21 @@ But today's intent **transport** only goes through the Gateway: the target must 
 | # | Decision point | Conclusion |
 |---|---|---|
 | D1 | Shape | One primary, many secondary: a Bot package may carry 0..N subagents. A subagent definition is a **complete agent directory**, isomorphic to a standalone Bot package — copying a whole package into `subagents/` makes it a subagent. No new format, no manifest dialect |
-| D2 | Location | `{package_dir}/subagents/<name>/` (**inside the package**), never `{work_dir}`. Rationale: package content is a signed deliverable replaced wholesale on upgrade, while `{work_dir}` is the instance writable layer — ADR-124 §1.3 invariant 8 already rejected unsigned deltas for skills (install-time validation looks at the package layer only). The directory name `<name>` is the addressing name (`[a-z0-9_-]{1,32}`, case-folded, duplicate → refused at load) |
+| D2 | Location (dual-source) | **Two definition roots**: predefined = `{package_dir}/subagents/<name>/` (install package, Merge / signed upgrade replaces wholesale); runtime-created = `{parent work_dir}/subagents/<name>/` (`self_evolve`, instance layer, same family as skills/mcp). Same name → **instance overrides package**. Directory name `<name>` is the address (`[a-z0-9_-]{1,32}`, case-folded). Nested `subagents/` inside a child definition is still ignored |
 | D3 | Identity | A subagent has **no** `instance_id`: it registers with neither Gateway nor Node, never appears in `/api/agents`, holds no MQTT identity, opens no HTTP port, and its `triggers` are ignored. Its only address is `subagent:<name>`, valid inside the parent process. ADR-073's three-layer identity is **not** extended |
 | D4 | Unit of runtime | Not "one more struct in a core array" but a **subagent host**: `AgentCore` + its own session space + its own `work_dir`. The host is an **in-process, transport-less** tenant: core, sessions, tools, loop — and **no** HTTP router, MQTT client, chat router or workspace watcher |
-| D5 | Lifecycle | Startup only parses `subagents/*/manifest.toml` into a capability registry (**no** core, **no** provider stack, **no** MCP connection). The host is built on first dispatch; idle reclaim is **D13** (**not** the retired Gateway `idle_timeout_secs`) |
-| D6 | Nesting depth | **Fixed at 1.** A host is injected with `depth = 1` and its `intent_send` rejects `subagent:` targets. A `subagents/` directory inside a subagent directory is ignored (not an error) |
+| D5 | Lifecycle | Startup scans package + instance `subagents/*/manifest.toml` into a capability registry (**no** core; MCP may lazy-start on first host build from the child's config); the host is built on first dispatch; idle reclaim is **D13** |
+| D6 | Nesting depth / intent plane | **Fixed at 1.** Child hosts **do not register** `intent_send` (specialists do not orchestrate and do not intent-talk to other primary agents); only the primary agent may `intent_send` (including `subagent:` and Gateway instances). A `subagents/` directory inside a subagent directory is ignored (not an error) |
 | D7 | Communication | **One tool, two transports**: the primary agent still sees only `intent_send`, with an unchanged parameter shape (`target` / `action` / `params` / `attachments` / `session_config` / `conversation_id`). A `target` starting with `subagent:` routes in-process; everything else takes today's Gateway path unchanged. Inbound reuses `deliver_intent_turn` (`core/acowork-runtime/src/middleware/domain/dispatch/inbound_dispatch.rs:1200`) rather than a second dispatch implementation |
 | D8 | Synchrony | In-process is **synchronous**: the tool call waits for the subagent's turn to finish and returns its last reply as the tool result (default timeout 600s, hard cap; timeout = explicit failed, never an empty result). The Gateway path keeps "delivery confirmed ≠ answered". The tool result must say `delivery: in-process \| gateway` so the primary model can tell them apart |
-| D9 | Permissions | A subagent's effective permissions are child manifest ∩ parent manifest (filesystem / network / shell / intent intersected independently), with a `gate.rs:43`-equivalent check redone in-process. A subagent's default `work_dir` is `{work_dir}/subagents/<name>/` unless the dispatch explicitly asks for the shared workspace |
+| D9 | Permissions / work_dir | Effective permissions = child manifest ∩ parent manifest. Unified `work_dir` = `{parent work_dir}/subagents/<name>/workspace/` (whether the definition came from package or instance); its `config/` mirrors the primary layout (`agent_tools.json` / `agent_mcp.json` / `agent_mcp_tools.json` / `agent_config.json`) |
 | D10 | Capability registration | At startup each subagent's `manifest.capabilities` (`core/acowork-core/src/manifest.rs:1330`: `description` / `skills` / `input_schema` / `output_schema`) is projected into a "available subagents" block of the primary agent's system prompt and into the `intent_send` tool description. Before dispatch, `params` is validated against `input_schema` — closing a gap that exists today (`manifest.capabilities` is only parsed and self-validated; nothing consumes it at runtime). A subagent without capabilities is still addressable but marked `capabilities: []` |
-| D11 | UI merge | "Merge N Bots into one" is a **build-time** Desktop action: it produces a **package** (`subagents/` + primary manifest), signed and published through the existing `dev/common/build-agent.sh`. No new runtime concept: the merged result is an ordinary Bot |
+| D11 | UI merge | Embedding specialists is a **build-time** Desktop action on the Create Agent wizard (optional step after skills): it produces a **package** (`subagents/` + full primary draft), signed and published through the existing `dev/common/build-agent.sh`. No standalone bare-host merge dialog. No new runtime concept: the result is an ordinary Bot |
 | D12 | Desktop runtime UX | A subagent execution session **does not** enter the primary Session tab; the parent exec transcript uses a **lightweight bubble** as the entry; opened child sessions appear on a **secondary capsule strip** bound to the current parent exec session; the child transcript is **read-only**; approval / question cards **pass through to the parent exec session**; the child turn lifecycle must complete (a reply or an explicit failed). Details in §2.1 |
 | D13 | Host reclaim | In-process Runtime policy: keep D5 lazy build; drop core/MCP after idle (default `host_idle_secs=300`), keep `{work_dir}` and on-disk sessions; default `max_live_hosts=3` (LRU). Closing a capsule ≠ killing the host. Details §2.2 |
 | D14 | Interrupt cascade | A parent-turn `UserStop` **cascades** to a running child turn (ADR-044 `CancelHandle`); child → parent never reverse-cascades; timeout shares the terminal shape with a different reason; Stop neither closes capsules nor kills the host. Details §2.3 |
+| D15 | Config subset / Setup | A child is a config subset of the primary: tools / MCP / skills / session+model (own `agent_config.json`) are configurable. **No** memory module or memory tools; Setup UI hides memory / permission / schedule / chat session router when a child is selected. Permissions stay parent∩child manifest, not edited on the child Setup surface |
+| D16 | self_evolve install | `self_evolve` may `install_subagent`: write `{parent work_dir}/subagents/<name>/` (definition, not under `workspace/`); refresh the registry so the instance overrides a same-named package definition. Same safety as skills (no path escape); never writes the package layer |
 
 **D10 injection budget**: at most 20 capabilities per subagent; `description` truncated; over budget marks `truncated: true` (in the spirit of ADR-124's `find` limit) — five subagents must not blow up the system prompt.
 
@@ -75,7 +77,7 @@ Gateway per-agent `idle_timeout_secs` / auto-sleep was retired in Sept 2026. Hos
 | # | Point | Decision |
 |---|---|---|
 | R1 | Lazy build | Keep D5: startup only parses manifests; build the host on the first `subagent:` dispatch |
-| R2 | What reclaim drops | Drop core / MCP / hot session tasks; **keep** `{work_dir}/subagents/<name>/` and on-disk sessions. A later dispatch rebuilds the host and can reopen existing sessions |
+| R2 | What reclaim drops | Drop core / MCP / hot session tasks; **keep** `{parent work_dir}/subagents/<name>/` (instance definition + `workspace/` sessions). A later dispatch rebuilds the host and can reopen existing sessions |
 | R3 | Idle condition | No running turn **and** no open secondary-capsule reference **and** time since last turn end ≥ `host_idle_secs` (default **300**) → reclaimable |
 | R4 | Live cap | At most **`max_live_hosts` (default 3)** live hosts; over the cap, reclaim idle hosts by LRU; if all are busy, wait for the next idle |
 | R5 | Closing a capsule | Closes the view only — **does not** reclaim or kill the host (same as D12 U6) |
@@ -111,46 +113,54 @@ User Stops the parent exec session's current turn
 ## 3. Invariants (MUST / MUST NOT)
 
 1. A subagent **MUST NOT** register with any Gateway or Node registry, and **MUST NOT** hold an `instance_id` or MQTT identity.
-2. Subagent definitions **MUST** live in the signed package; they **MUST NOT** be loaded from `{work_dir}`.
+2. Subagent definitions **MUST** come from the package root `{package_dir}/subagents/<name>/` and/or the instance root `{parent work_dir}/subagents/<name>/`; same name **MUST** let the instance override the package (D2).
 3. The parent **MUST NOT** gain, through a subagent, any permission beyond its own manifest (intersection, D9).
-4. Depth **MUST** be fixed at 1; a subagent's `intent_send` **MUST** structurally reject `subagent:` targets.
-5. A `subagents/` directory inside a subagent directory **MUST** be ignored.
+4. Depth **MUST** be fixed at 1; a child host **MUST NOT** register `intent_send` (only the primary agent may intent-talk to other primary agents or in-package subagents).
+5. A nested `subagents/` directory inside a child definition **MUST** be ignored.
 6. Failures **MUST** be explicit: a manifest that fails to parse → that subagent is not registered, a startup log line, and a visible error row in the panel (**MUST NOT** be skipped silently); a dispatch timeout → failed.
 7. A subagent's secret reads and outbound network **MUST** go through the parent's authorization chain (same vault, same confirmation).
 8. A subagent's sessions **MUST** be separate from the parent's session space: not in the parent's session list, not in its chat sessions, and **not** in the Desktop primary Session tab / `openSessionIds` (D12 U5).
-9. Startup **MUST NOT** build provider stacks or MCP connections for a subagent (D5 lazy build).
+9. Startup **MUST NOT** build a child core; MCP **MAY** lazy-start on first dispatch from the child's `agent_mcp.json`, and REGISTRY keys **MUST** carry the host name.
 10. The user **MUST NOT** send a `user_message` to a child exec session; the child transcript is read-only to the user (D12 U3).
 11. Tool approvals / question cards on a child session **MUST** be answered via the parent exec session (and optional Chat projection); the child surface **MUST NOT** expose a write path (D12 U4).
 12. The secondary capsule strip **MUST** bind to the current parent exec session and **MUST NOT** display across parent hosts (D12 U6).
 13. A child turn **MUST** end with a terminal reply or an explicit failed; an in-process dispatch **MUST NOT** finish as "delivery confirmed only" (D12 U7 / D8).
 14. Host reclaim **MUST** follow D13 (in-process `host_idle_secs` / `max_live_hosts`); it **MUST NOT** depend on the retired Gateway `idle_timeout_secs`. Closing a capsule **MUST NOT** kill the host.
 15. A parent-turn `UserStop` **MUST** cascade to a running child turn; the child **MUST NOT** reverse-cascade Stop to the parent; compaction / Pause **MUST NOT** cascade (D14).
+16. A child host **MUST NOT** register memory tools or attach the memory panel; memory **MUST** belong only to the primary (D15).
+17. Child `work_dir` **MUST** be `{parent work_dir}/subagents/<name>/workspace/` (D9).
+18. `self_evolve install_subagent` **MUST** write only the instance definition directory and **MUST NOT** mutate the package layer (D16).
 
 ## 4. Topology
 
 ```mermaid
 flowchart LR
-  U["User / Chat"] --> P["Primary agent (Runtime process, instance_id, HTTP/MQTT)"]
-  P -->|"intent_send target=another instance"| G["Gateway intent routing (unchanged)"]
-  P -->|"intent_send target=subagent:researcher"| R["In-process routing (reuses deliver_intent_turn)"]
-  R --> S1["Host researcher (AgentCore + sessions + work_dir)"]
-  R --> S2["Host reviewer"]
-  S1 -.->|"rejected: depth=1"| X["subagent:*"]
-  PKG["{package_dir}/subagents/researcher/ (manifest + prompts + skills + assets)"] --> S1
+  U["User / Chat"] --> P["Primary agent Runtime"]
+  P -->|"intent_send other instance"| G["Gateway intent routing"]
+  P -->|"intent_send subagent:researcher"| R["In-process routing"]
+  R --> S1["Host researcher"]
+  S1 --> WD["parent_work_dir/subagents/researcher/workspace/"]
+  S1 -.->|"no intent_send / no memory"| X["cannot orchestrate"]
+  PKG["package_dir/subagents/researcher/"] --> Scan["Registry: instance overrides package"]
+  INST["parent_work_dir/subagents/researcher/ definition"] --> Scan
+  Scan --> S1
 ```
 
 ## 5. Contracts and landing points
 
 | Surface | Landing point | Note |
 |---|---|---|
-| Package format | `{package_dir}/subagents/<name>/` | Same shape as a Bot package; `dev/common/build-agent.sh` packs it as-is (the zip already covers subdirectories) |
-| Loading | `core/acowork-runtime/src/startup/agent_init.rs` | Startup scan → name/parse validation → capability registry; each failure becomes an error row |
-| Core construction | `AgentCore::new` (`agent_core.rs`, `pub(crate)`) | Inputs = subagent manifest + subagent `work_dir` + the parent's shared provider/vault/catalog |
-| Session space | New `SubagentHost { core, sessions, work_dir }` | **Each host owns its own `SessionManager` instance**; the 7924-line single-tenant `SessionManager` is not turned multi-tenant |
-| Dispatch | `middleware/domain/tools/builtin/intent_send.rs` | `subagent:` prefix splits off → build an `IntentEnvelope` → `deliver_intent_turn` |
-| Capability injection | `middleware/domain/package/prompt_builder.rs` | The "available subagents" block and the tool description come from one source, never two |
-| Panel | `GET /agents/{id}/subagents` | name / role / description / capabilities / `origin: package` / load errors |
-| Merge entry | `apps/acowork-desktop` (after CreateWizard) | Produces a package only; no new runtime concept |
+| Package definition | `{package_dir}/subagents/<name>/` | Predefined; Merge / signed upgrade replaces wholesale |
+| Instance definition | `{parent work_dir}/subagents/<name>/` | `self_evolve install_subagent`; same name overrides package |
+| Child work_dir | `{parent work_dir}/subagents/<name>/workspace/` | Unified; `config/` mirrors primary (D9/D15) |
+| Loading | `subagents.rs` + `agent_init.rs` | Dual-root scan; instance overrides package; `origin: package \| instance` |
+| Core construction | `SubagentHostManager::ensure_host` | Child manifest + child workspace + parent provider; no intent_send / memory |
+| Session space | `SubagentHost { core, sessions, work_dir }` | One `SessionManager` per host |
+| Dispatch | `intent_send.rs` | `subagent:` → in-process sync |
+| Panel | `GET /agents/{id}/subagents` | Includes `origin`; Setup may R/W child `workspace/config` by name |
+| Setup UI | Desktop Agent Setup | Top Primary/subagent dropdown; child hides memory/permission/schedule/chatRouter (D15) |
+| self_evolve | `self_evolve.rs` | `install_subagent` → instance definition (D16) |
+| Merge entry | `apps/acowork-desktop` Create wizard (specialists step) | Still produces a package only |
 | Parent bubble | Parent exec transcript (Desktop) | Lightweight bubble: subagent name + latest assistant summary + `session_state`; click opens the read-only child view (D12 U1/U2) |
 | Secondary capsule strip | Below `SessionTabBar` (Desktop) | Only opened child sessions under the current parent exec session; switchable/closable; not in `openSessionIds` (D12 U5/U6) |
 | Read-only child view | Desktop (reuse transcript rendering, no composer) | No user insert; approval cards are not answered here (D12 U3/U4) |
@@ -174,7 +184,8 @@ flowchart LR
 | Alternative | Why rejected |
 |---|---|
 | A separate Runtime process per subagent + synchronous intent | Zero refactoring, but N processes each carrying the HTTP/MQTT/provider stack resident; a subagent would need an `instance_id`, an install, registration and a permission gate — in the user's eyes "a subagent" degenerates into "one more installed Bot" |
-| Subagents under `{work_dir}/subagents/` | Unsigned deltas: upgrade, audit and reproducibility all break (the same class of problem as ADR-124 §1.3 invariant 8) |
+| Package-only definitions, no instance layer | Blocks `self_evolve` and the skills/mcp-family runtime create path; replaced by dual-source + instance-overrides-package (D2/D16) |
+| Child work_dir = the definition directory itself | Breaks the primary's definition / workspace split; fixed as `…/subagents/<name>/workspace/` (D9) |
 | A dedicated `spawn_subagent` tool with a task state machine | Directly contradicts Design 27's "intent is not a task state machine"; the primary agent would have to learn two mental models |
 | Registering subagents as instances and routing through the Gateway | Extends three registries (the exact class of problem in ADR-073 §2.2) plus a mailbox and a permission gate, for parent–child pairs that never need cross-machine reachability |
 | Turning `SessionManager` / the HTTP server multi-tenant | ~17k lines of hot-path refactoring whose only payoff is port and I/O reuse — and a subagent has no transport surface to reuse |
@@ -191,23 +202,27 @@ flowchart LR
 - **P2**: in-process dispatch (synchronous `intent_send`) + lazy host build/reclaim (D13) + interrupt cascade (D14) + permission intersection + per-host bucketing + complete lifecycle (D12 U7).
 - **P3**: `GET /agents/{id}/subagents` + Desktop runtime UX (lightweight bubble + secondary capsule strip + read-only child view + auth pass-through, D12) + the Desktop merge entry (D11).
 - **Switch**: primary manifest `[subagents] enabled` (default **false**); optional `host_idle_secs` / `max_live_hosts` (defaults 300 / 3). Rollback = flip `enabled` off: `subagents/` is ignored and behaviour equals today.
-- **Upgrade**: `subagents/` is replaced wholesale with the package (like `skills/`); data under `{work_dir}/subagents/<name>/` is preserved (ADR-111's workspace-retention semantics).
+- **Upgrade**: package-layer `subagents/` is replaced wholesale; `{parent work_dir}/subagents/<name>/` (instance definition + `workspace/`) is kept; a same-named instance definition continues to override the new package (D2).
 
 **Falsifiable acceptance**:
 
 1. After loading a merged package, `/api/agents` gains no new entry (D3).
 2. The primary context shows the "available subagents" block; one `intent_send(target="subagent:x")` returns the subagent's reply inside the **same** tool call (D7/D8/D12 U7).
 3. A subagent requesting a path the parent may not read → refused (D9).
-4. A subagent calling `intent_send(target="subagent:y")` → refused (D6).
-5. After a package upgrade the subagent definition is replaced wholesale while `{work_dir}/subagents/x/` data survives (D2).
-6. A package without `subagents/` shows zero change across the full regression suite.
+4. A child host's tool table has neither `intent_send` nor memory tools (D6/D15).
+5. After a package upgrade the package definition is replaced; `workspace/` and instance definitions survive; same-named instance overrides package (D2).
+6. A package with no dual-source `subagents/` shows zero change across the full regression suite.
 7. A child exec session does not appear in the primary Session tab / `openSessionIds`; the secondary capsules rebind only with the current parent exec session (D12 U5/U6).
 8. The parent bubble shows only the latest assistant summary + live status; the child view has no composer / no user insert (D12 U1/U3).
 9. While the child awaits authorization, answering on the parent exec session (or Chat projection) forwards the decision; the child surface has no approve write path (D12 U4).
 10. An idle host beyond `host_idle_secs` with no capsule reference is reclaimed and ΔRSS falls; a later dispatch rebuilds it (D13).
 11. Stopping the parent while waiting on a child → child aborted + parent tool `failed(parent_interrupted)`; child failure does not Stop the parent; a Stop after the child has replied does not rewrite that reply (D14).
+12. `self_evolve install_subagent` writing the instance layer yields catalog `origin=instance` and can override a same-named package definition (D16).
+13. Child `work_dir` ends with `/subagents/<name>/workspace`; it can seed its own `agent_config.json` and kin (D9/D15).
+14. Setup with a child selected hides memory / permission / schedule / chatRouter (D15).
 
 ## 8. Closed open items
 
 - **Resident memory**: mechanism is D13; P0 only calibrates the default numbers (R7), it does not change the shape.
 - **Parent interrupt ↔ child turn**: settled as the D14 cascade contract.
+- **Dual-source definitions / unified work_dir / instance overrides package**: settled as D2/D9/D15/D16.

@@ -35,19 +35,21 @@
 | # | 决策点 | 结论 |
 |---|---|---|
 | D1 | 形态 | 一主多从：一个 Bot 包内可有 0..N 个子 agent。子 agent 定义 = **完整 agent 目录**，与独立 Bot 包内容同构，整包拷进 `subagents/` 即成为子 agent。无新格式、无 manifest 方言 |
-| D2 | 存放位置 | `{package_dir}/subagents/<name>/`（**包内**），不进 `{work_dir}`。理由：包内容是可验签交付物、随升级整体替换；`{work_dir}` 是实例可写层——ADR-124 §1.3 不变量 8 已为 skill 拒绝过未签名增量加入 → `skills/` 安装期校验只看包层。目录名 `<name>` 即寻址名（`[a-z0-9_-]{1,32}`，大小写归一，重名 → 装载拒绝） |
+| D2 | 存放位置（双源） | **定义双源**：预定义 = `{package_dir}/subagents/<name>/`（安装包，Merge/验签升级整体替换）；运行时自创 = `{父 work_dir}/subagents/<name>/`（`self_evolve`，实例层，同 skills/mcp）。同名 **实例覆盖包**。目录名 `<name>` = 寻址名（`[a-z0-9_-]{1,32}`，大小写归一）。子定义目录内的嵌套 `subagents/` 仍忽略 |
 | D3 | 身份 | 子 agent **没有** `instance_id`：不注册 Gateway / Node，不出现在 `/api/agents`，不占 MQTT 身份，无 HTTP 端口，`triggers` 被忽略。唯一寻址 = `subagent:<name>`，仅在父进程内有效。ADR-073 三层身份**不扩张** |
 | D4 | 运行时单位 | 不是「核心数组里多一个结构体」，而是 **子 agent 宿主**：`AgentCore` + 自己的会话空间 + 自己的 `work_dir`。宿主是**进程内、无传输面**的租户：有 core / 会话 / 工具 / 循环，**没有** HTTP router、MQTT client、chat router、workspace watcher |
-| D5 | 生命周期 | 启动期只解析 `subagents/*/manifest.toml` 得能力注册表（**不**建 core、不建 provider 栈、不连 MCP）；首次派活才建宿主；空闲回收见 **D13**（**不**复用已退役的 Gateway `idle_timeout_secs`） |
-| D6 | 嵌套深度 | **固定 1**。宿主注入 `depth = 1`，其 `intent_send` 拒绝 `subagent:` 目标；装载时忽略子目录里的 `subagents/`（不是错误） |
+| D5 | 生命周期 | 启动期扫描包层 + 实例层 `subagents/*/manifest.toml` 得能力注册表（**不**建 core；MCP 在首次派活建宿主时按子配置懒启）；首次派活才建宿主；空闲回收见 **D13** |
+| D6 | 嵌套深度 / intent 面 | **固定 1**。子宿主 **不注册** `intent_send`（专家不做编排、也不和其他主 agent 发 intent）；只有主 agent 可 `intent_send`（含 `subagent:` 与 Gateway 实例）。装载时忽略子目录里的 `subagents/`（不是错误） |
 | D7 | 通信 | **一个工具、两种传输**：主 agent 只见 `intent_send`，参数形状不变（`target` / `action` / `params` / `attachments` / `session_config` / `conversation_id`）。`target` 以 `subagent:` 开头 → 进程内路由；其余 → 今天的 Gateway 路径不变。入站复用 `deliver_intent_turn`（`core/acowork-runtime/src/middleware/domain/dispatch/inbound_dispatch.rs:1200`），不新写一份派发 |
 | D8 | 同步性 | 进程内**同步**：工具调用等子 agent 本轮结束，返回其最后一条答复作为 tool result（超时默认 600s、硬上限、超时 = 明确 failed，不是空结果）。Gateway 路径保持「投递确认 ≠ 回复」。工具结果须标 `delivery: in-process \| gateway`，让主模型分得清 |
-| D9 | 权限 | 子 agent 有效权限 = 子 manifest ∩ 父 manifest（filesystem / network / shell / intent 各自取交集），进程内重做与 `gate.rs:43` 同款检查。子 agent 默认 `work_dir` = `{work_dir}/subagents/<name>/`，除非派活时显式请求共享工作区 |
+| D9 | 权限 / work_dir | 有效权限 = 子 manifest ∩ 父 manifest。统一 `work_dir` = `{父 work_dir}/subagents/<name>/workspace/`（无论定义来自包还是实例）；其下 `config/` 照搬主 agent 布局（`agent_tools.json` / `agent_mcp.json` / `agent_mcp_tools.json` / `agent_config.json`） |
 | D10 | 能力注册 | 启动时把各子 agent 的 `manifest.capabilities`（`core/acowork-core/src/manifest.rs:1330`：`description` / `skills` / `input_schema` / `output_schema`）投影进主 agent 系统提示的一段「可用子 agent」清单，并写入 `intent_send` 的工具描述。**派发前**用 `input_schema` 校验 `params` —— 补上今天缺的一环（`manifest.capabilities` 目前只被解析与自校验，运行期没有消费者）。未声明 capabilities 的子 agent 仍可寻址，但标注 `capabilities: []` |
-| D11 | UI 合并 | 「把 N 个 Bot 合成一个」是 Desktop 的**构建期**动作：产出**包**（`subagents/` + 主 manifest），签名与发布走既有 `dev/common/build-agent.sh`。运行态不新增概念：合并结果就是一个普通 Bot |
+| D11 | UI 合并 | 嵌入专家包是 Desktop Create Agent 向导的**构建期**可选步骤（skills 之后）：产出**包**（`subagents/` + 完整主 agent draft），签名与发布走既有 `dev/common/build-agent.sh`。不再保留「空宿主 + 只勾专家」的独立合并对话框。运行态不新增概念：结果就是一个普通 Bot |
 | D12 | Desktop 运行态 UX | 子执行 session **不进**主 Session tab；主执行 transcript 用**轻量气泡**入口；已打开的子 session 以**二级胶囊条**展示（绑定当前父执行 session）；子 transcript **只读**；授权/提问卡**透传到父执行 session**；子轮次生命周期必须完整（有答复或显式 failed）。细则见下方 §2.1 |
 | D13 | 宿主回收 | Runtime 进程内策略：懒建保持 D5；空闲卸 core/MCP（默认 `host_idle_secs=300`），保留 `{work_dir}` 与会话落盘；同时存活宿主默认 `max_live_hosts=3`（LRU）。关胶囊 ≠ 杀宿主。细则 §2.2 |
 | D14 | Interrupt 级联 | 父 turn 的 `UserStop` **级联**到在跑的子 turn（ADR-044 `CancelHandle`）；子 → 父不反级联；超时同终态形状、不同 reason；Stop 不关胶囊、不杀宿主。细则 §2.3 |
+| D15 | 配置子集 / Setup | 子 = 主的配置子集：可配 tools / MCP / skills / session+model（独立 `agent_config.json`）。**无** memory 模块与 memory 工具；Setup UI 选子时隐藏 memory / permission / schedule / chat session router。权限仍由父∩子 manifest 决定，不在子 Setup 改 |
+| D16 | self_evolve 装子 | `self_evolve` 可 `install_subagent`：写入 `{父 work_dir}/subagents/<name>/`（定义，不含 `workspace/`）；刷新注册表后实例覆盖同名包定义。安全边界同 skills（禁路径逃逸）；不写包层 |
 
 **D10 的注入额度**：每个子 agent ≤ 20 条 capability；`description` 截断；总量超限时标 `truncated: true`（与 ADR-124 `find` 的限额精神一致）——不能让 5 个子 agent 撑爆 system prompt。
 
@@ -75,7 +77,7 @@ Gateway 的 per-agent `idle_timeout_secs` / auto-sleep 已于 2026-09 退役；�
 | # | 点 | 决策 |
 |---|---|---|
 | R1 | 懒建 | 保持 D5：启动只解析 manifest；首次 `subagent:` 才建宿主 |
-| R2 | 回收卸什么 | 卸 core / MCP / 热会话任务；**保留** `{work_dir}/subagents/<name>/` 与会话落盘。再次派活可重建宿主并打开既有会话 |
+| R2 | 回收卸什么 | 卸 core / MCP / 热会话任务；**保留** `{父 work_dir}/subagents/<name>/`（实例定义 + `workspace/` 会话落盘）。再次派活可重建宿主并打开既有会话 |
 | R3 | 空闲条件 | 无在跑 turn **且** 无打开二级胶囊引用 **且** 距上次 turn 结束 ≥ `host_idle_secs`（默认 **300**）→ 可回收 |
 | R4 | 存活上限 | 同时存活宿主默认 **≤ `max_live_hosts`（3）**；超出对满足 R3 的宿主按 LRU 回收；若皆忙则等下一次空闲 |
 | R5 | 关胶囊 | 只关视图，**不**触发回收、**不**杀宿主（与 D12 U6 一致） |
@@ -111,20 +113,23 @@ Stop 是请求级 `CancelHandle`（ADR-044）：只取消当前 turn，不杀 se
 ## 3. 不变量（MUST / MUST NOT）
 
 1. 子 agent **MUST NOT** 注册任何 Gateway / Node registry，**MUST NOT** 拥有 `instance_id` 或 MQTT 身份。
-2. 子 agent 定义 **MUST** 在签名包内；**MUST NOT** 从 `{work_dir}` 装载。
+2. 子 agent 定义 **MUST** 来自包层 `{package_dir}/subagents/<name>/` 和/或实例层 `{父 work_dir}/subagents/<name>/`；同名 **MUST** 实例覆盖包（D2）。
 3. 父 **MUST NOT** 经由子 agent 获得超出自身 manifest 的权限（交集，D9）。
-4. 深度 **MUST** 固定 1；子 agent 的 `intent_send` 对 `subagent:` 目标 **MUST** 结构化拒绝。
-5. 子目录中的 `subagents/` **MUST** 被忽略。
+4. 深度 **MUST** 固定 1；子宿主 **MUST NOT** 注册 `intent_send`（仅主 agent 可与其他主 agent / 包内子 agent 发 intent）。
+5. 子定义目录内的嵌套 `subagents/` **MUST** 被忽略。
 6. 失败 **MUST** 显式：manifest 解析失败 → 该子 agent 不注册 + 启动日志 + 面板可见错误项（**MUST NOT** 静默跳过）；派发超时 → failed。
 7. 子 agent 的密钥读取与出站网络 **MUST** 走父的同一条授权链（同一 vault、同一授权确认）。
 8. 子 agent 会话 **MUST** 与父的会话空间分离：不进父 session 列表、不进父 chat session、**不进** Desktop 主 Session tab / `openSessionIds`（D12 U5）。
-9. 启动期 **MUST NOT** 为子 agent 建 provider 栈 / MCP 连接（D5 懒建）。
+9. 启动期 **MUST NOT** 为子 agent 建 core；MCP **MAY** 在首次派活时按子 `agent_mcp.json` 懒启，REGISTRY key **MUST** 含宿主名。
 10. 用户 **MUST NOT** 向子执行 session 发送 `user_message`；子 transcript 对用户只读（D12 U3）。
 11. 子 session 的工具审批 / 提问卡 **MUST** 经父执行 session（及可选 Chat 投影）透传作答，**MUST NOT** 在子面提供写入口（D12 U4）。
 12. 二级胶囊条 **MUST** 绑定当前父执行 session，**MUST NOT** 跨父宿主显示（D12 U6）。
 13. 子轮次 **MUST** 有终态答复或显式 failed；进程内派发 **MUST NOT** 以「仅投递成功」结束（D12 U7 / D8）。
 14. 宿主回收 **MUST** 走 D13（进程内 `host_idle_secs` / `max_live_hosts`）；**MUST NOT** 依赖已退役的 Gateway `idle_timeout_secs`。关胶囊 **MUST NOT** 杀宿主。
 15. 父 turn 的 `UserStop` **MUST** 级联到在跑的子 turn；子 **MUST NOT** 反级联 Stop 父；compaction / Pause **MUST NOT** 级联（D14）。
+16. 子宿主 **MUST NOT** 注册 memory 工具 / 接入 memory 面板；memory **MUST** 仅属主 agent（D15）。
+17. 子 `work_dir` **MUST** 为 `{父 work_dir}/subagents/<name>/workspace/`（D9）。
+18. `self_evolve install_subagent` **MUST** 只写实例层定义目录，**MUST NOT** 改包层（D16）。
 
 ## 4. 拓扑
 
@@ -132,24 +137,29 @@ Stop 是请求级 `CancelHandle`（ADR-044）：只取消当前 turn，不杀 se
 flowchart LR
   U["用户 / Chat"] --> P["主 agent（Runtime 进程，instance_id，HTTP/MQTT）"]
   P -->|"intent_send target=其他实例"| G["Gateway intent 路由（现状不变）"]
-  P -->|"intent_send target=subagent:researcher"| R["进程内路由（复用 deliver_intent_turn）"]
-  R --> S1["宿主 researcher（AgentCore + 会话 + work_dir）"]
-  R --> S2["宿主 reviewer"]
-  S1 -.->|"禁止：depth=1"| X["subagent:*"]
-  PKG["{package_dir}/subagents/researcher/（manifest + prompts + skills + assets）"] --> S1
+  P -->|"intent_send target=subagent:researcher"| R["进程内路由"]
+  R --> S1["宿主 researcher"]
+  S1 --> WD["父 work_dir/subagents/researcher/workspace/"]
+  S1 -.->|"无 intent_send / 无 memory"| X["不可编排"]
+  PKG["package_dir/subagents/researcher/"] --> Scan["注册表：实例覆盖包"]
+  INST["父 work_dir/subagents/researcher/ 定义"] --> Scan
+  Scan --> S1
 ```
 
 ## 5. 契约与落点
 
 | 面向 | 落点 | 说明 |
 |---|---|---|
-| 包格式 | `{package_dir}/subagents/<name>/` | 与 Bot 包同构；`dev/common/build-agent.sh` 原样打包（zip 已含子目录） |
-| 装载 | `core/acowork-runtime/src/startup/agent_init.rs` | 启动期扫描 → 名字/解析校验 → 能力注册表；单条失败进错误清单 |
-| core 构造 | `AgentCore::new`（`agent_core.rs`，`pub(crate)`） | 输入 = 子 manifest + 子 `work_dir` + 共享 provider/vault/catalog（父的） |
-| 会话空间 | 新增 `SubagentHost { core, sessions, work_dir }` | **每个宿主持有自己的 `SessionManager` 实例**，不把 7924 行的单租户 `SessionManager` 改造成多租户 |
-| 派发 | `middleware/domain/tools/builtin/intent_send.rs` | `subagent:` 前缀分流 → 构造 `IntentEnvelope` → `deliver_intent_turn` |
-| 能力注入 | `middleware/domain/package/prompt_builder.rs` | 「可用子 agent」段与工具描述同源，避免两处真理 |
-| 面板 | `GET /agents/{id}/subagents` | name / role / description / capabilities / `origin: package` / 装载错误 |
+| 包定义 | `{package_dir}/subagents/<name>/` | 预定义；Merge / 验签升级整体替换 |
+| 实例定义 | `{父 work_dir}/subagents/<name>/` | `self_evolve install_subagent`；同名覆盖包 |
+| 子 work_dir | `{父 work_dir}/subagents/<name>/workspace/` | 统一；`config/` 照搬主布局（D9/D15） |
+| 装载 | `subagents.rs` + `agent_init.rs` | 双根扫描；实例覆盖包；`origin: package \| instance` |
+| core 构造 | `SubagentHostManager::ensure_host` | 子 manifest + 子 workspace + 父 provider；无 intent_send / memory |
+| 会话空间 | `SubagentHost { core, sessions, work_dir }` | 每宿主独立 `SessionManager` |
+| 派发 | `intent_send.rs` | `subagent:` → 进程内同步 |
+| 面板 | `GET /agents/{id}/subagents` | 含 `origin`；Setup 可按名读写子 `workspace/config` |
+| Setup UI | Desktop Agent Setup | 顶栏主/子下拉；子隐藏 memory/permission/schedule/chatRouter（D15） |
+| self_evolve | `self_evolve.rs` | `install_subagent` → 实例层定义（D16） |
 | 合并入口 | `apps/acowork-desktop`（CreateWizard 之后） | 只产包；不引入运行态新概念 |
 | 主气泡 | 父执行 transcript（Desktop） | 轻量气泡：子名 + 最新 assistant 摘要 + `session_state`；点击打开只读子视图（D12 U1/U2） |
 | 二级胶囊条 | `SessionTabBar` 下方（Desktop） | 仅当前父执行 session 下已打开的子 session；可切换可关闭；不进 `openSessionIds`（D12 U5/U6） |
@@ -174,7 +184,8 @@ flowchart LR
 | 方案 | 否决理由 |
 |---|---|
 | 子 agent 独立 Runtime 进程 + 同步 intent | 零重构，但 N 个进程各带 HTTP/MQTT/provider 栈的常驻内存；子 agent 需要 `instance_id`、装包、注册、权限门——用户眼里的「子 agent」会退化成「又装了一个 Bot」 |
-| 子 agent 放 `{work_dir}/subagents/` | 未签名增量：升级/审计/复现都无解（ADR-124 §1.3 不变量 8 的同类问题） |
+| 仅允许包层定义、禁止实例层 | 堵死 `self_evolve` 与 skills/mcp 同族的运行时自创；改为双源 + 实例覆盖包（D2/D16） |
+| 子 work_dir = 定义目录本身 | 与主 agent「定义 / workspace」分层不一致；定为 `…/subagents/<name>/workspace/`（D9） |
 | 新造 `spawn_subagent` 专属工具 + 任务状态机 | 与设计 27「intent 不做任务状态机」直接矛盾；主 agent 要学两套心智模型 |
 | 子 agent 也注册成实例走 Gateway | 需要扩张 3 处 registry（ADR-073 §2.2 的同一类问题）+ mailbox + 权限门，而为进程内父子并不需要跨机可达 |
 | 把 `SessionManager` / HTTP server 改造成多租户 | 约 1.7 万行热路径重构，收益仅是端口/I/O 复用——而子 agent 本身没有传输面需要复用 |
@@ -191,23 +202,27 @@ flowchart LR
 - **P2**：进程内派发（同步 `intent_send`）+ 宿主懒建/回收（D13）+ Interrupt 级联（D14）+ 权限交集 + 按宿主分桶 + 生命周期完整（D12 U7）。
 - **P3**：`GET /agents/{id}/subagents` + Desktop 运行态（轻量气泡 + 二级胶囊条 + 只读子视图 + 授权透传，D12）+ Desktop 合并入口（D11）。
 - **开关**：主 manifest `[subagents] enabled`（默认 **false**）；可选 `host_idle_secs` / `max_live_hosts`（缺省 300 / 3）。回滚 = 关 `enabled`：`subagents/` 被忽略，行为等同今天。
-- **升级**：`subagents/` 随包整体替换（同 `skills/`）；`{work_dir}/subagents/<name>/` 下的实例数据保留（ADR-111 的 workspace 保留语义）。
+- **升级**：包层 `subagents/` 随包整体替换；`{父 work_dir}/subagents/<name>/`（实例定义 + `workspace/`）保留；同名实例定义继续覆盖新包（D2）。
 
 **可证伪验收**：
 
 1. 装载合并包后 `/api/agents` 无新增条目（D3）。
 2. 主上下文出现「可用子 agent」段；一次 `intent_send(target="subagent:x")` 在**同一** tool call 内返回子答复（D7/D8/D12 U7）。
 3. 子 agent 请求父无权限的路径 → 拒（D9）。
-4. 子 agent 调 `intent_send(target="subagent:y")` → 拒（D6）。
-5. 包升级后子 agent 定义被整体替换，`{work_dir}/subagents/x/` 的数据仍在（D2）。
-6. 无 `subagents/` 的包，全量回归零变化。
+4. 子宿主工具表无 `intent_send`、无 memory 工具（D6/D15）。
+5. 包升级后包层定义被替换；`workspace/` 与实例层定义仍在；同名实例覆盖包（D2）。
+6. 无双源 `subagents/` 的包，全量回归零变化。
 7. 子执行 session 不出现在主 Session tab / `openSessionIds`；二级胶囊仅随当前父执行 session 切换（D12 U5/U6）。
 8. 主气泡仅含最新 assistant 摘要 + 实时状态；子视图无 composer / 无用户插入（D12 U1/U3）。
 9. 子面待授权时，用户在父执行 session（或 Chat 投影）作答即可下传；子面无批准写入口（D12 U4）。
 10. 空闲宿主超 `host_idle_secs` 且无胶囊引用后被回收，ΔRSS 回落；再次派活可重建（D13）。
 11. Stop 父在等子时 → 子 aborted + 父 tool `failed(parent_interrupted)`；子失败不 Stop 父；子已 reply 后的 Stop 不改写该 reply（D14）。
+12. `self_evolve install_subagent` 写入实例层后 catalog `origin=instance`，并可覆盖同名包定义（D16）。
+13. 子 `work_dir` 路径以 `/subagents/<name>/workspace` 结尾；其下可独立播种 `agent_config.json` 等（D9/D15）。
+14. Setup 选子 agent 时隐藏 memory / permission / schedule / chatRouter（D15）。
 
 ## 8. 已关闭的未定项
 
 - **常驻内存**：机制定为 D13；P0 只校准默认数字（R7），不改形状。
 - **父 interrupt ↔ 子轮次**：定为 D14 级联契约。
+- **定义双源 / work_dir 统一 / 实例覆盖包**：定为 D2/D9/D15/D16。
