@@ -39,12 +39,28 @@ use acowork_gateway::mqtt::enrollment::{
     TokenValidation,
 };
 use acowork_gateway::mqtt::node_registry::{local_node_id, new_shared_registry};
-use acowork_gateway::mqtt::{start_broker_with_auth, BrokerAuth};
+use acowork_gateway::mqtt::{start_broker_with_auth, BrokerAuth, MqttBrokerHandle};
 
 #[path = "support/proc.rs"]
 mod proc;
 
 use proc::Grouped;
+
+/// Start a broker and return it only once it actually answers an MQTT CONNECT.
+///
+/// `start_broker` returns as soon as its supervisor thread is spawned; rumqttd
+/// binds the listening socket a moment later. A client that connects inside
+/// that window dies on `Connection refused` — which `wait_for_topic` reports
+/// as "the event never arrived" and the auth positive control reports as "a
+/// valid enrollment token was rejected". A developer machine wins that race
+/// almost always; on a loaded CI runner this file lost it in four of six tests.
+async fn broker_ready(handle: MqttBrokerHandle) -> MqttBrokerHandle {
+    assert!(
+        handle.wait_listening(Duration::from_secs(30)).await,
+        "broker did not start listening"
+    );
+    handle
+}
 
 const NODE_ID: &str = "verify-node";
 const TEST_PORT: u16 = 18990;
@@ -166,8 +182,10 @@ async fn node_binary_speaks_the_control_plane_contract() {
     };
 
     // Broker on an isolated port (the real Gateway owns 19875).
-    let broker_handle =
-        acowork_gateway::mqtt::start_broker("127.0.0.1", TEST_PORT).expect("broker starts");
+    let broker_handle = broker_ready(
+        acowork_gateway::mqtt::start_broker("127.0.0.1", TEST_PORT).expect("broker starts"),
+    )
+    .await;
 
     // Fresh node home so identity is minted for this run.
     let home = tempfile::tempdir().unwrap();
@@ -395,8 +413,11 @@ async fn node_enrolls_and_reconnects_with_node_token_under_auth() {
         publisher_token: PUBLISHER_TOKEN.to_string(),
         http_token: Some("e2e-http-token".to_string()),
     };
-    let broker_handle = start_broker_with_auth("127.0.0.1", AUTH_TEST_PORT, Some(auth), None)
-        .expect("auth broker starts");
+    let broker_handle = broker_ready(
+        start_broker_with_auth("127.0.0.1", AUTH_TEST_PORT, Some(auth), None)
+            .expect("auth broker starts"),
+    )
+    .await;
 
     // The collector impersonates the Gateway publisher — the only
     // credential an observer can use on an auth-enabled broker.
@@ -719,8 +740,10 @@ async fn node_control_rejects_invalid_instance_id_before_spawn() {
         return;
     };
 
-    let broker_handle =
-        acowork_gateway::mqtt::start_broker("127.0.0.1", GATE_TEST_PORT).expect("broker starts");
+    let broker_handle = broker_ready(
+        acowork_gateway::mqtt::start_broker("127.0.0.1", GATE_TEST_PORT).expect("broker starts"),
+    )
+    .await;
 
     let home = tempfile::tempdir().unwrap();
     let node_home = home.path().join("node-home");
@@ -904,8 +927,11 @@ async fn auth_broker_rejects_uncredentialed_node_connects() {
         publisher_token: PUBLISHER_TOKEN.to_string(),
         http_token: Some("e2e-http-token".to_string()),
     };
-    let broker_handle = start_broker_with_auth("127.0.0.1", AUTH_REJECT_PORT, Some(auth), None)
-        .expect("auth broker starts");
+    let broker_handle = broker_ready(
+        start_broker_with_auth("127.0.0.1", AUTH_REJECT_PORT, Some(auth), None)
+            .expect("auth broker starts"),
+    )
+    .await;
 
     // Missing credential.
     assert!(
@@ -960,8 +986,10 @@ async fn node_rename_updates_display_name_without_touching_uuid() {
         return;
     };
 
-    let broker_handle =
-        acowork_gateway::mqtt::start_broker("127.0.0.1", RENAME_TEST_PORT).expect("broker starts");
+    let broker_handle = broker_ready(
+        acowork_gateway::mqtt::start_broker("127.0.0.1", RENAME_TEST_PORT).expect("broker starts"),
+    )
+    .await;
 
     let home = tempfile::tempdir().unwrap();
     let node_home = home.path().join("node-home");
@@ -1094,8 +1122,11 @@ async fn spawn_marker_does_not_change_node_protocol_behaviour() {
         return;
     };
 
-    let broker_handle = acowork_gateway::mqtt::start_broker("127.0.0.1", SPAWN_MARKER_TEST_PORT)
-        .expect("broker starts");
+    let broker_handle = broker_ready(
+        acowork_gateway::mqtt::start_broker("127.0.0.1", SPAWN_MARKER_TEST_PORT)
+            .expect("broker starts"),
+    )
+    .await;
 
     let home = tempfile::tempdir().unwrap();
     let node_home = home.path().join("node-home");

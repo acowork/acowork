@@ -41,7 +41,14 @@ pub(crate) fn locate(name: &str) -> PathBuf {
         .to_path_buf();
     loop {
         let candidate = dir.join(&exe_name);
-        if candidate.exists() {
+        // `is_file`, not `exists`: Cargo keeps a **directory** per package
+        // under `target/<profile>/build/<package>/`, so an ancestor walk that
+        // only asks "does this path exist" can answer with the build-script
+        // directory `build/acowork-doc` and hand a directory to `spawn`
+        // (EACCES `Permission denied`). That is the CI-only shape: the test
+        // executable lives under `build/<package>/<metadata>/out/`, three
+        // levels deeper than the `deps/` layout a developer directory has.
+        if candidate.is_file() {
             return candidate;
         }
         // Stop at `target/`: above it there is nothing Cargo built for us, and

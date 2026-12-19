@@ -511,10 +511,31 @@ fn fake_provider_server(
                     Ok(n) => raw.extend_from_slice(&buf[..n]),
                 }
             }
-            hits.fetch_add(1, Ordering::SeqCst);
             let is_models = head.starts_with("GET ") && head.contains("/models");
+            let body_text = String::from_utf8_lossy(&raw[body_start.min(raw.len())..]).into_owned();
+            // Only the router's own completions draw from the script. Two other
+            // callers hit this provider concurrently — the background
+            // session-title call (`loop_.rs`) and the exec session's real agent
+            // turn — and either would otherwise steal the next script entry
+            // depending on who wins the race. Both get a plain stop instead.
+            let is_router = !is_models && body_text.contains("exec_session_route_confirm");
+            if is_router {
+                hits.fetch_add(1, Ordering::SeqCst);
+            }
             let resp_body = if is_models {
                 serde_json::json!({ "data": [{ "id": "e2e-chat" }] }).to_string()
+            } else if !is_router {
+                serde_json::json!({
+                    "id": "e2e", "object": "chat.completion", "created": 0,
+                    "model": "e2e-chat",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "e2e title" },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7 }
+                })
+                .to_string()
             } else {
                 // The queue is drained back-to-front, so the script is
                 // stored reversed.
@@ -660,6 +681,30 @@ runtime_version = "0.1.0"
         .grouped().spawn()
         .expect("spawn acowork-runtime"));
 
+    // The fake node's retained `AgentStatus` calls the instance `online` the
+    // moment it lands, so the Gateway already treats it as deliverable and
+    // publishes the Intent straight away — but a freshly spawned Runtime has
+    // not subscribed its control filter yet, and a non-retained publish to a
+    // topic nobody is listening on is a silent drop (ADR-085's cold-start
+    // race). Gate on the Runtime's own `sessions_ready` stamp: the same field
+    // the Desktop waits for before a chat can begin.
+    wait_for(
+        "the Runtime to report sessions_ready",
+        Duration::from_secs(60),
+        || {
+            let (code, _, raw) = http_get_auth(http, "/api/agents", &token);
+            code == 200
+                && json_parse_bytes(&raw)
+                    .as_array()
+                    .is_some_and(|list| {
+                        list.iter().any(|a| {
+                            a["instance_id"].as_str() == Some(instance.as_str())
+                                && a["lifecycle"].as_str() == Some("sessions_ready")
+                        })
+                    })
+        },
+    );
+
     let pair = default_pair(http, &token, &instance);
     let sid = pair["session_id"].as_str().expect("session_id").to_string();
 
@@ -712,28 +757,42 @@ runtime_version = "0.1.0"
 
     // The card row, written by the router's own `emit_session_choice`: it
     // must thread under m2 and name the session the create turn opened.
-    let mut asked = String::new();
     let exec_for_assert = exec.clone();
-    wait_for("the router's card row", Duration::from_secs(120), || {
+    // Hand-rolled rather than `wait_for` so a timeout carries the two facts a
+    // reviewer needs: the rows that did arrive, and the router's own decisions.
+    let card_deadline = Instant::now() + Duration::from_secs(120);
+    let asked: String = loop {
         let page = messages(http, &token, &sid);
-        let Some(rows) = page["messages"].as_array() else { return false };
-        let Some(row) = rows.iter().find(|r| {
-            r["meta"]["notice_type"].as_str() == Some("confirm_continue")
-                && r["meta"]["in_reply_to"].as_str() == Some("live-m2")
-        }) else {
-            return false;
-        };
-        asked = row["meta"]["message_id"].as_str().unwrap_or_default().to_string();
-        !asked.is_empty()
-            && row["kind"].as_str() == Some("system_notice")
-            && row["meta"]["options"]
+        let rows = page["messages"].clone();
+        if let Some(list) = rows.as_array()
+            && let Some(row) = list.iter().find(|r| {
+                r["meta"]["notice_type"].as_str() == Some("confirm_continue")
+                    && r["meta"]["in_reply_to"].as_str() == Some("live-m2")
+            })
+        {
+            let id = row["meta"]["message_id"].as_str().unwrap_or_default().to_string();
+            let named = row["meta"]["options"]
                 .as_array()
                 .map(|o| {
                     o.iter()
                         .any(|x| x["session_id"].as_str() == Some(exec_for_assert.as_str()))
                 })
-                .unwrap_or(false)
-    });
+                .unwrap_or(false);
+            if !id.is_empty() && row["kind"].as_str() == Some("system_notice") && named {
+                break id;
+            }
+        }
+        assert!(
+            Instant::now() < card_deadline,
+            "timed out waiting for the router's card row; provider hits: {}, exec session: {}, \
+             chat rows: {}, router decisions:\n{}",
+            hits.load(Ordering::SeqCst),
+            exec_for_assert,
+            serde_json::to_string_pretty(&rows).unwrap_or_default(),
+            fs::read_to_string(&decisions).unwrap_or_else(|e| format!("<no decision log: {e}>")),
+        );
+        sleep(Duration::from_millis(100));
+    };
     assert!(
         hits.load(Ordering::SeqCst) >= 2,
         "the fake provider was called {} times — the router turns did not run through the provider transport",

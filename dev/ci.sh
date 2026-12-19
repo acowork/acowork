@@ -2149,7 +2149,11 @@ run_test() {
     # it isn't depended on by any other crate's tests, so test the rest of
     # the workspace first, then attempt the embed tests separately and
     # downgrade a link failure to a warning (matching run_smoke's policy).
-    cargo test --workspace --exclude acowork-embed
+    # `--no-fail-fast`: cargo stops at the first failing test *target*
+    # otherwise, so one broken suite hid every later one — a red CI run took
+    # one 15-minute round trip per failure to enumerate. Every failure in one
+    # run costs more logged lines on a red build, and nothing on a green one.
+    cargo test --workspace --exclude acowork-embed --no-fail-fast
     echo "Running acowork-embed tests..."
     if [ -x target/debug/acowork-embed ]; then
         echo "acowork-embed: reusing existing binary"

@@ -839,7 +839,6 @@ mod tests {
             node_name: "gpu-1".to_string(),
             os_version: "9".to_string(),
             device_model: "BLA-AL00".to_string(),
-            ..Default::default()
         }
     }
 

@@ -823,6 +823,8 @@ impl crate::service::CronService for GatewayCronService {
             .collect()
     }
 
+    // See `service::CronService::add` — one mirror of the entry's own options.
+    #[allow(clippy::too_many_arguments)]
     async fn add(
         &self,
         agent_id: &str,

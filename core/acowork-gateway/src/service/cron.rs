@@ -22,6 +22,10 @@ pub trait CronService: Send + Sync {
     async fn list_for_agent(&self, agent_id: &str) -> Vec<CronEntry>;
 
     /// Register a full entry; returns the stored entry.
+    // Mirrors `CronEntry`'s own options one-for-one, the way
+    // `middleware::domain::cron::register_full` already does: a struct only for
+    // this call would be a second shape of the same data.
+    #[allow(clippy::too_many_arguments)]
     async fn add(
         &self,
         agent_id: &str,
