@@ -80,6 +80,7 @@ pub mod message_origin;
 pub mod message_ref;
 pub mod model_caps;
 pub mod node;
+pub mod node_tunnel;
 pub mod operation;
 pub mod packaging;
 pub mod path_utils;

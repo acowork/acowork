@@ -210,7 +210,11 @@ fn unavailable(status: StatusCode, code: &'static str, message: &'static str) ->
 /// Everything the three handlers need once the gate has passed.
 struct ShellTarget {
     /// Node reverse-proxy base, e.g. `http://192.168.17.113:19900`.
+    /// Empty when the node is reached only through the reverse tunnel
+    /// (ADR-134) — handlers must open a yamux stream instead of dialling.
     base: String,
+    /// Node is currently reachable via the ADR-134 reverse tunnel.
+    via_tunnel: bool,
     /// The node's HTTP auth token (fail-closed: absent → error).
     node_token: String,
     /// Audit-only user id from the local `AuthContext`.
@@ -264,7 +268,27 @@ async fn resolve_target(
         .as_ref()
         .map(|i| i.http_endpoint.clone())
         .filter(|ep| !ep.is_empty())
-        .ok_or(Rejection::Offline)?;
+        .unwrap_or_default();
+    let is_local = match state.node_topology.as_ref() {
+        Some(topo) => topo.is_local_node(node_id).await,
+        None => false,
+    };
+    let plane = crate::adapter::node_tunnel::resolve_data_plane(
+        &state.node_tunnel_registry,
+        node_id,
+        is_local,
+        (!base.is_empty()).then_some(base.as_str()),
+    );
+    let via_tunnel = matches!(plane, crate::adapter::node_tunnel::NodeDataPlane::Tunnel);
+    match &plane {
+        crate::adapter::node_tunnel::NodeDataPlane::Unavailable { .. } => {
+            return Err(Rejection::Offline);
+        }
+        crate::adapter::node_tunnel::NodeDataPlane::Direct if base.is_empty() => {
+            return Err(Rejection::Offline);
+        }
+        _ => {}
+    }
     let node_token = node_token_for(state, node_id)
         .await
         .ok_or(Rejection::NotEnrolled)?;
@@ -273,11 +297,13 @@ async fn resolve_target(
         target: "shell",
         node_id = %node_id,
         user_id = ctx.map(|c| c.user_id.as_str()).unwrap_or("-"),
+        via_tunnel,
         "shell session granted"
     );
 
     Ok(ShellTarget {
         base,
+        via_tunnel,
         node_token,
         subject: ctx.map(|c| c.user_id.clone()),
     })
@@ -302,9 +328,22 @@ pub async fn proxy_shell(
         Ok(ws) => ws,
         Err(_) => return ApiError::not_found("this route only serves websocket upgrades").into_response(),
     };
-    let url = shell_ws_url(&target.base, query.as_deref());
-    ws.on_upgrade(move |client| {
-        bridge_shell_ws(client, url, target.node_token, target.subject, node_id)
+    let tunnel_registry = state.node_tunnel_registry.clone();
+    ws.on_upgrade(move |client| async move {
+        if target.via_tunnel {
+            bridge_shell_ws_via_tunnel(
+                client,
+                tunnel_registry,
+                node_id,
+                query.as_deref(),
+                target.node_token,
+                target.subject,
+            )
+            .await;
+        } else {
+            let url = shell_ws_url(&target.base, query.as_deref());
+            bridge_shell_ws(client, url, target.node_token, target.subject, node_id).await;
+        }
     })
 }
 
@@ -320,7 +359,7 @@ pub async fn list_sessions(
         Ok(t) => t,
         Err(e) => return e.into(),
     };
-    forward_to_node(&target, Method::GET, "/shell/sessions", &node_id).await
+    forward_to_node(&state, &target, Method::GET, "/shell/sessions", &node_id).await
 }
 
 /// `DELETE /api/nodes/{id}/shell/sessions/{sid}` — the owner's kill
@@ -341,7 +380,7 @@ pub async fn kill_session(
         return ApiError::not_found("no such session").into_response();
     }
     let path = format!("/shell/sessions/{sid}");
-    forward_to_node(&target, Method::DELETE, &path, &node_id).await
+    forward_to_node(&state, &target, Method::DELETE, &path, &node_id).await
 }
 
 /// Buffered HTTP forward for the two session routes. Uses the long-lived
@@ -349,11 +388,15 @@ pub async fn kill_session(
 /// carry the node token and must not be routed through a machine-local
 /// proxy.
 async fn forward_to_node(
+    state: &AppState,
     target: &ShellTarget,
     method: Method,
     path: &str,
     node_id: &str,
 ) -> Response {
+    if target.via_tunnel {
+        return forward_to_node_via_tunnel(state, target, method, path, node_id).await;
+    }
     forward_to_node_with(
         target,
         method,
@@ -365,6 +408,65 @@ async fn forward_to_node(
         },
     )
     .await
+}
+
+/// ADR-134: session list/kill over the reverse tunnel (buffered HTTP).
+async fn forward_to_node_via_tunnel(
+    state: &AppState,
+    target: &ShellTarget,
+    method: Method,
+    path: &str,
+    node_id: &str,
+) -> Response {
+    let Some(registry) = state.node_tunnel_registry.as_ref() else {
+        return unavailable(
+            StatusCode::BAD_GATEWAY,
+            "node_unreachable",
+            "failed to reach the node shell endpoint",
+        );
+    };
+    let mut headers = axum::http::HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(&target.node_token) {
+        headers.insert("X-ACowork-Node-Token", v);
+    }
+    if let Some(subject) = target.subject.as_deref()
+        && let Ok(v) = HeaderValue::from_str(subject)
+    {
+        headers.insert("X-ACowork-Subject", v);
+    }
+    match crate::adapter::node_tunnel::proxy_http_via_tunnel(registry, node_id, &method, path, &headers, None)
+        .await
+    {
+        Ok(resp) => {
+            if resp.status() == StatusCode::FORBIDDEN {
+                tracing::warn!(
+                    target: "shell",
+                    node_id = %node_id,
+                    "shell: node rejected the Gateway's node token via tunnel (credential drift)"
+                );
+                return unavailable(
+                    StatusCode::FORBIDDEN,
+                    "node_rejected",
+                    "the node rejected the Gateway's credentials",
+                );
+            }
+            resp
+        }
+        Err(e) => {
+            tracing::warn!(
+                target: "shell",
+                node_id = %node_id,
+                path,
+                error = %e,
+                "shell: tunnel HTTP forward failed"
+            );
+            unavailable(
+                StatusCode::BAD_GATEWAY,
+                "node_unreachable",
+                "failed to reach the node shell endpoint",
+            )
+        }
+    }
 }
 
 /// The bounded forward. The deadlines are parameters, not constants, for the
@@ -541,7 +643,7 @@ async fn bridge_shell_ws(
     subject: Option<String>,
     node_id: String,
 ) {
-    let mut request = match ws_handshake_request(&url, &node_token) {
+    let request = match build_shell_ws_request(&url, &node_token, subject.as_deref()) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(target: "shell", node_id = %node_id, error = %e, "shell: bad upstream request line");
@@ -549,17 +651,6 @@ async fn bridge_shell_ws(
             return;
         }
     };
-    // Audit identity rides as a header. It is taken from the local
-    // `AuthContext` only — an inbound header of the same name is never
-    // copied, or a caller could name somebody else in the log.
-    if let Some(subject) = subject.as_deref()
-        && let Ok(value) = HeaderValue::from_str(subject)
-    {
-        request.headers_mut().insert(
-            HeaderName::from_static("x-acowork-subject"),
-            value,
-        );
-    }
 
     let upstream = match tokio::time::timeout(
         UPSTREAM_CONNECT_TIMEOUT,
@@ -592,6 +683,132 @@ async fn bridge_shell_ws(
             return;
         }
     };
+    pump_shell_bridge(client, upstream, &node_id).await;
+}
+
+/// ADR-134: shell WS over a yamux `STREAM_TAG_HTTP` stream. The Node's
+/// tunnel acceptor already dials `127.0.0.1:19900`; we speak the HTTP
+/// Upgrade on that byte stream with `client_async`.
+async fn bridge_shell_ws_via_tunnel(
+    client: WebSocket,
+    tunnel_registry: Option<crate::adapter::node_tunnel::SharedNodeTunnelRegistry>,
+    node_id: String,
+    query: Option<&str>,
+    node_token: String,
+    subject: Option<String>,
+) {
+    use acowork_core::relay::STREAM_TAG_HTTP;
+    use tokio_util::compat::FuturesAsyncReadCompatExt as _;
+
+    let Some(registry) = tunnel_registry.as_ref() else {
+        tracing::warn!(target: "shell", node_id = %node_id, "shell: tunnel registry missing");
+        close_client(client, CLOSE_INTERNAL, "upstream_unavailable").await;
+        return;
+    };
+
+    let stream = match tokio::time::timeout(
+        UPSTREAM_CONNECT_TIMEOUT,
+        registry.open_stream(&node_id, STREAM_TAG_HTTP),
+    )
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            tracing::warn!(
+                target: "shell",
+                node_id = %node_id,
+                error = %e,
+                "shell: failed to open tunnel HTTP stream"
+            );
+            close_client(client, CLOSE_POLICY, "upstream_unavailable").await;
+            return;
+        }
+        Err(_) => {
+            tracing::warn!(
+                target: "shell",
+                node_id = %node_id,
+                "shell: tunnel stream open timed out"
+            );
+            close_client(client, CLOSE_INTERNAL, "upstream_connect_timeout").await;
+            return;
+        }
+    };
+
+    let path = match query {
+        Some(q) if !q.is_empty() => format!("/shell?{q}"),
+        _ => "/shell".to_string(),
+    };
+    // Host is loopback on the Node side of the tunnel; the URL is only
+    // used to build the Upgrade request line.
+    let url = format!("ws://127.0.0.1{path}");
+    let request = match build_shell_ws_request(&url, &node_token, subject.as_deref()) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(target: "shell", node_id = %node_id, error = %e, "shell: bad tunnel WS request");
+            close_client(client, CLOSE_INTERNAL, "upstream_request_invalid").await;
+            return;
+        }
+    };
+
+    let upstream = match tokio::time::timeout(
+        UPSTREAM_CONNECT_TIMEOUT,
+        tokio_tungstenite::client_async(request, stream.compat()),
+    )
+    .await
+    {
+        Ok(Ok((ws, _resp))) => ws,
+        Ok(Err(e)) => {
+            let reason = upstream_failure_reason(&e);
+            tracing::warn!(
+                target: "shell",
+                node_id = %node_id,
+                reason,
+                error = %e,
+                "shell: tunnel WS upgrade failed"
+            );
+            close_client(client, CLOSE_POLICY, reason).await;
+            return;
+        }
+        Err(_) => {
+            tracing::warn!(
+                target: "shell",
+                node_id = %node_id,
+                "shell: tunnel WS handshake timed out"
+            );
+            close_client(client, CLOSE_INTERNAL, "upstream_connect_timeout").await;
+            return;
+        }
+    };
+    pump_shell_bridge(client, upstream, &node_id).await;
+}
+
+fn build_shell_ws_request(
+    url: &str,
+    node_token: &str,
+    subject: Option<&str>,
+) -> Result<tungstenite::handshake::client::Request, Box<dyn std::error::Error + Send + Sync>> {
+    let mut request = ws_handshake_request(url, node_token)?;
+    // Audit identity rides as a header. It is taken from the local
+    // `AuthContext` only — an inbound header of the same name is never
+    // copied, or a caller could name somebody else in the log.
+    if let Some(subject) = subject
+        && let Ok(value) = HeaderValue::from_str(subject)
+    {
+        request.headers_mut().insert(
+            HeaderName::from_static("x-acowork-subject"),
+            value,
+        );
+    }
+    Ok(request)
+}
+
+/// Bidirectional frame pump shared by direct and tunnel shell bridges.
+async fn pump_shell_bridge<S>(client: WebSocket, upstream: S, node_id: &str)
+where
+    S: futures_util::Stream<Item = Result<tungstenite::Message, tungstenite::Error>>
+        + futures_util::Sink<tungstenite::Message, Error = tungstenite::Error>
+        + Unpin,
+{
     tracing::debug!(target: "shell", node_id = %node_id, "shell: bridge established");
 
     let (mut client_tx, mut client_rx) = client.split();

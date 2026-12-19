@@ -152,6 +152,16 @@ Do **not** overload `--gateway` with `wss://` — that would fork the existing `
   idle connections dropped after 30s.
 - **The pin table lives in the model layer** (`model/node_tunnel_pins.rs`): check + persist + in-memory publish
   happen under one lock, persist first, publish second.
+- **Both sides share one yamux configuration** (`acowork-core::node_tunnel::tuning::yamux_config`): `max_num_streams`
+  128 (real concurrency is 32 in-flight HTTP + 8 MQTT + the control stream; the default 512 buys nothing), a 64 MiB
+  connection receive window (yamux asserts `window ≥ 256 KiB × streams`; 128 × 256 KiB = 32 MiB), and
+  `split_send_size` 32 KiB (default 16 KiB — it can go no higher: with a single-task driver, one frame is the
+  head-of-line delay every other stream pays).
+- **Observability adds no HTTP route**: the Gateway has no `metrics` registry, and `/api/*` is bound by the ADR-087
+  permission-route red line — touching the permission table for one debug route does not pay off. The surface is
+  **atomic counters** (`adapter/node_tunnel/stats.rs`): every bump lands in the session *and* in the Gateway totals (a
+  superseded session's numbers must not vanish), readable two ways — one structured log line with the counts when a
+  session closes, and an in-process `NodeTunnelRegistry::totals()` snapshot left for a future exposure point.
 
 ## 6. Rejected
 
@@ -172,6 +182,10 @@ Do **not** overload `--gateway` with `wss://` — that would fork the existing `
 - **P1 acceptance**: one WAN-mode case (node outbound only, no inbound port) covering the `/agents` list, workspace file
   read/write and shell WS.
 - **P2**: direct↔tunnel failover, `Body::from_stream` streaming, per-node metrics, device-key rotation.
+- **P3**: per-stream-kind accounting (by tag, not just a "tunnel online" boolean), yamux tuning, fault injection + soak.
+- **P3 acceptance** (`adapter/node_tunnel/wan_e2e.rs`): 50 requests share one pooled stream and reach the totals; a
+  session torn down while a request is in flight fails that request fast (not at the 30s header timeout); a silently
+  dead transport reaps its session on its own; a full table refuses the upgrade with 503 and counts `rejected`.
 - Mixed versions are safe: an old Node has no tunnel → today's behaviour; a new Node meeting an old Gateway → handshake
   404 → backoff reconnect, harmless.
 

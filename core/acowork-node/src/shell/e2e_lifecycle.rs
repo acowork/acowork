@@ -89,6 +89,67 @@ async fn the_idle_watchdog_reclaims_a_quiet_session() {
 /// measure the shell's startup latency as much as the watchdog's arithmetic.
 const KEEPALIVE_INPUT: &[u8] = b"\r\n";
 
+/// Keepalive limits compressed so the half-open path is provable in seconds.
+fn fast_keepalive() -> SessionLimits {
+    SessionLimits {
+        ping_interval: Duration::from_millis(300),
+        pong_patience: Duration::from_millis(800),
+        ..Default::default()
+    }
+}
+
+/// The half-open connection: the socket still looks open, but nothing comes
+/// back — no Pong, no bytes. That is the one case the pong rule may reclaim.
+///
+/// The client stops polling its socket after `ready`, so the node's Pings are
+/// never read and no Pong can exist: the same silence a vanished peer leaves.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_never_answers_a_ping_is_reclaimed_once_it_is_also_silent() {
+    let h = harness(fast_keepalive()).await;
+    let mut ws = open(h.addr).await;
+    assert_eq!(
+        super::e2e_channel::next_control(&mut ws, Duration::from_secs(45)).await["t"],
+        "ready"
+    );
+
+    // Held open, never polled again.
+    let _silent_peer = ws;
+    super::e2e_channel::assert_slot_released(&h.state).await;
+}
+
+/// The other half of the rule: a peer that misses every Pong but keeps sending
+/// bytes is **not** dead. A late answer is backpressure, and inbound traffic is
+/// life — so a busy client that never reads its socket must survive.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_misses_pongs_but_keeps_sending_is_not_reclaimed() {
+    let h = harness(fast_keepalive()).await;
+    let mut ws = open(h.addr).await;
+    assert_eq!(
+        super::e2e_channel::next_control(&mut ws, Duration::from_secs(45)).await["t"],
+        "ready"
+    );
+
+    // Typing without reading: writes keep the session visibly alive while the
+    // unanswered Pings pile up. Five patience windows' worth of it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let mut ticker = tokio::time::interval(Duration::from_millis(150));
+    while tokio::time::Instant::now() < deadline {
+        ticker.tick().await;
+        if ws
+            .send(Message::Binary(KEEPALIVE_INPUT.to_vec().into()))
+            .await
+            .is_err()
+        {
+            panic!("the node closed a session that was still sending");
+        }
+    }
+    assert_eq!(
+        h.state.shell.len(),
+        1,
+        "an unanswered Ping plus inbound traffic is not death"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_lifetime_ceiling_reclaims_a_session_that_never_goes_idle() {
     let h = harness(SessionLimits {
@@ -241,6 +302,17 @@ async fn an_oversized_client_frame_closes_with_1009() {
 /// shell's quoting, and the first version of this test silently expanded `$b`
 /// in the outer pwsh and then measured a PowerShell parse error for two
 /// minutes. Generating the flood in the shell's own syntax has no quoting seam.
+/// How much of the accumulation the flood loop re-scans per chunk.
+const FLOOD_TAIL_SCAN: usize = 64 * 1024;
+
+/// Start of the last `window` bytes of `s`, snapped forward to a char boundary.
+fn tail_start(s: &str, window: usize) -> usize {
+    let from = s.len().saturating_sub(window);
+    (from..s.len())
+        .find(|&i| s.is_char_boundary(i))
+        .unwrap_or(s.len())
+}
+
 /// Drop CSI (`ESC [ … letter`) and OSC (`ESC ] … BEL/ST`) so ConPTY repaint
 /// noise cannot split an `L00001` token across escape boundaries.
 fn strip_conpty_escapes(input: &str) -> String {
@@ -338,8 +410,14 @@ async fn a_flood_above_the_queue_depth_arrives_whole_and_in_order() {
             let chunk = String::from_utf8_lossy(&bytes).to_string();
             super::e2e_channel::answer_dsr(&mut ws, &chunk).await;
             raw.push_str(&chunk);
-            let cleaned = strip_conpty_escapes(&raw);
-            if cleaned.contains("L20000") {
+            // Look for the last marker in the tail only. `strip_conpty_escapes`
+            // copies its input, so cleaning the whole accumulation per chunk is
+            // quadratic: on a loaded runner this client alone fell tens of
+            // seconds behind, which is long enough for the node to read its own
+            // keepalive as a dead peer — the test then fails for the *client's*
+            // reason. The full buffer is still checked below.
+            let from = tail_start(&raw, FLOOD_TAIL_SCAN);
+            if strip_conpty_escapes(&raw[from..]).contains("L20000") {
                 break;
             }
         }

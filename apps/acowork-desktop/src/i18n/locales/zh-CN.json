@@ -1332,7 +1332,6 @@
     "chatRouter": "Chat Session 路由",
     "promptsSkills": "提示词与技能",
     "builtinTools": "内置工具",
-    "mcpRecommended": "建议的 MCP",
     "mcpServers": "MCP 服务器",
     "workspace": "工作区",
     "panelsDialog": "Bot 面板",

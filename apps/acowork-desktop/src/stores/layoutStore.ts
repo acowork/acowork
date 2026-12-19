@@ -40,7 +40,8 @@ export const SETUP_SECTION_TABS = [
     "chatRouter",
     "promptsSkills",
     "builtinTools",
-    "mcpRecommended",
+    // Recommendations and the server switch list are two cards of ONE page —
+    // they answer the same question ("which MCP servers may this bot use").
     "mcpServers",
 ] as const;
 

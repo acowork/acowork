@@ -64,6 +64,8 @@ fn sample_enroll() -> NodeEnroll {
         protocol_version: 1,
         capabilities: vec!["process".to_string(), "package".to_string()],
         enrollment_token: "tok-1234".to_string(),
+        // Empty → omitted on the wire (proto3); golden bytes stay stable.
+        device_pubkey: String::new(),
     }
 }
 

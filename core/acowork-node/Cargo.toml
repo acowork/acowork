@@ -50,7 +50,17 @@ reqwest = { workspace = true }
 # ADR-089 D2: the `/relay/*` route bridges the Gateway's WebSocket
 # connection to the loopback relay (the relay's WS handler used to be
 # the upgrade's only terminator; the reverse proxy inserts a hop).
-tokio-tungstenite = { workspace = true }
+# ADR-134: the reverse tunnel dials `wss://` through a BYO relay, so the
+# dialer needs a TLS backend. Without it `connect_async` fails at runtime
+# with `UrlError::TlsFeatureNotEnabled` (default features are
+# `connect` + `handshake` only). Same provider as the Gateway.
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+# ADR-134: Node reverse-tunnel dialer (yamux over WS + Ed25519 device key).
+yamux = { workspace = true }
+ed25519-dalek = { workspace = true }
+base64 = { workspace = true }
+tokio-util = { workspace = true }
+parking_lot = { workspace = true }
 # ADR-130: the interactive shell's PTY. The ONLY reference to this crate is
 # `src/shell/pty.rs` — pulling the dependency pulls the feature, and the
 # frame protocol / routes above it are unaffected either way.

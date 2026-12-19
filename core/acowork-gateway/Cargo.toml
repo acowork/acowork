@@ -78,6 +78,15 @@ tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 # yamux multiplexing over the tunnel WebSocket (via acowork-core's
 # shared driver).
 yamux.workspace = true
+# ADR-134: HTTP/1.1 **client** riding a tunnel stream. The tunnel carries
+# bytes; hyper carries HTTP (chunked, keep-alive, HEAD/204/304, streaming
+# bodies) — a hand-written response parser on the stream cannot hold that
+# contract. All four crates are already in the graph via axum.
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body = "1"
+http-body-util = "0.1"
+bytes = "1"
 # tokio ↔ futures IO bridging in the tunnel stream-forwarding path.
 tokio-util.workspace = true
 

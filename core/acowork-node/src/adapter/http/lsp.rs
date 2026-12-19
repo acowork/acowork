@@ -249,7 +249,8 @@ use crate::adapter::http::state::{LspRelayControl};
                 enrollment: EnrollmentState::Enrolled,
                 created_at: Utc::now(),
                 enrolled_at: None,
-            })),
+                device_seed: None,
+        })),
             // Empty asset dir (the temp home): the install route must resolve
             // its script inside the fixture, never the repo's real scripts.
             lsp: for_tests(home, Some(home.to_path_buf())),

@@ -57,6 +57,12 @@ pub struct NodeIdentity {
     /// When this identity was last enrolled with a Gateway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrolled_at: Option<DateTime<Utc>>,
+    /// ADR-134: Ed25519 device-key seed for the reverse tunnel (URL-safe
+    /// base64, raw 32 bytes). Generated on first use; private key never
+    /// leaves this machine. Absent on pre-ADR-134 identity files until
+    /// [`Self::ensure_device_seed`] runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_seed: Option<String>,
 }
 
 fn default_enrollment_state() -> EnrollmentState {
@@ -80,6 +86,43 @@ impl NodeIdentity {
     #[allow(dead_code)]
     pub fn set_node_token(&mut self, token: Option<String>) {
         self.node_token = token;
+    }
+
+    /// Ensure a device-key seed exists (ADR-134). Returns whether a new
+    /// seed was minted (caller should persist).
+    pub fn ensure_device_seed(&mut self) -> bool {
+        if self.device_seed.is_some() {
+            return false;
+        }
+        let seed = acowork_core::node_tunnel::generate_device_seed();
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+        self.device_seed = Some(B64.encode(seed));
+        true
+    }
+
+    /// Load the Ed25519 signing key from [`Self::device_seed`].
+    pub fn device_signing_key(&self) -> Result<ed25519_dalek::SigningKey> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+        let Some(seed_b64) = self.device_seed.as_deref() else {
+            return Err(NodeError::Identity(
+                "device_seed missing — call ensure_device_seed first".into(),
+            ));
+        };
+        let seed: [u8; 32] = B64
+            .decode(seed_b64)
+            .map_err(|e| NodeError::Identity(format!("invalid device_seed: {e}")))?
+            .try_into()
+            .map_err(|v: Vec<u8>| {
+                NodeError::Identity(format!("device_seed must be 32 bytes, got {}", v.len()))
+            })?;
+        Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
+    }
+
+    /// ADR-134: URL-safe-base64 Ed25519 verifying key for `NodeEnroll.device_pubkey`.
+    /// Returns `None` when no device seed has been minted yet.
+    pub fn device_pubkey_b64(&self) -> Option<String> {
+        let sk = self.device_signing_key().ok()?;
+        Some(acowork_core::node_tunnel::encode_pubkey(&sk.verifying_key()))
     }
 
     pub(crate) fn validate(&self) -> Result<()> {

@@ -1035,7 +1035,6 @@
     "chatRouter": "Chat Session 라우터",
     "promptsSkills": "프롬프트 및 스킬",
     "builtinTools": "내장 도구",
-    "mcpRecommended": "권장 MCP",
     "mcpServers": "MCP 서버",
     "workspace": "워크스페이스",
     "panelsDialog": "Bot 패널",

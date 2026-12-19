@@ -59,7 +59,8 @@
 - Node 已经是"每台设备一个守护进程"（ADR-055），它持有本机的一切资源；人要在远程机器上排障，今天只能靠 agent 工具或 SSH。
 - Desktop 已有既成的 WS 代理先例：LSP relay（ADR-089）就是 Gateway→Node 的 `ws_handshake_request` + 双向 `split` 搬运，`/mqtt` 也在远端 listener 上做 `ws.on_upgrade`。**"Desktop → Gateway → Node 的 WS"这条链路在本仓不是新东西。**
 - relay 设备域是**纯字节管道**（yaml/HTTP 都不解析）：`entry.rs` 按 SNI 认领后 `copy_bidirectional` 进 yamux 流，Gateway 侧再 `copy_bidirectional` 到 loopback TCP，而对端 listener 跑的就是完整的 `build_router(state)`（含 auth 中间件）。⇒ `wss://{gw-id}.{domain}/api/nodes/{id}/shell` 不需要 relay 侧任何改动。
-- relay 的 `PIPE_IDLE_TIMEOUT = 60 s` 是**真空闲**计时（任一方向有字节即 reset）。WS 心跳 20 s / pong 超时 10 s ⇒ 最坏 40 s 无字节 < 60 s，够用；这个不等式在 node 侧用编译期断言钉死。
+- relay 的 `PIPE_IDLE_TIMEOUT = 60 s` 是**真空闲**计时（任一方向有字节即 reset）。WS 心跳 = node 每 20 s 发一个 Ping ⇒ 任一条会话上字节间隔远小于 60 s；这条节奏不等式在 node 侧用编译期断言钉死（`2 × PING_INTERVAL + PONG_TIMEOUT < 60`）。
+- **「对端是否回答了 Ping」是另一件事**：判死要同时满足「有一个 Ping 真的发出去了且至今没有 Pong 回来」**且**「双向已静默 `PONG_PATIENCE`(60 s)」。Pong 本身不算双向字节，所以缺第一条会把每个安静但健康的会话都判死；缺第二条会把仍在搬运字节的会话判死。一次迟到的 Pong（洪流/忙碌客户端把回答排在队列里）不得杀掉一个仍在搬运字节的会话——实测 2 万行洪水曾让单个 Pong 迟到十几秒。
 - `remote_origin_policy` 是一张 6 条 **deny** 表，未列出的路径默认远程可达 ⇒ shell 会**自动**对公网开放。这是本 ADR 必须显式记录的原因：默认值是放行，不是拒绝。
 
 ---

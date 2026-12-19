@@ -233,6 +233,12 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub relay: RelayClientConfig,
 
+    /// Node data-plane reverse tunnel (ADR-134): accept outbound WS from
+    /// external Nodes at `/node-tunnel`. Disabled by default until ops
+    /// opt in; when off the route answers 503.
+    #[serde(default)]
+    pub node_tunnel: NodeTunnelConfig,
+
     /// Hosted-application install trust knobs (ADR-116 / design doc 34 §6.6).
     #[serde(default)]
     pub apps: AppsConfig,
@@ -384,6 +390,19 @@ impl Default for RelayClientConfig {
             remote_mqtt_port: default_relay_remote_mqtt_port(),
         }
     }
+}
+
+/// Accept side of the Node reverse tunnel (ADR-134).
+///
+/// Default **off**: `/node-tunnel` is an unauthenticated upgrade handler
+/// (device auth happens inside its own control handshake), so it stays
+/// closed until an operator opts in — and "turn the switch off" is the
+/// documented rollback for the whole feature.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NodeTunnelConfig {
+    /// When false, `/node-tunnel` answers 503 and no handshake runs.
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 /// Local Node Agent configuration (ADR-055 §6.11 / §6.13).
@@ -1251,6 +1270,10 @@ impl GatewayConfig {
                 .as_ref()
                 .map(|c| c.relay.clone())
                 .unwrap_or_default(),
+            node_tunnel: file_config
+                .as_ref()
+                .map(|c| c.node_tunnel.clone())
+                .unwrap_or_default(),
             apps: file_config
                 .as_ref()
                 .map(|c| c.apps.clone())
@@ -1387,6 +1410,7 @@ impl Default for GatewayConfig {
             security: SecurityConfig::default(),
             shell: ShellConfig::default(),
             relay: RelayClientConfig::default(),
+            node_tunnel: NodeTunnelConfig::default(),
             apps: AppsConfig::default(),
             cache: CacheConfig::default(),
             update: UpdateConfig::default(),

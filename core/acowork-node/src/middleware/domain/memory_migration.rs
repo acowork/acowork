@@ -606,6 +606,7 @@ mod tests {
             enrollment: crate::model::identity::EnrollmentState::Enrolled,
             created_at: chrono::Utc::now(),
             enrolled_at: None,
+            device_seed: None,
         }))
     }
 

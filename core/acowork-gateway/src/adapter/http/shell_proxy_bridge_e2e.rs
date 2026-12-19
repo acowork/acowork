@@ -178,6 +178,7 @@ mod forward {
     fn target(base: String) -> ShellTarget {
         ShellTarget {
             base: format!("http://{base}"),
+            via_tunnel: false,
             node_token: "node-token".into(),
             subject: Some("alice".into()),
         }

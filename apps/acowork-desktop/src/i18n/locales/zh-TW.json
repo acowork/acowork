@@ -1033,7 +1033,6 @@
     "chatRouter": "Chat Session 路由",
     "promptsSkills": "提示詞與技能",
     "builtinTools": "內建工具",
-    "mcpRecommended": "建議的 MCP",
     "mcpServers": "MCP 伺服器",
     "workspace": "工作區",
     "panelsDialog": "Bot 面板",

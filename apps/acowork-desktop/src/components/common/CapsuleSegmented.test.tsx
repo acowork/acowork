@@ -74,6 +74,14 @@ describe("CapsuleSegmented", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("gives the current pill a dark-scope fill that differs from its light one", () => {
+    // The dark track is `white/8` (~15–23% lightness); a `panel-block` pill
+    // (16.7%) is the same colour, so the selection vanished in dark mode.
+    render(<CapsuleSegmented items={ITEMS} value="inherit" onChange={() => {}} ariaLabel="mode" />);
+    const active = screen.getByRole("tab", { name: "Inherit" }).className;
+    expect(active).toMatch(/dark:bg-panel-inset/);
+  });
+
   it("shares the track width when grow is set", () => {
     render(
       <CapsuleSegmented items={ITEMS} value="inherit" onChange={() => {}} ariaLabel="mode" semantics="radio" grow />,

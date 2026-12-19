@@ -199,7 +199,7 @@ describe("AgentSetupTab card composition", () => {
 
   it("does not paint the recommendation card before its list has loaded", async () => {
     recommendedRows = [recommended("active")];
-    render(<AgentSetupTab section="mcpRecommended" />);
+    render(<AgentSetupTab section="mcpServers" />);
 
     expect(() => recommendationHeader()).toThrow();
 
@@ -208,10 +208,40 @@ describe("AgentSetupTab card composition", () => {
 
   it("dots the recommendation title when a suggestion is unhandled", async () => {
     recommendedRows = [recommended("installed_inactive")];
-    render(<AgentSetupTab section="mcpRecommended" />);
+    render(<AgentSetupTab section="mcpServers" />);
 
     await waitFor(() => expect(recommendationHeader()).toBeTruthy());
     expect(screen.queryByTestId("mcp-recommendation-dot")).not.toBeNull();
+  });
+
+  it("carries the recommendation card and the server list on ONE page", async () => {
+    // They ask the same question, so the nav asks it once. Recommendations
+    // stay above the switch list, each as its own card.
+    recommendedRows = [recommended("not_installed")];
+    mcpServerDefs = [
+      {
+        name: "pm",
+        transport: "http",
+        url: "http://192.168.0.101:19876/api/pm/mcp",
+        command: "",
+        args: [],
+        active: true,
+      },
+    ];
+    render(<AgentSetupTab section="mcpServers" />);
+
+    await waitFor(() => expect(recommendationHeader()).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", {
+          level: 3,
+          name: i18n.t("agentSetup.mcpServers", { count: 1 }),
+        }),
+      ).toBeTruthy(),
+    );
+    expect(sectionTitles().indexOf(recommendationHeader().textContent ?? "")).toBeLessThan(
+      sectionTitles().indexOf(i18n.t("agentSetup.mcpServers", { count: 1 })),
+    );
   });
 
   it("renders exactly one Prompts & Skills section", async () => {

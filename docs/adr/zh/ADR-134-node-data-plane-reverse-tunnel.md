@@ -109,6 +109,8 @@ P1 **只做 TOFU 绑定**；密钥轮换（镜像 relay 的 `RotateKey` 语义�
 - **会话世代**：`NodeTunnelRegistry` 为每条隧道分配单调 epoch，`touch` / `remove_if_current` 必须 epoch 匹配，旧控制循环不能摘掉新会话。
 - **HTTP over tunnel**：请求体仍全缓冲（调用方给的是 `&[u8]`），响应体**流式**；`RESPONSE_HEADER_TIMEOUT` 30s、`CONNECT_TIMEOUT` 5s、每节点并发 32（背压阀）、空闲连接 30s 后丢弃。
 - **pin 表归 model 层**（`model/node_tunnel_pins.rs`）：检查 + 落盘 + 内存发布在同一把锁下，先落盘后发布。
+- **yamux 参数两侧共用一份**（`acowork-core::node_tunnel::tuning::yamux_config`）：`max_num_streams 128`（真实并发 = 32 并发 HTTP + 8 MQTT + 控制，默认 512 无意义）、连接接收窗 64 MiB（yamux 硬断言 `窗口 ≥ 256 KiB × 流数`，128 × 256 KiB = 32 MiB）、`split_send_size 32 KiB`（默认 16 KiB；不能再大——单任务驱动下「一帧」就是其它流的 HoL 延迟）。
+- **观测不新增 HTTP 路由**：Gateway 无 `metrics` 注册表，`/api/*` 又受 ADR-087 permission-route 红线约束，为一个调试路由动权限表不划算。落点是**原子计数器**（`adapter/node_tunnel/stats.rs`）：每个计数器一次 bump 同时进会话与 Gateway 总计（被 supersede 的会话数字不会消失），对外两种读法——会话结束时一条带计数的结构化日志，以及进程内 `NodeTunnelRegistry::totals()` 快照，留给将来的暴露面。
 
 ## 6. 被否决
 
@@ -126,6 +128,8 @@ P1 **只做 TOFU 绑定**；密钥轮换（镜像 relay 的 `RotateKey` 语义�
 - **P1**：设备密钥 + `--gateway-tunnel` + 隧道 + 每节点选路 + `link_mode`；两侧 `node_tunnel.enabled`。**同时交付** A 直连与 B BYO relay；**平台不托管 relay**。回滚 = 关开关，行为等同今天。
 - **P1 验收**：增一条 WAN 模式用例（node 只出站、无入向端口），覆盖 `/agents` 列表、工作区文件读写、shell WS。
 - **P2**：direct↔tunnel 故障切换、`Body::from_stream` 流式化、按 node 指标、设备密钥轮换。
+- **P3**：流分类计数（按 tag 分账，不再只有「隧道在线」一个布尔）、yamux 参数调优、故障注入 + soak 验收。
+- **P3 验收**（`adapter/node_tunnel/wan_e2e.rs`）：50 次请求共用一条池化流且计数进全局；会话在请求在飞时被拆除 → 该请求快速失败（不落到 30s 响应头超时）；传输静默死亡 → 会话被自行摘除；表满 → 升级被拒 503 且计入 `rejected`。
 - 混版安全：老 Node 无隧道 → 保持今天；新 Node 遇老 Gateway → 握手 404 → 退避重连，无害。
 
 ## 8. 风险与开放问题

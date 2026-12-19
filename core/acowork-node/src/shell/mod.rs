@@ -366,15 +366,18 @@ async fn session_body(
     // holds a borrow of `pty` across an await (see `PtySession::writer`).
     let stdin = pty.writer();
 
-    let mut heartbeat = tokio::time::interval(limits::PING_INTERVAL);
-    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Timeouts come from the session table, not the constants: production
     // reads `SessionLimits::default()` (the very same values), the end-to-end
     // tests compress them so the reclaim paths are provable in seconds.
     let session_limits = state.shell.limits();
+    let mut heartbeat = tokio::time::interval(session_limits.ping_interval);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut watchdog = tokio::time::interval(session_limits.watchdog_tick);
     watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut last_pong = Instant::now();
+    // When the last Ping actually left the socket; `None` = no pong owed.
+    // Not "time since the last Pong": a flood delays the Ping *and* its
+    // answer (see `limits::pong_is_overdue`).
+    let mut ping_sent_at: Option<Instant> = None;
     let mut too_large = false;
     // How the shell's own status reaches the loop — see the `child status` arm
     // and `PtySession::try_exit_code` for why the reader cannot be trusted to
@@ -444,7 +447,7 @@ async fn session_body(
                     }
                     // axum answers a Ping itself; a Pong is our liveness
                     // evidence.
-                    Some(Ok(Message::Pong(_))) => last_pong = Instant::now(),
+                    Some(Ok(Message::Pong(_))) => ping_sent_at = None,
                     Some(Ok(Message::Ping(_))) => {}
                     Some(Ok(Message::Close(_))) | None => break ExitReason::ClientClosed,
                     Some(Err(_)) => break ExitReason::ClientClosed,
@@ -453,13 +456,27 @@ async fn session_body(
 
             // ── keepalive (also what keeps the relay pipe warm) ───
             _ = heartbeat.tick() => {
-                if last_pong.elapsed() > limits::PING_INTERVAL + limits::PONG_TIMEOUT {
-                    tracing::info!(target: "shell", "shell: pong overdue, reclaiming the session");
+                if limits::pong_is_overdue(
+                    ping_sent_at.is_some(),
+                    session.idle_for(),
+                    session_limits.pong_patience,
+                ) {
+                    tracing::info!(
+                        target: "shell",
+                        quiet_ms = session.idle_for().as_millis() as u64,
+                        ping_age_ms = ping_sent_at.map(|at| at.elapsed().as_millis() as u64),
+                        "shell: pong overdue and nothing moved since — reclaiming the session"
+                    );
                     break ExitReason::IdleTimeout;
                 }
                 if send_bounded(&mut sink, Message::Ping(Vec::new().into())).await.is_err() {
                     break ExitReason::ClientClosed;
                 }
+                // A Ping is only outstanding once it really left the socket: a
+                // stalled send fails above instead of arming the flag. Each
+                // keepalive re-arms the timestamp (for the log), never the
+                // question — the flag clears only when a Pong comes back.
+                ping_sent_at = Some(Instant::now());
             }
 
             // ── idle / hard-lifetime watchdog ─────────────────────

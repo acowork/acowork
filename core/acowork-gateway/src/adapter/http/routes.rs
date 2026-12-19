@@ -89,6 +89,12 @@ pub struct AppState {
     pub ip_allowlist: crate::service::security::IpAllowlist,
     /// Design doc 24 §6.3 / G-002: relay tunnel enable / disable / status.
     pub relay: Option<Arc<dyn crate::service::RelayTunnelService>>,
+    /// ADR-134: accepted Node reverse tunnels (yamux handles + liveness).
+    pub node_tunnel_registry: Option<crate::adapter::node_tunnel::SharedNodeTunnelRegistry>,
+    /// ADR-134: TOFU pin table (`node_id` → device pubkey).
+    pub node_tunnel_pins: Option<std::sync::Arc<crate::adapter::node_tunnel::NodeTunnelPinStore>>,
+    /// ADR-134: whether `/node-tunnel` accepts handshakes.
+    pub node_tunnel_enabled: bool,
     /// ADR-055 Phase 5a: the long-lived per-node credential store
     /// (`{data_dir}/node_tokens.json`). Prefer
     /// [`crate::service::NodeTopologyService::revoke_token`] for HTTP;
@@ -191,6 +197,9 @@ impl AppState {
             operations: None,
             ip_allowlist: crate::service::security::IpAllowlist::default(),
             relay: None,
+            node_tunnel_registry: None,
+            node_tunnel_pins: None,
+            node_tunnel_enabled: false,
             node_tokens: None,
             node_replay_guard: None,
             ownership: None,

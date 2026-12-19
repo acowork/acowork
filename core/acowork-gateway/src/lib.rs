@@ -21,6 +21,7 @@ pub use adapter::app;
 pub use adapter::cli;
 pub use adapter::http;
 pub use adapter::mqtt;
+pub use adapter::node_tunnel;
 pub use adapter::relay;
 
 pub use middleware::domain::auth;

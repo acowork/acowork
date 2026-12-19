@@ -960,16 +960,15 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
       </SettingsSection>
       </div>
 
-      {/* ADR-104: MCP recommendations sit above the MCP switch list. */}
-      <div style={{ display: section === "mcpRecommended" ? undefined : "none" }}>
-        <McpRecommendationGroup
-          agentId={selectedAgentId}
-          recommendations={recommendations}
-          onReload={reloadTools}
-        />
-      </div>
-
+      {/* One page, two cards: ADR-104's recommendations keep their place above
+          the server switch list — they are the same question ("which MCP
+          servers may this bot use"), so a separate nav entry asked it twice. */}
       <div style={{ display: section === "mcpServers" ? undefined : "none" }}>
+      <McpRecommendationGroup
+        agentId={selectedAgentId}
+        recommendations={recommendations}
+        onReload={reloadTools}
+      />
       <SettingsSection
         title={t("agentSetup.mcpServers", { count: mcpServerDefs.length })}
       >

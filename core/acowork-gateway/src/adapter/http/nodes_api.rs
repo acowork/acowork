@@ -123,6 +123,14 @@ pub struct NodeResponse {
     /// `http_endpoint` under ADR-087 D5, so it is manage-list only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lsp_endpoint: Option<String>,
+    /// ADR-134: how the Gateway reaches this node's data plane
+    /// (`local` / `tunnel` / `direct`). Computed per request; never
+    /// inferred from loopback `http_endpoint`.
+    pub link_mode: String,
+    /// ADR-134: when the preferred path is unavailable (e.g. tunnel not
+    /// established), a short reason for the UI. Absent when healthy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_reason: Option<String>,
     /// ADR-087 D8: caller may manage this node (owner / guest / admin,
     /// or anyone in Local mode). Server-computed — the client renders
     /// from this boolean and never re-derives from owner/guest lists.
@@ -164,6 +172,13 @@ pub async fn list_nodes(
     // `shell_proxy::gateway_enabled` the route calls), hoisted out of the
     // per-node closure because it takes the gateway-state lock.
     let shell_enabled = crate::http::shell_proxy::gateway_enabled(&state).await;
+    // ADR-134: hoist the local-node anchor so the per-node closure stays sync.
+    // The anchor is launcher-local knowledge (ADR-113) — `local_node_id` is
+    // exactly the one id `is_local_node` answers true for.
+    let local_anchor = match state.node_topology.as_ref() {
+        Some(topology) => topology.local_node_id().await,
+        None => None,
+    };
     let resp = nodes
         .into_iter()
         .filter_map(|n| {
@@ -258,6 +273,12 @@ pub async fn list_nodes(
             let control_ready = state.bootstrap.is_ready(
                 &crate::service::bootstrap::SubsystemId(format!("node.{}", n.node_id)),
             );
+            // Routing uses the live advertise even when the response
+            // redacts `http_endpoint` for non-managers (link_mode itself
+            // is not machine-identifying metadata).
+            let advertise = info.map(|i| i.http_endpoint.as_str());
+            let (link_mode, link_reason) =
+                resolve_link_mode(&state, &n.node_id, local_anchor.as_deref(), advertise);
             Some(NodeResponse {
                 node_id: n.node_id,
                 online: n.online,
@@ -277,6 +298,8 @@ pub async fn list_nodes(
                 lsp_endpoint,
                 os_version,
                 device_model,
+                link_mode,
+                link_reason,
                 can_manage,
                 is_guest,
                 visibility: rec
@@ -288,6 +311,25 @@ pub async fn list_nodes(
         .collect();
 
     Json(resp)
+}
+
+/// ADR-134 §4: Gateway-side link mode for one node — the same decision the
+/// proxy and the shell take ([`crate::adapter::node_tunnel::resolve_data_plane`]),
+/// rendered as the wire strings `/api/nodes` publishes.
+fn resolve_link_mode(
+    state: &AppState,
+    node_id: &str,
+    local_anchor: Option<&str>,
+    http_endpoint: Option<&str>,
+) -> (String, Option<String>) {
+    let (mode, reason) = crate::adapter::node_tunnel::resolve_link_mode_strings(
+        &state.node_tunnel_registry,
+        state.node_tunnel_enabled,
+        node_id,
+        local_anchor == Some(node_id),
+        http_endpoint,
+    );
+    (mode.as_str().to_string(), reason.map(str::to_string))
 }
 
 // ---- ADR-087: node ownership endpoints -------------------------------
@@ -1307,6 +1349,8 @@ mod tests {
             agent_count: Some(2),
             http_endpoint: Some("http://127.0.0.1:19900".to_string()),
             lsp_endpoint: Some("http://127.0.0.1:19878".to_string()),
+            link_mode: "local".to_string(),
+            link_reason: None,
             can_manage: true,
             is_guest: false,
             visibility: "private".to_string(),

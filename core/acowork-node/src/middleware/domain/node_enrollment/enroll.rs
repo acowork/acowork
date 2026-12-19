@@ -52,6 +52,9 @@ pub(crate) fn build_enroll_payload(identity: &NodeIdentity, config: &NodeConfig)
         protocol_version: info.protocol_version,
         capabilities: info.capabilities,
         enrollment_token: token.to_string(),
+        // ADR-134: empty when the node has no device seed yet (pre-tunnel
+        // identity). Gateway treats empty as "no pin check".
+        device_pubkey: identity.device_pubkey_b64().unwrap_or_default(),
     };
     DataEnvelope {
         version: 1,
@@ -173,6 +176,7 @@ mod tests {
             enrollment: EnrollmentState::Created,
             created_at: chrono::Utc::now(),
             enrolled_at: None,
+            device_seed: None,
         }
     }
 

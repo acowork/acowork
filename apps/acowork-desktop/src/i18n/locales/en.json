@@ -1717,7 +1717,6 @@
     "chatRouter": "Chat Session Router",
     "promptsSkills": "Prompts & Skills",
     "builtinTools": "Builtin Tools",
-    "mcpRecommended": "Recommended MCP",
     "mcpServers": "MCP Servers",
     "workspace": "Workspace",
     "panelsDialog": "Bot panels",

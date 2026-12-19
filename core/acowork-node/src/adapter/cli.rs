@@ -111,6 +111,11 @@ pub enum Command {
         /// (`pwsh > Git Bash > powershell > cmd`, or `$SHELL > bash > sh`).
         #[arg(long, env = "ACOWORK_NODE_SHELL")]
         shell: Option<String>,
+        /// ADR-134: reverse-tunnel URL (`ws://host:19876/node-tunnel` or
+        /// `wss://…` via a BYO relay device domain). When set, MQTT dials
+        /// the Node-local tunnel bridge; `--gateway` is not used for dialling.
+        #[arg(long, value_name = "URL", env = "ACOWORK_NODE_GATEWAY_TUNNEL")]
+        gateway_tunnel: Option<String>,
         /// Process-lifetime marker for a supervisor's LOCAL process
         /// table (ADR-113). It exists only so a launcher can find and
         /// reap the child it spawned by scanning this machine's argv.
@@ -290,6 +295,25 @@ fn split_gateway(s: &str) -> Result<(String, u16), NodeError> {
     Ok((hp.host, hp.port))
 }
 
+/// Validate the optional `--gateway-tunnel URL` (ADR-134).
+///
+/// The Node's tunnel supervisor is a WebSocket client, so anything other than
+/// `ws://` / `wss://` would never connect — it would just reconnect forever
+/// behind a `tracing::warn`. Fail at startup, where the operator can see it.
+fn validate_tunnel_url(s: &str) -> Result<(), NodeError> {
+    let raw = s.trim();
+    let rest = raw
+        .strip_prefix("ws://")
+        .or_else(|| raw.strip_prefix("wss://"));
+    match rest {
+        Some(after) if !after.is_empty() && !after.starts_with('/') => Ok(()),
+        _ => Err(NodeError::Config(format!(
+            "--gateway-tunnel must be a ws:// or wss:// URL with a host \
+             (e.g. wss://node.example.com/node-tunnel), got '{s}'"
+        ))),
+    }
+}
+
 /// ADR-087: exchange the operator's account credentials for a one-time
 /// enrollment token bound to that user (headless `start` on a fresh
 /// machine).
@@ -392,12 +416,16 @@ impl Cli {
                 expose_lsp_relay,
                 no_shell,
                 shell,
+                gateway_tunnel,
                 spawn_marker,
             }) => {
                 // ADR-113: the marker is a local process-table hint, not
                 // node state. Consume it here so it cannot leak into the
                 // identity, the config, or any published NodeInfo.
                 let _ = spawn_marker;
+                if let Some(url) = gateway_tunnel.as_deref() {
+                    validate_tunnel_url(url)?;
+                }
                 let (gateway_host, gateway_mqtt_port) = split_gateway(&gateway)?;
                 // Public address: explicit `--addr`, else the machine's
                 // first non-loopback IPv4 (fallback loopback) + default
@@ -445,6 +473,7 @@ impl Cli {
                     expose_lsp_relay,
                     shell_enabled: !no_shell,
                     shell_program: shell,
+                    gateway_tunnel,
                     ..NodeConfig::default()
                 };
                 init_tracing(&config);
@@ -1048,6 +1077,26 @@ mod tests {
                 assert_eq!(home.as_deref(), Some(std::path::Path::new("/tmp/node-home")));
             }
             _ => panic!("Expected Start"),
+        }
+    }
+
+    #[test]
+    fn tunnel_url_accepts_ws_and_wss_only() {
+        assert!(validate_tunnel_url("ws://127.0.0.1:19876/node-tunnel").is_ok());
+        assert!(validate_tunnel_url("wss://node.example.com/node-tunnel").is_ok());
+        // A scheme the WS client cannot dial, or a URL with no host, is a
+        // startup error rather than an infinite reconnect loop.
+        for bad in [
+            "http://127.0.0.1:19876/node-tunnel",
+            "https://node.example.com/node-tunnel",
+            "ws://",
+            "ws:///node-tunnel",
+            "node.example.com/node-tunnel",
+        ] {
+            assert!(
+                validate_tunnel_url(bad).is_err(),
+                "{bad} must be rejected as a --gateway-tunnel value"
+            );
         }
     }
 

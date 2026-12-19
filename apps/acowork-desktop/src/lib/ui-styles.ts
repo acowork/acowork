@@ -364,9 +364,15 @@ export const SEGMENTED_SIZE_CN: Record<SegmentedSize, string> = {
   md: "h-7 gap-1 px-3 text-xs",
 };
 
-/** The raised pill = the current option. */
+/**
+ * The pill = the current option. Light: near-white on the tinted track. Dark:
+ * `panel-block` (16.7% L) sat at the same lightness the `white/8` track lands on
+ * (15–23% over any dark panel), so the selection had no contrast — the dark pill
+ * goes one step DOWN to `panel-inset` (8%, near-black in every pack) instead of
+ * up, mirroring the light scope's white-on-grey.
+ */
 export const SEGMENTED_OPTION_ACTIVE_CN =
-  "bg-panel-block text-text-primary shadow-sm";
+  "bg-panel-block dark:bg-panel-inset text-text-primary shadow-sm";
 
 /** An option that is not current: plain text on the track. */
 export const SEGMENTED_OPTION_IDLE_CN =
