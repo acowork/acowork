@@ -10,6 +10,7 @@ import {
   type SubagentCapsule,
 } from "../../stores/subagentCapsuleStore";
 import { useChatStore } from "../../stores/chatStore";
+import { OverlayScrollbar } from "../common/OverlayScrollbar";
 
 type Props = {
   agentId: string;
@@ -77,7 +78,7 @@ export function SubagentReadonlyView({ agentId }: Props) {
     >
       <div className="flex items-center gap-2 border-b border-border px-4 py-2">
         <span className="text-sm font-medium text-fg">subagent:{capsule.name}</span>
-        <span className="rounded bg-surface-muted px-1.5 py-0.5 text-[10px] uppercase text-fg-quiet">
+        <span className="rounded bg-surface-muted px-1.5 py-0.5 text-10 uppercase text-fg-quiet">
           read-only
         </span>
         <button
@@ -88,7 +89,11 @@ export function SubagentReadonlyView({ agentId }: Props) {
           Back to parent
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+      <OverlayScrollbar
+        fill="flex"
+        containerClassName="min-h-0 flex-1"
+        className="px-4 py-3 space-y-3"
+      >
         {loading && <p className="text-sm text-fg-quiet">Loading…</p>}
         {error && (
           <div className="rounded border border-border bg-surface-muted p-3 text-sm text-fg-quiet">
@@ -105,7 +110,7 @@ export function SubagentReadonlyView({ agentId }: Props) {
               key={r.id ?? i}
               className="rounded border border-border/50 bg-surface-muted/30 px-3 py-2"
             >
-              <div className="mb-1 text-[10px] uppercase tracking-wide text-fg-quiet">
+              <div className="mb-1 text-10 uppercase tracking-wide text-fg-quiet">
                 {r.role ?? "message"}
               </div>
               <div className="whitespace-pre-wrap text-sm text-fg">{r.content ?? ""}</div>
@@ -114,7 +119,7 @@ export function SubagentReadonlyView({ agentId }: Props) {
         {!loading && !error && rows.length === 0 && (
           <p className="text-sm text-fg-quiet">No messages yet.</p>
         )}
-      </div>
+      </OverlayScrollbar>
       {/* D12 U3: no composer */}
     </div>
   );

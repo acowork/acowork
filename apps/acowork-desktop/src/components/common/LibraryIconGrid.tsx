@@ -75,7 +75,7 @@ export function LibraryIconGrid({
             aria-label={String(i + 1)}
             aria-current={page === i ? "page" : undefined}
             className={cn(
-              "h-5 min-w-5 rounded px-1 text-[11px] leading-5 transition-colors",
+              "h-5 min-w-5 rounded px-1 text-11 leading-5 transition-colors",
               page === i
                 ? "bg-accent/15 text-text"
                 : "text-text-tertiary hover:bg-[var(--color-accent)]/10",

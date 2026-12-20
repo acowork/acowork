@@ -101,7 +101,7 @@ export function SubagentCapsuleBar({ agentId }: Props) {
       className="flex items-center gap-1.5 border-b border-border/60 bg-surface-muted/40 px-3 py-1.5"
       data-testid="subagent-capsule-bar"
     >
-      <span className="mr-1 shrink-0 text-[10px] uppercase tracking-wide text-fg-quiet">
+      <span className="mr-1 shrink-0 text-10 uppercase tracking-wide text-fg-quiet">
         Subagents
       </span>
       {capsules.map((c) => {
@@ -140,7 +140,7 @@ export function SubagentCapsuleBar({ agentId }: Props) {
             )}
             <span className="truncate">{c.name}</span>
             {status && status !== "idle" && (
-              <span className="shrink-0 text-[9px] uppercase tracking-wide text-fg-quiet opacity-70">
+              <span className="shrink-0 text-9 uppercase tracking-wide text-fg-quiet opacity-70">
                 {status === "waiting_approval" ? "wait" : status === "running" ? "run" : status}
               </span>
             )}

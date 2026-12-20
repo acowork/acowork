@@ -2392,7 +2392,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                   className="rounded-lg border border-warning-border/40 bg-warning-surface/40 px-3 py-2"
                   data-testid="subagent-projected-approvals"
                 >
-                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-warning-quiet">
+                  <div className="mb-1 text-10 font-medium uppercase tracking-wide text-warning-quiet">
                     Subagent tool approval
                   </div>
                   <div className="text-sm text-fg">
@@ -2716,7 +2716,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                     key={approval.request_id}
                     className="rounded-lg border border-warning-border/40 bg-warning-surface/40 px-3 py-2"
                   >
-                    <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-warning-quiet">
+                    <div className="mb-1 text-10 font-medium uppercase tracking-wide text-warning-quiet">
                       Subagent tool approval
                     </div>
                     <div className="text-sm text-fg">

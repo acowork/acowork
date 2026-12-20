@@ -159,7 +159,7 @@ export function MergeSubagentsDialog({ open, nodeId, onMerged, onClose }: Props)
                             <span className="block truncate text-sm text-text">
                               {r.name || r.agent_id || r.file_name}
                             </span>
-                            <span className="block truncate text-[10px] text-text-tertiary">
+                            <span className="block truncate text-10 text-text-tertiary">
                               {r.agent_id || r.file_name}
                             </span>
                           </span>
@@ -171,7 +171,7 @@ export function MergeSubagentsDialog({ open, nodeId, onMerged, onClose }: Props)
               </OverlayScrollbar>
             )}
             {selectedPaths.length > 0 && (
-              <p className="mt-1 text-[10px] text-text-tertiary">
+              <p className="mt-1 text-10 text-text-tertiary">
                 {t("mergeSubagents.selectedCount", { count: selectedPaths.length })}
               </p>
             )}

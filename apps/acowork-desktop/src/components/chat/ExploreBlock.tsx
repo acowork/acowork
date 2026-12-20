@@ -1167,10 +1167,10 @@ function SubagentLightBubble({
         });
       }}
     >
-      <span className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-accent">
+      <span className="flex items-center gap-1.5 text-10 font-medium uppercase tracking-wide text-accent">
         <span>subagent:{name}</span>
         <span
-          className={`rounded px-1 py-px text-[9px] font-normal normal-case tracking-normal ${
+          className={`rounded px-1 py-px text-9 font-normal normal-case tracking-normal ${
             needsAttention
               ? "bg-danger/15 text-danger"
               : status === "running"
