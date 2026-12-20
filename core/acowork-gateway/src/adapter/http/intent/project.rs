@@ -1330,7 +1330,6 @@ mod project_group_deleted_route_tests {
 /// The whole branch is exercised here because the decision is one boolean over
 /// the roster's typed participants, and the two shapes that must NOT change
 /// (an agent target still needs to be installed, an unknown id is still
-
 #[cfg(test)]
 mod task_dispatch_human_tests {
     use super::*;
@@ -1634,7 +1633,6 @@ mod task_dispatch_human_tests {
 /// the same "no guessing, direct 400" discipline as the address rules it sits
 /// beside. Every refusal here is a client bug caught **before the row is
 /// written** — a shape that reaches the Runtime would be a durable row claiming
-
 #[cfg(test)]
 mod pm_task_initiator_tests {
     use super::*;
@@ -1659,7 +1657,6 @@ mod pm_task_initiator_tests {
 }
 
 /// PM task review receipt: auth gate + approve-is-silent. Delivery into a
-
 #[cfg(test)]
 mod task_review_receipt_tests {
     use super::*;
@@ -1751,7 +1748,6 @@ mod task_review_receipt_tests {
 /// service can see — refused (no/bad token), skipped (proposer is not an
 /// installed agent), and the delivered path (which needs the full MQTT
 /// plane) — are pinned here; the delivery itself is `wake_and_deliver`,
-
 #[cfg(test)]
 mod doc_review_receipt_tests {
     use super::*;

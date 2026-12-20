@@ -81,9 +81,11 @@ pub trait OwnershipPolicyService: Send + Sync {
     fn mint_enrollment_token(&self, ttl: Duration, owner_user_id: Option<String>) -> String;
 
     /// Claim an ownerless node. `Err(())` when the row already has an owner.
+    #[allow(clippy::result_unit_err)] // the only failure is "already owned" — a bool in Result clothing
     fn claim_node(&self, id: &str, owner: String) -> Result<(), ()>;
 
     /// Claim an ownerless agent. `Err(())` when the row already has an owner.
+    #[allow(clippy::result_unit_err)] // same as claim_node
     fn claim_agent(&self, id: &str, owner: String) -> Result<(), ()>;
 
     /// Update an existing agent row (no insert). Returns `false` when unknown.

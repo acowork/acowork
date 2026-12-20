@@ -1002,12 +1002,11 @@ async fn wait_for_turn_complete(
                     std::future::pending::<()>().await;
                 }
             } => {
-                if let Some(c) = parent_cancel {
-                    if let Some(out) =
+                if let Some(c) = parent_cancel
+                    && let Some(out) =
                         resolve_parent_cancel(&status_rx, saw_active, c, &mut watch_parent)
-                    {
-                        return out;
-                    }
+                {
+                    return out;
                 }
             }
             _ = &mut deadline => return WaitOutcome::Timeout,
@@ -1028,14 +1027,14 @@ async fn wait_for_turn_complete(
                 }
             }
             _ = tokio::time::sleep(Duration::from_millis(50)), if progress.is_some() && !saw_active => {
-                if let Some(p) = &progress {
-                    if !status_rx.borrow().is_active() {
-                        let fp = assistant_fingerprint(&p.sessions, &p.session_id).await;
-                        if fp.0 > p.baseline.0
-                            || (fp.0 > 0 && fp.0 == p.baseline.0 && fp.1 != p.baseline.1)
-                        {
-                            return WaitOutcome::Idle;
-                        }
+                if let Some(p) = &progress
+                    && !status_rx.borrow().is_active()
+                {
+                    let fp = assistant_fingerprint(&p.sessions, &p.session_id).await;
+                    if fp.0 > p.baseline.0
+                        || (fp.0 > 0 && fp.0 == p.baseline.0 && fp.1 != p.baseline.1)
+                    {
+                        return WaitOutcome::Idle;
                     }
                 }
             }

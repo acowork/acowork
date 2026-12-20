@@ -388,14 +388,14 @@ fn validate_against_simple_schema(
     schema: &serde_json::Value,
     path: &str,
 ) -> Result<(), String> {
-    if let Some(types) = schema_type_list(schema) {
-        if !types.iter().any(|t| value_matches_type(instance, t)) {
-            return Err(format!(
-                "{path}: expected type {}, got {}",
-                types.join("|"),
-                json_type_name(instance)
-            ));
-        }
+    if let Some(types) = schema_type_list(schema)
+        && !types.iter().any(|t| value_matches_type(instance, t))
+    {
+        return Err(format!(
+            "{path}: expected type {}, got {}",
+            types.join("|"),
+            json_type_name(instance)
+        ));
     }
 
     if let Some(required) = schema.get("required").and_then(|v| v.as_array()) {
@@ -410,21 +410,21 @@ fn validate_against_simple_schema(
         }
     }
 
-    if let Some(props) = schema.get("properties").and_then(|v| v.as_object()) {
-        if let Some(obj) = instance.as_object() {
-            for (key, prop_schema) in props {
-                if let Some(val) = obj.get(key) {
-                    validate_against_simple_schema(val, prop_schema, &format!("{path}.{key}"))?;
-                }
+    if let Some(props) = schema.get("properties").and_then(|v| v.as_object())
+        && let Some(obj) = instance.as_object()
+    {
+        for (key, prop_schema) in props {
+            if let Some(val) = obj.get(key) {
+                validate_against_simple_schema(val, prop_schema, &format!("{path}.{key}"))?;
             }
         }
     }
 
-    if let Some(items) = schema.get("items") {
-        if let Some(arr) = instance.as_array() {
-            for (i, item) in arr.iter().enumerate() {
-                validate_against_simple_schema(item, items, &format!("{path}[{i}]"))?;
-            }
+    if let Some(items) = schema.get("items")
+        && let Some(arr) = instance.as_array()
+    {
+        for (i, item) in arr.iter().enumerate() {
+            validate_against_simple_schema(item, items, &format!("{path}[{i}]"))?;
         }
     }
 
@@ -750,8 +750,10 @@ description = "Look things up"
             "researcher",
             &minimal_with_cap("com.test.researcher", "Researcher"),
         );
-        let mut cfg = acowork_core::SubagentsConfig::default();
-        cfg.enabled = true;
+        let cfg = acowork_core::SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
         let prep = prepare_subagents_for_boot(&pkg, &cfg);
         assert_eq!(prep.scan.entries.len(), 1);
         let block = prep.prompt_block.expect("prompt block");

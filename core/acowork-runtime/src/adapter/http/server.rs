@@ -3474,10 +3474,10 @@ pub(crate) async fn dispatch_session_action(
     };
     if let Some(rid) = projected_rid {
         let router_slot = state.subagent_card_router.read().await;
-        if let Some(router) = router_slot.as_ref() {
-            if router.deliver_projected_answer(&rid, msg.clone()).await {
-                return true;
-            }
+        if let Some(router) = router_slot.as_ref()
+            && router.deliver_projected_answer(&rid, msg.clone()).await
+        {
+            return true;
         }
     }
     state
