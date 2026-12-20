@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import {
   fetchSubagentMessages,
   useSubagentCapsuleStore,
+  NO_CAPSULES_BY_PARENT,
   type SubagentCapsule,
 } from "../../stores/subagentCapsuleStore";
 import { useChatStore } from "../../stores/chatStore";
@@ -23,7 +24,9 @@ type Row = {
 export function SubagentReadonlyView({ agentId }: Props) {
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
-  const byParent = useSubagentCapsuleStore((s) => s.agents[agentId]?.byParent ?? {});
+  const byParent = useSubagentCapsuleStore(
+    (s) => s.agents[agentId]?.byParent ?? NO_CAPSULES_BY_PARENT,
+  );
   const setActive = useSubagentCapsuleStore((s) => s.setActive);
 
   const capsule: SubagentCapsule | null = (() => {

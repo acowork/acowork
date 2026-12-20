@@ -9,11 +9,17 @@ import { cn } from "../../lib/utils";
 import {
   useSubagentCapsuleStore,
   parseSubagentTargetFromCall,
+  NO_CAPSULES,
+  NO_CAPSULES_BY_PARENT,
   type SubagentCapsule,
   type SubagentLiveStatus,
 } from "../../stores/subagentCapsuleStore";
 import { useChatStore } from "../../stores/chatStore";
-import { getProcessingPhase, type ToolApprovalNeededEvent } from "../../lib/types";
+import {
+  getProcessingPhase,
+  type ChatMessage,
+  type ToolApprovalNeededEvent,
+} from "../../lib/types";
 
 type Props = {
   agentId: string;
@@ -45,11 +51,17 @@ function inFlightSubagentName(
   return null;
 }
 
+/**
+ * Stable fallback for the message selector, for the same reason as
+ * `NO_CAPSULES_BY_PARENT` — a fresh `[]` is a fresh snapshot every check.
+ */
+const NO_MESSAGES: ChatMessage[] = [];
+
 export function SubagentCapsuleBar({ agentId }: Props) {
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const messages = useChatStore((s) => {
-    if (!parentSessionId) return [];
-    return s.agentStates[agentId]?.sessionStates[parentSessionId]?.messages ?? [];
+    if (!parentSessionId) return NO_MESSAGES;
+    return s.agentStates[agentId]?.sessionStates[parentSessionId]?.messages ?? NO_MESSAGES;
   });
   const sessionStatus = useChatStore((s) => {
     if (!parentSessionId) return null;
@@ -59,14 +71,16 @@ export function SubagentCapsuleBar({ agentId }: Props) {
     if (!parentSessionId) return null;
     return s.agentStates[agentId]?.sessionStates[parentSessionId]?.pendingApproval ?? null;
   });
-  const byParent = useSubagentCapsuleStore((s) => s.agents[agentId]?.byParent ?? {});
+  const byParent = useSubagentCapsuleStore(
+    (s) => s.agents[agentId]?.byParent ?? NO_CAPSULES_BY_PARENT,
+  );
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
   const setActive = useSubagentCapsuleStore((s) => s.setActive);
   const closeCapsule = useSubagentCapsuleStore((s) => s.closeCapsule);
 
   const capsules: SubagentCapsule[] = parentSessionId
-    ? (byParent[parentSessionId] ?? [])
-    : [];
+    ? (byParent[parentSessionId] ?? NO_CAPSULES)
+    : NO_CAPSULES;
 
   const phase = getProcessingPhase(sessionStatus);
   const flightName = inFlightSubagentName(messages);
