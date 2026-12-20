@@ -1105,12 +1105,20 @@ impl RuntimeHttpServer {
             // ADR-135 P3: in-package subagent catalog (+ load errors).
             .route("/agents/{id}/subagents", get(get_agent_subagents))
             .route(
+                "/agents/{id}/subagents/in-flight",
+                get(get_subagent_in_flight),
+            )
+            .route(
                 "/agents/{id}/subagents/{name}/capsule/{action}",
                 post(post_subagent_capsule),
             )
             .route(
                 "/agents/{id}/subagents/{name}/sessions/{sid}/messages",
                 get(get_subagent_session_messages),
+            )
+            .route(
+                "/agents/{id}/subagents/{name}/sessions/{sid}/status",
+                get(get_subagent_session_status),
             )
             // Shell risk rules — read effective content or write user override.
             .route(
@@ -4562,6 +4570,42 @@ async fn get_agent_subagents(
     Ok(Json(mgr.catalog_snapshot()))
 }
 
+/// `GET /agents/{id}/subagents/in-flight?parent_session_id=` — child sessions
+/// currently bound to a parent exec turn (ADR-135 D12). Lets Desktop pin the
+/// secondary capsule and open the live readonly transcript before the sync
+/// `intent_send` tool result arrives.
+async fn get_subagent_in_flight(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.instance_matches(&id) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "agent not found" })),
+        ));
+    }
+    let parent = params
+        .get("parent_session_id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "parent_session_id query param required",
+                })),
+            )
+        })?;
+    let guard = state.subagent_host.read().await;
+    let Some(host) = guard.as_ref() else {
+        return Ok(Json(serde_json::json!({ "in_flight": [] })));
+    };
+    let mgr = host.lock().await;
+    let in_flight = mgr.in_flight_for_parent(parent).await;
+    Ok(Json(serde_json::json!({ "in_flight": in_flight })))
+}
+
 /// `POST /agents/{id}/subagents/{name}/capsule/{open|close}` — D13 R3/R5 pin.
 async fn post_subagent_capsule(
     State(state): State<HttpState>,
@@ -4594,9 +4638,48 @@ async fn post_subagent_capsule(
     Ok(Json(serde_json::json!({ "ok": true, "name": name, "action": action })))
 }
 
+/// `GET /agents/{id}/subagents/{name}/sessions/{sid}/status` — child session
+/// status + context_usage for the Bot Setup Status panel when a capsule is
+/// active (ADR-135). No MQTT identity for the child — HTTP only.
+async fn get_subagent_session_status(
+    State(state): State<HttpState>,
+    Path((id, name, sid)): Path<(String, String, String)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.instance_matches(&id) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "agent not found" })),
+        ));
+    }
+    let guard = state.subagent_host.read().await;
+    let Some(host) = guard.as_ref() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "subagents not enabled" })),
+        ));
+    };
+    let mgr = host.lock().await;
+    let Some(body) = mgr.session_status_snapshot(&name, &sid).await else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "subagent session not found (host reclaimed or unknown)",
+                "name": name,
+                "session_id": sid,
+            })),
+        ));
+    };
+    Ok(Json(body))
+}
+
 /// `GET /agents/{id}/subagents/{name}/sessions/{sid}/messages` — read-only
 /// child transcript (D12 U3). Returns 404 when the host was reclaimed or
 /// the session is unknown.
+///
+/// Defaults to `groups=stub` + oldest-first so a finished specialist turn
+/// (often hundreds of raw tool rows) still includes the opening intent/user
+/// row in one page — raw `from_tail` alone was clipping the head and the
+/// Desktop capsule view opened mid-explore with no user bubble.
 async fn get_subagent_session_messages(
     State(state): State<HttpState>,
     Path((id, name, sid)): Path<(String, String, String)>,
@@ -4615,12 +4698,20 @@ async fn get_subagent_session_messages(
     let limit: u32 = params
         .get("limit")
         .and_then(|s| s.parse().ok())
-        .unwrap_or(50)
+        .unwrap_or(100)
         .min(200);
     let from_tail = params
         .get("from_tail")
         .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
-        .unwrap_or(true);
+        .unwrap_or(false);
+    // Capsule readonly defaults to `groups=stub`, oldest-first: the caller here
+    // is the subagent capsule, not a paginating client.
+    let groups = crate::service::session_metadata::MessageGroups::from_query(
+        params
+            .get("groups")
+            .map(String::as_str)
+            .or(Some("stub")),
+    );
 
     let guard = state.subagent_host.read().await;
     let Some(host) = guard.as_ref() else {
@@ -4643,22 +4734,54 @@ async fn get_subagent_session_messages(
     drop(mgr);
     drop(guard);
 
-    let page = crate::middleware::domain::conversation::read::read_messages_paginated(
-        &path, offset, limit, from_tail,
-    )
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
+    // ADR-040: the usecase trait is the sole implementation path. The page is
+    // assembled in the domain (`get_messages_for_log`) so the ADR-035 D9.2
+    // `tool_result` truncation and the block-identity fields stay in ONE place —
+    // the adapter only marshals JSON.
+    let svc = state.session_metadata.lock().await;
+    let svc = svc.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({"error": "session metadata service not ready"})),
+    ))?;
+    let resp = svc
+        .get_messages_for_log(
+            &sid,
+            &path,
+            crate::service::session_metadata::LogMessagesRequest {
+                offset: Some(offset),
+                limit: Some(limit),
+                from_tail,
+                groups,
+                // ADR-135 D12 U3: the child log is read outside the primary
+                // `work_dir`, so a row without `metadata.intent` may rebuild its
+                // human projection from the stored envelope. Never on for the
+                // primary transcript.
+                recover_envelope_display: true,
+            },
         )
-    })?;
+        .await
+        .map_err(|e| {
+            tracing::warn!(
+                session_id = %sid,
+                name = %name,
+                error = %e,
+                "Failed to read subagent session messages"
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+        })?;
+
     Ok(Json(serde_json::json!({
         "name": name,
         "session_id": sid,
-        "messages": page.messages,
-        "offset": page.offset,
-        "limit": page.limit,
-        "total": page.total,
+        "messages": resp.messages,
+        "offset": resp.offset,
+        "limit": resp.limit,
+        "total": resp.total,
+        "grouped": resp.grouped,
+        "count": resp.count,
         "readonly": true,
     })))
 }
@@ -4943,6 +5066,173 @@ mod tests {
             temp_dir,
             "test-agent".to_string(),
         ))
+    }
+
+    /// ADR-135 D12 observability routes: the two failure shapes a client must
+    /// be able to tell apart.
+    ///
+    ///   - `in-flight` without `parent_session_id` is a client bug → 400.
+    ///   - an id that is not this instance → 404 (the Gateway proxy masks a
+    ///     wrong host the same way as an unknown one).
+    ///   - with no subagent host installed, `status` is 404 "subagents not
+    ///     enabled"; with a host installed but an unknown session it is 404
+    ///     "session not found" — both are "there is nothing to show", never a
+    ///     500 and never an empty 200 for a single-session read.
+    #[tokio::test]
+    async fn subagent_observability_routes_answer_400_and_404() {
+        let temp_dir = std::env::temp_dir().join("acowork-test-runtime-subagent-routes");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let snapshots: SharedSessionSnapshots =
+            std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
+        let latest: SharedLatestSession = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let dispatch_tx: SharedDispatchSender = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let degraded_reasons: SharedDegradation =
+            std::sync::Arc::new(std::sync::RwLock::new(Vec::new()));
+        let mqtt_client: SharedMqttClientSlot = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let session_metadata =
+            new_test_session_metadata(&temp_dir, snapshots.clone(), latest.clone());
+        let session_manager_slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            std::sync::Arc::new(tokio::sync::RwLock::new(None));
+
+        let server = RuntimeHttpServer::start(
+            temp_dir.clone(),
+            temp_dir.clone(),
+            "com.test.agent".to_string(),
+            TEST_INSTANCE_ID.to_string(),
+            snapshots,
+            latest,
+            dispatch_tx,
+            degraded_reasons,
+            mqtt_client,
+            Arc::new(tokio::sync::Mutex::new(Some(session_metadata))),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_workspace_query(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_workspace_mutation(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_git_query(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_agent_tools(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_agent_config(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(Some(new_test_attachment(
+                temp_dir.clone(),
+            )))),
+            Arc::new(tokio::sync::Mutex::new(None)),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+            std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            new_test_workspace_resolver(),
+            session_manager_slot,
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
+        )
+        .await
+        .expect("server should start");
+        let base = format!("http://127.0.0.1:{}", server.port);
+
+        // 400: parent_session_id is required for the in-flight listing.
+        let resp = reqwest::get(format!(
+            "{base}/agents/{TEST_INSTANCE_ID}/subagents/in-flight"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "missing parent_session_id");
+
+        // 404: a different instance id.
+        let resp = reqwest::get(format!(
+            "{base}/agents/0a0b0c0d-1e2f-4a3b-8c7d-9e8f7a6b5c40/subagents/in-flight\
+             ?parent_session_id=1f0d6a52-3c8b-4e77-9a21-5b6c7d8e9f01"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(resp.status().as_u16(), 404, "unknown agent instance");
+
+        // No host installed: the listing is an empty array, a single-session
+        // read is a 404.
+        let resp = reqwest::get(format!(
+            "{base}/agents/{TEST_INSTANCE_ID}/subagents/in-flight\
+             ?parent_session_id=1f0d6a52-3c8b-4e77-9a21-5b6c7d8e9f01"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["in_flight"].as_array().map(|a| a.len()), Some(0));
+
+        for path in [
+            "subagents/researcher/sessions/sess-x/status",
+            "subagents/researcher/sessions/sess-x/messages",
+        ] {
+            let resp = reqwest::get(format!("{base}/agents/{TEST_INSTANCE_ID}/{path}"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 404, "subagents not enabled: {path}");
+        }
+
+        // Host installed, session unknown → still 404, never an empty 200.
+        let pkg = temp_dir.join("pkg");
+        let child = pkg.join("subagents").join("researcher");
+        std::fs::create_dir_all(child.join("prompts")).unwrap();
+        std::fs::write(
+            child.join("manifest.toml"),
+            r#"
+agent_id = "com.test.researcher"
+version = "1.0.0"
+name = "researcher"
+description = "test specialist"
+author = "test"
+runtime_version = "0.1.0"
+
+[llm]
+provider = "mock"
+model = "test-model"
+"#,
+        )
+        .unwrap();
+        std::fs::write(child.join("prompts").join("dialog.md"), "You are a specialist.\n").unwrap();
+        let cfg = acowork_core::SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared =
+            crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+                &pkg, None, &cfg,
+            );
+        let mgr = crate::middleware::domain::package::subagent_host::SubagentHostManager::from_prepared(
+            &prepared, cfg,
+        );
+        *server.subagent_host_slot.write().await =
+            Some(Arc::new(tokio::sync::Mutex::new(mgr)));
+
+        for path in [
+            "subagents/researcher/sessions/sess-x/status",
+            "subagents/researcher/sessions/sess-x/messages",
+            "subagents/ghost/sessions/sess-x/status",
+        ] {
+            let resp = reqwest::get(format!("{base}/agents/{TEST_INSTANCE_ID}/{path}"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 404, "unknown session: {path}");
+        }
+        // A known session with no live host is not a 200 either.
+        let resp = reqwest::get(format!(
+            "{base}/agents/{TEST_INSTANCE_ID}/subagents/in-flight\
+             ?parent_session_id=1f0d6a52-3c8b-4e77-9a21-5b6c7d8e9f01"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["in_flight"].as_array().map(|a| a.len()), Some(0));
+
+        std::fs::remove_dir_all(&temp_dir).ok();
     }
 
     #[tokio::test]

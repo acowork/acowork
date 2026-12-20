@@ -332,6 +332,34 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
             .work_dir
             .join("conversations")
             .join(format!("{}.jsonl", session_id));
+        self.get_messages_for_log(
+            session_id,
+            &file_path,
+            crate::service::session_metadata::LogMessagesRequest {
+                offset,
+                limit,
+                from_tail,
+                groups,
+                recover_envelope_display: false,
+            },
+        )
+        .await
+    }
+
+    async fn get_messages_for_log(
+        &self,
+        session_id: &str,
+        log_path: &std::path::Path,
+        request: crate::service::session_metadata::LogMessagesRequest,
+    ) -> Result<MessagesResponse> {
+        let crate::service::session_metadata::LogMessagesRequest {
+            offset,
+            limit,
+            from_tail,
+            groups,
+            recover_envelope_display,
+        } = request;
+        let file_path = log_path;
 
         let off = offset.unwrap_or(0);
         let lim = limit
@@ -353,7 +381,7 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // stub's `[start, end)` span — the server's own fact — instead of
                 // guessing from block ids that two producers can disagree about.
                 let page = conversation::read_messages_paginated_indexed(
-                    &file_path,
+                    file_path,
                     off,
                     lim,
                     from_tail,
@@ -383,7 +411,7 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // from the log, so a run keeps ONE block id whichever page its
                 // rows land in.
                 let ids = conversation::annotate_record_identities_from(
-                    conversation::record_seed_at(&file_path, page.offset),
+                    conversation::record_seed_at(file_path, page.offset),
                     rows.iter().map(|(_, e)| *e),
                     page.offset + u64::from(page.limit) >= page.total,
                 );
@@ -394,7 +422,9 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 let messages: Vec<serde_json::Value> = rows
                     .iter()
                     .zip(ids.iter())
-                    .map(|((di, e), id)| page_entry_view(e, id, Some(*di)))
+                    .map(|((di, e), id)| {
+                        page_entry_view(e, id, Some(*di), recover_envelope_display)
+                    })
                     .collect();
                 (messages, page.offset, page.limit, page.total, false)
             }
@@ -402,7 +432,7 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 // `Records`: this projection's unit is the record, so the page
                 // never cuts an explore run (docs/protocols/zh/http.md §5.2.1).
                 let page = conversation::read_messages_paginated_indexed(
-                    &file_path,
+                    file_path,
                     off,
                     lim,
                     from_tail,
@@ -430,7 +460,7 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 let messages: Vec<serde_json::Value> = rows
                     .iter()
                     .zip(ids.iter())
-                    .map(|(e, id)| page_entry_view(e, id, None))
+                    .map(|(e, id)| page_entry_view(e, id, None, recover_envelope_display))
                     .collect();
                 (messages, page.offset, page.limit, page.total, true)
             }
@@ -562,7 +592,7 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                     visible_rows
                         .iter()
                         .zip(ids.iter())
-                        .map(|((di, e), id)| page_entry_view(e, id, Some(*di)))
+                        .map(|((di, e), id)| page_entry_view(e, id, Some(*di), false))
                         .collect()
                 }
                 MessageGroups::Stub => {
@@ -576,7 +606,7 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                     visible_rows
                         .iter()
                         .zip(ids.iter())
-                        .map(|(e, id)| page_entry_view(e, id, None))
+                        .map(|(e, id)| page_entry_view(e, id, None, false))
                         .collect()
                 }
             };
@@ -656,11 +686,44 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
     async fn token_stats(&self) -> Result<TokenStatsResponse> {
         let store = conversation::session_meta_store(&self.work_dir.join("conversations"))
             .map_err(RuntimeError::Io)?;
-        let items = store.token_stats().map_err(RuntimeError::Core)?;
+        let mut items = store.token_stats().map_err(RuntimeError::Core)?;
         // Drift is surfaced as a flag, never as a failed read — the panel
         // shows the numbers with a caveat and a rebuild stays the repair
         // path (disposable derived index, ADR-082 pattern).
-        let consistent = store.token_stats_consistent().unwrap_or(false);
+        let mut consistent = store.token_stats_consistent().unwrap_or(false);
+        // ADR-135: bot-wide totals include in-process subagent workspaces.
+        //
+        // The walk is a directory scan plus one SQLite open per child, and
+        // every child `ContextUsage` invalidates the Desktop's cached totals —
+        // so it runs on the blocking pool, never on the async worker.
+        let (child_rows, child_ok) = {
+            let work_dir = self.work_dir.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::middleware::domain::package::subagent_host::collect_subagent_token_stats_rows(
+                    &work_dir,
+                )
+            })
+            .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    // A panicked/idle-cancelled walk is an unknown, not a
+                    // consistent read — surface it as drift instead of a
+                    // silently parent-only total.
+                    tracing::warn!(error = %e, "ADR-135: subagent token_stats walk failed");
+                    (Vec::new(), false)
+                }
+            }
+        };
+        if !child_rows.is_empty() {
+            crate::middleware::domain::package::subagent_host::merge_token_stats_rows(
+                &mut items,
+                child_rows,
+            );
+        }
+        if !child_ok {
+            consistent = false;
+        }
         Ok(TokenStatsResponse { items, consistent })
     }
 }
@@ -669,6 +732,20 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
 /// human projection (`display` / `speaker` / `turn_origin`), untruncated.
 fn entry_view(entry: &ConversationEntry) -> serde_json::Value {
     serde_json::to_value(ConversationEntryView::new(entry)).unwrap_or(serde_json::Value::Null)
+}
+
+/// [`entry_view`] for a transcript that lives OUTSIDE the primary `work_dir` —
+/// the ADR-135 D12 U3 readonly subagent capsule.
+///
+/// A child row written by an agent-origin intent carries the machine envelope
+/// in `content` and its human projection in `metadata.intent`; a child capsule
+/// is read from a log the capsule's own writer may not have stamped, so the
+/// projection is rebuilt from the envelope here. Gated on the request, never
+/// on the row alone: the primary transcript keeps `entry_view`'s byte-identical
+/// output, so no older agent↔agent or PM row in main chat changes rendering.
+fn entry_view_recovering(entry: &ConversationEntry) -> serde_json::Value {
+    serde_json::to_value(ConversationEntryView::recovering_envelope_display(entry))
+        .unwrap_or(serde_json::Value::Null)
 }
 
 /// Wire shape of one **page** row: [`entry_view`] plus the ADR-035 D9.2 display
@@ -769,8 +846,13 @@ fn page_entry_view(
     entry: &ConversationEntry,
     identity: &conversation::RecordIdentity,
     data_index: Option<u64>,
+    recover_envelope_display: bool,
 ) -> serde_json::Value {
-    let mut view = entry_view(entry);
+    let mut view = if recover_envelope_display {
+        entry_view_recovering(entry)
+    } else {
+        entry_view(entry)
+    };
     if let Some(obj) = view.as_object_mut() {
         // The row's LOG COORDINATE. It is what a client matches against an
         // explore stub's `[start, end)` span (`get_message_detail` publishes the
@@ -865,7 +947,7 @@ mod tests {
             block_id: "r1".to_string(),
             open: true,
         };
-        let view = page_entry_view(&entry, &open, None);
+        let view = page_entry_view(&entry, &open, None, false);
         assert_eq!(view["block_id"], serde_json::json!("r1"));
         assert_eq!(view["block_open"], serde_json::json!(true));
         // A closed record says so explicitly. ABSENCE has to mean one thing
@@ -876,8 +958,52 @@ mod tests {
             open: false,
         };
         assert_eq!(
-            page_entry_view(&entry, &closed, None)["block_open"],
+            page_entry_view(&entry, &closed, None, false)["block_open"],
             serde_json::json!(false)
+        );
+    }
+
+    #[test]
+    fn a_page_row_recovers_the_envelope_display_only_when_asked() {
+        // ADR-135 D12 U3, review QUESTION: rebuilding `display` from the stored
+        // machine envelope is a rendering change for every consumer of this
+        // view, so it is opt-in — the readonly child capsule asks for it, the
+        // primary transcript never does.
+        let identity = conversation::RecordIdentity {
+            block_id: "u1".to_string(),
+            open: false,
+        };
+        let row = |content: &str| ConversationEntry {
+            id: "u1".to_string(),
+            ts: "2026-12-17T08:00:00.000Z".to_string(),
+            role: "user".to_string(),
+            content: content.to_string(),
+            metadata: None,
+            kind: None,
+        };
+        let envelope = concat!(
+            "[intent:618c0740-1a23-4303-888f-d5ab3d0950f3:review] ",
+            "{\"task\":\"Review local uncommitted changes\"}",
+        );
+
+        let primary = page_entry_view(&row(envelope), &identity, None, false);
+        assert!(
+            primary.get("display").is_none(),
+            "the primary transcript must stay byte-identical: {primary}"
+        );
+        let capsule = page_entry_view(&row(envelope), &identity, None, true);
+        assert!(
+            capsule.get("display").is_some(),
+            "the child capsule rebuilds the human projection: {capsule}"
+        );
+
+        // `from` must be an instance UUID — a user typing the syntax into a
+        // chat box is not an agent-origin intent turn.
+        let look_alike = "[intent:someone:review] {\"task\":\"typed by a human\"}";
+        assert!(
+            page_entry_view(&row(look_alike), &identity, None, true)
+                .get("display")
+                .is_none()
         );
     }
 
@@ -901,7 +1027,7 @@ mod tests {
             block_id: "t1".to_string(),
             open: false,
         };
-        let view = page_entry_view(&stub, &identity, None);
+        let view = page_entry_view(&stub, &identity, None, false);
         assert!(view.get("block_id").is_none());
         assert!(view.get("block_open").is_none());
     }
@@ -921,11 +1047,86 @@ mod tests {
             block_id: "r1".to_string(),
             open: false,
         };
-        let view = page_entry_view(&entry, &id, None);
+        let view = page_entry_view(&entry, &id, None, false);
         assert_eq!(view["block_id"], serde_json::json!("r1"));
         let content = view["content"].as_str().unwrap();
         assert!(content.ends_with("...(truncated)"), "D9.2 truncation survived");
         assert_eq!(content.lines().count(), 6, "5 lines + the marker");
+    }
+
+    /// The ADR-135 D12 U3 readonly capsule reads a CHILD log, which lives
+    /// outside the primary `work_dir` and whose older rows carry only the
+    /// machine envelope in `content`.
+    ///
+    /// The child page rebuilds their `display` from that envelope; the primary
+    /// transcript reading the very same rows keeps today's wire shape (`display`
+    /// absent), which is what [`a_row_without_a_usable_display_keeps_todays_wire_shape`]
+    /// pins on the view itself. Both halves are asserted here, from one log.
+    #[tokio::test]
+    async fn the_child_page_rebuilds_a_legacy_envelope_display() {
+        let dir = std::env::temp_dir().join("acowork-test-runtime-child-page");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("child.jsonl");
+        let row = ConversationEntry {
+            id: "c1".to_string(),
+            ts: "2026-11-09T08:00:00.000Z".to_string(),
+            role: "user".to_string(),
+            content: concat!(
+                "[intent:618c0740-1a23-4303-888f-d5ab3d0950f3:review] ",
+                r#"{"task":"Review local uncommitted changes","scope":"ADR-135"}"#,
+            )
+            .to_string(),
+            metadata: None,
+            kind: None,
+        };
+        std::fs::write(&log, format!("{}\n", serde_json::to_string(&row).unwrap())).unwrap();
+
+        let svc = RuntimeSessionMetadataService::new(
+            dir.clone(),
+            Arc::new(crate::middleware::domain::token::agent_token_impl::NoopAgentTokenService),
+            Arc::new(crate::middleware::domain::chat::chat_usage_impl::NoopChatUsageService),
+            Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            Arc::new(std::sync::RwLock::new(None)),
+        );
+        let request = crate::service::session_metadata::LogMessagesRequest {
+            offset: Some(0),
+            limit: Some(50),
+            from_tail: false,
+            groups: MessageGroups::Stub,
+            recover_envelope_display: true,
+        };
+        let child = svc
+            .get_messages_for_log("child", &log, request)
+            .await
+            .expect("child page");
+        let body = child.messages[0]["display"]["body"]
+            .as_str()
+            .unwrap_or_else(|| panic!("capsule row must carry a display: {:?}", child.messages[0]));
+        assert!(
+            body.contains("Review local uncommitted changes"),
+            "the recovered body is the human Markdown, not the envelope: {body}"
+        );
+        assert!(!body.contains("[intent:"), "no machine envelope in the body");
+
+        // The same rows read as the primary transcript: `display` stays absent
+        // so an older client sees exactly the payload it saw before.
+        let primary = svc
+            .get_messages_for_log(
+                "child",
+                &log,
+                crate::service::session_metadata::LogMessagesRequest {
+                    recover_envelope_display: false,
+                    ..request
+                },
+            )
+            .await
+            .expect("primary page");
+        assert!(
+            primary.messages[0].get("display").is_none(),
+            "primary transcript keeps its wire shape: {:?}",
+            primary.messages[0]
+        );
     }
 
     fn resident(

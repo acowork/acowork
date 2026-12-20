@@ -518,7 +518,16 @@ pub const DISPLAY_SUMMARY_MAX_CHARS: usize = 240;
 /// wants them. A peer's `params` object is free-form (`intent_send` schemas it
 /// as "key-value data"), so this is a preference list, not a contract: the first
 /// key present wins and everything else becomes the detail list.
-const PROSE_KEYS: [&str; 6] = ["message", "request", "description", "prompt", "question", "text"];
+const PROSE_KEYS: [&str; 7] = [
+    "message",
+    "request",
+    "description",
+    "prompt",
+    "question",
+    "text",
+    // In-package specialists (ADR-135) often name the brief `task`.
+    "task",
+];
 
 /// `params` keys that name the work. Rendered as the body's heading, never
 /// repeated in the detail list.
@@ -815,6 +824,45 @@ pub fn turn_origin_from_metadata(metadata: &Value) -> Option<String> {
         .get(META_KEY_TURN_ORIGIN)?
         .as_str()
         .map(str::to_string)
+}
+
+/// Recover a human projection from a stored machine envelope when the row
+/// predates `metadata.intent` (e.g. early ADR-135 child turns that only wrote
+/// `[intent:from:action] {params}`).
+///
+/// Only an **agent-origin** envelope qualifies, and `from` is what says so: the
+/// header's first segment must be an instance UUID. That keeps a user turn that
+/// happens to start with `[intent:` — a human typing the syntax into a chat
+/// box, say — from being rewritten into a machine projection.
+///
+/// Returns `None` when the body is not an agent-origin envelope or cannot be
+/// parsed — callers keep rendering `content` as the honest fallback.
+pub fn recover_intent_display_from_content(content: &str) -> Option<IntentDisplay> {
+    let line = content.lines().next()?.trim();
+    let (kind, rest) = if let Some(r) = line.strip_prefix("[intent_response:") {
+        ("response", r)
+    } else {
+        ("request", line.strip_prefix("[intent:")?)
+    };
+    let close = rest.find(']')?;
+    let header = &rest[..close];
+    // `[intent:{from}:{action}]` — `from` is an instance UUID (no ':');
+    // everything after the first ':' is the action name.
+    let colon = header.find(':')?;
+    // The marker that makes this row an agent-origin intent turn: a UUID
+    // speaking instance. Anything else is ordinary text that merely looks like
+    // the envelope.
+    uuid::Uuid::parse_str(header[..colon].trim()).ok()?;
+    let action = header[colon + 1..].trim();
+    if action.is_empty() {
+        return None;
+    }
+    let json_part = rest[close + 1..].trim();
+    // Trailing `(message_id: …)` lines are on subsequent content lines; the
+    // params JSON is the remainder of this first line.
+    let params: Value =
+        serde_json::from_str(json_part).unwrap_or_else(|_| Value::Object(Default::default()));
+    render_intent_display(kind, action, &params)
 }
 
 impl IntentDisplay {
@@ -1822,6 +1870,40 @@ mod tests {
         .expect("display");
         let meta = turn_row_meta("request", Some(&d)).expect("meta");
         assert_eq!(IntentDisplay::from_metadata(&meta), Some(d));
+    }
+
+    #[test]
+    fn recover_intent_display_from_content_rebuilds_markdown() {
+        // Early ADR-135 child turns stored only the machine envelope. Capsule
+        // readonly must still paint Markdown like agent↔agent IntentDisplayBody.
+        let content = concat!(
+            "[intent:618c0740-1a23-4303-888f-d5ab3d0950f3:review] ",
+            r#"{"task":"Review local uncommitted changes","scope":"ADR-135"}"#,
+            "\n(message_id: mid-1)\n(conversation_id: cid-1)",
+        );
+        let d = recover_intent_display_from_content(content).expect("recover");
+        assert_eq!(d.origin, "request");
+        assert_eq!(d.action, "review");
+        assert!(
+            d.body.contains("Review local uncommitted changes"),
+            "task prose should lead the body; got {}",
+            d.body
+        );
+        assert!(
+            !d.body.contains("[intent:"),
+            "machine envelope must not leak into the human body"
+        );
+        assert!(
+            recover_intent_display_from_content("hello plain user text").is_none(),
+            "non-envelope content stays without a display layer"
+        );
+        assert!(
+            recover_intent_display_from_content(
+                "[intent:someone:review] {\"task\":\"typed by a human\"}"
+            )
+            .is_none(),
+            "`from` must be an instance UUID; a look-alike header stays literal text"
+        );
     }
 
     #[test]

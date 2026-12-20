@@ -3650,7 +3650,18 @@ impl SessionManager {
         {
             return;
         }
+        self.emit_persisted_context_usage(session_id);
+    }
 
+    /// Push a `ContextUsage` built from persisted parent-session tokens +
+    /// current `agent_total_*` — even while the session is active.
+    ///
+    /// ADR-135: in-process subagent LLM calls update the shared bot-wide
+    /// counters while the parent turn is blocked on `intent_send`. Desktop
+    /// invalidates `GET token-stats` off `agent_total_*` changes; skipping
+    /// active sessions (as [`Self::usage_recompute`] does) would leave the
+    /// Agent Status panel stale until the parent resumes.
+    pub fn emit_persisted_context_usage(&self, session_id: &str) {
         let Ok(configs) = self.session_configs.read() else {
             return;
         };
@@ -3900,6 +3911,23 @@ impl SessionManager {
     /// [`crate::middleware::domain::prompt::build_compaction_system_prompt`].
     pub(crate) fn identity_context(&self) -> Option<&str> {
         self.config.identity_context.as_deref()
+    }
+
+    /// ADR-135: push a shared identity text block onto this manager and every
+    /// live session (same broadcast path as [`Self::update_user_identity`]).
+    ///
+    /// Used by in-process subagent hosts to mirror the parent's
+    /// `identity_context` without owning a `UserProfile` of their own.
+    pub fn set_identity_context_text(&mut self, identity_context: Option<String>) {
+        if self.config.identity_context == identity_context {
+            return;
+        }
+        self.config.identity_context = identity_context.clone();
+        for handle in self.sessions.values() {
+            let _ = handle.send(SessionMessage::UpdateIdentityContext {
+                identity_context: identity_context.clone(),
+            });
+        }
     }
 
     pub fn current_model_and_provider(&self) -> (Option<String>, Option<String>) {

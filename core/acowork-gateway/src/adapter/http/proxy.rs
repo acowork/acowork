@@ -307,12 +307,20 @@ pub fn proxy_routes() -> Router<AppState> {
         // child transcript (Runtime owns hosts; Gateway forwards).
         .route("/api/agents/{id}/subagents", get(proxy_list_subagents))
         .route(
+            "/api/agents/{id}/subagents/in-flight",
+            get(proxy_subagent_in_flight),
+        )
+        .route(
             "/api/agents/{id}/subagents/{name}/capsule/{action}",
             post(proxy_subagent_capsule),
         )
         .route(
             "/api/agents/{id}/subagents/{name}/sessions/{sid}/messages",
             get(proxy_subagent_session_messages),
+        )
+        .route(
+            "/api/agents/{id}/subagents/{name}/sessions/{sid}/status",
+            get(proxy_subagent_session_status),
         )
         // ADR-009 §5 / §V-R: the agent's package content — avatar reads,
         // the publish wizard's manifest/avatar rewrite, image upload
@@ -1546,6 +1554,18 @@ async fn proxy_list_subagents(
     proxy_to_runtime(&state, &id, &path, "", &headers).await
 }
 
+/// Reverse-proxy in-flight child sessions for a parent exec turn (ADR-135 D12).
+async fn proxy_subagent_in_flight(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/agents/{}/subagents/in-flight", id);
+    let query = build_query_string(&params);
+    proxy_to_runtime(&state, &id, &path, &query, &headers).await
+}
+
 /// Reverse-proxy capsule open/close (ADR-135 D13 R3/R5).
 async fn proxy_subagent_capsule(
     State(state): State<AppState>,
@@ -1585,6 +1605,21 @@ async fn proxy_subagent_session_messages(
     );
     let query = build_query_string(&params);
     proxy_to_runtime(&state, &id, &path, &query, &headers).await
+}
+
+/// Reverse-proxy child session status / context_usage (ADR-135 Status panel).
+async fn proxy_subagent_session_status(
+    State(state): State<AppState>,
+    Path((id, name, sid)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!(
+        "/agents/{}/subagents/{}/sessions/{}/status",
+        id,
+        encode_path_segment(&name),
+        encode_path_segment(&sid)
+    );
+    proxy_to_runtime(&state, &id, &path, "", &headers).await
 }
 
 /// Reverse-proxy `GET /api/agents/{id}/skills/{name}` to the Runtime.

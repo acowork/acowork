@@ -18,6 +18,7 @@ pub(crate) mod context;
 pub(crate) mod debug_enable;
 pub(crate) mod gateway_loop;
 pub(crate) mod global_resources_pull;
+pub(crate) mod parent_session_port;
 pub(crate) mod session_init;
 pub(crate) mod subsystems;
 

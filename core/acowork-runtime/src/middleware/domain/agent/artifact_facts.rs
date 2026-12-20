@@ -59,6 +59,14 @@ pub const FACT_KEYS: &[&str] = &[
     // it from the turn's docs, which is how a write-then-remove inside one turn
     // stops showing a card for a document in the trash.
     super::doc_deliverables::DOC_REMOVED_KEY,
+    // ADR-135: in-process subagent dispatch stamps (see `subagent_result_meta`).
+    // Forwarded on explore stubs so a history page can rebuild the specialist
+    // capsule / light bubble without expanding the stub for detail rows.
+    "subagent_name",
+    "subagent_session_id",
+    "subagent_conversation_id",
+    "delivery",
+    "failed",
 ];
 
 /// The pairing keys every tool row carries. They belong to the detail read
@@ -159,6 +167,23 @@ mod tests {
     fn a_run_that_produced_nothing_folds_to_empty() {
         let rows = [Some(json!({"tool_name": "bash", "tool_call_id": "c1"}))];
         assert!(fold_run(rows.iter().map(|r| r.as_ref())).is_empty());
+    }
+
+    #[test]
+    fn fold_run_forwards_subagent_stamps_for_history_capsules() {
+        let meta = json!({
+            "tool_name": "intent_send",
+            "tool_call_id": "c1",
+            "subagent_name": "reviewer",
+            "subagent_session_id": "sid-9",
+            "delivery": "in-process",
+        });
+        let facts = fold_run([Some(meta)].iter().map(|r| r.as_ref()));
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0]["subagent_name"], "reviewer");
+        assert_eq!(facts[0]["subagent_session_id"], "sid-9");
+        assert_eq!(facts[0]["delivery"], "in-process");
+        assert!(facts[0].get("tool_name").is_none());
     }
 
     #[test]

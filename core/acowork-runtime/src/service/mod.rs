@@ -22,6 +22,7 @@ pub mod instance_identity;
 pub mod mcp_install_service;
 pub mod mcp_recommendation;
 pub(crate) mod package_workspace;
+pub mod parent_session;
 pub mod prompt_ops;
 pub mod rag_query;
 pub mod round_read;
@@ -71,6 +72,9 @@ pub use global_search::{
 pub use mcp_install_service::{
     InstallMcpOutcome, InstallMcpRequest, InstallMcpSpec, McpInstallError, McpInstallErrorKind,
     McpInstallService, McpResolvedBy,
+};
+pub use parent_session::{
+    NoParentSession, ParentAgentDefaults, ParentSessionPort, ParentSessionWiring,
 };
 pub use prompt_ops::{PromptOpError, PromptOpsService, PromptResetOutcome, PromptRuntime};
 pub use session_action::SessionActionService;

@@ -18,7 +18,9 @@ use uuid::Uuid;
 
 use crate::middleware::domain::agent::agent_core::AgentCore;
 use crate::middleware::domain::agent::inbound::InboundMessage;
-use crate::middleware::domain::agent::intent_turn::{render_intent_message, TurnSurface};
+use crate::middleware::domain::agent::intent_turn::{
+    render_intent_display, render_intent_message, TurnSurface,
+};
 use crate::middleware::domain::agent::loop_::{ChunkEvent, SessionChunkEvent};
 use crate::middleware::domain::agent::session::session_manager::{
     RoutedIntent, SessionManager, SessionManagerConfig,
@@ -39,6 +41,7 @@ use crate::middleware::domain::tools::builtin::intent_send::IntentSendConfig;
 use crate::middleware::domain::tools::registry::ToolRegistry;
 use crate::middleware::domain::tools::workspace_resolver::WorkspaceResolver;
 use crate::model::config::RuntimeConfig;
+use crate::service::parent_session::ParentSessionWiring;
 
 /// Soft ceiling for one in-process subagent turn (ADR-135 sync wait).
 pub const SUBAGENT_TURN_TIMEOUT: Duration = Duration::from_secs(600);
@@ -55,9 +58,12 @@ pub struct ParentShares {
     pub parent_permissions: Vec<Permission>,
     pub parent_instance_id: String,
     pub parent_work_dir: PathBuf,
-    /// Late-bound parent [`SessionManager`] slot — used to look up the
-    /// calling session's [`CancelHandle`] for D14 cascade.
-    pub parent_sessions: crate::adapter::http::server::SharedSessionManagerSlot,
+    /// Window onto the parent agent's live session table (D14 / D17 / D18).
+    ///
+    /// A port, not the HTTP adapter's slot: this module is domain code and the
+    /// slot is an adapter type (ADR-133). The concrete implementation is wired
+    /// at the composition root.
+    pub parent_sessions: Arc<dyn crate::service::ParentSessionPort>,
     /// Parent MQTT chunk plane (ADR-135 D12 U4). Child card events are
     /// rewritten onto the parent exec `session_id` and sent here.
     pub parent_chunk_tx: Option<mpsc::Sender<SessionChunkEvent>>,
@@ -80,17 +86,32 @@ struct PendingCard {
 pub struct SubagentCardRouter {
     /// Std mutex: set once at Phase B install; read on every child card.
     parent_chunk_tx: std::sync::Mutex<Option<mpsc::Sender<SessionChunkEvent>>>,
-    /// child_session_id → (parent_session_id, subagent_name)
-    projections: Mutex<HashMap<String, (String, String)>>,
+    /// Parent-session port — used to emit parent-session `ContextUsage`
+    /// after child LLM calls update the shared bot-wide token counters.
+    parent_sessions: std::sync::Mutex<Option<Arc<dyn crate::service::ParentSessionPort>>>,
+    /// child_session_id → live bindings (one per in-flight dispatch)
+    projections: std::sync::Mutex<HashMap<String, ChildProjection>>,
     /// request_id → child route
     pending: Mutex<HashMap<String, PendingCard>>,
+}
+
+/// One live child→parent binding (ADR-135 D12 U4).
+#[derive(Clone)]
+struct ChildProjection {
+    parent_session_id: String,
+    subagent_name: String,
+    /// In-flight dispatches holding this binding. Two concurrent
+    /// `intent_send` calls can resolve to the same child session; each holds
+    /// its own reference, so the first to finish cannot unbind a live sibling.
+    turns: u32,
 }
 
 impl SubagentCardRouter {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             parent_chunk_tx: std::sync::Mutex::new(None),
-            projections: Mutex::new(HashMap::new()),
+            parent_sessions: std::sync::Mutex::new(None),
+            projections: std::sync::Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
         })
     }
@@ -102,19 +123,80 @@ impl SubagentCardRouter {
             .unwrap_or_else(|e| e.into_inner()) = tx;
     }
 
-    async fn bind_projection(&self, child_sid: &str, parent_sid: &str, name: &str) {
-        self.projections.lock().await.insert(
-            child_sid.to_string(),
-            (parent_sid.to_string(), name.to_string()),
-        );
+    fn set_parent_sessions(&self, sessions: Arc<dyn crate::service::ParentSessionPort>) {
+        *self
+            .parent_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(sessions);
     }
 
-    async fn unbind_projection(&self, child_sid: &str) {
-        self.projections.lock().await.remove(child_sid);
+    /// Bind one in-flight turn onto the child session (refcounted).
+    ///
+    /// Std mutex so [`ProjectionGuard`] can release the binding from `Drop`:
+    /// a cancelled `intent_send` future never reaches `finish_dispatch`, and
+    /// an awaited unbind would leave a phantom `live_status = running` entry.
+    fn bind_projection(&self, child_sid: &str, parent_sid: &str, name: &str) {
+        let mut map = self
+            .projections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = map
+            .entry(child_sid.to_string())
+            .or_insert_with(|| ChildProjection {
+                parent_session_id: parent_sid.to_string(),
+                subagent_name: name.to_string(),
+                turns: 0,
+            });
+        entry.parent_session_id = parent_sid.to_string();
+        entry.subagent_name = name.to_string();
+        entry.turns = entry.turns.saturating_add(1);
+    }
+
+    /// Release one turn's binding; the entry goes when the last refcount does.
+    fn unbind_projection(&self, child_sid: &str) {
+        let mut map = self
+            .projections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = map.get_mut(child_sid) else {
+            return;
+        };
+        entry.turns = entry.turns.saturating_sub(1);
+        if entry.turns == 0 {
+            map.remove(child_sid);
+        }
+    }
+
+    /// Drop every projected card write-back slot for one child session.
+    async fn clear_pending_for(&self, child_sid: &str) {
         self.pending
             .lock()
             .await
             .retain(|_, p| p.child_session_id != child_sid);
+    }
+
+    /// In-flight child turns bound to a parent exec session (D12 U1/U6).
+    ///
+    /// Bound at `start_dispatch` and released when the turn ends (normally in
+    /// `finish_dispatch`, on drop otherwise), so Desktop can pin a capsule /
+    /// open the live readonly view before the sync `intent_send` tool result
+    /// lands.
+    fn list_for_parent(&self, parent_sid: &str) -> Vec<(String, String)> {
+        let parent = parent_sid.trim();
+        if parent.is_empty() {
+            return Vec::new();
+        }
+        let map = self
+            .projections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<(String, String)> = map
+            .iter()
+            .filter(|(_, p)| p.parent_session_id == parent)
+            .map(|(child_sid, p)| (p.subagent_name.clone(), child_sid.clone()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 
     async fn project_child_event(
@@ -132,9 +214,12 @@ impl SubagentCardRouter {
         };
         let child_sid = evt.session_id.clone();
         let (parent_sid, subagent_name) = {
-            let map = self.projections.lock().await;
+            let map = self
+                .projections
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             match map.get(&child_sid) {
-                Some((p, n)) => (p.clone(), n.clone()),
+                Some(p) => (p.parent_session_id.clone(), p.subagent_name.clone()),
                 None => return,
             }
         };
@@ -192,6 +277,25 @@ impl SubagentCardRouter {
                         child_session = %child_sid,
                         "ADR-135 U4: parent chunk channel closed — clear not projected"
                     );
+                }
+            }
+            ChunkEvent::ContextUsage(_) => {
+                // Child LLM usage already advanced the shared bot-wide
+                // counters (share_provider_plane_from). Push a parent-session
+                // ContextUsage so Desktop's agent_total_* invalidation
+                // refetches token-stats while the parent turn is still
+                // blocked on intent_send. Session bars stay parent numbers.
+                //
+                // The port's contract is "never wait on the parent": this is
+                // the child's chunk path, and the parent's session mutex is
+                // held by the very turn that is waiting on this one.
+                let port = self
+                    .parent_sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(port) = port {
+                    port.refresh_context_usage(&parent_sid).await;
                 }
             }
             _ => {}
@@ -413,6 +517,10 @@ pub struct SubagentTurnWait {
     child_cancel: Option<CancelHandle>,
     parent_cancel: Option<CancelHandle>,
     card_router: Arc<SubagentCardRouter>,
+    /// Releases this turn's child→parent projection when the turn ends —
+    /// including when the `intent_send` future is dropped mid-flight (parent
+    /// cancel / panic), where `finish_dispatch` never runs (D12 U4).
+    projection: Option<ProjectionGuard>,
     /// Filled by the host chunk bridge when SessionTask emits Done/Error/Stopped.
     terminal_rx: Option<tokio::sync::oneshot::Receiver<TurnTerminal>>,
     terminal_hub: Arc<TurnTerminalHub>,
@@ -539,11 +647,113 @@ fn format_in_process_tool_result(
     conversation_id: &str,
     reply: &str,
 ) -> String {
+    // ADR-035 D9.2 truncates live tool_result to the first 5 lines for the
+    // Desktop transcript. Put the envelope on line 1 so session_id survives
+    // truncation (UI capsule open needs it). Full body remains for the model
+    // (JSONL is never truncated). Trailing footer kept for older parsers.
     format!(
-        "{reply}\n\n---\nSubagent '{name}' (delivery: in-process, session_id: {session_id}, \
-         conversation_id: {conversation_id}). For a follow-up in the same conversation pass \
-         conversation_id: \"{conversation_id}\"."
+        "Subagent '{name}' (delivery: in-process, session_id: {session_id}, \
+         conversation_id: {conversation_id})\n\n{reply}\n\n---\nSubagent '{name}' \
+         (delivery: in-process, session_id: {session_id}, conversation_id: {conversation_id}). \
+         For a follow-up in the same conversation pass conversation_id: \"{conversation_id}\"."
     )
+}
+
+/// Pull subagent session ids out of an in-process tool result / error body
+/// for JSONL metadata (survives ADR-035 5-line truncation on MQTT).
+pub fn subagent_result_meta(tool_name: &str, content: &str) -> Option<serde_json::Value> {
+    if tool_name != "intent_send" {
+        return None;
+    }
+    if let Some((name, sid, cid)) = parse_in_process_envelope(content) {
+        let mut m = serde_json::json!({
+            "subagent_name": name,
+            "subagent_session_id": sid,
+            "delivery": "in-process",
+        });
+        if let Some(cid) = cid {
+            m["subagent_conversation_id"] = serde_json::json!(cid);
+        }
+        return Some(m);
+    }
+    if let Some((name, sid, cid)) = parse_in_process_failed(content) {
+        let mut m = serde_json::json!({
+            "subagent_name": name,
+            "subagent_session_id": sid,
+            "delivery": "in-process",
+            "failed": true,
+        });
+        if let Some(cid) = cid {
+            m["subagent_conversation_id"] = serde_json::json!(cid);
+        }
+        return Some(m);
+    }
+    None
+}
+
+fn parse_in_process_envelope(content: &str) -> Option<(String, String, Option<String>)> {
+    // `Subagent 'name' (delivery: in-process, session_id: SID, conversation_id: CID)`
+    //
+    // LINE 1 ONLY, and only at its start: the envelope is written there by
+    // [`format_in_process_tool_result`]. A child reply that *quotes* an
+    // envelope further down its own body must not stamp the parent's row with
+    // a foreign subagent name / session id.
+    let line = content.lines().next()?.trim();
+    let rest = line.strip_prefix("Subagent '")?;
+    let name_end = rest.find('\'')?;
+    let name = rest[..name_end].to_string();
+    let rest = &rest[name_end..];
+    if !rest.contains("delivery: in-process") {
+        return None;
+    }
+    let sid = extract_labeled_id(rest, "session_id: ")?;
+    let cid = extract_labeled_id(rest, "conversation_id: ");
+    Some((name, sid, cid))
+}
+
+fn parse_in_process_failed(content: &str) -> Option<(String, String, Option<String>)> {
+    // `subagent 'name' failed (session_id: SID, conversation_id: CID): …`
+    //
+    // Line 1 only, and only at its start: `finish_dispatch` writes the failure
+    // as one string, while a *reply* body is megabyte-class — lowercasing all
+    // of it (twice) was a copy storm on the tool-result path and let a quoted
+    // envelope inside a reply stamp the row with a foreign session id.
+    let line = content.lines().next()?.trim();
+    let marker = "subagent '";
+    let head = line.get(..marker.len())?;
+    if !head.eq_ignore_ascii_case(marker) {
+        return None;
+    }
+    let rest = &line[marker.len()..];
+    let name_end = rest.find('\'')?;
+    let name = rest[..name_end].to_string();
+    let after = rest[name_end..].strip_prefix('\'')?.trim_start();
+    // `failed` immediately follows the quoted name in the generated string;
+    // accept any case there and nowhere later in the line.
+    if !after
+        .get(..6)
+        .is_some_and(|h| h.eq_ignore_ascii_case("failed"))
+    {
+        return None;
+    }
+    let sid = extract_labeled_id(after, "session_id: ")?;
+    let cid = extract_labeled_id(after, "conversation_id: ");
+    Some((name, sid, cid))
+}
+
+fn extract_labeled_id(haystack: &str, label: &str) -> Option<String> {
+    let i = haystack.find(label)?;
+    let start = i + label.len();
+    let end = haystack[start..]
+        .find(|c: char| c == ',' || c == ')' || c.is_whitespace())
+        .map(|n| start + n)
+        .unwrap_or(haystack.len());
+    let id = haystack[start..end].trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_string())
+    }
 }
 
 /// Detect turn completion via conversation growth when status skips Active.
@@ -576,6 +786,113 @@ impl SubagentHostManager {
     /// write-back never waits on the host-manager mutex.
     pub fn card_router(&self) -> Arc<SubagentCardRouter> {
         Arc::clone(&self.card_router)
+    }
+
+    /// Live/persisted status snapshot for a child session (ADR-135 Status panel).
+    ///
+    /// Prefers the live host's `SessionHandle` snapshot + conversation; falls
+    /// back to rebuilding `context_usage` from on-disk session meta when the
+    /// host was reclaimed (D13) but the workspace still exists.
+    pub async fn session_status_snapshot(
+        &self,
+        name: &str,
+        session_id: &str,
+    ) -> Option<serde_json::Value> {
+        let name = normalize_subagent_name(name).ok()?;
+        if let Some(host) = self.hosts.get(&name) {
+            let sm = host.sessions.lock().await;
+            if let Some(handle) = sm.get_session(session_id) {
+                let status = handle.status();
+                let snap = handle.snapshot();
+                let core = sm.core();
+                let context_usage = snap
+                    .context_usage
+                    .as_ref()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                    .or_else(|| {
+                        let conv = handle.conversation.as_ref()?;
+                        let ctx = crate::middleware::domain::agent::context::build_persisted_ctx_usage(
+                            core.as_ref(),
+                            conv,
+                        )?;
+                        serde_json::to_value(ctx).ok()
+                    });
+                let (model, provider, temperature) = handle
+                    .conversation
+                    .as_ref()
+                    .map(|c| (c.model(), c.provider(), c.temperature()))
+                    .unwrap_or((None, None, None));
+                return Some(serde_json::json!({
+                    "name": name,
+                    "session_id": session_id,
+                    "session_status": status,
+                    "context_usage": context_usage,
+                    "model": model,
+                    "provider": provider,
+                    "temperature": temperature,
+                    "readonly": true,
+                }));
+            }
+        }
+
+        // Disk fallback after reclaim — meta only, no live status.
+        let parent = self.shares.as_ref()?.parent_work_dir.clone();
+        let parent_core = self.shares.as_ref()?.parent_core.clone();
+        let conv_dir = crate::middleware::domain::package::subagents::subagent_workspace_dir(
+            &parent, &name,
+        )
+        .join("conversations");
+        let meta =
+            crate::middleware::domain::conversation::read_session_meta(&conv_dir, session_id).ok()?;
+        let context_usage = parent_core.as_ref().and_then(|core| {
+            let model = meta.model.clone().unwrap_or_else(|| "unknown".to_string());
+            let provider = meta.provider.clone();
+            let caps = core.model_caps(&model, provider.as_deref())?;
+            let tokens = meta.tokens.as_ref()?;
+            let max_output = core.max_output_tokens_limit(&model, provider.as_deref());
+            let mut ctx = crate::middleware::domain::agent::context::build_context_usage_from_persisted(
+                &caps,
+                tokens.last_input,
+                tokens.last_output,
+                max_output,
+                None,
+                Some(tokens),
+                meta.llm_call_counter,
+                None,
+            );
+            crate::middleware::domain::agent::context::patch_agent_totals(
+                &mut ctx,
+                core.agent_token_totals(),
+            );
+            serde_json::to_value(ctx).ok()
+        });
+        Some(serde_json::json!({
+            "name": name,
+            "session_id": session_id,
+            "session_status": SessionStatus::Idle,
+            "context_usage": context_usage,
+            "model": meta.model,
+            "provider": meta.provider,
+            "temperature": meta.temperature,
+            "readonly": true,
+        }))
+    }
+
+    /// In-flight `subagent:` turns under a parent exec session — name +
+    /// child session id, available from deliver until the sync tool returns.
+    pub async fn in_flight_for_parent(&self, parent_session_id: &str) -> Vec<serde_json::Value> {
+        self.card_router
+            .list_for_parent(parent_session_id)
+            .into_iter()
+            .map(|(name, session_id)| {
+                serde_json::json!({
+                    "name": name,
+                    "session_id": session_id,
+                    "parent_session_id": parent_session_id,
+                    "live_status": "running",
+                })
+            })
+            .collect()
     }
 
     /// Conversation JSONL for a child session (P3 read-only view).
@@ -662,6 +979,7 @@ impl SubagentHostManager {
             &code_names,
             &manifest_names,
             &manifest.mcp_servers,
+            &manifest,
         )?;
         Ok(work_dir)
     }
@@ -726,6 +1044,17 @@ impl SubagentHostManager {
     pub fn install_parent_shares(&mut self, shares: ParentShares) {
         self.card_router
             .set_parent_chunk_tx(shares.parent_chunk_tx.clone());
+        self.card_router
+            .set_parent_sessions(Arc::clone(&shares.parent_sessions));
+        // Fold historical subagent workspace token totals into the parent
+        // atomics once (restart recovery). Live child calls share the same
+        // counter Arcs after ensure_host / share_provider_plane_from.
+        if let Some(ref core) = shares.parent_core {
+            let added = sum_subagent_workspace_token_totals(&shares.parent_work_dir);
+            if added != (0, 0, 0, 0) {
+                core.add_token_totals(added);
+            }
+        }
         self.shares = Some(shares);
     }
 
@@ -831,8 +1160,9 @@ impl SubagentHostManager {
 
         let shares = self.shares.as_ref().expect("checked above").clone();
         let parent_cancel = lookup_parent_cancel(&shares, req.parent_session_id.as_deref()).await;
-        // Parent exec session's (model, provider, effort, account) — seed the
-        // child so build_provider_for rebuilds against the same key/vault.
+        // Parent exec session's (model, provider, effort, account, workspace)
+        // — applied on every dispatch so runtime parent-session switches reach
+        // the child (not a one-shot seed at host create).
         let parent_seed =
             lookup_parent_session_seed(&shares, req.parent_session_id.as_deref()).await;
 
@@ -843,6 +1173,11 @@ impl SubagentHostManager {
                 .ok_or_else(|| format!("subagent host '{name}' missing after ensure"))?;
             Arc::clone(&host.sessions)
         };
+
+        // Refresh parent project roots onto the live child resolver (PathGuard).
+        sync_child_resolver_workspaces(&shares, &sessions).await;
+        // Shared identity (language / profile text) — always keep in sync.
+        sync_child_identity_from_parent(&shares, &sessions).await;
 
         let message_id = Uuid::new_v4().to_string();
         let conversation_id = req
@@ -861,17 +1196,15 @@ impl SubagentHostManager {
             let (sid, opened_new) = sm
                 .route_intent_session(
                     &routing_key,
-                    parent_seed.as_ref().and_then(|s| s.to_session_seed()),
+                    parent_seed.as_ref().and_then(parent_session_seed),
                     None,
                     Some(&shares.parent_instance_id),
                     &[],
                 )
                 .await
                 .map_err(|e| format!("failed to open subagent session: {e}"))?;
-            // Reused child sessions keep their own config (ADR-099) — but a
-            // session created before provider-plane share had an empty model
-            // / wrong account and would keep failing. Stamp when missing.
-            ensure_child_session_llm(&sm, &sid, parent_seed.as_ref());
+            // Always re-apply parent per-session settings (new or reused child).
+            sync_child_session_from_parent(&mut sm, &sid, parent_seed.as_ref());
             let content = render_intent_message(
                 &shares.parent_instance_id,
                 &req.action,
@@ -884,8 +1217,19 @@ impl SubagentHostManager {
                 "",
                 "",
             );
-            let surface =
-                TurnSurface::new(String::new(), &message_id, &shares.parent_instance_id, None);
+            // Same human projection agent↔agent intents carry — without it the
+            // child transcript paints the machine envelope (`[intent:…] {json}`)
+            // instead of the Markdown IntentDisplayBody MessageBubble expects.
+            let display = render_intent_display("request", &req.action, &req.params);
+            // has_human=false: child sessions are readonly (D12 U3) and have no
+            // Chat binding — iteration-limit / provider pauses must abort with a
+            // receipt instead of parking on a Continue nobody can send.
+            let surface = TurnSurface::new(
+                String::new(),
+                &message_id,
+                &shares.parent_instance_id,
+                Some(false),
+            );
             let msg = SessionMessage::Intent {
                 content,
                 message_id: message_id.clone(),
@@ -903,7 +1247,7 @@ impl SubagentHostManager {
                 task_id: String::new(),
                 opened_new: Some(opened_new),
                 context_refs: Vec::new(),
-                display: None,
+                display,
             };
             let handle = sm
                 .get_session(&sid)
@@ -927,16 +1271,21 @@ impl SubagentHostManager {
         };
 
         // D12 U4: bind child→parent projection for the duration of this turn.
-        if let Some(parent_sid) = req
+        // The binding is released by the guard — on `finish_dispatch` for a
+        // turn that completes, on drop for one whose future is cancelled.
+        let projection = req
             .parent_session_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            self.card_router
-                .bind_projection(&session_id, parent_sid, &name)
-                .await;
-        }
+            .map(|parent_sid| {
+                self.card_router
+                    .bind_projection(&session_id, parent_sid, &name);
+                ProjectionGuard {
+                    router: Arc::clone(&self.card_router),
+                    child_session_id: session_id.clone(),
+                }
+            });
 
         Ok(SubagentTurnWait {
             name,
@@ -948,6 +1297,7 @@ impl SubagentHostManager {
             child_cancel,
             parent_cancel,
             card_router: Arc::clone(&self.card_router),
+            projection,
             terminal_rx: Some(terminal_rx),
             terminal_hub: Arc::clone(&self.terminal_hub),
         })
@@ -956,10 +1306,13 @@ impl SubagentHostManager {
     /// Finish a turn after [`wait_for_subagent_turn`] (re-acquire host mutex).
     pub async fn finish_dispatch(
         &mut self,
-        turn: SubagentTurnWait,
+        mut turn: SubagentTurnWait,
         wait: SubagentTurnResult,
     ) -> Result<SubagentDispatchOk, String> {
-        turn.card_router.unbind_projection(&turn.session_id).await;
+        // The projection binding is owned by the turn's guard; drop it first
+        // thing so the in-flight map never describes a finished turn.
+        drop(turn.projection.take());
+        turn.card_router.clear_pending_for(&turn.session_id).await;
         // Drop any leftover waiter so a late Done cannot cross turns.
         turn.terminal_hub.cancel(&turn.session_id).await;
 
@@ -1217,9 +1570,15 @@ impl SubagentHostManager {
         config.http_port = None;
         config.http_advertise_endpoint = None;
 
-        let resolver = Arc::new(std::sync::RwLock::new(WorkspaceResolver::new(
-            work_dir.to_string_lossy().as_ref(),
-        )));
+        let mut child_resolver = WorkspaceResolver::new(work_dir.to_string_lossy().as_ref());
+        // ADR-135: inherit parent project workspace roots so PathGuardedTool
+        // accepts the same paths the parent session can open. Refreshed again
+        // on every dispatch (parent may add/rename workspaces at runtime).
+        if let Some(parent_res) = lookup_parent_resolver(&shares).await {
+            let guard = parent_res.read().unwrap_or_else(|e| e.into_inner());
+            child_resolver.merge_parent_workspaces(&guard);
+        }
+        let resolver = Arc::new(std::sync::RwLock::new(child_resolver));
         let shell_jobs = Arc::new(crate::middleware::domain::tools::shell_jobs::ShellJobManager::new(
             &config.work_dir,
         ));
@@ -1252,7 +1611,9 @@ impl SubagentHostManager {
             },
             Arc::clone(&shell_jobs),
         ) {
-            // D6 / D15: no intent plane, no memory / rag-memory tools on children.
+            // D6 / D15 / D12: no intent plane, no memory / rag-memory, no Chat
+            // history tool on children (child sessions are not Chat-bound and
+            // carry a synthetic instance_id that Gateway chat-history rejects).
             if is_child_forbidden_tool(&tool.name()) {
                 continue;
             }
@@ -1273,6 +1634,7 @@ impl SubagentHostManager {
             &code_names,
             &manifest_names,
             &manifest.mcp_servers,
+            &manifest,
         )?;
         let active_tools = registry.activate(&manifest, &resolver, 60, &enabled);
 
@@ -1320,7 +1682,8 @@ impl SubagentHostManager {
             session_snapshots: None,
             latest_session: None,
             session_configs: None,
-            identity_context: None,
+            // Shared public identity — refreshed on every dispatch too.
+            identity_context: lookup_parent_identity_context(&shares).await,
             protocol_type: Default::default(),
             ..SessionManagerConfig::default()
         };
@@ -1383,10 +1746,17 @@ impl SubagentHostManager {
     }
 }
 
-/// Tools forbidden on child hosts (ADR-135 D6 + D15).
+/// Tools forbidden on child hosts (ADR-135 D6 + D12 + D15).
+///
+/// `chat_history_read` is included because child sessions are never stamped
+/// with a Chat binding (invariant 8 / D12 U5) and the child's synthetic
+/// `instance_id` cannot pass Gateway `verify_sender_identity` for
+/// `/api/intents/chat-history` — leaving the tool registered only produced
+/// "No chat_session_id … not bound to a Chat session" failures at runtime.
 fn is_child_forbidden_tool(name: &str) -> bool {
     name == "intent_send"
         || name == "rag_query"
+        || name == "chat_history_read"
         || name.starts_with("memory_")
 }
 
@@ -1402,6 +1772,7 @@ fn seed_child_workspace_configs(
     code_names: &[String],
     manifest_names: &[String],
     recommended: &[acowork_core::manifest::McpServerDecl],
+    manifest: &acowork_core::manifest::AgentManifest,
 ) -> Result<Vec<crate::middleware::domain::agent::config::AgentToolEntry>, String> {
     use crate::middleware::domain::agent::config::{
         all_enabled_tools_config, init_tools_config_from_manifest, load_agent_config,
@@ -1447,14 +1818,17 @@ fn seed_child_workspace_configs(
     };
 
     // ADR-135 D15: child owns its agent_config.json after first materialization.
-    // First init only — copy the parent's knobs once; later Setup edits stay
-    // on the child and must never be overwritten by a parent sync.
+    // First init only — copy parent model/provider/language, then fill empty
+    // knobs from the child manifest `[config]`. Later Setup edits stay on the
+    // child and must never be overwritten by a parent sync (including a higher
+    // max_iterations the user set on purpose).
     match load_agent_config(work_dir) {
         Ok(None) => {
-            let seeded = parent_work_dir
+            let mut seeded = parent_work_dir
                 .and_then(|p| load_agent_config(p).ok().flatten())
                 .map(child_agent_config_from_parent)
                 .unwrap_or_default();
+            let _ = seeded.seed_from_manifest(&manifest.config_defaults());
             let _ = save_agent_config(work_dir, &seeded);
         }
         Ok(Some(_)) => {
@@ -1462,7 +1836,9 @@ fn seed_child_workspace_configs(
         }
         Err(e) => {
             tracing::warn!(error = %e, "subagent agent_config.json parse failed — seeding defaults");
-            let _ = save_agent_config(work_dir, &AgentConfig::default());
+            let mut seeded = AgentConfig::default();
+            let _ = seeded.seed_from_manifest(&manifest.config_defaults());
+            let _ = save_agent_config(work_dir, &seeded);
         }
     }
 
@@ -1649,10 +2025,7 @@ async fn lookup_parent_cancel(
     if sid.is_empty() {
         return None;
     }
-    let guard = shares.parent_sessions.read().await;
-    let sm = guard.as_ref()?;
-    let sm = sm.lock().await;
-    sm.cancel_handle(sid)
+    shares.parent_sessions.cancel_handle(sid).await
 }
 
 /// First-init projection: parent knobs the child may start with.
@@ -1660,6 +2033,9 @@ async fn lookup_parent_cancel(
 fn child_agent_config_from_parent(
     parent: crate::middleware::domain::agent::config::AgentConfig,
 ) -> crate::middleware::domain::agent::config::AgentConfig {
+    // Copy parent Setup knobs (incl. max_iterations the user may have raised).
+    // `seed_from_manifest` only fills fields still `None`, so a deliberate
+    // parent/Setup value wins over the package default.
     crate::middleware::domain::agent::config::AgentConfig {
         default_model: parent.default_model,
         default_provider: parent.default_provider,
@@ -1677,95 +2053,117 @@ fn child_agent_config_from_parent(
 }
 
 /// Last-resort adopt when [`ParentShares::parent_core`] is missing but the
-/// SessionManager slot is already filled (ordering race / older install).
+/// primary session table is already bound (ordering race / older install).
 async fn adopt_provider_plane_via_sessions(shares: &ParentShares, child: &mut AgentCore) {
-    let guard = shares.parent_sessions.read().await;
-    let Some(sm) = guard.as_ref() else {
+    let Some(parent_core) = shares.parent_sessions.agent_core().await else {
         return;
     };
-    let sm = sm.lock().await;
-    child.share_provider_plane_from(&sm.core());
+    child.share_provider_plane_from(&parent_core);
 }
 
-/// LLM wiring inherited from the parent exec turn for one child dispatch.
-#[derive(Debug, Clone, Default)]
-struct ParentLlmSeed {
-    model: Option<String>,
-    provider: Option<String>,
-    reasoning_effort: Option<String>,
-    account_id: Option<String>,
-}
-
-impl ParentLlmSeed {
-    fn to_session_seed(
-        &self,
-    ) -> Option<crate::middleware::domain::agent::session::intent_routing::SessionSeed> {
-        if self.model.is_none()
-            && self.provider.is_none()
-            && self.reasoning_effort.is_none()
-        {
-            return None;
-        }
-        Some(
-            crate::middleware::domain::agent::session::intent_routing::SessionSeed {
-                model: self.model.clone(),
-                provider: self.provider.clone(),
-                workspace: None,
-                reasoning_effort: self.reasoning_effort.clone(),
-            },
-        )
+/// Per-session wiring inherited from the parent exec turn for one child
+/// dispatch — the [`crate::service::ParentSessionWiring`] DTO the parent port
+/// hands out, plus the fallback chain that fills it when the parent exec
+/// session carries nothing of its own.
+///
+/// The chain (session → agent defaults → `agent_config.json`) is domain
+/// knowledge and stays here; the port only reports what the primary *has*.
+fn parent_session_seed(
+    wiring: &ParentSessionWiring,
+) -> Option<crate::middleware::domain::agent::session::intent_routing::SessionSeed> {
+    if wiring.model.is_none()
+        && wiring.provider.is_none()
+        && wiring.reasoning_effort.is_none()
+        && wiring.workspace.is_none()
+    {
+        return None;
     }
+    Some(
+        crate::middleware::domain::agent::session::intent_routing::SessionSeed {
+            model: wiring.model.clone(),
+            provider: wiring.provider.clone(),
+            workspace: wiring.workspace.clone(),
+            reasoning_effort: wiring.reasoning_effort.clone(),
+        },
+    )
 }
 
-/// Build LLM seed from the parent exec session that issued `intent_send`.
+async fn lookup_parent_resolver(
+    shares: &ParentShares,
+) -> Option<Arc<std::sync::RwLock<WorkspaceResolver>>> {
+    shares.parent_sessions.workspace_resolver().await
+}
+
+async fn lookup_parent_identity_context(shares: &ParentShares) -> Option<String> {
+    shares.parent_sessions.identity_context().await
+}
+
+/// Refresh parent project roots onto the child host's live resolver.
+async fn sync_child_resolver_workspaces(
+    shares: &ParentShares,
+    child_sessions: &Arc<Mutex<SessionManager>>,
+) {
+    let Some(parent_res) = lookup_parent_resolver(shares).await else {
+        return;
+    };
+    // Take the parent roots OUT and drop the parent guard before touching the
+    // child's: this path runs on the parent's dispatch while `ensure_host`
+    // reads the same two resolvers, and holding one while waiting for the
+    // other is a deadlock with a slow disk read in the middle.
+    let parent_snapshot = {
+        let parent_guard = parent_res.read().unwrap_or_else(|e| e.into_inner());
+        parent_guard.clone()
+    };
+    let sm = child_sessions.lock().await;
+    let Some(child_res) = sm.resolver() else {
+        return;
+    };
+    let mut child_guard = child_res.write().unwrap_or_else(|e| e.into_inner());
+    child_guard.merge_parent_workspaces(&parent_snapshot);
+}
+
+/// Always mirror the parent's shared identity text onto the child host.
+async fn sync_child_identity_from_parent(
+    shares: &ParentShares,
+    child_sessions: &Arc<Mutex<SessionManager>>,
+) {
+    let identity = lookup_parent_identity_context(shares).await;
+    let mut sm = child_sessions.lock().await;
+    sm.set_identity_context_text(identity);
+}
+
+/// Build per-session seed from the parent exec session that issued `intent_send`.
 async fn lookup_parent_session_seed(
     shares: &ParentShares,
     parent_session_id: Option<&str>,
-) -> Option<ParentLlmSeed> {
-    let guard = shares.parent_sessions.read().await;
-    let sm = guard.as_ref()?;
-    let sm = sm.lock().await;
-
-    let mut seed = ParentLlmSeed::default();
-
-    if let Some(sid) = parent_session_id.map(str::trim).filter(|s| !s.is_empty())
-        && let Some(handle) = sm.get_session(sid)
-    {
-        if let Some(conv) = &handle.conversation {
-            seed.model = conv.model().filter(|s| !s.trim().is_empty());
-            seed.provider = conv.provider().filter(|s| !s.trim().is_empty());
-            seed.reasoning_effort =
-                conv.reasoning_effort().filter(|s| !s.trim().is_empty());
-            seed.account_id = conv.account_id().filter(|s| !s.trim().is_empty());
-        }
-        if seed.model.is_none() {
-            let snap = handle.snapshot();
-            seed.model = snap.model.filter(|s| !s.trim().is_empty());
-            if seed.provider.is_none() {
-                seed.provider = snap.provider.filter(|s| !s.trim().is_empty());
-            }
-            if seed.account_id.is_none() {
-                seed.account_id = snap.account_id.filter(|s| !s.trim().is_empty());
-            }
-        }
-    }
+) -> Option<ParentSessionWiring> {
+    // Two independent reads of the primary, each releasing its own lock before
+    // the next: the parent's exec session, then the agent-level defaults that
+    // stand in when the session carries nothing.
+    let mut seed = match parent_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => shares
+            .parent_sessions
+            .session_wiring(sid)
+            .await
+            .unwrap_or_default(),
+        None => ParentSessionWiring::default(),
+    };
+    let agent_defaults = shares.parent_sessions.agent_defaults().await;
 
     if seed.model.is_none() {
-        let (m, p) = sm.current_model_and_provider();
-        seed.model = m.filter(|s| !s.trim().is_empty());
+        seed.model = agent_defaults.model;
         if seed.provider.is_none() {
-            seed.provider = p.filter(|s| !s.trim().is_empty());
+            seed.provider = agent_defaults.provider;
         }
     }
     if seed.account_id.is_none() {
-        seed.account_id = sm.current_account_id();
+        seed.account_id = agent_defaults.account_id;
     }
 
     if seed.model.is_none() {
-        let defaults =
-            crate::middleware::domain::agent::config::AgentSessionDefaults::load(
-                &shares.parent_work_dir,
-            );
+        let defaults = crate::middleware::domain::agent::config::AgentSessionDefaults::load(
+            &shares.parent_work_dir,
+        );
         seed.model = defaults.model;
         if seed.provider.is_none() {
             seed.provider = defaults.provider;
@@ -1779,48 +2177,165 @@ async fn lookup_parent_session_seed(
         && seed.provider.is_none()
         && seed.reasoning_effort.is_none()
         && seed.account_id.is_none()
+        && seed.workspace.is_none()
     {
         return None;
     }
     Some(seed)
 }
 
-/// Stamp parent LLM wiring onto a child session that still lacks a model.
-fn ensure_child_session_llm(
-    sm: &SessionManager,
+/// Re-apply parent per-session settings onto the child session on every
+/// dispatch (model / provider / account / reasoning / workspace).
+///
+/// Unlike the old "stamp only when missing" path, this always mirrors the
+/// parent so a mid-run workspace or model switch on the primary reaches the
+/// next `intent_send(subagent:…)`.
+fn sync_child_session_from_parent(
+    sm: &mut SessionManager,
     session_id: &str,
-    seed: Option<&ParentLlmSeed>,
+    seed: Option<&ParentSessionWiring>,
 ) {
     let Some(seed) = seed else {
         return;
     };
-    let Some(model) = seed.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        return;
-    };
-    let handle = match sm.get_session(session_id) {
-        Some(h) => h,
-        None => return,
-    };
-    let existing = handle
-        .conversation
-        .as_ref()
-        .and_then(|c| c.model())
-        .filter(|s| !s.trim().is_empty());
-    if existing.is_some() {
-        return;
+
+    if let Some(model) = seed.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let current = sm
+            .get_session(session_id)
+            .and_then(|h| h.conversation.as_ref())
+            .and_then(|c| c.model())
+            .unwrap_or_default();
+        let current_provider = sm
+            .get_session(session_id)
+            .and_then(|h| h.conversation.as_ref())
+            .and_then(|c| c.provider())
+            .unwrap_or_default();
+        let current_account = sm
+            .get_session(session_id)
+            .and_then(|h| h.conversation.as_ref())
+            .and_then(|c| c.account_id())
+            .unwrap_or_default();
+        // A field the parent does not set is not a command to clear it: the
+        // parent exec session may have no provider/account of its own (a
+        // provider-plane default), and writing `None` here would strip the
+        // child of the one it already resolved (review m9).
+        let want_provider = seed
+            .provider
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| current_provider.clone());
+        let want_account = seed
+            .account_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| current_account.clone());
+        if current != model
+            || current_provider != want_provider
+            || current_account != want_account
+        {
+            let switch_provider = (!want_provider.trim().is_empty()).then(|| want_provider.clone());
+            let switch_account = (!want_account.trim().is_empty()).then(|| want_account.clone());
+            if let Err(e) = sm.route_model_switch(
+                session_id,
+                model.to_string(),
+                switch_provider,
+                switch_account,
+            ) {
+                tracing::warn!(
+                    session_id = %session_id,
+                    model = %model,
+                    error = %e,
+                    "ADR-135: failed to sync parent model onto child session"
+                );
+            }
+        }
     }
-    if let Err(e) = sm.route_model_switch(
-        session_id,
-        model.to_string(),
-        seed.provider.clone(),
-        seed.account_id.clone(),
-    ) {
-        tracing::warn!(
-            session_id = %session_id,
-            model = %model,
-            error = %e,
-            "ADR-135: failed to stamp parent model onto child session"
-        );
+
+    if let Some(effort) = seed
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let current = sm
+            .get_session(session_id)
+            .and_then(|h| h.conversation.as_ref())
+            .and_then(|c| c.reasoning_effort())
+            .unwrap_or_default();
+        if current != effort
+            && let Err(e) = sm.route_reasoning_effort(session_id, effort.to_string())
+        {
+            tracing::warn!(
+                session_id = %session_id,
+                effort = %effort,
+                error = %e,
+                "ADR-135: failed to sync parent reasoning_effort onto child session"
+            );
+        }
+    }
+
+    if let Some(workspace) = seed
+        .workspace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let current = sm
+            .get_session(session_id)
+            .map(|h| {
+                h.workspace_id
+                    .read()
+                    .map(|g| g.clone())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        if current != workspace {
+            sm.route_workspace_switch(session_id, workspace);
+        }
+    }
+
+    // temperature / context_window / shell_approval_threshold: child owns
+    // these after first set (Setup / agent_config). Seed only when the child
+    // session meta still has no override — never overwrite a user edit.
+    seed_child_session_overrides_if_empty(sm, session_id, seed);
+}
+
+/// One-shot session overrides from the parent when the child meta is empty.
+fn seed_child_session_overrides_if_empty(
+    sm: &SessionManager,
+    session_id: &str,
+    seed: &ParentSessionWiring,
+) {
+    let Some(conv) = sm
+        .get_session(session_id)
+        .and_then(|h| h.conversation.as_ref())
+    else {
+        return;
+    };
+    let mut delta =
+        crate::middleware::domain::agent::session_config::SessionConfigDelta::default();
+    let mut any = false;
+    if conv.temperature().is_none()
+        && let Some(t) = seed.temperature
+    {
+        delta.temperature = Some(t);
+        any = true;
+    }
+    if conv.context_window().is_none()
+        && let Some(cw) = seed.context_window
+    {
+        delta.context_window = Some(cw);
+        any = true;
+    }
+    if conv.shell_approval_threshold().is_none()
+        && let Some(ref th) = seed.shell_approval_threshold
+        && !th.trim().is_empty()
+    {
+        delta.shell_approval_threshold = Some(th.clone());
+        any = true;
+    }
+    if any {
+        conv.apply_config(&delta);
     }
 }
 
@@ -1872,6 +2387,137 @@ fn assistant_fingerprint_from_path(path: &Path) -> (usize, String) {
         .map(|m| m.id.clone())
         .unwrap_or_default();
     (assistants.len(), last_id)
+}
+
+/// Every `{parent}/subagents/*/workspace/conversations` directory that holds a
+/// child session store (ADR-135 D17).
+///
+/// ONE walk for both token aggregations: the fold into `agent_total_*` at
+/// Phase B and the `GET …/token-stats` merge must never disagree about which
+/// child workspaces exist.
+fn subagent_conversation_dirs(parent_work_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let root = parent_work_dir.join("subagents");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return out;
+    };
+    for ent in entries.flatten() {
+        if !ent.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let conv = ent.path().join("workspace").join("conversations");
+        if conv.is_dir() {
+            out.push(conv);
+        }
+    }
+    out
+}
+
+/// Sum `token_stats` across `{parent}/subagents/*/workspace/conversations`.
+///
+/// Used at Phase B to fold historical child spend into parent `agent_total_*`
+/// (live child calls share the same counter Arcs after host ensure).
+pub(crate) fn sum_subagent_workspace_token_totals(parent_work_dir: &Path) -> (u64, u64, u64, u64) {
+    let mut totals = (0u64, 0u64, 0u64, 0u64);
+    for conv in subagent_conversation_dirs(parent_work_dir) {
+        let Ok(store) = crate::middleware::domain::conversation::session_meta_store(&conv) else {
+            continue;
+        };
+        let Ok(rows) = store.token_stats() else {
+            continue;
+        };
+        for row in rows {
+            totals.0 = totals.0.saturating_add(row.total_input);
+            totals.1 = totals.1.saturating_add(row.total_output);
+            totals.2 = totals.2.saturating_add(row.total_cache_read);
+            totals.3 = totals.3.saturating_add(row.total_cache_write);
+        }
+    }
+    totals
+}
+
+/// Merge child `token_stats` rows into a parent list by `(provider, model)`.
+pub(crate) fn merge_token_stats_rows(
+    into: &mut Vec<acowork_core::session_meta::TokenStatsRow>,
+    extra: Vec<acowork_core::session_meta::TokenStatsRow>,
+) {
+    for row in extra {
+        if let Some(existing) = into
+            .iter_mut()
+            .find(|r| r.provider == row.provider && r.model == row.model)
+        {
+            existing.total_input = existing.total_input.saturating_add(row.total_input);
+            existing.total_output = existing.total_output.saturating_add(row.total_output);
+            existing.total_cache_read = existing
+                .total_cache_read
+                .saturating_add(row.total_cache_read);
+            existing.total_cache_write = existing
+                .total_cache_write
+                .saturating_add(row.total_cache_write);
+            // Cost is only known when every contributing row priced itself:
+            // one side missing a cost must not erase the other side's number
+            // (the panel collapses `None` to "—", which hides real spend).
+            existing.total_cost = match (existing.total_cost, row.total_cost) {
+                (Some(a), Some(b)) => Some(a + b),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+        } else {
+            into.push(row);
+        }
+    }
+}
+
+/// Collect every child workspace `token_stats` row under `parent_work_dir`.
+///
+/// Blocking (directory walk + one SQLite open per child): callers on a tokio
+/// worker must go through `spawn_blocking` — see
+/// `RuntimeSessionMetadataService::token_stats`.
+pub(crate) fn collect_subagent_token_stats_rows(
+    parent_work_dir: &Path,
+) -> (Vec<acowork_core::session_meta::TokenStatsRow>, bool) {
+    let mut rows = Vec::new();
+    let mut consistent = true;
+    for conv in subagent_conversation_dirs(parent_work_dir) {
+        let Ok(store) = crate::middleware::domain::conversation::session_meta_store(&conv) else {
+            continue;
+        };
+        match store.token_stats() {
+            Ok(extra) => merge_token_stats_rows(&mut rows, extra),
+            Err(_) => consistent = false,
+        }
+        if !store.token_stats_consistent().unwrap_or(false) {
+            consistent = false;
+        }
+    }
+    (rows, consistent)
+}
+
+/// Releases this turn's child→parent projection on drop (D12 U4).
+///
+/// Same shape as [`ChildStopOnDrop`]: the binding is released by the turn's
+/// own lifetime. `finish_dispatch` drops it first thing for a turn that
+/// completes; a cancelled or panicking `intent_send` never reaches
+/// `finish_dispatch`, so an explicit unbind there left a phantom
+/// `live_status = running` entry and leaked the map entry.
+struct ProjectionGuard {
+    router: Arc<SubagentCardRouter>,
+    child_session_id: String,
+}
+
+impl Drop for ProjectionGuard {
+    fn drop(&mut self) {
+        // One refcount decrement, so a second in-flight dispatch on the same
+        // child session keeps its own binding.
+        self.router.unbind_projection(&self.child_session_id);
+        // Best-effort card cleanup: `pending` is a tokio mutex and a drop may
+        // not await. A write-back slot left behind belongs to a turn whose
+        // child is being stopped anyway (`ChildStopOnDrop`).
+        if let Ok(mut pending) = self.router.pending.try_lock() {
+            pending.retain(|_, p| p.child_session_id != self.child_session_id);
+        }
+    }
 }
 
 /// On drop (tool future cancelled / panic), Stop the child session (D14).
@@ -1961,8 +2607,8 @@ type = "Shell"
             },
         );
         let work = tempdir().unwrap();
-        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
-            Arc::new(tokio::sync::RwLock::new(None));
+        let slot: Arc<dyn crate::service::ParentSessionPort> =
+            Arc::new(crate::service::parent_session::NoParentSession);
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text("hello from child")),
             parent_core: None,
@@ -2011,8 +2657,8 @@ type = "Shell"
             },
         );
         let work = tempdir().unwrap();
-        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
-            Arc::new(tokio::sync::RwLock::new(None));
+        let slot: Arc<dyn crate::service::ParentSessionPort> =
+            Arc::new(crate::service::parent_session::NoParentSession);
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text("hello from child")),
             parent_core: None,
@@ -2047,10 +2693,16 @@ type = "Shell"
             "{}",
             ok.content
         );
-        // Body before envelope footer (primary model reads the answer first).
+        // Line-1 envelope (survives ADR-035 5-line truncation) + body + footer.
+        let header_at = ok.content.find("delivery: in-process").expect("header");
         let body_at = ok.content.find("hello from child").expect("body");
         let footer_at = ok.content.find("---\nSubagent").expect("footer");
-        assert!(body_at < footer_at, "reply must precede envelope footer");
+        assert!(header_at < body_at, "envelope header must lead for UI truncation");
+        assert!(body_at < footer_at, "reply must precede trailing footer");
+        assert!(
+            subagent_result_meta("intent_send", &ok.content).is_some(),
+            "metadata extractor must see session_id"
+        );
     }
 
     #[tokio::test]
@@ -2102,7 +2754,7 @@ type = "Shell"
             work.path().to_string_lossy().as_ref(),
         )));
         parent_sm.set_resolver(parent_resolver);
-        let parent_sid = parent_sm.create_session().await.unwrap();
+        let parent_sid = parent_sm.create_frontend_session(None, None, None, None).await.unwrap();
         if let Some(h) = parent_sm.cancel_handle(&parent_sid) {
             h.cancel(CancellationReason::UserStop {
                 source: StopSource::Test,
@@ -2111,6 +2763,10 @@ type = "Shell"
         }
         let slot: crate::adapter::http::server::SharedSessionManagerSlot =
             Arc::new(tokio::sync::RwLock::new(Some(Arc::new(Mutex::new(parent_sm)))));
+        // The real composition-root port over the same slot the Runtime uses.
+        let slot: Arc<dyn crate::service::ParentSessionPort> = Arc::new(
+            crate::startup::parent_session_port::SlottedParentSessionPort::new(slot),
+        );
 
         mgr.install_parent_shares(ParentShares {
             // Slow/infinite provider is unnecessary — pre-cancelled parent wins.
@@ -2150,8 +2806,8 @@ type = "Shell"
         let prepared =
             crate::middleware::domain::package::subagents::prepare_subagents_for_boot(pkg, None, &cfg);
         let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
-        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
-            Arc::new(tokio::sync::RwLock::new(None));
+        let slot: Arc<dyn crate::service::ParentSessionPort> =
+            Arc::new(crate::service::parent_session::NoParentSession);
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text(reply)),
             parent_core: None,
@@ -2363,8 +3019,8 @@ type = "Shell"
                 ..Default::default()
             },
         );
-        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
-            Arc::new(tokio::sync::RwLock::new(None));
+        let slot: Arc<dyn crate::service::ParentSessionPort> =
+            Arc::new(crate::service::parent_session::NoParentSession);
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text("ok")),
             parent_core: None,
@@ -2409,9 +3065,7 @@ type = "Shell"
             SessionManagerConfig::default(),
         )));
         let router = mgr.card_router();
-        router
-            .bind_projection("child-sid", "parent-sid", "researcher")
-            .await;
+        router.bind_projection("child-sid", "parent-sid", "researcher");
         router
             .project_child_event(
                 SessionChunkEvent {
@@ -2466,7 +3120,7 @@ type = "Shell"
         );
     }
 
-    /// D6: child hosts never expose intent_send.
+    /// D6 / D12 / D15: child hosts never expose intent_send / memory / chat_history.
     #[tokio::test]
     async fn child_host_omits_intent_send() {
         let dir = tempdir().unwrap();
@@ -2487,8 +3141,8 @@ type = "Shell"
             },
         );
         let work = tempdir().unwrap();
-        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
-            Arc::new(tokio::sync::RwLock::new(None));
+        let slot: Arc<dyn crate::service::ParentSessionPort> =
+            Arc::new(crate::service::parent_session::NoParentSession);
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text("hello from child")),
             parent_core: None,
@@ -2521,8 +3175,10 @@ type = "Shell"
             "child must not register intent_send; got {names:?}"
         );
         assert!(
-            !names.iter().any(|n| n.starts_with("memory_") || n == "rag_query"),
-            "child must not register memory/rag tools; got {names:?}"
+            !names.iter().any(|n| {
+                n.starts_with("memory_") || n == "rag_query" || n == "chat_history_read"
+            }),
+            "child must not register memory/rag/chat_history tools; got {names:?}"
         );
         assert!(
             host.work_dir.ends_with(
@@ -2564,8 +3220,8 @@ type = "Shell"
             },
         );
         let work = tempdir().unwrap();
-        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
-            Arc::new(tokio::sync::RwLock::new(None));
+        let slot: Arc<dyn crate::service::ParentSessionPort> =
+            Arc::new(crate::service::parent_session::NoParentSession);
         mgr.install_parent_shares(ParentShares {
             provider: Arc::new(MockProvider::single_text("hello from child")),
             parent_core: None,
@@ -2696,8 +3352,8 @@ type = "Shell"
             vec![("custom-qwenai".into(), "deepseek-v4.1-flash-1214".into())];
         let parent_core = Arc::new(parent_core);
 
-        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
-            Arc::new(tokio::sync::RwLock::new(None));
+        let slot: Arc<dyn crate::service::ParentSessionPort> =
+            Arc::new(crate::service::parent_session::NoParentSession);
         mgr.install_parent_shares(ParentShares {
             provider: Arc::clone(&parent_provider),
             parent_core: Some(Arc::clone(&parent_core)),
@@ -2966,5 +3622,266 @@ type = "Shell"
             second.max_output_tokens, None,
             "second seed must not fill in fields the child left unset"
         );
+    }
+
+    #[test]
+    fn merge_token_stats_rows_sums_same_model() {
+        let mut parent = vec![acowork_core::session_meta::TokenStatsRow {
+            provider: "openai".into(),
+            model: "gpt".into(),
+            total_input: 100,
+            total_output: 20,
+            total_cache_read: 1,
+            total_cache_write: 2,
+            total_cost: Some(1.5),
+        }];
+        merge_token_stats_rows(
+            &mut parent,
+            vec![
+                acowork_core::session_meta::TokenStatsRow {
+                    provider: "openai".into(),
+                    model: "gpt".into(),
+                    total_input: 50,
+                    total_output: 10,
+                    total_cache_read: 3,
+                    total_cache_write: 4,
+                    total_cost: Some(0.5),
+                },
+                acowork_core::session_meta::TokenStatsRow {
+                    provider: "anthropic".into(),
+                    model: "sonnet".into(),
+                    total_input: 7,
+                    total_output: 8,
+                    total_cache_read: 0,
+                    total_cache_write: 0,
+                    total_cost: None,
+                },
+            ],
+        );
+        assert_eq!(parent.len(), 2);
+        let gpt = parent.iter().find(|r| r.model == "gpt").unwrap();
+        assert_eq!(gpt.total_input, 150);
+        assert_eq!(gpt.total_output, 30);
+        assert_eq!(gpt.total_cache_read, 4);
+        assert_eq!(gpt.total_cache_write, 6);
+        assert_eq!(gpt.total_cost, Some(2.0));
+        let sonnet = parent.iter().find(|r| r.model == "sonnet").unwrap();
+        assert_eq!(sonnet.total_input, 7);
+        assert_eq!(sonnet.total_cost, None);
+    }
+
+    #[test]
+    fn merge_token_stats_rows_keeps_the_present_cost_side() {
+        // `total_cost` is `Option` because a provider may not price a model at
+        // all. A missing side means "no price known here", never "the total is
+        // zero" — dropping the parent's cost the moment a child row reports
+        // `None` would silently erase real spend from the panel.
+        let row = |model: &str, cost: Option<f64>| acowork_core::session_meta::TokenStatsRow {
+            provider: "openai".into(),
+            model: model.into(),
+            total_input: 1,
+            total_output: 1,
+            total_cache_read: 0,
+            total_cache_write: 0,
+            total_cost: cost,
+        };
+        let mut parent = vec![row("parent-has-cost", Some(1.0)), row("child-has-cost", None)];
+        merge_token_stats_rows(
+            &mut parent,
+            vec![row("parent-has-cost", None), row("child-has-cost", Some(2.5))],
+        );
+        assert_eq!(
+            parent
+                .iter()
+                .find(|r| r.model == "parent-has-cost")
+                .unwrap()
+                .total_cost,
+            Some(1.0),
+            "a child row without a price must not erase the parent's cost"
+        );
+        assert_eq!(
+            parent
+                .iter()
+                .find(|r| r.model == "child-has-cost")
+                .unwrap()
+                .total_cost,
+            Some(2.5),
+            "a priced child row must contribute its cost to an unpriced parent row"
+        );
+    }
+
+    // ── review M3: coverage for the new observability surface ──────
+
+    /// D12 U4: the in-flight listing describes a turn that has started and not
+    /// finished — and nothing else. A phantom entry would leave the Desktop
+    /// capsule showing `live_status = running` forever.
+    #[tokio::test]
+    async fn in_flight_for_parent_tracks_a_running_turn_only() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), "researcher");
+        let work = tempdir().unwrap();
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut mgr = boot_mgr(dir.path(), work.path(), cfg, "hello from child");
+
+        let parent_sid = "1f0d6a52-3c8b-4e77-9a21-5b6c7d8e9f01";
+        let mut turn = mgr
+            .start_dispatch(SubagentDispatchRequest {
+                name: "researcher".into(),
+                action: "research".into(),
+                params: serde_json::json!({"q": "ping"}),
+                conversation_id: None,
+                parent_session_id: Some(parent_sid.into()),
+            })
+            .await
+            .expect("start_dispatch");
+
+        let live = mgr.in_flight_for_parent(parent_sid).await;
+        assert_eq!(live.len(), 1, "one running child for the parent: {live:?}");
+        assert_eq!(live[0]["name"], "researcher");
+        assert_eq!(live[0]["session_id"], turn.session_id.as_str());
+        assert_eq!(live[0]["live_status"], "running");
+        assert!(
+            mgr.in_flight_for_parent("2a1e7b63-4d9c-4f88-ab32-6c7d8e9f0a12")
+                .await
+                .is_empty(),
+            "another parent's in-flight list must stay empty"
+        );
+
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        assert!(
+            matches!(wait, SubagentTurnResult::Replied { .. }),
+            "mock child must reply: {wait:?}"
+        );
+        mgr.finish_dispatch(turn, wait).await.expect("finish");
+
+        assert!(
+            mgr.in_flight_for_parent(parent_sid).await.is_empty(),
+            "a finished turn must leave no live entry behind"
+        );
+    }
+
+    /// The envelope/failure markers are LINE 1 anchors, never a substring
+    /// search: a child reply that quotes one further down its body must not
+    /// stamp the parent's tool row with a foreign subagent name / session id.
+    #[test]
+    fn in_process_markers_only_match_at_the_start_of_line_one() {
+        let quoted_envelope = concat!(
+            "Here is what the docs say:\n\n",
+            "Subagent 'researcher' (delivery: in-process, session_id: ",
+            "11111111-2222-4333-8444-555555555555, conversation_id: cid-x)\n",
+            "and that is all.",
+        );
+        assert!(
+            parse_in_process_envelope(quoted_envelope).is_none(),
+            "a quoted envelope inside a reply body is prose, not the answer's header"
+        );
+        assert!(
+            subagent_result_meta("intent_send", quoted_envelope).is_none(),
+            "no subagent metadata may be read out of a quoted envelope"
+        );
+
+        let quoted_failure = concat!(
+            "The last attempt failed with:\n",
+            "subagent 'researcher' failed (session_id: ",
+            "11111111-2222-4333-8444-555555555555, conversation_id: cid-y): boom",
+        );
+        assert!(
+            parse_in_process_failed(quoted_failure).is_none(),
+            "a quoted failure line further down the body is prose"
+        );
+        assert!(subagent_result_meta("intent_send", quoted_failure).is_none());
+
+        // The real shapes still parse (positive control).
+        let real_envelope = concat!(
+            "Subagent 'researcher' (delivery: in-process, session_id: ",
+            "11111111-2222-4333-8444-555555555555, conversation_id: cid-z)\n",
+        );
+        assert!(parse_in_process_envelope(real_envelope).is_some());
+        assert!(
+            parse_in_process_failed(
+                "subagent 'researcher' failed (session_id: 11111111-2222-4333-8444-555555555555, conversation_id: cid-w): child panicked"
+            )
+            .is_some()
+        );
+    }
+
+    /// ADR-099 as superseded by ADR-135 D18: the parent's per-session model /
+    /// provider / workspace mirror onto EVERY dispatch, but the child-owned
+    /// overrides are seeded only while the child session has none. A reused
+    /// child's own `temperature` / `context_window` win.
+    #[tokio::test]
+    async fn sync_child_session_from_parent_seeds_overrides_only_when_unset() {
+        use crate::middleware::domain::agent::session_config::SessionConfigDelta;
+
+        let work = tempdir().unwrap();
+        let child_core = || {
+            Arc::new(AgentCore::new(
+                RuntimeConfig {
+                    agent_instance_id: "9b7c5d31-0a4e-4f62-8c15-1d2e3f4a5b60".into(),
+                    work_dir: work.path().to_string_lossy().into(),
+                    ..RuntimeConfig::default()
+                },
+                acowork_core::AgentManifest::from_toml(
+                    r#"
+                    agent_id = "com.test.child"
+                    version = "1.0.0"
+                    name = "Child"
+                    description = "c"
+                    author = "test"
+                    runtime_version = "0.1.0"
+                    [llm]
+                    provider = "mock"
+                    model = "test-model"
+                    "#,
+                )
+                .unwrap(),
+                Arc::new(MockProvider::single_text("child")),
+                vec![],
+            ))
+        };
+
+        let seed = ParentSessionWiring {
+            temperature: Some(0.2),
+            context_window: Some(32_000),
+            ..Default::default()
+        };
+
+        // Reused child: the user already picked its own values.
+        let mut sm = SessionManager::new(child_core(), SessionManagerConfig::default());
+        sm.set_resolver(Arc::new(std::sync::RwLock::new(WorkspaceResolver::new(
+            work.path().to_string_lossy().as_ref(),
+        ))));
+        let reused = sm.create_frontend_session(None, None, None, None).await.unwrap();
+        if let Some(conv) = sm.get_session(&reused).and_then(|h| h.conversation.clone()) {
+            conv.apply_config(&SessionConfigDelta {
+                temperature: Some(0.9),
+                context_window: Some(128_000),
+                ..Default::default()
+            });
+        }
+        sync_child_session_from_parent(&mut sm, &reused, Some(&seed));
+        let conv = sm
+            .get_session(&reused)
+            .and_then(|h| h.conversation.clone())
+            .expect("child session");
+        assert_eq!(conv.temperature(), Some(0.9), "reused child keeps its own temperature");
+        assert_eq!(
+            conv.context_window(),
+            Some(128_000),
+            "reused child keeps its own context window"
+        );
+
+        // Fresh child: nothing set yet, so the parent's values seed it.
+        let fresh = sm.create_frontend_session(None, None, None, None).await.unwrap();
+        sync_child_session_from_parent(&mut sm, &fresh, Some(&seed));
+        let conv = sm
+            .get_session(&fresh)
+            .and_then(|h| h.conversation.clone())
+            .expect("fresh child session");
+        assert_eq!(conv.temperature(), Some(0.2));
+        assert_eq!(conv.context_window(), Some(32_000));
     }
 }

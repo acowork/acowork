@@ -1574,6 +1574,18 @@ impl AgentLoop {
                     "tool_name": tc.function.name,
                     "tool_call_id": tc.id,
                 });
+                // ADR-135: intent_send(subagent:…) session ids ride metadata so
+                // the Desktop capsule can open after ADR-035 truncates the
+                // live tool_result body to 5 lines (footer would be lost).
+                if let Some(sub) = crate::middleware::domain::package::subagent_host::subagent_result_meta(
+                    &tc.function.name,
+                    result_content,
+                ) && let Some(obj) = sub.as_object()
+                {
+                    for (k, v) in obj {
+                        metadata[k] = v.clone();
+                    }
+                }
                 // Stamp the files this call produced as structured facts on its own
                 // result row. Metadata only: the session restorer reads `content` +
                 // `tool_call_id` / `tool_name`, so `produced` never reaches the model.

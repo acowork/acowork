@@ -7,7 +7,9 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::middleware::domain::agent::intent_turn::IntentDisplay;
+use crate::middleware::domain::agent::intent_turn::{
+    recover_intent_display_from_content, IntentDisplay,
+};
 use crate::middleware::domain::conversation::{
     ConfigField, ConversationEntry, SessionAuthority, SessionScope, SessionVisibility,
 };
@@ -255,6 +257,29 @@ impl Default for TurnsRequest {
     }
 }
 
+/// One `get_messages_for_log` request, as a value.
+///
+/// Same shape as [`SessionMetadataService::get_messages`] — offset / limit /
+/// tail anchor / row projection — plus the one flag a transcript that lives
+/// outside the primary `work_dir` needs: whether a row with no
+/// `metadata.intent` may rebuild its human projection from the machine
+/// envelope in its body. That is the ADR-135 subagent capsule's case, and only
+/// its case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LogMessagesRequest {
+    pub offset: Option<u64>,
+    pub limit: Option<u32>,
+    pub from_tail: bool,
+    pub groups: MessageGroups,
+    /// Rebuild `display` from a stored `[intent:…] {params}` envelope when the
+    /// row carries no `metadata.intent` (ADR-135 D12 U3 readonly capsule).
+    ///
+    /// `false` for the primary transcript: its rows already carry the
+    /// projection, and turning this on would change how an older agent↔agent or
+    /// PM row renders in main chat.
+    pub recover_envelope_display: bool,
+}
+
 /// Ceiling on how many turns one `get_turns` request may span.
 ///
 /// A transport guard, NOT a paging policy: the client decides how many turns it
@@ -421,13 +446,43 @@ pub struct ConversationEntryView<'a> {
 }
 
 impl<'a> ConversationEntryView<'a> {
-    /// The wire shape of one stored row.
+    /// The wire shape of one stored row — `display` comes from the row's own
+    /// `metadata.intent` and nothing else.
+    ///
+    /// The fallback body is the honest one: a row without a projection renders
+    /// its stored `content`. Recovery from the body is **opt-in** (see
+    /// [`Self::recovering_envelope_display`]) because it is a rendering change
+    /// for every consumer of this view, including main-chat rows written before
+    /// the projection existed.
     pub fn new(entry: &'a ConversationEntry) -> Self {
+        Self::build(entry, false)
+    }
+
+    /// Wire shape for a **readonly subagent capsule transcript** (ADR-135 D12
+    /// U3): child rows written before `metadata.intent` existed still carry the
+    /// machine envelope (`[intent:…] {params}`) as their body, and the capsule
+    /// must paint the same Markdown an agent↔agent row does.
+    ///
+    /// Only the subagent transcript path asks for this — [`Self::new`] keeps
+    /// every primary-chat surface byte-identical.
+    pub fn recovering_envelope_display(entry: &'a ConversationEntry) -> Self {
+        Self::build(entry, true)
+    }
+
+    fn build(entry: &'a ConversationEntry, recover_envelope_display: bool) -> Self {
+        let display = entry
+            .metadata
+            .as_ref()
+            .and_then(IntentDisplay::from_metadata)
+            .or_else(|| {
+                if recover_envelope_display && entry.role == "user" {
+                    recover_intent_display_from_content(&entry.content)
+                } else {
+                    None
+                }
+            });
         Self {
-            display: entry
-                .metadata
-                .as_ref()
-                .and_then(IntentDisplay::from_metadata),
+            display,
             speaker: entry
                 .metadata
                 .as_ref()
@@ -510,6 +565,31 @@ pub trait SessionMetadataService: Send + Sync {
         from_tail: bool,
         groups: MessageGroups,
     ) -> Result<MessagesResponse>;
+
+    /// Read one page from a transcript log at an explicit path
+    /// (ADR-135 D12 U3 — the readonly subagent capsule).
+    ///
+    /// [`Self::get_messages`] addresses the primary agent's own log by session
+    /// id; an in-process subagent's log lives in the child host's workspace
+    /// (`{work_dir}/subagents/<name>/workspace/conversations/<sid>.jsonl`), so
+    /// its caller already resolved the path. Both go through the same page
+    /// assembly here — one home for the ADR-035 D9.2 `tool_result` display
+    /// truncation and for the block-identity fields, so a child page can never
+    /// ship a megabyte body or a different row shape than the primary
+    /// transcript.
+    ///
+    /// Backends without a transcript store return `Err` (same pattern as
+    /// [`Self::get_message_detail`]).
+    async fn get_messages_for_log(
+        &self,
+        _session_id: &str,
+        _log_path: &std::path::Path,
+        _request: LogMessagesRequest,
+    ) -> Result<MessagesResponse> {
+        Err(RuntimeError::Core(acowork_core::AcoworkError::Memory(
+            "log transcript reads are not supported by this session-metadata backend".to_string(),
+        )))
+    }
 
     /// List TURNS of a session: whole turns, `offset`/`limit` counted in turns.
     ///

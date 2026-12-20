@@ -1047,7 +1047,11 @@ pub(crate) async fn phase_b_init_session(
             parent_permissions: ctx.loaded.manifest.permissions.clone(),
             parent_instance_id: config.agent_instance_id.clone(),
             parent_work_dir: std::path::PathBuf::from(&config.work_dir),
-            parent_sessions: ctx.session_manager_slot.clone(),
+            parent_sessions: Arc::new(
+                crate::startup::parent_session_port::SlottedParentSessionPort::new(
+                    ctx.session_manager_slot.clone(),
+                ),
+            ),
             // D12 U4: child interactive cards rewrite onto this MQTT plane.
             parent_chunk_tx: ctx.chunk_tx.clone(),
         };

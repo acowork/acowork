@@ -790,6 +790,11 @@ impl AgentCore {
     /// sync path, and `build_provider_for` on a child session resolves the
     /// same keys the parent turn just used.
     ///
+    /// Also shares the four `agent_total_*` counter Arcs so in-process
+    /// subagent LLM usage rolls into the bot-wide totals (Status panel /
+    /// `context_usage.agent_total_*` invalidation). Session-scoped
+    /// cumulatives stay on each host's own `ConversationSession`.
+    ///
     /// Does **not** share tools, prompts, work_dir, or MCP — those stay
     /// child-local (D9 / D15).
     pub(crate) fn share_provider_plane_from(&mut self, parent: &Self) {
@@ -803,6 +808,42 @@ impl AgentCore {
         self.responses_compat_cache = parent.responses_compat_cache.clone();
         self.anthropic_compat_cache = parent.anthropic_compat_cache.clone();
         self.default_fallback_models = Arc::clone(&parent.default_fallback_models);
+        // ADR-135 usage rollup: one bot-wide counter set for primary + children.
+        self.agent_total_input_tokens = Arc::clone(&parent.agent_total_input_tokens);
+        self.agent_total_output_tokens = Arc::clone(&parent.agent_total_output_tokens);
+        self.agent_total_cache_read_tokens = Arc::clone(&parent.agent_total_cache_read_tokens);
+        self.agent_total_cache_write_tokens = Arc::clone(&parent.agent_total_cache_write_tokens);
+    }
+
+    /// Add into the agent-scoped counters (ADR-135 child DB fold).
+    ///
+    /// Unlike [`Self::merge_token_totals`] (atomic max — safe for re-scanning
+    /// the same parent sessions), this **adds** a disjoint contribution
+    /// (e.g. subagent workspace totals that never appear in the parent's
+    /// `conversations/` scan).
+    ///
+    /// `fetch_add` rather than a `try_update` CAS loop: the increment is
+    /// monotonic, so a lost CAS would silently drop billed tokens. The wrap
+    /// case (2^64 tokens) is unreachable, which is why the plain add is the
+    /// right primitive — a `saturating` variant would only trade a lost
+    /// update for a lost update.
+    pub fn add_token_totals(&self, added: (u64, u64, u64, u64)) {
+        let (inp, out, cache_read, cache_write) = added;
+        if inp > 0 {
+            self.agent_total_input_tokens.fetch_add(inp, Ordering::AcqRel);
+        }
+        if out > 0 {
+            self.agent_total_output_tokens
+                .fetch_add(out, Ordering::AcqRel);
+        }
+        if cache_read > 0 {
+            self.agent_total_cache_read_tokens
+                .fetch_add(cache_read, Ordering::AcqRel);
+        }
+        if cache_write > 0 {
+            self.agent_total_cache_write_tokens
+                .fetch_add(cache_write, Ordering::AcqRel);
+        }
     }
 
     /// Replace the provider list and rebuild the capability index in one step.
@@ -2955,6 +2996,44 @@ mod tests {
         template.merge_token_totals((Some(50_000_000), None, None, None));
         assert_eq!(session_a.agent_token_totals().0, 50_000_000);
         assert_eq!(session_b.agent_token_totals().0, 50_000_000);
+    }
+
+    /// ADR-135 D17: child hosts share the parent's `agent_total_*` Arcs so
+    /// in-process subagent LLM usage rolls into bot-wide totals.
+    #[test]
+    fn test_share_provider_plane_shares_token_counters() {
+        let parent = make_minimal_core();
+        parent.accumulate_llm_usage(&UsageInfo {
+            prompt_tokens: 100,
+            completion_tokens: 10,
+            cache_read_tokens: 5,
+            cache_write_tokens: 2,
+            ..Default::default()
+        });
+        let mut child = make_minimal_core();
+        assert_eq!(child.agent_token_totals(), (0, 0, 0, 0));
+        child.share_provider_plane_from(&parent);
+        assert_eq!(
+            child.agent_token_totals(),
+            (100, 10, 5, 2),
+            "child must see parent's already-accumulated totals"
+        );
+        child.accumulate_llm_usage(&UsageInfo {
+            prompt_tokens: 50,
+            completion_tokens: 7,
+            ..Default::default()
+        });
+        assert_eq!(
+            parent.agent_token_totals(),
+            (150, 17, 5, 2),
+            "child accumulate must advance the shared parent counters"
+        );
+        parent.add_token_totals((3, 4, 1, 1));
+        assert_eq!(
+            child.agent_token_totals(),
+            (153, 21, 6, 3),
+            "add_token_totals (child DB fold) must be visible on both cores"
+        );
     }
 
     /// Build a minimal `AgentCore` with one Ollama-protocol provider and one

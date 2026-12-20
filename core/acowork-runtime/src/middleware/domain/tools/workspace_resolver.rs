@@ -243,6 +243,34 @@ impl WorkspaceResolver {
             aliases: std::collections::HashMap::new(),
         }
     }
+
+    /// ADR-135: adopt the parent's project workspace roots onto a child host.
+    ///
+    /// The child's `__agent_home__` (sandbox under
+    /// `{parent}/subagents/<name>/workspace/`) is kept. Every other parent
+    /// allowed dir is merged by id — new ids are appended, existing ids are
+    /// refreshed from the parent (so a live workspace add/rename on the
+    /// primary reaches the child on the next dispatch). Aliases follow the
+    /// same rule. Without this, `PathGuardedTool` rejects parent project
+    /// paths even when the child session's `workspace_id` matches.
+    pub fn merge_parent_workspaces(&mut self, parent: &Self) {
+        for dir in &parent.allowed_dirs {
+            if dir.id == "__agent_home__" {
+                continue;
+            }
+            if let Some(existing) = self.allowed_dirs.iter_mut().find(|d| d.id == dir.id) {
+                *existing = dir.clone();
+            } else {
+                self.allowed_dirs.push(dir.clone());
+            }
+        }
+        for (id, alias) in &parent.aliases {
+            if id == "__agent_home__" {
+                continue;
+            }
+            self.aliases.insert(id.clone(), alias.clone());
+        }
+    }
 }
 
 /// Load `id → alias` from `agent_workspaces.json`.
@@ -802,5 +830,55 @@ mod tests {
         // Path doesn't exist on disk, so read fails and returns None —
         // never panics on a missing file.
         assert_eq!(resolver.read_prompt_file("ws-1"), None);
+    }
+
+    /// ADR-135 D18: child keeps its sandbox `__agent_home__`, inherits parent
+    /// project roots, and refreshes an existing id from the parent.
+    #[test]
+    fn merge_parent_workspaces_keeps_child_home_and_adopts_roots() {
+        let child_home = tempfile::tempdir().unwrap();
+        let mut child = WorkspaceResolver::new(child_home.path().to_str().unwrap());
+        let child_home_path = child.find_by_id("__agent_home__").unwrap().path.clone();
+
+        let parent = WorkspaceResolver::new_for_test(vec![
+            WorkspaceDir {
+                id: "__agent_home__".into(),
+                path: "/parent/home".into(),
+                access: WorkspaceAccess::ReadWrite,
+                last_active: false,
+                prompt_file: None,
+            },
+            WorkspaceDir {
+                id: "ws-proj".into(),
+                path: "D:/projects/acowork".into(),
+                access: WorkspaceAccess::ReadWrite,
+                last_active: true,
+                prompt_file: Some("AGENTS.md".into()),
+            },
+        ]);
+
+        child.merge_parent_workspaces(&parent);
+
+        assert_eq!(
+            child.find_by_id("__agent_home__").unwrap().path,
+            child_home_path,
+            "child sandbox home must not be overwritten by parent home"
+        );
+        let proj = child.find_by_id("ws-proj").unwrap();
+        assert_eq!(proj.path, "D:/projects/acowork");
+        assert!(proj.last_active);
+
+        // Second merge refreshes path when parent renames the root.
+        let parent2 = WorkspaceResolver::new_for_test(vec![WorkspaceDir {
+            id: "ws-proj".into(),
+            path: "D:/projects/acowork-v2".into(),
+            access: WorkspaceAccess::ReadOnly,
+            last_active: false,
+            prompt_file: None,
+        }]);
+        child.merge_parent_workspaces(&parent2);
+        let proj = child.find_by_id("ws-proj").unwrap();
+        assert_eq!(proj.path, "D:/projects/acowork-v2");
+        assert_eq!(proj.access, WorkspaceAccess::ReadOnly);
     }
 }
