@@ -226,6 +226,10 @@ The project is in **active implementation (Alpha)**. Code, design feedback, and 
 
 Apache-2.0 — see [`LICENSE`](./LICENSE) for details.
 
+The code is open source. The **ACowork** name, wordmark and logo are trademarks
+of TRANXON and are not covered by that license — see the TRADEMARKS section at
+the end of [`LICENSE`](./LICENSE).
+
 ---
 
 <p align="center">

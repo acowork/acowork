@@ -217,6 +217,9 @@ ACowork 的设计深受以下开源项目启发：
 
 Apache-2.0 —— 详见 [`LICENSE`](./LICENSE)。
 
+代码是开源的；**ACowork** 名称、文字标与 Logo 是 TRANXON（上海创科信智能科技有限公司）的商标，
+不随该许可证授权，详见 [`LICENSE`](./LICENSE) 末尾的 TRADEMARKS 一节。
+
 ---
 
 <p align="center">
