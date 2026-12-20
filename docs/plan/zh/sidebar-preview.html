@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ACowork 侧边栏 · 现状 vs 改版预览</title>
+<style>
+  /* ── tokens: 取自 apps/acowork-desktop 的 default 主题 + mist 蓝强调色 ── */
+  :root{
+    --accent:#3B82F6;
+    --accent-soft:rgba(59,130,246,.15);
+    --surface:#FFFFFF;
+    --nav:#F7F7F8;            /* nav-surface */
+    --nav-2:#EFEFEF;          /* nav-control */
+    --text:hsl(216 45% 28%);
+    --text-2:hsl(215 45% 35%);
+    --text-3:hsl(214 45% 44%);
+    --divider:hsl(213 85% 83%);
+    --hover:rgba(59,130,246,.10);
+    --radius:6px;
+    --f:14px;
+    --fs-cap:12px; --fs-item:13px; --fs-meta:11px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:#F1F2F5;
+    font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI","Noto Sans SC","PingFang SC",Arial,sans-serif;
+    color:var(--text);}
+  h1{font-size:18px;margin:0 0 4px}
+  .lede{font-size:13px;color:var(--text-3);margin:0 0 20px}
+  .wrap{display:flex;gap:28px;align-items:flex-start;padding:24px;flex-wrap:wrap}
+  .col{display:flex;flex-direction:column;gap:10px}
+  .cap{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3);font-weight:600}
+  .pane{width:340px;height:900px;background:var(--nav);border-radius:12px;overflow:hidden;
+    border:1px solid #E3E4E8;box-shadow:0 1px 2px rgba(16,18,27,.06),0 12px 32px rgba(16,18,27,.08);
+    display:flex;flex-direction:column}
+  .pane.fixed{background:#fff}
+
+  /* ── 现状（复刻当前 AgentList.tsx 的 L1/L2 树） ── */
+  .old-head{display:flex;justify-content:flex-end;gap:14px;padding:10px 14px 6px;color:var(--text-2)}
+  .old-row{display:flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:var(--radius);
+    font-size:var(--fs-cap);font-weight:500;color:var(--text-2);cursor:pointer}
+  .old-row:hover{background:var(--hover)}
+  .old-row.active{background:var(--accent-soft)}
+  .old-row .ico{width:26px;height:26px;display:grid;place-items:center;color:var(--text-2);flex:0 0 26px}
+  .old-row .chev{margin-left:auto;width:12px;color:var(--text-3)}
+  .old-row .cnt{margin-left:auto}
+  .old-row .chev + .cnt{margin-left:8px}
+  .old-sub{display:flex;align-items:center;gap:8px;height:34px;padding-left:26px;padding-right:12px;
+    font-size:var(--fs-item);font-weight:500;color:var(--text-2);cursor:pointer}
+  .old-sub:hover{background:var(--hover)}
+  .old-sub .cnt{margin-left:auto}
+  .pill{display:inline-block;padding:1px 6px;border-radius:9999px;background:#E4E4E7;color:var(--text-2);
+    font-size:10px;font-weight:500;font-variant-numeric:tabular-nums}
+  .old-avatars{display:flex;gap:6px;padding:4px 0 2px 26px}
+  .av{width:34px;height:34px;border-radius:50%;background:#DDD;overflow:hidden;
+    display:grid;place-items:center;font-size:13px;color:#fff}
+  .old-empty{flex:1}
+  .old-foot{display:flex;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid var(--divider)}
+  .old-foot .gear{margin-left:auto;color:var(--text-3)}
+
+  /* ── 改版 ── */
+  .new-head{display:flex;align-items:center;gap:9px;padding:14px 14px 10px}
+  .logo{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#3B82F6,#7C3AED);
+    display:grid;place-items:center;color:#fff;font-weight:700;font-size:13px}
+  .wordmark{font-size:15px;font-weight:650;letter-spacing:-.01em}
+  .new-head .gear{margin-left:auto;color:var(--text-3);display:grid;place-items:center;width:26px;height:26px;border-radius:8px}
+  .new-head .gear:hover{background:var(--hover)}
+  .search{display:flex;align-items:center;gap:8px;margin:2px 12px 10px;padding:6px 9px;border-radius:9px;
+    background:var(--nav-2);color:var(--text-3);font-size:12px}
+  .search .k{margin-left:auto;font-size:10px;border:1px solid var(--divider);border-radius:4px;padding:0 4px;color:var(--text-3)}
+  .grp{display:flex;align-items:center;gap:6px;padding:12px 16px 6px;
+    font-size:10.5px;font-weight:700;letter-spacing:.10em;text-transform:uppercase;color:var(--text-3)}
+  .grp .rule{flex:1;height:1px;background:var(--divider)}
+  .n-row{display:flex;align-items:center;gap:9px;margin:0 8px;padding:0 8px;height:36px;border-radius:9px;
+    font-size:var(--fs-item);font-weight:500;color:var(--text-2);cursor:pointer}
+  .n-row:hover{background:var(--hover)}
+  .n-row.sel{background:var(--accent);color:#fff}
+  .n-row.sel .num,.n-row.sel .sub{color:rgba(255,255,255,.85)}
+  .n-row .ico{width:20px;height:20px;display:grid;place-items:center;flex:0 0 20px;color:inherit}
+  .n-row .num{margin-left:auto;font-size:11px;color:var(--text-3);font-variant-numeric:tabular-nums}
+  .n-row .chev{width:12px;color:var(--text-3)}
+  .n-sub{display:flex;align-items:center;gap:9px;margin:0 8px;padding:0 8px 0 20px;height:32px;border-radius:8px;
+    font-size:12.5px;font-weight:500;color:var(--text-2);cursor:pointer}
+  .n-sub:hover{background:var(--hover)}
+  .n-sub .meta{margin-left:auto;font-size:var(--fs-meta);color:var(--text-3)}
+  .dot{width:7px;height:7px;border-radius:50%;background:#22C55E;flex:0 0 7px}
+  .n-avatars{display:flex;gap:8px;margin:2px 8px 6px;padding-left:20px}
+  .n-avatars .av{width:30px;height:30px;font-size:12px}
+  .spacer{flex:1}
+  .usage{margin:8px 12px 12px;padding:10px 12px;border-radius:12px;background:#fff;border:1px solid var(--divider)}
+  .usage .t{display:flex;font-size:11px;color:var(--text-3)}
+  .usage .t b{margin-left:auto;color:var(--text-2);font-weight:600}
+  .bar{height:5px;border-radius:9999px;background:var(--nav-2);margin-top:7px;overflow:hidden}
+  .bar i{display:block;height:100%;width:38%;border-radius:9999px;background:var(--accent)}
+  .new-foot{display:flex;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--divider)}
+  .new-foot .nm{font-size:13px;font-weight:600}
+  .new-foot .sb{font-size:11px;color:var(--text-3)}
+  .new-foot .gear{margin-left:auto;color:var(--text-3)}
+  svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+  .row-2{margin-top:26px}
+  .notes{max-width:340px;font-size:12px;color:var(--text-3);line-height:1.7}
+  .notes b{color:var(--text-2);font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="col">
+    <div class="cap">现状 · 现状 AgentList 树</div>
+    <div class="pane fixed">
+      <div class="old-head">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </div>
+      <div class="old-row"><span class="ico"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></svg></span>Chats<span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span><span class="cnt pill">2</span></div>
+      <div class="old-avatars">
+        <div class="av" style="background:#3B82F6">N</div><div class="av" style="background:#7C3AED">N</div>
+      </div>
+      <div class="old-row active"><span class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M8 16c1.5-2 5-2 6 0"/></svg></span>Bots &amp; Users<span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span><span class="cnt pill">28</span></div>
+      <div class="old-sub"><span class="ico" style="width:20px"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M9 21h6"/></svg></span>nicholas-tb<span class="dot" style="margin-left:2px"></span><span class="cnt pill" style="margin-left:auto;background:none;color:var(--text-3)">›</span></div>
+      <div class="old-sub"><svg viewBox="0 0 24 24" style="width:16px;color:var(--text-2)"><path d="M4 5h6l2 2h8v11H4z"/></svg>Chat groups<span class="cnt pill">2</span></div>
+      <div class="old-sub"><svg viewBox="0 0 24 24" style="width:16px;color:var(--text-2)"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>Project groups<span class="cnt pill">5</span></div>
+      <div class="old-sub"><svg viewBox="0 0 24 24" style="width:16px;color:var(--text-2)"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M10 6.5h4v11"/></svg>Workflow groups<span class="cnt pill">5</span></div>
+      <div class="old-sub"><svg viewBox="0 0 24 24" style="width:16px;color:var(--text-2)"><circle cx="9" cy="8" r="3"/><path d="M3 19c1.5-3.5 12-3.5 13 0"/></svg>Users<span class="cnt pill">5</span></div>
+      <div class="old-row"><span class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>Dashboard</div>
+      <div class="old-row"><span class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></span>Projects<span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span><span class="cnt pill">5</span></div>
+      <div class="old-row"><span class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M10 6.5h4v11"/></svg></span>Workflows<span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span><span class="cnt pill">4</span></div>
+      <div class="old-row"><span class="ico"><svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg></span>Docs<span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></div>
+      <div class="old-row"><span class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg></span>Apps<span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></div>
+      <div class="old-empty"></div>
+      <div class="old-foot">
+        <div class="av" style="width:28px;height:28px;font-size:11px;background:#0EA5E9">N</div>
+        <span style="font-size:13px;font-weight:500">Nicholas</span>
+        <span class="gear"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a7.9 7.9 0 0 0 .1-1 7.9 7.9 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a8 8 0 0 0-1.7-1L14.8 3h-4l-.4 2.6a8 8 0 0 0-1.7 1l-2.3-1-2 3.4L6.6 11a8 8 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a8 8 0 0 0 1.7 1l.4 2.6h4l.4-2.6a8 8 0 0 0 1.7-1l2.3 1 2-3.4z"/></svg></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="cap">改版 · 建议方向</div>
+    <div class="pane">
+      <div class="new-head">
+        <div class="logo">A</div><div class="wordmark">Acowork</div>
+        <span class="gear"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+      </div>
+      <div class="search"><svg viewBox="0 0 24 24" style="width:14px;height:14px"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span>搜索会话 / Bot / 文档</span><span class="k">⌘K</span></div>
+
+      <div class="grp"><span>会话</span><span class="rule"></span></div>
+      <div class="n-row"><span class="ico"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></svg></span>Chats<span class="num">2</span><span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></div>
+      <div class="n-avatars">
+        <div class="av" style="background:#3B82F6">N</div><div class="av" style="background:#7C3AED">N</div>
+      </div>
+
+      <div class="grp"><span>实体</span><span class="rule"></span></div>
+      <div class="n-row sel"><span class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M8 16c1.5-2 5-2 6 0"/></svg></span>Bots &amp; Users<span class="num">28</span></div>
+      <div class="n-sub"><span class="dot"></span>nicholas-tb<span class="meta">在线</span></div>
+      <div class="n-sub"><span class="ico" style="width:16px"><svg viewBox="0 0 24 24"><path d="M4 5h6l2 2h8v11H4z"/></svg></span>Chat groups<span class="num">2</span></div>
+      <div class="n-sub"><span class="ico" style="width:16px"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 9h4M15 13h4"/></svg></span>Project groups<span class="num">5</span></div>
+      <div class="n-sub"><span class="ico" style="width:16px"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><path d="M9 6h3a3 3 0 0 1 3 3v6"/></svg></span>Workflow groups<span class="num">5</span></div>
+      <div class="n-sub"><span class="ico" style="width:16px"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 19c1.5-3.5 12-3.5 13 0"/></svg></span>Users<span class="num">5</span></div>
+
+      <div class="grp"><span>工作区</span><span class="rule"></span></div>
+      <div class="n-row"><span class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span>Dashboard</div>
+      <div class="n-row"><span class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></span>Projects<span class="num">5</span><span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></div>
+      <div class="n-row"><span class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M10 6.5h4v11"/></svg></span>Workflows<span class="num">4</span><span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></div>
+      <div class="n-row"><span class="ico"><svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg></span>Docs<span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></div>
+      <div class="n-row"><span class="ico"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg></span>Apps<span class="chev"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></div>
+
+      <div class="spacer"></div>
+      <div class="usage">
+        <div class="t"><span>本月额度</span><b>38k / 100k</b></div>
+        <div class="bar"><i></i></div>
+      </div>
+      <div class="new-foot">
+        <div class="av" style="width:30px;height:30px;font-size:12px;background:#0EA5E9">N</div>
+        <div><div class="nm">Nicholas</div><div class="sb">Workspace owner</div></div>
+        <span class="gear"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a7.9 7.9 0 0 0 .1-1 7.9 7.9 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a8 8 0 0 0-1.7-1L14.8 3h-4l-.4 2.6a8 8 0 0 0-1.7 1l-2.3-1-2 3.4L6.6 11a8 8 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a8 8 0 0 0 1.7 1l.4 2.6h4l.4-2.6a8 8 0 0 0 1.7-1l2.3 1 2-3.4z"/></svg></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="col row-2">
+    <div class="cap">改了什么</div>
+    <div class="notes">
+      <b>1 分组标题</b> 会话 / 实体 / 工作区 —— 树被切成 3 块，眼睛有落点（对应参考稿的 <i>OPEN NOTEBOOK</i> 类标签）。<br>
+      <b>2 选中态加深</b> accent/15 淡蓝底 → 实心蓝胶囊 + 白字，状态一眼可见。<br>
+      <b>3 徽章减法</b> 6 个灰药丸 → 右对齐纯文本数字；只有真正要看的量才强调。<br>
+      <b>4 副信息</b> 节点行加 11px meta（在线 / 状态），行不再只有名字。<br>
+      <b>5 图标可辨</b> 三个分组图标换成不同骨架（气泡 / 看板 / 流程），16px 光学对齐。<br>
+      <b>6 品牌头</b> logo + 字标 + 折叠按钮进侧边栏；搜索变成带 ⌘K 的输入条。<br>
+      <b>7 底部信息带</b> 额度条填充原本 35% 的空白屏高。<br>
+      <b>8 账号行</b> 补副标题与更大的头像。
+    </div>
+  </div>
+</div>
+</body>
+</html>
