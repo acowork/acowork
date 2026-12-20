@@ -24,6 +24,12 @@ import { ModelTokenDonut } from "./ModelTokenDonut";
 import { fetchAgentTokenStats, computeAgentTotals, formatTokenStatCost } from "../../lib/tokenStats";
 import { fetchChatUsage, type ChatUsageSummary } from "../../lib/chatUsage";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
+import {
+  fetchSubagentSessionStatus,
+  parseCapsuleKey,
+  useSubagentCapsuleStore,
+  type SubagentSessionStatusResponse,
+} from "../../stores/subagentCapsuleStore";
 import type { PanelTab } from "../../stores/layoutStore";
 import { isSetupSection } from "../../stores/layoutStore";
 import type { TokenStatsResponse } from "../../lib/types";
@@ -83,13 +89,54 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
   const tab: PanelTab = allowedTabs.includes(activeTab) ? activeTab : (allowedTabs[0] ?? "workspace");
   const { selectedAgentId } = useAgentStore();
   const selectedAgent = useAgentStore((s) => s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta : undefined);
-  const tokenUsage = useChatStore((s) => {
+  // ADR-135: when a subagent capsule is active, Session Status binds to the
+  // child session (HTTP poll). Agent Status still uses rolled-up token-stats.
+  const activeCapsule = useSubagentCapsuleStore((s) => {
+    if (!selectedAgentId) return null;
+    const agent = s.agents[selectedAgentId];
+    const parsed = parseCapsuleKey(agent?.activeKey);
+    if (!agent || !parsed) return null;
+    return (
+      (agent.byParent[parsed.parentSessionId] ?? []).find(
+        (c) => c.name === parsed.name,
+      ) ?? null
+    );
+  });
+  const [childStatus, setChildStatus] = useState<SubagentSessionStatusResponse | null>(null);
+  useEffect(() => {
+    if (!selectedAgentId || !activeCapsule || tab !== "status") {
+      setChildStatus(null);
+      return;
+    }
+    // New capsule identity → drop the previous child's numbers once; a
+    // transient miss afterwards keeps the last good page (the readonly view
+    // deliberately does the same — one 503 must not blank the whole panel).
+    setChildStatus(null);
+    let alive = true;
+    const pull = () => {
+      void fetchSubagentSessionStatus(
+        selectedAgentId,
+        activeCapsule.name,
+        activeCapsule.childSessionId,
+      ).then((r) => {
+        if (alive) setChildStatus((prev) => r ?? prev);
+      });
+    };
+    pull();
+    const iv = window.setInterval(pull, 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(iv);
+    };
+  }, [selectedAgentId, activeCapsule?.name, activeCapsule?.childSessionId, tab]);
+
+  const parentTokenUsage = useChatStore((s) => {
     if (!selectedAgentId) return null;
     const agent = s.agentStates[selectedAgentId];
     if (!agent?.activeSessionId) return null;
     return agent.sessionStates[agent.activeSessionId]?.tokenUsage ?? null;
   });
-  const contextUsage = useChatStore((s) => {
+  const parentContextUsage = useChatStore((s) => {
     if (!selectedAgentId) return null;
     const agent = s.agentStates[selectedAgentId];
     if (!agent?.activeSessionId) return null;
@@ -101,12 +148,19 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
   // Runtime's `patch_agent_totals` helper. No client-side fallback —
   // when `contextUsage` has not yet reported, the rows render as
   // "—" so the operator can tell "no data yet" apart from "0".
-  const sessionStatus: SessionStatus | null = useChatStore((s) => {
+  const parentSessionStatus: SessionStatus | null = useChatStore((s) => {
     if (!selectedAgentId) return null;
     const agent = s.agentStates[selectedAgentId];
     if (!agent?.activeSessionId) return null;
     return agent.sessionStates[agent.activeSessionId]?.sessionStatus ?? null;
   });
+  const tokenUsage = activeCapsule ? null : parentTokenUsage;
+  const contextUsage = activeCapsule
+    ? (childStatus?.context_usage ?? null)
+    : parentContextUsage;
+  const sessionStatus: SessionStatus | null = activeCapsule
+    ? (childStatus?.session_status ?? null)
+    : parentSessionStatus;
   // Per-chat ledger view for the Chat surface (plan §4.6 phase two): the
   // router's spend belongs to the Chat session, not to any execution
   // session, so `contextUsage` above never carries it. The Status page
@@ -136,18 +190,24 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
       alive = false;
     };
   }, [chatUsageSessionId, selectedAgentId, chatWindowTotal]);
-  const sessionModel = useChatStore((s) => {
+  const parentSessionModel = useChatStore((s) => {
     if (!selectedAgentId) return null;
     const agent = s.agentStates[selectedAgentId];
     if (!agent?.activeSessionId) return null;
     return agent.sessionStates[agent.activeSessionId]?.model ?? null;
   });
-  const sessionProvider = useChatStore((s) => {
+  const parentSessionProvider = useChatStore((s) => {
     if (!selectedAgentId) return null;
     const agent = s.agentStates[selectedAgentId];
     if (!agent?.activeSessionId) return null;
     return agent.sessionStates[agent.activeSessionId]?.provider ?? null;
   });
+  const sessionModel = activeCapsule
+    ? (childStatus?.model ?? null)
+    : parentSessionModel;
+  const sessionProvider = activeCapsule
+    ? (childStatus?.provider ?? null)
+    : parentSessionProvider;
   // Multi-account pick: `providerAccountId` of the currently-active
   // session. ADR-012. The Runtime mirrors this onto the per-session
   // `sessionStates[sid].providerAccountId` field (MQTT session_config +
@@ -198,12 +258,15 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
     if (!agent?.activeSessionId) return null;
     return agent.sessionStates[agent.activeSessionId]?.reasoningEffort ?? null;
   });
-  const temperature = useChatStore((s) => {
+  const parentTemperature = useChatStore((s) => {
     if (!selectedAgentId) return null;
     const agent = s.agentStates[selectedAgentId];
     if (!agent?.activeSessionId) return null;
     return agent.sessionStates[agent.activeSessionId]?.temperature ?? null;
   });
+  const temperature = activeCapsule
+    ? (childStatus?.temperature ?? null)
+    : parentTemperature;
   const openSessionCount = useChatStore((s) => {
     if (!selectedAgentId) return 0;
     const agent = s.agentStates[selectedAgentId];
@@ -323,7 +386,9 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
   // arrives.
   const iterations =
     contextUsage?.iteration ??
-    messages.filter((m) => m.type === "assistant").length;
+    (activeCapsule
+      ? undefined
+      : messages.filter((m) => m.type === "assistant").length);
   // ADR-034 Phase 5: Agent status query (fire-and-forget, no UI rendering yet).
   // Guarded on running+ready — the status endpoint proxies through the
   // Runtime and 503s against an unregistered one.  When the user starts the
@@ -348,8 +413,11 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
   // visit / invalidation re-reads the server.
   const [tokenStats, setTokenStats] = useState<TokenStatsResponse | null>(null);
   const agentTotals = tokenStats ? computeAgentTotals(tokenStats.items) : null;
-  const agentTotalSignal = contextUsage
-    ? `${contextUsage.agent_total_input_tokens ?? ""}|${contextUsage.agent_total_output_tokens ?? ""}|${contextUsage.agent_total_cache_read_tokens ?? ""}|${contextUsage.agent_total_cache_write_tokens ?? ""}`
+  // Invalidate off parent MQTT pushes (and child HTTP when capsule active —
+  // child context_usage also carries shared bot-wide agent_total_*).
+  const agentTotalSource = contextUsage ?? parentContextUsage;
+  const agentTotalSignal = agentTotalSource
+    ? `${agentTotalSource.agent_total_input_tokens ?? ""}|${agentTotalSource.agent_total_output_tokens ?? ""}|${agentTotalSource.agent_total_cache_read_tokens ?? ""}|${agentTotalSource.agent_total_cache_write_tokens ?? ""}`
     : "";
   const refetchTokenStats = useCallback((agentId: string) => {
     void fetchAgentTokenStats(agentId).then((r) => {

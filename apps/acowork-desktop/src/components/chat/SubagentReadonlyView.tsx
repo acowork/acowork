@@ -6,9 +6,10 @@
  * No composer, no approval write path (U3/U4).
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchSubagentMessages,
+  parseCapsuleKey,
   useSubagentCapsuleStore,
   type SubagentCapsule,
 } from "../../stores/subagentCapsuleStore";
@@ -19,16 +20,21 @@ import { foldMessages, type MessageBlock } from "./messageFolder";
 import { MessageBubble } from "./MessageBubble";
 import { ExploreBlock } from "./ExploreBlock";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
+import { VirtualRowList } from "../common/VirtualRowList";
 import { useTranslation } from "../../i18n/useTranslation";
 import { UserWithAttachmentsBubble } from "./UserWithAttachmentsBubble";
 import { CHAT_INDENT_CSS } from "./blockLayout";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { AVATAR_CSS } from "../../lib/ui-styles";
 import { shouldShowAgentAvatar } from "./avatarAnchor";
+import { sameValue } from "../../lib/identityPatch";
 
 type Props = {
   agentId: string;
 };
+
+/** Row gap — matches the `space-y-3` this list used as a plain `.map`. */
+const ROW_GAP_PX = 12;
 
 function entriesToMessages(
   entries: ConversationEntry[],
@@ -39,17 +45,23 @@ function entriesToMessages(
     .filter((m): m is ChatMessage => m !== null);
 }
 
-function ReadonlyBlock({
+/**
+ * One readonly transcript row. `React.memo` + primitive props (plus `block`):
+ * a 1.5 s live poll whose page did not change repaints nothing, because the
+ * identity-preserving `setMessages` keeps `messages` → `blocks` → `block`
+ * identities. A poll that DID append re-folds and hands every row a fresh
+ * `block` object, so those rows re-render — but only the ones inside the
+ * virtual window, which is what bounds the cost of an append.
+ */
+const ReadonlyBlock = memo(function ReadonlyBlock({
   block,
-  blockIndex,
-  blocks,
+  showAvatar,
   agentId,
   agentName,
   childSessionId,
 }: {
   block: MessageBlock;
-  blockIndex: number;
-  blocks: readonly MessageBlock[];
+  showAvatar: boolean;
   agentId: string;
   agentName: string;
   childSessionId: string;
@@ -96,8 +108,6 @@ function ReadonlyBlock({
   const message = block.items[0];
   if (!message) return null;
 
-  const showAvatar = shouldShowAgentAvatar(blocks, blockIndex);
-
   return (
     <div className="flex gap-2">
       {showAvatar ? (
@@ -126,26 +136,37 @@ function ReadonlyBlock({
       </div>
     </div>
   );
-}
+});
 
 export function SubagentReadonlyView({ agentId }: Props) {
   const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
   const byParent = useSubagentCapsuleStore((s) => s.agents[agentId]?.byParent ?? {});
-  const setActive = useSubagentCapsuleStore((s) => s.setActive);
   const agentName = useAgentStore((s) => s.agents[agentId]?.meta?.name) ?? "subagent";
+  const viewportRef = useRef<HTMLDivElement | null>(null);
 
   const capsule: SubagentCapsule | null = (() => {
-    if (!parentSessionId || !activeKey) return null;
-    const name = activeKey.slice(parentSessionId.length + 2);
-    return (byParent[parentSessionId] ?? []).find((c) => c.name === name) ?? null;
+    if (!parentSessionId) return null;
+    const parsed = parseCapsuleKey(activeKey);
+    if (!parsed || parsed.parentSessionId !== parentSessionId) return null;
+    return (
+      (byParent[parentSessionId] ?? []).find((c) => c.name === parsed.name) ??
+      null
+    );
   })();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const live =
+    capsule?.liveStatus === "running" ||
+    capsule?.liveStatus === "waiting_approval";
+
+  // Load once on open; while the child turn is live, keep polling so the
+  // readonly view tracks execution the way a normal session does (no MQTT
+  // identity on children — HTTP only, ADR-135 D3/D12).
   useEffect(() => {
     if (!capsule) {
       setMessages([]);
@@ -153,75 +174,102 @@ export function SubagentReadonlyView({ agentId }: Props) {
       return;
     }
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    void (async () => {
+    let first = true;
+    let sawPage = false;
+    const load = async () => {
+      if (first) {
+        setLoading(true);
+        setError(null);
+      }
       const page = await fetchSubagentMessages(
         agentId,
         capsule.name,
         capsule.childSessionId,
       );
       if (cancelled) return;
-      setLoading(false);
+      if (first) {
+        setLoading(false);
+        first = false;
+      }
       if (!page) {
-        setError("hostReclaimed");
-        setMessages([]);
+        // First miss → hard fail; later misses keep the last good page.
+        if (!sawPage) setError("hostReclaimed");
         return;
       }
-      setMessages(
-        entriesToMessages(page.messages as ConversationEntry[], agentId),
+      sawPage = true;
+      setError(null);
+      const next = entriesToMessages(
+        page.messages as ConversationEntry[],
+        agentId,
       );
-    })();
+      // Identity-preserving write: an unchanged page keeps the array (and so
+      // every block/row identity) instead of re-rendering the whole list.
+      setMessages((prev) => (sameValue(prev, next) ? prev : next));
+    };
+    void load();
+    if (!live) {
+      return () => {
+        cancelled = true;
+      };
+    }
+    const timer = window.setInterval(() => {
+      void load();
+    }, 1500);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
-  }, [agentId, capsule?.name, capsule?.childSessionId]);
+  }, [agentId, capsule?.name, capsule?.childSessionId, live]);
 
   const blocks = useMemo(() => foldMessages(messages), [messages]);
+  // Avatar visibility is a per-row boolean derived from the whole block list:
+  // passing the list itself as a row prop would re-render every row on each
+  // appended tail message.
+  const showAvatarFlags = useMemo(
+    () => blocks.map((_, i) => shouldShowAgentAvatar(blocks, i)),
+    [blocks],
+  );
 
   if (!capsule) return null;
 
+  // No second title row: the capsule bar already names the active specialist.
+  // Close / return to parent via the capsule (toggle or ×). Same bg as the
+  // parent exec transcript (`bg-chat-body`) — no alternate surface.
   return (
     <div
-      className="flex h-full flex-col overflow-hidden bg-surface"
+      className="flex h-full flex-col overflow-hidden bg-chat-body"
       data-testid="subagent-readonly-view"
     >
-      <div className="flex items-center gap-2 border-b border-border px-4 py-2">
-        <span className="text-sm font-medium text-fg">subagent:{capsule.name}</span>
-        <span className="rounded bg-surface-muted px-1.5 py-0.5 text-10 uppercase text-fg-quiet">
-          {t("subagent.readOnly")}
-        </span>
-        <button
-          type="button"
-          className="ml-auto text-xs text-accent hover:underline"
-          onClick={() => setActive(agentId, null)}
-        >
-          {t("subagent.backToParent")}
-        </button>
-      </div>
-      <OverlayScrollbar className="px-4 py-3 space-y-3">
+      <OverlayScrollbar className="px-4 py-3" viewportRef={viewportRef}>
         {loading && <p className="text-sm text-fg-quiet">{t("subagent.loading")}</p>}
         {error && (
-          <div className="rounded border border-border bg-surface-muted p-3 text-sm text-fg-quiet">
+          <div className="rounded border border-border/40 bg-chat-body p-3 text-sm text-fg-quiet">
             <p>{t(`subagent.${error}`)}</p>
             {capsule.summary ? (
               <pre className="mt-2 whitespace-pre-wrap text-fg">{capsule.summary}</pre>
             ) : null}
           </div>
         )}
-        {!loading &&
-          !error &&
-          blocks.map((block, i) => (
-            <ReadonlyBlock
-              key={block.blockId}
-              block={block}
-              blockIndex={i}
-              blocks={blocks}
-              agentId={agentId}
-              agentName={agentName}
-              childSessionId={capsule.childSessionId}
-            />
-          ))}
+        {!loading && !error && (
+          // Windowed + memoized rows (AGENTS.md "chat transcript rendering"):
+          // the unchanged poll is free (identities survive) and an append only
+          // re-renders the rows the virtual window actually holds.
+          <VirtualRowList<MessageBlock>
+            items={blocks}
+            keyOf={(block) => `${capsule.childSessionId}:${block.blockId}`}
+            gap={ROW_GAP_PX}
+            scrollContainerRef={viewportRef}
+            renderItem={(block, i) => (
+              <ReadonlyBlock
+                block={block}
+                showAvatar={showAvatarFlags[i] ?? false}
+                agentId={agentId}
+                agentName={agentName}
+                childSessionId={capsule.childSessionId}
+              />
+            )}
+          />
+        )}
         {!loading && !error && blocks.length === 0 && (
           <p className="text-sm text-fg-quiet">{t("subagent.noMessages")}</p>
         )}
@@ -235,6 +283,7 @@ export function SubagentReadonlyView({ agentId }: Props) {
 export function useSubagentReadonlyActive(agentId: string): boolean {
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
-  if (!parentSessionId || !activeKey) return false;
-  return activeKey.startsWith(`${parentSessionId}::`);
+  const parsed = parseCapsuleKey(activeKey);
+  if (!parentSessionId || !parsed) return false;
+  return parsed.parentSessionId === parentSessionId;
 }

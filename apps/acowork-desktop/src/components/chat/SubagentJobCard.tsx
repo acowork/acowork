@@ -14,8 +14,9 @@ import { useChatStore } from "../../stores/chatStore";
 import { getProcessingPhase } from "../../lib/types";
 import { useTranslation } from "../../i18n/useTranslation";
 import {
-  parseInProcessSubagentResult,
+  isCapsuleDismissed,
   parseSubagentTargetFromCall,
+  resolveInProcessSubagentRef,
   useSubagentCapsuleStore,
   type SubagentLiveStatus,
 } from "../../stores/subagentCapsuleStore";
@@ -26,6 +27,7 @@ const BODY_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.85)";
 export interface SubagentJobCardProps {
   callContent: string;
   resultContent?: string;
+  resultMeta?: Record<string, unknown> | null;
   isPending: boolean;
   isError: boolean;
   isSuccess: boolean;
@@ -34,6 +36,7 @@ export interface SubagentJobCardProps {
 export function SubagentJobCard({
   callContent,
   resultContent,
+  resultMeta,
   isPending,
   isError,
   isSuccess,
@@ -53,18 +56,24 @@ export function SubagentJobCard({
   });
   const openCapsule = useSubagentCapsuleStore((s) => s.openCapsule);
   const patchCapsule = useSubagentCapsuleStore((s) => s.patchCapsule);
+  const pinnedCapsules = useSubagentCapsuleStore((s) => {
+    if (!selectedAgentId || !parentSessionId) return null;
+    return s.agents[selectedAgentId]?.byParent[parentSessionId] ?? null;
+  });
 
   const fromCall = parseSubagentTargetFromCall(callContent);
-  const parsed = resultContent ? parseInProcessSubagentResult(resultContent) : null;
+  const parsed = resolveInProcessSubagentRef(resultContent, resultMeta);
   const name = parsed?.name ?? fromCall;
   if (!name || !selectedAgentId || !parentSessionId) return null;
+
+  const pinned = pinnedCapsules?.find((c) => c.name === name) ?? null;
 
   const hasProjectedCard =
     !!pendingApproval && Object.keys(pendingApproval).length > 0;
   const phase = getProcessingPhase(sessionStatus);
 
   let status: SubagentLiveStatus = "idle";
-  if (isError) status = "failed";
+  if (isError || parsed?.failed) status = "failed";
   else if (isPending) {
     status =
       hasProjectedCard || phase === "waiting_approval"
@@ -74,7 +83,43 @@ export function SubagentJobCard({
 
   const needsAttention = status === "waiting_approval";
   const summary = parsed?.reply.trim().slice(0, 240) ?? "";
-  const canOpen = !!parsed?.sessionId;
+  // Mid-flight: capsule bar pins session_id via in-flight poll before the
+  // sync tool result arrives — prefer that so the card is clickable early.
+  const childSessionId = parsed?.sessionId ?? pinned?.childSessionId;
+  const canOpen = !!childSessionId;
+  const reply = parsed?.reply.trim() ?? "";
+
+  // Pin to the secondary bar as soon as the child session id is known — do
+  // not steal focus from the parent transcript (activate: false). Skip when
+  // the user explicitly closed THIS child under the parent; a new child with
+  // the same specialist name is not dismissed by that.
+  useEffect(() => {
+    if (!childSessionId) return;
+    if (isCapsuleDismissed(selectedAgentId, parentSessionId, name, childSessionId))
+      return;
+    openCapsule(
+      selectedAgentId,
+      {
+        name,
+        childSessionId,
+        summary: reply,
+        parentSessionId,
+        liveStatus: status,
+      },
+      // Only the live turn takes a Runtime reclaim pin; a card rebuilt from a
+      // finished turn (history hydration) must not pin anything (D13 leak).
+      { activate: false, notify: isPending },
+    );
+  }, [
+    selectedAgentId,
+    parentSessionId,
+    name,
+    childSessionId,
+    reply,
+    status,
+    isPending,
+    openCapsule,
+  ]);
 
   useEffect(() => {
     patchCapsule(selectedAgentId, parentSessionId, name, { liveStatus: status });
@@ -84,7 +129,12 @@ export function SubagentJobCard({
     ? needsAttention
       ? t("subagent.bodyWaitingApproval")
       : t("subagent.bodyRunning")
-    : summary || (isError ? t("subagent.bodyFailed") : t("subagent.bodyOpenTranscript"));
+    : summary ||
+      (status === "failed"
+        ? t("subagent.bodyFailed")
+        : canOpen
+          ? t("subagent.bodyOpenTranscript")
+          : t("subagent.bodyFailed"));
 
   return (
     <div
@@ -140,17 +190,17 @@ export function SubagentJobCard({
         style={{ fontSize: BODY_FONT_SIZE }}
         data-testid="subagent-light-bubble"
         onClick={() => {
-          if (!parsed) return;
+          if (!childSessionId) return;
           openCapsule(selectedAgentId, {
-            name: parsed.name,
-            childSessionId: parsed.sessionId,
-            summary: parsed.reply.trim(),
+            name,
+            childSessionId,
+            summary: reply,
             parentSessionId,
             liveStatus: status,
           });
         }}
       >
-        <span className="line-clamp-3 text-text-secondary">{bodyText}</span>
+        <span className="line-clamp-1 text-text-secondary">{bodyText}</span>
       </button>
     </div>
   );
@@ -158,14 +208,26 @@ export function SubagentJobCard({
 
 /** Pair each `intent_send(subagent:…)` call with its result inside an explore group. */
 export function collectSubagentJobsFromExploreItems(
-  items: { type: string; toolName?: string; toolCallId?: string; content?: string; toolStatus?: string }[],
+  items: {
+    type: string;
+    toolName?: string;
+    toolCallId?: string;
+    content?: string;
+    toolStatus?: string;
+    toolData?: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
+  }[],
 ): SubagentJobCardProps[] {
-  const resultsByCallId = new Map<string, { content?: string; toolStatus?: string }>();
+  const resultsByCallId = new Map<
+    string,
+    { content?: string; toolStatus?: string; meta?: Record<string, unknown> }
+  >();
   for (const m of items) {
     if (m.type === "tool_result" && m.toolCallId) {
       resultsByCallId.set(m.toolCallId, {
         content: m.content,
         toolStatus: m.toolStatus,
+        meta: m.toolData ?? m.metadata,
       });
     }
   }
@@ -179,9 +241,50 @@ export function collectSubagentJobsFromExploreItems(
     jobs.push({
       callContent: m.content ?? "",
       resultContent: result?.content,
+      resultMeta: result?.meta ?? null,
       isPending: !result,
       isError: result?.toolStatus === "error",
       isSuccess: result?.toolStatus === "success",
+    });
+  }
+  return jobs;
+}
+
+/**
+ * History `explore_stub` path: build job cards from forwarded ADR-135 facts
+ * when the stub's raw rows are not yet (or ever) expanded into `items`.
+ */
+export function collectSubagentJobsFromStubFacts(
+  facts: Record<string, unknown>[] | undefined,
+): SubagentJobCardProps[] {
+  if (!facts?.length) return [];
+  const jobs: SubagentJobCardProps[] = [];
+  const seen = new Set<string>();
+  for (const fact of facts) {
+    const name =
+      typeof fact.subagent_name === "string" ? fact.subagent_name.trim() : "";
+    const sessionId =
+      typeof fact.subagent_session_id === "string"
+        ? fact.subagent_session_id.trim()
+        : "";
+    if (!name || !sessionId) continue;
+    if (fact.delivery !== undefined && fact.delivery !== "in-process") continue;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const failed = fact.failed === true;
+    jobs.push({
+      callContent: JSON.stringify({ target: `subagent:${name}` }),
+      resultContent: undefined,
+      resultMeta: {
+        subagent_name: name,
+        subagent_session_id: sessionId,
+        subagent_conversation_id: fact.subagent_conversation_id,
+        delivery: "in-process",
+        failed,
+      },
+      isPending: false,
+      isError: failed,
+      isSuccess: !failed,
     });
   }
   return jobs;

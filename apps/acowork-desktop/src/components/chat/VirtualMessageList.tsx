@@ -15,6 +15,7 @@ import { ChatPendingJobsRow } from "./ChatPendingJobsRow";
 import {
   SubagentJobCard,
   collectSubagentJobsFromExploreItems,
+  collectSubagentJobsFromStubFacts,
 } from "./SubagentJobCard";
 import { isDeliverablesRow, isRevocationsRow } from "../../lib/deliverableFiles";
 import type { BackgroundShellJob } from "../../stores/chatStore";
@@ -847,7 +848,22 @@ export const VirtualMessageList = React.forwardRef<
                   const liveThoughtAttaches = isThinking && isLastGroup;
                   // ADR-135 D12 U1: subagent cards sit below the Explore fold
                   // (shell-job style), not nested inside the collapsed steps.
-                  const subagentJobs = collectSubagentJobsFromExploreItems(item.items);
+                  // A LAZY stub (folded history) has empty `items` — read the
+                  // cached detail rows for it, else the forwarded stub facts
+                  // (subagent_* on explore_stub meta). A live group keeps its
+                  // own `items`: its `stubId` detail cache is a snapshot that
+                  // may lag the live rows.
+                  const detailRows =
+                    item.lazy === true && item.stubId
+                      ? exploreDetails?.[item.stubId]?.rows
+                      : undefined;
+                  const fromRows = collectSubagentJobsFromExploreItems(
+                    detailRows && detailRows.length > 0 ? detailRows : item.items,
+                  );
+                  const subagentJobs =
+                    fromRows.length > 0
+                      ? fromRows
+                      : collectSubagentJobsFromStubFacts(item.stub?.facts);
                   return (
                     <>
                       <div style={{ marginLeft: CHAT_INDENT_CSS }}>
