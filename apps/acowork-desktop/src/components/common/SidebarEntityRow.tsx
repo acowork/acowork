@@ -22,6 +22,7 @@
 
 import type { MouseEvent, ReactNode } from "react";
 import { cn } from "../../lib/utils";
+import { TreeGuideBranch } from "./treeGuide";
 import {
   SIDEBAR_ROW_META_MIN_HEIGHT,
   listRowHover,
@@ -75,6 +76,12 @@ export interface SidebarEntityRowProps {
   ariaLabel?: string;
   /** Extra classes on the row itself (indentation, `group`, …). */
   className?: string;
+  /**
+   * Tree guide: the elbow from the parent's rail into this row's leading mark.
+   * Both numbers are px counted from the row's own left edge, so a row that
+   * starts inside a `pl-3` nest passes `from: rail - 12`. See `treeGuide.tsx`.
+   */
+  guide?: { from: number; to: number };
   /** Extra classes on the name — status colours the caller owns. */
   titleClassName?: string;
   /** Passed to the row element for tests. */
@@ -97,6 +104,7 @@ export function SidebarEntityRow({
   ariaExpanded,
   ariaLabel,
   className,
+  guide,
   titleClassName,
   testId,
 }: SidebarEntityRowProps) {
@@ -125,6 +133,7 @@ export function SidebarEntityRow({
         data-testid={testId}
         className={cn("w-full", rowClass)}
       >
+        {guide && <TreeGuideBranch from={guide.from} to={guide.to} />}
         {identity(avatar, title, meta, trailing, titleClassName)}
       </button>
     );
@@ -139,6 +148,7 @@ export function SidebarEntityRow({
       data-testid={testId}
       className={rowClass}
     >
+      {guide && <TreeGuideBranch from={guide.from} to={guide.to} />}
       <button
         type="button"
         onClick={onClick}

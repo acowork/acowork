@@ -410,10 +410,14 @@ export function segmentedOptionCn(
 export const sidebarRowCn =
   "list-row list-row-loose relative flex items-center gap-2 rounded-md px-2 py-1 transition-colors duration-150";
 
-/** Selection for `sidebarRowCn`: clean-style soft gray wash (not a solid
- *  accent fill — prototype left tree uses `--bg-row-active`). */
+/** Selection for `sidebarRowCn`: clean-style soft wash (not a solid accent
+ *  fill — prototype left tree uses `--bg-row-active`).
+ *  Deepened from `/[0.08]` + `white/10`: on the sidebar's near-white surface
+ *  an 8% grey wash is ~1.5% luminance off the row background — the selected
+ *  row was the same shade as the one you were hovering, so "where am I" had
+ *  to be answered by reading labels instead of seeing the row. */
 export const sidebarRowSelectedCn =
-  "bg-black/[0.08] text-text-primary dark:bg-white/10";
+  "bg-black/[0.12] text-text-primary dark:bg-white/[0.14]";
 
 /** The one avatar size in the app: `--avatar-size` in globals.css. Every face
  *  — sidebar row, chat strip, account row, chat transcript — draws at it; the

@@ -38,6 +38,7 @@ import { useDocHealthStore } from "../../stores/doc/healthStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useToast } from "../../components/common/ToastProvider";
 import { attachWorkspaceRef, useAddToChatTarget } from "../../lib/addToChat";
+import { TreeGuideBranch, TreeGuideGroup, TREE_GUIDE_ROW_CN } from "../../components/common/treeGuide";
 import { useAgentStore } from "../../stores/agentStore";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { cn } from "../../lib/utils";
@@ -106,6 +107,14 @@ function useActivateDocsView(): () => void {
 type DocTreeOpenMode = "docs-view" | "editor-panel";
 const DocTreeOpenModeContext = createContext<DocTreeOpenMode>("docs-view");
 
+/**
+ * Whether this tree hangs under the sidebar's L1 `Docs` header, and so should
+ * paint the elbow from that header's rail into each library row. The standalone
+ * panel (right rail, docs view) has nothing above its libraries — a branch there
+ * would dangle from empty space.
+ */
+const DocsGuidedContext = createContext(false);
+
 function useDocTreeOpenMode(): DocTreeOpenMode {
   return useContext(DocTreeOpenModeContext);
 }
@@ -128,6 +137,23 @@ const TREE_INDENT_BASE = 4;
 const rowIndent = (depth: number) => ({
   paddingLeft: depth * TREE_INDENT_STEP + TREE_INDENT_BASE,
 });
+
+/* 引导线几何（`components/common/treeGuide`）。行是平铺的 —— 缩进吃的是行内
+ * padding，不是嵌套 padding —— 所以每一行的左边缘都在同一个 x 上，引导线可以
+ * 直接按 depth 算绝对坐标，不需要测量任何东西。
+ *
+ * `railX(depth)`：这一行的父节点那一列的竖线位置。depth=1 时是 12，正好落在
+ * 库行头像的左边缘上（改版前硬编码的 `left-3`），沿用下来。
+ * `iconX(depth)`：这一行首个图标的左边缘，也就是肘形横线要抵达的位置。 */
+/** A library row's own mark: `SidebarEntityRow` pads it `px-2`. The rail under
+ *  a library must sit on that edge, not 4px to its right — the line is read as
+ *  "these came out of THAT row" only when it is the row's own left edge. */
+const LIBRARY_MARK_X = 8;
+
+const railX = (depth: number) =>
+  depth === 1 ? LIBRARY_MARK_X : depth * TREE_INDENT_STEP - TREE_INDENT_STEP + TREE_INDENT_BASE;
+const iconX = (depth: number) => depth * TREE_INDENT_STEP + TREE_INDENT_BASE;
+
 
 /** inline 编辑态：新建或重命名 */
 type InlineEdit =
@@ -284,6 +310,7 @@ export function DocTreeSidebar({
   return (
     <DocTreeOpenModeContext.Provider value={openMode}>
     <DocsViewActivateContext.Provider value={onActivateView ?? null}>
+    <DocsGuidedContext.Provider value={embedded}>
     <aside
       className={cn(
         embedded || fillHeight
@@ -442,6 +469,7 @@ export function DocTreeSidebar({
         />
       )}
     </aside>
+    </DocsGuidedContext.Provider>
     </DocsViewActivateContext.Provider>
     </DocTreeOpenModeContext.Provider>
   );
@@ -690,6 +718,7 @@ function LibraryRow({
     s.selectedNode?.kind === "dir" ? s.selectedNode.id : null,
   );
   const focusedLibraryId = useDocTreeStore((s) => s.focusedLibraryId);
+  const guided = useContext(DocsGuidedContext);
   // Highlight when this library is the center-pane focus (overview or a doc
   // inside it), not only when selectedNode happens to be the library row.
   const selected =
@@ -735,6 +764,10 @@ function LibraryRow({
         }}
         ariaCurrent={selected ? "page" : undefined}
         titleAttr={library.description ?? undefined}
+        /** From the L1 `Docs` rail (18) into this library's mark: the row's left
+         *  edge is the nest's 12 + the tree's `px-1` = 16, the avatar sits 8 into
+         *  it. Only painted embedded — see `DocsGuidedContext`. */
+        guide={guided ? { from: 2, to: LIBRARY_MARK_X } : undefined}
         testId={`doc-library-row-${library.dir_id}`}
         avatar={<LibraryAvatar icon={library.icon} selected={selected} />}
         // 名称 + 库内文档数同侧内联：数字是「这个库的信息」，跟名称走。
@@ -832,25 +865,14 @@ function LibraryRow({
         }
       />
 
-      {/* 展开态的归属关系：子树左侧一条竖线，和聊天侧「已探索 / 已执行」
-          折叠块同一套语汇（`border-l-2 border-border-strong`，不填底色）。
-          线用绝对定位画，不参与布局 —— 子树的 `depth*14` 缩进基准一个
-          像素都不动，240px 面板里名称不会提前截断。
-          `left-3`：树容器 `px-1` + 行 `px-3`，线的 x 正好落在库行头像的
-          左边缘上，读起来是「这一列都在这一个库里面」。
-          颜色跟库行的选中态走：库在焦点上时这条线就是它自己的高亮色（与
-          行底同一个 `accent-strong`），否则维持中性灰。灰线在满屏树里是
-          「结构」，高亮线是「你正在这里」—— 同一根线承担两个意思，靠颜色
-          区分，而不是再加第二个装饰件。 */}
+      {/* 展开态的归属关系由统一的引导线组件画（`components/common/treeGuide`）：
+          库子树一条竖线，每个下级行一枚圆角肘形接进图标。线绝对定位，不参与
+          布局，`depth*14` 缩进一个像素都不动。
+          改版前这里是库子树专用的一根 `w-0.5 bg-border-strong`，还兼做库选中时
+          的高亮 —— 同一根线承担「结构」和「你在这里」两个意思，且目录层根本没有
+          线。现在结构归引导线（低对比、每层都有），「你在这里」归行底色。 */}
       {(isOpen || childCreating) && (
-        <div className="relative" role="group" aria-label={libraryTitle}>
-          <span
-            aria-hidden
-            className={cn(
-              "pointer-events-none absolute bottom-1 left-3 top-1 w-0.5 rounded-full",
-              selected ? "bg-accent-strong" : "bg-border-strong",
-            )}
-          />
+        <TreeGuideGroup railX={railX(1)} ariaLabel={libraryTitle}>
           {isOpen && (
             <DirContents
               dirId={library.dir_id}
@@ -878,7 +900,7 @@ function LibraryRow({
               onDone={() => onEditChange(null)}
             />
           )}
-        </div>
+        </TreeGuideGroup>
       )}
     </div>
   );
@@ -957,10 +979,12 @@ function DirRow({
     <div role="treeitem" aria-expanded={isOpen} aria-selected={false}>
       <div
         className={cn(
-          cn("group flex cursor-pointer items-center gap-0.5 rounded-md py-1 pr-1 text-text-secondary", listRowHover),
+          cn(TREE_GUIDE_ROW_CN, "group flex cursor-pointer items-center gap-0.5 rounded-md py-1 pr-1 text-text-secondary", listRowHover),
         )}
         style={rowIndent(depth)}
       >
+        {/* 上级引导线：从父节点的竖线拐进本行图标（库行 depth=0 没有上级）。 */}
+        {depth > 0 && <TreeGuideBranch from={railX(depth)} to={iconX(depth)} />}
         <span
           role="button"
           tabIndex={0}
@@ -1094,32 +1118,36 @@ function DirRow({
         </span>
       </div>
 
-      {isOpen && (
-        <DirContents
-          dirId={dir.dir_id}
-          depth={depth + 1}
-          nodes={nodes}
-          expanded={expanded}
-          loadingDirs={loadingDirs}
-          selectedDocId={selectedDocId}
-          editing={editing}
-          onEditChange={onEditChange}
-          onRequestDelete={onRequestDelete}
-          onCreate={onCreate}
-          onRename={onRename}
-          onRequestUpload={onRequestUpload}
-          onRequestTransfer={onRequestTransfer}
-          onLoadDir={onLoadDir}
-          onEditLibrary={onEditLibrary}
-        />
-      )}
-      {childCreating && (
-        <CreateRow
-          kind={editing.kind}
-          depth={depth + 1}
-          parentDirId={dir.dir_id}
-          onDone={() => onEditChange(null)}
-        />
+      {(isOpen || childCreating) && (
+        <TreeGuideGroup railX={railX(depth + 1)}>
+          {isOpen && (
+            <DirContents
+              dirId={dir.dir_id}
+              depth={depth + 1}
+              nodes={nodes}
+              expanded={expanded}
+              loadingDirs={loadingDirs}
+              selectedDocId={selectedDocId}
+              editing={editing}
+              onEditChange={onEditChange}
+              onRequestDelete={onRequestDelete}
+              onCreate={onCreate}
+              onRename={onRename}
+              onRequestUpload={onRequestUpload}
+              onRequestTransfer={onRequestTransfer}
+              onLoadDir={onLoadDir}
+              onEditLibrary={onEditLibrary}
+            />
+          )}
+          {childCreating && (
+            <CreateRow
+              kind={editing.kind}
+              depth={depth + 1}
+              parentDirId={dir.dir_id}
+              onDone={() => onEditChange(null)}
+            />
+          )}
+        </TreeGuideGroup>
       )}
     </div>
   );
@@ -1243,7 +1271,7 @@ function DocRow({
       <div
         ref={rowRef}
         className={cn(
-          cn("group flex items-center gap-1 rounded-md py-1 pr-1 text-text-secondary", listRowHover),
+          cn(TREE_GUIDE_ROW_CN, "group flex items-center gap-1 rounded-md py-1 pr-1 text-text-secondary", listRowHover),
           selected &&
             // 选中态只吃背景色，字不跟着变 accent —— 文字 + 背景双高亮太刺眼
             // （`listRowSelected` 的约定：只染底色，label 保留自身前景色）。
@@ -1251,6 +1279,8 @@ function DocRow({
         )}
         style={rowIndent(depth)}
       >
+        {/* 上级引导线（同目录行）。 */}
+        {depth > 0 && <TreeGuideBranch from={railX(depth)} to={iconX(depth)} />}
         <button
           type="button"
           onClick={() => {
@@ -1429,7 +1459,8 @@ function CreateRow({
   };
 
   return (
-    <div style={rowIndent(depth)} className="py-0.5 pr-1">
+    <div style={rowIndent(depth)} className={cn(TREE_GUIDE_ROW_CN, "py-0.5 pr-1")}>
+      {depth > 0 && <TreeGuideBranch from={railX(depth)} to={iconX(depth)} />}
       <input
         autoFocus
         value={value}

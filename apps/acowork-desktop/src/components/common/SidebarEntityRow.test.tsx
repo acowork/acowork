@@ -40,7 +40,7 @@ describe("SidebarEntityRow", () => {
   it("wears the soft theme wash and keeps normal text when selected", () => {
     render(<SidebarEntityRow avatar={<span />} title="Selected" selected />);
     const button = screen.getByRole("button");
-    expect(button.className).toContain("bg-black/[0.08]");
+    expect(button.className).toContain("bg-black/[0.12]");
     // White on a light-gray wash was unreadable — selection must not recolor
     // the name (dark theme's token handles its own contrast).
     expect(screen.getByText("Selected").className).not.toContain("text-white");

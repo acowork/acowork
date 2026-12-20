@@ -23,3 +23,18 @@ export const COUNT_BADGE_BASE_CN =
 
 export const COUNT_BADGE_NEUTRAL_CN =
   `${COUNT_BADGE_BASE_CN} bg-surface-hover text-text-secondary`;
+
+/**
+ * The same number without the fill — for counts BELOW the top level.
+ *
+ * A filled pill is an affordance: it says "this number belongs to a thing you
+ * can act on". When every level of the tree wears one, six grey bubbles sit in
+ * a 240px column and all six claim the same weight, so none of them reads as
+ * information and the column reads as chrome. The pill stays on the L1
+ * section headers (where the count summarises a whole branch); L2 banners and
+ * row-level counts are the same digits, same type scale, no background — the
+ * number is still tabular and still parked at the right edge, it just stops
+ * competing with the rows it is counting.
+ */
+export const COUNT_BADGE_PLAIN_CN =
+  `${COUNT_BADGE_BASE_CN} text-text-tertiary`;
