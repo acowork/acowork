@@ -22,6 +22,9 @@
 //! "Delivered" means the target Runtime accepted the Intent; the
 //! target's *answer* comes back later through the conversation channel
 //! (design doc 27), not as this call's return value.
+//!
+//! ADR-135: in-package specialists use the separate `subagent_send` tool
+//! (in-process). This tool is Gateway A2A only.
 
 use acowork_core::agent_instance_id::AgentInstanceId;
 use acowork_core::defaults::gateway_http_port;
@@ -40,18 +43,6 @@ pub struct IntentSendConfig {
     /// Node token presented as `X-ACowork-Node-Token` (machine
     /// identity; empty = unenrolled local mode).
     pub node_token: String,
-    /// ADR-135: optional in-package subagent catalog appended to the
-    /// tool description (same source as the system-prompt block). `None`
-    /// when `[subagents] enabled` is false.
-    pub subagents_catalog: Option<String>,
-    /// ADR-135 P2: late-bound in-process host manager. `None` when
-    /// `[subagents]` is disabled. Child hosts do not register this tool
-    /// at all (D6) — only the primary agent may intent-talk.
-    pub subagent_host: Option<
-        std::sync::Arc<
-            tokio::sync::Mutex<crate::middleware::domain::package::subagent_host::SubagentHostManager>,
-        >,
-    >,
 }
 
 impl std::fmt::Debug for IntentSendConfig {
@@ -60,8 +51,6 @@ impl std::fmt::Debug for IntentSendConfig {
             .field("instance_id", &self.instance_id)
             .field("gateway_host", &self.gateway_host)
             .field("node_token_set", &(!self.node_token.is_empty()))
-            .field("subagents_catalog", &self.subagents_catalog.is_some())
-            .field("subagent_host", &self.subagent_host.is_some())
             .finish()
     }
 }
@@ -86,26 +75,17 @@ impl IntentSendTool {
     }
 
     fn spec_value(&self) -> ToolSpec {
-        let mut description = String::from(
-            "Send an Intent message to another Agent via Gateway routing. The Gateway delivers it (waking the target if it is offline) and returns the real delivery outcome. Both agents must declare the matching intent:send / intent:receive permission. Delivery is not a reply: the target's answer arrives later as a new turn in your session, not in this result — and if your session is bound to a Chat, it is echoed there as well.",
-        );
-        if let Some(catalog) = &self.config.subagents_catalog {
-            description.push_str(catalog);
-        }
-        let target_description = if self.config.subagents_catalog.is_some() {
-            "Target agent INSTANCE identity (UUID v4) for Gateway routing, or `subagent:<name>` for an in-package specialist listed in this tool's description. Package `agent_id` does NOT address a runtime on the wire (ADR-073). `subagent:` is delivered in-process and returns the specialist's reply in this tool result (ADR-135)."
-        } else {
-            "Target agent INSTANCE identity (UUID v4, generated at install time by the Gateway). Look it up via the agent list — the package `agent_id` (e.g. 'com.example.calendar') does NOT address a runtime on the wire (ADR-073)."
-        };
         ToolSpec {
             name: "intent_send".to_string(),
-            description,
+            description: String::from(
+                "Send an Intent message to another Agent via Gateway routing. The Gateway delivers it (waking the target if it is offline) and returns the real delivery outcome. Both agents must declare the matching intent:send / intent:receive permission. Delivery is not a reply: the target's answer arrives later as a new turn in your session, not in this result — and if your session is bound to a Chat, it is echoed there as well. In-package specialists use `subagent_send`, not this tool.",
+            ),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": target_description
+                        "description": "Target agent INSTANCE identity (UUID v4, generated at install time by the Gateway). Look it up via the agent list — the package `agent_id` (e.g. 'com.example.calendar') does NOT address a runtime on the wire (ADR-073)."
                     },
                     "action": {
                         "type": "string",
@@ -130,7 +110,7 @@ impl IntentSendTool {
                     },
                     "conversation_id": {
                         "type": "string",
-                        "description": "Optional conversation coordinate. Omit on the FIRST request (the Gateway assigns one and returns it below); pass the value from the returned message/turn metadata on every FOLLOW-UP in the same conversation, so the target answers in the same execution session and the per-conversation request budget is enforced."
+                        "description": "Optional conversation coordinate. Omit on the first request (Gateway assigns one); pass it back on FOLLOW-UPs to the same peer agent so they stay in one execution session."
                     }
                 },
                 "required": ["target", "action"]
@@ -310,92 +290,15 @@ impl Tool for IntentSendTool {
             _ => return Ok(Self::fail("Missing required parameter 'action'")),
         };
 
-        // ADR-135: `subagent:<name>` is in-process (D7/D8), not Gateway.
-        // Only primary agents register this tool (D6) — child hosts omit it.
-        if let Some(raw_name) = target.strip_prefix("subagent:") {
-            let Some(host) = self.config.subagent_host.clone() else {
-                return Ok(Self::fail(format!(
-                    "Target '{target}' names an in-package subagent, but \
-                     `[subagents]` is not enabled for this agent (ADR-135)."
-                )));
-            };
-            let name = raw_name.trim();
-            if name.is_empty() {
-                return Ok(Self::fail(
-                    "Target 'subagent:' is missing the specialist name \
-                     (expected `subagent:<name>`).",
-                ));
-            }
-            // D7: attachments are Gateway-path only for now — fail loudly
-            // rather than silently dropping files on the in-process route.
-            if params
-                .get("attachments")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| !a.is_empty())
-            {
-                return Ok(Self::fail(
-                    "Attachments are not supported on in-process subagent: \
-                     targets yet (ADR-135 D7). Remove attachments or send to \
-                     a Gateway agent instance.",
-                ));
-            }
-            let intent_params = params
-                .get("params")
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!({}));
-            let conversation_id = params
-                .get("conversation_id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(String::from);
-            // Release the host-manager mutex while waiting so D12 U4 card
-            // write-back (and reclaim) are not blocked for the whole turn.
-            let turn = {
-                let mut guard = host.lock().await;
-                match guard
-                    .start_dispatch(
-                        crate::middleware::domain::package::subagent_host::SubagentDispatchRequest {
-                            name: name.to_string(),
-                            action: action.clone(),
-                            params: intent_params,
-                            conversation_id,
-                            parent_session_id: ctx.session_id.clone(),
-                        },
-                    )
-                    .await
-                {
-                    Ok(t) => t,
-                    Err(e) => return Ok(Self::fail(e)),
-                }
-            };
-            let mut turn = turn;
-            let wait =
-                crate::middleware::domain::package::subagent_host::wait_for_subagent_turn(&mut turn)
-                    .await;
-            let outcome = {
-                let mut guard = host.lock().await;
-                guard.finish_dispatch(turn, wait).await
-            };
-            return Ok(match outcome {
-                Ok(r) => ToolResult {
-                    content_parts: None,
-                    ok: true,
-                    content: r.content,
-                    error: None,
-                    token_usage: None,
-                },
-                Err(e) => Self::fail(e),
-            });
-        }
-
         // ADR-073: target is the INSTANCE identity (UUID v4), not the
         // package `agent_id` — a package id cannot address a runtime on
         // the wire. Reject early so the LLM sees the contract explicitly.
+        // Specialist names belong on `subagent_send`, not here.
         if AgentInstanceId::from_string(target.clone()).is_err() {
             return Ok(Self::fail(format!(
                 "Invalid target '{target}'. Must be the target agent's INSTANCE UUID (ADR-073) — \
                  find it in the agent list; the package `agent_id` is display-only and \
-                 cannot address a runtime on the wire."
+                 cannot address a runtime on the wire. In-package specialists use `subagent_send`."
             )));
         }
 
@@ -578,8 +481,6 @@ mod tests {
             instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
             gateway_host: "127.0.0.1".to_string(),
             node_token: String::new(),
-            subagents_catalog: None,
-            subagent_host: None,
         })
     }
 
@@ -591,21 +492,18 @@ mod tests {
         assert!(spec.input_schema["properties"]["action"].is_object());
         // D6: the fake `async` parameter is gone from the contract.
         assert!(spec.input_schema["properties"].get("async").is_none());
+        // ADR-135: Gateway-only — no subagent catalog on this tool.
+        assert!(!spec.description.contains("subagent:"));
+        assert!(spec.description.contains("subagent_send"));
     }
 
     #[tokio::test]
-    async fn test_intent_send_rejects_subagent_when_host_missing() {
-        let tool = IntentSendTool::new(IntentSendConfig {
-            instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
-            gateway_host: "127.0.0.1".to_string(),
-            node_token: String::new(),
-            subagents_catalog: Some(" `subagent:researcher` (Researcher);".into()),
-            subagent_host: None,
-        });
+    async fn test_intent_send_rejects_specialist_name() {
+        let tool = test_tool();
         let result = tool
             .execute_with_context(
                 serde_json::json!({
-                    "target": "subagent:researcher",
+                    "target": "researcher",
                     "action": "research"
                 }),
                 &ToolContext::default(),
@@ -614,8 +512,8 @@ mod tests {
             .unwrap();
         assert!(!result.ok);
         let err = result.error.expect("error");
-        assert!(err.contains("[subagents]"), "error: {err}");
-        assert!(tool.spec().description.contains("subagent:researcher"));
+        assert!(err.contains("INSTANCE UUID"), "error: {err}");
+        assert!(err.contains("subagent_send"), "error: {err}");
     }
 
     #[tokio::test]
@@ -686,8 +584,6 @@ mod tests {
             instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
             gateway_host: "localhost.invalid.acowork.test".to_string(),
             node_token: String::new(),
-            subagents_catalog: None,
-            subagent_host: None,
         });
         let result = tool
             .execute_with_context(

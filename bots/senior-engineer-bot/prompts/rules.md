@@ -6,7 +6,7 @@ on subagents; this file is the primary's participation and safety surface.
 ## Delegation first
 
 Before a long explore / review / debug / implement loop on the primary, send
-`intent_send` to the matching `subagent:*`. Keep the primary context for
+`subagent_send` to the matching specialist name. Keep the primary context for
 orchestration, PM/doc, and synthesis.
 
 ## Project Participation

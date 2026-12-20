@@ -12,6 +12,7 @@ import {
   ShellJobCompletedCard,
   shellJobCompletedFromMeta,
 } from "./ShellJobCompletedCard";
+import { subagentToolDisplayName } from "../../stores/subagentCapsuleStore";
 
 interface ExploreBlockProps {
   items: ChatMessage[];
@@ -144,6 +145,7 @@ function formatDuration(ms: number): string {
  *  - memory_store       : <content, truncated> (category)
  *  - rag_query          : query (top_k)
  *  - intent_send        : target → action
+ *  - subagent_send      : target → action (displayed as intent_send)
  *  - ask_user_question  : <question, truncated>
  *  - todo_write         : N items (M done)
  *  - self_evolve        : action + that action's own target (ADR-124)
@@ -256,7 +258,8 @@ export function summarizeToolCall(
       const k = params.top_k as number | undefined;
       return k != null ? `${q} (top ${k})` : q;
     }
-    case "intent_send": {
+    case "intent_send":
+    case "subagent_send": {
       const target = asString(params.target);
       const action = asString(params.action);
       return target && action ? `${target} → ${action}` : target || action;
@@ -889,6 +892,8 @@ function ToolCallItem({ call, result, pendingApproval, currentSessionId, onAppro
   const { t } = useTranslation();
   const [showDetails, setShowDetails] = useState(false);
   const toolName = call.toolName ?? "tool";
+  // ADR-135: backend `subagent_send` still shows as `intent_send` to users.
+  const displayToolName = subagentToolDisplayName(toolName);
   const isShell = isShellTool(toolName);
   const Icon = isShell ? Terminal : Wrench;
 
@@ -901,8 +906,8 @@ function ToolCallItem({ call, result, pendingApproval, currentSessionId, onAppro
   // Falls back to the raw tool name (e.g. "file_read") if no translation is found,
   // so adding a new builtin tool doesn't immediately break the UI.
   const toolLabel = t(
-    `tools.${toolName}.${isPendingResult ? "running" : "done"}`,
-    { defaultValue: toolName },
+    `tools.${displayToolName}.${isPendingResult ? "running" : "done"}`,
+    { defaultValue: displayToolName },
   );
 
   // Check if this specific tool_call has a pending approval for the current session

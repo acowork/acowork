@@ -647,6 +647,24 @@ pub trait SessionMetadataService: Send + Sync {
         )))
     }
 
+    /// Same as [`Self::get_message_detail`], but for a transcript log at an
+    /// explicit path (ADR-135 D12 U3 — child capsule expand).
+    ///
+    /// Mirrors [`Self::get_messages_for_log`]: the caller already resolved the
+    /// child JSONL; this keeps the detail reader in one place so a child expand
+    /// cannot ship a different row shape than the primary transcript.
+    async fn get_message_detail_for_log(
+        &self,
+        _session_id: &str,
+        _log_path: &std::path::Path,
+        _start: u64,
+        _end: u64,
+    ) -> Result<MessageDetailResponse> {
+        Err(RuntimeError::Core(acowork_core::AcoworkError::Memory(
+            "log message detail not supported by this session-metadata backend".to_string(),
+        )))
+    }
+
     /// Agent-scoped per-model token statistics (SQLite `token_stats`
     /// aggregate). Backends without the statistics table return `Err`.
     async fn token_stats(&self) -> Result<TokenStatsResponse> {

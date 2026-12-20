@@ -26,14 +26,14 @@ const { useSubagentCapsuleStore, IN_FLIGHT_POLL_MAX_ATTEMPTS } = await import(
 const AGENT = "agent-poll";
 const SESSION = "parent-poll";
 
-/** One dangling intent_send: tool_call with no tool_result. */
+/** One dangling subagent_send: tool_call with no tool_result. */
 const IN_FLIGHT_MESSAGES = [
   {
     id: "m1",
     type: "tool_call",
-    toolName: "intent_send",
+    toolName: "subagent_send",
     toolCallId: "call-1",
-    content: JSON.stringify({ target: "subagent:explorer", action: "look" }),
+    content: JSON.stringify({ target: "explorer", action: "look" }),
   },
 ];
 

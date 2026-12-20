@@ -15,8 +15,10 @@ import { getProcessingPhase } from "../../lib/types";
 import { useTranslation } from "../../i18n/useTranslation";
 import {
   isCapsuleDismissed,
+  isSubagentDispatchTool,
   parseSubagentTargetFromCall,
   resolveInProcessSubagentRef,
+  subagentDisplayLabel,
   useSubagentCapsuleStore,
   type SubagentLiveStatus,
 } from "../../stores/subagentCapsuleStore";
@@ -26,6 +28,8 @@ const BODY_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.85)";
 
 export interface SubagentJobCardProps {
   callContent: string;
+  /** Backend tool name (`subagent_send` or legacy `intent_send`). */
+  toolName?: string;
   resultContent?: string;
   resultMeta?: Record<string, unknown> | null;
   isPending: boolean;
@@ -35,6 +39,7 @@ export interface SubagentJobCardProps {
 
 export function SubagentJobCard({
   callContent,
+  toolName,
   resultContent,
   resultMeta,
   isPending,
@@ -61,12 +66,27 @@ export function SubagentJobCard({
     return s.agents[selectedAgentId]?.byParent[parentSessionId] ?? null;
   });
 
-  const fromCall = parseSubagentTargetFromCall(callContent);
+  const fromCall = parseSubagentTargetFromCall(callContent, toolName);
   const parsed = resolveInProcessSubagentRef(resultContent, resultMeta);
   const name = parsed?.name ?? fromCall;
   if (!name || !selectedAgentId || !parentSessionId) return null;
 
-  const pinned = pinnedCapsules?.find((c) => c.name === name) ?? null;
+  // Mid-flight: prefer this card's own session_id; fall back to a same-name
+  // running pin only when the tool result has not landed yet.
+  const pinnedForCall =
+    (parsed?.sessionId
+      ? pinnedCapsules?.find(
+          (c) => c.name === name && c.childSessionId === parsed.sessionId,
+        )
+      : null) ??
+    (isPending
+      ? pinnedCapsules?.find(
+          (c) =>
+            c.name === name &&
+            (c.liveStatus === "running" || c.liveStatus === "waiting_approval"),
+        )
+      : null) ??
+    null;
 
   const hasProjectedCard =
     !!pendingApproval && Object.keys(pendingApproval).length > 0;
@@ -83,11 +103,13 @@ export function SubagentJobCard({
 
   const needsAttention = status === "waiting_approval";
   const summary = parsed?.reply.trim().slice(0, 240) ?? "";
-  // Mid-flight: capsule bar pins session_id via in-flight poll before the
-  // sync tool result arrives — prefer that so the card is clickable early.
-  const childSessionId = parsed?.sessionId ?? pinned?.childSessionId;
+  const childSessionId = parsed?.sessionId ?? pinnedForCall?.childSessionId;
   const canOpen = !!childSessionId;
   const reply = parsed?.reply.trim() ?? "";
+  const siblings = pinnedCapsules ?? [];
+  const label = childSessionId
+    ? subagentDisplayLabel(name, childSessionId, siblings)
+    : name;
 
   // Pin to the secondary bar as soon as the child session id is known — do
   // not steal focus from the parent transcript (activate: false). Skip when
@@ -122,8 +144,18 @@ export function SubagentJobCard({
   ]);
 
   useEffect(() => {
-    patchCapsule(selectedAgentId, parentSessionId, name, { liveStatus: status });
-  }, [selectedAgentId, parentSessionId, name, status, patchCapsule]);
+    if (!childSessionId) return;
+    patchCapsule(selectedAgentId, parentSessionId, name, childSessionId, {
+      liveStatus: status,
+    });
+  }, [
+    selectedAgentId,
+    parentSessionId,
+    name,
+    childSessionId,
+    status,
+    patchCapsule,
+  ]);
 
   const bodyText = isPending
     ? needsAttention
@@ -151,7 +183,7 @@ export function SubagentJobCard({
       >
         <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span className="truncate font-medium text-text-secondary">
-          subagent:{name}
+          subagent:{label}
         </span>
         <span
           className={cn(
@@ -206,7 +238,7 @@ export function SubagentJobCard({
   );
 }
 
-/** Pair each `intent_send(subagent:…)` call with its result inside an explore group. */
+/** Pair each specialist dispatch call with its result inside an explore group. */
 export function collectSubagentJobsFromExploreItems(
   items: {
     type: string;
@@ -234,12 +266,13 @@ export function collectSubagentJobsFromExploreItems(
 
   const jobs: SubagentJobCardProps[] = [];
   for (const m of items) {
-    if (m.type !== "tool_call" || m.toolName !== "intent_send") continue;
-    const name = parseSubagentTargetFromCall(m.content ?? "");
+    if (m.type !== "tool_call" || !isSubagentDispatchTool(m.toolName)) continue;
+    const name = parseSubagentTargetFromCall(m.content ?? "", m.toolName);
     if (!name) continue;
     const result = m.toolCallId ? resultsByCallId.get(m.toolCallId) : undefined;
     jobs.push({
       callContent: m.content ?? "",
+      toolName: m.toolName,
       resultContent: result?.content,
       resultMeta: result?.meta ?? null,
       isPending: !result,
@@ -269,11 +302,12 @@ export function collectSubagentJobsFromStubFacts(
         : "";
     if (!name || !sessionId) continue;
     if (fact.delivery !== undefined && fact.delivery !== "in-process") continue;
-    if (seen.has(name)) continue;
-    seen.add(name);
+    if (seen.has(sessionId)) continue;
+    seen.add(sessionId);
     const failed = fact.failed === true;
     jobs.push({
-      callContent: JSON.stringify({ target: `subagent:${name}` }),
+      callContent: JSON.stringify({ target: name }),
+      toolName: "subagent_send",
       resultContent: undefined,
       resultMeta: {
         subagent_name: name,

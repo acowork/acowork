@@ -15,10 +15,13 @@ import {
   parseSubagentTargetFromCall,
   discoverCapsulesFromMessages,
   isCapsuleDismissed,
+  isSubagentDispatchTool,
   shouldStopInFlightPoll,
   stubsNeedingSubagentDetail,
   resolveInProcessSubagentRef,
   fetchInFlightSubagents,
+  capsuleKey,
+  subagentDisplayLabel,
   type DismissedCapsule,
   type SubagentCapsule,
   type SubagentLiveStatus,
@@ -66,7 +69,7 @@ function approvalMatchesSession(
   return approval.session_id === currentSessionId;
 }
 
-/** Name of the in-flight `intent_send(subagent:…)` under this parent, if any. */
+/** Name of the in-flight specialist dispatch under this parent, if any. */
 function inFlightSubagentName(
   messages: { type?: string; toolName?: string; toolCallId?: string; content?: string }[],
 ): string | null {
@@ -77,9 +80,11 @@ function inFlightSubagentName(
   );
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m.type !== "tool_call" || m.toolName !== "intent_send" || !m.toolCallId) continue;
+    if (m.type !== "tool_call" || !isSubagentDispatchTool(m.toolName) || !m.toolCallId) {
+      continue;
+    }
     if (done.has(m.toolCallId)) continue;
-    return parseSubagentTargetFromCall(m.content ?? "");
+    return parseSubagentTargetFromCall(m.content ?? "", m.toolName);
   }
   return null;
 }
@@ -203,8 +208,8 @@ export function SubagentCapsuleBar({ agentId }: Props) {
         }
       }
       for (const m of detail.rows) {
-        if (m.type !== "tool_call" || m.toolName !== "intent_send") continue;
-        if (!parseSubagentTargetFromCall(m.content ?? "")) continue;
+        if (m.type !== "tool_call" || !isSubagentDispatchTool(m.toolName)) continue;
+        if (!parseSubagentTargetFromCall(m.content ?? "", m.toolName)) continue;
         const result = m.toolCallId ? resultsByCallId.get(m.toolCallId) : undefined;
         if (!result) continue;
         const parsed = resolveInProcessSubagentRef(result.content, result.meta);
@@ -219,19 +224,19 @@ export function SubagentCapsuleBar({ agentId }: Props) {
         });
       }
     }
-    const pinnedNames = new Set(
+    const pinnedSessions = new Set(
       (useSubagentCapsuleStore.getState().agents[agentId]?.byParent[
         parentSessionId
-      ] ?? []).map((c) => c.name),
+      ] ?? []).map((c) => c.childSessionId),
     );
     for (const c of discovered) {
-      if (pinnedNames.has(c.name)) continue;
+      if (pinnedSessions.has(c.childSessionId)) continue;
       if (isCapsuleDismissed(agentId, parentSessionId, c.name, c.childSessionId))
         continue;
       // History hydration: no Runtime pin — these children are already
       // finished, and pinning every one of them leaks `capsule_refs`.
       openCapsule(agentId, c, { activate: false, notify: false });
-      pinnedNames.add(c.name);
+      pinnedSessions.add(c.childSessionId);
     }
   }, [
     agentId,
@@ -335,15 +340,27 @@ export function SubagentCapsuleBar({ agentId }: Props) {
         {t("subagent.capsuleBarLabel")}
       </span>
       {capsules.map((c) => {
-        const key = `${c.parentSessionId}::${c.name}`;
+        const key = capsuleKey(c.parentSessionId, c.name, c.childSessionId);
+        const label = subagentDisplayLabel(c.name, c.childSessionId, capsules);
         const active = activeKey === key;
+        // Attribute mid-flight / wait only to instances that are themselves live —
+        // same-name siblings that already finished stay idle.
         const status: SubagentLiveStatus | undefined =
-          attentionName === c.name
+          attentionName === c.name &&
+          (c.liveStatus === "running" ||
+            c.liveStatus === "waiting_approval" ||
+            !c.liveStatus)
             ? "waiting_approval"
-            : flightName === c.name
+            : flightName === c.name &&
+                (c.liveStatus === "running" || !c.liveStatus)
               ? "running"
               : c.liveStatus;
-        const attention = attentionName === c.name || status === "waiting_approval";
+        const attention =
+          status === "waiting_approval" ||
+          (attentionName === c.name &&
+            (c.liveStatus === "running" ||
+              c.liveStatus === "waiting_approval" ||
+              !c.liveStatus));
         return (
           <button
             key={key}
@@ -358,9 +375,11 @@ export function SubagentCapsuleBar({ agentId }: Props) {
                   : "bg-black/5 text-text-tertiary hover:bg-black/8 hover:text-text-secondary dark:bg-white/8 dark:hover:bg-white/12",
             )}
             onClick={() => setActive(agentId, active ? null : key)}
-            title={c.summary.slice(0, 200) || c.name}
+            title={c.summary.slice(0, 200) || label}
             data-status={status ?? "idle"}
             data-attention={attention ? "true" : "false"}
+            data-testid="subagent-capsule"
+            data-label={label}
           >
             {attention && (
               <span
@@ -369,7 +388,7 @@ export function SubagentCapsuleBar({ agentId }: Props) {
                 aria-label={t("subagent.needsApproval")}
               />
             )}
-            <span className="truncate">{c.name}</span>
+            <span className="truncate">{label}</span>
             {status && status !== "idle" && (
               <span className="shrink-0 text-9 uppercase tracking-wide opacity-70">
                 {status === "waiting_approval"
@@ -393,7 +412,7 @@ export function SubagentCapsuleBar({ agentId }: Props) {
                   closeCapsule(agentId, c.parentSessionId, c.name, c.childSessionId);
                 }
               }}
-              aria-label={t("subagent.closeCapsule", { name: c.name })}
+              aria-label={t("subagent.closeCapsule", { name: label })}
             >
               <X size={10} />
             </span>

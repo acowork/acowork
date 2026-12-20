@@ -971,7 +971,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // ── Step 3.5: ADR-135 — subagent catalog + host manager ──────────
     //
     // Scan when `[subagents] enabled`; otherwise zero behavior change.
-    // Prompt block + intent_send tool description share one source.
+    // Prompt block + subagent_send tool description share one source.
     // Host manager is created here (empty hosts); Phase B installs
     // parent shares so `subagent:` dispatch can run in-process.
     let prepared_subagents = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
@@ -1018,9 +1018,14 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             .clone()
             .unwrap_or_else(|| "127.0.0.1".to_string()),
         node_token: config.mqtt_password.clone().unwrap_or_default(),
-        subagents_catalog: prepared_subagents.tool_catalog.clone(),
-        subagent_host: subagent_host.clone(),
     };
+    // ADR-135: separate in-process tool — only when subagents are enabled.
+    let subagent_send_config = subagent_host.as_ref().map(|host| {
+        crate::middleware::domain::tools::builtin::subagent_send::SubagentSendConfig {
+            catalog: prepared_subagents.tool_catalog.clone(),
+            host: host.clone(),
+        }
+    });
     // ADR-126: one job registry per agent; shared by shell tools and AgentCore.
     // Logs live under `{work_dir}/logs/shell-jobs` (ADR-123 Runtime `logs`).
     let shell_jobs = std::sync::Arc::new(crate::middleware::domain::tools::shell_jobs::ShellJobManager::new(
@@ -1031,6 +1036,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         config.timeouts.tool_http_timeout_ms,
         config.work_dir.clone(),
         intent_send_config,
+        subagent_send_config,
         // ADR-094 + ADR-124 D5: `load_skill` needs both skill roots —
         // `loaded.package_dir` (the resolved `.bot` package, read-only) and
         // `agent_home`, which above is `config.work_dir`: the same value this

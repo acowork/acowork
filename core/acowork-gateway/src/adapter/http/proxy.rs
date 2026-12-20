@@ -319,6 +319,10 @@ pub fn proxy_routes() -> Router<AppState> {
             get(proxy_subagent_session_messages),
         )
         .route(
+            "/api/agents/{id}/subagents/{name}/sessions/{sid}/messages/detail",
+            get(proxy_subagent_session_message_detail),
+        )
+        .route(
             "/api/agents/{id}/subagents/{name}/sessions/{sid}/status",
             get(proxy_subagent_session_status),
         )
@@ -1599,6 +1603,23 @@ async fn proxy_subagent_session_messages(
 ) -> Response {
     let path = format!(
         "/agents/{}/subagents/{}/sessions/{}/messages",
+        id,
+        encode_path_segment(&name),
+        encode_path_segment(&sid)
+    );
+    let query = build_query_string(&params);
+    proxy_to_runtime(&state, &id, &path, &query, &headers).await
+}
+
+/// Reverse-proxy child explore-stub detail expand (ADR-135 D12 U3).
+async fn proxy_subagent_session_message_detail(
+    State(state): State<AppState>,
+    Path((id, name, sid)): Path<(String, String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!(
+        "/agents/{}/subagents/{}/sessions/{}/messages/detail",
         id,
         encode_path_segment(&name),
         encode_path_segment(&sid)

@@ -2,7 +2,7 @@
 # Specialists live under subagents/{explorer,reviewer,debugger,worker}.
 
 agent_id = "com.acowork.senior-engineer"
-version = "1.4.0"
+version = "1.4.3"
 name = "SSE"
 role = "Senior Software Engineer"
 description = "Orchestrates in-package engineering specialists (explorer, reviewer, debugger, worker) for design, review, debugging, and implementation."
@@ -26,7 +26,7 @@ type = "Network"
 [[permissions]]
 type = "Shell"
 
-# Primary = orchestrator. Prefer `intent_send` → `subagent:*` for deep work.
+# Primary = orchestrator. Prefer `subagent_send` for deep specialist work.
 # Keep light FS/search + PM/doc + shell for intake, synthesis, and tiny follow-ups.
 
 [[tools]]
@@ -61,6 +61,9 @@ name = "shell"
 
 [[tools]]
 name = "intent_send"
+
+[[tools]]
+name = "subagent_send"
 
 [[tools]]
 name = "ask_user_question"
@@ -131,8 +134,8 @@ tools = [
 preset = "context7"
 why = "Check current, version-specific library APIs before recommending code"
 
-# Primary capability: project participation. Specialist work is addressed as
-# `subagent:<name>` actions declared on each child manifest (ADR-135 D10).
+# Primary capability: project participation. Specialist work is addressed via
+# `subagent_send` with actions declared on each child manifest (ADR-135 D10).
 [capabilities.project_participation]
 description = "Claim, publish and submit work in a project: accept a dispatched task, publish its deliverable to the project document tree, record blockers and handoffs as activity, and submit the result"
 skills = ["project-participation"]

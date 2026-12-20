@@ -1,9 +1,16 @@
 import { paneGutterClass, paneResizeHandleClass, paneResizeHitClass } from "../layout/layoutGeometry";
 import { useState, useEffect, useRef, useCallback } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentStore } from "../../stores/agentStore";
-import type { ChatMessage, ProviderAccount, SessionStatus } from "../../lib/types";
+import type {
+  ChatMessage,
+  ContextUsageInfo,
+  ProviderAccount,
+  SessionStatus,
+  TokenUsage,
+} from "../../lib/types";
 import { getProcessingPhase } from "../../lib/types";
 import { cn, formatPercent } from "../../lib/utils";
 import { log } from "../../lib/logger";
@@ -27,12 +34,16 @@ import { useChatSessionStore } from "../../stores/chatSessionStore";
 import {
   fetchSubagentSessionStatus,
   parseCapsuleKey,
+  subagentDisplayLabel,
   useSubagentCapsuleStore,
+  type SubagentCapsule,
   type SubagentSessionStatusResponse,
 } from "../../stores/subagentCapsuleStore";
-import type { PanelTab } from "../../stores/layoutStore";
-import { isSetupSection } from "../../stores/layoutStore";
+import { useLayoutStore, type PanelTab, isSetupSection } from "../../stores/layoutStore";
 import type { TokenStatsResponse } from "../../lib/types";
+
+/** Stable empty for Setup-type instance list — never allocate a fresh `[]`. */
+const EMPTY_SUBAGENT_INSTANCES: SubagentCapsule[] = [];
 
 interface RightPanelProps {
   /** Pane width for a pinned instance; overlay / embedded fill their host. */
@@ -98,14 +109,41 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
     if (!agent || !parsed) return null;
     return (
       (agent.byParent[parsed.parentSessionId] ?? []).find(
-        (c) => c.name === parsed.name,
+        (c) =>
+          c.name === parsed.name &&
+          c.childSessionId === parsed.childSessionId,
       ) ?? null
     );
   });
+  const setupTarget = useLayoutStore((s) => s.setupTarget);
+  const parentSessionId = useChatStore((s) =>
+    selectedAgentId
+      ? s.agentStates[selectedAgentId]?.activeSessionId ?? null
+      : null,
+  );
+  // useShallow: `.filter()` would otherwise allocate a new array every store
+  // tick and trip useSyncExternalStore into Maximum update depth exceeded.
+  const typeInstances: SubagentCapsule[] = useSubagentCapsuleStore(
+    useShallow((s) => {
+      if (!selectedAgentId || !setupTarget || !parentSessionId) {
+        return EMPTY_SUBAGENT_INSTANCES;
+      }
+      const list = s.agents[selectedAgentId]?.byParent[parentSessionId];
+      if (!list?.length) return EMPTY_SUBAGENT_INSTANCES;
+      const filtered = list.filter((c) => c.name === setupTarget);
+      return filtered.length === 0 ? EMPTY_SUBAGENT_INSTANCES : filtered;
+    }),
+  );
+  const typeInstanceKey = typeInstances
+    .map((c) => c.childSessionId)
+    .join("|");
   const [childStatus, setChildStatus] = useState<SubagentSessionStatusResponse | null>(null);
+  const [typeStatuses, setTypeStatuses] = useState<
+    Record<string, SubagentSessionStatusResponse | null>
+  >({});
   useEffect(() => {
     if (!selectedAgentId || !activeCapsule || tab !== "status") {
-      setChildStatus(null);
+      setChildStatus((prev) => (prev === null ? prev : null));
       return;
     }
     // New capsule identity → drop the previous child's numbers once; a
@@ -129,6 +167,46 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
       window.clearInterval(iv);
     };
   }, [selectedAgentId, activeCapsule?.name, activeCapsule?.childSessionId, tab]);
+
+  // Setup target = specialist type: poll every instance under the current
+  // parent so Status can list reviewer-01 / reviewer-02 separately.
+  useEffect(() => {
+    if (
+      !selectedAgentId ||
+      !setupTarget ||
+      tab !== "status" ||
+      !typeInstanceKey
+    ) {
+      setTypeStatuses((prev) =>
+        Object.keys(prev).length === 0 ? prev : {},
+      );
+      return;
+    }
+    let alive = true;
+    const ids = typeInstanceKey.split("|");
+    const pull = () => {
+      for (const childSessionId of ids) {
+        void fetchSubagentSessionStatus(
+          selectedAgentId,
+          setupTarget,
+          childSessionId,
+        ).then((r) => {
+          if (!alive) return;
+          setTypeStatuses((prev) => {
+            const nextVal = r ?? prev[childSessionId] ?? null;
+            if (prev[childSessionId] === nextVal) return prev;
+            return { ...prev, [childSessionId]: nextVal };
+          });
+        });
+      }
+    };
+    pull();
+    const iv = window.setInterval(pull, 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(iv);
+    };
+  }, [selectedAgentId, setupTarget, tab, typeInstanceKey]);
 
   const parentTokenUsage = useChatStore((s) => {
     if (!selectedAgentId) return null;
@@ -291,25 +369,6 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
     if (!agent?.activeSessionId) return EMPTY_MESSAGES;
     return agent.sessionStates[agent.activeSessionId]?.messages ?? EMPTY_MESSAGES;
   });
-
-  // ADR-066 §6: cache-hit ratio.  Provider billing model differs:
-  //   - Anthropic Messages: `cache_read / (input + cache_read + cache_write)`
-  //     (write is a real billable event — the denominator includes it).
-  //   - OpenAI Chat Completions: `cache_read / prompt_tokens`
-  //     (OpenAI has no write concept; auto-cache only).
-  //   - Other providers (ollama, deepseek, zhipuai, …): no cache
-  //     accounting at all → helper returns `null` and we hide the row.
-  // This block is the **session-status** surface, so it shows the
-  // session-lifetime (cumulative) rate — the input-box popover shows
-  // the per-turn rate instead.  We deliberately do NOT compute this on
-  // the backend — the choice of denominator is a UX policy owned by
-  // the front-end so designers can tweak it without re-shipping the
-  // runtime.
-  const cacheStats = computeCacheHitStats(sessionProvider, contextUsage, "cumulative");
-  const cacheHitRateLabel = formatCacheHitRate(cacheStats.ratio);
-  // Numeric 0-100 for the progress-bar width (mirrors `usage_percent`).
-  const cacheHitRatePercent =
-    cacheStats.ratio != null ? Math.round(cacheStats.ratio * 100) : 0;
 
   const { t } = useTranslation();
 
@@ -542,133 +601,69 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
               )}
             </SettingsBlock>
           </SettingsSection>
-          <SettingsSection title={t("rightPanel.sessionStatus")} collapsible defaultOpen>
-            <SettingsBlock className="text-xs">
-              {/* Context usage progress bar */}
-              {contextUsage ? (
-                <div className="mb-3">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-text-tertiary">{t("rightPanel.contextUsage")}</span>
-                    <span className="font-mono font-medium" style={{ color: "var(--color-accent)" }}>
-                      {formatPercent(contextUsage.usage_percent)}%
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-surface-hover overflow-hidden mb-1.5">
+          {setupTarget && typeInstances.length > 0 && (
+            <SettingsSection
+              title={`${setupTarget} sessions`}
+              collapsible
+              defaultOpen
+            >
+              <SettingsBlock className="text-xs space-y-3">
+                {typeInstances.map((c) => {
+                  const label = subagentDisplayLabel(
+                    c.name,
+                    c.childSessionId,
+                    typeInstances,
+                  );
+                  const st = typeStatuses[c.childSessionId];
+                  return (
                     <div
-                      className="h-full rounded-full transition-all duration-300"
-                      style={{ backgroundColor: "var(--color-accent)", width: `${contextUsage.usage_percent}%` }}
-                    />
-                  </div>
-                  <div className="flex justify-between text-text-tertiary ">
-                    <span>{formatTokenCount(contextUsage.total_tokens)} {t("rightPanel.used")}</span>
-                    <span>{formatTokenCount(contextUsage.usable_context)} / {formatTokenCount(contextUsage.context_window)} {t("rightPanel.available")}</span>
-                  </div>
-                  {/* Compacting indicator */}
-                  {isCompacting && (
-                    <div className="flex items-center gap-1.5 mt-1">
-                      <span className="shrink-0 h-1.5 w-1.5 rounded-full bg-[var(--color-accent)] animate-pulse" />
-                      <span className="thinking-shimmer text-text-tertiary">{t("rightPanel.compacting")}</span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="mb-3 text-text-tertiary  italic">{t("rightPanel.noContextData")}</div>
-              )}
-              {/* ADR-066: cache hit ratio — same progress-bar style as the
-                  context-usage block above.  This is the session-status
-                  surface, so it shows the session-lifetime (cumulative)
-                  rate.  Shown whenever the Runtime reports any cumulative
-                  cache accounting (read or write); the ratio itself falls
-                  back to a dash when it isn't computable yet (e.g. a fresh
-                  Anthropic session that has only seeded the cache), in
-                  which case the progress bar is hidden.  The two numbers
-                  below are the ratio's numerator (cumulative cache-hit
-                  tokens) and denominator (cumulative input tokens) — never
-                  two independent cache counters. */}
-              {hasCacheData(contextUsage, "cumulative") && (
-                <div className="mb-3">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-text-tertiary">{t("rightPanel.cacheHitRatio")}</span>
-                    <span className="font-mono font-medium" style={{ color: "var(--color-accent)" }}>
-                      {cacheHitRateLabel ?? "\u2014"}
-                    </span>
-                  </div>
-                  {cacheHitRateLabel !== null && (
-                    <div className="h-1.5 rounded-full bg-surface-hover overflow-hidden mb-1.5">
-                      <div
-                        className="h-full rounded-full transition-all duration-300"
-                        style={{ backgroundColor: "var(--color-accent)", width: `${cacheHitRatePercent}%` }}
+                      key={c.childSessionId}
+                      className="rounded border border-black/[0.04] px-2 py-2 dark:border-white/[0.06]"
+                      data-testid="subagent-type-instance-status"
+                      data-label={label}
+                    >
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="truncate font-medium text-text-secondary">
+                          {label}
+                        </span>
+                        <span className="truncate font-mono text-10 text-fg-quiet">
+                          {c.childSessionId}
+                        </span>
+                      </div>
+                      <SessionStatusMetrics
+                        t={t}
+                        contextUsage={st?.context_usage ?? null}
+                        provider={st?.provider ?? null}
+                        model={st?.model ?? null}
+                        temperature={st?.temperature ?? null}
+                        sessionStatus={st?.session_status ?? null}
+                        fallbackStatusLabel={c.liveStatus ?? undefined}
+                        showNoContextFallback
                       />
                     </div>
-                  )}
-                  <div className="flex justify-between text-text-tertiary ">
-                    <span>{formatTokenCount(cacheStats.numerator)} {t("rightPanel.cached")}</span>
-                    <span>{formatTokenCount(cacheStats.denominator)} {t("rightPanel.promptTokens")}</span>
-                  </div>
-                </div>
-              )}
-              {contextUsage && (
-                <div className="mb-2 border-t border-black/[0.04] dark:border-white/[0.06]" />
-              )}
-              <StatRow label={t("rightPanel.promptTokens")} value={(tokenUsage?.prompt_tokens ?? contextUsage?.input_tokens)?.toLocaleString()} />
-              <StatRow label={t("rightPanel.completionTokens")} value={(tokenUsage?.completion_tokens ?? contextUsage?.output_tokens)?.toLocaleString()} />
-              <StatRow
-                label={t("rightPanel.totalInputTokens")}
-                value={contextUsage?.total_input_tokens?.toLocaleString()}
+                  );
+                })}
+              </SettingsBlock>
+            </SettingsSection>
+          )}
+
+          <SettingsSection title={t("rightPanel.sessionStatus")} collapsible defaultOpen>
+            <SettingsBlock className="text-xs">
+              <SessionStatusMetrics
+                t={t}
+                contextUsage={contextUsage}
+                provider={sessionProvider}
+                model={sessionModel}
+                temperature={temperature}
+                sessionStatus={sessionStatus}
+                tokenUsage={tokenUsage}
+                modelRatio={modelRatio}
+                reasoningEffort={reasoningEffort}
+                providerAlias={sessionProviderAlias}
+                iterations={iterations}
+                isCompacting={isCompacting}
+                showNoContextFallback
               />
-              <StatRow
-                label={t("rightPanel.totalOutputTokens")}
-                value={contextUsage?.total_output_tokens?.toLocaleString()}
-              />
-              <StatRow label={t("rightPanel.labelCharactersPerToken")} value={modelRatio != null ? modelRatio.toFixed(2) : undefined} />
-              <StatRow
-                label={t("rightPanel.labelAvgOutputSpeed")}
-                value={contextUsage?.avg_tps != null ? contextUsage.avg_tps.toFixed(1) : undefined}
-              />
-              <StatRow
-                label={t("rightPanel.labelAvgFirstTokenLatency")}
-                value={
-                  contextUsage?.avg_ttft_ms != null
-                    ? Math.round(contextUsage.avg_ttft_ms).toString()
-                    : undefined
-                }
-              />
-              <div className="my-2 border-t border-black/[0.04] dark:border-white/[0.06]" />
-              <StatRow label={t("rightPanel.iterations")} value={iterations ? String(iterations) : undefined} />
-              {sessionModel && (
-                <StatRow label={t("rightPanel.labelModel")} value={sessionModel} />
-              )}
-              {sessionProvider && (
-                <StatRow label={t("rightPanel.labelProvider")} value={sessionProvider} />
-              )}
-              {sessionProviderAlias && (
-                <StatRow
-                  label={t("rightPanel.labelApiKeyAlias")}
-                  value={sessionProviderAlias}
-                />
-              )}
-              {reasoningEffort != null && (
-                <StatRow label={t("rightPanel.labelThinkingLevel")} value={reasoningEffort.charAt(0).toUpperCase() + reasoningEffort.slice(1)} />
-              )}
-              <StatRow label={t("rightPanel.labelTemperature")} value={temperature != null ? temperature.toFixed(2) : undefined} />
-              <div className="flex justify-between py-1">
-                <span className="text-text-tertiary">{t("rightPanel.sessionStatusLabel")}</span>
-                <span className="flex items-center gap-1.5 text-text-secondary ">
-                  <span
-                    className={cn(
-                      "inline-block h-2 w-2 rounded-full",
-                      getProcessingPhase(sessionStatus) === "thinking" && "bg-purple-500",
-                      getProcessingPhase(sessionStatus) === "streaming" && "bg-[var(--color-accent)]",
-                      getProcessingPhase(sessionStatus) === "waiting" && "bg-loading",
-                      getProcessingPhase(sessionStatus) === "tool_executing" && "bg-info-solid",
-                      getProcessingPhase(sessionStatus) === "waiting_approval" && "bg-warning-solid",
-                      getProcessingPhase(sessionStatus) === "paused" && "bg-warning-solid",
-                      (getProcessingPhase(sessionStatus) === "idle" || !sessionStatus) && "bg-surface-strong",
-                    )}
-                  />
-                  {sessionStatus ? sessionStatus.status.replace(/_/g, " ") : "\u2014"}
-                </span>
-              </div>
             </SettingsBlock>
           </SettingsSection>
 
@@ -791,6 +786,207 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
       </div> {/* end: tab content area wrapper */}
     </div>
 
+  );
+}
+
+/**
+ * Shared Session Status body — primary exec session and ADR-135 child
+ * instance cards render the same fields when the Runtime has them.
+ * Optional rows stay hidden / "—" when the snapshot lacks that metric.
+ */
+function SessionStatusMetrics({
+  t,
+  contextUsage,
+  provider,
+  model,
+  temperature,
+  sessionStatus,
+  tokenUsage,
+  modelRatio,
+  reasoningEffort,
+  providerAlias,
+  iterations,
+  isCompacting,
+  fallbackStatusLabel,
+  showNoContextFallback,
+}: {
+  t: (key: string) => string;
+  contextUsage: ContextUsageInfo | null | undefined;
+  provider?: string | null;
+  model?: string | null;
+  temperature?: number | null;
+  sessionStatus?: SessionStatus | null;
+  tokenUsage?: TokenUsage | null;
+  modelRatio?: number | null;
+  reasoningEffort?: string | null;
+  providerAlias?: string | null;
+  iterations?: number | string | null;
+  isCompacting?: boolean;
+  /** When live `session_status` is missing (poll miss), show capsule liveStatus. */
+  fallbackStatusLabel?: string;
+  showNoContextFallback?: boolean;
+}) {
+  // ADR-066 §6: session-lifetime cache hit ratio (same policy as the primary
+  // Session Status surface). Denominator is front-end UX policy.
+  const cacheStats = computeCacheHitStats(provider ?? null, contextUsage, "cumulative");
+  const cacheHitRateLabel = formatCacheHitRate(cacheStats.ratio);
+  const cacheHitRatePercent =
+    cacheStats.ratio != null ? Math.round(cacheStats.ratio * 100) : 0;
+  const phase = getProcessingPhase(sessionStatus ?? null);
+  const statusText = sessionStatus
+    ? sessionStatus.status.replace(/_/g, " ")
+    : fallbackStatusLabel ?? "\u2014";
+  const iterationValue =
+    iterations != null && iterations !== ""
+      ? String(iterations)
+      : contextUsage?.iteration != null
+        ? String(contextUsage.iteration)
+        : undefined;
+
+  return (
+    <>
+      {contextUsage ? (
+        <div className="mb-3">
+          <div className="mb-1 flex items-center justify-between">
+            <span className="text-text-tertiary">{t("rightPanel.contextUsage")}</span>
+            <span className="font-mono font-medium" style={{ color: "var(--color-accent)" }}>
+              {formatPercent(contextUsage.usage_percent)}%
+            </span>
+          </div>
+          <div className="mb-1.5 h-1.5 overflow-hidden rounded-full bg-surface-hover">
+            <div
+              className="h-full rounded-full transition-all duration-300"
+              style={{
+                backgroundColor: "var(--color-accent)",
+                width: `${contextUsage.usage_percent}%`,
+              }}
+            />
+          </div>
+          <div className="flex justify-between text-text-tertiary">
+            <span>
+              {formatTokenCount(contextUsage.total_tokens)} {t("rightPanel.used")}
+            </span>
+            <span>
+              {formatTokenCount(contextUsage.usable_context)} /{" "}
+              {formatTokenCount(contextUsage.context_window)} {t("rightPanel.available")}
+            </span>
+          </div>
+          {isCompacting && (
+            <div className="mt-1 flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--color-accent)]" />
+              <span className="thinking-shimmer text-text-tertiary">
+                {t("rightPanel.compacting")}
+              </span>
+            </div>
+          )}
+        </div>
+      ) : showNoContextFallback ? (
+        <div className="mb-3 italic text-text-tertiary">{t("rightPanel.noContextData")}</div>
+      ) : null}
+
+      {hasCacheData(contextUsage, "cumulative") && (
+        <div className="mb-3">
+          <div className="mb-1 flex items-center justify-between">
+            <span className="text-text-tertiary">{t("rightPanel.cacheHitRatio")}</span>
+            <span className="font-mono font-medium" style={{ color: "var(--color-accent)" }}>
+              {cacheHitRateLabel ?? "\u2014"}
+            </span>
+          </div>
+          {cacheHitRateLabel !== null && (
+            <div className="mb-1.5 h-1.5 overflow-hidden rounded-full bg-surface-hover">
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  backgroundColor: "var(--color-accent)",
+                  width: `${cacheHitRatePercent}%`,
+                }}
+              />
+            </div>
+          )}
+          <div className="flex justify-between text-text-tertiary">
+            <span>
+              {formatTokenCount(cacheStats.numerator)} {t("rightPanel.cached")}
+            </span>
+            <span>
+              {formatTokenCount(cacheStats.denominator)} {t("rightPanel.promptTokens")}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {contextUsage && (
+        <div className="mb-2 border-t border-black/[0.04] dark:border-white/[0.06]" />
+      )}
+      <StatRow
+        label={t("rightPanel.promptTokens")}
+        value={(tokenUsage?.prompt_tokens ?? contextUsage?.input_tokens)?.toLocaleString()}
+      />
+      <StatRow
+        label={t("rightPanel.completionTokens")}
+        value={(
+          tokenUsage?.completion_tokens ?? contextUsage?.output_tokens
+        )?.toLocaleString()}
+      />
+      <StatRow
+        label={t("rightPanel.totalInputTokens")}
+        value={contextUsage?.total_input_tokens?.toLocaleString()}
+      />
+      <StatRow
+        label={t("rightPanel.totalOutputTokens")}
+        value={contextUsage?.total_output_tokens?.toLocaleString()}
+      />
+      <StatRow
+        label={t("rightPanel.labelCharactersPerToken")}
+        value={modelRatio != null ? modelRatio.toFixed(2) : undefined}
+      />
+      <StatRow
+        label={t("rightPanel.labelAvgOutputSpeed")}
+        value={contextUsage?.avg_tps != null ? contextUsage.avg_tps.toFixed(1) : undefined}
+      />
+      <StatRow
+        label={t("rightPanel.labelAvgFirstTokenLatency")}
+        value={
+          contextUsage?.avg_ttft_ms != null
+            ? Math.round(contextUsage.avg_ttft_ms).toString()
+            : undefined
+        }
+      />
+      <div className="my-2 border-t border-black/[0.04] dark:border-white/[0.06]" />
+      <StatRow label={t("rightPanel.iterations")} value={iterationValue} />
+      {model ? <StatRow label={t("rightPanel.labelModel")} value={model} /> : null}
+      {provider ? <StatRow label={t("rightPanel.labelProvider")} value={provider} /> : null}
+      {providerAlias ? (
+        <StatRow label={t("rightPanel.labelApiKeyAlias")} value={providerAlias} />
+      ) : null}
+      {reasoningEffort != null ? (
+        <StatRow
+          label={t("rightPanel.labelThinkingLevel")}
+          value={reasoningEffort.charAt(0).toUpperCase() + reasoningEffort.slice(1)}
+        />
+      ) : null}
+      <StatRow
+        label={t("rightPanel.labelTemperature")}
+        value={temperature != null ? temperature.toFixed(2) : undefined}
+      />
+      <div className="flex justify-between py-1">
+        <span className="text-text-tertiary">{t("rightPanel.sessionStatusLabel")}</span>
+        <span className="flex items-center gap-1.5 text-text-secondary">
+          <span
+            className={cn(
+              "inline-block h-2 w-2 rounded-full",
+              phase === "thinking" && "bg-purple-500",
+              phase === "streaming" && "bg-[var(--color-accent)]",
+              phase === "waiting" && "bg-loading",
+              phase === "tool_executing" && "bg-info-solid",
+              phase === "waiting_approval" && "bg-warning-solid",
+              phase === "paused" && "bg-warning-solid",
+              (phase === "idle" || !sessionStatus) && "bg-surface-strong",
+            )}
+          />
+          {statusText}
+        </span>
+      </div>
+    </>
   );
 }
 

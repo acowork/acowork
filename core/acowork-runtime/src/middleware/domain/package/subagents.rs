@@ -297,8 +297,8 @@ pub fn format_available_subagents_block(scan: &SubagentScanResult) -> Option<Str
     }
     let mut out = String::from(
         "## Available subagents\n\
-         In-package specialists addressed as `subagent:<name>` via `intent_send`.\n\
-         A `subagent:` call returns the specialist's reply in the same tool result.\n",
+         In-package specialists addressed via `subagent_send` with `target` = specialist name.\n\
+         A `subagent_send` call returns the specialist's reply in the same tool result.\n",
     );
     let mut truncated = false;
     for entry in &scan.entries {
@@ -313,7 +313,7 @@ pub fn format_available_subagents_block(scan: &SubagentScanResult) -> Option<Str
             .unwrap_or(entry.display_name.as_str());
         let desc = truncate_chars(&entry.description, DESCRIPTION_TRUNCATE_CHARS);
         out.push_str(&format!(
-            "\n### subagent:{}\n- display: {}\n- role: {}\n- description: {}\n",
+            "\n### {}\n- display: {}\n- role: {}\n- description: {}\n",
             entry.name, entry.display_name, role, desc
         ));
         if entry.capabilities.is_empty() {
@@ -340,14 +340,14 @@ pub fn format_available_subagents_block(scan: &SubagentScanResult) -> Option<Str
     Some(out)
 }
 
-/// Suffix appended to the `intent_send` tool description (same source as the
+/// Suffix appended to the `subagent_send` tool description (same source as the
 /// prompt block — one truth, ADR-135 §5).
 pub fn format_subagents_tool_catalog(scan: &SubagentScanResult) -> Option<String> {
     if scan.entries.is_empty() {
         return None;
     }
     let mut out = String::from(
-        " In-package subagents (ADR-135; `subagent:<name>` returns the reply in this tool call):",
+        " In-package specialists (ADR-135; `target` is the specialist name; reply returns in this tool call):",
     );
     for entry in &scan.entries {
         let caps: Vec<&str> = entry
@@ -361,7 +361,7 @@ pub fn format_subagents_tool_catalog(scan: &SubagentScanResult) -> Option<String
         } else {
             format!("actions: [{}]", caps.join(", "))
         };
-        out.push_str(&format!(" `subagent:{}` ({}; {});", entry.name, entry.display_name, cap_list));
+        out.push_str(&format!(" `{}` ({}; {});", entry.name, entry.display_name, cap_list));
     }
     Some(out)
 }
@@ -900,10 +900,12 @@ description = "Look things up"
         let prep = prepare_subagents_for_boot(&pkg, None, &cfg);
         assert_eq!(prep.scan.entries.len(), 1);
         let block = prep.prompt_block.expect("prompt block");
-        assert!(block.contains("subagent:researcher"));
+        assert!(block.contains("subagent_send"));
+        assert!(block.contains("### researcher"));
         assert!(block.contains("research"));
         let catalog = prep.tool_catalog.expect("tool catalog");
-        assert!(catalog.contains("subagent:researcher"));
+        assert!(catalog.contains("`researcher`"));
+        assert!(!catalog.contains("subagent:researcher"));
     }
 
     #[test]

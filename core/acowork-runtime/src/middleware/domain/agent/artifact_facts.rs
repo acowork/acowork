@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn fold_run_forwards_subagent_stamps_for_history_capsules() {
         let meta = json!({
-            "tool_name": "intent_send",
+            "tool_name": "subagent_send",
             "tool_call_id": "c1",
             "subagent_name": "reviewer",
             "subagent_session_id": "sid-9",

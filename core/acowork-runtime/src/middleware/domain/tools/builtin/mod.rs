@@ -17,6 +17,7 @@
 //! | glob_search | filesystem:read:<path> |
 //! | content_search | filesystem:read:<path> |
 //! | intent_send | intent:send:<target> |
+//! | subagent_send | (no permission table entry) — ADR-135 in-process specialists; registered only when `[subagents] enabled` |
 //! | chat_history_read | (no permission table entry) — participation is enforced server-side (design 27 §5.6) |
 //! | rag_query | rag:query + network:<rag_url> (registered in agent_init.rs) |
 //! | context_abandon | context:write - RETIRED (dead code, not registered) |
@@ -54,6 +55,7 @@ pub mod load_skill;
 pub mod rag_query;
 pub mod self_evolve;
 pub mod shell;
+pub mod subagent_send;
 pub mod todo_write;
 pub mod web_fetch;
 
@@ -62,6 +64,7 @@ pub mod web_fetch;
 /// runtime dependency is available at the moment of registration:
 ///
 /// - `rag_query` — requires a manifest `[[tools]]` entry of `type = "rag"`
+/// - `subagent_send` — requires `[subagents] enabled` + a live host manager
 ///
 /// At startup (`agent_init.rs`) these tools can be absent from the code
 /// registry even though the user has a persisted entry for them in
@@ -77,7 +80,7 @@ pub mod web_fetch;
 /// That is deliberate: a persisted `codebase` entry must now be dropped
 /// by the startup merge and written back, so the stale row disappears
 /// from the Tools panel instead of lingering as an unrenderable ghost.
-pub const CONDITIONALLY_REGISTERED_TOOL_NAMES: &[&str] = &["rag_query"];
+pub const CONDITIONALLY_REGISTERED_TOOL_NAMES: &[&str] = &["rag_query", "subagent_send"];
 
 // ── Shared limits ──────────────────────────────────────────────────────
 
@@ -134,6 +137,9 @@ pub fn all_builtin_tools(
     tool_http_timeout_ms: u64,
     agent_home: String,
     intent_send_config: crate::middleware::domain::tools::builtin::intent_send::IntentSendConfig,
+    // ADR-135: when `[subagents] enabled`, register `subagent_send`.
+    // `None` on child hosts and packages without specialists.
+    subagent_send_config: Option<subagent_send::SubagentSendConfig>,
     package_dir: PathBuf,
     self_evolve: self_evolve::SelfEvolveDeps,
     // ADR-126: shared soft-yield job registry (also stored on AgentCore).
@@ -181,6 +187,10 @@ pub fn all_builtin_tools(
         )),
     ];
 
+    if let Some(cfg) = subagent_send_config {
+        tools.push(Arc::new(subagent_send::SubagentSendTool::new(cfg)));
+    }
+
     // Append platform-specific shell tools
     tools.extend(shell_tools);
     tools
@@ -209,9 +219,8 @@ mod tests {
                 instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
                 gateway_host: "127.0.0.1".to_string(),
                 node_token: String::new(),
-                subagents_catalog: None,
-                subagent_host: None,
             },
+            None, // no subagent_send in default unit-test registry
             // ADR-094: the `load_skill` tool is constructed with a package
             // dir; in tests we point it at an empty tempdir (no skills/
             // subdir) so it returns an empty registry.

@@ -1117,6 +1117,10 @@ impl RuntimeHttpServer {
                 get(get_subagent_session_messages),
             )
             .route(
+                "/agents/{id}/subagents/{name}/sessions/{sid}/messages/detail",
+                get(get_subagent_session_message_detail),
+            )
+            .route(
                 "/agents/{id}/subagents/{name}/sessions/{sid}/status",
                 get(get_subagent_session_status),
             )
@@ -3262,7 +3266,7 @@ async fn put_agent_config(
         use crate::service::AgentConfigService;
         let child_svc =
             crate::middleware::domain::agent::config_impl::RuntimeAgentConfigService::new(work_dir);
-        child_svc.put_config(&id, body).await.map_err(|e| {
+        let result = child_svc.put_config(&id, body).await.map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({
@@ -3270,6 +3274,15 @@ async fn put_agent_config(
                 })),
             )
         })?;
+        // Child hosts have no MQTT broadcast path — stamp live AgentCore now
+        // so Status / the next turn see the new context_window immediately.
+        // Disk-only when the host was reclaimed (D13); next ensure_host reloads.
+        if !result.overrides.is_empty() {
+            if let Some(slot) = state.subagent_host.read().await.as_ref() {
+                let mut mgr = slot.lock().await;
+                let _ = mgr.apply_runtime_config(name, &result.overrides).await;
+            }
+        }
         return Ok(Json(serde_json::json!({
             "agent_id": state.agent_id,
             "accepted": true,
@@ -4695,11 +4708,15 @@ async fn get_subagent_session_messages(
         .get("offset")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
+    // Capsule readonly: window is still RAW entries even with `groups=stub`.
+    // A multi-turn reused child easily exceeds 200 rows; clipping at 200 dropped
+    // the final assistant. Allow a large span — stub projection keeps the wire
+    // small (intent + explore chips + replies).
     let limit: u32 = params
         .get("limit")
         .and_then(|s| s.parse().ok())
-        .unwrap_or(100)
-        .min(200);
+        .unwrap_or(5000)
+        .min(5000);
     let from_tail = params
         .get("from_tail")
         .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
@@ -4784,6 +4801,87 @@ async fn get_subagent_session_messages(
         "count": resp.count,
         "readonly": true,
     })))
+}
+
+/// `GET /agents/{id}/subagents/{name}/sessions/{sid}/messages/detail` —
+/// raw rows behind one explore stub in a child transcript (ADR-135 D12 U3).
+/// Same contract as the primary `/sessions/{sid}/messages/detail`.
+async fn get_subagent_session_message_detail(
+    State(state): State<HttpState>,
+    Path((id, name, sid)): Path<(String, String, String)>,
+    Query(query): Query<GetMessageDetailQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.instance_matches(&id) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "agent not found" })),
+        ));
+    }
+    let start = query.start.unwrap_or(0);
+    let end = query.end.unwrap_or(0);
+    if end <= start {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "end must be greater than start"})),
+        ));
+    }
+    if end - start > MESSAGE_DETAIL_MAX_SPAN {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!("span exceeds {} entries", MESSAGE_DETAIL_MAX_SPAN)
+            })),
+        ));
+    }
+
+    let guard = state.subagent_host.read().await;
+    let Some(host) = guard.as_ref() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "subagents not enabled" })),
+        ));
+    };
+    let mgr = host.lock().await;
+    let Some(path) = mgr.session_messages_path(&name, &sid).await else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "subagent session not found (host reclaimed or unknown)",
+                "name": name,
+                "session_id": sid,
+            })),
+        ));
+    };
+    drop(mgr);
+    drop(guard);
+
+    let svc = state.session_metadata.lock().await;
+    let svc = svc.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({"error": "session metadata service not ready"})),
+    ))?;
+    let resp = svc
+        .get_message_detail_for_log(&sid, &path, start, end)
+        .await
+        .map_err(|e| {
+            tracing::warn!(
+                session_id = %sid,
+                name = %name,
+                error = %e,
+                "Failed to read subagent session message detail"
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+        })?;
+
+    Ok(Json(serde_json::to_value(resp).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "serialization failed"})),
+        )
+    })?))
 }
 
 // ── N3: RAG direct query endpoint ──────────────────────────────

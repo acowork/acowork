@@ -653,14 +653,24 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
             .work_dir
             .join("conversations")
             .join(format!("{}.jsonl", session_id));
+        self.get_message_detail_for_log(session_id, &file_path, start, end)
+            .await
+    }
 
+    async fn get_message_detail_for_log(
+        &self,
+        session_id: &str,
+        log_path: &std::path::Path,
+        start: u64,
+        end: u64,
+    ) -> Result<MessageDetailResponse> {
         // Coordinate-paired read: the caller addresses rows by the exact
         // coordinates a stub advertised, so a skipped corrupt line must not
         // slide the window (see `read_entries_indexed`).
         //
         // No `truncate_tool_result` here — expanding an explore block is the
         // moment the reader asked for the full row (t-01412679 §8 decision 4).
-        let entries = conversation::read_entries_indexed(&file_path, start, end)?;
+        let entries = conversation::read_entries_indexed(log_path, start, end)?;
         let messages: Vec<serde_json::Value> = entries
             .iter()
             .filter(|(_, entry)| visible(entry))

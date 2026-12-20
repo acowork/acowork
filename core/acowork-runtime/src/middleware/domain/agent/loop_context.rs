@@ -2056,18 +2056,19 @@ impl AgentLoop {
 }
 
 /// Design 27 §6.5 R1 + §5.5.4 (plan 2b.3): the per-turn wire tool-set
-/// removals. `intent_send` is gated by ROLE (responder turns answer and
-/// hand back, they must not spawn a nested Intent); `ask_user_question`
-/// is gated by ANSWERABILITY (only a session *known* to have no human
-/// participant hides it — `None` fails open so older Gateways and
-/// chat-less deliveries keep today's behaviour).
+/// removals. `intent_send` / `subagent_send` are gated by ROLE (responder
+/// turns answer and hand back, they must not spawn a nested Intent or
+/// orchestrate specialists); `ask_user_question` is gated by ANSWERABILITY
+/// (only a session *known* to have no human participant hides it — `None`
+/// fails open so older Gateways and chat-less deliveries keep today's
+/// behaviour).
 pub(crate) fn hidden_tools_for_turn(
     responder: bool,
     has_human: Option<bool>,
 ) -> &'static [&'static str] {
-    const BOTH: [&str; 2] = ["intent_send", "ask_user_question"];
+    const BOTH: [&str; 3] = ["intent_send", "subagent_send", "ask_user_question"];
     const NO_HUMAN: [&str; 1] = ["ask_user_question"];
-    const RESPONDER: [&str; 1] = ["intent_send"];
+    const RESPONDER: [&str; 2] = ["intent_send", "subagent_send"];
     match (responder, has_human) {
         (true, Some(false)) => &BOTH,
         (true, _) => &RESPONDER,

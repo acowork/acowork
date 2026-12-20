@@ -2092,16 +2092,19 @@ mod tests {
 
     #[test]
     fn tool_visibility_splits_role_from_answerability() {
-        // §6.5 R1 + §5.5.4 (plan 2b.3): `intent_send` is hidden by role,
-        // `ask_user_question` by a *known* human-free session. Unknown
-        // fails open.
+        // §6.5 R1 + §5.5.4 (plan 2b.3): `intent_send` / `subagent_send` are
+        // hidden by role, `ask_user_question` by a *known* human-free
+        // session. Unknown fails open.
         use crate::middleware::domain::agent::loop_context::hidden_tools_for_turn as h;
-        // Responder in a pure agent-agent pair: both gone.
-        assert_eq!(h(true, Some(false)), ["intent_send", "ask_user_question"]);
-        // Responder in a group with humans: only the nested-Intent gate.
-        assert_eq!(h(true, Some(true)), ["intent_send"]);
+        // Responder in a pure agent-agent pair: orchestration + card gone.
+        assert_eq!(
+            h(true, Some(false)),
+            ["intent_send", "subagent_send", "ask_user_question"]
+        );
+        // Responder in a group with humans: only the nested-orchestration gate.
+        assert_eq!(h(true, Some(true)), ["intent_send", "subagent_send"]);
         // Responder, answerability unknown (older Gateway): role only.
-        assert_eq!(h(true, None), ["intent_send"]);
+        assert_eq!(h(true, None), ["intent_send", "subagent_send"]);
         // Initiator turn in a human-free pair (response arrival): the card
         // tool goes, the ability to continue the conversation stays.
         assert_eq!(h(false, Some(false)), ["ask_user_question"]);

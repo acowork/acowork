@@ -651,18 +651,21 @@ fn format_in_process_tool_result(
     // Desktop transcript. Put the envelope on line 1 so session_id survives
     // truncation (UI capsule open needs it). Full body remains for the model
     // (JSONL is never truncated). Trailing footer kept for older parsers.
+    // One-shot: no "pass conversation_id for a follow-up" hint — each
+    // `subagent:*` dispatch is atomic (fresh session, ends when Done).
     format!(
         "Subagent '{name}' (delivery: in-process, session_id: {session_id}, \
          conversation_id: {conversation_id})\n\n{reply}\n\n---\nSubagent '{name}' \
-         (delivery: in-process, session_id: {session_id}, conversation_id: {conversation_id}). \
-         For a follow-up in the same conversation pass conversation_id: \"{conversation_id}\"."
+         (delivery: in-process, session_id: {session_id}, conversation_id: {conversation_id})."
     )
 }
 
 /// Pull subagent session ids out of an in-process tool result / error body
 /// for JSONL metadata (survives ADR-035 5-line truncation on MQTT).
 pub fn subagent_result_meta(tool_name: &str, content: &str) -> Option<serde_json::Value> {
-    if tool_name != "intent_send" {
+    // Current tool name is `subagent_send`; accept legacy `intent_send`
+    // envelopes so historical JSONL still stamps capsule metadata.
+    if tool_name != "subagent_send" && tool_name != "intent_send" {
         return None;
     }
     if let Some((name, sid, cid)) = parse_in_process_envelope(content) {
@@ -805,17 +808,24 @@ impl SubagentHostManager {
                 let status = handle.status();
                 let snap = handle.snapshot();
                 let core = sm.core();
-                let context_usage = snap
-                    .context_usage
+                // Prefer a fresh ADR-074 resolve off the live core so a Setup
+                // context_window edit (hot-applied onto the host) shows up
+                // immediately — the retained snap may still carry the model
+                // window from before the override landed.
+                let context_usage = handle
+                    .conversation
                     .as_ref()
-                    .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-                    .or_else(|| {
-                        let conv = handle.conversation.as_ref()?;
-                        let ctx = crate::middleware::domain::agent::context::build_persisted_ctx_usage(
+                    .and_then(|conv| {
+                        crate::middleware::domain::agent::context::build_persisted_ctx_usage(
                             core.as_ref(),
                             conv,
-                        )?;
-                        serde_json::to_value(ctx).ok()
+                        )
+                    })
+                    .and_then(|ctx| serde_json::to_value(ctx).ok())
+                    .or_else(|| {
+                        snap.context_usage
+                            .as_ref()
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
                     });
                 let (model, provider, temperature) = handle
                     .conversation
@@ -836,12 +846,16 @@ impl SubagentHostManager {
         }
 
         // Disk fallback after reclaim — meta only, no live status.
+        // ADR-074: must resolve the effective window (session → agent_config →
+        // manifest → DEFAULT → min(model)). Passing `None` as the cap made
+        // Status show the model's full window (e.g. 1.00M) even when Setup
+        // had set a 232K bot-level cap on the child workspace.
         let parent = self.shares.as_ref()?.parent_work_dir.clone();
         let parent_core = self.shares.as_ref()?.parent_core.clone();
-        let conv_dir = crate::middleware::domain::package::subagents::subagent_workspace_dir(
+        let work_dir = crate::middleware::domain::package::subagents::subagent_workspace_dir(
             &parent, &name,
-        )
-        .join("conversations");
+        );
+        let conv_dir = work_dir.join("conversations");
         let meta =
             crate::middleware::domain::conversation::read_session_meta(&conv_dir, session_id).ok()?;
         let context_usage = parent_core.as_ref().and_then(|core| {
@@ -850,12 +864,28 @@ impl SubagentHostManager {
             let caps = core.model_caps(&model, provider.as_deref())?;
             let tokens = meta.tokens.as_ref()?;
             let max_output = core.max_output_tokens_limit(&model, provider.as_deref());
+            let agent_override = crate::middleware::domain::agent::config::load_agent_config(&work_dir)
+                .ok()
+                .flatten()
+                .and_then(|c| c.context_window);
+            let manifest_window = self.registry.get(&name).and_then(|entry| {
+                load_manifest(&entry.package_dir)
+                    .ok()
+                    .and_then(|m| m.config_defaults().context_window)
+            });
+            let resolved =
+                crate::middleware::domain::agent::session_config::resolve_effective_context_window(
+                    meta.context_window,
+                    agent_override,
+                    manifest_window,
+                    Some(&caps),
+                );
             let mut ctx = crate::middleware::domain::agent::context::build_context_usage_from_persisted(
                 &caps,
                 tokens.last_input,
                 tokens.last_output,
                 max_output,
-                None,
+                Some(resolved),
                 Some(tokens),
                 meta.llm_call_counter,
                 None,
@@ -1106,6 +1136,31 @@ impl SubagentHostManager {
                 self.capsule_refs.remove(&name);
             }
         }
+    }
+
+    /// ADR-135 D15: apply a Setup `agent_config` patch onto a live child host.
+    ///
+    /// Primary agents get this via MQTT `broadcast_runtime_overrides`; child
+    /// hosts have no MQTT identity, so the HTTP PUT must stamp the live
+    /// [`AgentCore`] here or Status keeps showing the pre-edit window.
+    pub async fn apply_runtime_config(
+        &mut self,
+        name: &str,
+        overrides: &crate::middleware::domain::agent::session::session_manager::RuntimeConfigOverrides,
+    ) -> bool {
+        let Ok(name) = normalize_subagent_name(name) else {
+            return false;
+        };
+        let Some(host) = self.hosts.get_mut(&name) else {
+            return false;
+        };
+        let sessions = Arc::clone(&host.sessions);
+        let mut sm = sessions.lock().await;
+        sm.apply_runtime_config_override(overrides);
+        // `apply_runtime_config_override` may `Arc::make_mut` the core — keep
+        // the host's Arc mirror in sync for status / next ensure_host reads.
+        host.core = sm.core();
+        true
     }
 
     /// ADR-135 D13: drop hosts that satisfy R3 (idle long enough, no active
@@ -1582,8 +1637,8 @@ impl SubagentHostManager {
         let shell_jobs = Arc::new(crate::middleware::domain::tools::shell_jobs::ShellJobManager::new(
             &config.work_dir,
         ));
-        // Dummy config — intent_send is stripped below (ADR-135 D6: only the
-        // primary agent may intent-talk to other primary agents).
+        // Dummy Gateway config — intent_send / subagent_send are stripped
+        // below (ADR-135 D6: only the primary agent may orchestrate).
         let child_intent = IntentSendConfig {
             instance_id: config.agent_instance_id.clone(),
             gateway_host: config
@@ -1591,8 +1646,6 @@ impl SubagentHostManager {
                 .clone()
                 .unwrap_or_else(|| "127.0.0.1".into()),
             node_token: config.mqtt_password.clone().unwrap_or_default(),
-            subagents_catalog: None,
-            subagent_host: None,
         };
         let mut registry = ToolRegistry::new();
         for tool in builtin::all_builtin_tools(
@@ -1600,6 +1653,7 @@ impl SubagentHostManager {
             config.timeouts.tool_http_timeout_ms,
             config.work_dir.clone(),
             child_intent,
+            None, // D6: never register subagent_send on children
             entry.package_dir.clone(),
             builtin::self_evolve::SelfEvolveDeps {
                 agent_id: config.agent_instance_id.clone(),
@@ -1755,6 +1809,7 @@ impl SubagentHostManager {
 /// "No chat_session_id … not bound to a Chat session" failures at runtime.
 fn is_child_forbidden_tool(name: &str) -> bool {
     name == "intent_send"
+        || name == "subagent_send"
         || name == "rag_query"
         || name == "chat_history_read"
         || name.starts_with("memory_")
@@ -2700,7 +2755,7 @@ type = "Shell"
         assert!(header_at < body_at, "envelope header must lead for UI truncation");
         assert!(body_at < footer_at, "reply must precede trailing footer");
         assert!(
-            subagent_result_meta("intent_send", &ok.content).is_some(),
+            subagent_result_meta("subagent_send", &ok.content).is_some(),
             "metadata extractor must see session_id"
         );
     }
@@ -3120,7 +3175,8 @@ type = "Shell"
         );
     }
 
-    /// D6 / D12 / D15: child hosts never expose intent_send / memory / chat_history.
+    /// D6 / D12 / D15: child hosts never expose intent_send / subagent_send /
+    /// memory / chat_history.
     #[tokio::test]
     async fn child_host_omits_intent_send() {
         let dir = tempdir().unwrap();
@@ -3171,8 +3227,8 @@ type = "Shell"
         let host = mgr.hosts.get("researcher").expect("host");
         let names: Vec<String> = host.core.builtin_tools.iter().map(|t| t.name()).collect();
         assert!(
-            !names.iter().any(|n| n == "intent_send"),
-            "child must not register intent_send; got {names:?}"
+            !names.iter().any(|n| n == "intent_send" || n == "subagent_send"),
+            "child must not register intent_send/subagent_send; got {names:?}"
         );
         assert!(
             !names.iter().any(|n| {
@@ -3199,7 +3255,9 @@ type = "Shell"
         );
     }
 
-    /// D7: same conversation_id reuses the child session.
+    /// Host `dispatch` still maps the same conversation_id onto one child
+    /// session (routing primitive). Production `intent_send` for `subagent:*`
+    /// never passes one — each tool call is atomic / one-shot.
     #[tokio::test]
     async fn dispatch_reuses_conversation_session() {
         let dir = tempdir().unwrap();
@@ -3504,8 +3562,11 @@ type = "Shell"
             "builtin tool list must not be empty after Setup seed"
         );
         assert!(
-            !tools.tools.iter().any(|t| t.name == "intent_send"),
-            "child Setup must not enable intent_send"
+            !tools
+                .tools
+                .iter()
+                .any(|t| t.name == "intent_send" || t.name == "subagent_send"),
+            "child Setup must not enable intent_send/subagent_send"
         );
 
         let child_mcp = load_agent_mcp_config(&child_wd)
@@ -3883,5 +3944,64 @@ type = "Shell"
             .expect("fresh child session");
         assert_eq!(conv.temperature(), Some(0.2));
         assert_eq!(conv.context_window(), Some(32_000));
+    }
+
+    /// Regression: reclaimed-host Status used to pass `None` as the context
+    /// window cap, so the panel showed the model's full window (1.00M) even
+    /// when Setup had set a bot-level 232K cap on the child agent_config.
+    #[test]
+    fn disk_status_context_window_uses_agent_config_not_model_full() {
+        use acowork_core::ModelCapabilitiesInfo;
+        use crate::middleware::domain::agent::context::build_context_usage_from_persisted;
+        use crate::middleware::domain::agent::session_config::resolve_effective_context_window;
+
+        let caps = ModelCapabilitiesInfo {
+            context_window: 1_000_000,
+            max_output_tokens: 16_384,
+            max_input_tokens: None,
+            supports_tool_calling: true,
+            supports_reasoning: None,
+            supports_attachment: None,
+            supports_temperature: None,
+            cost: None,
+            modalities: None,
+            name: None,
+            family: None,
+            knowledge_cutoff: None,
+            default_reasoning_effort: None,
+            thinking_mode: None,
+            reasoning_efforts: None,
+        };
+        let resolved = resolve_effective_context_window(
+            None,
+            Some(232_000),
+            None,
+            Some(&caps),
+        );
+        assert_eq!(resolved, 232_000);
+        let ctx = build_context_usage_from_persisted(
+            &caps,
+            90_300,
+            0,
+            16_384,
+            Some(resolved),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(ctx.context_window, 232_000);
+
+        // The pre-fix path: None cap → model full window.
+        let buggy = build_context_usage_from_persisted(
+            &caps,
+            90_300,
+            0,
+            16_384,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(buggy.context_window, 1_000_000);
     }
 }

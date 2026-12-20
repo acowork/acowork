@@ -81,6 +81,10 @@ pub const BUILTIN_TOOLS: &[BuiltinToolInfo] = &[
     BuiltinToolInfo { name: "http_request",    description: "Make raw HTTP requests",                                    group: Some("Network"),       default_enabled: false },
     BuiltinToolInfo { name: "web_fetch",       description: "Fetch and extract readable content from web pages",        group: Some("Network"),       default_enabled: false },
     BuiltinToolInfo { name: "intent_send",     description: "Send messages to other agents via the Intent router",      group: Some("Communication"), default_enabled: true  },
+    // ADR-135: registered only when `[subagents] enabled` — listed here so the
+    // Tools panel / merge path know the name; `default_enabled: false` because
+    // packages without specialists never construct it.
+    BuiltinToolInfo { name: "subagent_send",   description: "Dispatch an in-package specialist and wait for its reply", group: Some("Communication"), default_enabled: false },
     BuiltinToolInfo { name: "chat_history_read", description: "Read the bound Chat session's history (user-agent / agent-agent / group chat)", group: Some("Communication"), default_enabled: true },
     BuiltinToolInfo { name: "ask_user_question", description: "Ask the user a structured multi-option question",        group: Some("Communication"), default_enabled: true  },
     BuiltinToolInfo { name: "todo_write",      description: "Maintain a structured todo list for the task at hand",      group: Some("Workflow"),      default_enabled: true  },

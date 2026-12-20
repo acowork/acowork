@@ -5,13 +5,13 @@ import {
 } from "./SubagentJobCard";
 
 describe("collectSubagentJobsFromExploreItems", () => {
-  it("pairs subagent intent_send calls with results and skips gateway targets", () => {
+  it("pairs subagent_send calls with results and skips gateway intent_send", () => {
     const jobs = collectSubagentJobsFromExploreItems([
       {
         type: "tool_call",
-        toolName: "intent_send",
+        toolName: "subagent_send",
         toolCallId: "c1",
-        content: JSON.stringify({ target: "subagent:explorer", action: "design_research" }),
+        content: JSON.stringify({ target: "explorer", action: "design_research" }),
       },
       {
         type: "tool_result",
@@ -38,9 +38,9 @@ describe("collectSubagentJobsFromExploreItems", () => {
       },
       {
         type: "tool_call",
-        toolName: "intent_send",
+        toolName: "subagent_send",
         toolCallId: "c4",
-        content: JSON.stringify({ target: "subagent:reviewer", action: "review" }),
+        content: JSON.stringify({ target: "reviewer", action: "review" }),
       },
     ]);
 
@@ -66,9 +66,9 @@ describe("collectSubagentJobsFromExploreItems", () => {
     const jobs = collectSubagentJobsFromExploreItems([
       {
         type: "tool_call",
-        toolName: "intent_send",
+        toolName: "subagent_send",
         toolCallId: "c1",
-        content: JSON.stringify({ target: "subagent:reviewer", action: "review" }),
+        content: JSON.stringify({ target: "reviewer", action: "review" }),
       },
       {
         type: "tool_result",

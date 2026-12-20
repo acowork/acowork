@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 
 /// Tools whose operation is required for the Chat ↔ Execution session
 /// architecture to function. Disabling them via the user-facing toggle
-/// would silently break `chat_history_read` (context retrieval) or
-/// `intent_send` (agent-to-agent communication). They are always included
-/// in the dispatch list regardless of the persisted `enabled` flag.
+/// would silently break `chat_history_read` (context retrieval),
+/// `intent_send` (Gateway agent-to-agent), or `subagent_send` (ADR-135
+/// in-process specialists). They are always included in the dispatch list
+/// regardless of the persisted `enabled` flag.
 ///
 /// See [`AgentCore::rebuild_all_tools`] which consumes this list.
 pub const PROTECTED_TOOL_NAMES: &[&str] =
-    &["chat_history_read", "intent_send"];
+    &["chat_history_read", "intent_send", "subagent_send"];
 
 /// Returns `true` when `name` must always be enabled (cannot be turned off
 /// by the user or a manifest omission).

@@ -9,22 +9,33 @@ import {
   selectActiveCapsule,
   selectCapsulesForParent,
   shouldStopInFlightPoll,
+  subagentDisplayLabel,
   subagentStatusLabel,
   useSubagentCapsuleStore,
   IN_FLIGHT_POLL_MAX_ATTEMPTS,
 } from "./subagentCapsuleStore";
 
 describe("parseSubagentTargetFromCall", () => {
-  it("extracts name from subagent: target", () => {
+  it("extracts name from legacy subagent: target", () => {
     expect(
       parseSubagentTargetFromCall(JSON.stringify({ target: "subagent:researcher", action: "go" })),
     ).toBe("researcher");
   });
 
-  it("returns null for gateway instance targets", () => {
+  it("extracts bare name from subagent_send", () => {
+    expect(
+      parseSubagentTargetFromCall(
+        JSON.stringify({ target: "reviewer", action: "review" }),
+        "subagent_send",
+      ),
+    ).toBe("reviewer");
+  });
+
+  it("returns null for gateway instance targets on intent_send", () => {
     expect(
       parseSubagentTargetFromCall(
         JSON.stringify({ target: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d" }),
+        "intent_send",
       ),
     ).toBeNull();
   });
@@ -44,6 +55,17 @@ describe("parseInProcessSubagentResult", () => {
   });
 
   it("parses reply-first footer format (Done channel)", () => {
+    const raw =
+      "Theme verified on desktop.\n\n---\nSubagent 'researcher' (delivery: in-process, session_id: abc-123, conversation_id: conv-1).";
+    expect(parseInProcessSubagentResult(raw)).toEqual({
+      name: "researcher",
+      sessionId: "abc-123",
+      conversationId: "conv-1",
+      reply: "Theme verified on desktop.",
+    });
+  });
+
+  it("still parses legacy footers that urged conversation_id reuse", () => {
     const raw =
       'Theme verified on desktop.\n\n---\nSubagent \'researcher\' (delivery: in-process, session_id: abc-123, conversation_id: conv-1). For a follow-up in the same conversation pass conversation_id: "conv-1".';
     expect(parseInProcessSubagentResult(raw)).toEqual({
@@ -254,10 +276,48 @@ describe("openCapsule activate option", () => {
       childSessionId: "child-2",
       liveStatus: "waiting_approval",
     });
-    // Re-opening the stale name clears the record; nothing lingers to hide a
-    // third child later.
+    // Opening a different child must NOT clear the dismissal of child-1.
     expect(isCapsuleDismissed("agent-1", "parent-1", "explorer", "child-1")).toBe(
-      false,
+      true,
+    );
+  });
+
+  it("keeps two same-name capsules as distinct instances", () => {
+    useSubagentCapsuleStore.setState({ agents: {} });
+    const store = useSubagentCapsuleStore.getState();
+    store.openCapsule(
+      "agent-1",
+      {
+        name: "reviewer",
+        childSessionId: "sid-a",
+        summary: "first",
+        parentSessionId: "parent-1",
+        liveStatus: "idle",
+      },
+      { activate: false, notify: false },
+    );
+    store.openCapsule(
+      "agent-1",
+      {
+        name: "reviewer",
+        childSessionId: "sid-b",
+        summary: "second",
+        parentSessionId: "parent-1",
+        liveStatus: "idle",
+      },
+      { activate: false, notify: false },
+    );
+    const capsules = selectCapsulesForParent("agent-1", "parent-1");
+    expect(capsules).toHaveLength(2);
+    expect(capsules.map((c) => c.childSessionId).sort()).toEqual([
+      "sid-a",
+      "sid-b",
+    ]);
+    expect(subagentDisplayLabel("reviewer", "sid-a", capsules)).toBe(
+      "reviewer-01",
+    );
+    expect(subagentDisplayLabel("reviewer", "sid-b", capsules)).toBe(
+      "reviewer-02",
     );
   });
 
@@ -346,7 +406,7 @@ describe("openCapsule activate option", () => {
       ).toHaveLength(0);
       expect(selectCapsulesForParent("agent-1", "parent-sid")).toHaveLength(1);
       // Once the child settles, clearParent releases the pin it holds.
-      store.patchCapsule("agent-1", "parent-sid", "explorer", {
+      store.patchCapsule("agent-1", "parent-sid", "explorer", "child-hist", {
         liveStatus: "idle",
       });
       store.clearParent("agent-1", "parent-sid");
@@ -452,14 +512,16 @@ describe("clearParent", () => {
 });
 
 describe("parseCapsuleKey", () => {
-  it("splits on the LAST :: so a parent session id may contain one", () => {
-    expect(parseCapsuleKey("parent-1::explorer")).toEqual({
+  it("splits parent::name::childSessionId (parent may contain ::)", () => {
+    expect(parseCapsuleKey("parent-1::explorer::sid-9")).toEqual({
       parentSessionId: "parent-1",
       name: "explorer",
+      childSessionId: "sid-9",
     });
-    expect(parseCapsuleKey("a::b::explorer")).toEqual({
+    expect(parseCapsuleKey("a::b::explorer::sid-9")).toEqual({
       parentSessionId: "a::b",
       name: "explorer",
+      childSessionId: "sid-9",
     });
   });
 
@@ -467,8 +529,50 @@ describe("parseCapsuleKey", () => {
     expect(parseCapsuleKey(null)).toBeNull();
     expect(parseCapsuleKey("")).toBeNull();
     expect(parseCapsuleKey("no-separator")).toBeNull();
-    expect(parseCapsuleKey("::explorer")).toBeNull();
+    expect(parseCapsuleKey("parent-1::explorer")).toBeNull();
+    expect(parseCapsuleKey("::explorer::sid")).toBeNull();
     expect(parseCapsuleKey("parent-1::")).toBeNull();
+  });
+});
+
+describe("discoverCapsulesFromMessages multi-instance", () => {
+  it("keeps every child session under the same specialist name", () => {
+    const capsules = discoverCapsulesFromMessages("parent-1", [
+      {
+        type: "tool_call",
+        toolName: "subagent_send",
+        toolCallId: "c1",
+        content: JSON.stringify({ target: "reviewer", action: "r1" }),
+      },
+      {
+        type: "tool_result",
+        toolCallId: "c1",
+        toolStatus: "success",
+        content:
+          "Subagent 'reviewer' (delivery: in-process, session_id: sid-1)\n\none",
+      },
+      {
+        type: "tool_call",
+        toolName: "subagent_send",
+        toolCallId: "c2",
+        content: JSON.stringify({ target: "reviewer", action: "r2" }),
+      },
+      {
+        type: "tool_result",
+        toolCallId: "c2",
+        toolStatus: "error",
+        content:
+          "subagent 'reviewer' failed (session_id: sid-2): timeout",
+      },
+    ]);
+    expect(capsules).toHaveLength(2);
+    expect(capsules.map((c) => c.childSessionId).sort()).toEqual([
+      "sid-1",
+      "sid-2",
+    ]);
+    expect(capsules.find((c) => c.childSessionId === "sid-2")?.liveStatus).toBe(
+      "failed",
+    );
   });
 });
 
@@ -509,9 +613,9 @@ describe("discoverCapsulesFromMessages", () => {
     const capsules = discoverCapsulesFromMessages("parent-1", [
       {
         type: "tool_call",
-        toolName: "intent_send",
+        toolName: "subagent_send",
         toolCallId: "c1",
-        content: JSON.stringify({ target: "subagent:reviewer", action: "review" }),
+        content: JSON.stringify({ target: "reviewer", action: "review" }),
       },
       {
         type: "tool_result",
@@ -546,7 +650,7 @@ describe("discoverCapsulesFromMessages", () => {
         exploreStub: {
           start: 1,
           end: 10,
-          tools: ["intent_send", "file_read"],
+          tools: ["subagent_send", "file_read"],
           facts: [
             {
               subagent_name: "reviewer",

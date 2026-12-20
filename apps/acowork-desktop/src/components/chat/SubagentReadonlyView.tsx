@@ -6,16 +6,18 @@
  * No composer, no approval write path (U3/U4).
  */
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  fetchSubagentExploreDetail,
   fetchSubagentMessages,
   parseCapsuleKey,
   useSubagentCapsuleStore,
   type SubagentCapsule,
+  type SubagentExploreDetailState,
 } from "../../stores/subagentCapsuleStore";
 import { useChatStore, convertConversationEntry } from "../../stores/chatStore";
 import { useAgentStore } from "../../stores/agentStore";
-import type { ChatMessage, ConversationEntry } from "../../lib/types";
+import type { ChatMessage, ConversationEntry, ExploreStubMeta } from "../../lib/types";
 import { foldMessages, type MessageBlock } from "./messageFolder";
 import { MessageBubble } from "./MessageBubble";
 import { ExploreBlock } from "./ExploreBlock";
@@ -59,30 +61,71 @@ const ReadonlyBlock = memo(function ReadonlyBlock({
   agentId,
   agentName,
   childSessionId,
+  exploreDetails,
+  onFetchExploreDetail,
 }: {
   block: MessageBlock;
   showAvatar: boolean;
   agentId: string;
   agentName: string;
   childSessionId: string;
+  exploreDetails: Record<string, SubagentExploreDetailState>;
+  onFetchExploreDetail: (stubId: string, stub: ExploreStubMeta) => void;
 }) {
   const agent = useAgentStore((s) => s.agents[agentId]?.meta);
 
-  if (block.type === "explore_group" || block.type === "explore_stub") {
-    return (
-      <div className={CHAT_INDENT_CSS}>
-        <ExploreBlock
-          items={block.items}
-          isStreaming={false}
-          settled={!block.open}
-          currentSessionId={childSessionId}
-          stub={
-            block.type === "explore_stub"
-              ? block.items[0]?.exploreStub
-              : undefined
-          }
-        />
+  // Match VirtualMessageList: avatar is a header ABOVE the turn, not a
+  // side column. MessageBubble applies CHAT_INDENT itself; ExploreBlock is
+  // wrapped with style marginLeft. The old flex avatar / w-7 spacer path
+  // stacked on MessageBubble's indent and left consecutive agent bubbles
+  // drifting right of the explore chips.
+  const avatarHeader = showAvatar ? (
+    <div className="mb-2 mt-1 flex items-center gap-2">
+      <AgentAvatar
+        agentId={agentId}
+        displayName={agentName}
+        avatarUrl={agent?.avatar ?? null}
+        builtinAvatarId={agent?.builtin_avatar}
+        version={agent?.version}
+        size={AVATAR_CSS}
+        className="shrink-0"
+      />
+      <div className="flex flex-col">
+        <span className="text-xs font-medium text-text-tertiary">{agentName}</span>
+        {agent?.role ? (
+          <span className="text-10 leading-tight text-text-tertiary">
+            {agent.role}
+          </span>
+        ) : null}
       </div>
+    </div>
+  ) : null;
+
+  if (block.type === "explore_group" || block.type === "explore_stub") {
+    // foldMessages always emits explore_group with `block.stub` / `block.stubId`
+    // for groups=stub pages — never type === "explore_stub". Mirror VML.
+    const stub = block.stub ?? block.items[0]?.exploreStub;
+    const stubId = block.stubId;
+    return (
+      <>
+        {avatarHeader}
+        <div style={{ marginLeft: CHAT_INDENT_CSS }}>
+          <ExploreBlock
+            items={block.items}
+            isStreaming={false}
+            settled={!block.open}
+            currentSessionId={childSessionId}
+            stub={stub}
+            details={stubId ? exploreDetails[stubId]?.rows : undefined}
+            detailError={stubId ? exploreDetails[stubId]?.error : undefined}
+            onFetchDetail={
+              stubId && stub
+                ? () => onFetchExploreDetail(stubId, stub)
+                : undefined
+            }
+          />
+        </div>
+      </>
     );
   }
 
@@ -109,32 +152,17 @@ const ReadonlyBlock = memo(function ReadonlyBlock({
   if (!message) return null;
 
   return (
-    <div className="flex gap-2">
-      {showAvatar ? (
-        <div className={AVATAR_CSS}>
-          <AgentAvatar
-            agentId={agentId}
-            displayName={agentName}
-            avatarUrl={agent?.avatar ?? null}
-            builtinAvatarId={agent?.builtin_avatar}
-            version={agent?.version}
-            size={28}
-          />
-        </div>
-      ) : message.type === "user" || message.type === "assistant" ? (
-        <div className="w-7 shrink-0" />
-      ) : null}
-      <div className={`min-w-0 flex-1 ${CHAT_INDENT_CSS}`}>
-        <MessageBubble
-          message={message}
-          currentSessionId={childSessionId}
-          speakerKind="agent"
-          senderAgentId={agentId}
-          senderAgentVersion={agent?.version ?? null}
-          liveUserName={agentName}
-        />
-      </div>
-    </div>
+    <>
+      {avatarHeader}
+      <MessageBubble
+        message={message}
+        currentSessionId={childSessionId}
+        speakerKind="agent"
+        senderAgentId={agentId}
+        senderAgentVersion={agent?.version ?? null}
+        liveUserName={agentName}
+      />
+    </>
   );
 });
 
@@ -151,18 +179,29 @@ export function SubagentReadonlyView({ agentId }: Props) {
     const parsed = parseCapsuleKey(activeKey);
     if (!parsed || parsed.parentSessionId !== parentSessionId) return null;
     return (
-      (byParent[parentSessionId] ?? []).find((c) => c.name === parsed.name) ??
-      null
+      (byParent[parentSessionId] ?? []).find(
+        (c) =>
+          c.name === parsed.name &&
+          c.childSessionId === parsed.childSessionId,
+      ) ?? null
     );
   })();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [exploreDetails, setExploreDetails] = useState<
+    Record<string, SubagentExploreDetailState>
+  >({});
 
   const live =
     capsule?.liveStatus === "running" ||
     capsule?.liveStatus === "waiting_approval";
+
+  // Reset detail cache when switching child instances.
+  useEffect(() => {
+    setExploreDetails({});
+  }, [capsule?.name, capsule?.childSessionId]);
 
   // Load once on open; while the child turn is live, keep polling so the
   // readonly view tracks execution the way a normal session does (no MQTT
@@ -221,6 +260,37 @@ export function SubagentReadonlyView({ agentId }: Props) {
     };
   }, [agentId, capsule?.name, capsule?.childSessionId, live]);
 
+  const onFetchExploreDetail = useCallback(
+    (stubId: string, stub: ExploreStubMeta) => {
+      if (!capsule) return;
+      const cached = exploreDetails[stubId];
+      if (cached?.rows) return;
+      void fetchSubagentExploreDetail(
+        agentId,
+        capsule.name,
+        capsule.childSessionId,
+        stubId,
+        stub,
+      ).then((entries) => {
+        if (!entries) {
+          setExploreDetails((prev) => ({
+            ...prev,
+            [stubId]: { error: true },
+          }));
+          return;
+        }
+        const rows = entries
+          .map((e) => convertConversationEntry(e, agentId))
+          .filter((m): m is ChatMessage => m !== null && m.type !== "explore_stub");
+        setExploreDetails((prev) => ({
+          ...prev,
+          [stubId]: { rows },
+        }));
+      });
+    },
+    [agentId, capsule, exploreDetails],
+  );
+
   const blocks = useMemo(() => foldMessages(messages), [messages]);
   // Avatar visibility is a per-row boolean derived from the whole block list:
   // passing the list itself as a row prop would re-render every row on each
@@ -266,6 +336,8 @@ export function SubagentReadonlyView({ agentId }: Props) {
                 agentId={agentId}
                 agentName={agentName}
                 childSessionId={capsule.childSessionId}
+                exploreDetails={exploreDetails}
+                onFetchExploreDetail={onFetchExploreDetail}
               />
             )}
           />

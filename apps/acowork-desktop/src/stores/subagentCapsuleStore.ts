@@ -8,7 +8,12 @@
 
 import { create } from "zustand";
 import { getGatewayUrl } from "../lib/config";
-import type { ContextUsageInfo, SessionStatus } from "../lib/types";
+import type {
+  ChatMessage,
+  ContextUsageInfo,
+  ConversationEntry,
+  SessionStatus,
+} from "../lib/types";
 
 /** ADR-135 D12 U1 / U8 — session_state vocabulary on the light bubble / capsule. */
 export type SubagentLiveStatus =
@@ -59,7 +64,7 @@ export type SubagentSessionStatusResponse = {
 type AgentCapsuleState = {
   /** Capsules opened under each parent exec session id. */
   byParent: Record<string, SubagentCapsule[]>;
-  /** Active capsule key `${parentSessionId}::${name}`, or null = parent view. */
+  /** Active capsule key `${parent}::${name}::${childSessionId}`, or null. */
   activeKey: string | null;
   /**
    * Capsules the user closed under a parent, keyed by name AND child session
@@ -97,11 +102,12 @@ type SubagentCapsuleStore = {
   ) => void;
   setActive: (agentId: string, key: string | null) => void;
   clearParent: (agentId: string, parentSessionId: string) => void;
-  /** ADR-135 U8: update live status / attention on an open capsule. */
+  /** ADR-135 U8: update live status / attention on an open capsule instance. */
   patchCapsule: (
     agentId: string,
     parentSessionId: string,
     name: string,
+    childSessionId: string,
     patch: Partial<Pick<SubagentCapsule, "liveStatus" | "summary">>,
   ) => void;
 };
@@ -115,27 +121,76 @@ const EMPTY: AgentCapsuleState = {
 const EMPTY_CAPSULE_LIST: SubagentCapsule[] = [];
 const EMPTY_DISMISSED_LIST: DismissedCapsule[] = [];
 
-function capsuleKey(parentSessionId: string, name: string): string {
-  return `${parentSessionId}::${name}`;
+/** Capsule identity under a parent: type name + child session (not type alone). */
+export function capsuleKey(
+  parentSessionId: string,
+  name: string,
+  childSessionId: string,
+): string {
+  return `${parentSessionId}::${name}::${childSessionId}`;
 }
 
 /**
- * Split the capsule active key `${parentSessionId}::${name}` — the ONE parser
- * for that string (store selectors, RightPanel, readonly view).
+ * Split `${parentSessionId}::${name}::${childSessionId}`.
  *
- * `lastIndexOf`, not `indexOf`: a parent session id may itself contain `::`,
- * a specialist name never does. Returns null for a malformed key.
+ * Two `lastIndexOf("::")` passes: parent ids may contain `::`; specialist
+ * names and session ids never do. Returns null for a malformed key.
  */
 export function parseCapsuleKey(
   key: string | null | undefined,
-): { parentSessionId: string; name: string } | null {
+): { parentSessionId: string; name: string; childSessionId: string } | null {
   if (!key) return null;
-  const sep = key.lastIndexOf("::");
-  if (sep <= 0) return null;
-  const parentSessionId = key.slice(0, sep);
-  const name = key.slice(sep + 2);
-  if (!parentSessionId || !name) return null;
-  return { parentSessionId, name };
+  const last = key.lastIndexOf("::");
+  if (last <= 0) return null;
+  const childSessionId = key.slice(last + 2);
+  const rest = key.slice(0, last);
+  const mid = rest.lastIndexOf("::");
+  if (mid <= 0) return null;
+  const parentSessionId = rest.slice(0, mid);
+  const name = rest.slice(mid + 2);
+  if (!parentSessionId || !name || !childSessionId) return null;
+  return { parentSessionId, name, childSessionId };
+}
+
+/**
+ * Display label `{name}-{NN}` within one parent exec session, chronological
+ * by `childSessionId` (session ids are time-prefixed). Addressing stays
+ * `subagent:<name>` — this is UI only (ADR-135 D3).
+ */
+export function subagentDisplayLabel(
+  name: string,
+  childSessionId: string,
+  siblings: ReadonlyArray<{ name: string; childSessionId: string }>,
+): string {
+  const ids = siblings
+    .filter((s) => s.name === name)
+    .map((s) => s.childSessionId);
+  if (!ids.includes(childSessionId)) ids.push(childSessionId);
+  ids.sort();
+  const idx = ids.indexOf(childSessionId);
+  return `${name}-${String(Math.max(idx, 0) + 1).padStart(2, "0")}`;
+}
+
+/** Whether any capsule of this specialist type currently holds a Runtime pin. */
+function typeHasPinnedCapsule(
+  agent: AgentCapsuleState,
+  name: string,
+  except?: { parentSessionId: string; childSessionId: string },
+): boolean {
+  for (const [parentId, list] of Object.entries(agent.byParent)) {
+    for (const c of list) {
+      if (c.name !== name || !c.pinned) continue;
+      if (
+        except &&
+        except.parentSessionId === parentId &&
+        except.childSessionId === c.childSessionId
+      ) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 export type ParsedInProcessSubagent = {
@@ -146,7 +201,20 @@ export type ParsedInProcessSubagent = {
   failed?: boolean;
 };
 
-/** Parse ADR-135 in-process intent_send tool result / error text. */
+/** True for the in-process specialist tool (plus legacy Gateway-mixed name). */
+export function isSubagentDispatchTool(toolName: string | undefined): boolean {
+  return toolName === "subagent_send" || toolName === "intent_send";
+}
+
+/**
+ * Human-facing tool label: backend may emit `subagent_send`, but the chat UI
+ * keeps showing `intent_send` (ADR-135 split — one name for users).
+ */
+export function subagentToolDisplayName(toolName: string): string {
+  return toolName === "subagent_send" ? "intent_send" : toolName;
+}
+
+/** Parse ADR-135 in-process specialist tool result / error text. */
 export function parseInProcessSubagentResult(
   content: string,
 ): ParsedInProcessSubagent | null {
@@ -235,11 +303,26 @@ export function resolveInProcessSubagentRef(
   };
 }
 
-/** `intent_send` call JSON → specialist name when `target` is `subagent:<name>`. */
-export function parseSubagentTargetFromCall(content: string): string | null {
+/**
+ * Specialist name from a dispatch tool_call JSON.
+ *
+ * - `subagent_send`: bare name (tolerates leftover `subagent:` prefix)
+ * - legacy `intent_send` / omitted tool name: only when `target` is `subagent:<name>`
+ */
+export function parseSubagentTargetFromCall(
+  content: string,
+  toolName?: string,
+): string | null {
   try {
     const params = JSON.parse(content || "{}") as { target?: unknown };
     const target = typeof params.target === "string" ? params.target.trim() : "";
+    if (!target) return null;
+    if (toolName === "subagent_send") {
+      const bare = target.startsWith("subagent:")
+        ? target.slice("subagent:".length).trim()
+        : target;
+      return bare || null;
+    }
     if (!target.startsWith("subagent:")) return null;
     const name = target.slice("subagent:".length).trim();
     return name || null;
@@ -390,11 +473,15 @@ export async function fetchSubagentMessages(
   try {
     // Oldest-first + stub collapse: a long specialist turn has hundreds of
     // raw tool rows; from_tail alone clipped the opening intent/user row so
-    // the capsule view started mid-explore. Stub projection keeps the whole
-    // turn (intent + explore chip + final reply) in one page.
+    // the capsule view started mid-explore. Stub projection keeps the turn
+    // (intent + explore chip + final reply) compact on the wire — but the
+    // window is still counted in RAW entries, so a reused multi-turn child
+    // (conversation_id follow-ups) easily exceeds 100/200 and the final
+    // assistant was getting clipped. Ask for a large raw span; the Runtime
+    // subagent route allows up to 5000.
     const q = new URLSearchParams({
       from_tail: "false",
-      limit: "100",
+      limit: "5000",
       groups: "stub",
     });
     const res = await fetch(
@@ -428,6 +515,70 @@ export async function fetchSubagentSessionStatus(
   }
 }
 
+/** Same ceiling as chatStore.fetchExploreDetail — walk wide stubs in slices. */
+const SUBAGENT_EXPLORE_DETAIL_SLICE = 500;
+
+export type SubagentExploreDetailState = {
+  rows?: ChatMessage[];
+  error?: boolean;
+};
+
+const subagentExploreDetailInflight = new Map<
+  string,
+  Promise<ConversationEntry[] | null>
+>();
+
+/**
+ * Lazy detail read for one explore stub in a child transcript.
+ * Returns raw conversation entries; the caller converts through
+ * `convertConversationEntry` (child sessions are not in chatStore).
+ */
+export async function fetchSubagentExploreDetail(
+  agentId: string,
+  name: string,
+  sessionId: string,
+  stubId: string,
+  meta: { start: number; end: number },
+): Promise<ConversationEntry[] | null> {
+  if (meta.end <= meta.start) return null;
+  const inflightKey = `${agentId}/${name}/${sessionId}/${stubId}`;
+  const existing = subagentExploreDetailInflight.get(inflightKey);
+  if (existing) return existing;
+
+  const promise = (async (): Promise<ConversationEntry[] | null> => {
+    try {
+      const rows: ConversationEntry[] = [];
+      for (
+        let start = meta.start;
+        start < meta.end;
+        start += SUBAGENT_EXPLORE_DETAIL_SLICE
+      ) {
+        const end = Math.min(meta.end, start + SUBAGENT_EXPLORE_DETAIL_SLICE);
+        const params = new URLSearchParams({
+          start: String(start),
+          end: String(end),
+        });
+        const res = await fetch(
+          `${getGatewayUrl()}/api/agents/${agentId}/subagents/${encodeURIComponent(name)}/sessions/${encodeURIComponent(sessionId)}/messages/detail?${params}`,
+        );
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          messages?: ConversationEntry[];
+        };
+        rows.push(...(data.messages ?? []));
+      }
+      return rows;
+    } catch {
+      return null;
+    } finally {
+      subagentExploreDetailInflight.delete(inflightKey);
+    }
+  })();
+
+  subagentExploreDetailInflight.set(inflightKey, promise);
+  return promise;
+}
+
 /** Resolve the active capsule for an agent, if any. */
 export function selectActiveCapsule(
   agentId: string | null | undefined,
@@ -438,7 +589,8 @@ export function selectActiveCapsule(
   if (!agent || !parsed) return null;
   return (
     (agent.byParent[parsed.parentSessionId] ?? EMPTY_CAPSULE_LIST).find(
-      (c) => c.name === parsed.name,
+      (c) =>
+        c.name === parsed.name && c.childSessionId === parsed.childSessionId,
     ) ?? null
   );
 }
@@ -451,32 +603,48 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
     const shouldNotify = opts?.notify !== false;
     const agent = get().agents[agentId] ?? EMPTY;
     const list = agent.byParent[capsule.parentSessionId] ?? EMPTY_CAPSULE_LIST;
-    const key = capsuleKey(capsule.parentSessionId, capsule.name);
-    const existing = list.find((c) => c.name === capsule.name);
+    const key = capsuleKey(
+      capsule.parentSessionId,
+      capsule.name,
+      capsule.childSessionId,
+    );
+    const existing = list.find(
+      (c) =>
+        c.name === capsule.name &&
+        c.childSessionId === capsule.childSessionId,
+    );
     const prevDismissed =
       agent.dismissedByParent[capsule.parentSessionId] ?? EMPTY_DISMISSED_LIST;
-    // Any dismissal recorded for this NAME is cleared by this call: the exact
-    // child (the user changed their mind) or a stale record belonging to an
-    // earlier child with the same specialist name. Same array when there is
-    // nothing to drop, so subscribers keep their identity.
-    const dismissed = prevDismissed.some((d) => d.name === capsule.name)
-      ? prevDismissed.filter((d) => d.name !== capsule.name)
+    // Clear dismissal only for THIS child instance — a sibling under the same
+    // specialist name stays dismissed until the user opens it again.
+    const dismissed = prevDismissed.some(
+      (d) =>
+        d.name === capsule.name &&
+        d.childSessionId === capsule.childSessionId,
+    )
+      ? prevDismissed.filter(
+          (d) =>
+            !(
+              d.name === capsule.name &&
+              d.childSessionId === capsule.childSessionId
+            ),
+        )
       : prevDismissed;
     const wasDismissed = dismissed !== prevDismissed;
-    // D13: Runtime capsule_refs increment on each POST /capsule/open — pin
-    // once per named capsule (name-keyed on the Runtime side), so a re-open or
-    // a replace must not leak refs; a capsule hydrated from history never took
-    // one and still needs it when the live path arrives.
-    const pinned = existing?.pinned === true;
-    const willPin = shouldNotify && !pinned;
-    const nextCapsule: SubagentCapsule = pinned || willPin
-      ? { ...capsule, pinned: true }
-      : capsule;
+    // D13: Runtime capsule_refs is per specialist TYPE. Pin once for the type
+    // across all instances; a history-hydrated instance never took a pin and
+    // still needs one when the live path arrives for that type.
+    const alreadyPinnedType = typeHasPinnedCapsule(agent, capsule.name);
+    const instancePinned = existing?.pinned === true;
+    const willPin = shouldNotify && !alreadyPinnedType && !instancePinned;
+    const nextCapsule: SubagentCapsule =
+      instancePinned || willPin || (shouldNotify && alreadyPinnedType)
+        ? { ...capsule, pinned: true }
+        : capsule;
 
     // Idempotent: same pin + same fields + no activate/dismiss change → no-op.
     if (
       existing &&
-      existing.childSessionId === nextCapsule.childSessionId &&
       existing.summary === nextCapsule.summary &&
       existing.liveStatus === nextCapsule.liveStatus &&
       existing.pinned === nextCapsule.pinned &&
@@ -486,7 +654,13 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
       return;
     }
 
-    const without = list.filter((c) => c.name !== capsule.name);
+    const without = list.filter(
+      (c) =>
+        !(
+          c.name === capsule.name &&
+          c.childSessionId === capsule.childSessionId
+        ),
+    );
     const nextList = [...without, nextCapsule];
     set({
       agents: {
@@ -496,8 +670,6 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
             ...agent.byParent,
             [capsule.parentSessionId]: nextList,
           },
-          // Only rebuild the dismissal map when this write actually cleared
-          // something (identity-preserving store update).
           dismissedByParent: wasDismissed
             ? { ...agent.dismissedByParent, [capsule.parentSessionId]: dismissed }
             : agent.dismissedByParent,
@@ -513,37 +685,51 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
   closeCapsule: (agentId, parentSessionId, name, childSessionId) => {
     const agent = get().agents[agentId] ?? EMPTY;
     const current = agent.byParent[parentSessionId] ?? EMPTY_CAPSULE_LIST;
-    const closing = current.find((c) => c.name === name);
+    const closing = childSessionId
+      ? current.find(
+          (c) => c.name === name && c.childSessionId === childSessionId,
+        )
+      : current.find((c) => c.name === name);
     const child = childSessionId ?? closing?.childSessionId ?? "";
-    const list = current.filter((c) => c.name !== name);
-    const key = capsuleKey(parentSessionId, name);
+    if (!closing || !child) return;
+    const list = current.filter(
+      (c) => !(c.name === name && c.childSessionId === child),
+    );
+    const key = capsuleKey(parentSessionId, name, child);
     const activeKey = agent.activeKey === key ? null : agent.activeKey;
     const prevDismissed =
       agent.dismissedByParent[parentSessionId] ?? EMPTY_DISMISSED_LIST;
-    // One dismissal per name: a stale record from an earlier child is
-    // replaced, never stacked behind.
     const dismissed = [
-      ...prevDismissed.filter((d) => d.name !== name),
+      ...prevDismissed.filter(
+        (d) => !(d.name === name && d.childSessionId === child),
+      ),
       { name, childSessionId: child },
     ];
+    const nextAgent: AgentCapsuleState = {
+      byParent: {
+        ...agent.byParent,
+        [parentSessionId]: list,
+      },
+      dismissedByParent: {
+        ...agent.dismissedByParent,
+        [parentSessionId]: dismissed,
+      },
+      activeKey,
+    };
     set({
       agents: {
         ...get().agents,
-        [agentId]: {
-          byParent: {
-            ...agent.byParent,
-            [parentSessionId]: list,
-          },
-          dismissedByParent: {
-            ...agent.dismissedByParent,
-            [parentSessionId]: dismissed,
-          },
-          activeKey,
-        },
+        [agentId]: nextAgent,
       },
     });
-    // Only a capsule that actually took a pin releases one.
-    if (closing?.pinned) {
+    // Release the type pin only when no other instance of this type still holds one.
+    if (
+      closing.pinned &&
+      !typeHasPinnedCapsule(nextAgent, name, {
+        parentSessionId,
+        childSessionId: child,
+      })
+    ) {
       void notifyCapsule(agentId, name, "close");
     }
   },
@@ -570,10 +756,14 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
     // re-hydrates them on return and the in-flight poll re-arms its budget.
     const live = dropped.filter((c) => isLiveSubagentStatus(c.liveStatus));
     const idle = dropped.filter((c) => !isLiveSubagentStatus(c.liveStatus));
-    // Release the pins of the idle capsules: they are gone from the bar, so
-    // nobody can close them by hand (ADR-135 D13 reclaim).
+    // Release type pins for idle capsules only when no live sibling of the
+    // same specialist type remains (Runtime capsule_refs is per type).
+    const liveNames = new Set(live.map((c) => c.name));
+    const releasedTypes = new Set<string>();
     for (const c of idle) {
-      if (c.pinned) void notifyCapsule(agentId, c.name, "close");
+      if (!c.pinned || liveNames.has(c.name) || releasedTypes.has(c.name)) continue;
+      releasedTypes.add(c.name);
+      void notifyCapsule(agentId, c.name, "close");
     }
     const parsed = parseCapsuleKey(agent.activeKey);
     const clearsActive = parsed?.parentSessionId === parentSessionId;
@@ -614,12 +804,12 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
     });
   },
 
-  patchCapsule: (agentId, parentSessionId, name, patch) => {
+  patchCapsule: (agentId, parentSessionId, name, childSessionId, patch) => {
     const agent = get().agents[agentId] ?? EMPTY;
     const list = agent.byParent[parentSessionId] ?? EMPTY_CAPSULE_LIST;
     let changed = false;
     const nextList = list.map((c) => {
-      if (c.name !== name) return c;
+      if (c.name !== name || c.childSessionId !== childSessionId) return c;
       const next = { ...c, ...patch };
       if (
         next.liveStatus === c.liveStatus &&
@@ -703,7 +893,7 @@ export function capsulesFromStubFacts(
   facts: Record<string, unknown>[] | undefined,
 ): SubagentCapsule[] {
   if (!facts?.length) return [];
-  const byName = new Map<string, SubagentCapsule>();
+  const bySession = new Map<string, SubagentCapsule>();
   for (const fact of facts) {
     const name =
       typeof fact.subagent_name === "string" ? fact.subagent_name.trim() : "";
@@ -713,7 +903,7 @@ export function capsulesFromStubFacts(
         : "";
     if (!name || !sessionId) continue;
     if (fact.delivery !== undefined && fact.delivery !== "in-process") continue;
-    byName.set(name, {
+    bySession.set(sessionId, {
       name,
       childSessionId: sessionId,
       summary: "",
@@ -721,12 +911,12 @@ export function capsulesFromStubFacts(
       liveStatus: fact.failed === true ? "failed" : "idle",
     });
   }
-  return [...byName.values()];
+  return [...bySession.values()];
 }
 
 /**
  * ADR-135 parent-scoped index: walk the parent transcript for resolved
- * `intent_send(subagent:…)` turns and build capsule stubs (latest wins per name).
+ * `intent_send(subagent:…)` turns and build one capsule per child session.
  *
  * Covers live/raw `tool_call`+`tool_result` pairs AND history `explore_stub`
  * facts (groups=stub pages do not expand tool rows into `messages[]`).
@@ -749,23 +939,23 @@ export function discoverCapsulesFromMessages(
     }
   }
 
-  const byName = new Map<string, SubagentCapsule>();
+  const bySession = new Map<string, SubagentCapsule>();
   for (const m of messages) {
     if (m.type === "explore_stub" && m.exploreStub?.facts) {
       for (const c of capsulesFromStubFacts(parentSessionId, m.exploreStub.facts)) {
-        byName.set(c.name, c);
+        bySession.set(c.childSessionId, c);
       }
       continue;
     }
-    if (m.type !== "tool_call" || m.toolName !== "intent_send") continue;
-    const fromCall = parseSubagentTargetFromCall(m.content ?? "");
+    if (m.type !== "tool_call" || !isSubagentDispatchTool(m.toolName)) continue;
+    const fromCall = parseSubagentTargetFromCall(m.content ?? "", m.toolName);
     if (!fromCall) continue;
     const result = m.toolCallId ? resultsByCallId.get(m.toolCallId) : undefined;
     if (!result) continue;
     const parsed = resolveInProcessSubagentRef(result.content, result.meta);
     if (!parsed?.sessionId) continue;
     const failed = result.toolStatus === "error" || !!parsed.failed;
-    byName.set(parsed.name, {
+    bySession.set(parsed.sessionId, {
       name: parsed.name,
       childSessionId: parsed.sessionId,
       summary: parsed.reply.trim(),
@@ -773,10 +963,10 @@ export function discoverCapsulesFromMessages(
       liveStatus: failed ? "failed" : "idle",
     });
   }
-  return [...byName.values()];
+  return [...bySession.values()];
 }
 
-/** Stubs that mention intent_send but lack subagent facts (pre-FACT_KEYS history). */
+/** Stubs that mention specialist dispatch but lack subagent facts (pre-FACT_KEYS history). */
 export function stubsNeedingSubagentDetail(
   messages: TranscriptMessage[],
 ): {
@@ -806,7 +996,7 @@ export function stubsNeedingSubagentDetail(
   for (const m of messages) {
     if (m.type !== "explore_stub" || !m.exploreStub) continue;
     const tools = m.exploreStub.tools ?? [];
-    if (!tools.includes("intent_send")) continue;
+    if (!tools.includes("subagent_send") && !tools.includes("intent_send")) continue;
     const hasSubagentFact = (m.exploreStub.facts ?? []).some(
       (f) =>
         typeof f.subagent_name === "string" &&
