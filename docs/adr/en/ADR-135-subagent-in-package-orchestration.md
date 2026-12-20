@@ -15,6 +15,8 @@
 - [ADR-044](./ADR-044-cancellation-token.md) (request-scoped `CancelHandle`; Stop cancels the current turn only)
 - Design 27 (Intent is a messaging mechanism, **not** a task state machine)
 
+**Supersedes (partly)**: D18 supersedes [ADR-099](./ADR-099-chat-session-llm-router.md)'s "seed on create only, never apply on reuse" rule, for **in-process subagent child sessions only**. A child session is driven by the parent's dispatches, so the parent exec session's workspace / model / provider / account / reasoning_effort is its normal input and is re-applied on every dispatch; the child-owned fields (`temperature` / `context_window` / `shell_approval_threshold`) are still seeded only while the child session has no override.
+
 ## 1. Problem
 
 A Bot that wants several specialisms has two options today, and neither is good:
@@ -48,8 +50,10 @@ But today's intent **transport** only goes through the Gateway: the target must 
 | D12 | Desktop runtime UX | A subagent execution session **does not** enter the primary Session tab; the parent exec transcript uses a **lightweight bubble** as the entry; opened child sessions appear on a **secondary capsule strip** bound to the current parent exec session; the child transcript is **read-only**; approval / question cards **pass through to the parent exec session**; the child turn lifecycle must complete (a reply or an explicit failed). Details in §2.1 |
 | D13 | Host reclaim | In-process Runtime policy: keep D5 lazy build; drop core/MCP after idle (default `host_idle_secs=300`), keep `{work_dir}` and on-disk sessions; default `max_live_hosts=3` (LRU). Closing a capsule ≠ killing the host. Details §2.2 |
 | D14 | Interrupt cascade | A parent-turn `UserStop` **cascades** to a running child turn (ADR-044 `CancelHandle`); child → parent never reverse-cascades; timeout shares the terminal shape with a different reason; Stop neither closes capsules nor kills the host. Details §2.3 |
-| D15 | Config subset / Setup | A child is a config subset of the primary: tools / MCP / skills / session+model (own `agent_config.json`) are configurable. **No** memory module or memory tools; Setup UI hides memory / permission / schedule / chat session router when a child is selected. Permissions stay parent∩child manifest, not edited on the child Setup surface |
+| D15 | Config subset / Setup | A child is a config subset of the primary: tools / MCP / skills / session+model (own `agent_config.json`) are configurable. **No** memory module or memory tools; **no** `chat_history_read` (child sessions are not Chat-bound and have no Gateway participant identity); Setup UI hides memory / permission / schedule / chat session router when a child is selected. Permissions stay parent∩child manifest, not edited on the child Setup surface |
 | D16 | self_evolve install | `self_evolve` may `install_subagent`: write `{parent work_dir}/subagents/<name>/` (definition, not under `workspace/`); refresh the registry so the instance overrides a same-named package definition. Same safety as skills (no path escape); never writes the package layer |
+| D17 | Token / usage accounting | **Bot-wide totals** = primary + all in-process subagent hosts (shared `agent_total_*` counters; `GET …/token-stats` merges each `{work_dir}/subagents/*/workspace/…/private.sqlite`). Parent **session** cumulatives stay parent-only. Child has **no** MQTT usage identity (D3); capsule Session Status reads `GET …/subagents/{name}/sessions/{sid}/status`. When a secondary capsule is active, Bot Setup **Session Status** shows that child session; **Agent Status** always shows the rolled-up bot totals |
+| D18 | Parent session workspace / model sync | Child `WorkspaceResolver` **merges** the parent's project workspace roots (keeps the child's own `__agent_home__` sandbox). On **every** in-process `intent_send(subagent:…)` dispatch, the child session re-applies the parent exec session's `workspace_id` / `model` / `provider` / `account` / `reasoning_effort`, and always mirrors shared `identity_context`. `temperature` / `context_window` / `shell_approval_threshold` are **seeded once** when the child session meta still has no override (child owns them afterward — Setup / agent_config must not be overwritten) |
 
 **D10 injection budget**: at most 20 capabilities per subagent; `description` truncated; over budget marks `truncated: true` (in the spirit of ADR-124's `find` limit) — five subagents must not blow up the system prompt.
 
@@ -61,7 +65,7 @@ Today's Session tab is fixed as: a **pinned Chat** + the **primary agent's execu
 |---|---|---|
 | U1 | Parent transcript bubble | One primary `subagent:` dispatch lands as a **standalone bubble** in the **parent exec session** transcript. The bubble is a lightweight entry — **not** a full Chat `ChatExecutionBlock` (no round folding / in-block continue / deliverables row). It shows only: the subagent name, a summary of the **latest assistant message**, and the child session's **live status** (ADR-049 `session_state`: running / waiting_approval / idle / failed, …) |
 | U2 | Click bubble | Opens that child exec session's read-only view and adds the child session to the secondary capsule strip of the current parent exec session (see U6) |
-| U3 | Child transcript read-only | The user **MUST NOT** insert a `user_message` into a child exec session: no composer, no in-block continue, no `can_write` write path. Scroll and copy are fine. Intervention happens only on the parent surface (U4) |
+| U3 | Child transcript read-only | The user **MUST NOT** insert a `user_message` into a child exec session: no composer, no in-block continue, no `can_write` write path. Scroll and copy are fine. Intervention happens only on the parent surface (U4). The read-only page's `display` projection: when an agent-origin intent row in the child log carries no `metadata.intent`, it is rebuilt from the first-line envelope **only** on that child transcript read path (`recover_envelope_display` on `get_messages_for_log`), and the envelope's `from` **MUST** be an instance UUID; the primary transcript read path never enables it, so historical agent↔agent / PM rows in main chat render unchanged |
 | U4 | Auth pass-through | Tool approvals / question cards on the child session are **not answered on the child surface**. Cards project onto the **parent exec session** (and, if the parent is bound to Chat, into the Chat block per ADR-106). The user approves / answers on the parent; the write uses the parent's initiator identity and is forwarded down into the child host. Shape matches "Chat → exec session" pass-through: the decision write path always sits on the **upper** exec surface that owns `answerable_by`; the child surface never becomes a write path |
 | U5 | Session tab | **Unchanged**: still Chat + primary exec sessions. A child exec session **MUST NOT** enter `openSessionIds` / the primary strip / the history dropdown |
 | U6 | Secondary capsule strip | A second row **below** `SessionTabBar`, shown only when the **active tab is a parent exec session** and that parent has opened child exec sessions. Capsules = opened child sessions under that parent: switchable, closable (closing a capsule closes the view, does not kill the host). **Bound to the current parent exec session**: switching to another primary exec tab rebinds (or hides) the strip; **MUST NOT** share one capsule strip across parent hosts |
@@ -127,9 +131,11 @@ User Stops the parent exec session's current turn
 13. A child turn **MUST** end with a terminal reply or an explicit failed; an in-process dispatch **MUST NOT** finish as "delivery confirmed only" (D12 U7 / D8).
 14. Host reclaim **MUST** follow D13 (in-process `host_idle_secs` / `max_live_hosts`); it **MUST NOT** depend on the retired Gateway `idle_timeout_secs`. Closing a capsule **MUST NOT** kill the host.
 15. A parent-turn `UserStop` **MUST** cascade to a running child turn; the child **MUST NOT** reverse-cascade Stop to the parent; compaction / Pause **MUST NOT** cascade (D14).
-16. A child host **MUST NOT** register memory tools or attach the memory panel; memory **MUST** belong only to the primary (D15).
+16. A child host **MUST NOT** register memory tools, attach the memory panel, or register `chat_history_read`; memory and Chat history **MUST** belong only to the primary (D15 / D12).
 17. Child `work_dir` **MUST** be `{parent work_dir}/subagents/<name>/workspace/` (D9).
 18. `self_evolve install_subagent` **MUST** write only the instance definition directory and **MUST NOT** mutate the package layer (D16).
+19. Bot-wide token totals **MUST** include in-process subagent LLM usage; parent session totals **MUST NOT** absorb child session tokens; child usage **MUST NOT** require a child MQTT identity (D17).
+20. On each in-process subagent dispatch the child session **MUST** mirror the parent exec session's workspace / model / provider / account / reasoning_effort and shared `identity_context`; the child resolver **MUST** include the parent's project workspace roots; `temperature` / `context_window` / `shell_approval_threshold` **MUST** be seeded only when the child session has no override (D18).
 
 ## 4. Topology
 
@@ -209,7 +215,7 @@ flowchart LR
 1. After loading a merged package, `/api/agents` gains no new entry (D3).
 2. The primary context shows the "available subagents" block; one `intent_send(target="subagent:x")` returns the subagent's reply inside the **same** tool call (D7/D8/D12 U7).
 3. A subagent requesting a path the parent may not read → refused (D9).
-4. A child host's tool table has neither `intent_send` nor memory tools (D6/D15).
+4. A child host's tool table has neither `intent_send`, memory tools, nor `chat_history_read` (D6/D12/D15).
 5. After a package upgrade the package definition is replaced; `workspace/` and instance definitions survive; same-named instance overrides package (D2).
 6. A package with no dual-source `subagents/` shows zero change across the full regression suite.
 7. A child exec session does not appear in the primary Session tab / `openSessionIds`; the secondary capsules rebind only with the current parent exec session (D12 U5/U6).

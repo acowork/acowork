@@ -15,6 +15,8 @@
 - [ADR-044](./ADR-044-cancellation-token.md)（请求级 `CancelHandle`；Stop 只取消当前 turn）
 - 设计 27（Intent = 消息机制，**不是**任务状态机）
 
+**取代**：D18 在**进程内子 agent 的子 session** 上取代 [ADR-099](./ADR-099-chat-session-llm-router.md) 的「仅创建时种子、复用时不再套用」规则。子 session 由父派发驱动，父执行 session 的 workspace / model / provider / account / reasoning_effort 是它的常态输入，因此每次派发都重新套用；子自有字段（`temperature` / `context_window` / `shell_approval_threshold`）仍只在子 session 尚无 override 时种一次初值。
+
 ## 1. 问题
 
 一个 Bot 想拥有多种专长，今天只有两条路，都不好用：
@@ -48,8 +50,10 @@
 | D12 | Desktop 运行态 UX | 子执行 session **不进**主 Session tab；主执行 transcript 用**轻量气泡**入口；已打开的子 session 以**二级胶囊条**展示（绑定当前父执行 session）；子 transcript **只读**；授权/提问卡**透传到父执行 session**；子轮次生命周期必须完整（有答复或显式 failed）。细则见下方 §2.1 |
 | D13 | 宿主回收 | Runtime 进程内策略：懒建保持 D5；空闲卸 core/MCP（默认 `host_idle_secs=300`），保留 `{work_dir}` 与会话落盘；同时存活宿主默认 `max_live_hosts=3`（LRU）。关胶囊 ≠ 杀宿主。细则 §2.2 |
 | D14 | Interrupt 级联 | 父 turn 的 `UserStop` **级联**到在跑的子 turn（ADR-044 `CancelHandle`）；子 → 父不反级联；超时同终态形状、不同 reason；Stop 不关胶囊、不杀宿主。细则 §2.3 |
-| D15 | 配置子集 / Setup | 子 = 主的配置子集：可配 tools / MCP / skills / session+model（独立 `agent_config.json`）。**无** memory 模块与 memory 工具；Setup UI 选子时隐藏 memory / permission / schedule / chat session router。权限仍由父∩子 manifest 决定，不在子 Setup 改 |
+| D15 | 配置子集 / Setup | 子 = 主的配置子集：可配 tools / MCP / skills / session+model（独立 `agent_config.json`）。**无** memory 模块与 memory 工具；**无** `chat_history_read`（子不绑定 Chat、无 Gateway 参与者身份）；Setup UI 选子时隐藏 memory / permission / schedule / chat session router。权限仍由父∩子 manifest 决定，不在子 Setup 改 |
 | D16 | self_evolve 装子 | `self_evolve` 可 `install_subagent`：写入 `{父 work_dir}/subagents/<name>/`（定义，不含 `workspace/`）；刷新注册表后实例覆盖同名包定义。安全边界同 skills（禁路径逃逸）；不写包层 |
+| D17 | Token / usage 记账 | **Bot 累计** = 主 + 全部进程内子宿主（共享 `agent_total_*`；`GET …/token-stats` 合并各 `{work_dir}/subagents/*/workspace/…/private.sqlite`）。父 **session** 累计仍只含父。子无 MQTT usage 身份（D3）；胶囊 Session Status 读 `GET …/subagents/{name}/sessions/{sid}/status`。二级胶囊激活时，Bot Setup **Session Status** 显示该子 session；**Agent Status** 始终显示汇总后的 bot 累计 |
+| D18 | 父 session workspace / model 同步 | 子 `WorkspaceResolver` **合并**父的项目工作区根（保留子自己的 `__agent_home__` 沙箱）。每次进程内 `intent_send(subagent:…)` 派发时，子 session **重新套用**父执行 session 的 `workspace_id` / `model` / `provider` / `account` / `reasoning_effort`，并始终镜像共享的 `identity_context`。`temperature` / `context_window` / `shell_approval_threshold` 仅在子 session meta **尚无 override** 时种一次初值（之后由子自有 / Setup / agent_config 持有，不得覆盖） |
 
 **D10 的注入额度**：每个子 agent ≤ 20 条 capability；`description` 截断；总量超限时标 `truncated: true`（与 ADR-124 `find` 的限额精神一致）——不能让 5 个子 agent 撑爆 system prompt。
 
@@ -61,7 +65,7 @@
 |---|---|---|
 | U1 | 主 transcript 气泡 | 主 agent 对 `subagent:` 的一次派发，在**父执行 session** transcript 里落一条**独立气泡**。气泡是轻量入口，**不做**成 Chat 里 `ChatExecutionBlock` 那套回合折叠 / 块内续投 / 交付物行。气泡只展示：子 agent 名、**最新一条 assistant 消息**摘要、子 session 的**实时状态**（ADR-049 `session_state` 词汇：running / waiting_approval / idle / failed 等） |
 | U2 | 点击气泡 | 打开该次子执行 session 的只读视图，并把该子 session 加入当前父执行 session 的二级胶囊条（见 U6） |
-| U3 | 子 transcript 只读 | 用户 **MUST NOT** 向子执行 session 插入 `user_message`：无 composer、无块内续投、无 `can_write` 写入口。可滚动、可复制。干预只发生在父面（U4） |
+| U3 | 子 transcript 只读 | 用户 **MUST NOT** 向子执行 session 插入 `user_message`：无 composer、无块内续投、无 `can_write` 写入口。可滚动、可复制。干预只发生在父面（U4）。只读页的 `display` 投影：子日志里那条 agent 起源 intent 行若缺 `metadata.intent`，**仅**在该子 transcript 读路径（`get_messages_for_log` 的 `recover_envelope_display`）从正文首行信封重建，且信封 `from` **MUST** 是实例 UUID；主 transcript 读路径不启用该重建，主 chat 里历史的 agent↔agent / PM 行渲染不变 |
 | U4 | 授权透传 | 子 session 上的工具审批 / 提问卡 **不在子面回答**。卡片投影到**父执行 session**（父若绑定 Chat，再按 ADR-106 投影进 Chat 块）。用户在父面点批准/作答，写回走父发起人身份，再下传到子宿主。形状对齐「Chat → 执行 session」透传：决策写入口始终在**上一层**拥有 `answerable_by` 的执行面，子面永不成为写入口 |
 | U5 | Session tab | **不变**：仍是 Chat + 主执行 session。子执行 session **MUST NOT** 进入 `openSessionIds` / 主 strip / 历史下拉 |
 | U6 | 二级胶囊条 | 在 `SessionTabBar` **下方**另开一行，仅当**当前激活的是某条父执行 session** 且该父下有已打开的子执行 session 时出现。胶囊 = 该父下已打开的子 session：可切换、可关闭（关胶囊 = 关视图，不杀宿主）。**绑定当前父执行 session**：切换到另一条主执行 tab → 二级条换绑到新父（或隐藏）；**MUST NOT** 跨父宿主拼一条共享胶囊条 |
@@ -127,9 +131,11 @@ Stop 是请求级 `CancelHandle`（ADR-044）：只取消当前 turn，不杀 se
 13. 子轮次 **MUST** 有终态答复或显式 failed；进程内派发 **MUST NOT** 以「仅投递成功」结束（D12 U7 / D8）。
 14. 宿主回收 **MUST** 走 D13（进程内 `host_idle_secs` / `max_live_hosts`）；**MUST NOT** 依赖已退役的 Gateway `idle_timeout_secs`。关胶囊 **MUST NOT** 杀宿主。
 15. 父 turn 的 `UserStop` **MUST** 级联到在跑的子 turn；子 **MUST NOT** 反级联 Stop 父；compaction / Pause **MUST NOT** 级联（D14）。
-16. 子宿主 **MUST NOT** 注册 memory 工具 / 接入 memory 面板；memory **MUST** 仅属主 agent（D15）。
+16. 子宿主 **MUST NOT** 注册 memory 工具 / 接入 memory 面板 / 注册 `chat_history_read`；memory 与 Chat 历史 **MUST** 仅属主 agent（D15 / D12）。
 17. 子 `work_dir` **MUST** 为 `{父 work_dir}/subagents/<name>/workspace/`（D9）。
 18. `self_evolve install_subagent` **MUST** 只写实例层定义目录，**MUST NOT** 改包层（D16）。
+19. Bot 累计 token **MUST** 包含进程内子 agent 的 LLM usage；父 session 累计 **MUST NOT** 吞并子 session token；子 usage **MUST NOT** 依赖子 MQTT 身份（D17）。
+20. 每次进程内子 agent 派发时，子 session **MUST** 镜像父执行 session 的 workspace / model / provider / account / reasoning_effort 与共享 `identity_context`；子 resolver **MUST** 包含父的项目工作区根；`temperature` / `context_window` / `shell_approval_threshold` **MUST** 仅在子 session 尚无 override 时种初值（D18）。
 
 ## 4. 拓扑
 
@@ -209,7 +215,7 @@ flowchart LR
 1. 装载合并包后 `/api/agents` 无新增条目（D3）。
 2. 主上下文出现「可用子 agent」段；一次 `intent_send(target="subagent:x")` 在**同一** tool call 内返回子答复（D7/D8/D12 U7）。
 3. 子 agent 请求父无权限的路径 → 拒（D9）。
-4. 子宿主工具表无 `intent_send`、无 memory 工具（D6/D15）。
+4. 子宿主工具表无 `intent_send`、无 memory 工具、无 `chat_history_read`（D6/D12/D15）。
 5. 包升级后包层定义被替换；`workspace/` 与实例层定义仍在；同名实例覆盖包（D2）。
 6. 无双源 `subagents/` 的包，全量回归零变化。
 7. 子执行 session 不出现在主 Session tab / `openSessionIds`；二级胶囊仅随当前父执行 session 切换（D12 U5/U6）。
