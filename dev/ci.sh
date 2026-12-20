@@ -1779,6 +1779,10 @@ run_doc_layering_redline() {
             "$desk/lib/docOpen.ts") ;;
             # The doc route shell itself.
             "$desk/views/DocsView.tsx") ;;
+            # The group right panel's docs tab is a host, exactly like the agent
+            # list's docs pane — it mounts DocTreeSidebar in place and reads no
+            # doc state itself.
+            "$desk/components/chat/GroupRightPanel.tsx") ;;
             # The favorite heart is a doc component, not a host, but the state
             # flip has no middleware seam: `treeStore.toggleFavorite` owns it
             # and patches every cached surface that shows the heart. One wrapper
