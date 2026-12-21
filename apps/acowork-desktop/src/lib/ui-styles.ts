@@ -387,7 +387,7 @@ export function segmentedOptionCn(
   size: SegmentedSize = "sm",
   grow = false,
 ): string {
-  return `inline-flex items-center justify-center rounded-full font-semibold leading-none transition-colors ${SEGMENTED_SIZE_CN[size]}${grow ? " flex-1" : " shrink-0"}`;
+  return `inline-flex items-center justify-center whitespace-nowrap rounded-full font-semibold leading-none transition-colors ${SEGMENTED_SIZE_CN[size]}${grow ? " flex-1" : " shrink-0"}`;
 }
 
 // ── Large-avatar entity row ─────────────────────────────────────────
