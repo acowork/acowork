@@ -43,7 +43,11 @@ impl FileReadTool {
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Path to the file (workspace-relative or absolute)"
+                        "description": "File path — absolute, or relative to the workspace named by work_dir_name (defaults to the current workspace)."
+                    },
+                    "work_dir_name": {
+                        "type": "string",
+                        "description": "Workspace a relative path resolves against, by name as listed in Available Workspaces. Defaults to the current workspace."
                     },
                     "offset": {
                         "type": "integer",

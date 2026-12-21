@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 
+use crate::middleware::domain::tools::workspace_resolver;
 use crate::service::workspace_mutation::{
     CopyMoveBody, CreateFileBody, FilePathQuery, PathOnlyBody, PromptFileBody, WorkspaceEntryInput,
     WorkspaceMutationResponse, WorkspaceMutationService,
@@ -231,6 +232,45 @@ struct WorkspacesConfig {
     additional_dirs: Vec<serde_json::Value>,
 }
 
+/// Refuse a workspace name another entry already answers to.
+///
+/// The name is what a model passes as `work_dir_name`, so two entries sharing
+/// one would turn that lookup into a coin flip. The collision is rejected
+/// where the user can still fix it — the alias field — rather than left for the
+/// resolver to report as ambiguous at tool-call time. `self_id` is excluded so
+/// an update that keeps its own alias is not a collision with itself.
+fn ensure_name_is_free(
+    cfg: &WorkspacesConfig,
+    candidate: &str,
+    self_id: Option<&str>,
+) -> Result<(), WorkspaceError> {
+    let candidate_key = candidate.trim().to_lowercase();
+    for dir in &cfg.additional_dirs {
+        let id = dir.get("id").and_then(|v| v.as_str());
+        if self_id.is_some() && id == self_id {
+            continue;
+        }
+        let other_path = dir.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let other = workspace_resolver::workspace_name(
+            dir.get("alias").and_then(|v| v.as_str()),
+            other_path,
+        );
+        if let Some(other) = other
+            && other.trim().to_lowercase() == candidate_key
+        {
+            return Err(WorkspaceError::BadRequest {
+                status: 409,
+                message: format!(
+                    "workspace name '{}' is already used by {}; pick a different alias",
+                    other.trim(),
+                    other_path
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 // ── Standalone path-traversal guard (mirrors query impl) ──────────────────
 
 fn deepest_existing_ancestor(path: &Path) -> PathBuf {
@@ -408,6 +448,14 @@ impl WorkspaceMutationService for RuntimeWorkspaceMutationService {
             });
         }
 
+        // ── Name uniqueness ────────────────────────────────────────────
+        //
+        // See `ensure_name_is_free`: the name is the `work_dir_name` a model
+        // resolves paths against, so it has to be one-to-one.
+        if let Some(name) = workspace_resolver::workspace_name(entry.alias.as_deref(), path) {
+            ensure_name_is_free(&cfg, &name, None)?;
+        }
+
         // ── Persist the on-disk schema ─────────────────────────────────
         //
         // The fields written here match the pre-ADR-040 Gateway-direct
@@ -528,6 +576,12 @@ impl WorkspaceMutationService for RuntimeWorkspaceMutationService {
         }
 
         let updated = target.clone();
+        if let Some(name) = workspace_resolver::workspace_name(
+            updated.get("alias").and_then(|v| v.as_str()),
+            updated.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+        ) {
+            ensure_name_is_free(&cfg, &name, Some(ws_id))?;
+        }
         self.save_config(&cfg)?;
         Ok(WorkspaceMutationResponse {
             ok: true,
@@ -1677,5 +1731,163 @@ mod tests {
             WorkspaceError::Persist(_) => {}
             other => panic!("expected Persist error for corrupt config, got {other:?}"),
         }
+    }
+
+    /// The workspace name is the `work_dir_name` a model resolves paths
+    /// against, so two workspaces answering to one is refused where the user
+    /// can still fix it — the alias field. Comparison ignores case, because a
+    /// name is a label a human typed.
+    #[tokio::test]
+    async fn create_workspace_refuses_a_taken_alias() {
+        let dir = tempdir().expect("tempdir");
+        let svc = make_service(&dir);
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+
+        svc.create_workspace(WorkspaceEntryInput {
+            id: None,
+            path: Some(first.to_string_lossy().to_string()),
+            access: Some("read-write".to_string()),
+            alias: Some("ACoworkDev".to_string()),
+            prompt_file: None,
+            last_active: None,
+        })
+        .await
+        .expect("first workspace is free");
+
+        let err = svc
+            .create_workspace(WorkspaceEntryInput {
+                id: None,
+                path: Some(second.to_string_lossy().to_string()),
+                access: Some("read-write".to_string()),
+                alias: Some("acoworkdev".to_string()),
+                prompt_file: None,
+                last_active: None,
+            })
+            .await
+            .expect_err("a taken name must be refused");
+
+        match err {
+            WorkspaceError::BadRequest { status, message } => {
+                assert_eq!(status, 409);
+                assert!(message.contains("ACoworkDev"), "{message}");
+            }
+            other => panic!("expected BadRequest 409, got {other:?}"),
+        }
+    }
+
+    /// Without an alias the name is the directory's own tail — which collides
+    /// just the same, so the check runs on the name the prompt would show.
+    #[tokio::test]
+    async fn create_workspace_refuses_a_directory_tail_already_taken() {
+        let dir = tempdir().expect("tempdir");
+        let svc = make_service(&dir);
+        let a = dir.path().join("nested").join("ACowork");
+        let b = dir.path().join("other").join("ACowork");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+
+        svc.create_workspace(WorkspaceEntryInput {
+            id: None,
+            path: Some(a.to_string_lossy().to_string()),
+            access: Some("read-write".to_string()),
+            alias: None,
+            prompt_file: None,
+            last_active: None,
+        })
+        .await
+        .expect("first ACowork is free");
+
+        let err = svc
+            .create_workspace(WorkspaceEntryInput {
+                id: None,
+                path: Some(b.to_string_lossy().to_string()),
+                access: Some("read-write".to_string()),
+                alias: None,
+                prompt_file: None,
+                last_active: None,
+            })
+            .await
+            .expect_err("second ACowork must be refused");
+
+        match err {
+            WorkspaceError::BadRequest { status, message } => {
+                assert_eq!(status, 409);
+                assert!(message.contains("ACowork"), "{message}");
+            }
+            other => panic!("expected BadRequest 409, got {other:?}"),
+        }
+    }
+
+    /// An alias change goes through the same check — and keeping your own
+    /// alias is not a collision with yourself.
+    #[tokio::test]
+    async fn update_workspace_refuses_an_alias_another_workspace_answers_to() {
+        let dir = tempdir().expect("tempdir");
+        let svc = make_service(&dir);
+        let a_dir = dir.path().join("alpha-dir");
+        let b_dir = dir.path().join("beta-dir");
+        std::fs::create_dir_all(&a_dir).unwrap();
+        std::fs::create_dir_all(&b_dir).unwrap();
+
+        svc.create_workspace(WorkspaceEntryInput {
+            id: None,
+            path: Some(a_dir.to_string_lossy().to_string()),
+            access: Some("read-write".to_string()),
+            alias: Some("alpha".to_string()),
+            prompt_file: None,
+            last_active: None,
+        })
+        .await
+        .expect("alpha is free");
+        let beta = svc
+            .create_workspace(WorkspaceEntryInput {
+                id: None,
+                path: Some(b_dir.to_string_lossy().to_string()),
+                access: Some("read-write".to_string()),
+                alias: Some("beta".to_string()),
+                prompt_file: None,
+                last_active: None,
+            })
+            .await
+            .expect("beta is free")
+            .entry
+            .and_then(|e| e.get("id").and_then(|v| v.as_str()).map(str::to_string))
+            .expect("beta id");
+
+        let err = svc
+            .update_workspace(
+                &beta,
+                WorkspaceEntryInput {
+                    id: None,
+                    path: None,
+                    access: None,
+                    alias: Some("alpha".to_string()),
+                    prompt_file: None,
+                    last_active: None,
+                },
+            )
+            .await
+            .expect_err("renaming onto a taken name must be refused");
+        match err {
+            WorkspaceError::BadRequest { status, .. } => assert_eq!(status, 409),
+            other => panic!("expected BadRequest 409, got {other:?}"),
+        }
+
+        svc.update_workspace(
+            &beta,
+            WorkspaceEntryInput {
+                id: None,
+                path: None,
+                access: None,
+                alias: Some("beta".to_string()),
+                prompt_file: None,
+                last_active: None,
+            },
+        )
+        .await
+        .expect("keeping its own alias is not a collision");
     }
 }

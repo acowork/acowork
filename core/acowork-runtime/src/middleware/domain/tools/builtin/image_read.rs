@@ -137,6 +137,7 @@ impl ImageReadTool {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Image file path, relative to the workspace or absolute (same resolution rules as file_read)" },
+                    "work_dir_name": { "type": "string", "description": "Workspace a relative path resolves against, by name as listed in Available Workspaces (same rules as file_read). Defaults to the current workspace." },
                     "detail": { "type": "string", "enum": ["auto", "low", "high", "original"], "description": "Resolution budget. high (default) caps the long side at 1568 px; low at 512 px; original sends the exact pixels (8 MiB / 8192 px ceilings still apply)" }
                 },
                 "required": ["path"]

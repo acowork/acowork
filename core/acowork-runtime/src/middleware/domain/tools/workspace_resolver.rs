@@ -86,6 +86,60 @@ pub struct WorkspaceDir {
     pub prompt_file: Option<String>,
 }
 
+/// Why a name → workspace lookup failed.
+///
+/// The name is the human label from [`WorkspaceResolver::display_name`], not an
+/// id — `ws-49616826fcfc` is an address, not something a model or a person can
+/// be expected to pass. The message is carried to the model verbatim, so it has
+/// to be actionable on its own: a `NotFound` names every value that would have
+/// worked, and an `Ambiguous` never picks a winner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NameLookupError {
+    /// No workspace answers to that name.
+    NotFound { available: Vec<String> },
+    /// More than one workspace answers to it — a hand-edited config, or one
+    /// directory's tail colliding with another workspace's alias.
+    Ambiguous { paths: Vec<String> },
+}
+
+impl std::fmt::Display for NameLookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NameLookupError::NotFound { available } if available.is_empty() => {
+                write!(f, "no workspaces are configured")
+            }
+            NameLookupError::NotFound { available } => write!(
+                f,
+                "no workspace named that; available: {}",
+                available.join(", ")
+            ),
+            NameLookupError::Ambiguous { paths } => write!(
+                f,
+                "workspace name is ambiguous — it matches {}; pass the absolute path instead",
+                paths.join(" and ")
+            ),
+        }
+    }
+}
+
+/// The one name rule for a workspace: the alias the user gave it, else the
+/// directory's own last segment, else `None`. Never an empty string — an alias
+/// of blanks is the same as no alias.
+///
+/// [`WorkspaceResolver::display_name`] is this rule applied to the registry;
+/// the mutation path applies it to an entry before it is written, so the name a
+/// user is refused for (two workspaces answering to one `work_dir_name`) is the
+/// same name the prompt would have shown them.
+pub fn workspace_name(alias: Option<&str>, path: &str) -> Option<String> {
+    if let Some(alias) = alias.map(str::trim).filter(|a| !a.is_empty()) {
+        return Some(alias.to_string());
+    }
+    Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.trim().is_empty())
+}
+
 /// Central resolver for workspace directories.
 ///
 /// Constructed once at startup from the agent's `work_dir`.
@@ -183,18 +237,52 @@ impl WorkspaceResolver {
         if id == "__agent_home__" {
             return Some("agent home".to_string());
         }
-        if let Some(alias) = self.aliases.get(id) {
-            let alias = alias.trim();
-            if !alias.is_empty() {
-                return Some(alias.to_string());
-            }
+        let ws = self.find_by_id(id)?;
+        workspace_name(self.aliases.get(id).map(String::as_str), &ws.path)
+    }
+
+    /// Look up a workspace by the name [`Self::display_name`] gives it.
+    ///
+    /// This is the resolution behind the `work_dir_name` tool argument. The
+    /// comparison is trimmed and case-insensitive: a name is a label a human
+    /// typed, not an address. Synthetic entries (agent home, package root) are
+    /// not addressable — the user never mounted them.
+    pub fn find_by_name(&self, name: &str) -> Result<&WorkspaceDir, NameLookupError> {
+        let wanted = name.trim().to_lowercase();
+        let mut hits: Vec<&WorkspaceDir> = self
+            .user_workspaces()
+            .into_iter()
+            .filter(|d| {
+                self.display_name(&d.id)
+                    .is_some_and(|n| n.trim().to_lowercase() == wanted)
+            })
+            .collect();
+        match hits.len() {
+            1 => Ok(hits.remove(0)),
+            0 => Err(NameLookupError::NotFound {
+                available: self.workspace_names(),
+            }),
+            _ => Err(NameLookupError::Ambiguous {
+                paths: hits.iter().map(|d| d.path.clone()).collect(),
+            }),
         }
-        let path = &self.find_by_id(id)?.path;
-        let name = Path::new(path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .filter(|n| !n.trim().is_empty())?;
-        Some(name)
+    }
+
+    /// Every addressable workspace name, in the order the prompt lists them.
+    pub fn workspace_names(&self) -> Vec<String> {
+        self.user_workspaces()
+            .into_iter()
+            .filter_map(|d| self.display_name(&d.id))
+            .collect()
+    }
+
+    /// The workspaces the user mounted — the entries the runtime adds for
+    /// itself (agent home, package root) are not among them.
+    pub fn user_workspaces(&self) -> Vec<&WorkspaceDir> {
+        self.allowed_dirs
+            .iter()
+            .filter(|d| d.id != "__agent_home__" && d.id != "__package_root__")
+            .collect()
     }
 
     /// All searchable directories (for content_search / glob_search).
@@ -506,7 +594,10 @@ pub fn format_workspace_context_for_session(
             alias,
             access_str,
         ));
-        buf.push_str("This is your currently active workspace.\n\n");
+        buf.push_str(&format!(
+            "{} is the current workspace; an omitted `work_dir_name` resolves here.\n\n",
+            alias
+        ));
     }
 
     // 2. Agent Home Directory
@@ -516,26 +607,23 @@ pub fn format_workspace_context_for_session(
     ));
 
     // 3. Available Workspaces table (user workspaces only, not synthetic entries)
-    let user_workspaces: Vec<&WorkspaceDir> = resolver
-        .allowed_dirs()
-        .iter()
-        .filter(|d| d.id != "__agent_home__" && d.id != "__package_root__")
-        .collect();
+    let user_workspaces = resolver.user_workspaces();
 
     if !user_workspaces.is_empty() {
         buf.push_str("### Available Workspaces\n");
-        buf.push_str("| # | Path | Access |\n");
-        buf.push_str("|---|------|--------|\n");
+        buf.push_str("| Name | Path | Access |\n");
+        buf.push_str("|------|------|--------|\n");
 
-        for (i, ws) in user_workspaces.iter().enumerate() {
-            let active_marker = if ws.id == current_ws_id { " *" } else { "" };
+        for ws in &user_workspaces {
+            let name = resolver
+                .display_name(&ws.id)
+                .unwrap_or_else(|| ws.id.clone());
             buf.push_str(&format!(
                 "| {} | {} | {} |\n",
-                i + 1,
+                escape_md(&name),
                 escape_md(&ws.path),
                 ws.access,
             ));
-            let _ = active_marker;
         }
     }
 
@@ -702,6 +790,101 @@ mod tests {
         let ctx = format_workspace_context_for_session(&resolver, "ws-1");
         assert!(ctx.contains("my-project"));
         assert!(ctx.contains("read-write"));
+    }
+
+    /// Build a resolver over a temp agent home seeded with `config`.
+    fn resolver_from_config(config: &str) -> (tempfile::TempDir, WorkspaceResolver) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        std::fs::write(
+            dir.path().join("config").join("agent_workspaces.json"),
+            config,
+        )
+        .unwrap();
+        let resolver = WorkspaceResolver::new(dir.path().to_str().unwrap());
+        (dir, resolver)
+    }
+
+    const TWO_WORKSPACES: &str = r#"{
+        "version": "1.0.0",
+        "additional_dirs": [
+            { "id": "ws-1", "path": "D:/projects/my-project", "alias": "ACoworkDev",
+              "access": "read-write", "added_at": "2026-05-01T00:00:00Z" },
+            { "id": "ws-2", "path": "D:/projects/no-alias",
+              "access": "read-write", "added_at": "2026-05-01T00:00:00Z" }
+        ]
+    }"#;
+
+    /// `work_dir_name` resolves through the same name rule the prompt shows:
+    /// alias first, directory tail second, and a name is a label a human typed
+    /// so case and padding do not matter.
+    #[test]
+    fn find_by_name_resolves_the_prompt_name() {
+        let (_dir, resolver) = resolver_from_config(TWO_WORKSPACES);
+
+        assert_eq!(resolver.find_by_name("ACoworkDev").unwrap().id, "ws-1");
+        assert_eq!(resolver.find_by_name("no-alias").unwrap().id, "ws-2");
+        assert_eq!(resolver.find_by_name("  acoworkdev ").unwrap().id, "ws-1");
+    }
+
+    /// An unknown name is refused together with the list that would have
+    /// worked — never a silent fall-back to the active workspace, which would
+    /// edit the wrong file and still report success.
+    #[test]
+    fn find_by_name_lists_available_names_when_unknown() {
+        let (_dir, resolver) = resolver_from_config(TWO_WORKSPACES);
+
+        let err = resolver.find_by_name("nope").unwrap_err();
+        assert_eq!(
+            err,
+            NameLookupError::NotFound {
+                available: vec!["ACoworkDev".to_string(), "no-alias".to_string()]
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "no workspace named that; available: ACoworkDev, no-alias"
+        );
+    }
+
+    /// Two workspaces answering to one name is refused, not guessed. The
+    /// mutation path prevents new collisions; a registry written before that
+    /// rule, or edited by hand, can still hold one.
+    #[test]
+    fn find_by_name_refuses_an_ambiguous_name() {
+        let (_dir, resolver) = resolver_from_config(
+            r#"{
+                "version": "1.0.0",
+                "additional_dirs": [
+                    { "id": "ws-1", "path": "D:/a/same-name",
+                      "access": "read-write", "added_at": "2026-05-01T00:00:00Z" },
+                    { "id": "ws-2", "path": "D:/b/same-name",
+                      "access": "read-write", "added_at": "2026-05-01T00:00:00Z" }
+                ]
+            }"#,
+        );
+
+        let err = resolver.find_by_name("same-name").unwrap_err();
+        assert!(matches!(err, NameLookupError::Ambiguous { .. }), "{err:?}");
+        assert!(err.to_string().contains("ambiguous"), "{err}");
+    }
+
+    /// The prompt states the current workspace in words and lists every
+    /// workspace by name — the model needs both to fill `work_dir_name`.
+    #[test]
+    fn workspace_context_names_the_current_workspace() {
+        let (_dir, resolver) = resolver_from_config(TWO_WORKSPACES);
+
+        let ctx = format_workspace_context_for_session(&resolver, "ws-1");
+        assert!(ctx.contains("| Name | Path | Access |"), "{ctx}");
+        assert!(ctx.contains("| ACoworkDev |"), "{ctx}");
+        assert!(ctx.contains("| no-alias |"), "{ctx}");
+        assert!(
+            ctx.contains(
+                "ACoworkDev is the current workspace; an omitted `work_dir_name` resolves here."
+            ),
+            "{ctx}"
+        );
     }
 
     /// Contract: `read_prompt_file` is the function that surfaces AGENTS.md
