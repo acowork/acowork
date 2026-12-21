@@ -166,8 +166,10 @@ pub fn check_connect_auth(
             return true;
         }
         // First-connect path: a valid, unconsumed enrollment token
-        // (auth_enabled implies the enrollment store was loaded).
-        return ctx.enrollment_tokens.validate_token(password) == TokenValidation::Valid;
+        // (auth_enabled implies the enrollment store was loaded) — and,
+        // when it was minted for one specific node, *this* node.
+        return ctx.enrollment_tokens.validate_token_for(password, node_id)
+            == TokenValidation::Valid;
     }
     if client_id.starts_with("agent:") {
         return ctx.node_tokens.any_token_matches(password);

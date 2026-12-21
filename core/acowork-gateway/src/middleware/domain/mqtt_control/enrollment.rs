@@ -72,6 +72,23 @@ pub(crate) fn atomic_write_json<T: Serialize>(path: &Path, value: &T) {
     }
 }
 
+/// Normalise the `node_id` an enrollment token should be bound to.
+///
+/// The binding is compared as a string against the `node_id` a node presents
+/// on enroll (its MQTT client id, `node:{id}`), so it has to be in the
+/// canonical form `uuid::Uuid` writes — an uppercase or braced spelling would
+/// mint a token no node can ever redeem. Both adapters (HTTP, CLI) run this so
+/// the rule lives in one place.
+pub fn normalize_node_binding(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("node_id must be the node's UUID (omit it for an unbound token)".to_string());
+    }
+    uuid::Uuid::parse_str(trimmed)
+        .map(|id| id.to_string())
+        .map_err(|_| format!("node_id `{trimmed}` is not a UUID (omit it for an unbound token)"))
+}
+
 /// Outcome of validating an enrollment token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenValidation {
@@ -81,6 +98,9 @@ pub enum TokenValidation {
     Expired,
     /// Valid hash but already consumed by another node.
     Consumed,
+    /// Valid, unconsumed, unexpired — but minted for a different
+    /// `node_id` than the one presenting it (`bound_node_id`).
+    WrongNode,
     /// No record for this token.
     Unknown,
 }
@@ -99,6 +119,14 @@ struct EnrollmentTokenRecord {
     /// enrolled node stays ownerless (admin-only, fail-closed).
     #[serde(default)]
     owner_user_id: Option<String>,
+    /// When set, this token may only enroll *this* `node_id`. Set by the
+    /// pairing flow, where the phone mints a token for the exact node it
+    /// just scanned — a token that leaked out of that one QR code cannot
+    /// then be replayed to enroll a different machine (`WrongNode`).
+    /// `None` = an operator-issued token (CLI / `nodes token create`),
+    /// which stays free to enroll any node, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bound_node_id: Option<String>,
 }
 
 /// One-time enrollment token store (`{data_dir}/enrollment_tokens.json`).
@@ -146,10 +174,40 @@ impl EnrollmentTokenStore {
     /// ADR-087 D2: `owner_user_id` is the logged-in creator (HTTP path);
     /// CLI-issued tokens pass `None` and the enrolled node stays
     /// ownerless (admin-only).
+    ///
+    /// The token is unbound: any node may redeem it. Use
+    /// [`Self::create_bound_token`] when it must enroll exactly one node —
+    /// two adjacent `Option<String>` parameters would let a caller swap the
+    /// owner and the node id without the compiler noticing.
     pub fn create_token(
         &mut self,
         ttl: std::time::Duration,
         owner_user_id: Option<String>,
+    ) -> String {
+        self.mint(ttl, owner_user_id, None)
+    }
+
+    /// Create a one-time token that may only enroll `node_id`.
+    ///
+    /// The pairing flow mints one of these for the exact node the phone just
+    /// scanned, so a token that leaked out of that QR cannot enroll a
+    /// different machine ([`TokenValidation::WrongNode`]). `node_id` should
+    /// come from [`normalize_node_binding`]; a blank one leaves the token
+    /// unbound (last line of defence — adapters reject it before this).
+    pub fn create_bound_token(
+        &mut self,
+        ttl: std::time::Duration,
+        owner_user_id: Option<String>,
+        node_id: &str,
+    ) -> String {
+        self.mint(ttl, owner_user_id, Some(node_id.to_string()))
+    }
+
+    fn mint(
+        &mut self,
+        ttl: std::time::Duration,
+        owner_user_id: Option<String>,
+        bound_node_id: Option<String>,
     ) -> String {
         let plaintext = generate_token();
         let now = Utc::now();
@@ -169,14 +227,32 @@ impl EnrollmentTokenStore {
             expires_at,
             consumed_by: None,
             owner_user_id,
+            bound_node_id: bound_node_id
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty()),
         });
         self.persist();
         plaintext
     }
 
     /// Validate a plaintext token against the store (constant-time
-    /// compare against every stored hash).
+    /// compare against every stored hash), without naming a node.
+    ///
+    /// A token minted for a specific node (`bound_node_id`) answers
+    /// [`TokenValidation::WrongNode`] here, because no node was named —
+    /// callers that know which node is presenting the token must use
+    /// [`Self::validate_token_for`], or a bound token could never pass.
     pub fn validate_token(&self, token: &str) -> TokenValidation {
+        self.validate_for(token, None)
+    }
+
+    /// Validate a plaintext token for the node that is presenting it:
+    /// a token bound to a different `node_id` is [`TokenValidation::WrongNode`].
+    pub fn validate_token_for(&self, token: &str, node_id: &str) -> TokenValidation {
+        self.validate_for(token, Some(node_id))
+    }
+
+    fn validate_for(&self, token: &str, node_id: Option<&str>) -> TokenValidation {
         let hash = hash_token(token);
         let now = Utc::now();
         for record in &self.records {
@@ -186,6 +262,11 @@ impl EnrollmentTokenStore {
                 }
                 if record.expires_at <= now {
                     return TokenValidation::Expired;
+                }
+                if let Some(bound) = record.bound_node_id.as_deref()
+                    && Some(bound) != node_id
+                {
+                    return TokenValidation::WrongNode;
                 }
                 return TokenValidation::Valid;
             }
@@ -486,6 +567,77 @@ mod tests {
             assert_eq!(store.live_count(), 0);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A token minted for one node (the pairing flow) enrolls only that
+    /// node: a QR code that leaked cannot be replayed against another
+    /// machine.
+    #[test]
+    fn a_bound_token_validates_only_for_its_node() {
+        let dir = test_dir("enroll-bound");
+        let mut store = EnrollmentTokenStore::load(&dir);
+        let token = store.create_bound_token(
+            Duration::from_secs(3600),
+            Some("user-1".into()),
+            "  node-a  ",
+        );
+        assert_eq!(store.validate_token_for(&token, "node-a"), TokenValidation::Valid);
+        assert_eq!(store.validate_token_for(&token, "node-b"), TokenValidation::WrongNode);
+        assert_eq!(
+            store.validate_token(&token),
+            TokenValidation::WrongNode,
+            "a bound token names no node, so a node-blind check must not pass it"
+        );
+        assert_eq!(
+            store.token_owner(&token).as_deref(),
+            Some("user-1"),
+            "binding says nothing about attribution"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unbound_token_validates_for_any_node() {
+        let dir = test_dir("enroll-unbound");
+        let mut store = EnrollmentTokenStore::load(&dir);
+        let token = store.create_token(Duration::from_secs(3600), None);
+        assert_eq!(store.validate_token_for(&token, "node-a"), TokenValidation::Valid);
+        assert_eq!(store.validate_token_for(&token, "node-b"), TokenValidation::Valid);
+        assert_eq!(store.validate_token(&token), TokenValidation::Valid);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_blank_binding_mints_an_unbound_token_and_the_binding_persists() {
+        let dir = test_dir("enroll-bound-persist");
+        {
+            let mut store = EnrollmentTokenStore::load(&dir);
+            let blank = store.create_bound_token(Duration::from_secs(3600), None, "   ");
+            assert_eq!(
+                store.validate_token_for(&blank, "node-a"),
+                TokenValidation::Valid,
+                "whitespace is not a node id — the token stays unbound"
+            );
+            store.create_bound_token(Duration::from_secs(3600), None, "node-a");
+        }
+        let store = EnrollmentTokenStore::load(&dir);
+        assert_eq!(store.records.len(), 2);
+        assert!(store.records.iter().any(|r| r.bound_node_id.as_deref() == Some("node-a")));
+        assert!(store.records.iter().any(|r| r.bound_node_id.is_none()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_node_binding_is_normalised_to_the_form_a_node_presents() {
+        // The binding is compared against the `node_id` a node sends in its
+        // MQTT client id (`node:{uuid}`), which is always the canonical
+        // lowercase-hyphenated form.
+        assert_eq!(
+            normalize_node_binding(" 6A5B1E0C-0F6D-4A1A-9A20-8B0E4F6A1C11 ").unwrap(),
+            "6a5b1e0c-0f6d-4a1a-9a20-8b0e4f6a1c11"
+        );
+        assert!(normalize_node_binding("gpu-1").is_err(), "a name is not a node id");
+        assert!(normalize_node_binding("   ").is_err());
     }
 
     #[test]

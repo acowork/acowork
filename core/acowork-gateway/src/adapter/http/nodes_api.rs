@@ -379,8 +379,11 @@ async fn edit_node_owner<F: FnOnce(&mut ownership::OwnerRecord) + Send + 'static
 }
 
 /// `POST /api/nodes/enrollment-tokens` — mint a one-time enrollment token
-/// bound to the caller (ADR-087 D2). Body: optional `{ "ttl_seconds": n }`
-/// (default 3600, capped at 24h). The plaintext is returned exactly once.
+/// bound to the caller (ADR-087 D2). Body: optional
+/// `{ "ttl_seconds": n, "node_id": "uuid" }` (ttl default 3600, capped at
+/// 24h; `node_id` restricts the token to that one node — the pairing flow
+/// sends the node the phone just scanned). The plaintext is returned
+/// exactly once.
 async fn create_enrollment_token(
     State(state): State<AppState>,
     auth: Option<Extension<AuthContext>>,
@@ -391,12 +394,34 @@ async fn create_enrollment_token(
         .and_then(|Json(v)| v.get("ttl_seconds").and_then(|x| x.as_u64()))
         .unwrap_or(3600)
         .min(86_400);
+    let bound_node_id = match body
+        .as_ref()
+        .and_then(|Json(v)| v.get("node_id"))
+        .filter(|v| !v.is_null())
+    {
+        // The binding rule (a UUID, canonicalised) lives in the token store,
+        // so the CLI and this endpoint cannot disagree about what a node_id is.
+        Some(serde_json::Value::String(raw)) => Some(
+            crate::mqtt::enrollment::normalize_node_binding(raw)
+                .map_err(|e| ApiError::bad_request(&e))?,
+        ),
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "node_id must be the node's UUID (omit it for an unbound token)",
+            ));
+        }
+        None => None,
+    };
     let policy = state
         .ownership
         .as_ref()
         .ok_or_else(|| ApiError::internal("enrollment token store unavailable"))?;
     let owner = auth.map(|e| e.0.user_id);
-    let plaintext = policy.mint_enrollment_token(std::time::Duration::from_secs(ttl_secs), owner);
+    let ttl = std::time::Duration::from_secs(ttl_secs);
+    let plaintext = match bound_node_id {
+        Some(node_id) => policy.mint_bound_enrollment_token(ttl, owner, &node_id),
+        None => policy.mint_enrollment_token(ttl, owner),
+    };
     Ok(Json(serde_json::json!({ "token": plaintext })))
 }
 
@@ -1115,6 +1140,53 @@ mod tests {
         );
         state.ownership = Some(svc);
         state
+    }
+
+    /// The pairing flow mints the token for the node the phone just
+    /// scanned (`{"node_id": "<uuid>"}`). The handler is the boundary: a
+    /// mis-typed node_id must be refused, not silently dropped into an
+    /// unbound token that any machine could redeem.
+    #[tokio::test]
+    async fn create_enrollment_token_validates_the_node_binding() {
+        let state = state_with_node_owner_pub("gpu-1", Some("alice"), &[], Visibility::Private);
+        let auth = Some(Extension(AuthContext {
+            user_id: "alice".to_string(),
+            role: acowork_core::account::Role::User,
+            as_user: None,
+        }));
+        for bad in [
+            serde_json::json!({ "node_id": "not-a-uuid" }),
+            serde_json::json!({ "node_id": "" }),
+            serde_json::json!({ "node_id": 7 }),
+        ] {
+            let err = create_enrollment_token(
+                State(state.clone()),
+                auth.clone(),
+                Some(Json(bad.clone())),
+            )
+            .await
+            .expect_err(&format!("expected rejection for {bad}"));
+            assert_eq!(err.code, 400, "for {bad}");
+        }
+
+        // A real node id minted a token; no node_id at all keeps the
+        // operator behaviour (an unbound token). The uppercase spelling is
+        // the same node — the binding is normalised, not stored verbatim.
+        for body in [
+            Some(Json(
+                serde_json::json!({ "node_id": "6a5b1e0c-0f6d-4a1a-9a20-8b0e4f6a1c11" }),
+            )),
+            Some(Json(
+                serde_json::json!({ "node_id": "6A5B1E0C-0F6D-4A1A-9A20-8B0E4F6A1C11" }),
+            )),
+            None,
+        ] {
+            let ok = create_enrollment_token(State(state.clone()), auth.clone(), body)
+                .await
+                .expect("a valid body mints a token");
+            let token = ok.0.get("token").and_then(|t| t.as_str()).unwrap();
+            assert_eq!(token.len(), 64);
+        }
     }
 
     /// `PATCH /api/nodes/{id}` (rename) is a **boundary** validation:

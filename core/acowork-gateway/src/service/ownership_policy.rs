@@ -77,8 +77,20 @@ pub trait OwnershipPolicyService: Send + Sync {
     /// Drop a node ownership row (node teardown).
     fn remove_node(&self, id: &str);
 
-    /// Mint a one-time enrollment token bound to `owner_user_id`.
+    /// Mint a one-time enrollment token bound to `owner_user_id`, redeemable
+    /// by any node.
     fn mint_enrollment_token(&self, ttl: Duration, owner_user_id: Option<String>) -> String;
+
+    /// Mint a one-time enrollment token that may only enroll `node_id` (the
+    /// pairing flow mints one for the exact node the phone scanned). A
+    /// separate method rather than a third parameter: two adjacent
+    /// `Option<String>` arguments can be swapped silently.
+    fn mint_bound_enrollment_token(
+        &self,
+        ttl: Duration,
+        owner_user_id: Option<String>,
+        node_id: &str,
+    ) -> String;
 
     /// Claim an ownerless node. `Err(())` when the row already has an owner.
     #[allow(clippy::result_unit_err)] // the only failure is "already owned" — a bool in Result clothing
@@ -162,6 +174,18 @@ impl OwnershipPolicyService for GatewayOwnershipPolicy {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .create_token(ttl, owner_user_id)
+    }
+
+    fn mint_bound_enrollment_token(
+        &self,
+        ttl: Duration,
+        owner_user_id: Option<String>,
+        node_id: &str,
+    ) -> String {
+        self.enrollment_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .create_bound_token(ttl, owner_user_id, node_id)
     }
 
     fn claim_node(&self, id: &str, owner: String) -> Result<(), ()> {
