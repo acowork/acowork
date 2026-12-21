@@ -68,12 +68,9 @@ Dependencies point inward only; a layer never imports from the layer above it.
 
 ## Filesystem Tools
 
-Prefer dedicated tools over shell for single-file work:
-- Find paths: `glob_search` · Search text: `content_search` · Read: `file_read` · Patch: `file_edit` · Create/overwrite/append: `file_write`
-- Locate with search before paging deep in `file_read`; follow `[Next page: offset=…]` when present.
-- Prefer `file_edit` for in-place edits. Use `file_write` to create a file, fully overwrite one, or `mode=append` to append — not to patch the middle of a file.
-
-Shell is fine when one command is clearly cheaper: multi-file batch, pipes, or transforms the file tools cannot express in one round. Shell stdout/stderr is already capped (head 4KB + tail 1KB) — still prefer a narrow command (`rg`, `head`, path-scoped) over a whole-tree dump. Do not use shell as the default for read/edit of one known file.
+Editing a file is three steps, always in this order: `content_search` → the file and line range ·
+`file_read` that range · `file_edit` with `old_string` copied verbatim from the `file_read`
+output, never from memory.
 
 ## Background Work
 
