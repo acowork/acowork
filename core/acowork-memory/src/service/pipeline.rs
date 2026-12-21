@@ -572,16 +572,27 @@ impl Pipeline {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = provider;
     }
 
-    /// Resolve the embedding backend from a snapshot: cloud selection first,
-    /// then the local ONNX endpoint, then the `config.toml` section — which is
-    /// what keeps a Gateway that publishes no embedding topic from disabling
-    /// retrieval on a node that runs acowork-embed. Only `[embedding].enabled =
-    /// false` can take the backend away.
+    /// Resolve the embedding backend from a snapshot.
+    ///
+    /// The Gateway already arbitrated local vs cloud and published the winner;
+    /// this only maps it onto an HTTP client. Two cases still fall back to the
+    /// `config.toml` section: a Gateway that publishes no embedding topic at
+    /// all, and a Gateway whose verdict is "nothing in force yet". An explicit
+    /// `embedding_unavailable` is the one case that must NOT fall back — a
+    /// selected-but-broken cloud provider would otherwise quietly serve from
+    /// the local sidecar behind the user's back.
     fn embedding_from(
         snapshot: &GlobalResources,
         config: &MemoryServiceConfig,
     ) -> Option<Arc<dyn EmbeddingProvider>> {
         if !config.embedding.enabled {
+            return None;
+        }
+        if snapshot.embedding_unavailable {
+            tracing::warn!(
+                "Gateway reports no embedding backend in force — memory stays lexical \
+                 (no config.toml fallback)"
+            );
             return None;
         }
         let Some(base_url) = snapshot.embedding.as_ref().and_then(|s| s.base_url.clone()) else {

@@ -21,11 +21,16 @@ use tokio::sync::mpsc;
 
 use crate::error::{DocError, Result};
 use crate::service::chunk::{chunk_markdown, BodyChunk};
+use crate::service::embed_target::{EmbedTarget, EmbedTargetResolver};
 use crate::store::library::LibraryStore;
 use crate::types::{DocMeta, LibraryIndex, LibraryKind, ROOT_DIR_ID};
 
 const DEFAULT_EMBED_BASE: &str = "http://127.0.0.1:18080/v1";
 const INDEX_FILE: &str = "vectors.sqlite";
+/// `meta` key holding the [`EmbedTarget::fingerprint`] the stored vectors were
+/// built with. Absent on an index written before the fingerprint existed —
+/// those rows count as stale and get re-embedded once.
+const META_EMBED_FINGERPRINT: &str = "embed_fingerprint";
 /// Max texts per `/v1/embeddings` call — keeps each request under the
 /// embed sidecar's 30s inference budget.
 const EMBED_BATCH_SIZE: usize = 8;
@@ -37,6 +42,8 @@ const EMBED_READY_POLL: Duration = Duration::from_secs(1);
 const MAX_EMBED_WAIT_RETRIES: usize = 60;
 /// Cache TTL for the ONNX EP fields on the settings status card.
 const EP_PROBE_CACHE_TTL: Duration = Duration::from_secs(30);
+/// How often the idle worker re-checks which embedding backend is in force.
+const BACKEND_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -143,10 +150,34 @@ enum IndexJob {
     },
 }
 
+/// Where the embedding vectors come from. The Gateway owns the decision
+/// (local ONNX sidecar vs cloud provider); [`EmbedBackend::Static`] is the
+/// standalone-doc fallback with no Gateway to ask.
+enum EmbedBackend {
+    Static(String),
+    Gateway(Arc<EmbedTargetResolver>),
+}
+
+impl EmbedBackend {
+    /// The backend in force right now, or `None` when the Gateway says there
+    /// is none / cannot be reached.
+    async fn target(&self) -> Option<EmbedTarget> {
+        match self {
+            EmbedBackend::Static(base_url) => Some(EmbedTarget {
+                base_url: base_url.clone(),
+                model_id: String::new(),
+                dimension: 0,
+                api_key: None,
+            }),
+            EmbedBackend::Gateway(resolver) => resolver.current().await,
+        }
+    }
+}
+
 pub struct VectorIndex {
     path: PathBuf,
     conn: Mutex<Connection>,
-    embed_base: String,
+    backend: EmbedBackend,
     http: reqwest::Client,
     /// Background worker inbox. `None` until [`Self::start_background`].
     jobs: Mutex<Option<mpsc::UnboundedSender<IndexJob>>>,
@@ -155,7 +186,7 @@ pub struct VectorIndex {
 }
 
 impl VectorIndex {
-    pub fn open(data_dir: &Path, embed_base: Option<String>) -> Arc<Self> {
+    pub fn open(data_dir: &Path, resolver: Option<Arc<EmbedTargetResolver>>) -> Arc<Self> {
         let path = data_dir.join(INDEX_FILE);
         let conn = Connection::open(&path).unwrap_or_else(|e| {
             tracing::error!(error = %e, path = %path.display(), "failed to open vectors.sqlite; using memory");
@@ -165,9 +196,16 @@ impl VectorIndex {
         if let Err(e) = conn.execute_batch(SCHEMA) {
             tracing::error!(error = %e, "failed to init vectors schema");
         }
-        let embed_base = embed_base
-            .or_else(|| std::env::var("ACOWORK_EMBED_BASE_URL").ok())
-            .unwrap_or_else(|| DEFAULT_EMBED_BASE.to_string());
+        // No Gateway (standalone doc) = the fixed local sidecar address.
+        let backend = match resolver {
+            Some(r) => EmbedBackend::Gateway(r),
+            None => EmbedBackend::Static(
+                std::env::var("ACOWORK_EMBED_BASE_URL")
+                    .unwrap_or_else(|_| DEFAULT_EMBED_BASE.to_string())
+                    .trim_end_matches('/')
+                    .to_string(),
+            ),
+        };
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
@@ -175,7 +213,7 @@ impl VectorIndex {
         Arc::new(Self {
             path,
             conn: Mutex::new(conn),
-            embed_base: embed_base.trim_end_matches('/').to_string(),
+            backend,
             http,
             jobs: Mutex::new(None),
             progress: Mutex::new(Progress {
@@ -196,7 +234,7 @@ impl VectorIndex {
         Arc::new(Self {
             path: PathBuf::from(":memory:"),
             conn: Mutex::new(conn),
-            embed_base: embed_base.trim_end_matches('/').to_string(),
+            backend: EmbedBackend::Static(embed_base.trim_end_matches('/').to_string()),
             http,
             jobs: Mutex::new(None),
             progress: Mutex::new(Progress {
@@ -293,10 +331,17 @@ impl VectorIndex {
         })
     }
 
-    fn embed_health_url(&self) -> String {
-        let base = self.embed_base.trim_end_matches('/');
+    /// `<base>/health` of the local ONNX sidecar, or `None` when the backend
+    /// in force is a cloud provider (it has no `/health`; probing it would
+    /// paint the settings card red).
+    async fn embed_health_url(&self) -> Option<String> {
+        let target = self.backend.target().await?;
+        if target.api_key.is_some() {
+            return None;
+        }
+        let base = target.base_url.trim_end_matches('/');
         let root = base.strip_suffix("/v1").unwrap_or(base);
-        format!("{root}/health")
+        Some(format!("{root}/health"))
     }
 
     /// Best-effort probe of embed `/health` for the ONNX EP the sidecar
@@ -308,6 +353,17 @@ impl VectorIndex {
         {
             return cached.clone();
         }
+        let Some(url) = self.embed_health_url().await else {
+            // Cloud backend: the local sidecar's EP is not what serves us.
+            let snap = EpProbeCache {
+                at: Instant::now(),
+                execution_provider: None,
+                compiled_eps: None,
+                embed_status: Some("cloud".to_string()),
+            };
+            *self.ep_probe.lock() = Some(snap.clone());
+            return snap;
+        };
 
         #[derive(Deserialize)]
         struct EmbedHealth {
@@ -321,7 +377,6 @@ impl VectorIndex {
             execution_provider: Option<String>,
         }
 
-        let url = self.embed_health_url();
         let snap = match self
             .http
             .get(&url)
@@ -368,11 +423,28 @@ impl VectorIndex {
         snap
     }
 
-    /// Poll embed `/health` until a model is ready or `budget` elapses.
+    /// Poll until an embedding backend is decided and (for the local sidecar)
+    /// its model is ready, or `budget` elapses. A cloud provider needs no
+    /// warm-up, so it returns at once.
     async fn wait_until_embed_ready(&self, budget: Duration) {
         let deadline = Instant::now() + budget;
-        let url = self.embed_health_url();
         loop {
+            let Some(url) = self.embed_health_url().await else {
+                // No backend yet (Gateway still starting) or a cloud one: if a
+                // target exists at all there is nothing to warm up.
+                if self.backend.target().await.is_some() {
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    tracing::warn!(
+                        waited_secs = budget.as_secs(),
+                        "doc vector index: no embedding backend yet; starting catch-up anyway"
+                    );
+                    return;
+                }
+                tokio::time::sleep(EMBED_READY_POLL).await;
+                continue;
+            };
             match self
                 .http
                 .get(&url)
@@ -464,7 +536,23 @@ impl VectorIndex {
 
     async fn worker_loop(self: Arc<Self>, store: LibraryStore, mut rx: mpsc::UnboundedReceiver<IndexJob>) {
         tracing::info!("doc vector index: background worker started");
-        while let Some(job) = rx.recv().await {
+        // The Gateway can switch embedding provider at any time; nothing else
+        // would notice, so poll the arbitrated backend and re-embed when the
+        // model behind the index changes.
+        let mut backend_check = tokio::time::interval(BACKEND_CHECK_INTERVAL);
+        backend_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        backend_check.tick().await;
+        loop {
+            let job = tokio::select! {
+                job = rx.recv() => match job {
+                    Some(job) => job,
+                    None => break,
+                },
+                _ = backend_check.tick() => {
+                    self.catch_up_on_backend_change().await;
+                    continue;
+                }
+            };
             match job {
                 IndexJob::Upsert {
                     doc_id,
@@ -619,6 +707,25 @@ impl VectorIndex {
         tracing::warn!("doc vector index: background worker stopped");
     }
 
+    /// Re-embed the tree when the arbitrated backend no longer matches the
+    /// one the stored vectors came from (the wipe itself happens inside the
+    /// catch-up pass, so a failed write cannot leave half an index).
+    async fn catch_up_on_backend_change(&self) {
+        let Some(target) = self.backend.target().await else {
+            return;
+        };
+        let fingerprint = target.fingerprint();
+        let stored = Self::get_meta(&self.conn.lock(), META_EMBED_FINGERPRINT);
+        if stored.as_deref() != Some(fingerprint.as_str()) {
+            tracing::info!(
+                stored = stored.as_deref().unwrap_or("<none>"),
+                current = %fingerprint,
+                "doc vector index: embedding backend changed; queueing re-embed"
+            );
+            self.enqueue_catch_up(None);
+        }
+    }
+
     fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
         conn.execute(
             "INSERT INTO meta(key, value) VALUES (?1, ?2)
@@ -629,7 +736,42 @@ impl VectorIndex {
         Ok(())
     }
 
-    async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    fn get_meta(conn: &Connection, key: &str) -> Option<String> {
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+    }
+
+    /// Drop every chunk row when the embedding backend changed since they
+    /// were written. Vectors from another model live in a different space:
+    /// keeping them would silently rank by noise (or, at equal dimension,
+    /// look like it worked). The rows are re-derivable, so a switch means a
+    /// full re-embed. Returns `true` when the index was wiped.
+    fn drop_rows_if_backend_changed(&self, fingerprint: &str) -> Result<bool> {
+        let conn = self.conn.lock();
+        if Self::get_meta(&conn, META_EMBED_FINGERPRINT).as_deref() == Some(fingerprint) {
+            return Ok(false);
+        }
+        let previous = Self::get_meta(&conn, META_EMBED_FINGERPRINT);
+        conn.execute("DELETE FROM chunks", [])
+            .map_err(|e| DocError::Internal(format!("vectors wipe: {e}")))?;
+        conn.execute("DELETE FROM meta WHERE key = 'dim'", [])
+            .map_err(|e| DocError::Internal(format!("vectors meta wipe: {e}")))?;
+        Self::set_meta(&conn, META_EMBED_FINGERPRINT, fingerprint)?;
+        tracing::info!(
+            previous = previous.as_deref().unwrap_or("<none>"),
+            current = fingerprint,
+            "doc vector index: embedding backend changed, re-embedding every document"
+        );
+        Ok(true)
+    }
+
+    async fn embed_batch(
+        &self,
+        target: &EmbedTarget,
+        texts: &[String],
+    ) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(vec![]);
         }
@@ -646,14 +788,15 @@ impl VectorIndex {
         struct Item {
             embedding: Vec<f32>,
         }
-        let url = format!("{}/embeddings", self.embed_base);
-        let resp = self
-            .http
-            .post(&url)
-            .json(&Req {
-                model: "",
-                input: texts,
-            })
+        let url = format!("{}/embeddings", target.base_url.trim_end_matches('/'));
+        let mut call = self.http.post(&url).json(&Req {
+            model: &target.model_id,
+            input: texts,
+        });
+        if let Some(key) = &target.api_key {
+            call = call.bearer_auth(key);
+        }
+        let resp = call
             .send()
             .await
             .map_err(|e| DocError::Internal(format!("embed request failed: {e}")))?;
@@ -695,10 +838,16 @@ impl VectorIndex {
             self.invalidate(doc_id);
             return Ok(());
         }
+        let Some(target) = self.backend.target().await else {
+            return Err(DocError::Internal(
+                "no embedding backend: the Gateway has not published one".into(),
+            ));
+        };
+        self.drop_rows_if_backend_changed(&target.fingerprint())?;
         let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
         let mut embeddings = Vec::with_capacity(texts.len());
         for batch in texts.chunks(EMBED_BATCH_SIZE) {
-            let part = self.embed_batch(batch).await?;
+            let part = self.embed_batch(&target, batch).await?;
             embeddings.extend(part);
         }
         if embeddings.len() != chunks.len() {
@@ -769,6 +918,15 @@ impl VectorIndex {
     ) -> Result<CatchUpOutcome> {
         let indexes = store.list_all_indexes().await?;
         let tree = DirTree::from_indexes(&indexes);
+
+        // No arbitrated backend yet (Gateway still booting) — wait for one
+        // rather than indexing into nothing.
+        let Some(target) = self.backend.target().await else {
+            return Ok(CatchUpOutcome::WaitingEmbed);
+        };
+        // A provider switch wipes the index here, before `fresh` is read, so
+        // the same pass re-embeds everything under the new model.
+        self.drop_rows_if_backend_changed(&target.fingerprint())?;
 
         let fresh: HashMap<String, String> = {
             let conn = self.conn.lock();
@@ -906,7 +1064,10 @@ impl VectorIndex {
         tags: &[String],
         limit: usize,
     ) -> Result<Vec<VectorHit>> {
-        let q_emb = match self.embed_batch(&[query.to_string()]).await {
+        let Some(target) = self.backend.target().await else {
+            return Ok(vec![]);
+        };
+        let q_emb = match self.embed_batch(&target, &[query.to_string()]).await {
             Ok(mut v) => v.pop().unwrap_or_default(),
             Err(e) => {
                 tracing::warn!(error = %e, "doc vector search: embed unavailable");
@@ -1038,7 +1199,8 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 /// True when the embed sidecar is down / not ready yet (startup race, 503).
 fn is_embed_unavailable(err: &DocError) -> bool {
     let s = err.to_string();
-    s.contains("embed HTTP 503")
+    s.contains("no embedding backend")
+        || s.contains("embed HTTP 503")
         || s.contains("embed HTTP 502")
         || s.contains("embed request failed")
         || s.contains("Connection refused")
@@ -1259,6 +1421,45 @@ mod tests {
             .collect();
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
         assert_eq!(scored[0].1, "doc-a");
+    }
+
+    /// A provider switch must invalidate the stored vectors: rows built by
+    /// another model are not comparable, so they are dropped once and the
+    /// same fingerprint never wipes again.
+    #[test]
+    fn backend_change_wipes_chunks_once() {
+        let idx = VectorIndex::open_in_memory(None);
+        let chunk = BodyChunk {
+            text: "near".into(),
+            line: 1,
+        };
+        idx.replace_rows(
+            "doc-a",
+            "lib-1",
+            "t1",
+            std::slice::from_ref(&chunk),
+            &[vec![1.0, 0.0]],
+        )
+        .unwrap();
+        assert_eq!(idx.chunk_count(&[]), 1);
+
+        // First observation of a fingerprint (or any new one) drops the rows.
+        assert!(idx.drop_rows_if_backend_changed("local|bge-m3|1024").unwrap());
+        assert_eq!(idx.chunk_count(&[]), 0);
+        // Same fingerprint again = nothing to do, idempotent.
+        assert!(!idx.drop_rows_if_backend_changed("local|bge-m3|1024").unwrap());
+
+        idx.replace_rows(
+            "doc-a",
+            "lib-1",
+            "t1",
+            std::slice::from_ref(&chunk),
+            &[vec![1.0, 0.0]],
+        )
+        .unwrap();
+        // A different model is a different vector space — wipe again.
+        assert!(idx.drop_rows_if_backend_changed("cloud|loostone/v4|1024").unwrap());
+        assert_eq!(idx.chunk_count(&[]), 0);
     }
 
     #[test]

@@ -19,6 +19,7 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 
 use crate::http::routes::AppState;
+use crate::service::embedding_providers as selection;
 use crate::service::lifecycle::embed;
 
 // ── Response types ─────────────────────────────────────────────────────
@@ -57,12 +58,34 @@ pub struct EmbeddingModelWithStatus {
 /// Response for GET /api/embedding-models.
 #[derive(Debug, Serialize)]
 pub struct EmbeddingModelsResponse {
-    /// List of models with their status.
+    /// List of models with their status (the local ONNX catalog).
     pub models: Vec<EmbeddingModelWithStatus>,
-    /// Currently active model ID.
+    /// The local model the ONNX sidecar currently has loaded. This is the
+    /// sidecar's own state, NOT "the model in use" — read [`Self::effective`]
+    /// for that.
     pub active_model_id: Option<String>,
     /// Whether the embedding service is running.
     pub service_running: bool,
+    /// The embedding backend actually in force (local or cloud), resolved by
+    /// the Gateway's single arbiter. `None` means nothing is in force.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective: Option<EffectiveEmbeddingView>,
+    /// Why [`Self::effective`] is `None`. Empty when a backend is in force.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub unavailable_reason: String,
+}
+
+/// The embedding backend in force, as the desktop renders it.
+#[derive(Debug, Serialize)]
+pub struct EffectiveEmbeddingView {
+    /// "local" | "cloud"
+    pub source: String,
+    /// Cloud provider id; absent for the local sidecar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    pub model_id: String,
+    pub dimension: usize,
+    pub base_url: String,
 }
 
 /// Response for model download/select actions.
@@ -184,17 +207,32 @@ pub struct StartMigrationRequest {
 pub async fn list_embedding_models(State(state): State<AppState>) -> impl IntoResponse {
     // Clone all needed data from the read lock, then drop it before
     // making external HTTP requests (which cross await points).
-    let (service_running, active_model_id, embed_port, model_entries) = {
+    let (service_running, active_model_id, embed_port, model_entries, effective, unavailable) = {
         let gw = state.gateway_state.read().await;
         let (sr, ami, ep) = match &gw.embed_process {
             Some(eps) => (true, eps.active_model_id.clone(), Some(eps.port)),
             None => (false, None, None),
         };
-        let entries: Vec<_> = gw
-            .resource_cache
-            .embedding_models
-            .models.to_vec();
-        (sr, ami, ep, entries)
+        let entries: Vec<_> = gw.resource_cache.embedding_models.models.to_vec();
+        // Same arbiter the MQTT topic publishes — the desktop renders this
+        // verdict instead of re-deriving one from `active_model_id`.
+        let (effective, unavailable) =
+            match crate::mqtt::global_resources_builders::resolve_effective_embedding_for(&gw) {
+                crate::service::embedding_providers::EffectiveEmbeddingResolution::Ready(e) => (
+                    Some(EffectiveEmbeddingView {
+                        source: e.source.as_str().to_string(),
+                        provider_id: e.provider_id.clone(),
+                        model_id: e.model_id.clone(),
+                        dimension: e.dimension,
+                        base_url: e.base_url.clone(),
+                    }),
+                    String::new(),
+                ),
+                crate::service::embedding_providers::EffectiveEmbeddingResolution::Unavailable(
+                    reason,
+                ) => (None, reason),
+            };
+        (sr, ami, ep, entries, effective, unavailable)
     };
 
     // Query all model statuses **concurrently** to avoid serial round-trips.
@@ -251,6 +289,8 @@ pub async fn list_embedding_models(State(state): State<AppState>) -> impl IntoRe
         models,
         active_model_id,
         service_running,
+        effective,
+        unavailable_reason: unavailable,
     })
     .into_response()
 }
@@ -354,7 +394,8 @@ pub async fn add_embedding_model(
     // disk, so the cache can be older than what the user has; writing the
     // cache back would silently revert a hand edit. Reading the file here also
     // refreshes the cache below with whatever the user added by hand.
-    let mut list = crate::service::resource_cache::load_embedding_models(std::path::Path::new(&data_dir));
+    let mut list =
+        crate::service::resource_cache::load_embedding_models(std::path::Path::new(&data_dir));
     if list.models.iter().any(|m| m.id == id) {
         return (
             StatusCode::CONFLICT,
@@ -367,25 +408,26 @@ pub async fn add_embedding_model(
             .into_response();
     }
 
-    list.models.push(acowork_core::protocol::EmbeddingModelEntry {
-        id: id.clone(),
-        name,
-        description: req.description.filter(|d| !d.trim().is_empty()),
-        dimension: req.dimension,
-        max_tokens: req.max_tokens.unwrap_or(512),
-        // Unknown before the download; the list hides a 0 MB size.
-        size_mb: 0,
-        languages: req.languages,
-        hf_repo,
-        pooling_strategy: req.pooling_strategy,
-        onnx_output_kind: req.onnx_output_kind,
-        onnx_file,
-        tokenizer_file,
-        onnx_variants: None,
-        external_data_files: Default::default(),
-        bundled: false,
-        recommended: false,
-    });
+    list.models
+        .push(acowork_core::protocol::EmbeddingModelEntry {
+            id: id.clone(),
+            name,
+            description: req.description.filter(|d| !d.trim().is_empty()),
+            dimension: req.dimension,
+            max_tokens: req.max_tokens.unwrap_or(512),
+            // Unknown before the download; the list hides a 0 MB size.
+            size_mb: 0,
+            languages: req.languages,
+            hf_repo,
+            pooling_strategy: req.pooling_strategy,
+            onnx_output_kind: req.onnx_output_kind,
+            onnx_file,
+            tokenizer_file,
+            onnx_variants: None,
+            external_data_files: Default::default(),
+            bundled: false,
+            recommended: false,
+        });
     list.version = list.version.wrapping_add(1);
 
     if let Err(message) = crate::service::resource_cache::save_embedding_models(
@@ -588,6 +630,18 @@ pub async fn select_model(
                 if let Err(e) = cfg.save() {
                     tracing::warn!(error = %e, "Failed to persist embedding model selection");
                 }
+                // Picking a local model IS the switch back from the cloud: the
+                // cloud selection is the other half of a single choice, so it
+                // has to go, or the arbiter would keep serving the cloud
+                // provider the user just moved away from.
+                if let Err(e) = crate::service::embedding_providers::clear_active_embedding_provider(
+                    std::path::Path::new(&cfg.data_dir),
+                ) {
+                    tracing::warn!(
+                        error = %e,
+                        "Failed to clear the cloud embedding selection when switching to a local model"
+                    );
+                }
             }
 
             // If dimension changed, return migration info instead of pushing config.
@@ -602,19 +656,20 @@ pub async fn select_model(
                         is_running: true,
                         has_active_sessions: false, // Unknown until agent is queried
                         migration_status: info.migration.as_ref().map(|m| {
-                            if m.done { "completed".to_string() }
-                            else if m.error.is_some() { "failed".to_string() }
-                            else { "pending".to_string() }
+                            if m.done {
+                                "completed".to_string()
+                            } else if m.error.is_some() {
+                                "failed".to_string()
+                            } else {
+                                "pending".to_string()
+                            }
                         }),
                     })
                     .collect();
 
                 // Also include installed but not running agents (for frontend info)
-                let running_ids: std::collections::HashSet<&str> = gw
-                    .running_agents
-                    .keys()
-                    .map(|s| s.as_str())
-                    .collect();
+                let running_ids: std::collections::HashSet<&str> =
+                    gw.running_agents.keys().map(|s| s.as_str()).collect();
                 let mut all_agents = agents;
                 for (aid, info) in &gw.installed_agents {
                     if !running_ids.contains(aid.as_str()) {
@@ -630,10 +685,10 @@ pub async fn select_model(
 
                 drop(gw);
 
-                // ADR-033: Trigger MQTT global resource republish after resource change.
-                if let Some(sig) = state.mqtt_signal.as_ref() {
-                    sig.republish_resources();
-                }
+                // Picking a local model is an embedding-selection change like
+                // any other: end it at the same choke point every other write
+                // path uses.
+                selection::republish_embedding_resources(&state).await;
 
                 tracing::info!(
                     model_id = %model_id,
@@ -663,13 +718,6 @@ pub async fn select_model(
 
             drop(gw);
 
-            // Sidecar endpoint push removed — ResourcePusher was a no-op.
-            // Sidecar endpoint push removed - ResourcePusher was a no-op.
-            // The MQTT publisher trigger below already republishes
-            // `acowork/global/embedding_models` (which includes the active
-            // model ID and dimension), so running agents pick up the change
-            // on the next publish cycle.
-
             tracing::info!(
                 model_id = %model_id,
                 dimension = new_dim,
@@ -678,10 +726,7 @@ pub async fn select_model(
                 "Embedding model switched (same dimension)"
             );
 
-            // ADR-033: Trigger MQTT global resource republish after resource change.
-            if let Some(sig) = state.mqtt_signal.as_ref() {
-                sig.republish_resources();
-            }
+            selection::republish_embedding_resources(&state).await;
 
             Json(EmbeddingModelActionResponse {
                 model_id,
@@ -940,9 +985,7 @@ pub async fn delete_model(
 // ── Migration endpoints ──────────────────────────────────────────────────
 
 /// GET /api/embedding-models/migration-progress — get migration progress for all agents.
-pub async fn get_migration_progress(
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn get_migration_progress(State(state): State<AppState>) -> impl IntoResponse {
     let gw = state.gateway_state.read().await;
 
     let agents: Vec<serde_json::Value> = gw
@@ -1031,36 +1074,35 @@ pub async fn start_migration(
         "start_migration: entry"
     );
 
-    // 1. Read the active embed config from the Gateway state.
+    // 1. Read the embedding backend in force — the same arbiter everything
+    //    else reads, so a rebuild rebuilds against what actually serves
+    //    (a selected cloud provider included, not just the local sidecar).
     let gw = state.gateway_state.read().await;
-    let embed_process_present = gw.embed_process.is_some();
-    let embed_process_ready = gw.embed_process.as_ref().map(|e| e.ready).unwrap_or(false);
-    let (embed_endpoint, embed_model_id, embed_dimension) = match &gw.embed_process {
-        Some(eps) if eps.ready => {
-            let model = eps.active_model_id.clone().unwrap_or_default();
-            let dim = eps.active_dimension.unwrap_or(0);
-            let endpoint = format!("http://{}:{}/v1", gw.advertise_host, eps.port);
-            (endpoint, model, dim)
-        }
-        _ => {
-            tracing::warn!(
-                target: "migration_diag",
-                model_id = %model_id,
-                embed_process_present,
-                embed_process_ready,
-                "start_migration: embed_process not ready, aborting"
-            );
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(EmbeddingModelActionResponse {
-                    model_id,
-                    status: "error".to_string(),
-                    message: "Embedding service is not running or not ready".to_string(),
-                }),
-            )
-                .into_response();
-        }
-    };
+    let (embed_endpoint, embed_model_id, embed_dimension) =
+        match crate::mqtt::global_resources_builders::resolve_effective_embedding_for(&gw) {
+            crate::service::embedding_providers::EffectiveEmbeddingResolution::Ready(e) => {
+                (e.base_url, e.model_id, e.dimension)
+            }
+            crate::service::embedding_providers::EffectiveEmbeddingResolution::Unavailable(
+                reason,
+            ) => {
+                tracing::warn!(
+                    target: "migration_diag",
+                    model_id = %model_id,
+                    reason = %reason,
+                    "start_migration: no embedding backend in force, aborting"
+                );
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(EmbeddingModelActionResponse {
+                        model_id,
+                        status: "error".to_string(),
+                        message: format!("No embedding backend is in force: {reason}"),
+                    }),
+                )
+                    .into_response();
+            }
+        };
 
     if embed_model_id.is_empty() || embed_dimension == 0 {
         tracing::warn!(
@@ -1462,7 +1504,6 @@ pub async fn start_migration(
                     return;
                 }
             }
-
         });
 
         results.push(serde_json::json!({
@@ -1516,8 +1557,14 @@ pub fn embedding_routes() -> Router<AppState> {
         .route("/api/embedding-models/{id}/select", post(select_model))
         .route("/api/embedding-models/{id}/status", get(get_model_status))
         .route("/api/embedding-models/{id}", delete(delete_model))
-        .route("/api/embedding-models/migration-progress", get(get_migration_progress))
-        .route("/api/embedding-models/{id}/start-migration", post(start_migration))
+        .route(
+            "/api/embedding-models/migration-progress",
+            get(get_migration_progress),
+        )
+        .route(
+            "/api/embedding-models/{id}/start-migration",
+            post(start_migration),
+        )
 }
 
 #[cfg(test)]
@@ -1553,26 +1600,19 @@ mod tests {
         type Captured = (String, String, String, String); // (method, uri, headers_csv, body)
         let received: Arc<Mutex<Vec<Captured>>> = Arc::new(Mutex::new(Vec::new()));
         let received_for_server = received.clone();
-        let mock_runtime = axum::Router::new().fallback(
-            axum::routing::any(move |req: axum::extract::Request| async move {
+        let mock_runtime = axum::Router::new().fallback(axum::routing::any(
+            move |req: axum::extract::Request| async move {
                 let method = req.method().to_string();
                 let uri = req.uri().to_string();
                 let headers_csv = req
                     .headers()
                     .iter()
-                    .map(|(k, v)| {
-                        format!(
-                            "{}={}",
-                            k.as_str(),
-                            v.to_str().unwrap_or("<non-ascii>")
-                        )
-                    })
+                    .map(|(k, v)| format!("{}={}", k.as_str(), v.to_str().unwrap_or("<non-ascii>")))
                     .collect::<Vec<_>>()
                     .join(",");
-                let body_bytes =
-                    axum::body::to_bytes(req.into_body(), usize::MAX)
-                        .await
-                        .unwrap_or_default();
+                let body_bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+                    .await
+                    .unwrap_or_default();
                 // Realistic service contract (start/progress split): the
                 // start endpoint returns 202 immediately, and the progress
                 // endpoint reports the run as finished on the first poll.
@@ -1593,8 +1633,8 @@ mod tests {
                 } else {
                     axum::Json(serde_json::json!({"status": "started"}))
                 }
-            }),
-        );
+            },
+        ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mock_port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -1614,8 +1654,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let mut gw_state =
-            crate::startup::state::GatewayState::new(&dir.to_string_lossy());
+        let mut gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
         gw_state.embed_process = Some(crate::service::lifecycle::embed::EmbedProcessState {
             pid: 0,
             port: 18080,
@@ -1625,12 +1664,13 @@ mod tests {
         });
         // ADR-101: the rebuild endpoints live in the memory service, so
         // `memory_proxy` needs a port to forward to — point it at the mock.
-        gw_state.memory_process =
-            Some(crate::service::lifecycle::memory_supervisor::MemoryProcessState {
+        gw_state.memory_process = Some(
+            crate::service::lifecycle::memory_supervisor::MemoryProcessState {
                 pid: 0,
                 port: mock_port,
                 ready: true,
-            });
+            },
+        );
         gw_state.running_agents.insert(
             "com.test.architect".to_string(),
             crate::startup::state::RunningAgentInfo {
@@ -1656,9 +1696,8 @@ mod tests {
             Arc::new(crate::http::auth::HttpAuth::new(false)),
         );
         let registry = crate::http::proxy::new_shared_registry();
-        state.runtime_endpoints = Some(
-            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
-        );
+        state.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry));
 
         // ── 3. Mount embedding_routes and fire the Desktop's exact request.
         //    Clone state first so we can inspect the post-spawn state after
@@ -1681,10 +1720,9 @@ mod tests {
             .unwrap();
 
         let resp_status = resp.status();
-        let resp_body_bytes =
-            axum::body::to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .unwrap();
+        let resp_body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let resp_body_str = String::from_utf8_lossy(&resp_body_bytes).to_string();
 
         // ── 3a. Bug-UX-2 contract: handler must return 200 OK with
@@ -1696,8 +1734,8 @@ mod tests {
             resp_status,
             resp_body_str,
         );
-        let resp_json: serde_json::Value = serde_json::from_slice(&resp_body_bytes)
-            .expect("response body should be valid JSON");
+        let resp_json: serde_json::Value =
+            serde_json::from_slice(&resp_body_bytes).expect("response body should be valid JSON");
         assert_eq!(
             resp_json["status"], "ok",
             "handler must return status=\"ok\" for queued migrations, got body={}",
@@ -1827,8 +1865,7 @@ mod tests {
         assert!(
             m.done,
             "migration.done must be true after spawned task completes, got progress={:?} error={:?}",
-            m.progress,
-            m.error
+            m.progress, m.error
         );
         assert_eq!(
             m.error, None,
@@ -1837,13 +1874,7 @@ mod tests {
         );
         assert_eq!(
             m.progress,
-            Some((
-                95,
-                107,
-                0,
-                "reembed".to_string(),
-                "completed".to_string(),
-            )),
+            Some((95, 107, 0, "reembed".to_string(), "completed".to_string(),)),
             "spawned task must parse RebuildReport and store (rebuilt,total,errors,phase,label); got {:?}",
             m.progress
         );
@@ -2053,10 +2084,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let list = acowork_core::protocol::EmbeddingModelsFile {
-            version,
-            models,
-        };
+        let list = acowork_core::protocol::EmbeddingModelsFile { version, models };
         std::fs::write(
             dir.join("embedding_models.json"),
             serde_json::to_string(&list).unwrap(),

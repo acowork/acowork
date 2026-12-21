@@ -851,32 +851,27 @@ impl MqttClientHandler for RuntimeHandler {
                 }
             } else if topic == "acowork/global/embedding_models" {
                 // ADR-033 MQTT replacement for the removed gRPC
-                // SidecarEndpointUpdate: forward the active embedding
-                // endpoint/model/dim to SessionManager so every session
-                // rebuilds its embedding provider in-place. This covers
-                // both the boot-time race (the Runtime starts before the
-                // embed sidecar is ready) and hot model switches.
+                // SidecarEndpointUpdate: forward the embedding backend in
+                // force to SessionManager so every session rebuilds its
+                // embedding provider in-place. The Gateway already chose
+                // between the local sidecar and a cloud provider — this
+                // reads the winner, it does not pick one.
                 let update = {
                     let models = cache_write.embedding_models.as_ref();
                     match models {
-                        Some(m) if !m.endpoint.is_empty() && !m.active_model_id.is_empty() => {
-                            Some(EmbeddingUpdate {
-                                endpoint: m.endpoint.clone(),
-                                model_id: m.active_model_id.clone(),
-                                dimension: m.active_dimension as usize,
-                                provider_id: if m.active_provider_id.is_empty() {
-                                    None
-                                } else {
-                                    Some(m.active_provider_id.clone())
-                                },
-                                api_key: if m.active_api_key.is_empty() {
-                                    None
-                                } else {
-                                    Some(m.active_api_key.clone())
-                                },
-                            })
-                        }
-                        _ => None,
+                        Some(m) => m
+                            .effective
+                            .as_ref()
+                            .filter(|e| !e.base_url.is_empty())
+                            .map(|e| EmbeddingUpdate {
+                                endpoint: e.base_url.clone(),
+                                model_id: e.model_id.clone(),
+                                dimension: e.dimension as usize,
+                                provider_id: (!e.provider_id.is_empty())
+                                    .then(|| e.provider_id.clone()),
+                                api_key: (!e.api_key.is_empty()).then(|| e.api_key.clone()),
+                            }),
+                        None => None,
                     }
                 };
                 drop(cache_write);

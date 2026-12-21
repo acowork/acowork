@@ -66,22 +66,20 @@ use acowork_core::protocol::{
 pub fn load_embedding_provider_catalog() -> EmbeddingProviderCatalog {
     static CATALOG: OnceLock<EmbeddingProviderCatalog> = OnceLock::new();
     CATALOG
-        .get_or_init(|| {
-            match load_catalog_from_disk() {
-                Ok(cat) => {
-                    tracing::info!(
-                        providers = cat.providers.len(),
-                        "Loaded embedding provider catalog"
-                    );
-                    cat
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "Failed to load embedding provider catalog, using empty"
-                    );
-                    EmbeddingProviderCatalog::default()
-                }
+        .get_or_init(|| match load_catalog_from_disk() {
+            Ok(cat) => {
+                tracing::info!(
+                    providers = cat.providers.len(),
+                    "Loaded embedding provider catalog"
+                );
+                cat
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "Failed to load embedding provider catalog, using empty"
+                );
+                EmbeddingProviderCatalog::default()
             }
         })
         .clone()
@@ -92,10 +90,10 @@ fn load_catalog_from_disk() -> Result<EmbeddingProviderCatalog, String> {
         if !path.exists() {
             continue;
         }
-        let raw = std::fs::read_to_string(&path)
-            .map_err(|e| format!("read {}: {e}", path.display()))?;
-        let value: Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("parse {}: {e}", path.display()))?;
+        let raw =
+            std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let value: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
         return catalog_from_json(value);
     }
     Err("offline_embedding_providers.json not found in any candidate path".into())
@@ -140,8 +138,8 @@ fn catalog_from_json(value: Value) -> Result<EmbeddingProviderCatalog, String> {
 
     let mut providers = HashMap::new();
     for (id, raw) in obj {
-        let def: EmbeddingProviderDef = serde_json::from_value(raw.clone())
-            .map_err(|e| format!("provider '{id}': {e}"))?;
+        let def: EmbeddingProviderDef =
+            serde_json::from_value(raw.clone()).map_err(|e| format!("provider '{id}': {e}"))?;
         // Cross-check: def.id must match the outer key
         if def.id != *id {
             return Err(format!(
@@ -215,13 +213,12 @@ pub fn save_active_embedding_provider(
     let final_path = active_selection_path(data_dir);
     let tmp_path = final_path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(active).map_err(|e| {
-        GatewayError::Config(format!("Failed to serialise active embedding provider: {e}"))
+        GatewayError::Config(format!(
+            "Failed to serialise active embedding provider: {e}"
+        ))
     })?;
     std::fs::write(&tmp_path, json).map_err(|e| {
-        GatewayError::Config(format!(
-            "Failed to write '{}': {e}",
-            tmp_path.display()
-        ))
+        GatewayError::Config(format!("Failed to write '{}': {e}", tmp_path.display()))
     })?;
     std::fs::rename(&tmp_path, &final_path).map_err(|e| {
         GatewayError::Config(format!(
@@ -238,10 +235,7 @@ pub fn clear_active_embedding_provider(data_dir: &Path) -> Result<(), GatewayErr
     let path = active_selection_path(data_dir);
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| {
-            GatewayError::Config(format!(
-                "Failed to delete '{}': {e}",
-                path.display()
-            ))
+            GatewayError::Config(format!("Failed to delete '{}': {e}", path.display()))
         })?;
     }
     Ok(())
@@ -306,10 +300,7 @@ pub fn save_user_embedding_providers(
         GatewayError::Config(format!("Failed to serialise user embedding providers: {e}"))
     })?;
     std::fs::write(&tmp_path, json).map_err(|e| {
-        GatewayError::Config(format!(
-            "Failed to write '{}': {e}",
-            tmp_path.display()
-        ))
+        GatewayError::Config(format!("Failed to write '{}': {e}", tmp_path.display()))
     })?;
     std::fs::rename(&tmp_path, &final_path).map_err(|e| {
         GatewayError::Config(format!(
@@ -357,83 +348,214 @@ pub fn merged_embedding_catalog(
     out
 }
 
-// ── Broker helpers ──────────────────────────────────────────────────────
+// ── Effective embedding: the one arbiter ────────────────────────────────
+//
+// Two things can serve embeddings — the local ONNX sidecar and a cloud
+// provider the user selected. Both exist at once by design (the sidecar
+// stays warm so switching back is instant), but exactly ONE of them is in
+// force, and this module is the only place that decides which. Everything
+// outside (MQTT `acowork/global/embedding_models`, `GET /api/embedding-models`)
+// publishes the result of [`resolve_effective_embedding`] verbatim, and every
+// consumer (Runtime / memory / doc) reads it without arbitrating again.
+//
+// The rule is a total function of the persisted cloud selection:
+//
+//   cloud selection present  → cloud, or UNAVAILABLE (missing key / provider
+//                              left the catalog) — never a silent swap to local
+//   no cloud selection       → local sidecar, or UNAVAILABLE when it is not
+//                              serving a model
+//
+// "Selected but broken" is therefore a state the user can see and fix,
+// instead of one that quietly serves from the other backend.
 
-/// Snapshot of the active cloud embedding selection for the MQTT broker.
-///
-/// All three fields are empty strings when no cloud selection exists
-/// (Runtime should fall back to local ONNX in that case). When
-/// `active_provider_id` is non-empty, Runtime should construct a
-/// `RemoteEmbeddingProvider` against `active_base_url` and authenticate
-/// with `active_api_key`.
-#[derive(Debug, Clone, Default)]
-pub struct ActiveCloudEmbeddingSnapshot {
-    pub active_provider_id: String,
-    pub active_base_url: String,
-    pub active_api_key: String,
+/// Which side of the selection produced an [`EffectiveEmbedding`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddingSource {
+    Local,
+    Cloud,
 }
 
-impl ActiveCloudEmbeddingSnapshot {
-    pub fn empty() -> Self {
-        Self {
-            active_provider_id: String::new(),
-            active_base_url: String::new(),
-            active_api_key: String::new(),
+impl EmbeddingSource {
+    /// Wire / JSON spelling. Mirrors [`EmbeddingSource`] in
+    /// `acowork.mqtt.v1` and the desktop's `EffectiveEmbedding.source`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EmbeddingSource::Local => "local",
+            EmbeddingSource::Cloud => "cloud",
         }
     }
+}
 
-    pub fn is_empty(&self) -> bool {
-        self.active_provider_id.is_empty()
+/// The resolved embedding backend — everything a consumer needs to POST
+/// `/embeddings`.
+#[derive(Debug, Clone)]
+pub struct EffectiveEmbedding {
+    pub source: EmbeddingSource,
+    /// OpenAI-compatible base URL without the `/embeddings` suffix.
+    pub base_url: String,
+    /// Model id for the request body (`""` = the endpoint's default, which
+    /// is what the local ONNX sidecar expects).
+    pub model_id: String,
+    /// Vector width the backend emits (0 = unknown).
+    pub dimension: usize,
+    /// Decrypted API key; empty for the local sidecar.
+    pub api_key: String,
+    /// Cloud provider id; `None` for the local sidecar.
+    pub provider_id: Option<String>,
+}
+
+impl EffectiveEmbedding {
+    /// Identity of the backend without its credential — what a consumer
+    /// compares to notice that vectors it stored were built by someone else.
+    pub fn fingerprint(&self) -> String {
+        format!(
+            "{}|{}|{}|{}",
+            self.source.as_str(),
+            self.base_url,
+            self.model_id,
+            self.dimension
+        )
     }
 }
 
-/// Resolve the active cloud embedding selection + decrypted API key.
-///
-/// Reads `active_embedding_provider.json` from `data_dir`, then looks up
-/// the Vault-stored API key for the selected provider. Returns an empty
-/// snapshot when:
-/// - no selection file exists, OR
-/// - the selection file is malformed, OR
-/// - the provider has no API key in the Vault, OR
-/// - the Vault itself is unavailable.
-///
-/// In all "empty" cases the caller (MQTT broker / builder) should treat
-/// it as "no cloud provider active" and let Runtime continue with the
-/// local ONNX service.
-pub fn resolve_active_cloud_embedding(
+/// Outcome of [`resolve_effective_embedding`].
+#[derive(Debug, Clone)]
+pub enum EffectiveEmbeddingResolution {
+    Ready(EffectiveEmbedding),
+    /// Nothing is in force. The reason is user-visible ("API key missing"),
+    /// not an internal detail, so it rides along to the desktop.
+    Unavailable(String),
+}
+
+/// The local ONNX sidecar as the Gateway sees it.
+#[derive(Debug, Clone)]
+pub struct LocalEmbedSidecar {
+    /// `http://{advertise_host}:{port}/v1`
+    pub endpoint: String,
+    pub model_id: String,
+    pub dimension: usize,
+}
+
+/// Decide which embedding backend is in force. The single arbiter — see the
+/// block comment above for the rule.
+pub fn resolve_effective_embedding(
     data_dir: &Path,
     vault: &VaultFacade,
-) -> ActiveCloudEmbeddingSnapshot {
-    let Some(active) = load_active_embedding_provider(data_dir) else {
-        return ActiveCloudEmbeddingSnapshot::empty();
-    };
-    if active.provider_id.is_empty() {
-        return ActiveCloudEmbeddingSnapshot::empty();
+    local: Option<LocalEmbedSidecar>,
+) -> EffectiveEmbeddingResolution {
+    if let Some(active) = load_active_embedding_provider(data_dir) {
+        let catalog = merged_embedding_catalog(data_dir);
+        let Some(provider) = catalog.get(&active.provider_id) else {
+            return EffectiveEmbeddingResolution::Unavailable(format!(
+                "Cloud embedding provider '{}' is no longer in the catalog",
+                active.provider_id
+            ));
+        };
+        let Some(model) = provider.models.get(&active.model_id) else {
+            return EffectiveEmbeddingResolution::Unavailable(format!(
+                "Model '{}' is no longer offered by cloud embedding provider '{}'",
+                active.model_id, active.provider_id
+            ));
+        };
+        let api_key = match vault.get_embedding_key(&active.provider_id) {
+            Ok(k) if !k.is_empty() => k,
+            Ok(_) => {
+                return EffectiveEmbeddingResolution::Unavailable(format!(
+                    "No API key stored for cloud embedding provider '{}'",
+                    active.provider_id
+                ));
+            }
+            Err(e) => {
+                return EffectiveEmbeddingResolution::Unavailable(format!(
+                    "API key for cloud embedding provider '{}' cannot be read: {e}",
+                    active.provider_id
+                ));
+            }
+        };
+        return EffectiveEmbeddingResolution::Ready(EffectiveEmbedding {
+            source: EmbeddingSource::Cloud,
+            base_url: provider.api.clone(),
+            model_id: active.model_id,
+            dimension: model.dimensions as usize,
+            api_key,
+            provider_id: Some(active.provider_id),
+        });
     }
-    let api_key = match vault.get_embedding_key(&active.provider_id) {
-        Ok(k) if !k.is_empty() => k,
-        Ok(_) => {
-            tracing::warn!(
-                provider_id = %active.provider_id,
-                "Active cloud embedding provider has an empty API key in the Vault; \
-                 falling back to local ONNX"
-            );
-            return ActiveCloudEmbeddingSnapshot::empty();
-        }
-        Err(e) => {
-            tracing::warn!(
-                provider_id = %active.provider_id,
-                error = %e,
-                "Failed to decrypt active embedding provider key from the Vault; \
-                 falling back to local ONNX"
-            );
-            return ActiveCloudEmbeddingSnapshot::empty();
-        }
+
+    match local {
+        Some(local) => EffectiveEmbeddingResolution::Ready(EffectiveEmbedding {
+            source: EmbeddingSource::Local,
+            base_url: local.endpoint,
+            model_id: local.model_id,
+            dimension: local.dimension,
+            api_key: String::new(),
+            provider_id: None,
+        }),
+        None => EffectiveEmbeddingResolution::Unavailable(
+            "No embedding backend selected and the local embedding service is not serving a model"
+                .to_string(),
+        ),
+    }
+}
+
+/// Tell the world the embedding picture changed.
+///
+/// Every write path that can move [`EffectiveEmbedding`] — selecting a local
+/// model, selecting a cloud provider, storing or deleting a provider key,
+/// deleting a provider — must end here. Miss one and the consumers keep
+/// serving the previous backend until something else happens to republish.
+pub(crate) async fn republish_embedding_resources(state: &AppState) {
+    release_local_embed_model_if_cloud(state).await;
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
+    } else if let Some(trigger) = state.mqtt_publisher_trigger.as_ref() {
+        trigger.trigger();
+    } else {
+        tracing::debug!(
+            "no MQTT publisher wired; consumers pick up the new embedding selection \
+             on their next retained-topic refresh"
+        );
+    }
+}
+
+/// A cloud selection means the local sidecar is NOT the backend — the arbiter
+/// never falls back to it — so the ONNX session it still holds is dead weight
+/// (a couple of GB nothing will read until the user switches back). Release
+/// it. Switching back to a local model reloads one on demand, so this is
+/// lossless.
+async fn release_local_embed_model_if_cloud(state: &AppState) {
+    let (port, data_dir) = {
+        let gw = state.gateway_state.read().await;
+        let Some(port) = gw.embed_process.as_ref().map(|e| e.port) else {
+            return;
+        };
+        let Some(data_dir) = gw.config.as_ref().map(|c| c.data_dir.clone()) else {
+            return;
+        };
+        (port, data_dir)
     };
-    ActiveCloudEmbeddingSnapshot {
-        active_provider_id: active.provider_id,
-        active_base_url: active.base_url,
-        active_api_key: api_key,
+    if load_active_embedding_provider(Path::new(&data_dir)).is_none() {
+        return;
+    }
+    match crate::lifecycle::embed::unload_embed_model(port).await {
+        Ok(true) => {
+            // The sidecar serves nothing now — clear the gateway's own record
+            // of it, or every surface keeps claiming a loaded local model.
+            let mut gw = state.gateway_state.write().await;
+            if let Some(eps) = gw.embed_process.as_mut() {
+                eps.active_model_id = None;
+                eps.active_dimension = None;
+            }
+            tracing::info!(
+                port,
+                "Released the local embedding model — a cloud provider is in force"
+            );
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            "Failed to release the local embedding model while a cloud provider is in force"
+        ),
     }
 }
 
@@ -492,15 +614,24 @@ pub struct ActiveEmbeddingProviderView {
     pub selected_at: String,
 }
 
-impl From<ActiveEmbeddingProvider> for ActiveEmbeddingProviderView {
-    fn from(a: ActiveEmbeddingProvider) -> Self {
+impl ActiveEmbeddingProviderView {
+    /// Project the persisted record for the API. `dimension` / `base_url` /
+    /// `has_api_key` are resolved from the catalog and the Vault here — the
+    /// record itself stores only the user's choice (see
+    /// [`ActiveEmbeddingProvider`]). A selection whose provider or model has
+    /// left the catalog projects as empty strings rather than erroring: the
+    /// resolver is what reports it as unavailable.
+    fn project(active: ActiveEmbeddingProvider, data_dir: &Path, vault: &VaultFacade) -> Self {
+        let catalog = merged_embedding_catalog(data_dir);
+        let provider = catalog.get(&active.provider_id);
+        let model = provider.and_then(|p| p.models.get(&active.model_id));
         Self {
-            provider_id: a.provider_id,
-            model_id: a.model_id,
-            dimension: a.dimension,
-            base_url: a.base_url,
-            has_api_key: a.has_api_key,
-            selected_at: a.selected_at,
+            dimension: model.map(|m| m.dimensions).unwrap_or(0),
+            base_url: provider.map(|p| p.api.clone()).unwrap_or_default(),
+            has_api_key: vault.has_embedding_key(&active.provider_id),
+            provider_id: active.provider_id,
+            model_id: active.model_id,
+            selected_at: active.selected_at,
         }
     }
 }
@@ -633,38 +764,26 @@ pub fn embedding_providers_routes() -> Router<AppState> {
 /// selection (if any). Vault keys are reported only as masked previews.
 pub async fn list_embedding_providers(State(state): State<AppState>) -> impl IntoResponse {
     let gw = state.gateway_state.read().await;
-
-    // Active selection lives in data_dir (via config)
     let data_dir = gw
         .config
         .as_ref()
         .map(|c| c.data_dir.clone())
         .unwrap_or_default();
-    drop(gw);
 
-    let active = if data_dir.is_empty() {
-        None
-    } else {
-        load_active_embedding_provider(Path::new(&data_dir))
-    };
-    let active_view = active.map(ActiveEmbeddingProviderView::from);
+    let active_view = load_active_embedding_provider(Path::new(&data_dir))
+        .map(|a| ActiveEmbeddingProviderView::project(a, Path::new(&data_dir), &gw.vault));
 
     let catalog = merged_embedding_catalog(Path::new(&data_dir));
-
-    let gw = state.gateway_state.read().await;
     let providers: Vec<EmbeddingProviderView> = catalog
         .values()
         .map(|def| {
             let has_api_key = gw.vault.has_embedding_key(&def.id);
             let key_preview = if has_api_key {
-                gw.vault
-                    .list_embedding_keys()
-                    .ok()
-                    .and_then(|keys| {
-                        keys.iter()
-                            .find(|k| k.provider == def.id)
-                            .map(|k| k.key_preview.clone())
-                    })
+                gw.vault.list_embedding_keys().ok().and_then(|keys| {
+                    keys.iter()
+                        .find(|k| k.provider == def.id)
+                        .map(|k| k.key_preview.clone())
+                })
             } else {
                 None
             };
@@ -702,9 +821,12 @@ pub async fn list_embedding_providers(State(state): State<AppState>) -> impl Int
 
 /// POST /api/embedding-providers/{id}/select
 ///
-/// Validates the provider + model exist in the catalog, then persists
-/// the selection. Does NOT touch Vault — the API key may be set later
-/// or already be present.
+/// Validates the provider + model exist in the catalog AND that an API key
+/// is already stored, then persists the selection. The key check is a
+/// boundary invariant, not a convenience: a selection persisted without a
+/// key would read as "cloud is in force" while nothing can serve from it —
+/// the impossible state that used to be papered over by silently falling
+/// back to the local sidecar inside every consumer.
 pub async fn select_embedding_model(
     State(state): State<AppState>,
     AxumPath((id,)): AxumPath<(String,)>,
@@ -739,35 +861,26 @@ pub async fn select_embedding_model(
         }
     };
 
-    let active = ActiveEmbeddingProvider {
-        provider_id: id.clone(),
-        model_id: req.model_id.clone(),
-        dimension: model.dimensions,
-        base_url: provider.api.clone(),
-        has_api_key,
-        selected_at: Utc::now().to_rfc3339(),
-    };
-
-    if let Err(e) = save_active_embedding_provider(std::path::Path::new(&data_dir), &active) {
-        return ApiError::internal(&format!(
-            "Failed to persist active embedding provider: {e}"
+    if !has_api_key {
+        return ApiError::bad_request(&format!(
+            "No API key stored for embedding provider '{id}'. \
+             POST /api/embedding-providers/{id}/api-key before selecting it."
         ))
         .into_response();
     }
 
-    // S1-5b trigger: re-publish `acowork/global/embedding_models` so Runtime
-    // picks up the new active_provider_id / active_api_key on the next
-    // config refresh (or immediately, if Runtime is online). The publisher
-    // loop calls `build_available_embedding_models` which reads the
-    // selection from disk + decrypts the key from Vault.
-    if let Some(trigger) = state.mqtt_publisher_trigger.as_ref() {
-        trigger.trigger();
-    } else {
-        tracing::debug!(
-            "mqtt_publisher_trigger not installed; Runtime will pick up the new \
-             active cloud embedding provider on its next retained-topic refresh"
-        );
+    let active = ActiveEmbeddingProvider {
+        provider_id: id.clone(),
+        model_id: req.model_id.clone(),
+        selected_at: Utc::now().to_rfc3339(),
+    };
+
+    if let Err(e) = save_active_embedding_provider(std::path::Path::new(&data_dir), &active) {
+        return ApiError::internal(&format!("Failed to persist active embedding provider: {e}"))
+            .into_response();
     }
+
+    republish_embedding_resources(&state).await;
 
     Json(SelectEmbeddingModelResponse {
         provider_id: id,
@@ -788,8 +901,9 @@ pub async fn select_embedding_model(
 
 /// POST /api/embedding-providers/{id}/api-key
 ///
-/// Encrypts and stores the API key in Vault under `_embedding_{id}`.
-/// Also refreshes `has_api_key` on the active selection (if it matches).
+/// Encrypts and stores the API key in Vault under `_embedding_{id}`. A cloud
+/// selection that was waiting for exactly this key becomes usable, so the
+/// effective embedding changes here too — hence the republish.
 pub async fn set_embedding_api_key(
     State(state): State<AppState>,
     AxumPath((id,)): AxumPath<(String,)>,
@@ -804,8 +918,7 @@ pub async fn set_embedding_api_key(
 
     let catalog = merged_embedding_catalog(Path::new(&data_dir));
     if !catalog.contains_key(&id) {
-        return ApiError::not_found(&format!("Unknown embedding provider '{id}'"))
-            .into_response();
+        return ApiError::not_found(&format!("Unknown embedding provider '{id}'")).into_response();
     }
     if req.api_key.trim().is_empty() {
         return ApiError::bad_request("api_key must not be empty").into_response();
@@ -816,20 +929,9 @@ pub async fn set_embedding_api_key(
         return ApiError::internal(&format!("Failed to store embedding key: {e}")).into_response();
     }
 
-    let data_dir = PathBuf::from(&data_dir);
     drop(gw);
 
-    if let Some(mut active) = load_active_embedding_provider(&data_dir)
-        && active.provider_id == id
-    {
-        active.has_api_key = true;
-        if let Err(e) = save_active_embedding_provider(&data_dir, &active) {
-            tracing::warn!(
-                error = %e,
-                "Failed to refresh has_api_key on active embedding provider"
-            );
-        }
-    }
+    republish_embedding_resources(&state).await;
 
     let preview = preview_api_key(&req.api_key);
     Json(EmbeddingKeyResponse {
@@ -850,23 +952,13 @@ pub async fn delete_embedding_api_key(
         return ApiError::internal(&format!("Failed to remove embedding key: {e}")).into_response();
     }
 
-    let data_dir = match gw.config.as_ref() {
-        Some(c) => PathBuf::from(&c.data_dir),
-        None => return ApiError::internal("Gateway config not initialized").into_response(),
-    };
     drop(gw);
 
-    if let Some(mut active) = load_active_embedding_provider(&data_dir)
-        && active.provider_id == id
-    {
-        active.has_api_key = false;
-        if let Err(e) = save_active_embedding_provider(&data_dir, &active) {
-            tracing::warn!(
-                error = %e,
-                "Failed to refresh has_api_key on active embedding provider"
-            );
-        }
-    }
+    // The selection is deliberately left in place: deleting a key is
+    // credential maintenance, not "switch back to local". The resolver now
+    // reports the selection as unavailable and the desktop shows the missing
+    // key until a new one is stored.
+    republish_embedding_resources(&state).await;
 
     Json(EmbeddingKeyResponse {
         provider_id: id,
@@ -907,9 +999,16 @@ pub async fn test_embedding_provider(
     //   - if there is an active selection matching this provider, use that model
     //   - otherwise, use the first model in the catalog
     let (model_id, expected_dim) = match load_active_embedding_provider(&data_dir) {
-        Some(active) if active.provider_id == id => {
-            (active.model_id.clone(), active.dimension)
-        }
+        Some(active) if active.provider_id == id => match provider.models.get(&active.model_id) {
+            Some(m) => (m.id.clone(), m.dimensions),
+            None => {
+                return ApiError::bad_request(&format!(
+                    "Selected model '{}' is no longer offered by provider '{id}'",
+                    active.model_id
+                ))
+                .into_response();
+            }
+        },
         _ => {
             let first = match provider.models.values().next() {
                 Some(m) => m,
@@ -945,7 +1044,8 @@ pub async fn test_embedding_provider(
     {
         Ok(c) => c,
         Err(e) => {
-            return ApiError::internal(&format!("Failed to build HTTP client: {e}")).into_response();
+            return ApiError::internal(&format!("Failed to build HTTP client: {e}"))
+                .into_response();
         }
     };
 
@@ -960,7 +1060,8 @@ pub async fn test_embedding_provider(
     let text = match resp.text().await {
         Ok(t) => t,
         Err(e) => {
-            return ApiError::internal(&format!("Failed to read response body: {e}")).into_response();
+            return ApiError::internal(&format!("Failed to read response body: {e}"))
+                .into_response();
         }
     };
 
@@ -998,7 +1099,10 @@ pub async fn test_embedding_provider(
         ok: dim_matches,
         dimension: dim,
         message: if dim_matches {
-            format!("OK — returned {dim} dims as expected.", dim = dim.unwrap_or(0))
+            format!(
+                "OK — returned {dim} dims as expected.",
+                dim = dim.unwrap_or(0)
+            )
         } else {
             format!(
                 "Dimension mismatch: expected {expected_dim}, got {actual:?}",
@@ -1052,10 +1156,8 @@ pub async fn add_embedding_provider(
             .into_response();
         }
         if model.dimensions == 0 {
-            return ApiError::bad_request(&format!(
-                "model '{map_key}' must have dimensions > 0"
-            ))
-            .into_response();
+            return ApiError::bad_request(&format!("model '{map_key}' must have dimensions > 0"))
+                .into_response();
         }
     }
 
@@ -1074,18 +1176,16 @@ pub async fn add_embedding_provider(
         return ApiError::conflict(&format!(
             "Provider id '{}' is reserved by a bundled catalog entry; \
              choose a different id (e.g. 'custom-{req_id}')",
-            req.id, req_id = req.id
+            req.id,
+            req_id = req.id
         ))
         .into_response();
     }
 
     let mut list = load_user_embedding_providers(Path::new(&data_dir));
     if list.providers.iter().any(|p| p.id == req.id) {
-        return ApiError::conflict(&format!(
-            "User-added provider '{}' already exists",
-            req.id
-        ))
-        .into_response();
+        return ApiError::conflict(&format!("User-added provider '{}' already exists", req.id))
+            .into_response();
     }
 
     // ── Persist user list ───────────────────────────────────────────
@@ -1124,9 +1224,7 @@ pub async fn add_embedding_provider(
     // ── Trigger MQTT republish so the broker sees the new provider on
     //    next config refresh. Runtime reads the merged catalog via
     //    `acowork/global/embedding_models` retained topic.
-    if let Some(trigger) = state.mqtt_publisher_trigger.as_ref() {
-        trigger.trigger();
-    }
+    republish_embedding_resources(&state).await;
 
     let _ = has_api_key; // currently unused in response, kept for future has_api_key surfacing
 
@@ -1166,8 +1264,7 @@ pub async fn update_embedding_provider(
     }
     if let Some(ref models) = req.models {
         if models.is_empty() {
-            return ApiError::bad_request("models must contain at least one entry")
-                .into_response();
+            return ApiError::bad_request("models must contain at least one entry").into_response();
         }
         for (map_key, model) in models {
             if model.id != *map_key {
@@ -1226,9 +1323,7 @@ pub async fn update_embedding_provider(
     }
 
     // Trigger MQTT republish.
-    if let Some(trigger) = state.mqtt_publisher_trigger.as_ref() {
-        trigger.trigger();
-    }
+    republish_embedding_resources(&state).await;
 
     Json(EmbeddingProviderResponse {
         id,
@@ -1292,9 +1387,7 @@ pub async fn delete_embedding_provider(
     }
 
     // Trigger MQTT republish.
-    if let Some(trigger) = state.mqtt_publisher_trigger.as_ref() {
-        trigger.trigger();
-    }
+    republish_embedding_resources(&state).await;
 
     Json(EmbeddingProviderResponse {
         id,
@@ -1400,5 +1493,99 @@ mod tests {
         assert_eq!(preview_api_key("abc"), "***");
         assert_eq!(preview_api_key("abcdef"), "***");
         assert_eq!(preview_api_key("abcdefghijk"), "abc...ijk");
+    }
+
+    /// The whole point of the single arbiter: a cloud selection wins outright
+    /// over a warm local sidecar, and a cloud selection that cannot work is
+    /// UNAVAILABLE — never a silent swap to the local model (that silent swap
+    /// is what made the settings page claim one backend while another served).
+    #[test]
+    fn cloud_selection_wins_and_a_broken_one_never_falls_back_to_local() {
+        let dir = crate::test_support::unique_temp_dir("effective-embedding");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data_dir = dir.as_path();
+        let local = Some(LocalEmbedSidecar {
+            endpoint: "http://127.0.0.1:18080/v1".to_string(),
+            model_id: "bge-m3".to_string(),
+            dimension: 1024,
+        });
+
+        // No cloud selection → the local sidecar is in force.
+        let vault_dir = dir.join("vault");
+        let mut vault = VaultFacade::new(vault_dir.to_string_lossy().as_ref());
+        vault.unlock("pw").unwrap();
+        let effective = expect_ready(resolve_effective_embedding(data_dir, &vault, local.clone()));
+        assert_eq!(effective.source, EmbeddingSource::Local);
+        assert_eq!(effective.model_id, "bge-m3");
+
+        // A cloud provider the user added, with one model.
+        let mut models = HashMap::new();
+        models.insert(
+            "text-embedding-v4".to_string(),
+            EmbeddingProviderModelDef {
+                id: "text-embedding-v4".to_string(),
+                name: "v4".to_string(),
+                dimensions: 1536,
+                context_length: None,
+                embedding_modalities: Vec::new(),
+            },
+        );
+        save_user_embedding_providers(
+            data_dir,
+            &UserEmbeddingProviderList {
+                version: 1,
+                providers: vec![UserEmbeddingProviderEntry {
+                    id: "custom-loostone".to_string(),
+                    name: "loostone".to_string(),
+                    api: "http://192.168.5.46:18000/v1".to_string(),
+                    models,
+                }],
+            },
+        )
+        .unwrap();
+        save_active_embedding_provider(
+            data_dir,
+            &ActiveEmbeddingProvider {
+                provider_id: "custom-loostone".to_string(),
+                model_id: "text-embedding-v4".to_string(),
+                selected_at: "2026-01-01T00:00:00Z".to_string(),
+            },
+        )
+        .unwrap();
+
+        // Selected but keyless: refused, NOT served from the local sidecar.
+        assert!(matches!(
+            resolve_effective_embedding(data_dir, &vault, local.clone()),
+            EffectiveEmbeddingResolution::Unavailable(_)
+        ));
+
+        // With the key stored, the cloud model is what is in force — including
+        // the model id and width the consumers must send, taken from the
+        // catalog rather than from a hand-maintained copy.
+        vault
+            .store_embedding_key("custom-loostone", "sk-test")
+            .unwrap();
+        let effective = expect_ready(resolve_effective_embedding(data_dir, &vault, local.clone()));
+        assert_eq!(effective.source, EmbeddingSource::Cloud);
+        assert_eq!(effective.provider_id.as_deref(), Some("custom-loostone"));
+        assert_eq!(effective.model_id, "text-embedding-v4");
+        assert_eq!(effective.dimension, 1536);
+        assert_eq!(effective.base_url, "http://192.168.5.46:18000/v1");
+        assert_eq!(effective.api_key, "sk-test");
+
+        // Clearing the cloud selection hands the job back to the local one.
+        clear_active_embedding_provider(data_dir).unwrap();
+        let effective = expect_ready(resolve_effective_embedding(data_dir, &vault, local));
+        assert_eq!(effective.source, EmbeddingSource::Local);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn expect_ready(res: EffectiveEmbeddingResolution) -> EffectiveEmbedding {
+        match res {
+            EffectiveEmbeddingResolution::Ready(e) => e,
+            EffectiveEmbeddingResolution::Unavailable(reason) => panic!("unavailable: {reason}"),
+        }
     }
 }

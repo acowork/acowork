@@ -68,7 +68,11 @@ async fn main() {
                 .unwrap_or_else(|| "bge-small-zh-v1.5".to_string())
         });
 
-    tracing::info!(model_id = %default_model_id, "Target model");
+    tracing::info!(
+        model_id = %default_model_id,
+        autoload = !cli.no_autoload,
+        "Target model"
+    );
 
     let state = Arc::new(AppState {
         model: tokio::sync::RwLock::new(None),
@@ -85,7 +89,11 @@ async fn main() {
         event_bus: event_bus.clone(),
     });
 
-    tokio::spawn(bootstrap_default_model(state.clone(), default_model_id));
+    if !cli.no_autoload {
+        tokio::spawn(bootstrap_default_model(state.clone(), default_model_id));
+    } else {
+        tracing::info!("--no-autoload: starting without a model; load one via POST /models/{{id}}/load");
+    }
 
     // Build router
     let app = acowork_embed::server::build_router(state.clone());

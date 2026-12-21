@@ -166,8 +166,11 @@ impl AvailableResourceCache {
                 }
                 tracing::debug!(
                     version = p.version,
-                    count = p.models.len(),
-                    active_model = %p.active_model_id,
+                    effective = ?p
+                        .effective
+                        .as_ref()
+                        .map(|e| (e.source, e.base_url.as_str(), e.model_id.as_str())),
+                    unavailable_reason = %p.unavailable_reason,
                     "Cached AvailableEmbeddingModels"
                 );
                 self.embedding_models = Some(p);
@@ -304,28 +307,24 @@ impl AvailableResourceCache {
             .unwrap_or(false)
     }
 
-    /// Get the embedding endpoint if an embedding model is loaded.
+    /// Get the embedding endpoint in force, if the Gateway published one.
     pub fn embed_endpoint(&self) -> Option<String> {
         self.embedding_models
             .as_ref()
-            .filter(|e| !e.endpoint.is_empty() && !e.active_model_id.is_empty())
-            .map(|e| e.endpoint.clone())
+            .and_then(|m| m.effective.as_ref())
+            .filter(|e| !e.base_url.is_empty())
+            .map(|e| e.base_url.clone())
     }
 
-    /// Get the full active embedding config (endpoint, model id, dimension)
-    /// if an embedding model is loaded. Used by agent boot to recover the
-    /// config that the Gateway forgot to inject as env vars (Bug1).
+    /// Get the full embedding config in force (endpoint, model id, dimension).
+    /// Used by agent boot to recover the config that the Gateway forgot to
+    /// inject as env vars (Bug1).
     pub fn embedding_config(&self) -> Option<(String, String, usize)> {
         self.embedding_models
             .as_ref()
-            .filter(|e| !e.endpoint.is_empty() && !e.active_model_id.is_empty())
-            .map(|e| {
-                (
-                    e.endpoint.clone(),
-                    e.active_model_id.clone(),
-                    e.active_dimension as usize,
-                )
-            })
+            .and_then(|m| m.effective.as_ref())
+            .filter(|e| !e.base_url.is_empty())
+            .map(|e| (e.base_url.clone(), e.model_id.clone(), e.dimension as usize))
     }
 
     /// Get the LSP relay endpoint if it's ready.
@@ -569,13 +568,15 @@ mod tests {
         // With active model
         cache.embedding_models = Some(AvailableEmbeddingModels {
             version: 1,
-            models: vec![],
-            active_model_id: "bge-small".to_string(),
-            active_dimension: 512,
-            endpoint: "http://127.0.0.1:18080/v1".to_string(),
-            active_provider_id: String::new(),
-            active_api_key: String::new(),
-            active_base_url: String::new(),
+            effective: Some(acowork_core::mqtt_proto::EffectiveEmbedding {
+                source: acowork_core::mqtt_proto::EmbeddingSource::Local as i32,
+                base_url: "http://127.0.0.1:18080/v1".to_string(),
+                model_id: "bge-small".to_string(),
+                dimension: 512,
+                api_key: String::new(),
+                provider_id: String::new(),
+            }),
+            unavailable_reason: String::new(),
         });
         assert_eq!(
             cache.embed_endpoint().as_deref(),
