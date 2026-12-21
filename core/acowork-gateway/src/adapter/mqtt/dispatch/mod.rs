@@ -13,29 +13,30 @@ mod ledger;
 mod reconcile;
 mod topic;
 
-pub use cleanup::{remove_node_records, NodeCleanup, NodeRemoval};
-pub use ledger::{NodeBootLedger, NodeReplayGuard, NODE_OFFLINE_REMOVAL_GRACE};
+pub use cleanup::{NodeCleanup, NodeRemoval, remove_node_records};
+pub use ledger::{NODE_OFFLINE_REMOVAL_GRACE, NodeBootLedger, NodeReplayGuard};
 pub use reconcile::{
-    reconcile_running_agents, run_reconcile_loop, RECONCILE_INTERVAL_SECS, RECONCILE_STALE_GRACE_SECS,
+    RECONCILE_INTERVAL_SECS, RECONCILE_STALE_GRACE_SECS, reconcile_running_agents,
+    run_reconcile_loop,
 };
 pub use topic::topic_matches;
 
 use std::sync::Arc;
 
-use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
+use acowork_core::mqtt_proto::{DataEnvelope, data_envelope};
 use acowork_core::operation::{OperationId, OperationState};
 use acowork_core::{StructuredErrorBody, StructuredErrorCode};
 use prost::Message as _;
 
-use crate::startup::state::SharedState;
-use crate::service::bootstrap::{SharedSubsystemReadinessRegistry, SubsystemId};
 use crate::http::proxy::SharedRuntimeHttpRegistry;
 use crate::mqtt::agent_registry::SharedAgentRegistry;
 use crate::mqtt::client::GatewayMqttClient;
 use crate::mqtt::enrollment::{SharedEnrollmentTokenStore, SharedNodeTokenStore};
 use crate::mqtt::node_control::NodeControlClient;
 use crate::mqtt::node_registry::SharedNodeRegistry;
+use crate::service::bootstrap::{SharedSubsystemReadinessRegistry, SubsystemId};
 use crate::service::operation_store::SharedOperationStore;
+use crate::startup::state::SharedState;
 
 use enroll::process_enroll_message;
 use ledger::node_ready_info_once;
@@ -195,7 +196,10 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
             .and_then(|s| s.strip_suffix("/http_endpoint"))
             .unwrap_or("");
         if agent_id.is_empty() {
-            tracing::warn!(topic, "http_endpoint topic matched but agent_id extraction failed");
+            tracing::warn!(
+                topic,
+                "http_endpoint topic matched but agent_id extraction failed"
+            );
             return;
         }
         // ADR-055 D3: payload is now the full endpoint URL (e.g.
@@ -285,18 +289,13 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
             // `agents/{id}/ready` topic used to pin. Unknown enum values
             // (encoder from a newer version) decode to UNSPECIFIED, which
             // every consumer gates like OFFLINE.
-            let lifecycle =
-                acowork_core::mqtt_proto::AgentLifecycleState::try_from(status.state)
-                    .unwrap_or(acowork_core::mqtt_proto::AgentLifecycleState::Unspecified);
+            let lifecycle = acowork_core::mqtt_proto::AgentLifecycleState::try_from(status.state)
+                .unwrap_or(acowork_core::mqtt_proto::AgentLifecycleState::Unspecified);
             // Drive running_agents to match the broker view.
             if status.online {
                 track_running_agent_for_status(&state, &id_for_task).await;
                 let mut gw = state.write().await;
-                gw.set_agent_lifecycle(
-                    &id_for_task,
-                    lifecycle,
-                    &status.detail,
-                );
+                gw.set_agent_lifecycle(&id_for_task, lifecycle, &status.detail);
                 if lifecycle == acowork_core::mqtt_proto::AgentLifecycleState::Failed {
                     // D3: startup failure is user-visible — log it at
                     // info (not just the UI) so server-side triage has
@@ -327,7 +326,9 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         let topic_owned = topic.to_string();
         let payload_owned = payload.to_vec();
         tokio::spawn(async move {
-            reg.write().await.update_status_from_mqtt(&topic_owned, &payload_owned);
+            reg.write()
+                .await
+                .update_status_from_mqtt(&topic_owned, &payload_owned);
         });
         // ADR-059 §7.2: an offline status (LWT or graceful shutdown)
         // means the node's control channel is gone — demote its
@@ -379,8 +380,13 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                     let subsystem = SubsystemId(format!("node.{}", node_id));
                     // Only demote when currently ready — a node that
                     // never announced NodeReady stays booting already.
-                    if registry.state(&subsystem) == Some(crate::service::bootstrap::SubsystemState::Ready) {
-                        let handle = registry.register(subsystem.clone(), crate::service::bootstrap::ReadinessKind::Optional);
+                    if registry.state(&subsystem)
+                        == Some(crate::service::bootstrap::SubsystemState::Ready)
+                    {
+                        let handle = registry.register(
+                            subsystem.clone(),
+                            crate::service::bootstrap::ReadinessKind::Optional,
+                        );
                         handle.mark_booting(Some(format!("node '{node_id}' reported offline")));
                         // DEBUG: MQTT flaps demote/promote many times per
                         // minute; INFO here re-creates the log flood.
@@ -406,7 +412,10 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
             return;
         };
         let Some(registry) = ctx.bootstrap_registry.as_ref() else {
-            tracing::debug!(topic, "NodeReady received but no bootstrap registry wired — dropping");
+            tracing::debug!(
+                topic,
+                "NodeReady received but no bootstrap registry wired — dropping"
+            );
             return;
         };
         let subsystem = SubsystemId(format!("node.{}", node_id));
@@ -437,10 +446,16 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
             // ready (a never-ready node is already BOOTING; a Failed
             // node must not be resurrected by a replay).
             if !ctx.node_replay_guard.is_replay(&node_id)
-                && registry.state(&subsystem) == Some(crate::service::bootstrap::SubsystemState::Ready)
+                && registry.state(&subsystem)
+                    == Some(crate::service::bootstrap::SubsystemState::Ready)
             {
-                let handle = registry.register(subsystem.clone(), crate::service::bootstrap::ReadinessKind::Optional);
-                handle.mark_booting(Some(format!("node '{node_id}' cleared NodeReady (offline)")));
+                let handle = registry.register(
+                    subsystem.clone(),
+                    crate::service::bootstrap::ReadinessKind::Optional,
+                );
+                handle.mark_booting(Some(format!(
+                    "node '{node_id}' cleared NodeReady (offline)"
+                )));
                 tracing::debug!(
                     node_id,
                     "NodeReady retained cleared — demoted node.{node_id} to booting (ADR-059 §7.2)"
@@ -462,7 +477,10 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         // of which are kind-independent. Offline nodes still publish
         // a fresh bootstrap snapshot `version`, so clients refresh in
         // real time.
-        let handle = registry.register(subsystem.clone(), crate::service::bootstrap::ReadinessKind::Optional);
+        let handle = registry.register(
+            subsystem.clone(),
+            crate::service::bootstrap::ReadinessKind::Optional,
+        );
         let payload_owned = payload.to_vec();
         let node_id_owned = node_id.clone();
         // Autostart handles, cloned before the task below moves what it needs.
@@ -538,7 +556,9 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         let topic_owned = topic.to_string();
         let payload_owned = payload.to_vec();
         tokio::spawn(async move {
-            reg.write().await.update_info_from_mqtt(&topic_owned, &payload_owned);
+            reg.write()
+                .await
+                .update_info_from_mqtt(&topic_owned, &payload_owned);
         });
     } else if topic_matches("acowork/nodes/+/lsps", topic) {
         // ADR-055 §6.7 (Phase 4): node-local LSP relay endpoint
@@ -550,7 +570,9 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         let topic_owned = topic.to_string();
         let payload_owned = payload.to_vec();
         tokio::spawn(async move {
-            reg.write().await.update_lsps_from_mqtt(&topic_owned, &payload_owned);
+            reg.write()
+                .await
+                .update_lsps_from_mqtt(&topic_owned, &payload_owned);
         });
     } else if topic_matches("acowork/nodes/+/enroll", topic) {
         // ADR-055 Phase 5a: node enrollment handshake. The Node
@@ -592,7 +614,10 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         // ADR-055 §6.2: per-agent NodeEvent result (protobuf envelope,
         // QoS 1). Correlate against in-flight node commands.
         let Some(control) = ctx.node_control.clone() else {
-            tracing::debug!(topic, "Node agent event received but no NodeControlClient wired — dropping");
+            tracing::debug!(
+                topic,
+                "Node agent event received but no NodeControlClient wired — dropping"
+            );
             return;
         };
         let payload_owned = payload.to_vec();
@@ -623,10 +648,14 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                                     // ADR-087: install confirmed — commit
                                     // the staged owner row (no-op unless a
                                     // pending install exists for this id).
-                                    if let (Some(pending), Some(owners), Some(iid)) =
-                                        (pending_installs.as_ref(), agent_owners_for_events.as_ref(), instance_id.as_ref())
-                                    {
-                                        crate::startup::ownership::commit_pending(pending, owners, iid);
+                                    if let (Some(pending), Some(owners), Some(iid)) = (
+                                        pending_installs.as_ref(),
+                                        agent_owners_for_events.as_ref(),
+                                        instance_id.as_ref(),
+                                    ) {
+                                        crate::startup::ownership::commit_pending(
+                                            pending, owners, iid,
+                                        );
                                     }
                                 }
                                 "error" => {
@@ -694,7 +723,10 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         // filter) those replies were dropped at the broker and every
         // node-scoped command timed out after `COMMAND_TIMEOUT`.
         let Some(control) = ctx.node_control.clone() else {
-            tracing::debug!(topic, "Node event received but no NodeControlClient wired — dropping");
+            tracing::debug!(
+                topic,
+                "Node event received but no NodeControlClient wired — dropping"
+            );
             return;
         };
         let payload_owned = payload.to_vec();
@@ -753,7 +785,10 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
             // every node, leaves the inventory untouched; the next
             // online publish is what updates it.
             if payload_owned.is_empty() {
-                let online = registry_for_installed.read().await.is_online(&node_id_owned);
+                let online = registry_for_installed
+                    .read()
+                    .await
+                    .is_online(&node_id_owned);
                 let mut gw = state_for_installed.write().await;
                 let hosted_here = gw
                     .installed_agents
@@ -1030,7 +1065,10 @@ mod tests {
         // the reconnect window, not real LWT offlines (ADR-059 §7.2).
         let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let ctx = ctx_with_registry(registry.clone());
-        let handle = registry.register("node.nytb", crate::service::bootstrap::ReadinessKind::Optional);
+        let handle = registry.register(
+            "node.nytb",
+            crate::service::bootstrap::ReadinessKind::Optional,
+        );
         handle.mark_ready(None);
 
         handle_plaintext_message("acowork/nodes/nytb/status", b"offline", &ctx);
@@ -1050,7 +1088,10 @@ mod tests {
         let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
         let ctx = ctx_with_registry(registry.clone());
         ctx.node_replay_guard.mark_gateway_reconnect();
-        let handle = registry.register("node.nytb", crate::service::bootstrap::ReadinessKind::Optional);
+        let handle = registry.register(
+            "node.nytb",
+            crate::service::bootstrap::ReadinessKind::Optional,
+        );
         handle.mark_ready(None);
 
         handle_plaintext_message("acowork/nodes/nytb/status", b"offline", &ctx);
@@ -1072,13 +1113,18 @@ mod tests {
         // out of READY, while the snapshot keeps re-publishing (fresh
         // version) so clients refresh their node topology.
         let registry = crate::service::bootstrap::SubsystemReadinessRegistry::new_shared();
-        let orchestrator =
-            crate::service::bootstrap::BootstrapOrchestrator::new("instance-A".into(), registry.clone());
+        let orchestrator = crate::service::bootstrap::BootstrapOrchestrator::new(
+            "instance-A".into(),
+            registry.clone(),
+        );
         registry
             .register("vault", crate::service::bootstrap::ReadinessKind::Required)
             .mark_ready(None);
         registry
-            .register("publisher", crate::service::bootstrap::ReadinessKind::Required)
+            .register(
+                "publisher",
+                crate::service::bootstrap::ReadinessKind::Required,
+            )
             .mark_ready(None);
         let ctx = ctx_with_registry(registry.clone());
 
@@ -1090,7 +1136,8 @@ mod tests {
             &ctx,
         );
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
-        while orchestrator.snapshot().phase != crate::service::bootstrap::orchestrator::BootstrapPhase::Ready
+        while orchestrator.snapshot().phase
+            != crate::service::bootstrap::orchestrator::BootstrapPhase::Ready
             && tokio::time::Instant::now() < deadline
         {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -1132,7 +1179,10 @@ mod tests {
             .update_status_from_mqtt("acowork/nodes/nytb/status", b"online");
         ctx.node_registry = node_reg.clone();
 
-        let handle = registry.register("node.nytb", crate::service::bootstrap::ReadinessKind::Optional);
+        let handle = registry.register(
+            "node.nytb",
+            crate::service::bootstrap::ReadinessKind::Optional,
+        );
         handle.mark_ready(None);
 
         handle_plaintext_message("acowork/nodes/nytb/status", &[], &ctx);
@@ -1335,7 +1385,8 @@ mod tests {
 
         let gw = state.read().await;
         assert!(
-            !gw.running_agents.contains_key("com.acowork.senior-engineer"),
+            !gw.running_agents
+                .contains_key("com.acowork.senior-engineer"),
             "online=false must remove the tracked Runtime (invariant 6)"
         );
     }
@@ -1421,8 +1472,7 @@ mod tests {
         );
     }
     fn temp_test_dir(name: &str) -> std::path::PathBuf {
-        let dir =
-            crate::test_support::unique_temp_dir(format!("dispatch-{name}"));
+        let dir = crate::test_support::unique_temp_dir(format!("dispatch-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1509,15 +1559,16 @@ mod tests {
                 );
             });
         });
-        let gw_client = crate::mqtt::GatewayMqttClient::new_publisher_with_callback_and_credentials(
-            host,
-            port,
-            callback,
-            "gateway:publisher",
-            "publisher-tok",
-        )
-        .await
-        .expect("gateway client should connect");
+        let gw_client =
+            crate::mqtt::GatewayMqttClient::new_publisher_with_callback_and_credentials(
+                host,
+                port,
+                callback,
+                "gateway:publisher",
+                "publisher-tok",
+            )
+            .await
+            .expect("gateway client should connect");
         *dispatch_slot.lock().await = Some(Arc::new(gw_client.clone()));
         let _gw_client = gw_client;
         // Give the ConnAck subscription round a moment to settle.
@@ -1571,7 +1622,12 @@ mod tests {
         let publish_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             match node_client
-                .publish(&enroll_topic, QoS::AtLeastOnce, false, enroll_msg.as_slice())
+                .publish(
+                    &enroll_topic,
+                    QoS::AtLeastOnce,
+                    false,
+                    enroll_msg.as_slice(),
+                )
                 .await
             {
                 Ok(()) => break,
@@ -1586,7 +1642,10 @@ mod tests {
             .await
             .expect("enroll reply must arrive")
             .expect("node poll task must not fail");
-        assert!(saw_result, "node client should observe the enroll_result reply");
+        assert!(
+            saw_result,
+            "node client should observe the enroll_result reply"
+        );
 
         // Side effects: node token minted + persisted, registry record,
         // one-time enrollment token consumed.
@@ -1630,7 +1689,12 @@ mod tests {
         let (re_client, mut re_eventloop) = AsyncClient::new(re_mqttoptions, 10);
         let second_payload = enroll_payload("gpu-1", Some(&reused));
         re_client
-            .publish(&enroll_topic, QoS::AtLeastOnce, false, second_payload.as_slice())
+            .publish(
+                &enroll_topic,
+                QoS::AtLeastOnce,
+                false,
+                second_payload.as_slice(),
+            )
             .await
             .expect("publish re-enroll");
         tokio::spawn(async move {
@@ -1653,8 +1717,8 @@ mod tests {
     }
     #[tokio::test]
     async fn installed_inventory_aggregation_wakes_inventory_trigger() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Notify;
 
         let counter = Arc::new(AtomicUsize::new(0));
@@ -1722,7 +1786,10 @@ mod tests {
                 break;
             }
             let gw = ctx.state.read().await;
-            if gw.installed_agents.contains_key("1a1a1a1a-0000-4000-8000-000000000099") {
+            if gw
+                .installed_agents
+                .contains_key("1a1a1a1a-0000-4000-8000-000000000099")
+            {
                 // Aggregation completed; the notify() that runs AFTER
                 // upsert_installed_from_node must have been called.
                 // Give the listener a brief moment to wake.
@@ -1749,14 +1816,13 @@ mod tests {
     }
     #[tokio::test]
     async fn installed_inventory_empty_payload_wakes_inventory_trigger() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let counter = Arc::new(AtomicUsize::new(0));
         let counter_for_cb = counter.clone();
-        let inventory_trigger = crate::mqtt::InventoryNotifierTrigger::for_test(
-            tokio::sync::Notify::new(),
-        );
+        let inventory_trigger =
+            crate::mqtt::InventoryNotifierTrigger::for_test(tokio::sync::Notify::new());
         let inventory_trigger_for_task = inventory_trigger.clone();
         let counter_for_task = counter.clone();
         let listener = tokio::spawn(async move {
@@ -1785,7 +1851,7 @@ mod tests {
                     agent_id: "com.acowork.to-remove".to_string(),
                     version: "1.0.0".to_string(),
                     name: "To Remove".to_string(),
-                        role: None,
+                    role: None,
                     avatar: None,
                     builtin_avatar: None,
                     description: String::new(),
@@ -1827,7 +1893,10 @@ mod tests {
                 break;
             }
             let gw = ctx.state.read().await;
-            if !gw.installed_agents.contains_key("1a1a1a1a-0000-4000-8000-000000000077") {
+            if !gw
+                .installed_agents
+                .contains_key("1a1a1a1a-0000-4000-8000-000000000077")
+            {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 if counter_for_cb.load(Ordering::SeqCst) >= 1 {
                     break;
@@ -1896,10 +1965,10 @@ mod tests {
         let owners = crate::startup::ownership::new_shared_node_owners(&dir);
         // What `POST /api/nodes/enrollment-tokens` mints for a signed-in
         // non-admin caller: the record carries its creator.
-        let token = tokens
-            .lock()
-            .unwrap()
-            .create_token(std::time::Duration::from_secs(60), Some("user-7".to_string()));
+        let token = tokens.lock().unwrap().create_token(
+            std::time::Duration::from_secs(60),
+            Some("user-7".to_string()),
+        );
         process_enroll_message(
             enroll_payload("phone-3", Some(&token)),
             "phone-3".to_string(),
@@ -2009,7 +2078,11 @@ mod tests {
         // Give the spawned task time to run, then assert no row appeared.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(
-            owners.lock().unwrap().get("1a1a1a1a-0000-4000-8000-0000000000cd").is_none(),
+            owners
+                .lock()
+                .unwrap()
+                .get("1a1a1a1a-0000-4000-8000-0000000000cd")
+                .is_none(),
             "no default owner ⇒ no minted row"
         );
     }
@@ -2024,7 +2097,9 @@ mod tests {
         ctx.agent_owners = Some(crate::startup::ownership::new_shared_agent_owners(&dir));
         let nodes_dir = dir.join("nodes");
         std::fs::create_dir_all(&nodes_dir).unwrap();
-        ctx.node_owners = Some(crate::startup::ownership::new_shared_node_owners(&nodes_dir));
+        ctx.node_owners = Some(crate::startup::ownership::new_shared_node_owners(
+            &nodes_dir,
+        ));
         {
             // Same key and same shape the enroll handler writes
             // (`put_if_absent(&node_id, ...)` off the enroll topic), so this

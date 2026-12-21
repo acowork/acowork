@@ -18,10 +18,10 @@ mod wan_e2e;
 pub use accept::{NODE_TUNNEL_PATH, NodeTunnelAcceptState, mount_node_tunnel_route};
 pub use http_proxy::{proxy_http_via_tunnel, tunnel_error_response, tunnel_online};
 pub use registry::{LinkMode, NodeTunnelRegistry, SharedNodeTunnelRegistry, TunnelSession};
-pub use stats::{CountersSnapshot, TunnelCounters, TunnelStats};
 pub use routing::{
     NodeDataPlane, endpoint_is_loopback, resolve_data_plane, resolve_link_mode_strings,
 };
+pub use stats::{CountersSnapshot, TunnelCounters, TunnelStats};
 
 /// The pin table is data — it lives in the model layer; re-exported here
 /// because every consumer of it is a tunnel consumer.

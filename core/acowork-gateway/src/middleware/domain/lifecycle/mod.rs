@@ -2,14 +2,14 @@
 
 pub mod advertise_watchdog;
 pub mod agent_autostart;
+pub mod doc_supervisor;
 pub mod embed;
 pub mod embed_supervisor;
 pub mod memory_supervisor;
 pub mod pm_supervisor;
-pub mod doc_supervisor;
-pub mod user_supervisor;
-pub mod user_profile_sync;
 pub mod process;
+pub mod user_profile_sync;
+pub mod user_supervisor;
 
 /// The last `max_lines` lines of a supervised child's log file.
 ///

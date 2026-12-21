@@ -147,7 +147,6 @@ impl Drop for Gateway {
     }
 }
 
-
 fn temp_home(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -177,13 +176,7 @@ fn spawn(home: &Path, http_port: u16, mqtt_port: u16, extra: &[&str]) -> Gateway
 /// `bind` is passed separately because `--addr` takes a single value: a
 /// second occurrence is a clap error, so the public-bind case cannot simply
 /// append another one.
-fn spawn_on(
-    home: &Path,
-    bind: &str,
-    http_port: u16,
-    mqtt_port: u16,
-    extra: &[&str],
-) -> Gateway {
+fn spawn_on(home: &Path, bind: &str, http_port: u16, mqtt_port: u16, extra: &[&str]) -> Gateway {
     let mut cmd = Command::new(gateway_binary());
     cmd.arg("--daemon")
         .arg("--home")
@@ -284,9 +277,8 @@ fn try_http_request(
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("set read timeout");
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
-    );
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(b) = body {
         req.push_str("Content-Type: application/json\r\n");
         req.push_str(&format!("Content-Length: {}\r\n", b.len()));
@@ -335,12 +327,7 @@ fn json_string(body: &str, key: &str) -> Option<String> {
 /// supervisor reads off the supervised user service's `/health`, and that
 /// service is spawned asynchronously after the Gateway binds. Waiting for the
 /// socket is therefore no longer enough to observe a settled state.
-fn wait_for_status(
-    gw: &mut Gateway,
-    port: u16,
-    pred: impl Fn(&str) -> bool,
-    what: &str,
-) -> String {
+fn wait_for_status(gw: &mut Gateway, port: u16, pred: impl Fn(&str) -> bool, what: &str) -> String {
     let deadline = Instant::now() + BOOT_TIMEOUT;
     let mut last = String::new();
     while Instant::now() < deadline {
@@ -482,7 +469,12 @@ fn a_fresh_install_is_restricted_until_setup_completes_over_http() {
     let mut gw = spawn(&home, http, mqtt, &[]);
     gw.wait_until_serving();
 
-    let status = wait_for_status(&mut gw, http, is_first_boot_status, "a first-boot account_state");
+    let status = wait_for_status(
+        &mut gw,
+        http,
+        is_first_boot_status,
+        "a first-boot account_state",
+    );
     assert!(
         !status.contains("\"account_state\":\"ready\""),
         "a fresh install must not advertise a usable admin"
@@ -529,8 +521,8 @@ fn a_fresh_install_is_restricted_until_setup_completes_over_http() {
         r#"{"username":"owner","password":"ownerpass1","display_name":"Owner"}"#,
     );
     assert_eq!(code, 200, "loopback setup must succeed; body:\n{body}");
-    let access = json_string(&body, "access_token")
-        .expect("the setup response must carry an access token");
+    let access =
+        json_string(&body, "access_token").expect("the setup response must carry an access token");
     assert!(!access.is_empty());
 
     wait_for_status(
@@ -541,7 +533,10 @@ fn a_fresh_install_is_restricted_until_setup_completes_over_http() {
     );
 
     let (code, body) = wait_for_authenticated_api(http, &access);
-    assert_eq!(code, 200, "the normal API must open after setup; body:\n{body}");
+    assert_eq!(
+        code, 200,
+        "the normal API must open after setup; body:\n{body}"
+    );
 
     // One-shot: a second setup is 409 even while the Gateway's health
     // snapshot still says "needs setup" — the user service is the authority.
@@ -554,7 +549,10 @@ fn a_fresh_install_is_restricted_until_setup_completes_over_http() {
     assert_eq!(code, 409, "a second setup must be refused; body:\n{body}");
 
     let raw = fs::read_to_string(&accounts).expect("read accounts.json");
-    assert!(raw.contains("owner"), "the chosen username must be persisted");
+    assert!(
+        raw.contains("owner"),
+        "the chosen username must be persisted"
+    );
     assert!(
         !raw.contains("attacker"),
         "the refused setup must not have written anything"
@@ -635,7 +633,10 @@ display_name = "Root"
         "/api/auth/setup",
         r#"{"username":"intruder","password":"hacked123"}"#,
     );
-    assert_eq!(code, 409, "setup must be refused once an admin can log in; body:\n{body}");
+    assert_eq!(
+        code, 409,
+        "setup must be refused once an admin can log in; body:\n{body}"
+    );
 }
 
 // ── Network topology is orthogonal to the account system ───────────────
@@ -650,12 +651,21 @@ fn a_loopback_bind_still_has_the_full_account_system() {
     let mut gw = spawn(&home, http, mqtt, &[]);
     gw.wait_until_serving();
 
-    wait_for_file(&gw, &account_store(&home), "the account store on a loopback bind");
+    wait_for_file(
+        &gw,
+        &account_store(&home),
+        "the account store on a loopback bind",
+    );
     assert!(
         home.join("acowork-user").join("auth").exists(),
         "the signing-key directory must exist on every deployment"
     );
-    wait_for_status(&mut gw, http, is_first_boot_status, "the first-boot state on a loopback bind");
+    wait_for_status(
+        &mut gw,
+        http,
+        is_first_boot_status,
+        "the first-boot state on a loopback bind",
+    );
 }
 
 /// The regression that motivated ADR-114: binding `0.0.0.0` used to flip the
@@ -666,18 +676,21 @@ fn a_loopback_bind_still_has_the_full_account_system() {
 fn a_public_bind_changes_nothing_about_the_account_state() {
     let home = temp_home("publicbind");
     let (http, mqtt) = (free_port(), free_port());
-    let mut gw = spawn_on(
-        &home,
-        &format!("0.0.0.0:{http}"),
-        http,
-        mqtt,
-        &[],
-    );
+    let mut gw = spawn_on(&home, &format!("0.0.0.0:{http}"), http, mqtt, &[]);
     // `127.0.0.1:<port>` still connects when the listener is on `0.0.0.0`.
     gw.wait_until_serving();
 
-    wait_for_status(&mut gw, http, is_first_boot_status, "the first-boot state on a public bind");
-    wait_for_file(&gw, &account_store(&home), "the account store on a public bind");
+    wait_for_status(
+        &mut gw,
+        http,
+        is_first_boot_status,
+        "the first-boot state on a public bind",
+    );
+    wait_for_file(
+        &gw,
+        &account_store(&home),
+        "the account store on a public bind",
+    );
 
     let (code, body) = post_until_ready(
         &mut gw,

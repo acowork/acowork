@@ -167,10 +167,7 @@ impl CronEntry {
         if !self.enabled {
             return None;
         }
-        if self
-            .max_runs
-            .is_some_and(|max| self.run_count >= max)
-        {
+        if self.max_runs.is_some_and(|max| self.run_count >= max) {
             return None;
         }
         let mut candidate = (from + chrono::Duration::minutes(1))
@@ -424,9 +421,9 @@ impl CronScheduler {
                     run_count: entry.run_count,
                     expires_at: entry.expires_at,
                     enabled: entry.enabled,
-                    last_run_at: entry.last_run_at.and_then(|ms| {
-                        chrono::DateTime::from_timestamp_millis(ms)
-                    }),
+                    last_run_at: entry
+                        .last_run_at
+                        .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms)),
                     parsed,
                 };
                 self.entries.insert(entry.id.clone(), cron_entry);
@@ -585,7 +582,8 @@ pub fn register_agent_cron_triggers(
                     schedule
                 );
                 if let Some(store) = &state.cron_store
-                    && let Some(entry) = state.cron_scheduler.get(&cron_id).map(CronEntry::to_stored)
+                    && let Some(entry) =
+                        state.cron_scheduler.get(&cron_id).map(CronEntry::to_stored)
                     && let Err(e) = store.insert(&entry)
                 {
                     tracing::warn!("Failed to persist cron entry {}: {}", cron_id, e);
@@ -841,15 +839,7 @@ impl crate::service::CronService for GatewayCronService {
             let cron_id = gw
                 .cron_scheduler
                 .register_full(
-                    agent_id,
-                    schedule,
-                    action,
-                    params,
-                    timezone,
-                    0,
-                    60,
-                    max_runs,
-                    expires_at,
+                    agent_id, schedule, action, params, timezone, 0, 60, max_runs, expires_at,
                 )
                 .map_err(|e| format!("Invalid cron schedule: {e}"))?;
             if !enabled {
@@ -1249,7 +1239,10 @@ mod tests {
 
         let paused = scheduler.set_enabled(&id, false).expect("entry exists");
         assert!(!paused.enabled);
-        assert!(scheduler.check(&at).is_empty(), "disabled entries never fire");
+        assert!(
+            scheduler.check(&at).is_empty(),
+            "disabled entries never fire"
+        );
 
         scheduler.set_enabled(&id, true).unwrap();
         let err = scheduler.update_entry(
@@ -1305,7 +1298,9 @@ mod tests {
             .unwrap();
         let entry = scheduler.get(&id).unwrap();
         let from = utc("2026-04-24T00:00:00Z");
-        let next = entry.next_run_after(from).expect("local schedule has a next run");
+        let next = entry
+            .next_run_after(from)
+            .expect("local schedule has a next run");
         let local = next.with_timezone(&chrono::Local);
         use chrono::Timelike;
         assert_eq!(

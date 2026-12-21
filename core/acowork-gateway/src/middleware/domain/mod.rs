@@ -2,10 +2,10 @@
 
 pub mod auth;
 pub mod bootstrap;
-pub mod hosted_app;
 pub mod budget;
 pub mod capability;
 pub mod cron;
+pub mod hosted_app;
 pub mod intent;
 pub mod lifecycle;
 pub mod mqtt_control;

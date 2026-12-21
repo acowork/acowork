@@ -42,7 +42,6 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use tokio_tungstenite::tungstenite;
 
-use crate::startup::ownership::{self, OwnerRecord};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::lsp_proxy::{
     map_from_tungstenite, map_to_tungstenite, relay_proxy_client, ws_handshake_request,
@@ -52,6 +51,7 @@ use crate::http::permission;
 use crate::http::proxy::node_token_for;
 use crate::http::routes::{ApiError, AppState};
 use crate::mqtt::node_registry::NodeInfoState;
+use crate::startup::ownership::{self, OwnerRecord};
 
 /// The capability a node announces when its shell endpoint is live
 /// (ADR-130 D3/D7). Must be the exact string `acowork-node` publishes —
@@ -157,10 +157,7 @@ pub(crate) fn shell_access(
 /// off explicitly.
 pub(crate) async fn gateway_enabled(state: &AppState) -> bool {
     let gw = state.gateway_state.read().await;
-    gw.config
-        .as_ref()
-        .map(|c| c.shell.enabled)
-        .unwrap_or(true)
+    gw.config.as_ref().map(|c| c.shell.enabled).unwrap_or(true)
 }
 
 // ── rejection model ─────────────────────────────────────────────────
@@ -188,11 +185,31 @@ impl From<Rejection> for Response {
     fn from(r: Rejection) -> Response {
         match r {
             Rejection::NotFound => ApiError::not_found("node not found").into_response(),
-            Rejection::Disabled => unavailable(StatusCode::NOT_FOUND, "shell_disabled", "the shell channel is disabled"),
-            Rejection::Denied => unavailable(StatusCode::FORBIDDEN, "shell_owner_only", "this machine's shell is restricted to its owner and administrators"),
-            Rejection::Offline => unavailable(StatusCode::SERVICE_UNAVAILABLE, "node_offline", "node is offline"),
-            Rejection::Unsupported => unavailable(StatusCode::CONFLICT, "shell_not_supported", "this node does not offer a shell"),
-            Rejection::NotEnrolled => unavailable(StatusCode::SERVICE_UNAVAILABLE, "node_not_enrolled", "node is not enrolled; cannot authenticate to its shell endpoint"),
+            Rejection::Disabled => unavailable(
+                StatusCode::NOT_FOUND,
+                "shell_disabled",
+                "the shell channel is disabled",
+            ),
+            Rejection::Denied => unavailable(
+                StatusCode::FORBIDDEN,
+                "shell_owner_only",
+                "this machine's shell is restricted to its owner and administrators",
+            ),
+            Rejection::Offline => unavailable(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "node_offline",
+                "node is offline",
+            ),
+            Rejection::Unsupported => unavailable(
+                StatusCode::CONFLICT,
+                "shell_not_supported",
+                "this node does not offer a shell",
+            ),
+            Rejection::NotEnrolled => unavailable(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "node_not_enrolled",
+                "node is not enrolled; cannot authenticate to its shell endpoint",
+            ),
         }
     }
 }
@@ -243,7 +260,11 @@ async fn resolve_target(
     // bypasses the list. `ctx == None` is Local mode / a machine actor:
     // no visibility layer (module invariant 4).
     if let Some(c) = ctx
-        && !ownership::can_view(node_owner_rec(state, node_id).as_ref(), &c.user_id, c.is_admin())
+        && !ownership::can_view(
+            node_owner_rec(state, node_id).as_ref(),
+            &c.user_id,
+            c.is_admin(),
+        )
     {
         return Err(Rejection::NotFound);
     }
@@ -326,7 +347,10 @@ pub async fn proxy_shell(
     };
     let ws = match ws {
         Ok(ws) => ws,
-        Err(_) => return ApiError::not_found("this route only serves websocket upgrades").into_response(),
+        Err(_) => {
+            return ApiError::not_found("this route only serves websocket upgrades")
+                .into_response();
+        }
     };
     let tunnel_registry = state.node_tunnel_registry.clone();
     ws.on_upgrade(move |client| async move {
@@ -434,8 +458,10 @@ async fn forward_to_node_via_tunnel(
     {
         headers.insert("X-ACowork-Subject", v);
     }
-    match crate::adapter::node_tunnel::proxy_http_via_tunnel(registry, node_id, &method, path, &headers, None)
-        .await
+    match crate::adapter::node_tunnel::proxy_http_via_tunnel(
+        registry, node_id, &method, path, &headers, None,
+    )
+    .await
     {
         Ok(resp) => {
             if resp.status() == StatusCode::FORBIDDEN {
@@ -516,12 +542,18 @@ async fn forward_to_node_with(
                     node_id = %node_id,
                     "shell: node rejected the Gateway's node token (credential drift)"
                 );
-                return unavailable(StatusCode::FORBIDDEN, "node_rejected", "the node rejected the Gateway's credentials");
+                return unavailable(
+                    StatusCode::FORBIDDEN,
+                    "node_rejected",
+                    "the node rejected the Gateway's credentials",
+                );
             }
             Response::builder()
                 .status(status)
                 .body(axum::body::Body::from(body))
-                .unwrap_or_else(|_| ApiError::internal("failed to build shell proxy response").into_response())
+                .unwrap_or_else(|_| {
+                    ApiError::internal("failed to build shell proxy response").into_response()
+                })
         }
         Ok(Err(ForwardError::TooLarge)) => {
             tracing::warn!(
@@ -545,7 +577,11 @@ async fn forward_to_node_with(
                 error = %e,
                 "shell: node session endpoint unreachable"
             );
-            unavailable(StatusCode::BAD_GATEWAY, "node_unreachable", "failed to reach the node shell endpoint")
+            unavailable(
+                StatusCode::BAD_GATEWAY,
+                "node_unreachable",
+                "failed to reach the node shell endpoint",
+            )
         }
         Err(_) => {
             tracing::warn!(
@@ -794,10 +830,9 @@ fn build_shell_ws_request(
     if let Some(subject) = subject
         && let Ok(value) = HeaderValue::from_str(subject)
     {
-        request.headers_mut().insert(
-            HeaderName::from_static("x-acowork-subject"),
-            value,
-        );
+        request
+            .headers_mut()
+            .insert(HeaderName::from_static("x-acowork-subject"), value);
     }
     Ok(request)
 }
@@ -862,10 +897,12 @@ where
         BridgeEnd::TooLarge => {
             tracing::warn!(target: "shell", node_id = %node_id, "shell: frame above the 64 KiB ceiling, closing 1009");
             let _ = up_tx
-                .send(tungstenite::Message::Close(Some(tungstenite::protocol::CloseFrame {
-                    code: tungstenite::protocol::frame::coding::CloseCode::Size,
-                    reason: "frame_too_large".into(),
-                })))
+                .send(tungstenite::Message::Close(Some(
+                    tungstenite::protocol::CloseFrame {
+                        code: tungstenite::protocol::frame::coding::CloseCode::Size,
+                        reason: "frame_too_large".into(),
+                    },
+                )))
                 .await;
             let _ = client_tx
                 .send(AxumMessage::Close(Some(CloseFrame {
@@ -985,7 +1022,10 @@ mod tests {
             ShellAccess::GatewayDisabled
         );
         // Local mode (`ctx == None`) is fully authorized (ADR-087 D8).
-        assert_eq!(shell_access(&up, Some(&owned), None, true), ShellAccess::Granted);
+        assert_eq!(
+            shell_access(&up, Some(&owned), None, true),
+            ShellAccess::Granted
+        );
         // Online + capable + authorized.
         assert_eq!(
             shell_access(&up, Some(&owned), None, true),
@@ -1033,9 +1073,10 @@ mod tests {
             frame_len(&AxumMessage::Binary(vec![0u8; MAX_FRAME_BYTES].into())),
             MAX_FRAME_BYTES
         );
-        assert!(frame_len(&AxumMessage::Binary(
-            vec![0u8; MAX_FRAME_BYTES + 1].into()
-        )) > MAX_FRAME_BYTES);
+        assert!(
+            frame_len(&AxumMessage::Binary(vec![0u8; MAX_FRAME_BYTES + 1].into()))
+                > MAX_FRAME_BYTES
+        );
         // Control frames are never "too large" on this path.
         assert_eq!(frame_len(&AxumMessage::Ping(vec![0u8; 4].into())), 0);
     }

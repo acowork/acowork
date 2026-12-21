@@ -186,10 +186,12 @@ async fn supervisor_restarts_doc_after_kill() {
         .await
         .unwrap_or_else(|| panic!("doc_process not ready in time{}", doc_log_tail(&tmp)));
     assert!(first.ready);
-    assert!(reqwest::get(format!("http://127.0.0.1:{}/health", first.port))
-        .await
-        .map(|r| r.status().is_success())
-        .unwrap_or(false));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{}/health", first.port))
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false)
+    );
 
     // Kill the process — the supervisor must detect exit and respawn.
     kill_pid(first.pid);

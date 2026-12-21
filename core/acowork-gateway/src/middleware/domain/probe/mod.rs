@@ -50,8 +50,7 @@ pub use store::{ProbePlanItem, apply_probe_outcome, mark_probes_stale, plan_prob
 #[cfg(test)]
 pub(crate) mod test_support {
     use acowork_core::protocol::{
-        ModelCapabilitiesInfo, ProviderListItem, ProviderModelEntry,
-        ProtocolType,
+        ModelCapabilitiesInfo, ProtocolType, ProviderListItem, ProviderModelEntry,
     };
 
     pub fn capabilities() -> ModelCapabilitiesInfo {

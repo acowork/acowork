@@ -3,10 +3,10 @@
 //! Supports daemon mode and CLI subcommands for package management,
 //! agent lifecycle control, and listing.
 
-use clap::{Parser, Subcommand};
 use crate::config::GatewayConfig;
 use crate::error::GatewayError;
 use crate::startup::Gateway;
+use clap::{Parser, Subcommand};
 use std::io::IsTerminal;
 use std::sync::Arc;
 
@@ -72,12 +72,7 @@ pub struct Cli {
     /// Overrides the `ACOWORK_HOME` environment variable. Useful for
     /// tests and running multiple isolated instances side-by-side.
     /// `--work-dir` is an alias with identical semantics.
-    #[arg(
-        long,
-        global = true,
-        visible_alias = "work-dir",
-        env = "ACOWORK_HOME"
-    )]
+    #[arg(long, global = true, visible_alias = "work-dir", env = "ACOWORK_HOME")]
     pub home: Option<String>,
 
     /// Advertise host: the address other machines should use to reach
@@ -303,15 +298,22 @@ impl Cli {
         // Apply --home flag to ACOWORK_HOME so config path resolution
         // picks it up consistently (CLI > env > default).
         if let Some(home) = &self.home
-            && !home.is_empty() {
-                // SAFETY: single-threaded at this point in startup.
-                unsafe { std::env::set_var("ACOWORK_HOME", home); }
+            && !home.is_empty()
+        {
+            // SAFETY: single-threaded at this point in startup.
+            unsafe {
+                std::env::set_var("ACOWORK_HOME", home);
             }
+        }
 
         // Load config.
         let config = GatewayConfig::from_cli(&self)?;
         // Initialize tracing with reload support
-        let log_reload_handle = init_tracing(&config.log_level, config.log_file_size_mb, config.log_file_count);
+        let log_reload_handle = init_tracing(
+            &config.log_level,
+            config.log_file_size_mb,
+            config.log_file_count,
+        );
 
         // Install global panic hook AFTER tracing is initialized so panic
         // messages are captured in both stderr and the rolling log file.
@@ -419,13 +421,14 @@ impl Cli {
                     .map_err(GatewayError::Io)?;
                 let node = resolve_target_node(node)?;
                 rt.block_on(crate::startup::node_manager::uninstall_agent_via_mqtt(
-                    &mqtt_host,
-                    mqtt_port,
-                    &node,
-                    &agent_id,
+                    &mqtt_host, mqtt_port, &node, &agent_id,
                 ))?;
             }
-            Some(Commands::Upgrade { agent_id, package, node }) => {
+            Some(Commands::Upgrade {
+                agent_id,
+                package,
+                node,
+            }) => {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -455,10 +458,7 @@ impl Cli {
                     .map_err(GatewayError::Io)?;
                 let node = resolve_target_node(node)?;
                 rt.block_on(crate::startup::node_manager::start_agent_via_mqtt(
-                    &mqtt_host,
-                    mqtt_port,
-                    &node,
-                    &agent_id,
+                    &mqtt_host, mqtt_port, &node, &agent_id,
                 ))?;
             }
             Some(Commands::Stop { agent_id, node }) => {
@@ -468,10 +468,7 @@ impl Cli {
                     .map_err(GatewayError::Io)?;
                 let node = resolve_target_node(node)?;
                 rt.block_on(crate::startup::node_manager::stop_agent_via_mqtt(
-                    &mqtt_host,
-                    mqtt_port,
-                    &node,
-                    &agent_id,
+                    &mqtt_host, mqtt_port, &node, &agent_id,
                 ))?;
             }
             Some(Commands::List) => {
@@ -488,7 +485,12 @@ impl Cli {
                     }
                 }
             }
-            Some(Commands::Package { agent_id, output, sign, key_dir }) => {
+            Some(Commands::Package {
+                agent_id,
+                output,
+                sign,
+                key_dir,
+            }) => {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -506,7 +508,9 @@ impl Cli {
                     key_dir.as_deref().unwrap_or(""),
                 ))?;
             }
-            Some(Commands::Nodes { cmd: NodesCommands::List }) => {
+            Some(Commands::Nodes {
+                cmd: NodesCommands::List,
+            }) => {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -515,30 +519,33 @@ impl Cli {
                     &mqtt_host, mqtt_port,
                 ))?;
             }
-            Some(Commands::Nodes { cmd: NodesCommands::Drain { node_id } }) => {
+            Some(Commands::Nodes {
+                cmd: NodesCommands::Drain { node_id },
+            }) => {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(GatewayError::Io)?;
                 rt.block_on(crate::startup::node_manager::drain_node_via_mqtt(
-                    &mqtt_host,
-                    mqtt_port,
-                    &node_id,
+                    &mqtt_host, mqtt_port, &node_id,
                 ))?;
             }
-            Some(Commands::Nodes { cmd: NodesCommands::Remove { node_id } }) => {
+            Some(Commands::Nodes {
+                cmd: NodesCommands::Remove { node_id },
+            }) => {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(GatewayError::Io)?;
                 rt.block_on(crate::startup::node_manager::remove_node_via_mqtt(
-                    &mqtt_host,
-                    mqtt_port,
-                    &node_id,
+                    &mqtt_host, mqtt_port, &node_id,
                 ))?;
             }
             Some(Commands::Nodes {
-                cmd: NodesCommands::Token { cmd: TokenCommands::Create { ttl, node_id } },
+                cmd:
+                    NodesCommands::Token {
+                        cmd: TokenCommands::Create { ttl, node_id },
+                    },
             }) => {
                 // ADR-055 Phase 5a: real enrollment-token issuance. The
                 // plaintext is printed exactly once — only its sha256
@@ -564,12 +571,18 @@ impl Cli {
                     }
                     None => store.create_token(ttl, owner),
                 };
-                println!("Enrollment token created (one-time, TTL {}m):", ttl.as_secs() / 60);
+                println!(
+                    "Enrollment token created (one-time, TTL {}m):",
+                    ttl.as_secs() / 60
+                );
                 println!("{plaintext}");
                 println!("\nPass it to a node on first boot:");
                 println!("  acowork-node start --token <token>");
             }
-            Some(Commands::AdminSetup { password_file, password_stdin }) => {
+            Some(Commands::AdminSetup {
+                password_file,
+                password_stdin,
+            }) => {
                 // ADR-076 §决策 12 v2: first-boot admin password setup.
                 // Runs synchronously, no Gateway start. The AccountStore
                 // resolution matches `Gateway::new` — load policy from the
@@ -600,7 +613,9 @@ impl Cli {
                 return Ok(());
             }
             // Handled before `Gateway::new` — see the early return above.
-            Some(Commands::SelfUpdate { .. }) => unreachable!("self-update returns before the Gateway starts"),
+            Some(Commands::SelfUpdate { .. }) => {
+                unreachable!("self-update returns before the Gateway starts")
+            }
             None => {
                 // ADR-076 §决策 12 v3: first-boot admin setup is an
                 // *independent* operation, decoupled from whether the
@@ -787,7 +802,7 @@ fn parse_ttl(spec: &str) -> Result<std::time::Duration, GatewayError> {
         _ => {
             return Err(GatewayError::Config(format!(
                 "invalid TTL unit '{unit}' (expected s/m/h/d)"
-            )))
+            )));
         }
     };
     Ok(std::time::Duration::from_secs(seconds))
@@ -817,11 +832,15 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CrlfStderr {
 ///
 /// Returns the reload handle so the Gateway can dynamically change
 /// the log level at runtime via the HTTP config API.
-fn init_tracing(level: &str, log_file_size_mb: u64, log_file_count: u64) -> Option<crate::LogReloadHandle> {
-    use tracing_subscriber::{reload, layer::SubscriberExt};
-    use tracing_subscriber::util::SubscriberInitExt;
-    use acowork_core::logging::ChronoLocalTimer;
+fn init_tracing(
+    level: &str,
+    log_file_size_mb: u64,
+    log_file_count: u64,
+) -> Option<crate::LogReloadHandle> {
     use crate::config::GatewayConfig;
+    use acowork_core::logging::ChronoLocalTimer;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::{layer::SubscriberExt, reload};
 
     let env_filter = acowork_core::logging::build_env_filter(level);
     // `log`-only dependencies (yamux) stay silent until the facade gate is
@@ -838,13 +857,21 @@ fn init_tracing(level: &str, log_file_size_mb: u64, log_file_count: u64) -> Opti
     }
 
     // Size-based rolling file appender: splits when file exceeds log_file_size_mb
-    let max_file_count = if log_file_count > 0 { log_file_count as usize } else { 0 };
+    let max_file_count = if log_file_count > 0 {
+        log_file_count as usize
+    } else {
+        0
+    };
     // File appender creation may fail (e.g. macOS sandbox EPERM on $HOME paths,
     // full disk, missing perms). Fall back to stderr-only rather than panicking,
     // so a transient filesystem error does not abort gateway startup.
     let file_appender = match acowork_core::logging::SizeRollingFileAppender::new(
         log_dir.clone(),
-        if log_file_size_mb > 0 { log_file_size_mb } else { 10 },
+        if log_file_size_mb > 0 {
+            log_file_size_mb
+        } else {
+            10
+        },
         max_file_count,
     ) {
         Ok(appender) => Arc::new(appender),
@@ -896,8 +923,8 @@ fn init_tracing(level: &str, log_file_size_mb: u64, log_file_count: u64) -> Opti
 /// handle means the gateway can still push dynamic log-level updates
 /// even when the file writer is unavailable.
 fn init_stderr_only(env_filter: tracing_subscriber::EnvFilter) -> Option<crate::LogReloadHandle> {
-    use tracing_subscriber::{reload, layer::SubscriberExt, util::SubscriberInitExt};
     use acowork_core::logging::ChronoLocalTimer;
+    use tracing_subscriber::{layer::SubscriberExt, reload, util::SubscriberInitExt};
     let (filter, handle) = reload::Layer::new(env_filter);
     tracing_subscriber::registry()
         .with(filter)
@@ -919,7 +946,10 @@ pub(crate) fn update_log_file_count(count: u64) {
     if let Some(appender) = FILE_APPENDER.get() {
         let max = if count > 0 { count as usize } else { 0 };
         appender.set_max_file_count(max);
-        tracing::info!(log_file_count = count, "Gateway log file count updated dynamically");
+        tracing::info!(
+            log_file_count = count,
+            "Gateway log file count updated dynamically"
+        );
     }
 }
 
@@ -934,13 +964,13 @@ pub(crate) fn update_log_file_count(count: u64) {
 /// inference the protocol must not perform on a caller's behalf.
 /// `acowork-gateway nodes list` lists the ids; pass one with `--node`.
 fn resolve_target_node(node: Option<String>) -> Result<String, GatewayError> {
-    node.filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| {
-            GatewayError::Config(
-                "a target node is required: pass --node <node_id> \
-                 (list them with `acowork-gateway nodes list`)".to_string(),
-            )
-        })
+    node.filter(|id| !id.trim().is_empty()).ok_or_else(|| {
+        GatewayError::Config(
+            "a target node is required: pass --node <node_id> \
+                 (list them with `acowork-gateway nodes list`)"
+                .to_string(),
+        )
+    })
 }
 
 /// Async main entry point for daemon mode
@@ -1072,8 +1102,12 @@ pub fn user_admin_setup(
             .ok_or_else(|| "failed to open stdin for `acowork-user admin-setup`".to_string())?;
         stdin
             .write_all(password.as_bytes())
-            .and_then(|()| stdin.write_all(b"
-"))
+            .and_then(|()| {
+                stdin.write_all(
+                    b"
+",
+                )
+            })
             .map_err(|e| format!("failed to send the password to acowork-user: {e}"))?;
     }
     let output = child
@@ -1179,7 +1213,9 @@ mod tests {
             "weather-v2.bot",
         ]);
         match cli.command {
-            Some(Commands::Upgrade { agent_id, package, .. }) => {
+            Some(Commands::Upgrade {
+                agent_id, package, ..
+            }) => {
                 assert_eq!(agent_id, "com.example.weather");
                 assert_eq!(package, "weather-v2.bot");
             }
@@ -1204,17 +1240,13 @@ mod tests {
 
     #[test]
     fn test_cli_parse_token_create() {
-        let cli = Cli::parse_from([
-            "acowork-gateway",
-            "nodes",
-            "token",
-            "create",
-            "--ttl",
-            "2h",
-        ]);
+        let cli = Cli::parse_from(["acowork-gateway", "nodes", "token", "create", "--ttl", "2h"]);
         match cli.command {
             Some(Commands::Nodes {
-                cmd: NodesCommands::Token { cmd: TokenCommands::Create { ttl, node_id } },
+                cmd:
+                    NodesCommands::Token {
+                        cmd: TokenCommands::Create { ttl, node_id },
+                    },
             }) => {
                 assert_eq!(ttl, "2h");
                 assert_eq!(node_id, None, "no --node-id mints an unbound token");
@@ -1225,10 +1257,22 @@ mod tests {
 
     #[test]
     fn test_parse_ttl_units() {
-        assert_eq!(parse_ttl("30m").unwrap(), std::time::Duration::from_secs(1800));
-        assert_eq!(parse_ttl("1h").unwrap(), std::time::Duration::from_secs(3600));
-        assert_eq!(parse_ttl("90s").unwrap(), std::time::Duration::from_secs(90));
-        assert_eq!(parse_ttl("2d").unwrap(), std::time::Duration::from_secs(172800));
+        assert_eq!(
+            parse_ttl("30m").unwrap(),
+            std::time::Duration::from_secs(1800)
+        );
+        assert_eq!(
+            parse_ttl("1h").unwrap(),
+            std::time::Duration::from_secs(3600)
+        );
+        assert_eq!(
+            parse_ttl("90s").unwrap(),
+            std::time::Duration::from_secs(90)
+        );
+        assert_eq!(
+            parse_ttl("2d").unwrap(),
+            std::time::Duration::from_secs(172800)
+        );
         assert!(parse_ttl("30").is_err(), "missing unit must fail");
         assert!(parse_ttl("30x").is_err(), "unknown unit must fail");
         assert!(parse_ttl("abc").is_err(), "non-numeric must fail");

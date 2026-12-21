@@ -76,7 +76,10 @@ impl Gateway {
         let deadline = Instant::now() + BOOT_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait().expect("try_wait") {
-                panic!("gateway exited before serving ({status}); stderr:\n{}", self.stderr());
+                panic!(
+                    "gateway exited before serving ({status}); stderr:\n{}",
+                    self.stderr()
+                );
             }
             if std::net::TcpStream::connect(("127.0.0.1", self.http_port)).is_ok() {
                 return;
@@ -84,7 +87,10 @@ impl Gateway {
             sleep(Duration::from_millis(100));
         }
         proc::terminate_tree(&mut self.child);
-        panic!("gateway did not serve within {BOOT_TIMEOUT:?}; stderr:\n{}", self.stderr());
+        panic!(
+            "gateway did not serve within {BOOT_TIMEOUT:?}; stderr:\n{}",
+            self.stderr()
+        );
     }
 }
 
@@ -204,21 +210,40 @@ display_name = "Root"
 
     let deadline = Instant::now() + BOOT_TIMEOUT;
     loop {
-        let (code, _, _) = http_request(http, "GET", "/api/users", None, "application/json", &[("Authorization", "Bearer probe")]);
+        let (code, _, _) = http_request(
+            http,
+            "GET",
+            "/api/users",
+            None,
+            "application/json",
+            &[("Authorization", "Bearer probe")],
+        );
         if code != 503 {
             break;
         }
-        assert!(Instant::now() < deadline, "user service never became ready; stderr:\n{}", gw.stderr());
+        assert!(
+            Instant::now() < deadline,
+            "user service never became ready; stderr:\n{}",
+            gw.stderr()
+        );
         sleep(Duration::from_millis(100));
     }
 
-    let body = serde_json::to_vec(&serde_json::json!({"username": "root", "password": "s3cret123"})).unwrap();
+    let body =
+        serde_json::to_vec(&serde_json::json!({"username": "root", "password": "s3cret123"}))
+            .unwrap();
     let (code, body, _) = http_post_json(http, "/api/auth/login", &body);
     assert_eq!(code, 200, "admin login; body:\n{body}");
-    let token = json_parse(&body)["access_token"].as_str().expect("access_token").to_string();
+    let token = json_parse(&body)["access_token"]
+        .as_str()
+        .expect("access_token")
+        .to_string();
     let (code, body, _) = http_get_auth(http, "/api/auth/me", &token);
     assert_eq!(code, 200, "me; body:\n{body}");
-    let who = json_parse(&body)["user_id"].as_str().expect("user_id").to_string();
+    let who = json_parse(&body)["user_id"]
+        .as_str()
+        .expect("user_id")
+        .to_string();
     (gw, token, who)
 }
 
@@ -237,9 +262,12 @@ fn http_request(
         .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("set read timeout");
     let len = body.map(|b| b.len()).unwrap_or(0);
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if body.is_some() {
-        req.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {len}\r\n"));
+        req.push_str(&format!(
+            "Content-Type: {content_type}\r\nContent-Length: {len}\r\n"
+        ));
     }
     for (k, v) in extra_headers {
         req.push_str(&format!("{k}: {v}\r\n"));
@@ -266,7 +294,14 @@ fn http_request(
 }
 
 fn http_get_auth(port: u16, path: &str, token: &str) -> (u16, String, Vec<u8>) {
-    let (s, _, b) = http_request(port, "GET", path, None, "", &[("Authorization", &format!("Bearer {token}"))]);
+    let (s, _, b) = http_request(
+        port,
+        "GET",
+        path,
+        None,
+        "",
+        &[("Authorization", &format!("Bearer {token}"))],
+    );
     (s, body_str(&b), b)
 }
 
@@ -300,13 +335,18 @@ fn json_parse_bytes(body: &[u8]) -> serde_json::Value {
 }
 
 fn messages(port: u16, token: &str, sid: &str) -> serde_json::Value {
-    let (code, body, raw) = http_get_auth(port, &format!("/api/chat-sessions/{sid}/messages"), token);
+    let (code, body, raw) =
+        http_get_auth(port, &format!("/api/chat-sessions/{sid}/messages"), token);
     assert_eq!(code, 200, "messages; body:\n{body}");
     json_parse_bytes(&raw)
 }
 
 fn default_pair(port: u16, token: &str, agent: &str) -> serde_json::Value {
-    let (code, body, raw) = http_get_auth(port, &format!("/api/chat-sessions/default?pair={agent}"), token);
+    let (code, body, raw) = http_get_auth(
+        port,
+        &format!("/api/chat-sessions/default?pair={agent}"),
+        token,
+    );
     assert_eq!(code, 200, "default pair; body:\n{body}");
     json_parse_bytes(&raw)
 }
@@ -380,21 +420,23 @@ runtime_version = "0.1.0"
             tokio::time::sleep(Duration::from_millis(300)).await;
             let installed = acowork_core::mqtt_proto::DataEnvelope {
                 version: 1,
-                payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::InstalledAgentInfo(
-                    acowork_core::mqtt_proto::InstalledAgentInfo {
-                        agent_id: "com.e2e.live".to_string(),
-                        instance_id: instance.to_string(),
-                        version: "1.0.0".to_string(),
-                        name: "Live Router".to_string(),
-                        install_path: install_path.to_string(),
-                        manifest_toml: manifest_toml.to_string(),
-                        identity: Some(acowork_core::mqtt_proto::AgentIdentity {
+                payload: Some(
+                    acowork_core::mqtt_proto::data_envelope::Payload::InstalledAgentInfo(
+                        acowork_core::mqtt_proto::InstalledAgentInfo {
+                            agent_id: "com.e2e.live".to_string(),
+                            instance_id: instance.to_string(),
+                            version: "1.0.0".to_string(),
                             name: "Live Router".to_string(),
-                            avatar: String::new(),
-                            builtin_avatar: String::new(),
-                        }),
-                    },
-                )),
+                            install_path: install_path.to_string(),
+                            manifest_toml: manifest_toml.to_string(),
+                            identity: Some(acowork_core::mqtt_proto::AgentIdentity {
+                                name: "Live Router".to_string(),
+                                avatar: String::new(),
+                                builtin_avatar: String::new(),
+                            }),
+                        },
+                    ),
+                ),
             };
             client
                 .publish(
@@ -407,16 +449,18 @@ runtime_version = "0.1.0"
                 .expect("publish installed");
             let online = acowork_core::mqtt_proto::DataEnvelope {
                 version: 1,
-                payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(
-                    acowork_core::mqtt_proto::AgentStatus {
-                        agent_id: "com.e2e.live".to_string(),
-                        instance_id: instance.to_string(),
-                        node_id: NODE_ID.to_string(),
-                        online: true,
-                        state: 0,
-                        detail: String::new(),
-                    },
-                )),
+                payload: Some(
+                    acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(
+                        acowork_core::mqtt_proto::AgentStatus {
+                            agent_id: "com.e2e.live".to_string(),
+                            instance_id: instance.to_string(),
+                            node_id: NODE_ID.to_string(),
+                            online: true,
+                            state: 0,
+                            detail: String::new(),
+                        },
+                    ),
+                ),
             };
             client
                 .publish(
@@ -467,10 +511,7 @@ fn tool_call(name: &str, args: serde_json::Value) -> serde_json::Value {
 /// `script` in order, and a plain-text stop once the script is drained (a
 /// stray extra call then fails loudly in the assertions instead of hanging
 /// the test). Returns the listener port and a shared hit counter.
-fn fake_provider_server(
-    script: Arc<Mutex<Vec<serde_json::Value>>>,
-    hits: Arc<AtomicU64>,
-) -> u16 {
+fn fake_provider_server(script: Arc<Mutex<Vec<serde_json::Value>>>, hits: Arc<AtomicU64>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake provider");
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -642,11 +683,8 @@ runtime_version = "0.1.0"
     // not by this test: same `InstalledAgentInfo` / `AgentStatus` shape
     // `acowork-node` makes, so the instance is routable without a node
     // binary. (The Runtime itself is spawned below with this instance id.)
-    let _inventory = publish_retained_inventory(
-        gw.mqtt_port,
-        &instance,
-        &package_dir.to_string_lossy(),
-    );
+    let _inventory =
+        publish_retained_inventory(gw.mqtt_port, &instance, &package_dir.to_string_lossy());
     wait_for(
         "the instance to aggregate into the install table",
         Duration::from_secs(20),
@@ -657,29 +695,42 @@ runtime_version = "0.1.0"
     );
 
     let work = temp_home("work");
-    let runtime = Proc(Command::new(binary::locate("acowork-runtime"))
-        .args([
-            "--agent-id", "com.e2e.live",
-            "--agent-instance-id", &instance,
-            "--package-path", &package_dir.to_string_lossy(),
-            "--work-dir", &work.to_string_lossy(),
-            "--gateway-host", "127.0.0.1",
-            "--gateway-http-port", &http.to_string(),
-            "--mqtt-port", &gw.mqtt_port.to_string(),
-            "--node-id", NODE_ID,
-            // The node token doubles as the broker CONNECT password and
-            // the `X-ACowork-Node-Token` HTTP credential (ADR-055 Phase 5a).
-            "--mqtt-password", NODE_TOKEN,
-            "--log-level", "warn",
-        ])
-        // The port helper (`acowork_core::defaults::gateway_http_port`)
-        // reads the environment, not `RuntimeConfig` — the CLI flag alone
-        // would leave every call site on the default 19876.
-        .env("ACOWORK_GATEWAY_HTTP_PORT", http.to_string())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .grouped().spawn()
-        .expect("spawn acowork-runtime"));
+    let runtime = Proc(
+        Command::new(binary::locate("acowork-runtime"))
+            .args([
+                "--agent-id",
+                "com.e2e.live",
+                "--agent-instance-id",
+                &instance,
+                "--package-path",
+                &package_dir.to_string_lossy(),
+                "--work-dir",
+                &work.to_string_lossy(),
+                "--gateway-host",
+                "127.0.0.1",
+                "--gateway-http-port",
+                &http.to_string(),
+                "--mqtt-port",
+                &gw.mqtt_port.to_string(),
+                "--node-id",
+                NODE_ID,
+                // The node token doubles as the broker CONNECT password and
+                // the `X-ACowork-Node-Token` HTTP credential (ADR-055 Phase 5a).
+                "--mqtt-password",
+                NODE_TOKEN,
+                "--log-level",
+                "warn",
+            ])
+            // The port helper (`acowork_core::defaults::gateway_http_port`)
+            // reads the environment, not `RuntimeConfig` — the CLI flag alone
+            // would leave every call site on the default 19876.
+            .env("ACOWORK_GATEWAY_HTTP_PORT", http.to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .grouped()
+            .spawn()
+            .expect("spawn acowork-runtime"),
+    );
 
     // The fake node's retained `AgentStatus` calls the instance `online` the
     // moment it lands, so the Gateway already treats it as deliverable and
@@ -694,14 +745,12 @@ runtime_version = "0.1.0"
         || {
             let (code, _, raw) = http_get_auth(http, "/api/agents", &token);
             code == 200
-                && json_parse_bytes(&raw)
-                    .as_array()
-                    .is_some_and(|list| {
-                        list.iter().any(|a| {
-                            a["instance_id"].as_str() == Some(instance.as_str())
-                                && a["lifecycle"].as_str() == Some("sessions_ready")
-                        })
+                && json_parse_bytes(&raw).as_array().is_some_and(|list| {
+                    list.iter().any(|a| {
+                        a["instance_id"].as_str() == Some(instance.as_str())
+                            && a["lifecycle"].as_str() == Some("sessions_ready")
                     })
+                })
         },
     );
 
@@ -733,7 +782,8 @@ runtime_version = "0.1.0"
             let text = fs::read_to_string(&decisions).unwrap_or_default();
             text.lines().find_map(|line| {
                 let rec: serde_json::Value = serde_json::from_str(line).ok()?;
-                (rec["decision"].as_str()? == "exec_session_create" && rec["outcome"].as_str()? == "ok")
+                (rec["decision"].as_str()? == "exec_session_create"
+                    && rec["outcome"].as_str()? == "ok")
                     .then(|| rec["target_session_id"].as_str().map(str::to_string))
                     .flatten()
             })
@@ -770,7 +820,10 @@ runtime_version = "0.1.0"
                     && r["meta"]["in_reply_to"].as_str() == Some("live-m2")
             })
         {
-            let id = row["meta"]["message_id"].as_str().unwrap_or_default().to_string();
+            let id = row["meta"]["message_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
             let named = row["meta"]["options"]
                 .as_array()
                 .map(|o| {
@@ -857,17 +910,21 @@ runtime_version = "0.1.0"
 
     // ── 8. the card projects as answered ──────────────────────────────────
     let asked2 = asked.clone();
-    wait_for("the card to project as answered", Duration::from_secs(30), || {
-        messages(http, &token, &sid)["messages"]
-            .as_array()
-            .map(|rows| {
-                rows.iter().any(|r| {
-                    r["meta"]["message_id"].as_str() == Some(asked2.as_str())
-                        && r["delivery"]["question"]["answered"].as_bool() == Some(true)
+    wait_for(
+        "the card to project as answered",
+        Duration::from_secs(30),
+        || {
+            messages(http, &token, &sid)["messages"]
+                .as_array()
+                .map(|rows| {
+                    rows.iter().any(|r| {
+                        r["meta"]["message_id"].as_str() == Some(asked2.as_str())
+                            && r["delivery"]["question"]["answered"].as_bool() == Some(true)
+                    })
                 })
-            })
-            .unwrap_or(false)
-    });
+                .unwrap_or(false)
+        },
+    );
 
     drop(runtime);
     drop(gw);

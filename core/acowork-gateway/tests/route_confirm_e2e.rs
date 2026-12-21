@@ -43,7 +43,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use acowork_core::mqtt_proto::{
-    self, data_envelope, AgentIdentity, AgentStatus, DataEnvelope, InstalledAgentInfo,
+    self, AgentIdentity, AgentStatus, DataEnvelope, InstalledAgentInfo, data_envelope,
 };
 use acowork_runtime::middleware::domain::agent::chat_router::{ChatSessionManager, RouteAnswer};
 use acowork_runtime::middleware::domain::agent::inbound::IntentEnvelope;
@@ -85,7 +85,10 @@ impl Gateway {
         let deadline = Instant::now() + BOOT_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait().expect("try_wait") {
-                panic!("gateway exited before serving ({status}); stderr:\n{}", self.stderr());
+                panic!(
+                    "gateway exited before serving ({status}); stderr:\n{}",
+                    self.stderr()
+                );
             }
             if std::net::TcpStream::connect(("127.0.0.1", self.http_port)).is_ok() {
                 return;
@@ -93,7 +96,10 @@ impl Gateway {
             sleep(Duration::from_millis(100));
         }
         proc::terminate_tree(&mut self.child);
-        panic!("gateway did not serve within {BOOT_TIMEOUT:?}; stderr:\n{}", self.stderr());
+        panic!(
+            "gateway did not serve within {BOOT_TIMEOUT:?}; stderr:\n{}",
+            self.stderr()
+        );
     }
 }
 
@@ -221,22 +227,41 @@ display_name = "Root"
 
     let deadline = Instant::now() + BOOT_TIMEOUT;
     loop {
-        let (code, _, _) = http_request(http, "GET", "/api/users", None, "application/json", &[("Authorization", "Bearer probe")]);
+        let (code, _, _) = http_request(
+            http,
+            "GET",
+            "/api/users",
+            None,
+            "application/json",
+            &[("Authorization", "Bearer probe")],
+        );
         if code != 503 {
             break;
         }
-        assert!(Instant::now() < deadline, "user service never became ready; stderr:\n{}", gw.stderr());
+        assert!(
+            Instant::now() < deadline,
+            "user service never became ready; stderr:\n{}",
+            gw.stderr()
+        );
         sleep(Duration::from_millis(100));
     }
 
-    let body = serde_json::to_vec(&serde_json::json!({"username": "root", "password": "s3cret123"})).unwrap();
+    let body =
+        serde_json::to_vec(&serde_json::json!({"username": "root", "password": "s3cret123"}))
+            .unwrap();
     let (code, body, _) = http_post_json(http, "/api/auth/login", &body);
     assert_eq!(code, 200, "admin login; body:\n{body}");
     let v = json_parse(&body);
-    let token = v["access_token"].as_str().expect("access_token").to_string();
+    let token = v["access_token"]
+        .as_str()
+        .expect("access_token")
+        .to_string();
     let (code, body, _) = http_get_auth(http, "/api/auth/me", &token);
     assert_eq!(code, 200, "me; body:\n{body}");
-    let who = json_parse(&body)["user_id"].as_str().expect("user_id").to_string();
+    let who = json_parse(&body)["user_id"]
+        .as_str()
+        .expect("user_id")
+        .to_string();
     (gw, token, who)
 }
 
@@ -255,9 +280,12 @@ fn http_request(
         .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("set read timeout");
     let len = body.map(|b| b.len()).unwrap_or(0);
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if body.is_some() {
-        req.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {len}\r\n"));
+        req.push_str(&format!(
+            "Content-Type: {content_type}\r\nContent-Length: {len}\r\n"
+        ));
     }
     for (k, v) in extra_headers {
         req.push_str(&format!("{k}: {v}\r\n"));
@@ -284,7 +312,14 @@ fn http_request(
 }
 
 fn http_get_auth(port: u16, path: &str, token: &str) -> (u16, String, Vec<u8>) {
-    let (s, _, b) = http_request(port, "GET", path, None, "", &[("Authorization", &format!("Bearer {token}"))]);
+    let (s, _, b) = http_request(
+        port,
+        "GET",
+        path,
+        None,
+        "",
+        &[("Authorization", &format!("Bearer {token}"))],
+    );
     (s, body_str(&b), b)
 }
 
@@ -318,14 +353,19 @@ fn json_parse_bytes(body: &[u8]) -> serde_json::Value {
 }
 
 fn messages(port: u16, token: &str, sid: &str) -> serde_json::Value {
-    let (code, body, raw) = http_get_auth(port, &format!("/api/chat-sessions/{sid}/messages"), token);
+    let (code, body, raw) =
+        http_get_auth(port, &format!("/api/chat-sessions/{sid}/messages"), token);
     assert_eq!(code, 200, "messages; body:\n{body}");
     json_parse_bytes(&raw)
 }
 
 /// The `user_agent` pair endpoint through the Gateway proxy.
 fn default_pair(port: u16, token: &str, agent: &str) -> serde_json::Value {
-    let (code, body, raw) = http_get_auth(port, &format!("/api/chat-sessions/default?pair={agent}"), token);
+    let (code, body, raw) = http_get_auth(
+        port,
+        &format!("/api/chat-sessions/default?pair={agent}"),
+        token,
+    );
     assert_eq!(code, 200, "default pair; body:\n{body}");
     json_parse_bytes(&raw)
 }
@@ -506,19 +546,21 @@ runtime_version = "0.1.0"
     );
     let installed = DataEnvelope {
         version: 1,
-        payload: Some(data_envelope::Payload::InstalledAgentInfo(InstalledAgentInfo {
-            agent_id: package.to_string(),
-            instance_id: instance.clone(),
-            version: "1.0.0".to_string(),
-            name: "Router E2E".to_string(),
-            install_path: String::new(),
-            manifest_toml,
-            identity: Some(AgentIdentity {
+        payload: Some(data_envelope::Payload::InstalledAgentInfo(
+            InstalledAgentInfo {
+                agent_id: package.to_string(),
+                instance_id: instance.clone(),
+                version: "1.0.0".to_string(),
                 name: "Router E2E".to_string(),
-                avatar: String::new(),
-                builtin_avatar: String::new(),
-            }),
-        })),
+                install_path: String::new(),
+                manifest_toml,
+                identity: Some(AgentIdentity {
+                    name: "Router E2E".to_string(),
+                    avatar: String::new(),
+                    builtin_avatar: String::new(),
+                }),
+            },
+        )),
     };
     wire.publish(installed_topic.as_str(), installed.encode_to_vec(), true);
     let online = DataEnvelope {
@@ -564,9 +606,15 @@ runtime_version = "0.1.0"
     let e1 = capture_intent(&control_topic, "the first delivery");
     assert_eq!(e1.action, "chat");
     assert_eq!(e1.kind, "user_message");
-    assert_eq!(e1.from, root, "the envelope's `from` is the human — the card's `to`");
+    assert_eq!(
+        e1.from, root,
+        "the envelope's `from` is the human — the card's `to`"
+    );
     assert_eq!(e1.source_chat_session_id, sid);
-    assert_eq!(e1.chat_row_id, m1, "the declared coordinate is the row the Gateway wrote");
+    assert_eq!(
+        e1.chat_row_id, m1,
+        "the declared coordinate is the row the Gateway wrote"
+    );
 
     // ── 4. The router's card write — the exact payload `emit_session_choice`
     //    produces (same meta shape as `session_choice_meta`).
@@ -605,7 +653,10 @@ runtime_version = "0.1.0"
         .find(|r| r["meta"]["message_id"].as_str() == Some(card_id.as_str()))
         .expect("the card row is in the transcript");
     assert_eq!(card_row["kind"].as_str(), Some("system_notice"));
-    assert_eq!(card_row["meta"]["notice_type"].as_str(), Some("confirm_continue"));
+    assert_eq!(
+        card_row["meta"]["notice_type"].as_str(),
+        Some("confirm_continue")
+    );
 
     // ── 5. The click's lookup: the service hands back the ORIGINAL words,
     //    keyed to the original row — the re-delivery's coordinates.
@@ -617,7 +668,11 @@ runtime_version = "0.1.0"
     assert_eq!(code, 200, "answer lookup: {head}\n{}", body_str(&raw));
     let facts = json_parse_bytes(&raw);
     assert_eq!(facts["text"].as_str(), Some("继续那个任务"));
-    assert_eq!(facts["message_id"].as_str(), Some(m1), "the re-delivery stays one row");
+    assert_eq!(
+        facts["message_id"].as_str(),
+        Some(m1),
+        "the re-delivery stays one row"
+    );
     assert_eq!(facts["agent_id"].as_str(), Some(instance.as_str()));
 
     // ── 6. The re-delivery, continue arm: same message_id + the chosen
@@ -667,9 +722,18 @@ runtime_version = "0.1.0"
     let answer = manager
         .claim_card_answer(&e2)
         .expect("the continue click claims the parked card");
-    assert_eq!(answer, RouteAnswer::Continue { session_id: EXEC.to_string() });
+    assert_eq!(
+        answer,
+        RouteAnswer::Continue {
+            session_id: EXEC.to_string()
+        }
+    );
     assert_eq!(rx.try_recv().expect("the parked turn is woken"), answer);
-    assert_eq!(manager.live_cards(), 0, "a claimed card is consumed exactly once");
+    assert_eq!(
+        manager.live_cards(),
+        0,
+        "a claimed card is consumed exactly once"
+    );
     assert!(
         manager.claim_card_answer(&e2).is_none(),
         "a second claim of the same click falls to the ladder"
@@ -714,12 +778,16 @@ runtime_version = "0.1.0"
 
     redeliver("开个新任务", m2, None, true);
     let e3 = capture_intent(&control_topic, "the new-task click's re-delivery");
-    assert_eq!(e3.chat_row_id, m2, "the new-task arm carries the same coordinate rule");
-    assert!(e3
-        .params
-        .get(acowork_core::protocol::FORCE_NEW_PARAM)
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false));
+    assert_eq!(
+        e3.chat_row_id, m2,
+        "the new-task arm carries the same coordinate rule"
+    );
+    assert!(
+        e3.params
+            .get(acowork_core::protocol::FORCE_NEW_PARAM)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    );
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     manager.register_card(&sid, m2, tx);
     assert_eq!(manager.claim_card_answer(&e3), Some(RouteAnswer::NewTask));
