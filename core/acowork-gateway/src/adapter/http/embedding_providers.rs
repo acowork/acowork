@@ -910,10 +910,12 @@ async fn release_local_embed_model_if_cloud(state: &AppState) {
     }
 }
 
-
 /// Push the embedding picture out after a write path, then let go of the
 /// local model if a cloud provider is what the arbiter now reports.
 pub(crate) async fn push_embedding_selection(state: &AppState) {
-    crate::service::embedding_providers::republish_embedding_resources(state).await;
+    // Release first: the published payload must describe the state *after*
+    // the local model is gone, or a later payload that starts carrying the
+    // sidecar's record would publish a model that is no longer loaded.
     release_local_embed_model_if_cloud(state).await;
+    crate::service::embedding_providers::republish_embedding_resources(state).await;
 }

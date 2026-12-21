@@ -583,11 +583,20 @@ pub async fn select_model(
         }
     };
 
-    // B6: Dimension change detection — warn if dimensions differ
-    let current_dim = gw
-        .embed_process
-        .as_ref()
-        .and_then(|eps| eps.active_dimension);
+    // B6: Dimension change detection — warn if dimensions differ.
+    // The baseline is the arbitrated backend, not the sidecar's own record:
+    // a cloud verdict releases the local model and leaves `active_dimension`
+    // empty, yet the vectors in memory were written at the cloud's width.
+    let resolution = crate::mqtt::global_resources_builders::resolve_effective_embedding_for(&gw);
+    let current_dim = match resolution {
+        crate::service::embedding_providers::EffectiveEmbeddingResolution::Ready(e) => {
+            Some(e.dimension)
+        }
+        crate::service::embedding_providers::EffectiveEmbeddingResolution::Unavailable(_) => gw
+            .embed_process
+            .as_ref()
+            .and_then(|eps| eps.active_dimension),
+    };
     let dimension_changed = current_dim.is_some_and(|cur| cur != new_dim);
     let current_model_id = gw
         .embed_process
