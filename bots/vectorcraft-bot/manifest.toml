@@ -1,0 +1,34 @@
+# VectorCraft Bot
+# A dedicated bot for the VectorCraft hosted app. Its only working surface is the
+# VectorCraft MCP; it declares no builtin tools and no other MCP server.
+
+agent_id = "com.acowork.vectorcraft"
+version = "1.0.1"
+name = "VectorCraft"
+role = "Dedicated VectorCraft Operator"
+description = "A bot dedicated to the VectorCraft hosted app: every operation goes through the VectorCraft app MCP, and nothing else."
+author = "ACowork Team"
+runtime_version = "0.1.0"
+dev = false
+labels = ["vectorcraft", "hosted-app", "design"]
+avatar = "assets/avatar.png"
+
+# No [[permissions]] and no [[tools]] on purpose.
+# The opt-in model keeps every builtin tool disabled unless declared here, and
+# this bot declares none: the hosted app owns the document and its own tools,
+# so a filesystem / shell / network surface on the agent side would only be a
+# second, unmanaged door to the same data.
+
+# The app MCP is published into every agent's catalog by the Gateway app
+# registry once VectorCraft is installed (`mcp.auto_inject = true`, ADR-116); the
+# catalog entry is named by the app id. This declaration is the recommendation
+# that joins to it. `auto_activate = true`: once the app is installed the server is
+# activated for this bot directly — no recommendation tick needed (the user can
+# still turn it off; the auto-activation is one-shot, never re-applied).
+# No `tools` whitelist on purpose: the enabled set is the server's own
+# `tools/list`, so the app can add tools without this package going stale.
+[[mcp_servers]]
+hosted = "vectorcraft"
+auto_activate = true
+required = true
+why = "The VectorCraft app MCP is this bot's only working surface — every document operation goes through it."
