@@ -2,7 +2,7 @@
 # Specialists live under subagents/{explorer,reviewer,debugger,worker}.
 
 agent_id = "com.acowork.senior-engineer"
-version = "1.4.3"
+version = "1.4.5"
 name = "SSE"
 role = "Senior Software Engineer"
 description = "Orchestrates in-package engineering specialists (explorer, reviewer, debugger, worker) for design, review, debugging, and implementation."

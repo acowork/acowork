@@ -8,6 +8,11 @@
 // content into the live agent (`POST /agents/{id}/prompts/reload`, which also
 // rebuilds the skill registry).
 //
+// ADR-135 D15: when Setup targets a subagent, the workspace id becomes
+// `__agent_package__:<name>` so Runtime roots the tree at that child's
+// definition package (no primary `chat.md`). Reset stays primary-only —
+// framework `chat.md` defaults do not apply to child hosts.
+//
 // Named for what the panel tunes, not for where the bytes live: "package
 // files" leaked the storage layout into the UI, while the operator's question
 // is always "which prompt / which skill am I editing?". The `__agent_package__`
@@ -29,6 +34,7 @@ import { useLayoutStore } from "../../stores/layoutStore";
 import { fetchTreeNode, useFileTreeStore } from "../../stores/fileTree/fileTreeStore";
 import type { TreeEntry } from "../../stores/fileTree/types";
 import { getGatewayUrl } from "../../lib/config";
+import { packageWorkspaceId } from "../../lib/setupTarget";
 import { cn } from "../../lib/utils";
 import { ListRow, EmptyState } from "../common/list";
 import { ConfirmDialog } from "../common/ConfirmDialog";
@@ -36,8 +42,6 @@ import {
   SettingsBlock,
   SettingsSection,
 } from "../settings/SettingsSection";
-
-const PACKAGE_WORKSPACE = "__agent_package__";
 
 // Per-level indent, capped at 3 levels — see the header note. Files take one
 // extra step (16px, exactly the icon column) so their `FileText` glyph lands
@@ -68,6 +72,7 @@ type Translate = ReturnType<typeof useTranslation>["t"];
 
 function FileNode({
   agentId,
+  packageWs,
   entry,
   parentPath,
   depth,
@@ -77,6 +82,7 @@ function FileNode({
   t,
 }: {
   agentId: string;
+  packageWs: string;
   entry: TreeEntry;
   parentPath: string;
   depth: number;
@@ -100,17 +106,18 @@ function FileNode({
       cn(DEPTH_INDENT[Math.min(depth, DEPTH_INDENT.length - 1)], FILE_INDENT_BUMP);
 
   // Loading is driven by the expanded state, not by the click: a directory
-  // that starts open needs the same fetch a clicked one gets.
+  // that starts open needs the same fetch a clicked one gets. Remount when
+  // packageWs changes (Setup target switch) via the key on the parent.
   useEffect(() => {
     if (!isDir || !expanded || requested.current) return;
     requested.current = true;
     setState({ loading: true, entries: [] });
-    void fetchTreeNode(agentId, PACKAGE_WORKSPACE, path).then((node) => {
+    void fetchTreeNode(agentId, packageWs, path).then((node) => {
       const loaded = node.kind === "ready" || node.kind === "stale";
       if (!loaded) requested.current = false;
       setState({ loading: false, entries: loaded ? node.entries : [] });
     });
-  }, [agentId, expanded, isDir, path]);
+  }, [agentId, expanded, isDir, packageWs, path]);
 
   const toggle = useCallback(() => {
     const willExpand = !expanded;
@@ -135,11 +142,11 @@ function FileNode({
     // file under `prompts/` and `skills/` is Markdown, which that rule routes
     // to preview mode — where Save is disabled (FileEditorPanel). This card
     // exists to edit and save these files, so they always open in Monaco.
-    void openFile(agentId, PACKAGE_WORKSPACE, path);
+    void openFile(agentId, packageWs, path);
     // 文件在主区的 tab 里打开，而这棵树长在 Setup 弹框里 —— 弹框不收起，用户
     // 只看到"双击了没反应"。收起是这颗双击唯一的可见结果。
     useLayoutStore.getState().setPanelsDialogOpen(false);
-  }, [agentId, isDir, openFile, path]);
+  }, [agentId, isDir, openFile, packageWs, path]);
 
   return (
     <div>
@@ -183,8 +190,9 @@ function FileNode({
           ) : (
             state.entries.map((child) => (
               <FileNode
-                key={`${path}/${child.name}`}
+                key={`${packageWs}/${path}/${child.name}`}
                 agentId={agentId}
+                packageWs={packageWs}
                 entry={child}
                 parentPath={path}
                 depth={depth + 1}
@@ -205,7 +213,9 @@ export function PromptsSkillsCard() {
   const { t } = useTranslation();
   const debugAgentId = useDebugStore((s) => s.debugAgentId);
   const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
+  const setupTarget = useLayoutStore((s) => s.setupTarget);
   const agentId = debugAgentId ?? selectedAgentId;
+  const packageWs = packageWorkspaceId(setupTarget);
   const [entries, setEntries] = useState<TreeEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [reloading, setReloading] = useState(false);
@@ -218,11 +228,11 @@ export function PromptsSkillsCard() {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const invalidateTree = useFileTreeStore((s) => s.invalidate);
 
-  // Switching agents invalidates the selection — the highlighted path belongs
-  // to the previously browsed package.
+  // Switching agents or Setup target invalidates the selection — the
+  // highlighted path belongs to the previously browsed package.
   useEffect(() => {
     setSelectedPath(null);
-  }, [agentId]);
+  }, [agentId, packageWs]);
 
   // Collapsing a subtree must clear the selection when the selected file lived
   // inside it, or the highlight survives on a row that is no longer on screen
@@ -240,14 +250,14 @@ export function PromptsSkillsCard() {
     }
     setLoading(true);
     setError(null);
-    const node = await fetchTreeNode(agentId, PACKAGE_WORKSPACE, "");
+    const node = await fetchTreeNode(agentId, packageWs, "");
     if (node.kind === "ready" || node.kind === "stale") setEntries(node.entries);
     else {
       setEntries([]);
       if (node.kind === "error") setError(t("debugFiles.loadError"));
     }
     setLoading(false);
-  }, [agentId, t]);
+  }, [agentId, packageWs, t]);
 
   useEffect(() => {
     void refresh();
@@ -258,12 +268,17 @@ export function PromptsSkillsCard() {
     setReloading(true);
     setError(null);
     try {
-      const response = await fetch(`${getGatewayUrl()}/api/agents/${agentId}/prompts/reload`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      if (!setupTarget) {
+        // Primary only: push on-disk prompts into the live AgentCore.
+        const response = await fetch(`${getGatewayUrl()}/api/agents/${agentId}/prompts/reload`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      }
+      // Child hosts pick up disk edits on next ensure_host; refresh the tree
+      // either way so the operator sees current files.
       invalidateTree(agentId);
       await refresh();
     } catch (cause) {
@@ -271,7 +286,7 @@ export function PromptsSkillsCard() {
     } finally {
       setReloading(false);
     }
-  }, [agentId, invalidateTree, refresh]);
+  }, [agentId, invalidateTree, refresh, setupTarget]);
 
   // The mirror of `reload`: the framework's built-in bytes are written over the
   // prompt files it owns (today `prompts/chat.md`), then pushed into the live
@@ -280,8 +295,9 @@ export function PromptsSkillsCard() {
   // file otherwise keeps the kernel it was installed with.
   //
   // Confirm first: the bytes on disk are the operator's, and this deletes them.
+  // Primary-only: children have no framework `chat.md` default (ADR-099).
   const reset = useCallback(async () => {
-    if (!agentId) return;
+    if (!agentId || setupTarget) return;
     setResetting(true);
     setError(null);
     try {
@@ -300,7 +316,7 @@ export function PromptsSkillsCard() {
       setResetting(false);
       setConfirmReset(false);
     }
-  }, [agentId, invalidateTree, refresh, t]);
+  }, [agentId, invalidateTree, refresh, setupTarget, t]);
 
   const busy = reloading || resetting;
 
@@ -310,16 +326,18 @@ export function PromptsSkillsCard() {
         title={t("debugFiles.title")}
         trailing={
           <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              disabled={!agentId || busy}
-              onClick={() => setConfirmReset(true)}
-              aria-label={t("debugFiles.reset")}
-              title={t("debugFiles.reset")}
-              className={ICON_BUTTON_CLASS}
-            >
-              <RotateCcw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />
-            </button>
+            {!setupTarget && (
+              <button
+                type="button"
+                disabled={!agentId || busy}
+                onClick={() => setConfirmReset(true)}
+                aria-label={t("debugFiles.reset")}
+                title={t("debugFiles.reset")}
+                className={ICON_BUTTON_CLASS}
+              >
+                <RotateCcw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />
+              </button>
+            )}
             <button
               type="button"
               disabled={!agentId || busy}
@@ -354,8 +372,9 @@ export function PromptsSkillsCard() {
             ) : (
               entries.map((entry) => (
                 <FileNode
-                  key={entry.name}
+                  key={`${packageWs}/${entry.name}`}
                   agentId={agentId ?? ""}
+                  packageWs={packageWs}
                   entry={entry}
                   parentPath=""
                   depth={0}

@@ -19,10 +19,14 @@ verdict the primary can submit or act on.
 
 ## Return contract
 
+Finish in few tool rounds. Keep the final reply under ~8 KiB (platform truncates
+over that):
+
 - **Verdict** — Approve / Approve with comments / Request changes / Block
 - **Summary** — one short paragraph
 - **Findings** — severity buckets with evidence + recommendation
 - **Tests / verification** — what is missing or recommended
 - **Handoff** — whether `debugger` or `worker` should run next
 
-No style-only nits unless they hide a real bug. No source edits.
+No style-only nits unless they hide a real bug. No source edits. No dump of
+raw diffs in the final reply.

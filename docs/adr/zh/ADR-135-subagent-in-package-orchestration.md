@@ -54,6 +54,7 @@
 | D16 | self_evolve 装子 | `self_evolve` 可 `install_subagent`：写入 `{父 work_dir}/subagents/<name>/`（定义，不含 `workspace/`）；刷新注册表后实例覆盖同名包定义。安全边界同 skills（禁路径逃逸）；不写包层 |
 | D17 | Token / usage 记账 | **Bot 累计** = 主 + 全部进程内子宿主（共享 `agent_total_*`；`GET …/token-stats` 合并各 `{work_dir}/subagents/*/workspace/…/private.sqlite`）。父 **session** 累计仍只含父。子无 MQTT usage 身份（D3）；胶囊 Session Status 读 `GET …/subagents/{name}/sessions/{sid}/status`。二级胶囊激活时，Bot Setup **Session Status** 显示**该实例**子 session；Setup 目标切到某子类型时，Status 列出该父下该类型的**全部实例** session status（仍按 `sid` 区分）。**Agent Status** 始终显示汇总后的 bot 累计；Tools/MCP 配置仍按类型 `?subagent=<name>`（D15），不按 session 分档 |
 | D18 | 父 session workspace / model 同步 | 子 `WorkspaceResolver` **合并**父的项目工作区根（保留子自己的 `__agent_home__` 沙箱）。每次进程内 `subagent_send` 派发时，子 session **重新套用**父执行 session 的 `workspace_id` / `model` / `provider` / `account` / `reasoning_effort`，并始终镜像共享的 `identity_context`。`temperature` / `context_window` / `shell_approval_threshold` 仅在子 session meta **尚无 override** 时种一次初值（之后由子自有 / Setup / agent_config 持有，不得覆盖） |
+| D19 | 原子 brief / 长度预算 | **一次派发 = 一个单一目标任务**（Cursor 风格）。主矛盾是 **brief 与答复体积**，不是循环轮次：入站 `params` 序列化后 **≤ 4 KiB** UTF-8，超限 → 明确 reject（主 agent 须缩短或拆成多次 `subagent_send`）；出站子答复（tool result 正文、信封前）**≤ 8 KiB** UTF-8，超限 → 截断并附 `…[truncated N chars]`。`max_iterations` 不在此决策收紧 |
 
 **D10 的注入额度**：每个子 agent ≤ 20 条 capability；`description` 截断；总量超限时标 `truncated: true`（与 ADR-124 `find` 的限额精神一致）——不能让 5 个子 agent 撑爆 system prompt。
 
@@ -226,6 +227,7 @@ flowchart LR
 12. `self_evolve install_subagent` 写入实例层后 catalog `origin=instance`，并可覆盖同名包定义（D16）。
 13. 子 `work_dir` 路径以 `/subagents/<name>/workspace` 结尾；其下可独立播种 `agent_config.json` 等（D9/D15）。
 14. Setup 选子 agent 时隐藏 memory / permission / schedule / chatRouter（D15）。
+15. `params` 超过 4 KiB → 派发拒绝；子答复超过 8 KiB → tool result 截断带标记（D19）。
 
 ## 8. 已关闭的未定项
 

@@ -27,19 +27,27 @@ multi-file edits — **delegate**. Prefer parallel specialists only when tracks 
 independent (e.g. explorer + docs lookup); serialize when one output feeds the next
 (explorer → worker, debugger → worker, worker → reviewer).
 
-## How to brief a specialist
+## How to brief a specialist (atomic — ADR-135 D19)
 
-Every `subagent_send` must stand alone — the child has **no** parent chat history.
+Every `subagent_send` is **one single goal**. The child has **no** parent chat
+history. Keep `params` under **4 KiB** (hard reject over that).
 
-Include:
-1. Goal and success criteria
-2. Relevant paths, errors, constraints, and prior decisions (facts, not dumps)
-3. `action` matching the child's capability (see available-subagents block)
-4. `params` with the structured brief (task, scope, constraints)
+Prefer compact keys:
 
-Each specialist dispatch is atomic: fresh session, runs to Done, then ends.
-Need more work from that specialist? Send a new `subagent_send` with the prior
-findings in `params` — never continue a child conversation.
+```json
+{ "goal": "…", "scope": ["path/a", "path/b"], "constraints": "…" }
+```
+
+Do:
+1. One goal and success criteria in one short sentence
+2. A few relevant paths / error lines (facts, not dumps)
+3. `action` matching the child's capability
+4. Split oversized context into another `subagent_send`
+
+Do **not**:
+- Paste the parent transcript, long logs, or whole file contents into `params`
+- Bundle explore + implement + review into one call
+- Pass `conversation_id` — each dispatch is a fresh one-shot session
 
 After the tool returns: synthesize for the user — verdict, evidence, next step.
 Do not paste the entire specialist transcript unless asked.

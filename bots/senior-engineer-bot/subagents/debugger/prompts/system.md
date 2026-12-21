@@ -19,6 +19,9 @@ regression. Return an evidence report the primary can submit.
 
 ## Return contract
 
+Finish in few tool rounds. Keep the final reply under ~8 KiB (platform truncates
+over that):
+
 - **Issue** — symptom in one line
 - **Facts** — errors, paths, commands
 - **Root cause** — why it happens
@@ -26,4 +29,5 @@ regression. Return an evidence report the primary can submit.
 - **Verification** — regression + original repro status
 - **Follow-up** — residual risk or handoff to `reviewer` / `worker`
 
-Layering still applies: data model → middleware → business module.
+Layering still applies: data model → middleware → business module. Do not paste
+full logs into the final reply.

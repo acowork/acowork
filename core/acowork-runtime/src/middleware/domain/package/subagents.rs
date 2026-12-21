@@ -298,6 +298,7 @@ pub fn format_available_subagents_block(scan: &SubagentScanResult) -> Option<Str
     let mut out = String::from(
         "## Available subagents\n\
          In-package specialists addressed via `subagent_send` with `target` = specialist name.\n\
+         One dispatch = one atomic goal; keep `params` under 4 KiB (ADR-135 D19).\n\
          A `subagent_send` call returns the specialist's reply in the same tool result.\n",
     );
     let mut truncated = false;
@@ -347,7 +348,7 @@ pub fn format_subagents_tool_catalog(scan: &SubagentScanResult) -> Option<String
         return None;
     }
     let mut out = String::from(
-        " In-package specialists (ADR-135; `target` is the specialist name; reply returns in this tool call):",
+        " In-package specialists (ADR-135 D19; `target` = name; params ≤ 4 KiB; one goal per call):",
     );
     for entry in &scan.entries {
         let caps: Vec<&str> = entry

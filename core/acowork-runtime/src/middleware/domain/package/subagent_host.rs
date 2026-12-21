@@ -46,6 +46,40 @@ use crate::service::parent_session::ParentSessionWiring;
 /// Soft ceiling for one in-process subagent turn (ADR-135 sync wait).
 pub const SUBAGENT_TURN_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// ADR-135 D19: max UTF-8 bytes of serialized inbound `params` (reject over).
+pub const SUBAGENT_PARAMS_MAX_BYTES: usize = 4 * 1024;
+
+/// ADR-135 D19: max UTF-8 bytes of the child reply body returned to the primary
+/// (truncate over, before the in-process envelope).
+pub const SUBAGENT_REPLY_MAX_BYTES: usize = 8 * 1024;
+
+/// Reject oversized specialist briefs (ADR-135 D19).
+pub fn check_subagent_params_size(params: &serde_json::Value) -> Result<(), String> {
+    let encoded = serde_json::to_string(params).unwrap_or_else(|_| params.to_string());
+    let n = encoded.len();
+    if n > SUBAGENT_PARAMS_MAX_BYTES {
+        return Err(format!(
+            "subagent brief params are {n} bytes (limit {SUBAGENT_PARAMS_MAX_BYTES}). \
+             Keep one goal and a few paths, or split into another subagent_send (ADR-135 D19)."
+        ));
+    }
+    Ok(())
+}
+
+/// Truncate an oversized child reply for the primary tool result (ADR-135 D19).
+pub fn truncate_subagent_reply(reply: &str) -> String {
+    if reply.len() <= SUBAGENT_REPLY_MAX_BYTES {
+        return reply.to_string();
+    }
+    let mut end = SUBAGENT_REPLY_MAX_BYTES;
+    while end > 0 && !reply.is_char_boundary(end) {
+        end -= 1;
+    }
+    let kept = &reply[..end];
+    let dropped = reply.len().saturating_sub(end);
+    format!("{kept}\n…[truncated {dropped} chars]")
+}
+
 /// Shared parent resources installed after Phase B constructs the primary core.
 #[derive(Clone)]
 pub struct ParentShares {
@@ -650,9 +684,10 @@ fn format_in_process_tool_result(
     // ADR-035 D9.2 truncates live tool_result to the first 5 lines for the
     // Desktop transcript. Put the envelope on line 1 so session_id survives
     // truncation (UI capsule open needs it). Full body remains for the model
-    // (JSONL is never truncated). Trailing footer kept for older parsers.
+    // (JSONL is never truncated) up to the D19 reply budget.
     // One-shot: no "pass conversation_id for a follow-up" hint — each
-    // `subagent:*` dispatch is atomic (fresh session, ends when Done).
+    // specialist dispatch is atomic (fresh session, ends when Done).
+    let reply = truncate_subagent_reply(reply);
     format!(
         "Subagent '{name}' (delivery: in-process, session_id: {session_id}, \
          conversation_id: {conversation_id})\n\n{reply}\n\n---\nSubagent '{name}' \
@@ -963,6 +998,16 @@ impl SubagentHostManager {
         self.registry.contains_key(name)
     }
 
+    /// ADR-135 D15: definition root for Setup Prompts/Skills (`package` or
+    /// `instance` origin). Unknown / invalid names → `Err`.
+    pub fn package_dir_for(&self, name: &str) -> Result<PathBuf, String> {
+        let name = normalize_subagent_name(name)?;
+        self.registry
+            .get(&name)
+            .map(|e| e.package_dir.clone())
+            .ok_or_else(|| format!("unknown subagent '{name}'"))
+    }
+
     /// ADR-135 D15: ensure the child Setup workspace exists and has seeded
     /// `config/` files **before** the host is ever dispatched.
     ///
@@ -1203,6 +1248,8 @@ impl SubagentHostManager {
             &req.action,
             &req.params,
         )?;
+        // ADR-135 D19: reject oversized briefs before waking a host.
+        check_subagent_params_size(&req.params)?;
         if self.shares.is_none() {
             return Err(
                 "Subagent host shares are not installed yet (parent AgentCore not ready)"
@@ -2088,9 +2135,10 @@ async fn lookup_parent_cancel(
 fn child_agent_config_from_parent(
     parent: crate::middleware::domain::agent::config::AgentConfig,
 ) -> crate::middleware::domain::agent::config::AgentConfig {
-    // Copy parent Setup knobs (incl. max_iterations the user may have raised).
-    // `seed_from_manifest` only fills fields still `None`, so a deliberate
-    // parent/Setup value wins over the package default.
+    // Copy parent Setup knobs (incl. max_iterations). `seed_from_manifest`
+    // only fills fields still `None`, so a deliberate parent/Setup value
+    // wins over the package default. D19 constrains brief/reply size, not
+    // iteration ceilings.
     crate::middleware::domain::agent::config::AgentConfig {
         default_model: parent.default_model,
         default_provider: parent.default_provider,
@@ -4004,4 +4052,34 @@ type = "Shell"
         );
         assert_eq!(buggy.context_window, 1_000_000);
     }
+
+    /// ADR-135 D19: oversized briefs are rejected before a host is woken.
+    #[test]
+    fn check_subagent_params_size_rejects_over_budget() {
+        let ok = serde_json::json!({ "goal": "map auth", "scope": ["src/auth"] });
+        assert!(check_subagent_params_size(&ok).is_ok());
+
+        let big = "x".repeat(SUBAGENT_PARAMS_MAX_BYTES + 64);
+        let over = serde_json::json!({ "goal": big });
+        let err = check_subagent_params_size(&over).expect_err("must reject");
+        assert!(err.contains("4"), "{err}");
+        assert!(err.contains("D19") || err.contains("subagent_send"), "{err}");
+    }
+
+    /// ADR-135 D19: outbound reply is truncated with an explicit marker.
+    #[test]
+    fn truncate_subagent_reply_marks_overflow() {
+        let short = "ok";
+        assert_eq!(truncate_subagent_reply(short), short);
+
+        let long = "a".repeat(SUBAGENT_REPLY_MAX_BYTES + 100);
+        let out = truncate_subagent_reply(&long);
+        assert!(out.len() < long.len());
+        assert!(out.contains("[truncated"));
+        assert!(out.starts_with("aaa"));
+        // Envelope helper must also apply the budget.
+        let formatted = format_in_process_tool_result("reviewer", "sid", "cid", &long);
+        assert!(formatted.contains("[truncated"));
+    }
+
 }

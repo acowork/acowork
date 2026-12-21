@@ -54,6 +54,7 @@ But today's intent **transport** only goes through the Gateway: the target must 
 | D16 | self_evolve install | `self_evolve` may `install_subagent`: write `{parent work_dir}/subagents/<name>/` (definition, not under `workspace/`); refresh the registry so the instance overrides a same-named package definition. Same safety as skills (no path escape); never writes the package layer |
 | D17 | Token / usage accounting | **Bot-wide totals** = primary + all in-process subagent hosts (shared `agent_total_*` counters; `GET …/token-stats` merges each `{work_dir}/subagents/*/workspace/…/private.sqlite`). Parent **session** cumulatives stay parent-only. Child has **no** MQTT usage identity (D3); capsule Session Status reads `GET …/subagents/{name}/sessions/{sid}/status`. When a secondary capsule is active, Bot Setup **Session Status** shows **that instance's** child session; when Setup targets a subagent type, Status lists **every instance** of that type under the current parent (still keyed by `sid`). **Agent Status** always shows the rolled-up bot totals; Tools/MCP config remains per-type `?subagent=<name>` (D15), not per session |
 | D18 | Parent session workspace / model sync | Child `WorkspaceResolver` **merges** the parent's project workspace roots (keeps the child's own `__agent_home__` sandbox). On **every** in-process `subagent_send` dispatch, the child session re-applies the parent exec session's `workspace_id` / `model` / `provider` / `account` / `reasoning_effort`, and always mirrors shared `identity_context`. `temperature` / `context_window` / `shell_approval_threshold` are **seeded once** when the child session meta still has no override (child owns them afterward — Setup / agent_config must not be overwritten) |
+| D19 | Atomic brief / size budget | **One dispatch = one single-goal task** (Cursor-style). The main lever is **brief and reply size**, not loop rounds: inbound `params` serialized **≤ 4 KiB** UTF-8 — over limit → explicit reject (primary must shorten or split into another `subagent_send`); outbound child reply (tool-result body before the envelope) **≤ 8 KiB** UTF-8 — over limit → truncate with `…[truncated N chars]`. `max_iterations` is **not** tightened by this decision |
 
 **D10 injection budget**: at most 20 capabilities per subagent; `description` truncated; over budget marks `truncated: true` (in the spirit of ADR-124's `find` limit) — five subagents must not blow up the system prompt.
 
@@ -226,6 +227,7 @@ flowchart LR
 12. `self_evolve install_subagent` writing the instance layer yields catalog `origin=instance` and can override a same-named package definition (D16).
 13. Child `work_dir` ends with `/subagents/<name>/workspace`; it can seed its own `agent_config.json` and kin (D9/D15).
 14. Setup with a child selected hides memory / permission / schedule / chatRouter (D15).
+15. `params` over 4 KiB → dispatch rejected; child reply over 8 KiB → tool result truncated with a marker (D19).
 
 ## 8. Closed open items
 

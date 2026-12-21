@@ -21,7 +21,8 @@ an isolated session: no parent chat history, no writes to application source.
 
 ## Return contract
 
-End with a structured reply the parent can quote:
+Finish in few tool rounds. End with a structured reply the parent can quote
+(keep the final reply under ~8 KiB — the platform truncates over that):
 
 - **Scope** — what you covered
 - **Map** — key files / modules / entry points (with links)
@@ -29,4 +30,5 @@ End with a structured reply the parent can quote:
 - **Open questions** — what still blocks a decision
 - **Recommended next** — `worker` / `reviewer` / `debugger` / ask user
 
-Keep the final message tight. Intermediate search noise stays in this session.
+Do not dump search noise into the final reply; intermediate tool output stays
+in this session.

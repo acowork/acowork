@@ -115,6 +115,7 @@ describe("PromptsSkillsCard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     layoutState().setPanelsDialogOpen(false);
+    layoutState().setSetupTarget(null);
     h.fetchTreeNode.mockImplementation(async (_agent: string, _ws: string, relPath: string) => {
       if (relPath === "") return ROOT;
       if (relPath === "skills") return SKILL_DIR;
@@ -203,6 +204,76 @@ describe("PromptsSkillsCard", () => {
     fireEvent.dblClick(await screen.findByText("SKILL.md"));
 
     expect(h.openFile).toHaveBeenCalledWith("com.test.agent", "__agent_package__", "skills/greeting/SKILL.md");
+  });
+
+  it("scopes the tree and openFile to the subagent package when Setup targets a child", async () => {
+    layoutState().setSetupTarget("explorer");
+    const childRoot = {
+      kind: "ready" as const,
+      root: "C:/pkg/subagents/explorer",
+      fetchedAt: Date.now(),
+      entries: [
+        { name: "prompts", type: "directory" as const },
+        { name: "skills", type: "directory" as const },
+      ],
+    };
+    const childPrompts = {
+      kind: "ready" as const,
+      root: "C:/pkg/subagents/explorer/prompts",
+      fetchedAt: Date.now(),
+      // Child definitions ship system/rules — never primary chat.md.
+      entries: [
+        { name: "system.md", type: "file" as const },
+        { name: "rules.md", type: "file" as const },
+      ],
+    };
+    h.fetchTreeNode.mockImplementation(async (_agent: string, ws: string, relPath: string) => {
+      expect(ws).toBe("__agent_package__:explorer");
+      if (relPath === "") return childRoot;
+      if (relPath === "prompts") return childPrompts;
+      if (relPath === "skills") {
+        return { kind: "ready" as const, root: "C:/pkg/subagents/explorer/skills", fetchedAt: Date.now(), entries: [] };
+      }
+      return { kind: "ready" as const, root: "C:/pkg", fetchedAt: Date.now(), entries: [] };
+    });
+
+    renderCard();
+    expect(await screen.findByText("system.md")).toBeTruthy();
+    expect(await screen.findByText("rules.md")).toBeTruthy();
+    expect(screen.queryByText("chat.md")).toBeNull();
+    expect(h.fetchTreeNode).toHaveBeenCalledWith(
+      "com.test.agent",
+      "__agent_package__:explorer",
+      "",
+    );
+
+    fireEvent.dblClick(screen.getByText("system.md"));
+    expect(h.openFile).toHaveBeenCalledWith(
+      "com.test.agent",
+      "__agent_package__:explorer",
+      "prompts/system.md",
+    );
+    // Framework chat.md reset is primary-only.
+    expect(
+      screen.queryByRole("button", { name: "Reset prompt files to the built-in default" }),
+    ).toBeNull();
+  });
+
+  it("refreshes the subagent tree without posting primary prompts/reload", async () => {
+    layoutState().setSetupTarget("explorer");
+    h.fetchTreeNode.mockResolvedValue({
+      kind: "ready" as const,
+      root: "C:/pkg/subagents/explorer",
+      fetchedAt: Date.now(),
+      entries: [{ name: "prompts", type: "directory" as const }],
+    });
+    renderCard();
+    await screen.findByText("prompts");
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+
+    await fireEvent.click(screen.getByRole("button", { name: "Reload prompts & skills" }));
+    await waitFor(() => expect(h.invalidate).toHaveBeenCalledWith("com.test.agent"));
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("closes the setup dialog on a double click — the tab opens behind it", async () => {

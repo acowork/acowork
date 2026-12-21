@@ -2195,14 +2195,102 @@ async fn list_workspaces(
         .map_err(workspace_error_to_response)
 }
 
+/// ADR-135 D15: `__agent_package__:<name>` → that child's definition root.
+async fn resolve_subagent_package_dir(
+    state: &HttpState,
+    name: &str,
+) -> Result<PathBuf, (StatusCode, Json<serde_json::Value>)> {
+    let slot = state.subagent_host.read().await;
+    let Some(mgr) = slot.as_ref() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "subagent host not ready" })),
+        ));
+    };
+    let guard = mgr.lock().await;
+    guard.package_dir_for(name).map_err(|e| {
+        let status = if e.starts_with("unknown subagent") {
+            StatusCode::NOT_FOUND
+        } else if e.contains("must match") || e.contains("must be") || e.contains("must not") {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        (status, Json(serde_json::json!({ "error": e })))
+    })
+}
+
+/// When Setup targets a subagent, build a package-scoped query service rooted
+/// at the child's definition dir. Rewrites `workspace_id` to `__agent_package__`.
+async fn package_scoped_query_svc(
+    state: &HttpState,
+    workspace_id: Option<&str>,
+) -> Result<
+    Option<(
+        Arc<dyn crate::service::WorkspaceQueryService>,
+        Option<String>,
+    )>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    let (effective, sub) =
+        crate::service::package_workspace::split_package_workspace_id(workspace_id);
+    let Some(name) = sub else {
+        return Ok(None);
+    };
+    let pkg = resolve_subagent_package_dir(state, name).await?;
+    let svc: Arc<dyn crate::service::WorkspaceQueryService> = Arc::new(
+        crate::middleware::domain::RuntimeWorkspaceQueryService::new_with_package_dir(
+            state.work_dir.clone(),
+            state.agent_id.clone(),
+            pkg,
+        ),
+    );
+    Ok(Some((svc, effective.map(|s| s.to_string()))))
+}
+
+async fn package_scoped_mutation_svc(
+    state: &HttpState,
+    workspace_id: Option<&str>,
+) -> Result<
+    Option<(
+        Arc<dyn crate::service::WorkspaceMutationService>,
+        Option<String>,
+    )>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    let (effective, sub) =
+        crate::service::package_workspace::split_package_workspace_id(workspace_id);
+    let Some(name) = sub else {
+        return Ok(None);
+    };
+    let pkg = resolve_subagent_package_dir(state, name).await?;
+    let svc: Arc<dyn crate::service::WorkspaceMutationService> = Arc::new(
+        crate::middleware::domain::RuntimeWorkspaceMutationService::new_with_package_dir(
+            state.work_dir.clone(),
+            pkg,
+        ),
+    );
+    Ok(Some((svc, effective.map(|s| s.to_string()))))
+}
+
 /// `GET /workspaces/tree` — list directory contents for a workspace.
 async fn list_tree(
     State(state): State<HttpState>,
-    Query(params): Query<crate::service::workspace_query::ListTreeParams>,
+    Query(mut params): Query<crate::service::workspace_query::ListTreeParams>,
 ) -> Result<
     Json<crate::service::workspace_query::TreeResponse>,
     (StatusCode, Json<serde_json::Value>),
 > {
+    if let Some((svc, rewritten)) =
+        package_scoped_query_svc(&state, params.workspace_id.as_deref()).await?
+    {
+        params.workspace_id = rewritten;
+        return svc
+            .list_tree(&params)
+            .await
+            .map(Json)
+            .map_err(workspace_error_to_response);
+    }
     let svc = state.workspace_query.lock().await;
     let svc = svc.as_ref().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
@@ -2217,11 +2305,22 @@ async fn list_tree(
 /// `GET /workspaces/file?path=…` — read a UTF-8 text file.
 async fn read_workspace_file(
     State(state): State<HttpState>,
-    Query(params): Query<crate::service::workspace_query::FilePathQuery>,
+    Query(mut params): Query<crate::service::workspace_query::FilePathQuery>,
 ) -> Result<
     Json<crate::service::workspace_query::WorkspaceFileDto>,
     (StatusCode, Json<serde_json::Value>),
 > {
+    if let Some((svc, rewritten)) =
+        package_scoped_query_svc(&state, params.workspace_id.as_deref()).await?
+    {
+        params.workspace_id = rewritten;
+        let read_params: crate::service::workspace_query::ReadFileParams = (&params).into();
+        return svc
+            .read_file(&read_params)
+            .await
+            .map(Json)
+            .map_err(workspace_error_to_response);
+    }
     let svc = state.workspace_query.lock().await;
     let svc = svc.as_ref().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
@@ -2688,9 +2787,23 @@ async fn create_workspace_file(
 /// `PUT /workspaces/file` — overwrite an existing text file.
 async fn write_workspace_file(
     State(state): State<HttpState>,
-    Query(params): Query<crate::service::workspace_query::FilePathQuery>,
+    Query(mut params): Query<crate::service::workspace_query::FilePathQuery>,
     Json(body): Json<crate::service::workspace_mutation::WriteFileBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some((svc, rewritten)) =
+        package_scoped_mutation_svc(&state, params.workspace_id.as_deref()).await?
+    {
+        params.workspace_id = rewritten;
+        let mutation_query = crate::service::workspace_mutation::FilePathQuery {
+            workspace_id: params.workspace_id.clone(),
+            path: params.path.clone(),
+        };
+        return svc
+            .write_file(mutation_query, body)
+            .await
+            .map(|r| Json(r.entry.unwrap_or(serde_json::json!({"written": r.ok}))))
+            .map_err(workspace_error_to_response);
+    }
     let svc = state.workspace_mutation.lock().await;
     let svc = svc.as_ref().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,

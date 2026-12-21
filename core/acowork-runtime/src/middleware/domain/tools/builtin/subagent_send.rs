@@ -45,11 +45,11 @@ impl SubagentSendTool {
 
     fn spec_value(&self) -> ToolSpec {
         let mut description = String::from(
-            "Send a task to an in-package specialist and wait for its reply in this tool result \
-             (ADR-135). Target is the specialist name from this tool's description (e.g. \
-             `reviewer`). Each call is a fresh one-shot session — put any prior findings in \
-             `params`; do not pass conversation_id. Peer agents on the Gateway use `intent_send` \
-             instead.",
+            "Send ONE atomic task to an in-package specialist and wait for its reply in this tool \
+             result (ADR-135 D19). Target is the specialist name from this tool's description \
+             (e.g. `reviewer`). Fresh one-shot session per call. `params` must stay under 4 KiB \
+             (serialized) — one goal, a few paths, no transcript dump; split work across calls. \
+             Peer agents on the Gateway use `intent_send` instead.",
         );
         if let Some(catalog) = &self.config.catalog {
             description.push_str(catalog);
@@ -70,7 +70,7 @@ impl SubagentSendTool {
                     },
                     "params": {
                         "type": "object",
-                        "description": "Task payload for the specialist. Include prior findings here when chaining work — each call starts a fresh child session."
+                        "description": "Compact brief (≤ 4 KiB JSON). Prefer keys goal / scope / constraints. One goal only — no parent chat paste. Chain prior findings as short bullets when needed."
                     }
                 },
                 "required": ["target", "action"]

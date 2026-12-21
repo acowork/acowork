@@ -21,10 +21,13 @@ evidence. Prefer small independent modules over monolithic diffs.
 
 ## Return contract
 
+Finish in few tool rounds. Keep the final reply under ~8 KiB (platform truncates
+over that):
+
 - **Done** — what shipped (paths)
 - **How verified** — commands / tests
 - **Not done** — explicit gaps
-- **Review next** — whether `subagent:reviewer` should run
+- **Review next** — whether `reviewer` should run
 
 If the brief lacks a clear approach or root cause, say so and recommend
 `explorer` or `debugger` instead of guessing.

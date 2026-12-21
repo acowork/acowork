@@ -78,7 +78,42 @@ pub(crate) fn resolve_within(
 }
 
 pub(crate) fn is_package_workspace(workspace_id: Option<&str>) -> bool {
+    // Exact id only. Synthetic `__agent_package__:<name>` is rewritten to
+    // `__agent_package__` by the HTTP layer after swapping `package_dir` to
+    // the child's definition root — the service must never treat the
+    // unsuffixed primary package_dir as a match for a child-scoped id.
     workspace_id == Some("__agent_package__")
+}
+
+/// Desktop Setup synthetic id: `__agent_package__:<subagent_name>`.
+///
+/// ADR-135 D15: when Setup targets a child, Prompts/Skills must browse that
+/// child's definition root (`entry.package_dir`), not the primary package.
+/// The Desktop encodes the target in `workspace_id`; the HTTP layer splits it
+/// into (`__agent_package__`, `Some(name)`) and swaps `package_dir` before
+/// calling the workspace service.
+///
+/// Returns `(effective_workspace_id, optional_subagent_name)`.
+pub(crate) fn split_package_workspace_id(
+    workspace_id: Option<&str>,
+) -> (Option<&str>, Option<&str>) {
+    let Some(id) = workspace_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (None, None);
+    };
+    if id == "__agent_package__" {
+        return (Some("__agent_package__"), None);
+    }
+    if let Some(name) = id.strip_prefix("__agent_package__:") {
+        let name = name.trim();
+        if !name.is_empty()
+            && !name.contains('/')
+            && !name.contains('\\')
+            && !name.contains("..")
+        {
+            return (Some("__agent_package__"), Some(name));
+        }
+    }
+    (Some(id), None)
 }
 
 pub(crate) fn is_protected_root(relative_path: &str) -> bool {
@@ -137,6 +172,25 @@ mod tests {
         assert_eq!(root, path);
         assert!(relative.is_empty());
         assert_eq!(root, std::fs::canonicalize(package).unwrap());
+    }
+
+    #[test]
+    fn split_package_workspace_id_accepts_subagent_suffix() {
+        assert_eq!(
+            split_package_workspace_id(Some("__agent_package__")),
+            (Some("__agent_package__"), None)
+        );
+        assert_eq!(
+            split_package_workspace_id(Some("__agent_package__:explorer")),
+            (Some("__agent_package__"), Some("explorer"))
+        );
+        assert_eq!(
+            split_package_workspace_id(Some("__agent_package__:../escape")),
+            (Some("__agent_package__:../escape"), None)
+        );
+        assert!(is_package_workspace(Some("__agent_package__")));
+        assert!(!is_package_workspace(Some("__agent_package__:explorer")));
+        assert!(!is_package_workspace(Some("ws-alpha")));
     }
 
     #[cfg(unix)]
