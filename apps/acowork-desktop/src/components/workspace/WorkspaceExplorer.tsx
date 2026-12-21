@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { Search, RefreshCw, FolderOpen, FilePlus, FolderPlus, X, MessageSquarePlus, FileSearch, TextSearch, CaseSensitive, WholeWord, SquareTerminal, BookOpen, ListChecks } from "lucide-react";
+import { Search, RefreshCw, FolderOpen, X, MessageSquarePlus, FileSearch, TextSearch, CaseSensitive, WholeWord, BookOpen, ListChecks } from "lucide-react";
 import { useAgentStore } from "../../stores/agentStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useFileTreeStore, treeKey, isReadyNode, workspaceRootKey, type TreeEntry, getCachedWorkspaceRoot } from "../../stores/fileTree";
@@ -13,6 +13,7 @@ import { resolveSurfaceWorkspaceId as resolveExplorerWorkspaceId, AGENT_HOME_WOR
 import { FileTree, fileTreeViewKey } from "./FileTree/FileTree";
 import { WorkspaceSelector } from "./WorkspaceSelector";
 import { SetiIcon } from "../common/SetiIcon";
+import { ShellIcon } from "../common/ShellIcon";
 import { getFileIcon } from "./FileTree/fileIcons";
 import { useTranslation } from "../../i18n/useTranslation";
 import { Tooltip } from "../common/Tooltip";
@@ -807,17 +808,6 @@ export function WorkspaceExplorer() {
         fetchTree(selectedAgentId, currentWorkspaceId, "");
     }, [selectedAgentId, currentWorkspaceId, invalidateTreeCache, fetchTree]);
 
-    /**
-     * Resolve the parent path that the toolbar's "New File / New Folder"
-     * buttons should target. Priority:
-     *   1. The currently-selected **directory** in the tree.
-     *   2. Workspace root (empty string) when nothing is selected or the
-     *      selection is a file.
-     */
-    const selectedDirParent = selectedEntry && selectedEntry.type === "dir"
-        ? selectedEntry.path
-        : "";
-
     /** Build a deduplicated basename that does not collide with anything
      * already in `parentPath`. Used by `quickCreateAndRename` for the
      * macOS Finder-style `untitled` / `untitled 2` / `untitled 3` … naming
@@ -899,16 +889,6 @@ export function WorkspaceExplorer() {
         },
         [selectedAgentId, currentWorkspaceId, createFile, createDir, refreshTree, buildUniqueName, requestRenameFor, addToast],
     );
-
-    const handleNewFile = useCallback(() => {
-        log.debug("[WorkspaceExplorer] handleNewFile clicked, agent:", selectedAgentId, "workspace:", currentWorkspaceId, "parent:", selectedDirParent);
-        void quickCreateAndRename(selectedDirParent, "file");
-    }, [selectedAgentId, currentWorkspaceId, selectedDirParent, quickCreateAndRename]);
-
-    const handleNewFolder = useCallback(() => {
-        log.debug("[WorkspaceExplorer] handleNewFolder clicked, parent:", selectedDirParent);
-        void quickCreateAndRename(selectedDirParent, "dir");
-    }, [selectedDirParent, quickCreateAndRename]);
 
     const handleFileDoubleClick = useCallback((_entry: TreeEntry, relPath: string) => {
         if (!selectedAgentId) return;
@@ -1171,30 +1151,10 @@ export function WorkspaceExplorer() {
                                         : "cursor-not-allowed opacity-40",
                                 )}
                             >
-                                <SquareTerminal className="h-3.5 w-3.5" />
+                                <ShellIcon className="h-3.5 w-3.5" />
                             </button>
                         </Tooltip>
                     )}
-                    <div className="relative inline-flex">
-                        <Tooltip content={t("workspace.newFile")} variant="plain">
-                            <button
-                                onClick={handleNewFile}
-                                className="inline-flex items-center justify-center rounded h-6 w-6 transition-colors text-text-tertiary hover:bg-[var(--color-accent)]/10 hover:text-text-tertiary dark:hover:bg-[var(--color-accent)]/15"
-                            >
-                                <FilePlus className="h-3.5 w-3.5" />
-                            </button>
-                        </Tooltip>
-                    </div>
-                    <div className="relative inline-flex">
-                        <Tooltip content={t("workspace.newFolder")} variant="plain">
-                            <button
-                                onClick={handleNewFolder}
-                                className="inline-flex items-center justify-center rounded h-6 w-6 transition-colors text-text-tertiary hover:bg-[var(--color-accent)]/10 hover:text-text-tertiary dark:hover:bg-[var(--color-accent)]/15"
-                            >
-                                <FolderPlus className="h-3.5 w-3.5" />
-                            </button>
-                        </Tooltip>
-                    </div>
                     <div className="relative inline-flex">
                         <Tooltip content={t("workspace.refresh")} variant="plain">
                             <button

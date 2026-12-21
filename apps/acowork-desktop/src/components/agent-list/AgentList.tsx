@@ -56,7 +56,7 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, type LucideIcon } from "lucide-react";
 import { instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type ShellAccess, type Theme } from "../../lib/types";
 import { useStartLocalNode } from "../../hooks/useStartLocalNode";
 import { openNodeShellTab } from "../../lib/shellTabs";
@@ -101,6 +101,7 @@ import { DocLibraryDialog } from "../../views/doc/DocLibraryDialog";
 import { AppsTreeLeaves } from "./AppsTreeLeaves";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
 import { shellAccessLabelKey } from "../../lib/shellAccess";
+import { ShellIcon } from "../common/ShellIcon";
 import {
   DEFAULT_THEME_PACK,
   TINTED_PACKS,
@@ -2369,7 +2370,7 @@ function NodeGroupHeader({
               : "cursor-not-allowed opacity-40",
           )}
         >
-          <SquareTerminal className="h-3.5 w-3.5" />
+          <ShellIcon className="h-3.5 w-3.5" />
         </button>
       )}
       {canManage && (
