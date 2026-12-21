@@ -14,6 +14,7 @@ import { useDocStore } from '../../stores/docStore'
 import { useForegroundRefresh } from '../../lib/foreground'
 import { ListRow, Banner } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
+import { NavBar } from '../../components/NavBar'
 import { formatListTime } from '../../lib/time'
 
 export function DocReviewScreen() {
@@ -38,11 +39,7 @@ export function DocReviewScreen() {
   return (
     <EdgeSwipe onBack={() => pop()}>
       <div className="screen">
-        <header className="navbar">
-          <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}>{tr('返回')}</button>
-          <span className="navbar-title">{tr('审阅队列')}</span>
-          <span className="navbar-trail" />
-        </header>
+        <NavBar title={tr('审阅队列')} onBack={() => pop()} />
 
         {error ? (
           <div style={{ padding: 'var(--space-2) var(--space-4)' }}>

@@ -16,6 +16,8 @@
  *      being sent);
  *   5. the `→` chip reads the row's own address fields, never a guess.
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   applyMention,
@@ -129,5 +131,28 @@ describe('rowToTargets', () => {
     expect(rowToTargets(echo, 'u1')).toEqual(['u1'])
     // And no trigger, no chip: the row carries no address.
     expect(rowToTargets(echo)).toEqual([])
+  })
+})
+
+describe('the picker follows the token, never a latch', () => {
+  // The reported bug: typing `@` opened the roster band and deleting it did not
+  // close it. Root cause was a second `pickerOpen` state that only ever got set
+  // to true — the token IS the open state (Desktop's single `mention` state).
+  it('closing the token is what detectMention reports', () => {
+    expect(detectMention('@', 1)).toEqual({ query: '', start: 0 })
+    expect(detectMention('@bo', 3)).toEqual({ query: 'bo', start: 0 })
+    // Backspacing the `@` away: null, and the band has nothing to key on.
+    expect(detectMention('', 0)).toBeNull()
+    expect(detectMention('bo', 2)).toBeNull()
+  })
+
+  const screen = readFileSync(
+    resolve(__dirname, '..', 'screens/chat/GroupChatScreen.tsx'),
+    'utf8',
+  )
+
+  it('renders the band from the token alone', () => {
+    expect(screen).toContain('{picker && pickerRows.length > 0')
+    expect(screen).not.toContain('pickerOpen')
   })
 })

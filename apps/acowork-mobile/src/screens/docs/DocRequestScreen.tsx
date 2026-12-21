@@ -19,6 +19,7 @@ import { useDocStore } from '../../stores/docStore'
 import { useForegroundRefresh } from '../../lib/foreground'
 import { Banner, ListRow } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
+import { NavBar } from '../../components/NavBar'
 import { formatListTime } from '../../lib/time'
 
 export function DocRequestScreen() {
@@ -48,11 +49,7 @@ export function DocRequestScreen() {
     return (
       <EdgeSwipe onBack={() => pop()}>
         <div className="screen">
-          <header className="navbar">
-            <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}>{tr('返回')}</button>
-            <span className="navbar-title">{tr('审阅')}</span>
-            <span className="navbar-trail" />
-          </header>
+          <NavBar title={tr('审阅')} onBack={() => pop()} />
           <div className="empty-state">{loading ? tr('载入中…') : tr('该请求已不在队列中')}</div>
         </div>
       </EdgeSwipe>
@@ -64,11 +61,7 @@ export function DocRequestScreen() {
   return (
     <EdgeSwipe onBack={() => pop()}>
       <div className="screen">
-        <header className="navbar">
-          <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}>{tr('返回')}</button>
-          <span className="navbar-title">{tr('审阅')}</span>
-          <span className="navbar-trail" />
-        </header>
+        <NavBar title={tr('审阅')} onBack={() => pop()} />
 
         <div className="scroll">
           <ListRow label={tr('文档')} value={req.path} />

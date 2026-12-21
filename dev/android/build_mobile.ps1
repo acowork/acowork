@@ -209,7 +209,7 @@ Write-Host "      ok." -ForegroundColor DarkGray
 # ── Step 3: permissions ──────────────────────────────────────────────────────
 # Splices the committed <uses-permission> block in after the <manifest> tag.
 # Idempotent: a marker comment guards against double-insertion.
-Write-Host "[3/5] Applying committed permissions (CAMERA/VIBRATE) to AndroidManifest.xml..." -ForegroundColor Cyan
+Write-Host "[3/5] Applying committed manifest entries (permissions / features / queries)..." -ForegroundColor Cyan
 $ANDROID_NS = "http://schemas.android.com/apk/res/android"
 
 # Splice our committed permission block into the generated manifest.
@@ -252,6 +252,29 @@ foreach ($p in $permXml.manifest.'uses-permission') {
 foreach ($f in $permXml.manifest.'uses-feature') {
     if ($existingFeat -notcontains $f.name) {
         Add-ManifestElement $xml "uses-feature" $f
+        $added++
+    }
+}
+# <queries> is spliced as ONE element (its children carry android: attributes
+# of their own, so the per-attribute helper above does not fit). Unlike the
+# permission loop, existence is NOT the right marker: a <queries> block that was
+# committed, edited and re-spliced can be a STALE one, and a stale block here is
+# an aapt2 failure with no hint (an element the schema rejects, e.g. <mimeType>
+# where <data android:mimeType=…> belongs). So the committed block is compared
+# and replaces whatever is there when they differ — Tauri's own generated
+# manifest carries no <queries>, so the only block this can touch is ours.
+$srcQueries = @($permXml.GetElementsByTagName("queries"))
+if ($srcQueries.Count -gt 0) {
+    $want = ($srcQueries[0].OuterXml -replace '\s+', ' ').Trim()
+    $stale = @($xml.GetElementsByTagName("queries")) | Where-Object {
+        (($_.OuterXml -replace '\s+', ' ').Trim()) -ne $want
+    }
+    foreach ($old in $stale) {
+        [void]$xml.manifest.RemoveChild($old)
+        $added++
+    }
+    if (@($xml.GetElementsByTagName("queries")).Count -eq 0) {
+        [void]$xml.manifest.AppendChild($xml.ImportNode($srcQueries[0], $true))
         $added++
     }
 }

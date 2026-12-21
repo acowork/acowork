@@ -128,7 +128,7 @@ export function ExploreBlock({ items, stub, details, onFetchDetail, detailError 
       {open ? (
         <div className="explore-body">
           {isLazy && (detailError ? (
-            <button type="button" className="explore-item explore-retry" onClick={onFetchDetail}>
+            <button type="button" className="btn btn-sm btn-solid explore-retry" onClick={onFetchDetail}>
               {tr('加载失败')}
             </button>
           ) : (

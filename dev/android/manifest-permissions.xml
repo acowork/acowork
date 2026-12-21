@@ -29,4 +29,18 @@
      camera must still install and use the app via manual address entry. -->
 <uses-feature android:name="android.hardware.camera" android:required="false" />
 <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+<!--
+  Android 11+ package visibility. The composer's `+` menu hands a file input to
+  the WebView, which launches these intents OUTSIDE this app (camera app,
+  document picker). Under the visibility filter an app that cannot SEE a
+  resolver gets null from resolveActivity and the chooser silently does
+  nothing - the "拍照 / 附件 button opens nothing" failure. Declaring the
+  intents we launch is what makes those apps visible to us.
+-->
+<queries>
+<intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
+<intent><action android:name="android.media.action.VIDEO_CAPTURE" /></intent>
+<intent><action android:name="android.intent.action.GET_CONTENT" /><data android:mimeType="*/*" /></intent>
+<intent><action android:name="android.intent.action.OPEN_DOCUMENT" /><data android:mimeType="*/*" /></intent>
+</queries>
 </manifest>

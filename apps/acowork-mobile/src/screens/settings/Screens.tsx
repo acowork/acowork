@@ -19,9 +19,11 @@ import { useAuthStore } from '../../stores/authStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { probeStatus } from '../../lib/api'
 import { ACCENTS, resolveTheme, type ThemePref } from '../../lib/theme'
-import { ListRow, Segmented, Banner } from '../../components/ui'
+import { ListRow, Banner } from '../../components/ui'
+import { Segmented } from '../../components/Segmented'
 import { User, Cog, Palette, Server, Puzzle } from 'lucide-react'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
+import { NavBar } from '../../components/NavBar'
 import { PairNodeModal } from './PairNodeModal'
 import { useT } from '../../i18n/useT'
 import {
@@ -45,11 +47,7 @@ function SubScreen({ title, children }: { title: string; children: React.ReactNo
   return (
     <EdgeSwipe onBack={() => pop()}>
       <div className="screen">
-        <header className="navbar">
-          <button type="button" className="navbar-back" onClick={() => pop()} aria-label={t('settings.navBack')}>{t('settings.navBack')}</button>
-          <span className="navbar-title">{title}</span>
-          <span className="navbar-trail" />
-        </header>
+        <NavBar title={title} onBack={() => pop()} backLabel={t('settings.navBack')} />
         <div className="scroll">{children}</div>
       </div>
     </EdgeSwipe>
@@ -258,6 +256,7 @@ export function GatewayScreen() {
 
       <ListRow
         destructive
+        arrow
         label={<span className="row-title">{t('gateway.changeAddress')}</span>}
         hint={t('gateway.changeAddressHint')}
         onClick={changeAddress}
@@ -266,6 +265,7 @@ export function GatewayScreen() {
       {/* An Android host with no camera cannot scan a Desktop QR; it shows its
           own and this app pushes the bound token back over the LAN. */}
       <ListRow
+        arrow
         label={t('gateway.pairNode')}
         hint={t('gateway.pairNodeHint')}
         onClick={() => setPairing(true)}
@@ -279,7 +279,7 @@ export function GatewayScreen() {
             <button type="button" className="review-btn reject" onClick={() => void logout()}>{t('gateway.confirmLogout')}</button>
           </div>
         ) : (
-          <button type="button" className="logout-btn" onClick={() => setConfirming(true)}>{t('gateway.logout')}</button>
+          <button type="button" className="btn btn-danger btn-block" onClick={() => setConfirming(true)}>{t('gateway.logout')}</button>
         )}
       </div>
     </SubScreen>

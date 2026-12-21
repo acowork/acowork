@@ -18,13 +18,21 @@
  */
 
 import { t as tr } from '../../i18n'
-import { Fragment, useEffect, useState, type ReactNode } from 'react'
-import { ChevronLeft, Send } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { BookOpen, Send } from 'lucide-react'
+import { NavBar } from '../../components/NavBar'
+import { ComposerPlus, ComposerUploadChips } from '../../components/ComposerPlus'
+import { GroupDocsSheet } from '../../components/GroupPanelSheets'
+import { useComposerUploads } from '../../lib/useComposerUploads'
+import { uploadUserChatAttachment, userChatId } from '../../lib/api'
 import { useNavStore } from '../../stores/navStore'
 import { useUserChatStore, setUserChatThreadOnScreen } from '../../stores/userChatStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useAgentStore } from '../../stores/agentStore'
 import { Bubble, toMs } from '../../components/Bubble'
+import { MessageAttachments } from '../../components/MessageAttachments'
+import { AttachmentViewer } from '../../components/AttachmentViewer'
+import { userChatSource, type ChatAttachment } from '../../lib/chatAttachment'
 import { AuthImage } from '../../components/AuthImage'
 import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from '../../lib/builtinIcons'
 import { daySeparator, timeGapSeparator } from '../../lib/time'
@@ -57,6 +65,12 @@ export function UserChatScreen() {
   const peerUser = useAgentStore((s) => (peer ? s.users.find((u) => u.id === peer) : undefined))
 
   const [draft, setDraft] = useState('')
+  /** The library sheet behind the navbar action — a 1:1 has no roster and no
+   *  tasks, so it is the only panel this surface has (design 27 §4.4). */
+  const [docsOpen, setDocsOpen] = useState(false)
+  /** The attachment whose bytes are being shown (`null` = closed). Same viewer
+   *  the group surface uses; only the route the bytes come from differs. */
+  const [viewing, setViewing] = useState<ChatAttachment | null>(null)
 
   // A human message and an agent message render through the same bubble, so
   // the wire shape is lifted to the shared one here, not in the store.
@@ -66,6 +80,12 @@ export function UserChatScreen() {
     content: m.body,
     created_at: toMs(m.ts),
     kind: 'text',
+    attachments: (m.attachments ?? []).map((a) => ({
+      id: a.id,
+      name: a.filename,
+      mime: a.mime,
+      size: a.size,
+    })),
   }))
 
   // Follow rule: an arriving message must not hijack the viewport — it only
@@ -91,11 +111,32 @@ export function UserChatScreen() {
     if (unseen > 0 && isPinned()) void markSeen()
   }, [unseen, messages.length, isPinned, markSeen])
 
+  const uploadOne = useCallback(
+    (file: File, onProgress: (sent: number) => void, signal: AbortSignal) =>
+      me && peer
+        ? uploadUserChatAttachment(me.user_id, userChatId(me.user_id, peer), file, onProgress, signal)
+        : Promise.reject(new Error('no peer')),
+    [me, peer],
+  )
+  const { uploads, addFiles, remove: removeUpload, readyIds, clear: clearUploads } =
+    useComposerUploads(uploadOne)
+
+  /** The thread's attachment bytes live in the users service, not in a chat
+   *  session's `files/` dir — a different route, the same viewer. */
+  const attachmentSource =
+    me && peer ? userChatSource(me.user_id, userChatId(me.user_id, peer)) : null
+
+  const canSend = !!draft.trim() || readyIds().length > 0
+
   const submit = async () => {
     const text = draft.trim()
-    if (!text || sending) return
+    const attachmentIds = readyIds()
+    if (!canSend || sending) return
     stickNow()
-    if (await send(text)) setDraft('')
+    if (await send(text, attachmentIds.length > 0 ? attachmentIds : undefined)) {
+      setDraft('')
+      clearUploads()
+    }
   }
 
   // Avatars mirror ChatDetailScreen: custom file → declared builtin →
@@ -136,11 +177,7 @@ export function UserChatScreen() {
     return (
       <EdgeSwipe onBack={() => pop()}>
         <div className="screen">
-          <header className="navbar">
-            <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}><ChevronLeft size={22} aria-hidden />{tr('返回')}</button>
-            <span className="navbar-title">{tr('联系人')}</span>
-            <span className="navbar-trail" />
-          </header>
+          <NavBar onBack={() => pop()} title={tr('联系人')} />
           <div className="empty-state">{tr('该联系人会话已关闭，请返回重试')}</div>
         </div>
       </EdgeSwipe>
@@ -150,11 +187,15 @@ export function UserChatScreen() {
   return (
     <EdgeSwipe onBack={() => pop()}>
       <div className="screen">
-        <header className="navbar">
-          <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}><ChevronLeft size={22} aria-hidden />{tr('返回')}</button>
-          <span className="navbar-title">{peerName ?? peer}</span>
-          <span className="navbar-trail" />
-        </header>
+        <NavBar
+          onBack={() => pop()}
+          title={peerName ?? peer}
+          action={{
+            icon: <BookOpen size={22} aria-hidden />,
+            label: tr('文档库'),
+            onClick: () => setDocsOpen(true),
+          }}
+        />
 
         {!me ? (
           <Banner tone="error">
@@ -208,7 +249,20 @@ export function UserChatScreen() {
                         </div>
                         <div className="msg-stack">
                           {turn.items.map((m) => (
-                            <Bubble key={m.id} msg={m} literal />
+                            <Fragment key={m.id}>
+                              <MessageAttachments
+                                attachments={(m.attachments ?? []).map((a) => ({
+                                  id: a.id,
+                                  filename: a.name,
+                                  mime: a.mime,
+                                  size: a.size,
+                                }))}
+                                source={attachmentSource}
+                                onOpen={setViewing}
+                                side={m.role === 'user' ? 'own' : 'peer'}
+                              />
+                              <Bubble msg={m} literal />
+                            </Fragment>
                           ))}
                         </div>
                       </div>
@@ -234,7 +288,14 @@ export function UserChatScreen() {
           ) : null}
         </div>
 
+        <ComposerUploadChips items={uploads} onRemove={removeUpload} />
+
         <div className="composer">
+          <ComposerPlus
+            label={tr('添加')}
+            disabled={!me || !peer}
+            onPick={(files) => addFiles(files)}
+          />
           <textarea
             className="composer-input"
             rows={1}
@@ -247,12 +308,21 @@ export function UserChatScreen() {
             type="button"
             className="composer-send"
             aria-label={tr('发送')}
-            disabled={!draft.trim() || sending || !me}
+            disabled={sending || !me}
             onClick={() => void submit()}
           >
             <Send className="composer-send-icon" aria-hidden />
           </button>
         </div>
+
+        {docsOpen ? <GroupDocsSheet onClose={() => setDocsOpen(false)} /> : null}
+        {attachmentSource && viewing ? (
+          <AttachmentViewer
+            source={attachmentSource}
+            attachment={viewing}
+            onClose={() => setViewing(null)}
+          />
+        ) : null}
       </div>
     </EdgeSwipe>
   )

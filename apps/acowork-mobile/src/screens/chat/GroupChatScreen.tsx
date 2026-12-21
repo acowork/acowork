@@ -35,7 +35,21 @@
 
 import { t as tr } from '../../i18n'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AtSign, ChevronLeft, Quote, Send, Users } from 'lucide-react'
+import { Ellipsis, Quote, Send } from 'lucide-react'
+import { NavBar } from '../../components/NavBar'
+import { ComposerPlus, ComposerUploadChips } from '../../components/ComposerPlus'
+import { useComposerUploads } from '../../lib/useComposerUploads'
+import { uploadChatAttachment } from '../../lib/api'
+import {
+  GroupDocsSheet,
+  GroupMembersSheet,
+  GroupPanelMenu,
+  GroupTasksSheet,
+  GroupWorkflowSheet,
+  type GroupMemberRow,
+} from '../../components/GroupPanelSheets'
+import { groupPanelsFor, type GroupPanelKind } from '../../lib/groupPanels'
+import { AttachedRefChips } from '../../components/AttachedRefChips'
 import { useNavStore } from '../../stores/navStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useAgentStore } from '../../stores/agentStore'
@@ -49,10 +63,10 @@ import { AuthImage } from '../../components/AuthImage'
 import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from '../../lib/builtinIcons'
 import { daySeparator, timeGapSeparator } from '../../lib/time'
 import { useStickToBottom } from '../../lib/stickToBottom'
-import { Banner, ListRow, Sheet } from '../../components/ui'
+import { Banner } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
 import { AttachmentViewer } from '../../components/AttachmentViewer'
-import { ChatAttachmentCapsule } from '../../components/ChatAttachmentCapsule'
+import { MessageAttachments } from '../../components/MessageAttachments'
 import { ChatExecutionBlock } from '../../components/ChatExecutionBlock'
 import { ChatNoticeRow } from '../../components/ChatNoticeRow'
 import { DeliveryAlertLine } from '../../components/DeliveryAlertLine'
@@ -77,7 +91,7 @@ import {
   type MentionCandidate,
 } from '../../lib/groupMentions'
 import { renderMarkdown } from '../../lib/markdown'
-import type { ChatAttachment } from '../../lib/chatAttachment'
+import { chatSessionSource, type ChatAttachment } from '../../lib/chatAttachment'
 import type { ChatMessageRow } from '../../lib/types'
 
 function pickIconId(seed: string): string | null {
@@ -123,12 +137,21 @@ export function GroupChatScreen() {
   const win = useChatSessionStore((s) => (activeGroupId ? s.windows[activeGroupId] : undefined))
   const sending = useChatSessionStore((s) => (activeGroupId ? s.sending[activeGroupId] ?? false : false))
   const inflightTurn = useChatSessionStore((s) => (activeGroupId ? s.inflight[activeGroupId] : undefined))
+  /* A pending reference IS content: pointing the agent at a document and saying
+   * nothing is a real send (the Gateway's content gate accepts it), so the
+   * composer must not require a sentence on top of it. */
+  const hasPendingRefs = useChatSessionStore(
+    (s) => (activeGroupId ? (s.attachedRefs[activeGroupId]?.length ?? 0) > 0 : false),
+  )
 
   const [draft, setDraft] = useState('')
   const [replyTo, setReplyTo] = useState<ReplyTarget | null>(null)
-  /** The mention picker's open state + the typed query it filters by. */
+  /** The typed `@` token under the caret: `query` filters the list, `start` is
+   *  where the name gets inserted. `null` means there is no token — and that IS
+   *  the closed state. A separate "open" flag was the bug: it could be set by
+   *  typing `@` and never unset by deleting it, so the band stayed pinned above
+   *  the composer with the full roster (Desktop keeps the one state, §6.5). */
   const [picker, setPicker] = useState<{ query: string; start: number } | null>(null)
-  const [pickerOpen, setPickerOpen] = useState(false)
   /** Per-target second-level picks (agent instance id -> what was chosen for
    *  this draft). Keyed by the instance, not the draft: several mentioned
    *  agents each carry their own address. */
@@ -137,7 +160,23 @@ export function GroupChatScreen() {
   const [addressStage, setAddressStage] = useState<{ instanceId: string; name: string } | null>(null)
   const [focusBlockSessionId, setFocusBlockSessionId] = useState<string | null>(null)
   const [transientHint, setTransientHint] = useState<string | null>(null)
-  const [membersOpen, setMembersOpen] = useState(false)
+  /** The panel menu behind the navbar action, and the panel it opened.
+   *  Two states, not one: picking a row closes the menu and the panel owns
+   *  the rest of the screen real estate a roster or a task list needs. */
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [panel, setPanel] = useState<GroupPanelKind | null>(null)
+  /** Files chosen with `+`, waiting on the session's `files/` dir. Local to
+   *  this composer (Desktop's `GroupChatPanel` keeps them the same way): an
+   *  upload that never became a message has no business outliving the screen. */
+  const uploadOne = useCallback(
+    (file: File, onProgress: (sent: number) => void, signal: AbortSignal) =>
+      activeGroupId
+        ? uploadChatAttachment(activeGroupId, file, onProgress, signal)
+        : Promise.reject(new Error('no active group')),
+    [activeGroupId],
+  )
+  const { uploads, addFiles, remove: removeUpload, readyIds, clear: clearUploads } =
+    useComposerUploads(uploadOne)
   const [viewing, setViewing] = useState<ChatAttachment | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -283,17 +322,27 @@ export function GroupChatScreen() {
     setReplyTo(null)
     setAddresses({})
     setPicker(null)
-    setPickerOpen(false)
     setFocusBlockSessionId(null)
+    // The tray belongs to the utterance that just went out (the store clears
+    // the reference chips the same way) — but only that one: a reply that
+    // carried nothing leaves the pending files where they were.
+    if (opts.attachmentIds?.length) clearUploads()
     stickNow()
     void useChatSessionStore
       .getState()
       .sendGroupText(activeGroupId, text, targets, opts.inReplyTo, opts.attachmentIds, opts.address, responders)
   }
 
+  /** What the send button and the send entry agree on: a sentence, an
+   *  attached file or a document reference is content — any one of them. */
+  const canSend =
+    !!activeGroupId &&
+    (!!draft.trim() || hasPendingRefs || readyIds().length > 0)
+
   const send = () => {
     const text = draft.trim()
-    if (!text || composerLocked || !activeGroupId) return
+    const attachmentIds = readyIds()
+    if (!canSend || composerLocked) return
     // A level-1 reply already names its session; a picked address must not
     // ride that send (ADR-106 D6 — the two are contradictory instructions).
     const targets = resolveMentions(text, agentParticipants)
@@ -301,7 +350,12 @@ export function GroupChatScreen() {
     const repliedRow = replyTo
       ? rows.find((r) => r.meta?.message_id === replyTo.id) ?? null
       : undefined
-    deliver(text, { inReplyTo: replyTo?.id, address, repliedRow })
+    deliver(text, {
+      inReplyTo: replyTo?.id,
+      address,
+      repliedRow,
+      ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+    })
   }
 
   /** Answering an addressing card: re-deliver the human's OWN words, now
@@ -377,22 +431,12 @@ export function GroupChatScreen() {
 
   /* ── composer: the `@` picker ─────────────────────────────────────── */
 
+  /* Typing `@` is the only trigger (the composer's left button is the `+`
+   * menu now, same as the 1:1 surface): an explicit button and the typed
+   * token would be two ways to open one sheet, and the caret is what decides
+   * where the mention lands. */
   const syncMention = (value: string, caret: number) => {
-    const found = detectMention(value, caret)
-    setPicker(found)
-    if (found) setPickerOpen(true)
-  }
-
-  const openPicker = () => {
-    if (pickerOpen) {
-      setPickerOpen(false)
-      setPicker(null)
-      return
-    }
-    const ta = textareaRef.current
-    const caret = ta?.selectionStart ?? draft.length
-    setPicker({ query: '', start: caret })
-    setPickerOpen(true)
+    setPicker(detectMention(value, caret))
   }
 
   const pickCandidate = (c: MentionCandidate) => {
@@ -402,7 +446,6 @@ export function GroupChatScreen() {
     const next = applyMention(draft, caret, start, c.name)
     setDraft(next.value)
     setPicker(null)
-    setPickerOpen(false)
     requestAnimationFrame(() => {
       ta?.focus()
       ta?.setSelectionRange(next.caret, next.caret)
@@ -426,11 +469,7 @@ export function GroupChatScreen() {
     return (
       <EdgeSwipe onBack={() => pop()}>
         <div className="screen">
-          <header className="navbar">
-            <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}><ChevronLeft size={22} aria-hidden />{tr('返回')}</button>
-            <span className="navbar-title">{tr('群聊')}</span>
-            <span className="navbar-trail" />
-          </header>
+          <NavBar onBack={() => pop()} title={tr('群聊')} />
           <div className="empty-state">{tr('未选择群聊，请返回重试')}</div>
         </div>
       </EdgeSwipe>
@@ -440,15 +479,15 @@ export function GroupChatScreen() {
   return (
     <EdgeSwipe onBack={() => pop()}>
       <div className="screen">
-        <header className="navbar">
-          <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}><ChevronLeft size={22} aria-hidden />{tr('返回')}</button>
-          <span className="navbar-title">{group?.title ?? tr('群聊')}</span>
-          <span className="navbar-trail">
-            <button type="button" className="navbar-action" onClick={() => setMembersOpen(true)} aria-label={tr('成员')}>
-              {tr('成员')}
-            </button>
-          </span>
-        </header>
+        <NavBar
+          onBack={() => pop()}
+          title={group?.title ?? tr('群聊')}
+          action={{
+            icon: <Ellipsis size={22} aria-hidden />,
+            label: tr('群面板'),
+            onClick: () => setMenuOpen(true),
+          }}
+        />
 
         {!group ? <Banner tone="info">{tr('群聊信息加载中…')}</Banner> : null}
 
@@ -552,7 +591,7 @@ export function GroupChatScreen() {
 
         {transientHint ? <div className="composer-locate-hint" role="status">{transientHint}</div> : null}
 
-        {pickerOpen && pickerRows.length > 0 ? (
+        {picker && pickerRows.length > 0 ? (
           <div className="group-mention-picker" role="listbox" aria-label={tr('选择提及对象')}>
             {pickerRows.map((c) => (
               <button key={c.id} type="button" role="option" aria-selected="false" className="group-mention-row" onClick={() => pickCandidate(c)}>
@@ -565,16 +604,11 @@ export function GroupChatScreen() {
         ) : null}
 
         <div className="composer">
-          <button
-            type="button"
-            className="composer-address"
-            aria-label={tr('提及成员')}
-            aria-expanded={pickerOpen}
-            disabled={!group || candidates.length === 0}
-            onClick={openPicker}
-          >
-            <AtSign className="composer-send-icon" aria-hidden />
-          </button>
+          <ComposerPlus
+            label={tr('添加')}
+            disabled={!activeGroupId}
+            onPick={(files) => addFiles(files)}
+          />
           <textarea
             ref={textareaRef}
             className="composer-input"
@@ -593,12 +627,15 @@ export function GroupChatScreen() {
             className="composer-send"
             aria-label={tr('发送')}
             title={turnLive ? tr('上一条消息正在处理中') : tr('发送')}
-            disabled={!draft.trim() || composerLocked || !activeGroupId}
+            disabled={composerLocked}
             onClick={() => void send()}
           >
             <Send className="composer-send-icon" aria-hidden />
           </button>
         </div>
+
+        <ComposerUploadChips items={uploads} onRemove={removeUpload} />
+        {activeGroupId ? <AttachedRefChips chatSessionId={activeGroupId} /> : null}
 
         {addressStage && activeGroupId ? (
           <ChatAddressSheet
@@ -622,34 +659,54 @@ export function GroupChatScreen() {
           />
         ) : null}
 
-        {membersOpen ? (
-          <Sheet open onClose={() => setMembersOpen(false)} title={tr('成员 · {{n}}', { n: group?.participants?.length ?? 0 })}>
-            {(group?.participants ?? []).map((p) => {
+        {menuOpen ? (
+          <GroupPanelMenu
+            title={group?.title ?? tr('群聊')}
+            panels={group ? groupPanelsFor(group) : ['members']}
+            onPick={(kind) => {
+              setMenuOpen(false)
+              setPanel(kind)
+            }}
+            onClose={() => setMenuOpen(false)}
+          />
+        ) : null}
+
+        {panel === 'members' ? (
+          <GroupMembersSheet
+            rows={(group?.participants ?? []).map((p): GroupMemberRow => {
               const who = nameOf(p.id)
-              return (
-                <ListRow
-                  key={p.id}
-                  avatar={participantAvatar(p.id)}
-                  label={
-                    <span className="row-title">
-                      {who.name}
-                      {who.isAgent ? <span className="group-mention-tag">Agent</span> : null}
-                    </span>
-                  }
-                  hint={p.id === me?.user_id ? tr('我') : undefined}
-                />
-              )
+              return {
+                id: p.id,
+                name: who.name,
+                isAgent: who.isAgent,
+                isMe: p.id === me?.user_id,
+                avatar: participantAvatar(p.id),
+              }
             })}
-            {group && !group.participants?.length ? <div className="chat-sheet-hint">{tr('成员名单加载中')}</div> : null}
-            <div className="chat-sheet-hint">
-              <Users style={{ width: 12, height: 12, verticalAlign: -2, marginRight: 4 }} aria-hidden />
-              {tr('群成员随项目成员同步；增删成员请在桌面端项目页操作。')}
-            </div>
-          </Sheet>
+            loading={!group}
+            onClose={() => setPanel(null)}
+          />
+        ) : null}
+
+        {panel === 'docs' && activeGroupId ? (
+          <GroupDocsSheet chatSessionId={activeGroupId} onClose={() => setPanel(null)} />
+        ) : null}
+
+        {panel === 'tasks' && group?.project_id ? (
+          <GroupTasksSheet
+            projectId={group.project_id}
+            chatSessionId={activeGroupId}
+            onClose={() => setPanel(null)}
+            onOpenExec={(target) => openExec(target.agentInstanceId, target.execSessionId)}
+          />
+        ) : null}
+
+        {panel === 'workflow' && group?.project_id ? (
+          <GroupWorkflowSheet workflowId={group.project_id} onClose={() => setPanel(null)} />
         ) : null}
 
         {viewing ? (
-          <AttachmentViewer chatSessionId={activeGroupId} attachment={viewing} onClose={() => setViewing(null)} />
+          <AttachmentViewer source={chatSessionSource(activeGroupId)} attachment={viewing} onClose={() => setViewing(null)} />
         ) : null}
       </div>
     </EdgeSwipe>
@@ -677,7 +734,7 @@ interface GroupRowProps {
 }
 
 function GroupRowView(props: GroupRowProps) {
-  const { row, meId, nameOf, avatarOf, senderById, onChooseCard, onOpenAttachment, onLocateRef } = props
+  const { row, meId, nameOf, avatarOf, senderById, onChooseCard, onOpenAttachment, onLocateRef, chatSessionId } = props
 
   if (row.kind === 'execution_round') {
     return (
@@ -725,27 +782,34 @@ function GroupRowView(props: GroupRowProps) {
               ))}
             </div>
           ) : null}
+          {/* Desktop's grammar: the attachments are a ROW above the bubble, not
+              content inside it (a photo in a speech bubble reads as a caption
+              and cannot be zoomed). */}
+          <MessageAttachments
+            attachments={row.attachments ?? []}
+            source={chatSessionSource(chatSessionId)}
+            onOpen={onOpenAttachment}
+            side={isSelf ? 'own' : 'peer'}
+          />
+          {row.body ||
+          row.meta?.exec_attachments?.length ||
+          (isSelf && row.meta?.refs?.length) ||
+          row.delivery?.alert ||
+          // A bodyless row with no files of its own still says so (ADR-106 D12);
+          // a bodyless row that IS a file says nothing — the tile is the message.
+          !(row.attachments?.length ?? 0) ? (
           <div className={`bubble${isSelf ? ' bubble-self' : ' bubble-peer'}`}>
-            {row.body || !row.attachments?.length ? (
+            {row.body ? (
               <div className={`bubble-text${row.kind === 'user_message' ? ' bubble-raw' : ''}`}>
-                {row.body ? (
-                  row.kind === 'user_message' ? (
-                    row.body
-                  ) : (
-                    renderMarkdown(row.body)
-                  )
+                {row.kind === 'user_message' ? (
+                  row.body
                 ) : (
-                  <span className="bubble-empty">{tr('（无内容）')}</span>
+                  renderMarkdown(row.body)
                 )}
               </div>
-            ) : null}
-            {row.attachments && row.attachments.length > 0 ? (
-              <div className="chat-attachments">
-                {row.attachments.map((a) => (
-                  <ChatAttachmentCapsule key={a.id} attachment={a} onOpen={onOpenAttachment} />
-                ))}
-              </div>
-            ) : null}
+            ) : (
+              <span className="bubble-empty">{tr('（无内容）')}</span>
+            )}
             {row.meta?.exec_attachments && row.meta.exec_attachments.length > 0 ? (
               <div className="chat-attachments">
                 {row.meta.exec_attachments.map((l, i) => (
@@ -775,6 +839,7 @@ function GroupRowView(props: GroupRowProps) {
               <DeliveryAlertLine alert={row.delivery.alert} align={isSelf ? 'end' : 'start'} />
             ) : null}
           </div>
+          ) : null}
         </div>
       </div>
     )

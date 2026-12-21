@@ -157,3 +157,26 @@ describe('Bubble: a display projection overrides both the role and `literal`', (
     expect(html).not.toContain('<details')
   })
 })
+
+describe('the bubble carries no attachments', () => {
+  const withFile = () => ({
+    id: 'm-1',
+    role: 'user',
+    content: '',
+    created_at: 1,
+    kind: 'text',
+    attachments: [{ id: 'att-1', name: 'shot.jpg', mime: 'image/jpeg', size: 2048 }],
+  }) as unknown as import('../lib/types').ChatMessage
+
+  it('paints the tile row instead of an empty pill (Desktop layout)', () => {
+    // An attachment-only turn is `MessageAttachments` above, and nothing here:
+    // a bubble with no words is a rounded box around air.
+    const html = renderToStaticMarkup(<Bubble msg={withFile()} literal />)
+    expect(html).toBe('')
+    const words = renderToStaticMarkup(
+      <Bubble msg={{ ...withFile(), content: '看图' } as never} literal />,
+    )
+    expect(words).toContain('看图')
+    expect(words).not.toContain('shot.jpg')
+  })
+})

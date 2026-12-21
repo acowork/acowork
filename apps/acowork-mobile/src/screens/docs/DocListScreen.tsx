@@ -14,16 +14,11 @@
 
 import { t as tr } from '../../i18n'
 import { useEffect, useState } from 'react'
-import { Folder, FolderOpen, FileText } from 'lucide-react'
+import { FileText } from 'lucide-react'
 import { useNavStore } from '../../stores/navStore'
 import { flatten, useDocStore } from '../../stores/docStore'
-import { ListRow, Banner, LIST_AVATAR_SIZE } from '../../components/ui'
-import { LibraryAvatar } from '../../components/LibraryAvatar'
-import { formatListTime } from '../../lib/time'
-
-/** 16pt per level: enough to read the indent at 390pt wide without the
- *  deepest rows losing their whole tap target to padding. */
-const INDENT = 16
+import { ListRow, Banner } from '../../components/ui'
+import { DocTreeRows } from '../../components/DocTreeRows'
 
 export function DocListScreen() {
   const levels = useDocStore((s) => s.levels)
@@ -129,66 +124,16 @@ export function DocListScreen() {
           ))
         ) : searching && rows.length === 0 ? (
           <ListRow label={tr('载入中…')} />
-        ) : rows.length === 0 && !rootLoading ? (
-          <ListRow label={tr('文档库为空')} hint={tr('在桌面端创建')} />
         ) : (
-          rows.map((r) =>
-            r.kind === 'dir' ? (
-              r.depth === 0 ? (
-                /* A top-level directory IS a document library — the same unit
-                 * Desktop's `LibraryRow` renders. It therefore wears the
-                 * bots-list row shape (48px identity tile, name over a meta
-                 * line, expansion chevron in the trail), while the tree
-                 * underneath keeps its compact indented rows: a library is a
-                 * container you pick, a sub-directory is a line in a tree.
-                 *
-                 * The tile is a picture, not a glyph (`LibraryAvatar` wears
-                 * the same class as a project icon), and the meta line
-                 * carries what a phone can use: how many entries are
-                 * inside. */
-                <ListRow
-                  key={r.key}
-                  onClick={() => void toggle(r.dir_id)}
-                  expand={r.open}
-                  avatarClass="list-row-avatar--entity"
-                  avatar={<LibraryAvatar icon={r.icon} size={LIST_AVATAR_SIZE} />}
-                  label={
-                    <span className="row-title">
-                      <span className="doc-tree-name">{r.name}</span>
-                    </span>
-                  }
-                  hint={r.loading ? tr('载入中…') : r.count === null ? tr('文档库') : tr('{{n}} 项', { n: r.count })}
-                />
-              ) : (
-                <ListRow
-                  key={r.key}
-                  onClick={() => void toggle(r.dir_id)}
-                  label={
-                    <span className="row-title doc-tree-label" style={{ paddingLeft: r.depth * INDENT }}>
-                      {r.open
-                        ? <FolderOpen size={15} className="doc-tree-icon doc-tree-icon-dir" aria-hidden />
-                        : <Folder size={15} className="doc-tree-icon doc-tree-icon-dir" aria-hidden />}
-                      <span className="doc-tree-name">{r.name}</span>
-                    </span>
-                  }
-                  hint={r.loading ? tr('载入中…') : undefined}
-                  value={r.count === null ? undefined : String(r.count)}
-                />
-              )
-            ) : (
-              <ListRow
-                key={r.key}
-                onClick={() => goDoc(r.doc_id)}
-                label={
-                  <span className="row-title doc-tree-label" style={{ paddingLeft: r.depth * INDENT }}>
-                    <FileText size={15} className="doc-tree-icon doc-tree-icon-file" aria-hidden />
-                    <span className="doc-tree-name">{r.name}</span>
-                  </span>
-                }
-                value={formatListTime(Date.parse(r.updated_at))}
-              />
-            ),
-          )
+          /* `emptyLabel` is suppressed while the root level is still in
+           * flight: the `rootLoading` row below already says so, and two
+           * different messages for one wait read as two problems. */
+          <DocTreeRows
+            rows={rows}
+            onToggle={toggle}
+            onOpenDoc={goDoc}
+            emptyLabel={rootLoading ? undefined : tr('文档库为空')}
+          />
         )}
         {rootLoading && rows.length === 0 && hits === null ? <ListRow label={tr('载入中…')} /> : null}
       </div>

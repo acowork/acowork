@@ -16,6 +16,14 @@
   --color-chrome: #f2f2f2;
   /* A control lifted out of a soft card (search field, form input). */
   --color-raised: #ffffff;
+  /* The face of a RAISED control — the segmented thumb, a stepper key. It has
+   * to read against both the page and a sheet, which is exactly where
+   * `--color-raised` fails: it equals `--color-bg` in light, so a control
+   * painted with it disappears on the page. */
+  --color-control: #ffffff;
+  /* The face of a FIELD (an input, a reply box): recessed, so it reads on the
+   * white page and on a white sheet alike. */
+  --color-field: #f2f2f4;
   --color-separator: #ececef;
   /* List-row hairline: desktop's `border-divider` (hsl(0 0% 88%)), one step
    * heavier than the outer hairline so a row boundary survives at 0.5px. */
@@ -81,6 +89,14 @@
   --chat-avatar-size: 36px;
 
   --touch-min: 44px;
+  /* Pill heights. `--touch-min` is the FINGER's floor, not the ink's: a 13px
+   * label inside a 44px capsule is two thirds empty, which is why every pill in
+   * the app looked swollen. A pill is therefore as tall as its label plus
+   * breathing room, and the tap target is restored to 44 by an invisible
+   * expander (`::after`, see the button-vocabulary block in app.css) — the
+   * finger gets its 44, the eye gets a control sized to its text. */
+  --pill-h: 34px;
+  --pill-h-sm: 28px;
   --tabbar-height: 56px;
   --tabbar-icon: 26px;
   --tabbar-label: 11px;
@@ -163,6 +179,10 @@
   --color-bg-grouped: #141415;
   --color-chrome: #1e1e1e;
   --color-raised: #1c1c1e;
+  /* Lighter than the dark page AND than the recessed track a segmented control
+   * paints, so the thumb is the one object that moves. */
+  --color-control: #48484e;
+  --color-field: #2c2c2e;
   --color-separator: #212121;
   /* The heavier hairline of the pair (desktop `border-divider` dark): row
    * separators and the borders a control needs in dark. */

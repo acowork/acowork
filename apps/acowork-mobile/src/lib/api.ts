@@ -252,6 +252,120 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 }
 
 /**
+ * One multipart POST with BYTE PROGRESS.
+ *
+ * `fetch` cannot report upload progress at all (its body is handed over
+ * wholesale), and Desktop's chunked route — the other way to a progress bar —
+ * needs `crypto.subtle` for the content hash, which is unavailable outside a
+ * secure context: this app talks to a LAN gateway over plain http. XHR's
+ * `upload.onprogress` is the one mechanism that works on both, so the upload
+ * path is deliberately not on the same `authedFetch` ladder as the JSON ones.
+ *
+ * The 401 rung is kept by hand: refresh once through the bridge and re-send.
+ * A second 401 is a dead session, reported as such.
+ */
+/** A stalled upload is reported, not waited on forever. 5 minutes is far past
+ *  any LAN transfer of the app's size ceiling and short enough that a dead
+ *  socket does not leave a chip spinning. */
+const UPLOAD_TIMEOUT_MS = 5 * 60 * 1000
+
+function xhrUpload<T>(
+  path: string,
+  form: FormData,
+  onProgress?: (sent: number) => void,
+  signal?: AbortSignal,
+): Promise<T> {
+  const send = (token: string | null, allowRetry: boolean): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException('aborted', 'AbortError'))
+        return
+      }
+      const base = auth?.baseUrl()
+      if (!base) {
+        reject(new Error('auth bridge not installed'))
+        return
+      }
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', `${trim(base)}${path}`)
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+      // Generous: an upload of a few dozen MB over the LAN is slow, not stuck.
+      // The handler exists so a hung socket reports instead of spinning forever.
+      xhr.timeout = UPLOAD_TIMEOUT_MS
+      // No Content-Type: the browser must generate the multipart boundary.
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress?.(e.loaded)
+      }
+      const settle = (fn: () => void) => {
+        signal?.removeEventListener('abort', onAbort)
+        fn()
+      }
+      xhr.onload = () => {
+        if (xhr.status === 401 && allowRetry && auth) {
+          void auth
+            .refresh()
+            .then((rotated) => {
+              if (!rotated) {
+                auth?.sessionExpired()
+                settle(() => reject(new GatewayError(401, 'session expired')))
+                return
+              }
+              resolve(send(rotated, false))
+            })
+            .catch(reject)
+          return
+        }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          // A gateway error page is not a chip caption: keep the head of it.
+          const detail = (xhr.responseText ?? '').slice(0, 160)
+          settle(() => reject(new GatewayError(xhr.status, detail)))
+          return
+        }
+        try {
+          const parsed = JSON.parse(xhr.responseText) as T
+          settle(() => resolve(parsed))
+        } catch {
+          settle(() => reject(new GatewayError(xhr.status, 'upload reply was not JSON')))
+        }
+      }
+      xhr.onerror = () => settle(() => reject(new GatewayError(0, 'network error')))
+      xhr.ontimeout = () => settle(() => reject(new GatewayError(0, 'upload timed out')))
+      const onAbort = () => xhr.abort()
+      signal?.addEventListener('abort', onAbort)
+      xhr.send(form)
+    })
+
+  return send(auth?.accessToken() ?? null, true)
+}
+
+/**
+ * `POST /api/chat-sessions/{id}/files` — upload one attachment into a Chat
+ * session's `files/` dir (design 27 §4.2.1). The id it returns is what a send
+ * puts in `attachment_ids`: the bytes land once, every mentioned agent pulls
+ * them against the shared row.
+ *
+ * The runtime answers with its own field names (`document_id` / `format` /
+ * `size_bytes`); they are normalized here so no screen has to know that the
+ * two channels describe one concept twice.
+ */
+export async function uploadChatAttachment(
+  chatSessionId: string,
+  file: File,
+  onProgress?: (sent: number) => void,
+  signal?: AbortSignal,
+): Promise<{ id: string; name: string; size: number }> {
+  const form = new FormData()
+  form.append('file', file)
+  const a = await xhrUpload<{ document_id: string; filename: string; size_bytes: number }>(
+    `/api/chat-sessions/${encodeURIComponent(chatSessionId)}/files`,
+    form,
+    onProgress,
+    signal,
+  )
+  return { id: a.document_id, name: a.filename, size: a.size_bytes }
+}
+
+/**
  * `GET /api/chat-sessions/{id}/files/{attachment_id}` — one chat attachment's
  * bytes, or its thumbnail sidecar with `thumb`.
  *
@@ -268,6 +382,27 @@ export async function fetchChatAttachmentBlob(
   const q = opts?.thumb ? '?thumb=1' : ''
   const res = await authedFetch(
     `/api/chat-sessions/${encodeURIComponent(chatSessionId)}/files/${encodeURIComponent(attachmentId)}${q}`,
+  )
+  if (!res.ok) throw new GatewayError(res.status, await res.text().catch(() => ''))
+  return res.blob()
+}
+
+/**
+ * `GET /api/users/{me}/chats/{chatId}/files/{attachment_id}` — one attachment's
+ * bytes from a 1:1 human thread. The users service owns its own blob store
+ * (a chat session's `files/` dir is a different one), so a thread's photo has a
+ * different route, not a different shape: `?thumb=1` and the
+ * `Content-Disposition: attachment` + `nosniff` guarding are the same contract.
+ */
+export async function fetchUserChatAttachmentBlob(
+  me: string,
+  chatId: string,
+  attachmentId: string,
+  opts?: { thumb?: boolean },
+): Promise<Blob> {
+  const q = opts?.thumb ? '?thumb=1' : ''
+  const res = await authedFetch(
+    `/api/users/${encodeURIComponent(me)}/chats/${encodeURIComponent(chatId)}/files/${encodeURIComponent(attachmentId)}${q}`,
   )
   if (!res.ok) throw new GatewayError(res.status, await res.text().catch(() => ''))
   return res.blob()
@@ -685,9 +820,40 @@ export async function fetchUserMessages(
   return { messages, total: typeof r.total === 'number' ? r.total : null }
 }
 
-/** Returns the stored message so the caller can append it without a refetch. */
-export async function sendUserMessage(me: string, chatId: string, body: string): Promise<UserChatMessage> {
-  return req<UserChatMessage>('POST', `/api/users/${me}/chats/${chatId}/messages`, { body })
+/** Returns the stored message so the caller can append it without a refetch.
+ *  `attachmentIds` are ids already uploaded into this thread's `files/` dir
+ *  (`uploadUserChatAttachment`) — the channel stores them on the row. */
+export async function sendUserMessage(
+  me: string,
+  chatId: string,
+  body: string,
+  attachmentIds?: string[],
+): Promise<UserChatMessage> {
+  return req<UserChatMessage>('POST', `/api/users/${me}/chats/${chatId}/messages`, {
+    body,
+    ...(attachmentIds && attachmentIds.length > 0 ? { attachments: attachmentIds } : {}),
+  })
+}
+
+/** `POST /api/users/{me}/chats/{chatId}/files` — upload one attachment into a
+ *  1:1 human thread (the users channel owns its own blobs; a chat session is a
+ *  different store). Same byte-progress contract as {@link uploadChatAttachment}. */
+export async function uploadUserChatAttachment(
+  me: string,
+  chatId: string,
+  file: File,
+  onProgress?: (sent: number) => void,
+  signal?: AbortSignal,
+): Promise<{ id: string; name: string; size: number }> {
+  const form = new FormData()
+  form.append('file', file)
+  const a = await xhrUpload<{ id: string; filename: string; size: number }>(
+    `/api/users/${encodeURIComponent(me)}/chats/${encodeURIComponent(chatId)}/files`,
+    form,
+    onProgress,
+    signal,
+  )
+  return { id: a.id, name: a.filename, size: a.size }
 }
 
 export async function markUserChatRead(me: string, chatId: string): Promise<void> {
@@ -884,6 +1050,8 @@ export async function sendChatMessage(
   inReplyTo?: string,
   attachmentIds?: string[],
   address?: ChatAddress,
+  /** ADR-046 references picked with "Add to Chat" (`lib/attachedItems.ts`). */
+  attachedItems?: unknown[],
 ): Promise<ChatSendResponse> {
   return req<ChatSendResponse>('POST', '/api/intents/chat-message', {
     chat_session_id: chatSessionId,
@@ -891,6 +1059,9 @@ export async function sendChatMessage(
     text,
     in_reply_to: inReplyTo ?? '',
     ...(attachmentIds && attachmentIds.length > 0 ? { attachment_ids: attachmentIds } : {}),
+    // Paths, not bytes: the Gateway forwards them into the execution session
+    // that takes the turn and keeps only a label on the Chat row.
+    ...(attachedItems && attachedItems.length > 0 ? { attached_items: attachedItems } : {}),
     ...(address?.targetSession ? { target_session: address.targetSession } : {}),
     ...(address?.forceNew ? { force_new: true } : {}),
     ...(address?.messageId ? { message_id: address.messageId } : {}),
@@ -928,6 +1099,8 @@ export async function fanoutMentions(
   targets: string[],
   attachmentIds?: string[],
   address?: ChatAddress,
+  /** See `sendChatMessage` — the group form carries them to EVERY target. */
+  attachedItems?: unknown[],
 ): Promise<MentionSendResponse> {
   const targetSessions = address?.targetSessions ?? {}
   // A refusal to continue is only ever sent for a target with no address: the
@@ -943,6 +1116,7 @@ export async function fanoutMentions(
     targets,
     text,
     attachment_ids: attachmentIds ?? [],
+    ...(attachedItems && attachedItems.length > 0 ? { attached_items: attachedItems } : {}),
     // An empty map is not sent as `{}`-noise: absence of the field is what
     // "the human named no session" means on the wire.
     ...(Object.keys(targetSessions).length > 0 ? { target_sessions: targetSessions } : {}),
@@ -1287,6 +1461,9 @@ export interface PmProject {
 export interface PmTask {
   id: string
   project_id: string
+  /** Set for a workflow's task instead of a project's — and it is the container
+   *  its rounds live in (a workflow group's chat is keyed by `w-…`). */
+  workflow_id?: string | null
   title: string
   description?: string
   type: string
@@ -1336,8 +1513,72 @@ export async function fetchTaskChildren(taskId: string): Promise<PmTask[]> {
 export const pmClaimTask = (tid: string) => req<PmTask>('POST', `/api/pm/tasks/${tid}/claim`)
 export const pmSubmitTask = (tid: string, text: string) =>
   req<PmTask>('POST', `/api/pm/tasks/${tid}/submit`, { text, attachment_ids: [] })
-export const pmReviewTask = (tid: string, approved: boolean) =>
-  req<PmTask>('POST', `/api/pm/tasks/${tid}/review`, { approved })
+/** The human gate (`ReviewTaskRequest`): `approved` plus the optional
+ *  `_comment` (rejection reason / approval note), which the service lands in the
+ *  task's activity stream instead of dropping. */
+export const pmReviewTask = (tid: string, approved: boolean, comment?: string) =>
+  req<PmTask>('POST', `/api/pm/tasks/${tid}/review`, {
+    approved,
+    ...(comment ? { _comment: comment } : {}),
+  })
+
+/* ── Workflow runs (PM) ───────────────────────────────────────────────
+ *
+ * A workflow group's container id is the WORKFLOW id (`w-…`), so the group's
+ * Workflows panel reads that workflow's runs — the same two endpoints Desktop's
+ * `GroupWorkflowPanel` uses (`/workflows/{id}/runs`, `/runs/{rid}`), against the
+ * same gateway prefix. Only the fields mobile renders are typed here: the node
+ * tasks' title + status, and the definition snapshot the approval chip needs
+ * to tell "submitted by an auto-approving node" from "waiting for a human".
+ */
+
+export type PmWorkflowRunStatus = 'scheduled' | 'running' | 'done' | 'failed' | 'cancelled' | 'skipped'
+
+/** The slice of a definition node the run panel needs: its id (to match a run
+ *  task back to its node) and whether that node auto-approves. */
+export interface PmWorkflowRunNode {
+  id: string
+  /** `human` = the step waits for a person; `auto` = it stops at
+   *  `submitted` because the engine accepted it. Absent on an older
+   *  snapshot, where the panel treats the node as auto. */
+  approval?: 'auto' | 'human'
+}
+
+export interface PmWorkflowRun {
+  id: string
+  workflow_id: string
+  status: PmWorkflowRunStatus
+  started_at?: string | null
+  finished_at?: string | null
+  definition_snapshot?: { nodes?: PmWorkflowRunNode[] } | null
+}
+
+/** One node task of a run — what the panel lists, one row each. */
+export interface PmWorkflowRunTask {
+  node_id: string
+  task_id: string
+  title: string
+  status: PmTask['status']
+  assignee?: string | null
+  start_at?: string | null
+}
+
+export interface PmWorkflowRunDetail extends PmWorkflowRun {
+  tasks: PmWorkflowRunTask[]
+}
+
+/** `GET /api/pm/workflows/{wid}/runs` — newest rounds first. */
+export async function fetchWorkflowRuns(workflowId: string): Promise<PmWorkflowRun[]> {
+  return req<PmWorkflowRun[]>('GET', `/api/pm/workflows/${encodeURIComponent(workflowId)}/runs`)
+}
+
+/** `GET /api/pm/workflows/{wid}/runs/{rid}` — one round with its node tasks. */
+export async function fetchWorkflowRun(workflowId: string, runId: string): Promise<PmWorkflowRunDetail> {
+  return req<PmWorkflowRunDetail>(
+    'GET',
+    `/api/pm/workflows/${encodeURIComponent(workflowId)}/runs/${encodeURIComponent(runId)}`,
+  )
+}
 
 /* ------------------------------------------------------------------ */
 /* Doc library (acowork-doc, §10)                                      */
@@ -1382,6 +1623,14 @@ export interface DirMeta {
   icon?: string | null
   /** Library description (display cache, same scope as `icon`). */
   description?: string | null
+  /** Platform role of this node (`user_docs` / `project_docs` / `workflow_docs`
+   *  / `user_favorites` / `user_home`), absent for a plain library. The tree
+   *  segment of a platform dir is an ASCII constant or an id, so the role is
+   *  what the display layer turns into a name — see `lib/docLabels.ts`. */
+  kind?: string | null
+  /** Display label when it differs from `name` (a project dir is named by its
+   *  `project_id`; PM writes the title here when it pushes the dir). */
+  display_name?: string | null
 }
 
 export interface DocContent {

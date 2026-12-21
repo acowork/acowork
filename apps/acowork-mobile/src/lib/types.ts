@@ -102,6 +102,11 @@ export interface ChatMessage {
    *  projection): one whole thought / tool run collapsed into its scalars.
    *  The rows behind it are fetched on first expand. */
   exploreStub?: ExploreStubMeta
+  /** Files the sender attached (the 1:1 channel's `attachments[]`). The id is
+   *  what makes the row tappable — the bytes stay behind the authenticated
+   *  route and are fetched on tap — and the mime is what decides whether a tap
+   *  opens a photo or a sheet (never guess from the name: the user writes it). */
+  attachments?: Array<{ id: string; name: string; mime: string; size: number }>
 }
 
 /**
@@ -357,6 +362,8 @@ export interface UserChatMessage {
   from: string
   kind: string
   body: string
+  /** `text` / `image` / `document`, derived by the service from these. */
+  attachments?: Array<{ id: string; filename: string; mime: string; size: number }>
 }
 
 /* ------------------------------------------------------------------ */

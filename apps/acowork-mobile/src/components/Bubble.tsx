@@ -28,7 +28,10 @@ type ToolPayload = { type?: string; name?: string }
  *  a `> quote` picks up `.md-quote`'s secondary gray inside the white-text
  *  accent bubble (`renderMarkdown` declares no color of its own, so the quote
  *  rule is the whole of the drift). */
-export function Bubble({ msg, literal = false }: { msg: ChatMessage; literal?: boolean }) {
+export function Bubble({ msg, literal = false }: {
+  msg: ChatMessage
+  literal?: boolean
+}) {
   const tool = (msg.payload ?? {}) as ToolPayload
   if (tool.type === 'tool_call') return <ToolRow msg={msg} name={tool.name ?? 'tool'} />
   const self = msg.role === 'user'
@@ -59,6 +62,9 @@ export function Bubble({ msg, literal = false }: { msg: ChatMessage; literal?: b
       </div>
     )
   }
+  // An attachment-only turn is a row of tiles, not an empty pill: the bubble
+  // appears when there are words (Desktop's layout, `MessageAttachments`).
+  if (!msg.content) return null
   return (
     <div className={`bubble${self ? ' bubble-self' : ' bubble-peer'}`}>
       <div className={`bubble-text${literal ? ' bubble-raw' : ''}`}>

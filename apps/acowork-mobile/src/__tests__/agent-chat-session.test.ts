@@ -54,6 +54,7 @@ vi.mock('../lib/api', async (importOriginal) => {
 })
 
 import { useChatSessionStore, wakeAgentChat } from '../stores/chatSessionStore'
+import { docWorkspaceRef, toWireAttachedItems } from '../lib/attachedItems'
 import { TURN_INFLIGHT_DEADLINE_MS } from '../lib/chatTurnInflight'
 import { useAuthStore } from '../stores/authStore'
 
@@ -85,7 +86,15 @@ describe('chatSessionStore freshness loop', () => {
     api.fetchChatMessages.mockClear()
     const ok = await useChatSessionStore.getState().sendText('cs-1', 'hello', 'round:ag|s1|r1')
     expect(ok).toBe(true)
-    expect(api.sendChatMessage).toHaveBeenCalledWith('u1', 'cs-1', 'hello', 'round:ag|s1|r1', undefined, undefined)
+    expect(api.sendChatMessage).toHaveBeenCalledWith(
+      'u1',
+      'cs-1',
+      'hello',
+      'round:ag|s1|r1',
+      undefined,
+      undefined,
+      undefined,
+    )
     expect(api.fetchChatMessages).toHaveBeenCalledTimes(1)
   })
 
@@ -93,15 +102,25 @@ describe('chatSessionStore freshness loop', () => {
     await useChatSessionStore.getState().openAgent('agent-1')
     const { sendText } = useChatSessionStore.getState()
     await sendText('cs-1', '继续那个', undefined, ['a-1'], { targetSession: 's-9', messageId: 'm-1' })
-    expect(api.sendChatMessage).toHaveBeenCalledWith('u1', 'cs-1', '继续那个', undefined, ['a-1'], {
-      targetSession: 's-9',
-      messageId: 'm-1',
-    })
+    expect(api.sendChatMessage).toHaveBeenCalledWith(
+      'u1',
+      'cs-1',
+      '继续那个',
+      undefined,
+      ['a-1'],
+      { targetSession: 's-9', messageId: 'm-1' },
+      undefined,
+    )
     await sendText('cs-1', '换个话题', undefined, undefined, { forceNew: true, messageId: 'm-2' })
-    expect(api.sendChatMessage).toHaveBeenLastCalledWith('u1', 'cs-1', '换个话题', undefined, undefined, {
-      forceNew: true,
-      messageId: 'm-2',
-    })
+    expect(api.sendChatMessage).toHaveBeenLastCalledWith(
+      'u1',
+      'cs-1',
+      '换个话题',
+      undefined,
+      undefined,
+      { forceNew: true, messageId: 'm-2' },
+      undefined,
+    )
   })
 
   it('wake() re-reads every resolved session over HTTP — a content-free doorbell patches no rows', async () => {
@@ -198,5 +217,59 @@ describe('the in-flight turn claim (ADR-106 D9)', () => {
     await useChatSessionStore.getState().sendText('cs-1', 'hello')
     useChatSessionStore.getState().settleTurn('cs-2', 'm-1')
     expect(claimOf('cs-1')?.messageId).toBe('m-1')
+  })
+})
+
+describe("the composer's references (Add to Chat)", () => {
+  const ref = { id: 'doc:doc-1', type: 'file', name: '设计.md', absPath: 'Projects/p-1/设计.md' } as const
+
+  it('holds one chip per reference, per session', () => {
+    const st = useChatSessionStore.getState()
+    const before = useChatSessionStore.getState().attachedRefs
+    st.addAttachedRef('cs-1', ref)
+    st.addAttachedRef('cs-1', ref)
+    expect(useChatSessionStore.getState().attachedRefs['cs-1']).toHaveLength(1)
+    // A no-op add must not hand subscribers a new object identity.
+    expect(useChatSessionStore.getState().attachedRefs).not.toBe(before)
+    expect(useChatSessionStore.getState().attachedRefs['cs-2']).toBeUndefined()
+    st.removeAttachedRef('cs-1', ref.id)
+    expect(useChatSessionStore.getState().attachedRefs['cs-1']).toEqual([])
+  })
+
+  it('rides the send as the ADR-046 union and empties the tray', async () => {
+    await useChatSessionStore.getState().openAgent('agent-1')
+    useChatSessionStore.getState().addAttachedRef('cs-1', ref)
+    api.sendChatMessage.mockClear()
+    await useChatSessionStore.getState().sendText('cs-1', '看这份')
+    expect(api.sendChatMessage).toHaveBeenLastCalledWith(
+      'u1', 'cs-1', '看这份', undefined, undefined, undefined,
+      // The tag is snake_case, the inner fields camelCase — reversed and the
+      // Runtime drops the item without a word.
+      [{ type: 'attached_file', absPath: 'Projects/p-1/设计.md', name: '设计.md' }],
+    )
+    expect(useChatSessionStore.getState().attachedRefs['cs-1']).toEqual([])
+  })
+
+  it('keeps the chips when the send failed — nothing was attached to anything', async () => {
+    await useChatSessionStore.getState().openAgent('agent-1')
+    useChatSessionStore.getState().addAttachedRef('cs-1', ref)
+    api.sendChatMessage.mockRejectedValueOnce(new Error('offline'))
+    await expect(useChatSessionStore.getState().sendText('cs-1', '看这份')).resolves.toBe(false)
+    expect(useChatSessionStore.getState().attachedRefs['cs-1']).toHaveLength(1)
+  })
+
+  it('maps a doc row onto a reference the agent can read', () => {
+    const row = {
+      kind: 'doc', key: 'f:doc-1', doc_id: 'doc-1', name: '设计.md', depth: 1,
+      updated_at: '2026-12-01T00:00:00Z', path: 'Projects/p-1/设计.md',
+    } as const
+    expect(docWorkspaceRef(row)).toEqual({
+      id: 'doc:doc-1',
+      type: 'file',
+      name: '设计.md',
+      absPath: 'Projects/p-1/设计.md',
+    })
+    // An empty tray is absent on the wire, not `[]`.
+    expect(toWireAttachedItems([])).toBeUndefined()
   })
 })

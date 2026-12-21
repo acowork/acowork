@@ -26,6 +26,7 @@ import {
   sendChatMessage,
 } from '../lib/api'
 import { TURN_INFLIGHT_DEADLINE_MS, type InflightTurn } from '../lib/chatTurnInflight'
+import { toWireAttachedItems, type WorkspaceRef } from '../lib/attachedItems'
 import { useAuthStore } from './authStore'
 import type { ChatMessageRow, ChatSessionInfo } from '../lib/types'
 
@@ -67,6 +68,15 @@ interface ChatSessionStore {
   settleTurn(chatSessionId: string, messageId: string): void
   /** Stop claiming a turn because its outcome rows never arrived. */
   expireTurn(chatSessionId: string, messageId: string): void
+
+  /** Pending "Add to Chat" references, per Chat session (Desktop's
+   *  `attachedContext`). They are composer state, not transcript state: a
+   *  document is never copied into the Chat store, the reference rides the
+   *  next send and is dropped once it has gone out. */
+  attachedRefs: Record<string, WorkspaceRef[]>
+  /** Idempotent by `ref.id` — adding the same document twice is one chip. */
+  addAttachedRef(chatSessionId: string, ref: WorkspaceRef): void
+  removeAttachedRef(chatSessionId: string, id: string): void
 
   openAgent(agentId: string): Promise<void>
   /** Groups currently on screen (keyed by session id) — the doorbell wakes
@@ -165,6 +175,24 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   sending: {},
   inflight: {},
 
+  attachedRefs: {},
+
+  addAttachedRef: (chatSessionId, ref) =>
+    set((s) => {
+      const list = s.attachedRefs[chatSessionId] ?? []
+      // Same reference twice, or a session with nothing pending, must not hand
+      // subscribers a new object identity.
+      if (list.some((c) => c.id === ref.id)) return s
+      return { attachedRefs: { ...s.attachedRefs, [chatSessionId]: [...list, ref] } }
+    }),
+
+  removeAttachedRef: (chatSessionId, id) =>
+    set((s) => {
+      const list = s.attachedRefs[chatSessionId]
+      if (!list) return s
+      return { attachedRefs: { ...s.attachedRefs, [chatSessionId]: list.filter((c) => c.id !== id) } }
+    }),
+
   settleTurn: (chatSessionId, messageId) => dropTurn(chatSessionId, messageId),
 
   expireTurn: (chatSessionId, messageId) => dropTurn(chatSessionId, messageId),
@@ -197,6 +225,10 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
     if (!me || get().sending[chatSessionId]) return false
     set((s) => ({ sending: { ...s.sending, [chatSessionId]: true } }))
     let ok = false
+    // The composer's pending references ride this one send (both branches):
+    // they are attached to the utterance, not to a delivery path. Read once,
+    // so the send and the tray-clear afterwards speak about the same list.
+    const attachedItems = toWireAttachedItems(get().attachedRefs[chatSessionId] ?? [])
     try {
       // Which row this send owes a claim on, once the response says somebody
       // took it. `null` for a send nothing was delivered to.
@@ -207,14 +239,30 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
         // sessions are accepted for exactly this case (design 27 §5.5.4). A
         // level-2 address cannot ride this branch — level 1 already named the
         // session, and the backend drops `force_new` wherever an address exists.
-        const resp = await sendChatMessage(me, chatSessionId, text, inReplyTo, attachmentIds, address)
+        const resp = await sendChatMessage(
+          me,
+          chatSessionId,
+          text,
+          inReplyTo,
+          attachmentIds,
+          address,
+          attachedItems,
+        )
         if (resp.status === 'delivered') claimed = resp.message_id
       } else {
         // Every other group send takes the one entry: `targets` carries the
         // @-ed agents, and an empty list asks the Gateway to apply the group's
         // default responder (ADR-105) or archive. Splitting the two cases
         // client-side is what used to make an un-addressed reply vanish.
-        const resp = await fanoutMentions(me, chatSessionId, text, targets, attachmentIds, address)
+        const resp = await fanoutMentions(
+          me,
+          chatSessionId,
+          text,
+          targets,
+          attachmentIds,
+          address,
+          attachedItems,
+        )
         // One row, N deliveries: the claim is on the ROW's id, and any target
         // that took the turn owes that row an answer. `archived` (no target)
         // and an all-failed fan-out owe none — a failed target already wrote
@@ -229,6 +277,13 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
       console.warn('[chatSessionStore] group send failed:', e)
     } finally {
       set((s) => ({ sending: { ...s.sending, [chatSessionId]: false } }))
+    }
+    if (ok) {
+      // The reference belongs to the utterance that just went out — a failed
+      // send keeps the chips, because nothing was attached to anything.
+      if (attachedItems) {
+        set((s) => ({ attachedRefs: { ...s.attachedRefs, [chatSessionId]: [] } }))
+      }
     }
     if (ok) await get().refresh(chatSessionId)
     return ok
@@ -290,8 +345,17 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
     if (!me || get().sending[chatSessionId]) return false
     set((s) => ({ sending: { ...s.sending, [chatSessionId]: true } }))
     let ok = false
+    const attachedItems = toWireAttachedItems(get().attachedRefs[chatSessionId] ?? [])
     try {
-      const resp = await sendChatMessage(me, chatSessionId, text, inReplyTo, attachmentIds, address)
+      const resp = await sendChatMessage(
+        me,
+        chatSessionId,
+        text,
+        inReplyTo,
+        attachmentIds,
+        address,
+        attachedItems,
+      )
       ok = true
       // The claim starts here, from the id the Gateway gave THIS row. A failed
       // delivery is not claimed: that arm writes no receipt into the Chat, so a
@@ -306,7 +370,12 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
     // The durable row exists before the delivery returns (§5.1), so one
     // re-read right after the response is enough — the doorbell covers
     // everything the sender's own device did not render.
-    if (ok) await get().refresh(chatSessionId)
+    if (ok) {
+      if (attachedItems) {
+        set((s) => ({ attachedRefs: { ...s.attachedRefs, [chatSessionId]: [] } }))
+      }
+      await get().refresh(chatSessionId)
+    }
     return ok
   },
 

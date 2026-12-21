@@ -23,7 +23,7 @@
 
 import { t as tr } from '../../i18n'
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Clock, Send, Settings2, Brain, Briefcase, Sparkles, Cpu, ChevronRight, Wrench, Image as ImageIcon, Check } from 'lucide-react'
+import { Ellipsis, Send, Settings2, Brain, Briefcase, Sparkles, Cpu, ChevronRight, Wrench, Image as ImageIcon, Check } from 'lucide-react'
 import { useAgentStore } from '../../stores/agentStore'
 import { isActiveStatus, useChatStore } from '../../stores/chatStore'
 import { useNavStore } from '../../stores/navStore'
@@ -33,6 +33,7 @@ import { setSessionVisibility, fetchWorkspaces, attachWorkspace, type WorkspaceE
 import { useForegroundRefresh } from '../../lib/foreground'
 import { useStickToBottom } from '../../lib/stickToBottom'
 import { Banner, ListRow, Sheet } from '../../components/ui'
+import { NavBar } from '../../components/NavBar'
 import { Bubble } from '../../components/Bubble'
 import { ExploreBlock } from '../../components/ExploreBlock'
 import { AuthImage } from '../../components/AuthImage'
@@ -314,26 +315,21 @@ export function ChatDetailScreen() {
   return (
     <EdgeSwipe onBack={onBack} onDrawer={() => setDrawerOpen(true)}>
       <div className="screen">
-        {/* Three balanced zones: back (left) · centered title · session-history
-            (right). The switcher is triggered by the right-hand history icon
-            (Desktop's SessionTabBar uses the same clock glyph), not the title,
-            so the title reads as a label and the bar has clear thirds. */}
-        <header className="navbar navbar--chat">
-          <button type="button" className="navbar-back" onClick={onBack} aria-label={tr('返回')}>
-            <svg width="11" height="18" viewBox="0 0 12 20" fill="none" style={{ display: 'block' }}>
-              <path d="M10 2L2 10l8 8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-          </button>
-          <span className="navbar-title">{active?.title ?? agent?.name ?? tr('会话')}</span>
-          <button
-            type="button"
-            className="navbar-history"
-            onClick={() => setSwitcherOpen(true)}
-            aria-label={tr('会话历史')}
-          >
-            <Clock size={22} aria-hidden />
-          </button>
-        </header>
+        {/* Three balanced zones: back (left) · centered title · one trailing
+            action. The action wears a "more" ellipsis, not a clock: its sheet
+            holds 新建会话 plus the session list (an actions-and-history menu),
+            and the Chat session screen behind it already owns the history
+            glyph — two screens sharing one clock read as one destination. */}
+        <NavBar
+          className="navbar--chat"
+          onBack={onBack}
+          title={active?.title ?? agent?.name ?? tr('会话')}
+          action={{
+            icon: <Ellipsis size={22} aria-hidden />,
+            label: tr('更多'),
+            onClick: () => setSwitcherOpen(true),
+          }}
+        />
 
         {readOnly ? (
           <Banner tone="info">
@@ -434,7 +430,7 @@ export function ChatDetailScreen() {
                 {state.pendingSend.state === 'failed' ? (
                   <button
                     type="button"
-                    className="retry-link"
+                    className="btn btn-sm btn-danger"
                     onClick={() => agentId && activeId && void sendMessage(agentId, activeId)}
                   >
                     {tr('发送失败 · 重试')}
@@ -461,16 +457,14 @@ export function ChatDetailScreen() {
                   <span style={{ display: 'inline-flex', gap: 8 }}>
                     <button
                       type="button"
-                      className="retry-link"
-                      style={{ color: 'var(--color-tint)' }}
+                      className="btn btn-sm btn-danger"
                       onClick={() => void decideApproval(agentId, activeId, approvalRequestId, false)}
                     >
                       {tr('拒绝')}
                     </button>
                     <button
                       type="button"
-                      className="retry-link"
-                      style={{ color: 'var(--color-success)' }}
+                      className="btn btn-sm btn-success"
                       onClick={() => void decideApproval(agentId, activeId, approvalRequestId, true)}
                     >
                       {tr('允许')}
@@ -509,8 +503,7 @@ export function ChatDetailScreen() {
                   />
                   <button
                     type="button"
-                    className="retry-link"
-                    style={{ color: 'var(--color-tint)' }}
+                    className="btn btn-sm btn-accent"
                     disabled={!answerDraft.trim()}
                     onClick={() => {
                       void answerQuestion(agentId, activeId, question.requestId, answerDraft.trim())
@@ -555,7 +548,7 @@ export function ChatDetailScreen() {
               type="button"
               className="composer-send"
               aria-label={tr('发送')}
-              disabled={!draft.trim() || state?.pendingSend?.state === 'sending'}
+              disabled={state?.pendingSend?.state === 'sending'}
               onClick={() => void (activeId ? send() : sendFirst())}
             >
               <Send className="composer-send-icon" aria-hidden />
@@ -565,7 +558,7 @@ export function ChatDetailScreen() {
 
         <Sheet open={switcherOpen} onClose={() => setSwitcherOpen(false)} title={agent?.name}>
           {/* High-frequency action. Sits at the TOP of the sheet so a tap
-           * on the history button → tap on "新建会话" is the only path,
+           * on the trailing action → tap on "新建会话" is the only path,
            * with no scroll required even when the session list is long.
            * The hairline below separates the "actions" group from the
            * "history" group (same iOS grouped-list idiom used elsewhere

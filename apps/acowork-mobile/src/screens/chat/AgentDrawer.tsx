@@ -34,6 +34,7 @@ import {
 import { useAgentStore } from '../../stores/agentStore'
 import { useChatStore } from '../../stores/chatStore'
 import { ListRow, Banner } from '../../components/ui'
+import { Segmented } from '../../components/Segmented'
 import type { SessionInfo } from '../../lib/types'
 import { attentionLabel, attentionReason } from '../../lib/sessionAttention'
 
@@ -62,23 +63,17 @@ export function AgentDrawer({ open, agentId, onClose }: { open: boolean; agentId
       <aside className="drawer" role="dialog" aria-modal="true" aria-label={tr('{{name}} 设置', { name: info?.name ?? 'Agent' })}>
         <header className="drawer-head">
           <div className="drawer-title">{info?.name ?? agentId}</div>
-          <button type="button" className="drawer-close" onClick={onClose} aria-label={tr('关闭')}>
+          <button type="button" className="btn btn-sm btn-solid" onClick={onClose} aria-label={tr('关闭')}>
             {tr('关闭')}
           </button>
         </header>
-        <div className="drawer-tabs" role="tablist" aria-label={tr('设置分区')}>
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={t.id === tab}
-              className={`drawer-tab${t.id === tab ? ' is-active' : ''}`}
-              onClick={() => setTab(t.id)}
-            >
-              {tr(t.label)}
-            </button>
-          ))}
+        <div className="tabs-bar">
+          <Segmented<TabId>
+            ariaLabel={tr('设置分区')}
+            options={TABS.map((t) => ({ value: t.id, label: tr(t.label) }))}
+            value={tab}
+            onChange={setTab}
+          />
         </div>
         <div className="drawer-body">
           {tab === 'status' ? <StatusTab agentId={agentId} /> : null}
@@ -194,7 +189,7 @@ function WorkspaceTab({ agentId }: { agentId: string }) {
               hint={w.path ? w.path : undefined}
               value={
                 id && !readOnly ? (
-                  <button type="button" className="retry-link" style={{ color: 'var(--color-tint)' }} onClick={() => void addToChat(w)}>
+                  <button type="button" className="btn btn-sm btn-solid" onClick={() => void addToChat(w)}>
                     {tr('加入会话')}
                   </button>
                 ) : (

@@ -17,7 +17,7 @@ import { t as tr } from '../i18n'
 import { useEffect, useState } from 'react'
 
 import { Sheet } from './ui'
-import type { ChatAttachment } from '../lib/chatAttachment'
+import type { AttachmentSource, ChatAttachment } from '../lib/chatAttachment'
 import {
   attachmentKind,
   attachmentObjectUrl,
@@ -26,11 +26,11 @@ import {
 } from '../lib/chatAttachment'
 
 export function AttachmentViewer({
-  chatSessionId,
+  source,
   attachment,
   onClose,
 }: {
-  chatSessionId: string
+  source: AttachmentSource
   /** `null` = closed. One prop drives open/closed so the load state can never
    *  outlive the file it belongs to. */
   attachment: ChatAttachment | null
@@ -41,21 +41,21 @@ export function AttachmentViewer({
   if (kind === 'image') {
     return (
       <ImageAttachmentViewer
-        chatSessionId={chatSessionId}
+        source={source}
         attachment={attachment}
         onClose={onClose}
       />
     )
   }
-  return <SheetAttachmentViewer chatSessionId={chatSessionId} attachment={attachment} kind={kind} onClose={onClose} />
+  return <SheetAttachmentViewer source={source} attachment={attachment} kind={kind} onClose={onClose} />
 }
 
 function ImageAttachmentViewer({
-  chatSessionId,
+  source,
   attachment,
   onClose,
 }: {
-  chatSessionId: string
+  source: AttachmentSource
   attachment: ChatAttachment
   onClose: () => void
 }) {
@@ -66,7 +66,7 @@ function ImageAttachmentViewer({
     let cancelled = false
     setUrl(null)
     setFailed(false)
-    attachmentObjectUrl(chatSessionId, attachment.id)
+    attachmentObjectUrl(source, attachment.id)
       .then((u) => {
         if (!cancelled) setUrl(u)
       })
@@ -76,7 +76,7 @@ function ImageAttachmentViewer({
     return () => {
       cancelled = true
     }
-  }, [chatSessionId, attachment.id])
+  }, [source, attachment.id])
 
   return (
     <div
@@ -105,12 +105,12 @@ function ImageAttachmentViewer({
 }
 
 function SheetAttachmentViewer({
-  chatSessionId,
+  source,
   attachment,
   kind,
   onClose,
 }: {
-  chatSessionId: string
+  source: AttachmentSource
   attachment: ChatAttachment
   kind: 'text' | 'other'
   onClose: () => void
@@ -122,7 +122,7 @@ function SheetAttachmentViewer({
     if (kind !== 'text') return
     let cancelled = false
     setState('loading')
-    fetchAttachmentText(chatSessionId, attachment).then((t) => {
+    fetchAttachmentText(source, attachment).then((t) => {
       if (cancelled) return
       setText(t)
       setState(t ? 'ready' : 'empty')
@@ -130,7 +130,7 @@ function SheetAttachmentViewer({
     return () => {
       cancelled = true
     }
-  }, [chatSessionId, attachment.id, kind])
+  }, [source, attachment.id, kind])
 
   return (
     <Sheet
