@@ -1,18 +1,18 @@
 //! Mentions, chat-message, chat-append, chat-history, attachment download.
 
 use axum::{
+    Json, Router,
     body::Body,
     extract::{Path, Query, State},
     http::HeaderMap,
     response::Response,
     routing::{get, post},
-    Json, Router,
 };
 use futures_util::TryStreamExt;
 use serde::Deserialize;
 
 use acowork_core::protocol::{
-    ChatAttachmentMeta, CHAT_ATTACHMENTS_PARAM, CHAT_REFS_PARAM, TARGET_SESSION_PARAM,
+    CHAT_ATTACHMENTS_PARAM, CHAT_REFS_PARAM, ChatAttachmentMeta, TARGET_SESSION_PARAM,
 };
 
 use crate::http::proxy::runtime_json_get;
@@ -24,9 +24,8 @@ use crate::service::intent::gate::validate_session_config;
 use crate::service::intent::policy::chat_grant;
 
 use super::common::{
-    exec_attachment_labels, intent_enforce_permissions, is_valid_row_id,
-    MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENTS_JSON_LEN,
-    MAX_REF_SESSION_ID_BYTES, verify_sender_identity,
+    MAX_REF_SESSION_ID_BYTES, exec_attachment_labels, intent_enforce_permissions, is_valid_row_id,
+    normalize_attached_items, verify_sender_identity,
 };
 // `pub(super)` so nested `#[cfg(test)]` modules that `use super::*` see it.
 pub(super) use super::common::MAX_CHAT_REFS;
@@ -76,10 +75,8 @@ async fn chat_history_read(
     let page = chat_client::read_messages(port, &q.session_id, &q.sender, offset, count)
         .await
         .map_err(|e| ApiError::unprocessable_entity(&e))?;
-    let (kept, truncated) = apply_page_budget(
-        page.get("messages").and_then(|v| v.as_array()),
-        MAX_BYTES,
-    );
+    let (kept, truncated) =
+        apply_page_budget(page.get("messages").and_then(|v| v.as_array()), MAX_BYTES);
     Ok(Json(serde_json::json!({
         "session_id": q.session_id,
         "offset": offset,
@@ -211,7 +208,13 @@ async fn chat_append(
             "chat-append accepts execution_round, system_notice and agent_message only",
         ));
     }
-    if req.meta.get("message_id").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+    if req
+        .meta
+        .get("message_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .is_empty()
+    {
         return Err(ApiError::unprocessable_entity(
             "chat-append requires meta.message_id (idempotency key)",
         ));
@@ -380,6 +383,13 @@ pub struct MentionRequest {
     /// row (`in_reply_to`). Empty = a plain text mention.
     #[serde(default)]
     pub attachment_ids: Vec<String>,
+    /// ADR-046 union, group form — the workspace references the composer
+    /// carried ("Add to Chat" on a doc-library entry). Ids + a node-local
+    /// `absPath`, never bytes: they ride each target's Intent arm exactly as
+    /// they do on `chat-message`, and the shared row keeps only the display
+    /// projection. Empty = a plain mention.
+    #[serde(default)]
+    pub attached_items: Vec<serde_json::Value>,
     /// ADR-106 D6: answering a Chat choice card is a **re-delivery of the human's
     /// own utterance**, now addressed — and a re-delivery must not become a second
     /// row. The original row's id is therefore passable here exactly as it is on
@@ -774,7 +784,9 @@ fn addressed_execution_round(row: Option<&serde_json::Value>) -> Option<(String,
     let agent = meta["agent_instance_id"]
         .as_str()
         .filter(|s| !s.is_empty())?;
-    let session = meta["agent_session_id"].as_str().filter(|s| !s.is_empty())?;
+    let session = meta["agent_session_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())?;
     Some((agent.to_string(), session.to_string()))
 }
 
@@ -811,10 +823,19 @@ async fn deliver_mentions(
             "mention sender must match the authenticated user",
         ));
     }
+    // Same three proofs as `chat-message` (§4.2): count ceiling, payload
+    // ceiling, and one parse per entry against the Runtime's own union. A
+    // reference the Agent could not read must never reach the transcript as
+    // evidence of something that was never delivered — one check on each side,
+    // one agreed set of items.
+    let attached_items = normalize_attached_items(&req.attached_items)?;
+    // Display-only projection of the same list, so the row and every target's
+    // turn describe one and the same turn.
+    let exec_attachments = exec_attachment_labels(&attached_items);
     // A group message may carry text, attachments, or both — but not neither.
     // Targets are optional since ADR-105: an empty list asks the Gateway to
     // resolve the group's default responder (or archive, when it has none).
-    if req.text.trim().is_empty() && req.attachment_ids.is_empty() {
+    if req.text.trim().is_empty() && req.attachment_ids.is_empty() && exec_attachments.is_empty() {
         return Err(ApiError::bad_request(
             "a group message needs text and/or attachments",
         ));
@@ -822,11 +843,13 @@ async fn deliver_mentions(
 
     let gw = state.gateway_state.read().await;
     let user_port = gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port);
-    let (mqtt, registry) = (state.mqtt_gateway_client.clone(), state.agent_registry.clone());
+    let (mqtt, registry) = (
+        state.mqtt_gateway_client.clone(),
+        state.agent_registry.clone(),
+    );
     drop(gw);
-    let port = user_port.ok_or_else(|| {
-        ApiError::service_unavailable("chat sessions require the user service")
-    })?;
+    let port = user_port
+        .ok_or_else(|| ApiError::service_unavailable("chat sessions require the user service"))?;
 
     // Server-side truth about the session: participants + repo binding.
     let session = chat_client::load_session(port, &req.chat_session_id)
@@ -857,10 +880,15 @@ async fn deliver_mentions(
     let replied_round = if req.in_reply_to.trim().is_empty() {
         None
     } else {
-        chat_client::message_by_id(port, &req.chat_session_id, &req.from_user, req.in_reply_to.trim())
-            .await
-            .ok()
-            .flatten()
+        chat_client::message_by_id(
+            port,
+            &req.chat_session_id,
+            &req.from_user,
+            req.in_reply_to.trim(),
+        )
+        .await
+        .ok()
+        .flatten()
     };
     let addressed = addressed_execution_round(replied_round.as_ref());
     let (auto_routed_to, targets): (Option<String>, Vec<String>) = match &addressed {
@@ -884,7 +912,12 @@ async fn deliver_mentions(
 
     // ADR-106 D7: an address is a fact the human supplied, so it is never
     // dropped and never re-decided — see [`validate_mention_addresses`].
-    validate_mention_addresses(&req.target_sessions, &req.force_new_for, &targets, &req.refs)?;
+    validate_mention_addresses(
+        &req.target_sessions,
+        &req.force_new_for,
+        &targets,
+        &req.refs,
+    )?;
 
     // An `@` that names an agent outside this Chat's roster is refused here,
     // before the shared row exists. Not a politeness: a human-authored round's
@@ -939,6 +972,7 @@ async fn deliver_mentions(
         "message_id": row_id,
         "mentions": req.targets,
         "repo": repo,
+        "exec_attachments": exec_attachments,
     });
     // ADR-106 D6 level 1: the block this utterance answers, so the transcript
     // can render the reply inside that block instead of beside it.
@@ -1011,7 +1045,9 @@ async fn deliver_mentions(
     }
 
     if mqtt.is_none() || registry.is_none() {
-        return Err(ApiError::internal("Gateway MQTT control plane is not available"));
+        return Err(ApiError::internal(
+            "Gateway MQTT control plane is not available",
+        ));
     }
 
     let mut results = Vec::new();
@@ -1102,13 +1138,12 @@ async fn deliver_mentions(
                     // responder (ADR-105). Auto-routing is configuration, not an
                     // address, so level 3 must not fire for it.
                     explicit_mention: req.targets.iter().any(|t| t == target),
-                    force_new: picked.is_none()
-                        && req.force_new_for.iter().any(|f| f == target),
+                    force_new: picked.is_none() && req.force_new_for.iter().any(|f| f == target),
                     refs: target_refs.as_slice(),
                 }
             }
         };
-        let params = chat_delivery_params(
+        let mut params = chat_delivery_params(
             &req.text,
             &req.attachment_ids,
             &chat_attachments,
@@ -1116,6 +1151,17 @@ async fn deliver_mentions(
             session.chat_prompt.as_deref(),
             address,
         );
+        // The Intent's attachment arm, per target: every mentioned agent gets
+        // the same references the human attached to the one utterance.
+        if !attached_items.is_empty() {
+            params
+                .as_object_mut()
+                .expect("chat params are an object")
+                .insert(
+                    "attached_items".to_string(),
+                    serde_json::json!(&attached_items),
+                );
+        }
         let dreq = delivery::DeliveryRequest {
             aware_users: Vec::new(),
             message_id: message_id.clone(),
@@ -1320,28 +1366,63 @@ async fn download_chat_attachment(
     headers: HeaderMap,
     Path((target, session_id, attachment_id, message_id)): Path<(String, String, String, String)>,
 ) -> Result<Response, ApiError> {
-    let token = headers.get("x-acowork-node-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let token = headers
+        .get("x-acowork-node-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     let gw = state.gateway_state.read().await;
     if let Some(auth) = gw.mqtt_broker_auth.as_ref() {
-        let store = auth.node_tokens.lock().map_err(|_| ApiError::unauthorized("node token invalid"))?;
-        let node_id = store.node_id_for_token(token).ok_or_else(|| ApiError::unauthorized("node token invalid"))?;
-        let hosted_node = gw.installed_agents.get(&target).map(|a| a.node_id.as_str())
+        let store = auth
+            .node_tokens
+            .lock()
+            .map_err(|_| ApiError::unauthorized("node token invalid"))?;
+        let node_id = store
+            .node_id_for_token(token)
+            .ok_or_else(|| ApiError::unauthorized("node token invalid"))?;
+        let hosted_node = gw
+            .installed_agents
+            .get(&target)
+            .map(|a| a.node_id.as_str())
             .or_else(|| gw.running_agents.get(&target).map(|a| a.node_id.as_str()));
         if hosted_node != Some(node_id.as_str()) {
-            return Err(ApiError::forbidden("runtime not hosted by authenticated node"));
+            return Err(ApiError::forbidden(
+                "runtime not hosted by authenticated node",
+            ));
         }
     }
-    let port = gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port)
+    let port = gw
+        .user_process
+        .as_ref()
+        .filter(|p| p.ready)
+        .map(|p| p.port)
         .ok_or_else(|| ApiError::service_unavailable("user service unavailable"))?;
     drop(gw);
-    let upstream = chat_client::download_message_attachment(port, &session_id, &attachment_id, &message_id, &target)
-        .await.map_err(|e| ApiError::not_found(&e))?;
+    let upstream = chat_client::download_message_attachment(
+        port,
+        &session_id,
+        &attachment_id,
+        &message_id,
+        &target,
+    )
+    .await
+    .map_err(|e| ApiError::not_found(&e))?;
     // Snapshot the pass-through headers before the body stream consumes
     // `upstream`.
-    let content_type = upstream.headers().get(axum::http::header::CONTENT_TYPE).cloned();
-    let content_length = upstream.headers().get(axum::http::header::CONTENT_LENGTH).cloned();
-    let content_disposition = upstream.headers().get(axum::http::header::CONTENT_DISPOSITION).cloned();
-    let mut response = Response::new(Body::from_stream(upstream.bytes_stream().map_err(std::io::Error::other)));
+    let content_type = upstream
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .cloned();
+    let content_length = upstream
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .cloned();
+    let content_disposition = upstream
+        .headers()
+        .get(axum::http::header::CONTENT_DISPOSITION)
+        .cloned();
+    let mut response = Response::new(Body::from_stream(
+        upstream.bytes_stream().map_err(std::io::Error::other),
+    ));
     {
         let h = response.headers_mut();
         if let Some(v) = content_type {
@@ -1354,7 +1435,10 @@ async fn download_chat_attachment(
             h.insert(axum::http::header::CONTENT_DISPOSITION, v);
         }
     }
-    response.headers_mut().insert(axum::http::header::X_CONTENT_TYPE_OPTIONS, axum::http::HeaderValue::from_static("nosniff"));
+    response.headers_mut().insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
     Ok(response)
 }
 
@@ -1385,33 +1469,7 @@ async fn deliver_chat_message(
     // A workspace reference is a node-local path, not a chat upload: the bytes
     // ride the Intent arm into whichever execution session takes the turn, and
     // the Chat row keeps only the display label for it.
-    let attached_items: Vec<serde_json::Value> = {
-        if req.attached_items.len() > MAX_CHAT_ATTACHMENTS {
-            return Err(ApiError::bad_request(&format!(
-                "attached_items accepts at most {MAX_CHAT_ATTACHMENTS} entries"
-            )));
-        }
-        let attached_json = serde_json::to_string(&req.attached_items).unwrap_or_default();
-        if attached_json.len() > MAX_CHAT_ATTACHMENTS_JSON_LEN {
-            return Err(ApiError::bad_request(
-                "attached_items payload is too large — attach files to the chat session instead",
-            ));
-        }
-        // Validate the ADR-046 union here rather than letting the Runtime drop
-        // what it cannot parse: the Chat row's labels are projected from THIS
-        // list, so an entry the Agent would silently discard must never reach
-        // the transcript as evidence of something that was never delivered.
-        // One check on each side, one agreed set of items.
-        for item in &req.attached_items {
-            serde_json::from_value::<acowork_core::protocol::AttachedItem>(item.clone())
-                .map_err(|e| {
-                    ApiError::bad_request(&format!(
-                        "attached_items contains an entry the Runtime could not read: {e}"
-                    ))
-                })?;
-        }
-        req.attached_items.clone()
-    };
+    let attached_items = normalize_attached_items(&req.attached_items)?;
     // A display-only projection for the Chat row (see
     // [`exec_attachment_labels`]). The execution session stays the attachment's
     // only home and the chat records only that something was attached.
@@ -1430,18 +1488,19 @@ async fn deliver_chat_message(
     // row is written (same gate as `intent_send`) so a bad suggestion cannot
     // reach the Runtime or cost a message an address it never gets.
     if let Some(sc) = req.session_config.as_ref() {
-        validate_session_config(sc).map_err(|e| {
-            ApiError::unprocessable_entity(&format!("session_config_invalid: {e}"))
-        })?;
+        validate_session_config(sc)
+            .map_err(|e| ApiError::unprocessable_entity(&format!("session_config_invalid: {e}")))?;
     }
 
     let gw = state.gateway_state.read().await;
     let user_port = gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port);
-    let (mqtt, registry) = (state.mqtt_gateway_client.clone(), state.agent_registry.clone());
+    let (mqtt, registry) = (
+        state.mqtt_gateway_client.clone(),
+        state.agent_registry.clone(),
+    );
     drop(gw);
-    let port = user_port.ok_or_else(|| {
-        ApiError::service_unavailable("chat sessions require the user service")
-    })?;
+    let port = user_port
+        .ok_or_else(|| ApiError::service_unavailable("chat sessions require the user service"))?;
 
     // Server-side truth: the session must be this user's 1:1 with one
     // Agent; the agent participant is the only delivery target.
@@ -1524,12 +1583,18 @@ async fn deliver_chat_message(
     if let Some(picked_sid) = picked {
         dm_target_sessions.insert(target.clone(), picked_sid.to_string());
     }
-    validate_refs(&req.refs, std::slice::from_ref(&target), &dm_target_sessions)?;
+    validate_refs(
+        &req.refs,
+        std::slice::from_ref(&target),
+        &dm_target_sessions,
+    )?;
     let pinned_refs =
         pin_reference_rounds(&state, &req.refs, &verified_user, &req.chat_session_id).await?;
 
     if mqtt.is_none() || registry.is_none() {
-        return Err(ApiError::internal("Gateway MQTT control plane is not available"));
+        return Err(ApiError::internal(
+            "Gateway MQTT control plane is not available",
+        ));
     }
 
     // 落库先于投递 (§5.1): the durable `user_message` row exists before
@@ -1635,7 +1700,10 @@ async fn deliver_chat_message(
     );
     {
         let object = params.as_object_mut().expect("chat params are an object");
-        object.insert("attached_items".to_string(), serde_json::json!(attached_items));
+        object.insert(
+            "attached_items".to_string(),
+            serde_json::json!(attached_items),
+        );
     }
     // The agent taking this turn was resolved from this Chat's own roster (1:1:
     // its single agent; group: the agent the replied-to block names), so
@@ -1695,7 +1763,6 @@ async fn deliver_chat_message(
     }
 }
 
-
 #[cfg(test)]
 mod chat_append_tests {
     use super::*;
@@ -1736,9 +1803,11 @@ mod chat_append_tests {
         );
         let blank = serde_json::json!({ "message_id": "n-1", "in_reply_to": "" });
         assert_eq!(answered_request("agent_message", &blank), None);
-        assert_eq!(answered_request("agent_message", &serde_json::json!({})), None);
+        assert_eq!(
+            answered_request("agent_message", &serde_json::json!({})),
+            None
+        );
     }
-
 
     #[test]
     fn chat_append_kind_whitelist_includes_continuation_echo() {
@@ -1807,7 +1876,6 @@ mod chat_append_tests {
     // ADR-106 D8: the card-answer routing tests are gone with the mechanism.
     // A card is no longer a Chat row, so nothing in this file resolves one or
     // maps a reply text onto an execution-session endpoint.
-
 }
 
 #[cfg(test)]
@@ -1863,8 +1931,14 @@ mod chat_params_tests {
     /// only one of them survives a future `params` round-trip comparison.
     #[test]
     fn a_turn_without_files_still_carries_an_empty_list() {
-        let params =
-            chat_delivery_params("just text", &[], &[], "user_group", None, DeliveryAddress::default());
+        let params = chat_delivery_params(
+            "just text",
+            &[],
+            &[],
+            "user_group",
+            None,
+            DeliveryAddress::default(),
+        );
         assert_eq!(params[CHAT_ATTACHMENTS_PARAM], serde_json::json!([]));
         // An absent `chat.md` override keeps its pre-existing wire shape.
         assert_eq!(params["chat_prompt"], serde_json::Value::Null);
@@ -2017,7 +2091,11 @@ mod chat_params_tests {
             mentioned[acowork_core::protocol::EXPLICIT_MENTION_PARAM],
             serde_json::Value::Bool(true)
         );
-        assert!(mentioned.get(acowork_core::protocol::FORCE_NEW_PARAM).is_none());
+        assert!(
+            mentioned
+                .get(acowork_core::protocol::FORCE_NEW_PARAM)
+                .is_none()
+        );
         let fresh = chat_delivery_params(
             "new thing",
             &[],
@@ -2033,8 +2111,15 @@ mod chat_params_tests {
             fresh[acowork_core::protocol::FORCE_NEW_PARAM],
             serde_json::Value::Bool(true)
         );
-        assert!(fresh.get(acowork_core::protocol::EXPLICIT_MENTION_PARAM).is_none());
-        assert_eq!(acowork_core::protocol::EXPLICIT_MENTION_PARAM, "explicit_mention");
+        assert!(
+            fresh
+                .get(acowork_core::protocol::EXPLICIT_MENTION_PARAM)
+                .is_none()
+        );
+        assert_eq!(
+            acowork_core::protocol::EXPLICIT_MENTION_PARAM,
+            "explicit_mention"
+        );
         assert_eq!(acowork_core::protocol::FORCE_NEW_PARAM, "force_new");
     }
 
@@ -2051,13 +2136,10 @@ mod chat_params_tests {
 
         // Nothing addressed is the normal case, not an error: it is what keeps
         // the turn on the ladder's lower levels.
-        assert!(validate_mention_addresses(
-            &std::collections::HashMap::new(),
-            &[],
-            &targets,
-            &[]
-        )
-        .is_ok());
+        assert!(
+            validate_mention_addresses(&std::collections::HashMap::new(), &[], &targets, &[])
+                .is_ok()
+        );
 
         // An address for a target this message does not deliver to would be
         // dropped by a lenient server — turning "continue that session" into
@@ -2115,13 +2197,15 @@ mod mention_refs_tests {
 
     #[test]
     fn plain_refs_pass() {
-        assert!(check(
-            &[],
-            &[],
-            &["A"],
-            vec![r("A", "20260101_aaa"), r("A", "20260102_bbb")],
-        )
-        .is_ok());
+        assert!(
+            check(
+                &[],
+                &[],
+                &["A"],
+                vec![r("A", "20260101_aaa"), r("A", "20260102_bbb")],
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -2293,9 +2377,8 @@ mod pin_reference_rounds_tests {
             .write()
             .await
             .register("agent-pin", &format!("http://127.0.0.1:{port}"));
-        state.runtime_endpoints = Some(
-            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
-        );
+        state.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry));
         state
     }
 
@@ -2317,15 +2400,9 @@ mod pin_reference_rounds_tests {
         // coordinate into a session of another Chat was injected unchecked. The
         // gate read now runs for it too, and its 404 is the caller's 400.
         let state = state_with_stub().await;
-        let e = pin_reference_rounds(
-            &state,
-            &[echo("foreign-s", "r:m-7")],
-            "u-alice",
-            "chat-1",
-        )
-        .await
-        .expect_err("unreadable echo session must be refused");
+        let e = pin_reference_rounds(&state, &[echo("foreign-s", "r:m-7")], "u-alice", "chat-1")
+            .await
+            .expect_err("unreadable echo session must be refused");
         assert_eq!(e.code, 400);
     }
 }
-

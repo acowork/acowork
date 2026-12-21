@@ -63,7 +63,10 @@ impl Gateway {
         let deadline = Instant::now() + BOOT_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait().expect("try_wait") {
-                panic!("gateway exited before serving ({status}); stderr:\n{}", self.stderr());
+                panic!(
+                    "gateway exited before serving ({status}); stderr:\n{}",
+                    self.stderr()
+                );
             }
             if std::net::TcpStream::connect(("127.0.0.1", self.http_port)).is_ok() {
                 return;
@@ -71,7 +74,10 @@ impl Gateway {
             sleep(Duration::from_millis(100));
         }
         proc::terminate_tree(&mut self.child);
-        panic!("gateway did not serve within {BOOT_TIMEOUT:?}; stderr:\n{}", self.stderr());
+        panic!(
+            "gateway did not serve within {BOOT_TIMEOUT:?}; stderr:\n{}",
+            self.stderr()
+        );
     }
 }
 
@@ -174,23 +180,42 @@ display_name = "Root"
     // 503 ("authentication unavailable") to 401 once the verifier loads.
     let deadline = Instant::now() + BOOT_TIMEOUT;
     loop {
-        let (code, _, _) = http_request(http, "GET", "/api/users", None, "application/json", &[("Authorization", "Bearer probe")]);
+        let (code, _, _) = http_request(
+            http,
+            "GET",
+            "/api/users",
+            None,
+            "application/json",
+            &[("Authorization", "Bearer probe")],
+        );
         if code != 503 {
             break;
         }
-        assert!(Instant::now() < deadline, "user service never became ready; stderr:\n{}", gw.stderr());
+        assert!(
+            Instant::now() < deadline,
+            "user service never became ready; stderr:\n{}",
+            gw.stderr()
+        );
         sleep(Duration::from_millis(100));
     }
 
-    let body = serde_json::to_vec(&serde_json::json!({"username": "root", "password": "s3cret123"})).unwrap();
+    let body =
+        serde_json::to_vec(&serde_json::json!({"username": "root", "password": "s3cret123"}))
+            .unwrap();
     let (code, body, _) = http_post_json(http, "/api/auth/login", &body);
     assert_eq!(code, 200, "admin login; body:\n{body}");
     let v = json_parse(&body);
-    let token = v["access_token"].as_str().expect("access_token").to_string();
+    let token = v["access_token"]
+        .as_str()
+        .expect("access_token")
+        .to_string();
     // TokenPair carries no identity — resolve it through /api/auth/me.
     let (code, body, _) = http_get_auth(http, "/api/auth/me", &token);
     assert_eq!(code, 200, "me; body:\n{body}");
-    let who = json_parse(&body)["user_id"].as_str().expect("user_id").to_string();
+    let who = json_parse(&body)["user_id"]
+        .as_str()
+        .expect("user_id")
+        .to_string();
     (gw, token, who)
 }
 
@@ -208,7 +233,11 @@ fn user_service_port(home: &Path) -> u16 {
         {
             return port;
         }
-        assert!(Instant::now() < deadline, "no user.port file at {}", file.display());
+        assert!(
+            Instant::now() < deadline,
+            "no user.port file at {}",
+            file.display()
+        );
         sleep(Duration::from_millis(100));
     }
 }
@@ -228,9 +257,12 @@ fn http_request(
         .set_read_timeout(Some(Duration::from_secs(20)))
         .expect("set read timeout");
     let len = body.map(|b| b.len()).unwrap_or(0);
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if body.is_some() {
-        req.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {len}\r\n"));
+        req.push_str(&format!(
+            "Content-Type: {content_type}\r\nContent-Length: {len}\r\n"
+        ));
     }
     for (k, v) in extra_headers {
         req.push_str(&format!("{k}: {v}\r\n"));
@@ -268,7 +300,14 @@ fn http_get_plain(port: u16, path: &str) -> (u16, String, Vec<u8>) {
 }
 
 fn http_get_auth(port: u16, path: &str, token: &str) -> (u16, String, Vec<u8>) {
-    let (s, _, b) = http_request(port, "GET", path, None, "", &[("Authorization", &format!("Bearer {token}"))]);
+    let (s, _, b) = http_request(
+        port,
+        "GET",
+        path,
+        None,
+        "",
+        &[("Authorization", &format!("Bearer {token}"))],
+    );
     (s, body_str(&b), b)
 }
 
@@ -302,7 +341,14 @@ fn http_put_json_auth(port: u16, path: &str, body: &[u8], token: &str) -> (u16, 
 }
 
 fn http_delete_auth(port: u16, path: &str, token: &str) -> (u16, String, Vec<u8>) {
-    let (s, _, b) = http_request(port, "DELETE", path, None, "", &[("Authorization", &format!("Bearer {token}"))]);
+    let (s, _, b) = http_request(
+        port,
+        "DELETE",
+        path,
+        None,
+        "",
+        &[("Authorization", &format!("Bearer {token}"))],
+    );
     (s, body_str(&b), b)
 }
 
@@ -312,7 +358,11 @@ fn json_parse(body: &str) -> serde_json::Value {
 
 /// The `user_agent` pair endpoint through the Gateway proxy.
 fn default_pair(port: u16, token: &str, agent: &str) -> serde_json::Value {
-    let (code, body, _) = http_get_auth(port, &format!("/api/chat-sessions/default?pair={agent}"), token);
+    let (code, body, _) = http_get_auth(
+        port,
+        &format!("/api/chat-sessions/default?pair={agent}"),
+        token,
+    );
     assert_eq!(code, 200, "default pair; body:\n{body}");
     json_parse(&body)
 }
@@ -346,19 +396,37 @@ fn default_pair_chat_message_persists_and_agent_writeback_doorbells() {
 
     // Idempotent default pair.
     let s1 = default_pair(http, &token, "agent-chain-1");
-    let sid = s1["session_id"].as_str().unwrap_or_else(|| panic!("no session_id in {s1}")).to_string();
+    let sid = s1["session_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no session_id in {s1}"))
+        .to_string();
     let s2 = default_pair(http, &token, "agent-chain-1");
-    assert_eq!(s2["session_id"].as_str(), Some(sid.as_str()), "default pair is idempotent");
+    assert_eq!(
+        s2["session_id"].as_str(),
+        Some(sid.as_str()),
+        "default pair is idempotent"
+    );
     assert_eq!(s1["kind"].as_str(), Some("user_agent"));
     assert_eq!(s1["participants"].as_array().map(|p| p.len()), Some(2));
 
     // Human message: the row is durable *before* delivery is attempted,
     // so an offline agent (no node at all here) must not lose the turn.
     let msg = serde_json::json!({"chat_session_id": sid, "from_user": root, "text": "hello agent"});
-    let (code, body, _) = http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&msg).unwrap(), &token);
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&msg).unwrap(),
+        &token,
+    );
     assert_eq!(code, 200, "chat-message accepted; body:\n{body}");
     let v = json_parse(&body);
-    assert!(v["message_id"].as_str().map(|s| !s.is_empty()).unwrap_or(false), "message_id issued: {body}");
+    assert!(
+        v["message_id"]
+            .as_str()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false),
+        "message_id issued: {body}"
+    );
     // No node → delivery fails, but loudly, in the body — never a silent 2xx lie.
     assert!(
         v["status"] == serde_json::json!("failed") || v["status"] == serde_json::json!("delivered"),
@@ -367,8 +435,14 @@ fn default_pair_chat_message_persists_and_agent_writeback_doorbells() {
 
     let page = messages(http, &token, &sid);
     let rows = page["messages"].as_array().cloned().unwrap_or_default();
-    let mine = rows.iter().rev().find(|r| r["body"].as_str() == Some("hello agent"));
-    assert!(mine.is_some(), "user_message row persisted before/independent of delivery: {body}");
+    let mine = rows
+        .iter()
+        .rev()
+        .find(|r| r["body"].as_str() == Some("hello agent"));
+    assert!(
+        mine.is_some(),
+        "user_message row persisted before/independent of delivery: {body}"
+    );
     assert_eq!(mine.unwrap()["kind"].as_str(), Some("user_message"));
     assert_eq!(mine.unwrap()["from"].as_str(), Some(root.as_str()));
 
@@ -380,12 +454,21 @@ fn default_pair_chat_message_persists_and_agent_writeback_doorbells() {
         "chat_session_id": sid, "from_user": root, "text": "x",
         "session_config": {"model": ""},
     });
-    let (code, _, _) = http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&bad_cfg).unwrap(), &token);
+    let (code, _, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&bad_cfg).unwrap(),
+        &token,
+    );
     assert_eq!(code, 422, "empty session_config value rejected at the gate");
     let page_after_bad = messages(http, &token, &sid);
     assert_eq!(
-        page_after_bad["messages"].as_array().unwrap().iter()
-            .filter(|r| r["body"].as_str() == Some("x")).count(),
+        page_after_bad["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["body"].as_str() == Some("x"))
+            .count(),
         0,
         "rejected message must not persist a row",
     );
@@ -396,18 +479,32 @@ fn default_pair_chat_message_persists_and_agent_writeback_doorbells() {
         "chat_session_id": sid, "from_user": root, "text": "seeded turn",
         "session_config": {"workspace": "w-1", "reasoning_effort": "high"},
     });
-    let (code, _, _) = http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&good_cfg).unwrap(), &token);
+    let (code, _, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&good_cfg).unwrap(),
+        &token,
+    );
     assert_eq!(code, 200, "valid session_config accepted; body above");
 
     // Sender-forgets-identity: a chat-message claiming another user is refused.
-    let forged = serde_json::json!({"chat_session_id": sid, "from_user": "someone-else", "text": "x"});
-    let (code, _, _) = http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&forged).unwrap(), &token);
+    let forged =
+        serde_json::json!({"chat_session_id": sid, "from_user": "someone-else", "text": "x"});
+    let (code, _, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&forged).unwrap(),
+        &token,
+    );
     assert_eq!(code, 401, "from_user must match the token");
 
     // Agent write-back through the system surface (what the Runtime's
     // chat-append relay lands on): unread bumps and the doorbell fires on
     // the real broker for the human participant.
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async move {
         use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS};
         let mut opts = MqttOptions::new("chat-e2e-doorbell", "127.0.0.1", gw.mqtt_port);
@@ -490,9 +587,15 @@ fn delete_guards_and_hidden_404_for_non_member() {
     let http = gw.http_port;
 
     // Default pair: undeletable, and the refusal says why.
-    let sid = default_pair(http, &token, "agent-guard-1")["session_id"].as_str().unwrap().to_string();
+    let sid = default_pair(http, &token, "agent-guard-1")["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let (code, body, _) = http_delete_auth(http, &format!("/api/chat-sessions/{sid}"), &token);
-    assert!((400..500).contains(&code), "default pair delete refused ({code}): {body}");
+    assert!(
+        (400..500).contains(&code),
+        "default pair delete refused ({code}): {body}"
+    );
     let (c2, _, _) = http_get_auth(http, &format!("/api/chat-sessions/{sid}/messages"), &token);
     assert_eq!(c2, 200, "session still alive after refused delete");
 
@@ -501,17 +604,41 @@ fn delete_guards_and_hidden_404_for_non_member() {
     // PM through the internal group entry.
     let up = user_service_port(&gw.home);
     let group = serde_json::json!({"project_id": "proj-guard-1", "participants": [root, "agent-guard-g"], "title": "G"});
-    let (code, body, _) = http_post_json(up, "/internal/chat-sessions/group", &serde_json::to_vec(&group).unwrap());
-    assert!((200..300).contains(&code), "group create (internal): {code} {body}");
-    let gsid = json_parse(&body)["session_id"].as_str().unwrap().to_string();
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/group",
+        &serde_json::to_vec(&group).unwrap(),
+    );
+    assert!(
+        (200..300).contains(&code),
+        "group create (internal): {code} {body}"
+    );
+    let gsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let (code, body, _) = http_delete_auth(http, &format!("/api/chat-sessions/{gsid}"), &token);
-    assert!((400..500).contains(&code), "project group delete refused ({code}): {body}");
+    assert!(
+        (400..500).contains(&code),
+        "project group delete refused ({code}): {body}"
+    );
 
     // Transient user_agent session (not the default pair): deletable.
     let tmp = serde_json::json!({"kind": "user_agent", "participants": [root, "agent-guard-tmp"], "title": "tmp"});
-    let (code, body, _) = http_post_json_auth(http, "/api/chat-sessions", &serde_json::to_vec(&tmp).unwrap(), &token);
-    assert!((200..300).contains(&code), "transient create: {code} {body}");
-    let tsid = json_parse(&body)["session_id"].as_str().unwrap().to_string();
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/chat-sessions",
+        &serde_json::to_vec(&tmp).unwrap(),
+        &token,
+    );
+    assert!(
+        (200..300).contains(&code),
+        "transient create: {code} {body}"
+    );
+    let tsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let (code, _, _) = http_delete_auth(http, &format!("/api/chat-sessions/{tsid}"), &token);
     assert!((200..300).contains(&code), "transient delete ok ({code})");
     let (code, _, _) = http_get_auth(http, &format!("/api/chat-sessions/{tsid}/messages"), &token);
@@ -522,9 +649,16 @@ fn delete_guards_and_hidden_404_for_non_member() {
     // hidden 404, never 403 (design 27 §5.3).
     let up = user_service_port(&gw.home);
     let pair = serde_json::json!({"a": "ghost-h", "b": "ghost-a", "kind": "agent_agent"});
-    let (code, body, _) = http_post_json(up, "/internal/chat-sessions/pair", &serde_json::to_vec(&pair).unwrap());
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/pair",
+        &serde_json::to_vec(&pair).unwrap(),
+    );
     assert!((200..300).contains(&code), "ghost pair: {code} {body}");
-    let gsid = json_parse(&body)["session_id"].as_str().unwrap().to_string();
+    let gsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let (code, _, _) = http_get_auth(http, &format!("/api/chat-sessions/{gsid}/messages"), &token);
     assert_eq!(code, 404, "non-member read is a hidden 404");
     let (code, _, _) = http_delete_auth(http, &format!("/api/chat-sessions/{gsid}"), &token);
@@ -538,16 +672,30 @@ fn attachments_upload_reference_download_and_cross_session_refusal() {
     let _serial = lock_chain();
     let (gw, token, _root) = boot_multi_user("attach");
     let http = gw.http_port;
-    let sid = default_pair(http, &token, "agent-attach-1")["session_id"].as_str().unwrap().to_string();
-    let sid2 = default_pair(http, &token, "agent-attach-2")["session_id"].as_str().unwrap().to_string();
+    let sid = default_pair(http, &token, "agent-attach-1")["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sid2 = default_pair(http, &token, "agent-attach-2")["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
     let (aid, _) = upload_file(http, &token, &sid, "pic.png", "image/png", &png);
 
     // Reference it in a user-facing message (the human write entry).
     let m = serde_json::json!({"body": "look", "to": "", "attachment_ids": [aid]});
-    let (code, body, _) = http_post_json_auth(http, &format!("/api/chat-sessions/{sid}/messages"), &serde_json::to_vec(&m).unwrap(), &token);
-    assert!((200..300).contains(&code), "message with attachment: {code} {body}");
+    let (code, body, _) = http_post_json_auth(
+        http,
+        &format!("/api/chat-sessions/{sid}/messages"),
+        &serde_json::to_vec(&m).unwrap(),
+        &token,
+    );
+    assert!(
+        (200..300).contains(&code),
+        "message with attachment: {code} {body}"
+    );
     let page = messages(http, &token, &sid);
     let row = page["messages"]
         .as_array()
@@ -555,19 +703,35 @@ fn attachments_upload_reference_download_and_cross_session_refusal() {
         .iter()
         .find(|r| r["body"].as_str() == Some("look"))
         .expect("row with attachment");
-    assert_eq!(row["attachments"][0]["id"].as_str(), Some(aid.as_str()), "server-resolved metadata: {row}");
+    assert_eq!(
+        row["attachments"][0]["id"].as_str(),
+        Some(aid.as_str()),
+        "server-resolved metadata: {row}"
+    );
     assert_eq!(row["attachments"][0]["mime"].as_str(), Some("image/png"));
 
     // Download round-trip.
-    let (code, _, bytes) = http_get_auth(http, &format!("/api/chat-sessions/{sid}/files/{aid}"), &token);
+    let (code, _, bytes) = http_get_auth(
+        http,
+        &format!("/api/chat-sessions/{sid}/files/{aid}"),
+        &token,
+    );
     assert_eq!(code, 200, "download");
     assert_eq!(bytes, png, "byte-exact blob round-trip");
 
     // Cross-session reference is refused (ids are scoped to the session).
     let (aid2, _) = upload_file(http, &token, &sid2, "other.png", "image/png", &png);
     let bad = serde_json::json!({"body": "steal", "to": "", "attachment_ids": [aid2]});
-    let (code, body, _) = http_post_json_auth(http, &format!("/api/chat-sessions/{sid}/messages"), &serde_json::to_vec(&bad).unwrap(), &token);
-    assert!((400..500).contains(&code), "foreign attachment id refused ({code}): {body}");
+    let (code, body, _) = http_post_json_auth(
+        http,
+        &format!("/api/chat-sessions/{sid}/messages"),
+        &serde_json::to_vec(&bad).unwrap(),
+        &token,
+    );
+    assert!(
+        (400..500).contains(&code),
+        "foreign attachment id refused ({code}): {body}"
+    );
 }
 
 /// ADR-122 §3: the chat attachment store's chunked path, driven the way the
@@ -599,7 +763,10 @@ fn chunked_chat_attachment_round_trip_through_the_gateway() {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
         h.update(&payload);
-        h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
+        h.finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     };
 
     let auth = [("Authorization", &format!("Bearer {token}") as &str)];
@@ -607,9 +774,13 @@ fn chunked_chat_attachment_round_trip_through_the_gateway() {
         http,
         "POST",
         &format!("/api/chat-sessions/{sid}/uploads"),
-        Some(serde_json::to_vec(&serde_json::json!({
-            "name": "big.pdf", "size": payload.len(), "sha256": sha,
-        })).unwrap().as_slice()),
+        Some(
+            serde_json::to_vec(&serde_json::json!({
+                "name": "big.pdf", "size": payload.len(), "sha256": sha,
+            }))
+            .unwrap()
+            .as_slice(),
+        ),
         "application/json",
         &auth,
     );
@@ -642,9 +813,17 @@ fn chunked_chat_attachment_round_trip_through_the_gateway() {
         "application/json",
         &auth,
     );
-    assert_eq!(code, 201, "complete creates the attachment: {}", body_str(&body));
+    assert_eq!(
+        code,
+        201,
+        "complete creates the attachment: {}",
+        body_str(&body)
+    );
     let landed = json_parse(&body_str(&body));
-    let aid = landed["id"].as_str().expect("landed attachment id").to_string();
+    let aid = landed["id"]
+        .as_str()
+        .expect("landed attachment id")
+        .to_string();
     assert_eq!(landed["size"].as_u64(), Some(payload.len() as u64));
 
     // The landed attachment is usable exactly like a multipart one: the
@@ -657,20 +836,38 @@ fn chunked_chat_attachment_round_trip_through_the_gateway() {
         &serde_json::to_vec(&m).unwrap(),
         &token,
     );
-    assert!((200..300).contains(&code), "message with chunked attachment: {code} {body}");
-    let (code, _, bytes) = http_get_auth(http, &format!("/api/chat-sessions/{sid}/files/{aid}"), &token);
+    assert!(
+        (200..300).contains(&code),
+        "message with chunked attachment: {code} {body}"
+    );
+    let (code, _, bytes) = http_get_auth(
+        http,
+        &format!("/api/chat-sessions/{sid}/files/{aid}"),
+        &token,
+    );
     assert_eq!(code, 200, "download of the chunked upload");
     assert_eq!(bytes, payload, "byte-exact chunked round trip");
 
     // D9: the single-request route is still the short path for small files,
     // and both kinds coexist in one session.
     let (small_id, _) = upload_file(http, &token, &sid, "small.txt", "text/plain", b"hello");
-    let (code, _, bytes) = http_get_auth(http, &format!("/api/chat-sessions/{sid}/files/{small_id}"), &token);
+    let (code, _, bytes) = http_get_auth(
+        http,
+        &format!("/api/chat-sessions/{sid}/files/{small_id}"),
+        &token,
+    );
     assert_eq!(code, 200);
     assert_eq!(bytes, b"hello".to_vec());
 }
 
-fn upload_file(port: u16, token: &str, sid: &str, name: &str, mime: &str, bytes: &[u8]) -> (String, serde_json::Value) {
+fn upload_file(
+    port: u16,
+    token: &str,
+    sid: &str,
+    name: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> (String, serde_json::Value) {
     let boundary = "----acoworkE2EBoundary";
     let mut body = Vec::new();
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
@@ -702,19 +899,42 @@ fn participant_sync_group_and_reinstall_history() {
     let up = user_service_port(&gw.home);
 
     // Reinstall: old pair session keeps its history and stays listed.
-    let old_sid = default_pair(http, &token, "agent-inst-old")["session_id"].as_str().unwrap().to_string();
+    let old_sid = default_pair(http, &token, "agent-inst-old")["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let m = serde_json::json!({"chat_session_id": old_sid, "from_user": root, "text": "before reinstall"});
-    http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&m).unwrap(), &token);
-    let new_sid = default_pair(http, &token, "agent-inst-new")["session_id"].as_str().unwrap().to_string();
+    http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&m).unwrap(),
+        &token,
+    );
+    let new_sid = default_pair(http, &token, "agent-inst-new")["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_ne!(old_sid, new_sid, "a new instance id resolves a new pair");
     let (code, body, _) = http_get_auth(http, &format!("/api/chat-sessions/{root}"), &token);
     assert_eq!(code, 200);
     let list = json_parse(&body);
-    let ids: Vec<&str> = list.as_array().unwrap().iter().filter_map(|s| s["session_id"].as_str()).collect();
-    assert!(ids.contains(&old_sid.as_str()) && ids.contains(&new_sid.as_str()), "both pairs listed: {body}");
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["session_id"].as_str())
+        .collect();
+    assert!(
+        ids.contains(&old_sid.as_str()) && ids.contains(&new_sid.as_str()),
+        "both pairs listed: {body}"
+    );
     let page = messages(http, &token, &old_sid);
     assert!(
-        page["messages"].as_array().unwrap().iter().any(|r| r["body"].as_str() == Some("before reinstall")),
+        page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["body"].as_str() == Some("before reinstall")),
         "old history readable after reinstall"
     );
 
@@ -722,32 +942,69 @@ fn participant_sync_group_and_reinstall_history() {
     // removed member's list loses the session.
     let sync = |participants: Vec<&str>| -> String {
         let b = serde_json::json!({"project_id": "proj-sync-1", "participants": participants, "title": "S"});
-        let (code, body, _) = http_post_json(up, "/internal/chat-sessions/group/sync", &serde_json::to_vec(&b).unwrap());
+        let (code, body, _) = http_post_json(
+            up,
+            "/internal/chat-sessions/group/sync",
+            &serde_json::to_vec(&b).unwrap(),
+        );
         assert!((200..300).contains(&code), "group sync: {code} {body}");
-        json_parse(&body)["session_id"].as_str().unwrap().to_string()
+        json_parse(&body)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
     };
     let gsid = sync(vec!["p-one", "p-two"]);
     assert_eq!(sync(vec!["p-one", "p-two"]), gsid, "sync is session-stable");
-    assert_eq!(sync(vec!["p-one"]), gsid, "convergence reuses the same session");
+    assert_eq!(
+        sync(vec!["p-one"]),
+        gsid,
+        "convergence reuses the same session"
+    );
     let listed = |pid: &str| -> bool {
         // The system list endpoint answers session ids, not full sessions.
-        let (code, body, _) = http_get_plain(up, &format!("/internal/chat-sessions?participant={pid}"));
+        let (code, body, _) =
+            http_get_plain(up, &format!("/internal/chat-sessions?participant={pid}"));
         assert_eq!(code, 200, "internal list: {code} {body}");
-        json_parse(&body).as_array().unwrap().iter().any(|s| s.as_str() == Some(gsid.as_str()))
+        json_parse(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s.as_str() == Some(gsid.as_str()))
     };
     assert!(listed("p-one"), "kept member still lists the group");
-    assert!(!listed("p-two"), "removed member no longer lists it (§8.3 revocation)");
+    assert!(
+        !listed("p-two"),
+        "removed member no longer lists it (§8.3 revocation)"
+    );
 
     // Single add/remove through the mediated endpoints, idempotently.
     let b = serde_json::json!({"id": "p-three", "identity": "human"});
-    let (code, _, _) = http_post_json(up, &format!("/internal/chat-sessions/{gsid}/participants"), &serde_json::to_vec(&b).unwrap());
+    let (code, _, _) = http_post_json(
+        up,
+        &format!("/internal/chat-sessions/{gsid}/participants"),
+        &serde_json::to_vec(&b).unwrap(),
+    );
     assert!((200..300).contains(&code), "add participant");
-    let (code, _, _) = http_post_json(up, &format!("/internal/chat-sessions/{gsid}/participants"), &serde_json::to_vec(&b).unwrap());
+    let (code, _, _) = http_post_json(
+        up,
+        &format!("/internal/chat-sessions/{gsid}/participants"),
+        &serde_json::to_vec(&b).unwrap(),
+    );
     assert!((200..300).contains(&code), "add is idempotent");
     assert!(listed("p-three"));
-    let (code, _, _) = http_request(up, "DELETE", &format!("/internal/chat-sessions/{gsid}/participants/p-three"), None, "", &[]);
+    let (code, _, _) = http_request(
+        up,
+        "DELETE",
+        &format!("/internal/chat-sessions/{gsid}/participants/p-three"),
+        None,
+        "",
+        &[],
+    );
     assert!((200..300).contains(&code), "remove participant");
-    assert!(!listed("p-three"), "removed from the list too (index maintained)");
+    assert!(
+        !listed("p-three"),
+        "removed from the list too (index maintained)"
+    );
 }
 
 /// §5.5.4 + ADR-106 D15: an answer naming a card that does not exist is NOT
@@ -760,11 +1017,19 @@ fn card_answer_for_unknown_card_falls_through_as_plain_turn() {
     let _serial = lock_chain();
     let (gw, token, root) = boot_multi_user("card");
     let http = gw.http_port;
-    let sid = default_pair(http, &token, "agent-card-1")["session_id"].as_str().unwrap().to_string();
+    let sid = default_pair(http, &token, "agent-card-1")["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let before = messages(http, &token, &sid)["total"].as_u64().unwrap_or(0);
 
     let m = serde_json::json!({"chat_session_id": sid, "from_user": root, "text": "yes do it", "in_reply_to": "no-such-card-id"});
-    let (code, body, _) = http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&m).unwrap(), &token);
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&m).unwrap(),
+        &token,
+    );
     assert_eq!(code, 200, "fall-through turn is accepted: {code} {body}");
     let v = json_parse(&body);
     assert!(
@@ -772,11 +1037,19 @@ fn card_answer_for_unknown_card_falls_through_as_plain_turn() {
         "explicit delivery status: {body}"
     );
     let page = messages(http, &token, &sid);
-    assert_eq!(page["total"].as_u64(), Some(before + 1), "the answer row is durable");
+    assert_eq!(
+        page["total"].as_u64(),
+        Some(before + 1),
+        "the answer row is durable"
+    );
     let row = page["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(row["body"].as_str(), Some("yes do it"));
     assert!(
-        row["meta"].get("in_reply_to").and_then(|v| v.as_str()).unwrap_or("").is_empty(),
+        row["meta"]
+            .get("in_reply_to")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .is_empty(),
         "an unresolvable coordinate is not recorded (ADR-106 D15): the turn is a plain origin row, not a thread under a card that is not in the log"
     );
 }
@@ -793,36 +1066,72 @@ fn group_mention_fans_out_with_explicit_per_target_status() {
 
     // The group session as PM's sync entry mints it (project lifecycle).
     let b = serde_json::json!({"project_id": "proj-mention-1", "participants": [root, "agent-mention-g"], "title": "M"});
-    let (code, body, _) = http_post_json(up, "/internal/chat-sessions/group/sync", &serde_json::to_vec(&b).unwrap());
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/group/sync",
+        &serde_json::to_vec(&b).unwrap(),
+    );
     assert!((200..300).contains(&code), "group sync: {code} {body}");
-    let gsid = json_parse(&body)["session_id"].as_str().unwrap().to_string();
+    let gsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // The row first (single write entry), then the fan-out.
     let m = serde_json::json!({"body": "@g take this", "to": ""});
-    let (code, body, _) = http_post_json_auth(http, &format!("/api/chat-sessions/{gsid}/messages"), &serde_json::to_vec(&m).unwrap(), &token);
-    assert!((200..300).contains(&code), "group user_message: {code} {body}");
+    let (code, body, _) = http_post_json_auth(
+        http,
+        &format!("/api/chat-sessions/{gsid}/messages"),
+        &serde_json::to_vec(&m).unwrap(),
+        &token,
+    );
+    assert!(
+        (200..300).contains(&code),
+        "group user_message: {code} {body}"
+    );
     let page = messages(http, &token, &gsid);
     assert_eq!(
-        page["messages"].as_array().unwrap().iter().filter(|r| r["kind"].as_str() == Some("user_message")).count(),
+        page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"].as_str() == Some("user_message"))
+            .count(),
         1
     );
 
     let fan = serde_json::json!({"chat_session_id": gsid, "from_user": root, "targets": ["agent-mention-g"], "text": "@g take this"});
-    let (code, body, _) = http_post_json_auth(http, "/api/intents/mentions", &serde_json::to_vec(&fan).unwrap(), &token);
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&fan).unwrap(),
+        &token,
+    );
     assert_eq!(code, 200, "mentions accepted: {code} {body}");
     let v = json_parse(&body);
-    let results = v["results"].as_array().unwrap_or_else(|| panic!("per-target results: {v}"));
+    let results = v["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("per-target results: {v}"));
     assert_eq!(results.len(), 1);
     assert_eq!(results[0]["target"].as_str(), Some("agent-mention-g"));
     assert!(
-        results[0]["status"] == serde_json::json!("failed") || results[0]["status"] == serde_json::json!("delivered"),
+        results[0]["status"] == serde_json::json!("failed")
+            || results[0]["status"] == serde_json::json!("delivered"),
         "explicit outcome, not silence: {results:?}"
     );
 
     // A non-participant may not fan out into someone else's group.
     let other = serde_json::json!({"chat_session_id": gsid, "from_user": "not-a-member", "targets": ["agent-mention-g"], "text": "x"});
-    let (code, _, _) = http_post_json_auth(http, "/api/intents/mentions", &serde_json::to_vec(&other).unwrap(), &token);
-    assert!((400..500).contains(&code), "non-member fan-out refused ({code})");
+    let (code, _, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&other).unwrap(),
+        &token,
+    );
+    assert!(
+        (400..500).contains(&code),
+        "non-member fan-out refused ({code})"
+    );
 }
 
 /// ADR-105: an un-addressed group message reaches the group's default
@@ -848,17 +1157,30 @@ fn unaddressed_group_message_reaches_the_default_responder() {
 
     let agent = "agent-responder-g";
     let b = serde_json::json!({"project_id": "proj-responder-1", "participants": [root, agent], "title": "R"});
-    let (code, body, _) = http_post_json(up, "/internal/chat-sessions/group/sync", &serde_json::to_vec(&b).unwrap());
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/group/sync",
+        &serde_json::to_vec(&b).unwrap(),
+    );
     assert!((200..300).contains(&code), "group sync: {code} {body}");
-    let gsid = json_parse(&body)["session_id"].as_str().unwrap().to_string();
+    let gsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Nobody addressed, nobody configured: archive-only, and the response says
     // exactly that (the caller can tell it apart from a failed fan-out).
-    let plain = |text: &str| {
-        serde_json::json!({"chat_session_id": gsid, "from_user": root, "targets": [], "text": text})
-    };
-    let (code, body, _) = http_post_json_auth(http, "/api/intents/mentions", &serde_json::to_vec(&plain("hello, anyone?")).unwrap(), &token);
-    assert_eq!(code, 200, "an un-addressed group message is accepted: {body}");
+    let plain = |text: &str| serde_json::json!({"chat_session_id": gsid, "from_user": root, "targets": [], "text": text});
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&plain("hello, anyone?")).unwrap(),
+        &token,
+    );
+    assert_eq!(
+        code, 200,
+        "an un-addressed group message is accepted: {body}"
+    );
     assert_eq!(json_parse(&body)["routed"].as_str(), Some("archived"));
     let page = messages(http, &token, &gsid);
     let rows = page["messages"].as_array().unwrap();
@@ -870,32 +1192,60 @@ fn unaddressed_group_message_reaches_the_default_responder() {
     // and bootstrap admin.
     let agent_uuid = "9f0d2a44-1111-4222-8333-44445555aef0";
     let b = serde_json::json!({"project_id": "proj-responder-2", "participants": [root, agent_uuid], "title": "R2"});
-    let (code, body, _) = http_post_json(up, "/internal/chat-sessions/group/sync", &serde_json::to_vec(&b).unwrap());
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/group/sync",
+        &serde_json::to_vec(&b).unwrap(),
+    );
     assert!((200..300).contains(&code), "group sync: {code} {body}");
-    let gsid2 = json_parse(&body)["session_id"].as_str().unwrap().to_string();
+    let gsid2 = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let uri = format!("/api/chat-sessions/{gsid2}/responder");
     let set = serde_json::json!({"responder": agent_uuid});
-    let (code, body, _) = http_post_json_auth(http, &uri, &serde_json::to_vec(&set).unwrap(), &token);
+    let (code, body, _) =
+        http_post_json_auth(http, &uri, &serde_json::to_vec(&set).unwrap(), &token);
     assert_eq!(code, 405, "the role is a PUT, not a POST: {body}");
-    let (code, body, _) = http_put_json_auth(http, &uri, &serde_json::to_vec(&set).unwrap(), &token);
-    assert!((200..300).contains(&code), "owner sets the responder: {code} {body}");
+    let (code, body, _) =
+        http_put_json_auth(http, &uri, &serde_json::to_vec(&set).unwrap(), &token);
+    assert!(
+        (200..300).contains(&code),
+        "owner sets the responder: {code} {body}"
+    );
     assert_eq!(json_parse(&body)["responder"].as_str(), Some(agent_uuid));
 
     // The delivery itself: the agent is not installed, so the outcome is a
     // loud per-target failure PLUS a durable receipt — never silence.
     let m = serde_json::json!({"chat_session_id": gsid2, "from_user": root, "targets": [], "text": "and then?"});
-    let (code, body, _) = http_post_json_auth(http, "/api/intents/mentions", &serde_json::to_vec(&m).unwrap(), &token);
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&m).unwrap(),
+        &token,
+    );
     assert_eq!(code, 200, "auto-routed send is accepted: {code} {body}");
     let v = json_parse(&body);
     assert_eq!(v["routed"].as_str(), Some("responder"));
-    assert_eq!(v["results"][0]["status"].as_str(), Some("failed"), "uninstalled agent is loud: {body}");
+    assert_eq!(
+        v["results"][0]["status"].as_str(),
+        Some("failed"),
+        "uninstalled agent is loud: {body}"
+    );
     let page = messages(http, &token, &gsid2);
     let rows = page["messages"].as_array().unwrap();
     // The failure is news, not history (ADR-105 D5, revision 2026-11-06): no
     // receipt row is appended, so nothing has to be retracted later.
     assert_eq!(rows.len(), 1, "one human row, no durable receipt: {rows:?}");
-    let human = rows.iter().find(|r| r["kind"].as_str() == Some("user_message")).expect("human row");
-    assert_eq!(human["meta"]["mentions"].as_array().unwrap().len(), 0, "the human named nobody");
+    let human = rows
+        .iter()
+        .find(|r| r["kind"].as_str() == Some("user_message"))
+        .expect("human row");
+    assert_eq!(
+        human["meta"]["mentions"].as_array().unwrap().len(),
+        0,
+        "the human named nobody"
+    );
     assert_eq!(
         human["meta"]["auto_routed_to"].as_str(),
         Some(agent_uuid),
@@ -903,7 +1253,11 @@ fn unaddressed_group_message_reaches_the_default_responder() {
     );
     // …it is served live on the row it owed instead, and it names who missed it.
     let alert = &human["delivery"]["alert"];
-    assert_eq!(alert["target"].as_str(), Some(agent_uuid), "the alert names the target: {human:?}");
+    assert_eq!(
+        alert["target"].as_str(),
+        Some(agent_uuid),
+        "the alert names the target: {human:?}"
+    );
     assert_eq!(alert["error_code"].as_str(), Some("target_not_installed"));
     assert!(
         alert["expires_in"].as_i64().unwrap_or(0) > 0,
@@ -913,11 +1267,17 @@ fn unaddressed_group_message_reaches_the_default_responder() {
     // Clearing the role goes back to archive-only (a group of humans must be
     // able to stop the agent from answering).
     let clear = serde_json::json!({"responder": null});
-    let (code, body, _) = http_put_json_auth(http, &uri, &serde_json::to_vec(&clear).unwrap(), &token);
+    let (code, body, _) =
+        http_put_json_auth(http, &uri, &serde_json::to_vec(&clear).unwrap(), &token);
     assert!((200..300).contains(&code), "clear: {code} {body}");
     assert_eq!(json_parse(&body)["responder"], serde_json::Value::Null);
     let m = serde_json::json!({"chat_session_id": gsid2, "from_user": root, "targets": [], "text": "just us now"});
-    let (code, body, _) = http_post_json_auth(http, "/api/intents/mentions", &serde_json::to_vec(&m).unwrap(), &token);
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&m).unwrap(),
+        &token,
+    );
     assert_eq!(code, 200);
     assert_eq!(json_parse(&body)["routed"].as_str(), Some("archived"));
 }
@@ -934,20 +1294,43 @@ fn chat_message_in_group_addresses_reference_rows_only() {
     let up = user_service_port(&gw.home);
 
     let b = serde_json::json!({"project_id": "proj-chatmsg-1", "participants": [root, "agent-groupmsg"], "title": "G"});
-    let (code, body, _) = http_post_json(up, "/internal/chat-sessions/group/sync", &serde_json::to_vec(&b).unwrap());
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/group/sync",
+        &serde_json::to_vec(&b).unwrap(),
+    );
     assert!((200..300).contains(&code), "group sync: {code} {body}");
-    let gsid = json_parse(&body)["session_id"].as_str().unwrap().to_string();
+    let gsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // A plain group message does not go through the chat-message channel.
     let m = serde_json::json!({"chat_session_id": gsid, "from_user": root, "text": "hello group"});
-    let (code, body, _) = http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&m).unwrap(), &token);
-    assert_eq!(code, 400, "plain group message refused on chat-message: {body}");
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&m).unwrap(),
+        &token,
+    );
+    assert_eq!(
+        code, 400,
+        "plain group message refused on chat-message: {body}"
+    );
 
     // A reply naming a row that is not a reference row is refused too (there
     // is no derivable delivery target).
     let a = serde_json::json!({"chat_session_id": gsid, "from_user": root, "text": "answer", "in_reply_to": "no-such-message"});
-    let (code, body, _) = http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&a).unwrap(), &token);
-    assert_eq!(code, 400, "group reply must name an execution_round block: {body}");
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&a).unwrap(),
+        &token,
+    );
+    assert_eq!(
+        code, 400,
+        "group reply must name an execution_round block: {body}"
+    );
 }
 
 /// Design 27 §5.4.3 form ②: A–B intents share ONE agent-agent channel —
@@ -965,13 +1348,23 @@ fn agent_agent_pair_is_one_shared_channel_for_both_sides() {
     let b = "22222222-2222-4222-8222-222222222222";
     let pair = |x: &str, y: &str| -> String {
         let body = serde_json::json!({"a": x, "b": y, "kind": "agent_agent"});
-        let (code, resp, _) = http_post_json(up, "/internal/chat-sessions/pair", &serde_json::to_vec(&body).unwrap());
+        let (code, resp, _) = http_post_json(
+            up,
+            "/internal/chat-sessions/pair",
+            &serde_json::to_vec(&body).unwrap(),
+        );
         assert!((200..300).contains(&code), "pair {x}×{y}: {code} {resp}");
-        json_parse(&resp)["session_id"].as_str().unwrap().to_string()
+        json_parse(&resp)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
     };
     let sid_ab = pair(a, b);
     let sid_ba = pair(b, a);
-    assert_eq!(sid_ab, sid_ba, "A×B and B×A resolve to one shared session (§5.4.3)");
+    assert_eq!(
+        sid_ab, sid_ba,
+        "A×B and B×A resolve to one shared session (§5.4.3)"
+    );
 
     // ADR-106 D15: a row may only name a coordinate that resolves to a row
     // already in this log. An agent opens the thread with an *assignment*
@@ -981,20 +1374,37 @@ fn agent_agent_pair_is_one_shared_channel_for_both_sides() {
         "session_id": sid_ab,
         "message": {"ts": 0, "from": a, "kind": "agent_message", "body": "from A (opening)", "meta": {"message_id": "aa-row-0", "task_id": "aa-task-0"}}
     });
-    let (code, body, _) = http_post_json(up, "/internal/chat-sessions/messages", &serde_json::to_vec(&origin).unwrap());
-    assert!((200..300).contains(&code), "A writes the origin row: {code} {body}");
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/messages",
+        &serde_json::to_vec(&origin).unwrap(),
+    );
+    assert!(
+        (200..300).contains(&code),
+        "A writes the origin row: {code} {body}"
+    );
 
     let append = serde_json::json!({
         "session_id": sid_ab,
         "message": {"ts": 0, "from": a, "kind": "agent_message", "body": "from A", "meta": {"message_id": "aa-row-1", "in_reply_to": "aa-row-0"}}
     });
-    let (code, body, _) = http_post_json(up, "/internal/chat-sessions/messages", &serde_json::to_vec(&append).unwrap());
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/messages",
+        &serde_json::to_vec(&append).unwrap(),
+    );
     assert!((200..300).contains(&code), "A writes: {code} {body}");
 
     let listed = |pid: &str| -> Vec<String> {
-        let (code, body, _) = http_get_plain(up, &format!("/internal/chat-sessions?participant={pid}"));
+        let (code, body, _) =
+            http_get_plain(up, &format!("/internal/chat-sessions?participant={pid}"));
         assert_eq!(code, 200, "list {pid}: {code} {body}");
-        json_parse(&body).as_array().unwrap().iter().filter_map(|s| s.as_str().map(str::to_string)).collect()
+        json_parse(&body)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s.as_str().map(str::to_string))
+            .collect()
     };
     assert!(listed(a).contains(&sid_ab), "A lists the channel");
     assert!(listed(b).contains(&sid_ab), "B lists the same channel");
@@ -1012,8 +1422,15 @@ fn agent_agent_pair_is_one_shared_channel_for_both_sides() {
         "session_id": sid_ab,
         "message": {"ts": 0, "from": "99999999-9999-4999-8999-999999999999", "kind": "agent_message", "body": "x", "meta": {"message_id": "aa-row-2", "in_reply_to": "aa-row-1"}}
     });
-    let (code, _, _) = http_post_json(up, "/internal/chat-sessions/messages", &serde_json::to_vec(&forged).unwrap());
-    assert!((400..500).contains(&code), "non-participant write refused ({code})");
+    let (code, _, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/messages",
+        &serde_json::to_vec(&forged).unwrap(),
+    );
+    assert!(
+        (400..500).contains(&code),
+        "non-participant write refused ({code})"
+    );
 }
 
 /// Boot a fresh install: the user service config has no `bootstrap_admin`,
@@ -1105,7 +1522,11 @@ fn fresh_install_gates_chat_until_first_admin_setup() {
         if code != 503 {
             break;
         }
-        assert!(Instant::now() < deadline, "user service never came up; stderr:/n{}", gw.stderr());
+        assert!(
+            Instant::now() < deadline,
+            "user service never came up; stderr:/n{}",
+            gw.stderr()
+        );
         sleep(Duration::from_millis(100));
     }
 
@@ -1130,20 +1551,41 @@ fn fresh_install_gates_chat_until_first_admin_setup() {
 
     // Before setup the restricted-mode gate fires ahead of the auth gate:
     // answering 401 would send the Desktop into a login form it cannot use.
-    let msg = serde_json::json!({"chat_session_id": "whatever", "from_user": "human", "text": "hi"});
-    let (code, body, _) = http_post_json(http, "/api/intents/chat-message", &serde_json::to_vec(&msg).unwrap());
+    let msg =
+        serde_json::json!({"chat_session_id": "whatever", "from_user": "human", "text": "hi"});
+    let (code, body, _) = http_post_json(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&msg).unwrap(),
+    );
     assert_eq!(code, 403, "chat-message before setup; body:/n{body}");
-    assert!(body.contains("setup_required"), "the 403 must name the reason; body:/n{body}");
-    assert!(body.contains("account_state"), "the 403 must publish the state; body:/n{body}");
+    assert!(
+        body.contains("setup_required"),
+        "the 403 must name the reason; body:/n{body}"
+    );
+    assert!(
+        body.contains("account_state"),
+        "the 403 must publish the state; body:/n{body}"
+    );
 
     let mention = serde_json::json!({"chat_session_id": "whatever", "from_user": "human", "text": "hi", "targets": ["a"]});
-    let (code, body, _) = http_post_json(http, "/api/intents/mentions", &serde_json::to_vec(&mention).unwrap());
+    let (code, body, _) = http_post_json(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&mention).unwrap(),
+    );
     assert_eq!(code, 403, "mentions before setup; body:/n{body}");
-    assert!(body.contains("setup_required"), "the 403 must name the reason; body:/n{body}");
+    assert!(
+        body.contains("setup_required"),
+        "the 403 must name the reason; body:/n{body}"
+    );
 
     let (code, body, _) = http_get_plain(http, "/api/chat-sessions/human");
     assert_eq!(code, 403, "session list before setup; body:/n{body}");
-    assert!(body.contains("setup_required"), "the read surface is gated too; body:/n{body}");
+    assert!(
+        body.contains("setup_required"),
+        "the read surface is gated too; body:/n{body}"
+    );
 
     // The Desktop on the Gateway host activates the seeded admin in place
     // and gets a token pair back. Retry 503: /api/status may already report
@@ -1158,7 +1600,11 @@ fn fresh_install_gates_chat_until_first_admin_setup() {
         if code != 503 {
             break (code, body);
         }
-        assert!(Instant::now() < deadline, "setup stayed 503; stderr:/n{}", gw.stderr());
+        assert!(
+            Instant::now() < deadline,
+            "setup stayed 503; stderr:/n{}",
+            gw.stderr()
+        );
         sleep(Duration::from_millis(100));
     };
     assert_eq!(code, 200, "loopback setup; body:/n{body}");
@@ -1185,11 +1631,25 @@ fn fresh_install_gates_chat_until_first_admin_setup() {
     // Now the normal identity gate applies: token-derived identity is
     // required at every chat write entry, before any body validation or
     // user-service call (so even a well-formed request is refused).
-    let (code, body, _) = http_post_json(http, "/api/intents/chat-message", &serde_json::to_vec(&msg).unwrap());
-    assert_eq!(code, 401, "chat-message without identity after setup; body:/n{body}");
+    let (code, body, _) = http_post_json(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&msg).unwrap(),
+    );
+    assert_eq!(
+        code, 401,
+        "chat-message without identity after setup; body:/n{body}"
+    );
 
-    let (code, body, _) = http_post_json(http, "/api/intents/mentions", &serde_json::to_vec(&mention).unwrap());
-    assert_eq!(code, 401, "mentions without identity after setup; body:/n{body}");
+    let (code, body, _) = http_post_json(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&mention).unwrap(),
+    );
+    assert_eq!(
+        code, 401,
+        "mentions without identity after setup; body:/n{body}"
+    );
 
     // The chat-session surface is mounted unconditionally once the account
     // system is ready: a clean 2xx/4xx, never 403/401/5xx.
@@ -1199,7 +1659,11 @@ fn fresh_install_gates_chat_until_first_admin_setup() {
         if code != 503 {
             break (code, body);
         }
-        assert!(Instant::now() < deadline, "session list stayed 503; stderr:/n{}", gw.stderr());
+        assert!(
+            Instant::now() < deadline,
+            "session list stayed 503; stderr:/n{}",
+            gw.stderr()
+        );
         sleep(Duration::from_millis(100));
     };
     assert!(
@@ -1242,8 +1706,9 @@ async fn human_to_human_legacy_routes_run_on_the_new_store() {
         .expect("user_id")
         .to_string();
 
-    let body = serde_json::to_vec(&serde_json::json!({"username": "pal", "password": "palpass123"}))
-        .unwrap();
+    let body =
+        serde_json::to_vec(&serde_json::json!({"username": "pal", "password": "palpass123"}))
+            .unwrap();
     let (code, body, _) = http_post_json(port, "/api/auth/login", &body);
     assert_eq!(code, 200, "pal login; body:\n{body}");
     let pal_token = json_parse(&body)["access_token"]
@@ -1347,7 +1812,11 @@ async fn human_to_human_legacy_routes_run_on_the_new_store() {
         .iter()
         .find(|c| c["chat_id"].as_str() == Some(&chat_id))
         .expect("root sees the pair");
-    assert_eq!(root_chat["unread_count"].as_u64(), Some(0), "cleared:\n{body}");
+    assert_eq!(
+        root_chat["unread_count"].as_u64(),
+        Some(0),
+        "cleared:\n{body}"
+    );
 
     // A third account is not in the pair: the same hidden 404 the new store
     // enforces everywhere — the old surface answered 403 here, and the
@@ -1362,8 +1831,9 @@ async fn human_to_human_legacy_routes_run_on_the_new_store() {
         .as_str()
         .expect("user_id")
         .to_string();
-    let body = serde_json::to_vec(&serde_json::json!({"username": "spy", "password": "spypass123"}))
-        .unwrap();
+    let body =
+        serde_json::to_vec(&serde_json::json!({"username": "spy", "password": "spypass123"}))
+            .unwrap();
     let (code, body, _) = http_post_json(port, "/api/auth/login", &body);
     assert_eq!(code, 200, "spy login; body:\n{body}");
     let spy_token = json_parse(&body)["access_token"]
@@ -1404,8 +1874,12 @@ fn a_chat_send_with_workspace_references_lands_display_only_labels() {
             { "type": "file_upload", "documentId": "doc-notes", "filename": "notes.md", "format": "md", "sizeBytes": 12 },
         ],
     });
-    let (code, body, _) =
-        http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&m).unwrap(), &token);
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&m).unwrap(),
+        &token,
+    );
     assert_eq!(code, 200, "send accepted; body:\n{body}");
 
     let page = messages(http, &token, &sid);
@@ -1426,10 +1900,22 @@ fn a_chat_send_with_workspace_references_lands_display_only_labels() {
     // path in `absPath` so the desktop can open the file when the chip is
     // clicked (ADR-100 D12 Rev. 2026-11); the upload arm keeps neither a path
     // nor a blob id, because those bytes belong to one run (ADR-009 §5).
-    let labels = row["meta"]["exec_attachments"].as_array().cloned().unwrap_or_default();
-    let names: Vec<&str> = labels.iter().filter_map(|v| v["filename"].as_str()).collect();
-    assert!(names.contains(&"src/main.rs"), "workspace arm keeps its display name: {names:?}");
-    assert!(names.contains(&"notes.md"), "upload arm keeps its filename: {names:?}");
+    let labels = row["meta"]["exec_attachments"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let names: Vec<&str> = labels
+        .iter()
+        .filter_map(|v| v["filename"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"src/main.rs"),
+        "workspace arm keeps its display name: {names:?}"
+    );
+    assert!(
+        names.contains(&"notes.md"),
+        "upload arm keeps its filename: {names:?}"
+    );
     let workspace = labels
         .iter()
         .find(|v| v["filename"].as_str() == Some("src/main.rs"))
@@ -1443,7 +1929,10 @@ fn a_chat_send_with_workspace_references_lands_display_only_labels() {
         .iter()
         .find(|v| v["filename"].as_str() == Some("notes.md"))
         .expect("the upload arm files a label");
-    assert!(upload.get("absPath").is_none(), "an upload arm carries no path: {upload}");
+    assert!(
+        upload.get("absPath").is_none(),
+        "an upload arm carries no path: {upload}"
+    );
     assert!(!upload.to_string().contains("documentId"), "{upload}");
 
     // Handing the agent a file with no message is a legitimate send: a label is
@@ -1455,9 +1944,16 @@ fn a_chat_send_with_workspace_references_lands_display_only_labels() {
         "message_id": "msg-pin-2",
         "attached_items": [{ "type": "file_upload", "documentId": "doc-diff", "filename": "diff.md", "format": "md", "sizeBytes": 9 }],
     });
-    let (code, body, _) =
-        http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&only).unwrap(), &token);
-    assert_eq!(code, 200, "an attachment-only send is a turn: {code} {body}");
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&only).unwrap(),
+        &token,
+    );
+    assert_eq!(
+        code, 200,
+        "an attachment-only send is a turn: {code} {body}"
+    );
 }
 
 /// A group message names no agent and answers no card, so there is no target
@@ -1470,15 +1966,31 @@ fn a_bare_group_send_is_refused_and_writes_no_row() {
     let http = gw.http_port;
     let up = user_service_port(&gw.home);
 
-    let b = serde_json::json!({"project_id": "proj-pingroup-1", "participants": [root, "agent-pin-g"]});
-    let (code, body, _) = http_post_json(up, "/internal/chat-sessions/group/sync", &serde_json::to_vec(&b).unwrap());
+    let b =
+        serde_json::json!({"project_id": "proj-pingroup-1", "participants": [root, "agent-pin-g"]});
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/group/sync",
+        &serde_json::to_vec(&b).unwrap(),
+    );
     assert!((200..300).contains(&code), "group sync: {code} {body}");
-    let gsid = json_parse(&body)["session_id"].as_str().unwrap().to_string();
+    let gsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
-    let plain = serde_json::json!({"chat_session_id": gsid, "from_user": root, "text": "hello group"});
-    let (code, body, _) =
-        http_post_json_auth(http, "/api/intents/chat-message", &serde_json::to_vec(&plain).unwrap(), &token);
-    assert_eq!(code, 400, "a group send without a card target needs a card: {code} {body}");
+    let plain =
+        serde_json::json!({"chat_session_id": gsid, "from_user": root, "text": "hello group"});
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&plain).unwrap(),
+        &token,
+    );
+    assert_eq!(
+        code, 400,
+        "a group send without a card target needs a card: {code} {body}"
+    );
     let after = messages(http, &token, &gsid);
     assert_eq!(
         after["messages"]
@@ -1528,7 +2040,10 @@ fn a_send_with_nothing_to_deliver_is_a_readable_400() {
         "attached_items": [{ "type": "attached_file", "name": "src/main.rs", "absPath": "E:/work/demo/src/main.rs" }],
     });
     let (code, body) = post(&unpin);
-    assert_eq!(code, 200, "an attachment-only send is a turn: {code} {body}");
+    assert_eq!(
+        code, 200,
+        "an attachment-only send is a turn: {code} {body}"
+    );
     let row = messages(http, &token, &sid)["messages"]
         .as_array()
         .cloned()
@@ -1539,7 +2054,10 @@ fn a_send_with_nothing_to_deliver_is_a_readable_400() {
         .expect("an unpinned attachment-only send files its head row")
         .clone();
     let raw = serde_json::to_string(&row["meta"]["exec_attachments"]).unwrap();
-    assert!(raw.contains("src/main.rs"), "the routed row keeps the display name: {raw}");
+    assert!(
+        raw.contains("src/main.rs"),
+        "the routed row keeps the display name: {raw}"
+    );
     assert!(
         raw.contains("\"absPath\":\"E:/work/demo/src/main.rs\""),
         "the workspace arm keeps what the chip's click opens: {raw}"
@@ -1553,7 +2071,10 @@ fn a_send_with_nothing_to_deliver_is_a_readable_400() {
         "attached_items": [{ "type": "upload", "filename": "notes.md" }],
     });
     let (code, body) = post(&bogus);
-    assert_eq!(code, 400, "an unreadable attached_item is a 400: {code} {body}");
+    assert_eq!(
+        code, 400,
+        "an unreadable attached_item is a 400: {code} {body}"
+    );
     let after = messages(http, &token, &sid);
     assert_eq!(
         after["messages"]
@@ -1574,5 +2095,8 @@ fn a_send_with_nothing_to_deliver_is_a_readable_400() {
         "attached_items": [{ "type": "file_upload", "documentId": "d", "filename": "", "format": "md", "sizeBytes": 1 }],
     });
     let (code, body) = post(&nameless);
-    assert_eq!(code, 400, "a label-less, text-less send is not content: {code} {body}");
+    assert_eq!(
+        code, 400,
+        "a label-less, text-less send is not content: {code} {body}"
+    );
 }
