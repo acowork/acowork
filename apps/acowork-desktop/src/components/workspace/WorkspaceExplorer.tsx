@@ -1069,7 +1069,12 @@ export function WorkspaceExplorer() {
                 browse-source control inside that purpose.
                 Shared `CapsuleSegmented`: one capsule track, the current
                 source raised inside it (`lib/ui-styles.ts`). */}
-            <div className="flex shrink-0 justify-center px-1.5 pt-1.5">
+            {/* `@container`: the pane can be dragged down to `MIN_RIGHT_WIDTH`
+                (200px) while the three pills need ~300px, and an unshrinking,
+                non-scrolling track overflows both ways and gets clipped by the
+                pane. Below 320px the labels drop and the icons (plus the review
+                dot) carry the strip; `title` is the fallback for a bare glyph. */}
+            <div className="flex shrink-0 justify-center px-1.5 pt-1.5 @container">
                 <CapsuleSegmented
                     items={[
                         { id: "workspace" as const, label: t("workspace.explorer.sourceWorkspace"), Icon: FolderOpen },
@@ -1077,9 +1082,10 @@ export function WorkspaceExplorer() {
                         { id: "tasks" as const, label: t("rightPanel.tasks"), Icon: ListChecks },
                     ].map(({ id, label, Icon }) => ({
                         key: id,
+                        title: label,
                         label: (
                             <span className="inline-flex min-w-0 items-center gap-1">
-                                <span className="truncate">{label}</span>
+                                <span className="hidden truncate @min-[320px]:inline-block">{label}</span>
                                 {id === "tasks" && !isTasksSource && pendingReview > 0 && (
                                     <span
                                         aria-hidden
