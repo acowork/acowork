@@ -539,6 +539,9 @@ export function FileTree({
     //    Changing the row's font-size in globals.css therefore means
     //    changing TREE_ROW_FONT_RATIO here.
     const scrollRef = useRef<HTMLDivElement | null>(null);
+    // Top-edge shadow: the tree's rows slide under the search block above it,
+    // and that seam is where the shadow belongs (see the render below).
+    const [scrolled, setScrolled] = useState(false);
     const fontSize = useSettingsStore((s) => s.fontSize);
     const rowHeight = useMemo(
         () => fontSize * 16 * TREE_ROW_FONT_RATIO * TREE_ROW_LINE_MULTIPLIER,
@@ -639,95 +642,107 @@ export function FileTree({
     }
 
     return (
-        <OverlayScrollbar
-            viewportRef={scrollRef}
-            dataTabScroll
-            /* Long paths overflow the panel on the x-axis (`width: fit-content`
-             * content wrapper) — the overlay x-thumb is the visible affordance,
-             * since the native horizontal scrollbar cannot be re-enabled on just
-             * that axis (Chrome 121+ ignores `::-webkit-scrollbar` while
-             * `scrollbar-width`/`scrollbar-color` are set; globals.css). */
-            showXThumb
-            className="file-tree-scroller flex-1 min-h-0 overflow-x-auto"
-            containerClassName="flex-1"
-            /* Right-click on the empty area (padding / below-the-last-row
-             * space) opens the workspace-root menu. */
-            onContextMenu={handleScrollerContextMenu}
-        >
-            <div
-                style={{
-                    height: `${virtualizer.getTotalSize()}px`,
-                    width: "fit-content",
-                    minWidth: "100%",
-                    position: "relative",
-                }}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+            <OverlayScrollbar
+                viewportRef={scrollRef}
+                dataTabScroll
+                /* Long paths overflow the panel on the x-axis (`width: fit-content`
+                 * content wrapper) — the overlay x-thumb is the visible affordance,
+                 * since the native horizontal scrollbar cannot be re-enabled on just
+                 * that axis (Chrome 121+ ignores `::-webkit-scrollbar` while
+                 * `scrollbar-width`/`scrollbar-color` are set; globals.css). */
+                showXThumb
+                className="file-tree-scroller flex-1 min-h-0 overflow-x-auto"
+                containerClassName="flex-1"
+                onViewportScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
+                /* Right-click on the empty area (padding / below-the-last-row
+                 * space) opens the workspace-root menu. */
+                onContextMenu={handleScrollerContextMenu}
             >
-                {virtualizer.getVirtualItems().map((virtualRow) => {
-                    const node = flatNodes[virtualRow.index];
-                    const nodeIsLoading = isLoading(treeNodes[treeKey(agentId, workspaceId, node.relPath)]);
+                <div
+                    style={{
+                        height: `${virtualizer.getTotalSize()}px`,
+                        width: "fit-content",
+                        minWidth: "100%",
+                        position: "relative",
+                    }}
+                >
+                    {virtualizer.getVirtualItems().map((virtualRow) => {
+                        const node = flatNodes[virtualRow.index];
+                        const nodeIsLoading = isLoading(treeNodes[treeKey(agentId, workspaceId, node.relPath)]);
 
-                    // FileTreeNode IS the virtualizer slot (one div owns
-                    // both the slot geometry and the row semantics —
-                    // see the comment above the virtualizer setup).
-                    return (
-                        <FileTreeNode
-                            key={node.relPath}
-                            entry={node.entry}
-                            depth={node.depth}
-                            agentId={agentId}
-                            workspaceId={workspaceId}
-                            relPath={node.relPath}
-                            absPath={workspaceRoot ? `${workspaceRoot}/${node.relPath}` : node.relPath}
-                            isExpanded={expandedPaths.has(node.relPath)}
-                            isLoading={nodeIsLoading}
-                            isSelected={selectedPath === node.relPath}
-                            hasOpenDescendant={openFileDirSet.has(node.relPath)}
-                            onToggle={handleToggle}
-                            onSelect={handleSelect}
-                            onDoubleClick={onFileDoubleClick}
-                            onContextNewItem={onContextNewItem}
-                            onDelete={onDelete}
-                            onCopy={onCopy}
-                            onPaste={onPaste}
-                            onRename={onRename}
-                            onReveal={onReveal}
-                            onAddToDocLibrary={handleAddToDocLibrary}
-                            renameTarget={renameTarget}
-                            renameInitialValue={renameInitialValue}
-                            onCancelRename={onCancelRename}
-                            onRequestRename={onRequestRename}
-                            draggingRelPath={draggingRelPath}
-                            dropTarget={dropTarget}
-                            onPointerDownTreeEntry={onPointerDownTreeEntry}
-                            slotSize={virtualRow.size}
-                            slotStart={virtualRow.start}
-                            slotIndex={virtualRow.index}
-                        />
-                    );
-                })}
-            </div>
+                        // FileTreeNode IS the virtualizer slot (one div owns
+                        // both the slot geometry and the row semantics —
+                        // see the comment above the virtualizer setup).
+                        return (
+                            <FileTreeNode
+                                key={node.relPath}
+                                entry={node.entry}
+                                depth={node.depth}
+                                agentId={agentId}
+                                workspaceId={workspaceId}
+                                relPath={node.relPath}
+                                absPath={workspaceRoot ? `${workspaceRoot}/${node.relPath}` : node.relPath}
+                                isExpanded={expandedPaths.has(node.relPath)}
+                                isLoading={nodeIsLoading}
+                                isSelected={selectedPath === node.relPath}
+                                hasOpenDescendant={openFileDirSet.has(node.relPath)}
+                                onToggle={handleToggle}
+                                onSelect={handleSelect}
+                                onDoubleClick={onFileDoubleClick}
+                                onContextNewItem={onContextNewItem}
+                                onDelete={onDelete}
+                                onCopy={onCopy}
+                                onPaste={onPaste}
+                                onRename={onRename}
+                                onReveal={onReveal}
+                                onAddToDocLibrary={handleAddToDocLibrary}
+                                renameTarget={renameTarget}
+                                renameInitialValue={renameInitialValue}
+                                onCancelRename={onCancelRename}
+                                onRequestRename={onRequestRename}
+                                draggingRelPath={draggingRelPath}
+                                dropTarget={dropTarget}
+                                onPointerDownTreeEntry={onPointerDownTreeEntry}
+                                slotSize={virtualRow.size}
+                                slotStart={virtualRow.start}
+                                slotIndex={virtualRow.index}
+                            />
+                        );
+                    })}
+                </div>
 
-            {/* Workspace-root context menu — same renderer as the per-row
-                menu (ContextMenu) so we get portal-to-body + outside-click +
-                Escape behaviour for free. Renders nothing when closed. */}
-            <ContextMenu
-                isOpen={ctxMenu.isOpen}
-                menuProps={ctxMenu.menuProps}
-                items={rootCtxMenuItems}
-                payload={undefined}
-                selectionAtOpen={ctxMenu.selectionAtOpen}
-                onClose={ctxMenu.close}
-            />
-
-            {/* 「添加到文档库」目标选择：对话框挂在树（而不是行）上，因为行是
-                虚拟化槽位，滚出视口就被卸载，对话框会跟着消失。 */}
-            {docTarget ? (
-                <DocImportTargetDialog
-                    fileName={docTarget.name}
-                    onCancel={() => setDocTarget(null)}
-                    onConfirm={(dirId) => void handleConfirmDocImport(dirId)}
+                {/* Workspace-root context menu — same renderer as the per-row
+                    menu (ContextMenu) so we get portal-to-body + outside-click +
+                    Escape behaviour for free. Renders nothing when closed. */}
+                <ContextMenu
+                    isOpen={ctxMenu.isOpen}
+                    menuProps={ctxMenu.menuProps}
+                    items={rootCtxMenuItems}
+                    payload={undefined}
+                    selectionAtOpen={ctxMenu.selectionAtOpen}
+                    onClose={ctxMenu.close}
                 />
-            ) : null}
-        </OverlayScrollbar>
+
+                {/* 「添加到文档库」目标选择：对话框挂在树（而不是行）上，因为行是
+                    虚拟化槽位，滚出视口就被卸载，对话框会跟着消失。 */}
+                {docTarget ? (
+                    <DocImportTargetDialog
+                        fileName={docTarget.name}
+                        onCancel={() => setDocTarget(null)}
+                        onConfirm={(dirId) => void handleConfirmDocImport(dirId)}
+                    />
+                ) : null}
+            </OverlayScrollbar>
+
+            {/* The tree is its own scroll root, so its top edge — the seam under
+                the search block — is where the scroll shadow belongs. */}
+            {scrolled && (
+                <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0 z-10 h-2 bg-linear-to-b from-black/3 to-transparent dark:from-black/40"
+                />
+            )}
+        </div>
     );
 }
