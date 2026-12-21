@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   applyGatewayUpdate: vi.fn(),
   applyNodeUpdate: vi.fn(),
+  waitForApplyJob: vi.fn(),
   fetchUpdates: vi.fn(),
   stopLocalGateway: vi.fn(),
   startLocalGateway: vi.fn(),
@@ -23,6 +24,7 @@ const h = vi.hoisted(() => ({
 vi.mock("../lib/updatesApi", () => ({
   applyGatewayUpdate: h.applyGatewayUpdate,
   applyNodeUpdate: h.applyNodeUpdate,
+  waitForApplyJob: h.waitForApplyJob,
   fetchUpdates: h.fetchUpdates,
   checkDesktopUpdate: async () => null,
   desktopVersion: async () => "0.1.3",
@@ -50,11 +52,25 @@ import { useUpdatesStore } from "./updatesStore";
 
 const applied = { status: "applied", version: "0.1.4", restart_required: true };
 
+/** The job the Gateway accepts the host apply with, then reports to the end. */
+const job = (phase: string, received = 0) => ({
+  phase,
+  version: "0.1.4",
+  received_bytes: received,
+  total_bytes: 80,
+  started_at: 1,
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   h.gateway.localOwnership = "owned";
   h.gateway.localState = "running";
-  h.applyGatewayUpdate.mockResolvedValue(applied);
+  h.applyGatewayUpdate.mockResolvedValue({ status: "applying", job: job("download") });
+  h.waitForApplyJob.mockImplementation(async (_url: string, onTick: (j: unknown) => void) => {
+    const done = job("done", 80);
+    onTick(done);
+    return done;
+  });
   h.applyNodeUpdate.mockResolvedValue(applied);
   h.fetchUpdates.mockResolvedValue(null);
   h.stopLocalGateway.mockImplementation(async () => {
@@ -100,5 +116,44 @@ describe("applyUpdate restarts what this Desktop started", () => {
     await useUpdatesStore.getState().applyUpdate("node-1");
     expect(h.stopLocalNode).not.toHaveBeenCalled();
     expect(useUpdatesStore.getState().applies["node-1"]?.phase).toBe("done");
+  });
+});
+
+describe("a host apply reports what it is doing", () => {
+  it("keeps the download and install phases the Gateway reports", async () => {
+    const seen: (string | undefined)[] = [];
+    h.waitForApplyJob.mockImplementation(async (_url: string, onTick: (j: unknown) => void) => {
+      for (const [phase, received] of [["download", 20], ["install", 80]] as const) {
+        onTick(job(phase, received));
+        seen.push(useUpdatesStore.getState().applies.gateway?.job?.phase);
+      }
+      return job("done", 80);
+    });
+
+    await useUpdatesStore.getState().applyUpdate();
+
+    expect(seen).toEqual(["download", "install"]);
+  });
+
+  it("reports a failed job's reason instead of spinning for ever", async () => {
+    h.waitForApplyJob.mockResolvedValue({
+      ...job("failed", 31),
+      error: "GET https://github.com/…: operation timed out",
+    });
+
+    await useUpdatesStore.getState().applyUpdate();
+
+    const state = useUpdatesStore.getState().applies.gateway;
+    expect(state?.phase).toBe("error");
+    expect(state?.error).toContain("timed out");
+    expect(h.stopLocalGateway).not.toHaveBeenCalled();
+  });
+
+  it("does not wait on a job when the Gateway says there is nothing to install", async () => {
+    h.applyGatewayUpdate.mockResolvedValue({ status: "current", version: "0.1.4" });
+
+    await useUpdatesStore.getState().applyUpdate();
+
+    expect(h.waitForApplyJob).not.toHaveBeenCalled();
   });
 });

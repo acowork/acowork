@@ -16,7 +16,7 @@ use acowork_core::update::bundle;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The release channel's manifest — the very document the Desktop shell's
 /// updater reads (`tauri_plugin_updater`), so the shell and the Gateway can
@@ -138,6 +138,149 @@ fn version_from_manifest(body: &str) -> Option<String> {
     }
 }
 
+/// Where the running apply is. Same vocabulary as an app-install job
+/// (`middleware::domain::hosted_app::install_jobs`) so the Desktop draws one
+/// kind of progress bar for both: only `Download` can carry a percentage, the
+/// steps behind it take however long the disk needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePhase {
+    Download,
+    Install,
+    Done,
+    Failed,
+}
+
+/// The apply this process is running, or ran last — what the Desktop polls.
+///
+/// A synchronous request was the whole problem: an ~80 MB download from GitHub
+/// inside the POST left the settings row saying "Updating…" for minutes with
+/// nothing behind it, and no way to tell a slow download from a hung one.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CoreUpdateJob {
+    pub phase: UpdatePhase,
+    pub version: String,
+    pub received_bytes: u64,
+    /// 0 when the server sent no `Content-Length`.
+    pub total_bytes: u64,
+    pub started_at: u64,
+    pub finished_at: Option<u64>,
+    pub error: Option<String>,
+}
+
+impl CoreUpdateJob {
+    /// Whether the job is over (no further transitions).
+    pub fn is_terminal(&self) -> bool {
+        matches!(self.phase, UpdatePhase::Done | UpdatePhase::Failed)
+    }
+}
+
+/// One process serves one Gateway host, so the job is a process-global rather
+/// than a field on `AppState` — the same shape `CHANNEL_CACHE` already uses.
+// TODO(ponytail): a single slot, not a history — a second host in one process
+// has nowhere to put its job. Upgrade: key it by host when that happens.
+static APPLY_JOB: Mutex<Option<CoreUpdateJob>> = Mutex::new(None);
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// A fresh record for an apply of `version`, at its first phase.
+fn new_job(version: &str) -> CoreUpdateJob {
+    CoreUpdateJob {
+        phase: UpdatePhase::Download,
+        version: version.trim().trim_start_matches(['v', 'V']).to_string(),
+        received_bytes: 0,
+        total_bytes: 0,
+        started_at: now_secs(),
+        finished_at: None,
+        error: None,
+    }
+}
+
+/// Record the start of an apply and return the job the caller polls.
+fn job_begin(version: &str) -> CoreUpdateJob {
+    let job = new_job(version);
+    if let Ok(mut guard) = APPLY_JOB.lock() {
+        *guard = Some(job.clone());
+    }
+    job
+}
+
+/// Apply `edit` to the job. No-op once it is over: a late progress tick must
+/// never resurrect a finished apply (the same rule as an install job).
+fn job_edit(edit: impl FnOnce(&mut CoreUpdateJob)) {
+    if let Ok(mut guard) = APPLY_JOB.lock()
+        && let Some(job) = guard.as_mut()
+        && !job.is_terminal()
+    {
+        edit(job);
+    }
+}
+
+/// The apply in flight (or the last one that ran); `None` before any attempt.
+pub fn current_job() -> Option<CoreUpdateJob> {
+    APPLY_JOB.lock().ok().and_then(|guard| guard.clone())
+}
+
+/// Record how an apply ended — the one place both entry points report it.
+fn job_finish(result: &Result<CoreUpdateOutcome, String>) {
+    job_edit(|job| {
+        job.finished_at = Some(now_secs());
+        match result {
+            Ok(_) => job.phase = UpdatePhase::Done,
+            Err(message) => {
+                job.phase = UpdatePhase::Failed;
+                job.error = Some(message.clone());
+            }
+        }
+    });
+    // The Gateway log is where "it hung" gets diagnosed; the panel only ever
+    // shows the last reason.
+    match result {
+        Ok(outcome) => {
+            tracing::info!(
+                "core update {} applied: {} file(s) replaced",
+                outcome.version,
+                outcome.replaced.len()
+            )
+        }
+        Err(message) => tracing::warn!("core update failed: {message}"),
+    }
+}
+
+/// Accept an apply and run it on a background task, returning the job at once.
+///
+/// The HTTP layer only ACCEPTS the work — the same shape as an app install
+/// (ADR-116) — because the alternative is a request that blocks for the whole
+/// download and reports nothing while it does.
+///
+/// Single-flight under the registry's own lock: a second caller gets the job
+/// already running instead of a second 80 MB download. Checking outside the
+/// lock would let two requests in the same millisecond both start one.
+pub fn spawn_apply(version: &str, base_url: Option<String>) -> CoreUpdateJob {
+    let mut guard = match APPLY_JOB.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(running) = guard.as_ref().filter(|job| !job.is_terminal()) {
+        return running.clone();
+    }
+    let job = new_job(version);
+    *guard = Some(job.clone());
+    drop(guard);
+
+    let version = version.to_string();
+    tokio::spawn(async move {
+        let result = run_apply(&version, base_url.as_deref()).await;
+        job_finish(&result);
+    });
+    job
+}
+
 /// What an apply replaced, for the caller to report.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CoreUpdateOutcome {
@@ -158,6 +301,16 @@ pub async fn apply_core_update(
     version: &str,
     base_url: Option<&str>,
 ) -> Result<CoreUpdateOutcome, String> {
+    job_begin(version);
+    let result = run_apply(version, base_url).await;
+    job_finish(&result);
+    result
+}
+
+/// The apply itself: download, verify, unpack. Records its own phase and byte
+/// progress on the job, so both the HTTP route and the CLI drive one state
+/// machine.
+async fn run_apply(version: &str, base_url: Option<&str>) -> Result<CoreUpdateOutcome, String> {
     let version = version.trim().trim_start_matches(['v', 'V']);
     if version.is_empty() {
         return Err(
@@ -171,10 +324,15 @@ pub async fn apply_core_update(
     let base = base_url.unwrap_or(bundle::RELEASE_BASE);
     let url = bundle::asset_url(base, version, &asset);
 
-    let bundle_bytes = download(&url).await?;
-    let signature = String::from_utf8(download(&format!("{url}.sig")).await?)
+    // The signature first: it is a few hundred bytes, so the byte bar the
+    // Desktop draws belongs to the bundle alone — one 0 → 100 % run instead of
+    // a bar that jumps back to nothing when the `.sig` is fetched after it.
+    let signature = String::from_utf8(download(&format!("{url}.sig"), false).await?)
         .map_err(|e| format!("update signature is not UTF-8: {e}"))?;
+    let bundle_bytes = download(&url, true).await?;
 
+    // Verify + unpack: past the download, no honest percentage exists.
+    job_edit(|job| job.phase = UpdatePhase::Install);
     let install_dir =
         bundle::install_dir().ok_or_else(|| "cannot locate the running executable".to_string())?;
     let replaced = bundle::apply(
@@ -190,34 +348,87 @@ pub async fn apply_core_update(
     })
 }
 
+/// How long a stalled connection is tolerated before the download is failed.
+/// Without it the old `reqwest::get` sat on a dead socket for ever, which is
+/// what a "stuck at Updating…" report actually was.
+const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A TCP/TLS handshake that never completes must not pin the job either.
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// Fetch a release asset, refusing anything larger than the bundle cap before
 /// and after the body arrives (a hostile or broken endpoint must not be able to
 /// fill the disk).
-// TODO(ponytail): the post-check happens after buffering — a streaming cap
-// would bound memory too; the size ceiling is the same either way.
-async fn download(url: &str) -> Result<Vec<u8>, String> {
-    let resp = reqwest::get(url)
+///
+/// `report` puts the byte counts on the job: the bundle is ~80 MB and is the
+/// only thing whose progress means anything to the user.
+async fn download(url: &str, report: bool) -> Result<Vec<u8>, String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+        .read_timeout(DOWNLOAD_IDLE_TIMEOUT)
+        .build()
+        .map_err(|e| format!("update http client: {e}"))?;
+    let mut resp = client
+        .get(url)
+        .send()
         .await
         .map_err(|e| format!("GET {url}: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("GET {url}: HTTP {}", resp.status()));
     }
-    if resp
-        .content_length()
-        .is_some_and(|n| n > bundle::MAX_BUNDLE_BYTES)
-    {
-        return Err(format!("GET {url}: larger than the bundle cap"));
+    if let Some(total) = resp.content_length() {
+        if total > bundle::MAX_BUNDLE_BYTES {
+            return Err(format!("GET {url}: larger than the bundle cap"));
+        }
+        if report {
+            job_edit(|job| {
+                job.total_bytes = total;
+                job.received_bytes = 0;
+            });
+        }
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("GET {url}: {e}"))?;
-    if bytes.len() as u64 > bundle::MAX_BUNDLE_BYTES {
-        return Err(format!("GET {url}: larger than the bundle cap"));
+    // Chunk by chunk rather than `resp.bytes()`: the byte count *is* the
+    // progress bar, and the body is held in memory either way.
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("GET {url}: {e}"))? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() as u64 > bundle::MAX_BUNDLE_BYTES {
+            return Err(format!("GET {url}: larger than the bundle cap"));
+        }
+        if report {
+            let received = bytes.len() as u64;
+            job_edit(|job| job.received_bytes = received);
+        }
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::version_from_manifest;
+
+    #[tokio::test]
+    async fn an_apply_job_records_its_failure_and_never_runs_twice() {
+        // A port nothing listens on: the download fails immediately — the
+        // smallest stand-in for the dead connection that used to hang.
+        let result = super::apply_core_update("0.1.5", Some("http://127.0.0.1:1")).await;
+        assert!(result.is_err());
+
+        let job = super::current_job().expect("the attempt is on the record");
+        assert!(job.is_terminal());
+        assert_eq!(job.version, "0.1.5");
+        assert!(job.error.unwrap_or_default().contains("127.0.0.1:1"));
+        assert!(job.finished_at.is_some());
+
+        // A finished job is history: the next request starts a real one, and a
+        // request that arrives while it runs joins it instead of downloading
+        // the same 80 MB a second time. (No await between the two: the spawned
+        // task cannot have finished and made the first job terminal.)
+        let first = super::spawn_apply("0.1.5", Some("http://127.0.0.1:1".to_string()));
+        let second = super::spawn_apply("0.1.6", Some("http://127.0.0.1:1".to_string()));
+        assert_eq!(second.version, "0.1.5", "the second caller joined the first");
+        assert_eq!(second.started_at, first.started_at);
+    }
 
     #[test]
     fn reads_the_version_out_of_the_updater_manifest() {
