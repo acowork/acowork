@@ -286,6 +286,11 @@ pub enum TokenCommands {
         /// Token lifetime (default 30m).
         #[arg(long, default_value = "30m")]
         ttl: String,
+        /// Restrict the token to one node (its UUID). Omit for a token any
+        /// node may redeem; the pairing flow always binds, because it mints
+        /// for the node the phone just scanned.
+        #[arg(long)]
+        node_id: Option<String>,
     },
 }
 
@@ -533,7 +538,7 @@ impl Cli {
                 ))?;
             }
             Some(Commands::Nodes {
-                cmd: NodesCommands::Token { cmd: TokenCommands::Create { ttl } },
+                cmd: NodesCommands::Token { cmd: TokenCommands::Create { ttl, node_id } },
             }) => {
                 // ADR-055 Phase 5a: real enrollment-token issuance. The
                 // plaintext is printed exactly once — only its sha256
@@ -549,7 +554,16 @@ impl Cli {
                 // there is nothing to bind and the row stays ownerless —
                 // the claim endpoint is the manual fallback.
                 let owner = user_first_admin(user_data_dir.as_deref(), user_config.as_deref());
-                let plaintext = store.create_token(ttl, owner);
+                // The same binding rule the HTTP endpoint applies: a node_id
+                // that is not a UUID would mint a token nothing can redeem.
+                let plaintext = match node_id {
+                    Some(raw) => {
+                        let bound = crate::mqtt::enrollment::normalize_node_binding(&raw)
+                            .map_err(GatewayError::Config)?;
+                        store.create_bound_token(ttl, owner, &bound)
+                    }
+                    None => store.create_token(ttl, owner),
+                };
                 println!("Enrollment token created (one-time, TTL {}m):", ttl.as_secs() / 60);
                 println!("{plaintext}");
                 println!("\nPass it to a node on first boot:");
@@ -1200,8 +1214,11 @@ mod tests {
         ]);
         match cli.command {
             Some(Commands::Nodes {
-                cmd: NodesCommands::Token { cmd: TokenCommands::Create { ttl } },
-            }) => assert_eq!(ttl, "2h"),
+                cmd: NodesCommands::Token { cmd: TokenCommands::Create { ttl, node_id } },
+            }) => {
+                assert_eq!(ttl, "2h");
+                assert_eq!(node_id, None, "no --node-id mints an unbound token");
+            }
             _ => panic!("Expected nodes token create command"),
         }
     }
