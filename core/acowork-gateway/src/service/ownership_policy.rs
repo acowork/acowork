@@ -13,9 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::adapter::mqtt::SharedEnrollmentTokenStore;
-use crate::startup::ownership::{
-    self, OwnerRecord, SharedOwnershipStore, SharedPendingInstalls,
-};
+use crate::startup::ownership::{self, OwnerRecord, SharedOwnershipStore, SharedPendingInstalls};
 
 /// Build the production policy service around the shared stores MQTT also holds.
 pub fn new_ownership_policy(
@@ -197,11 +195,15 @@ impl OwnershipPolicyService for GatewayOwnershipPolicy {
         {
             return Err(());
         }
-        store.upsert_with(id, || OwnerRecord::new(Some(owner.clone())), |rec| {
-            if rec.owner_user_id.is_none() {
-                rec.owner_user_id = Some(owner.clone());
-            }
-        });
+        store.upsert_with(
+            id,
+            || OwnerRecord::new(Some(owner.clone())),
+            |rec| {
+                if rec.owner_user_id.is_none() {
+                    rec.owner_user_id = Some(owner.clone());
+                }
+            },
+        );
         Ok(())
     }
 
@@ -214,11 +216,15 @@ impl OwnershipPolicyService for GatewayOwnershipPolicy {
         {
             return Err(());
         }
-        store.upsert_with(id, || OwnerRecord::new(Some(owner.clone())), |rec| {
-            if rec.owner_user_id.is_none() {
-                rec.owner_user_id = Some(owner.clone());
-            }
-        });
+        store.upsert_with(
+            id,
+            || OwnerRecord::new(Some(owner.clone())),
+            |rec| {
+                if rec.owner_user_id.is_none() {
+                    rec.owner_user_id = Some(owner.clone());
+                }
+            },
+        );
         Ok(())
     }
 

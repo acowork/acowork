@@ -146,7 +146,10 @@ async fn cache_report(State(state): State<AppState>) -> Json<CacheReportResponse
     let threshold = config.as_ref().map(|c| c.cache.disk_alarm_percent);
     let disk = sample_watermark(&probe, threshold.unwrap_or(90.0));
 
-    Json(CacheReportResponse { disk, services: rows })
+    Json(CacheReportResponse {
+        disk,
+        services: rows,
+    })
 }
 
 /// `POST /api/cache/cleanup` — forward, then report what the owner released.
@@ -155,7 +158,9 @@ async fn cache_cleanup(
     Json(body): Json<CleanupBody>,
 ) -> Result<Json<CleanupResult>, ApiError> {
     if body.ids.is_empty() {
-        return Err(ApiError::bad_request("cleanup needs at least one category id"));
+        return Err(ApiError::bad_request(
+            "cleanup needs at least one category id",
+        ));
     }
     let ids = CleanupRequest {
         ids: body.ids.clone(),
@@ -183,7 +188,10 @@ async fn cache_cleanup(
         .send()
         .await
         .map_err(|e| {
-            ApiError::service_unavailable(&format!("{}: storage cleanup unreachable: {e}", target.service))
+            ApiError::service_unavailable(&format!(
+                "{}: storage cleanup unreachable: {e}",
+                target.service
+            ))
         })?;
     if !resp.status().is_success() {
         return Err(ApiError::internal(&format!(
@@ -193,7 +201,10 @@ async fn cache_cleanup(
         )));
     }
     let result = resp.json::<CleanupResult>().await.map_err(|e| {
-        ApiError::internal(&format!("{}: unreadable cleanup answer: {e}", target.service))
+        ApiError::internal(&format!(
+            "{}: unreadable cleanup answer: {e}",
+            target.service
+        ))
     })?;
     tracing::info!(
         service = %target.service,
@@ -219,16 +230,17 @@ async fn supervised_services(state: &AppState) -> (Option<GatewayConfig>, Vec<Se
     let gw = state.gateway_state.read().await;
     let config = gw.config.clone();
     let mut targets = Vec::new();
-    let mut push = |service: &'static str, port: Option<u16>, report: &'static str, cleanup: &'static str| {
-        if let Some(port) = port {
-            targets.push(ServiceTarget {
-                service,
-                base: format!("http://127.0.0.1:{port}"),
-                report_path: report,
-                cleanup_path: cleanup,
-            });
-        }
-    };
+    let mut push =
+        |service: &'static str, port: Option<u16>, report: &'static str, cleanup: &'static str| {
+            if let Some(port) = port {
+                targets.push(ServiceTarget {
+                    service,
+                    base: format!("http://127.0.0.1:{port}"),
+                    report_path: report,
+                    cleanup_path: cleanup,
+                });
+            }
+        };
     push(
         "user",
         gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port),
@@ -237,7 +249,10 @@ async fn supervised_services(state: &AppState) -> (Option<GatewayConfig>, Vec<Se
     );
     push(
         "embed",
-        gw.embed_process.as_ref().filter(|p| p.ready).map(|p| p.port),
+        gw.embed_process
+            .as_ref()
+            .filter(|p| p.ready)
+            .map(|p| p.port),
         "/storage/report",
         "/storage/cleanup",
     );
@@ -277,7 +292,11 @@ async fn fetch_row(target: &ServiceTarget) -> ServiceStorageRow {
             Ok(report) => row(true, None, report.items),
             Err(e) => row(false, Some(format!("unreadable report: {e}")), Vec::new()),
         },
-        Ok(resp) => row(false, Some(format!("answered {}", resp.status())), Vec::new()),
+        Ok(resp) => row(
+            false,
+            Some(format!("answered {}", resp.status())),
+            Vec::new(),
+        ),
         Err(e) => row(false, Some(format!("unreachable: {e}")), Vec::new()),
     }
 }
@@ -307,7 +326,11 @@ async fn fetch_node_row(state: &AppState, node_id: &str) -> ServiceStorageRow {
             Ok(report) => row(true, None, report.items),
             Err(e) => row(false, Some(format!("unreadable report: {e}")), Vec::new()),
         },
-        Ok(resp) => row(false, Some(format!("answered {}", resp.status())), Vec::new()),
+        Ok(resp) => row(
+            false,
+            Some(format!("answered {}", resp.status())),
+            Vec::new(),
+        ),
         Err(e) => row(false, Some(format!("unreachable: {e}")), Vec::new()),
     }
 }
@@ -327,16 +350,18 @@ async fn forward_node_cleanup(
         .json(req)
         .send()
         .await
-        .map_err(|e| ApiError::service_unavailable(&format!("node '{node_id}' unreachable: {e}")))?;
+        .map_err(|e| {
+            ApiError::service_unavailable(&format!("node '{node_id}' unreachable: {e}"))
+        })?;
     if !resp.status().is_success() {
         return Err(ApiError::internal(&format!(
             "node '{node_id}' cleanup answered {}",
             resp.status()
         )));
     }
-    resp.json::<CleanupResult>()
-        .await
-        .map_err(|e| ApiError::internal(&format!("node '{node_id}': unreadable cleanup answer: {e}")))
+    resp.json::<CleanupResult>().await.map_err(|e| {
+        ApiError::internal(&format!("node '{node_id}': unreadable cleanup answer: {e}"))
+    })
 }
 
 async fn node_endpoint_and_token(
@@ -478,10 +503,7 @@ mod tests {
         let mut gw = crate::startup::state::GatewayState::new(&config.data_dir.clone());
         gw.config = Some(config);
 
-        let state = AppState::new(
-            Arc::new(RwLock::new(gw)),
-            Arc::new(HttpAuth::new(false)),
-        );
+        let state = AppState::new(Arc::new(RwLock::new(gw)), Arc::new(HttpAuth::new(false)));
         (state, dir)
     }
 
@@ -537,9 +559,14 @@ mod tests {
     #[tokio::test]
     async fn cleanup_refuses_a_non_cleanable_category() {
         let (state, dir) = state_with_data_dir().await;
-        let err = gateway_self_cleanup(&state, &CleanupRequest { ids: vec!["apps".into()] })
-            .await
-            .expect_err("data-class id must be refused");
+        let err = gateway_self_cleanup(
+            &state,
+            &CleanupRequest {
+                ids: vec!["apps".into()],
+            },
+        )
+        .await
+        .expect_err("data-class id must be refused");
         assert_eq!(err.code, 400);
         assert!(err.error.contains("not a cleanable"));
 
@@ -556,7 +583,9 @@ mod tests {
             .unwrap();
         let err = gateway_self_cleanup(
             &state,
-            &CleanupRequest { ids: vec!["apps".into(), "logs".into()] },
+            &CleanupRequest {
+                ids: vec!["apps".into(), "logs".into()],
+            },
         )
         .await
         .expect_err("one bogus id refuses the whole request");
@@ -581,10 +610,14 @@ mod tests {
             std::fs::write(trash.join(name).join("f"), body).unwrap();
         }
 
-        let result =
-            gateway_self_cleanup(&state, &CleanupRequest { ids: vec!["apps-trash".into()] })
-                .await
-                .expect("apps-trash is cleanable");
+        let result = gateway_self_cleanup(
+            &state,
+            &CleanupRequest {
+                ids: vec!["apps-trash".into()],
+            },
+        )
+        .await
+        .expect("apps-trash is cleanable");
         assert_eq!(result.freed_bytes, 13);
         assert_eq!(dir_bytes(&trash).await, 0);
     }
@@ -605,9 +638,14 @@ mod tests {
         let fresh = dir.join("logs").join("fresh.log");
         std::fs::write(&fresh, b"abc").unwrap();
 
-        let result = gateway_self_cleanup(&state, &CleanupRequest { ids: vec!["logs".into()] })
-            .await
-            .expect("logs is cleanable");
+        let result = gateway_self_cleanup(
+            &state,
+            &CleanupRequest {
+                ids: vec!["logs".into()],
+            },
+        )
+        .await
+        .expect("logs is cleanable");
         assert_eq!(result.freed_bytes, 10);
         assert!(!old.exists());
         assert!(fresh.exists());

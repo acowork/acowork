@@ -99,11 +99,8 @@ impl HttpPool {
             let idempotent = is_idempotent(request.method());
             let (mut sender, reused) = self.acquire(session, attempt == 0).await?;
 
-            let sent = tokio::time::timeout(
-                RESPONSE_HEADER_TIMEOUT,
-                sender.send_request(request),
-            )
-            .await;
+            let sent =
+                tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, sender.send_request(request)).await;
             match sent {
                 Ok(Ok(response)) => {
                     return Ok(repackage(response, sender, self.clone()));
@@ -169,11 +166,13 @@ impl HttpPool {
 
         // yamux speaks futures-io; hyper wants tokio-io. `compat()` is the
         // bridge, and it is the only conversion in the path.
-        let (sender, conn) =
-            tokio::time::timeout(CONNECT_TIMEOUT, http1::handshake(TokioIo::new(stream.compat())))
-                .await
-                .map_err(|_| "tunnel HTTP handshake timed out".to_string())?
-                .map_err(|e| format!("tunnel HTTP handshake failed: {e}"))?;
+        let (sender, conn) = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            http1::handshake(TokioIo::new(stream.compat())),
+        )
+        .await
+        .map_err(|_| "tunnel HTTP handshake timed out".to_string())?
+        .map_err(|e| format!("tunnel HTTP handshake failed: {e}"))?;
 
         // The connection task owns the stream; it ends when the stream ends.
         tokio::spawn(async move {

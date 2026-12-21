@@ -35,8 +35,8 @@ pub(crate) fn free_port() -> u16 {
 pub(crate) fn free_ports(n: usize) -> Vec<u16> {
     let mut ports = Vec::with_capacity(n);
     while ports.len() < n {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .expect("bind an ephemeral loopback port for the test");
+        let listener =
+            TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral loopback port for the test");
         let port = listener.local_addr().expect("local addr").port();
         if !ports.contains(&port) {
             ports.push(port);

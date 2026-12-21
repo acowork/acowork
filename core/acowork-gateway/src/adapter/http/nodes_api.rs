@@ -13,17 +13,17 @@
 //! registry instead, so it reflects the live Gateway's view.
 
 use axum::{
+    Json, Router,
     extract::{Extension, Path, State},
     routing::{get, patch, post},
-    Json, Router,
 };
 
 use serde::Serialize;
 
-use crate::startup::ownership::{self, Visibility};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::permission;
 use crate::http::routes::{ApiError, AppState};
+use crate::startup::ownership::{self, Visibility};
 
 /// Response for `GET /api/nodes` — a single Node Agent's live view.
 ///
@@ -225,43 +225,53 @@ pub async fn list_nodes(
             // field instead of shipping "" and making the Desktop render a
             // dangling separator.
             let non_empty = |s: Option<String>| s.filter(|v| !v.is_empty());
-            let (hostname, os, arch, http_endpoint, node_version,
-                 protocol_version, capabilities, max_agents, agent_count,
-                 lsp_endpoint, os_version, device_model) =
-                if can_manage {
-                    (
-                        info.map(|i| i.hostname.clone()),
-                        info.map(|i| i.os.clone()),
-                        info.map(|i| i.arch.clone()),
-                        info.map(|i| i.http_endpoint.clone()),
-                        info.map(|i| i.node_version.clone()),
-                        info.map(|i| i.protocol_version),
-                        info.map(|i| i.capabilities.clone()).unwrap_or_default(),
-                        info.map(|i| i.max_agents),
-                        info.map(|i| i.agent_count),
-                        // Straight off the registry entry (not `info`) —
-                        // the lsps topic is a separate envelope from the
-                        // NodeInfo snapshot, and `n` is the live record.
-                        n.lsp_endpoint.clone(),
-                        non_empty(info.map(|i| i.os_version.clone())),
-                        non_empty(info.map(|i| i.device_model.clone())),
-                    )
-                } else {
-                    (
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        Vec::new(),
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                    )
-                };
+            let (
+                hostname,
+                os,
+                arch,
+                http_endpoint,
+                node_version,
+                protocol_version,
+                capabilities,
+                max_agents,
+                agent_count,
+                lsp_endpoint,
+                os_version,
+                device_model,
+            ) = if can_manage {
+                (
+                    info.map(|i| i.hostname.clone()),
+                    info.map(|i| i.os.clone()),
+                    info.map(|i| i.arch.clone()),
+                    info.map(|i| i.http_endpoint.clone()),
+                    info.map(|i| i.node_version.clone()),
+                    info.map(|i| i.protocol_version),
+                    info.map(|i| i.capabilities.clone()).unwrap_or_default(),
+                    info.map(|i| i.max_agents),
+                    info.map(|i| i.agent_count),
+                    // Straight off the registry entry (not `info`) —
+                    // the lsps topic is a separate envelope from the
+                    // NodeInfo snapshot, and `n` is the live record.
+                    n.lsp_endpoint.clone(),
+                    non_empty(info.map(|i| i.os_version.clone())),
+                    non_empty(info.map(|i| i.device_model.clone())),
+                )
+            } else {
+                (
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
             // ADR-113: readiness is protocol state (bootstrap registry),
             // not a property of whoever launched the node. An online
             // node whose control plane has not announced NodeReady yet
@@ -270,9 +280,12 @@ pub async fn list_nodes(
             // absent on the wire: `ensure_node_ready()` is fail-open in
             // exactly this configuration, so a hard `false` here would
             // have the node list and the install gate disagree.
-            let control_ready = state.bootstrap.is_ready(
-                &crate::service::bootstrap::SubsystemId(format!("node.{}", n.node_id)),
-            );
+            let control_ready = state
+                .bootstrap
+                .is_ready(&crate::service::bootstrap::SubsystemId(format!(
+                    "node.{}",
+                    n.node_id
+                )));
             // Routing uses the live advertise even when the response
             // redacts `http_endpoint` for non-managers (link_mode itself
             // is not machine-identifying metadata).
@@ -344,10 +357,7 @@ pub(crate) fn node_owner_rec(
     state: &AppState,
     node_id: &str,
 ) -> Option<crate::startup::ownership::OwnerRecord> {
-    state
-        .ownership
-        .as_ref()
-        .and_then(|o| o.get_node(node_id))
+    state.ownership.as_ref().and_then(|o| o.get_node(node_id))
 }
 
 /// Load a node's ownership row, apply `f`, persist. When the node has no
@@ -447,11 +457,13 @@ async fn get_node_permissions(
     let held = policy.get_node(&id);
     let rec = held.as_ref();
     let local = auth.is_none();
-    let user_id = auth.as_ref().map(|a| a.0.user_id.clone()).unwrap_or_default();
+    let user_id = auth
+        .as_ref()
+        .map(|a| a.0.user_id.clone())
+        .unwrap_or_default();
     let is_admin = auth.as_ref().is_some_and(|a| a.0.is_admin());
-    let can_attribute = local
-        || is_admin
-        || rec.and_then(|r| r.owner_user_id.as_deref()) == Some(user_id.as_str());
+    let can_attribute =
+        local || is_admin || rec.and_then(|r| r.owner_user_id.as_deref()) == Some(user_id.as_str());
     Ok(Json(serde_json::json!({
         "owner_user_id": rec.and_then(|r| r.owner_user_id.clone()),
         "guests": rec.map(|r| r.guests.clone()).unwrap_or_default(),
@@ -503,9 +515,7 @@ async fn patch_node(
     let endpoint = crate::http::proxy::node_http_endpoint(&state, &id).await?;
     let token = crate::http::proxy::node_token_for(&state, &id)
         .await
-        .ok_or_else(|| {
-            ApiError::service_unavailable(&format!("Node '{id}' has no token yet"))
-        })?;
+        .ok_or_else(|| ApiError::service_unavailable(&format!("Node '{id}' has no token yet")))?;
 
     let client = crate::http::proxy::runtime_http_client();
     let resp = client
@@ -514,9 +524,7 @@ async fn patch_node(
         .json(&serde_json::json!({ "nodeName": new_name }))
         .send()
         .await
-        .map_err(|e| {
-            ApiError::service_unavailable(&format!("Failed to reach node '{id}': {e}"))
-        })?;
+        .map_err(|e| ApiError::service_unavailable(&format!("Failed to reach node '{id}': {e}")))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -555,7 +563,7 @@ async fn patch_node_visibility(
         _ => {
             return Err(ApiError::bad_request(
                 "visibility must be `public` or `private`",
-            ))
+            ));
         }
     };
     if vis == Visibility::Public {
@@ -613,7 +621,7 @@ async fn patch_node_owner(
         _ => {
             return Err(ApiError::bad_request(
                 "missing `owner_user_id` (string or null)",
-            ))
+            ));
         }
     };
     let owner_for_store = new_owner.clone();
@@ -804,7 +812,10 @@ async fn delete_node(
 pub fn nodes_routes() -> Router<AppState> {
     Router::new()
         .route("/api/nodes", get(list_nodes))
-        .route("/api/nodes/enrollment-tokens", post(create_enrollment_token))
+        .route(
+            "/api/nodes/enrollment-tokens",
+            post(create_enrollment_token),
+        )
         .route("/api/nodes/{id}/permissions", get(get_node_permissions))
         .route("/api/nodes/{id}", patch(patch_node).delete(delete_node))
         .route("/api/nodes/{id}/visibility", patch(patch_node_visibility))
@@ -815,11 +826,11 @@ pub fn nodes_routes() -> Router<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use axum::response::IntoResponse;
     use super::*;
     use crate::http::routes::AppState;
     use crate::mqtt::node_registry::new_shared_registry;
     use acowork_core::mqtt_proto::NodeInfo;
+    use axum::response::IntoResponse;
     use std::sync::Arc;
     use tokio::sync::RwLock;
 
@@ -937,7 +948,9 @@ mod tests {
             plain.device_model = String::new();
             let envelope = acowork_core::mqtt_proto::DataEnvelope {
                 version: 1,
-                payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::NodeInfo(plain)),
+                payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::NodeInfo(
+                    plain,
+                )),
             };
             let bytes = prost::Message::encode_to_vec(&envelope);
             reg.update_info_from_mqtt("acowork/nodes/gpu-1/info", &bytes);
@@ -949,7 +962,11 @@ mod tests {
     }
 
     /// Feed a node the retained `lsps` envelope (ADR-055 §6.7).
-    fn publish_lsps(reg: &mut crate::mqtt::node_registry::NodeRegistry, node_id: &str, endpoint: &str) {
+    fn publish_lsps(
+        reg: &mut crate::mqtt::node_registry::NodeRegistry,
+        node_id: &str,
+        endpoint: &str,
+    ) {
         let lsps = acowork_core::mqtt_proto::AvailableLsps {
             version: 1,
             endpoint: endpoint.to_string(),
@@ -957,9 +974,7 @@ mod tests {
         };
         let envelope = acowork_core::mqtt_proto::DataEnvelope {
             version: 1,
-            payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::AvailableLsps(
-                lsps,
-            )),
+            payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::AvailableLsps(lsps)),
         };
         let bytes = prost::Message::encode_to_vec(&envelope);
         reg.update_lsps_from_mqtt(&format!("acowork/nodes/{}/lsps", node_id), &bytes);
@@ -1085,7 +1100,8 @@ mod tests {
             reg.update_status_from_mqtt("acowork/nodes/gpu-1/status", b"online");
         }
 
-        let guest_state = state_with_node_owner_pub("gpu-1", Some("alice"), &["bob"], Visibility::Private);
+        let guest_state =
+            state_with_node_owner_pub("gpu-1", Some("alice"), &["bob"], Visibility::Private);
         mark_online(&guest_state).await;
         let bob = Extension(AuthContext {
             user_id: "bob".to_string(),
@@ -1196,7 +1212,15 @@ mod tests {
     /// refuse (the node is the only writer of `identity.json`).
     #[tokio::test]
     async fn patch_node_rejects_invalid_names_before_reaching_the_node() {
-        for bad in ["", "A", "has space", "double--hyphen", "-lead", "trail-", "local"] {
+        for bad in [
+            "",
+            "A",
+            "has space",
+            "double--hyphen",
+            "-lead",
+            "trail-",
+            "local",
+        ] {
             let state = test_app_state();
             let err = patch_node(
                 State(state),
@@ -1301,7 +1325,9 @@ mod tests {
             role: acowork_core::account::Role::User,
             as_user: None,
         });
-        let Json(v) = get_node_permissions(State(state), Path("gpu-1".into()), Some(ctx)).await.unwrap();
+        let Json(v) = get_node_permissions(State(state), Path("gpu-1".into()), Some(ctx))
+            .await
+            .unwrap();
         assert_eq!(v["owner_user_id"], serde_json::json!("alice"));
         assert_eq!(v["guests"], serde_json::json!(["bob"]));
         assert_eq!(v["visibility"], "private");
@@ -1317,7 +1343,9 @@ mod tests {
             role: acowork_core::account::Role::User,
             as_user: None,
         });
-        let Json(v) = get_node_permissions(State(state), Path("gpu-1".into()), Some(ctx)).await.unwrap();
+        let Json(v) = get_node_permissions(State(state), Path("gpu-1".into()), Some(ctx))
+            .await
+            .unwrap();
         assert_eq!(v["can_attribute"], false);
     }
 
@@ -1326,7 +1354,9 @@ mod tests {
         // Local mode (no AuthContext) + never-attributed node → empty state,
         // editable (every resource is manageable in single-user mode).
         let state = state_with_node_owner("other", None, &[]);
-        let Json(v) = get_node_permissions(State(state), Path("gpu-1".into()), None).await.unwrap();
+        let Json(v) = get_node_permissions(State(state), Path("gpu-1".into()), None)
+            .await
+            .unwrap();
         assert_eq!(v["owner_user_id"], serde_json::Value::Null);
         assert_eq!(v["guests"], serde_json::json!([]));
         assert_eq!(v["can_attribute"], true);
@@ -1350,7 +1380,10 @@ mod tests {
         )
         .await
         .expect_err("ownerless + public must be rejected, not silently downgraded");
-        assert_eq!(err.code, 409, "the client must be able to branch on the status");
+        assert_eq!(
+            err.code, 409,
+            "the client must be able to branch on the status"
+        );
         assert!(
             err.error.contains("owner"),
             "the error must name the cause (claim an owner first): {}",
@@ -1562,20 +1595,12 @@ mod tests {
 
     async fn mark_online(state: &AppState, node_id: &str) {
         let mut reg = state.node_registry.as_ref().unwrap().write().await;
-        reg.update_status_from_mqtt(
-            &format!("acowork/nodes/{node_id}/status"),
-            b"online",
-        );
+        reg.update_status_from_mqtt(&format!("acowork/nodes/{node_id}/status"), b"online");
     }
 
     #[tokio::test]
     async fn admin_claims_ownerless_node() {
-        let state = state_with_node_owner_pub(
-            "gpu-1",
-            None,
-            &[],
-            Visibility::Private,
-        );
+        let state = state_with_node_owner_pub("gpu-1", None, &[], Visibility::Private);
         mark_online(&state, "gpu-1").await;
         let resp = claim_node(
             State(state.clone()),
@@ -1600,12 +1625,7 @@ mod tests {
 
     #[tokio::test]
     async fn claim_of_owned_node_conflicts() {
-        let state = state_with_node_owner_pub(
-            "gpu-1",
-            Some("alice"),
-            &[],
-            Visibility::Private,
-        );
+        let state = state_with_node_owner_pub("gpu-1", Some("alice"), &[], Visibility::Private);
         mark_online(&state, "gpu-1").await;
         let resp = claim_node(
             State(state.clone()),
@@ -1632,12 +1652,7 @@ mod tests {
     async fn normal_user_claims_local_node_only() {
         // The Desktop "first login claims the local node" flow: a plain
         // user may claim the own-machine node (anchor) but nothing else.
-        let state = state_with_node_owner_pub(
-            "local-1",
-            None,
-            &[],
-            Visibility::Private,
-        );
+        let state = state_with_node_owner_pub("local-1", None, &[], Visibility::Private);
         mark_online(&state, "local-1").await;
         mark_online(&state, "remote-1").await;
         state
@@ -1693,8 +1708,7 @@ mod tests {
             None,
         ));
         state.agent_registry = Some(agent_reg);
-        state.node_replay_guard =
-            Some(Arc::new(crate::mqtt::dispatch::NodeReplayGuard::default()));
+        state.node_replay_guard = Some(Arc::new(crate::mqtt::dispatch::NodeReplayGuard::default()));
         let dir = crate::test_support::unique_temp_dir(format!(
             "acowork-test-node-del-{}-{}",
             std::process::id(),
@@ -1768,7 +1782,10 @@ mod tests {
         );
         {
             let store = state.node_tokens.as_ref().unwrap().lock().unwrap();
-            assert!(store.get_token("gpu-1").is_none(), "credential must be revoked");
+            assert!(
+                store.get_token("gpu-1").is_none(),
+                "credential must be revoked"
+            );
             assert!(
                 !store.node_token_matches("gpu-1", &token),
                 "the old token must stop authenticating"
@@ -1855,14 +1872,16 @@ mod tests {
         .expect_err("an online node must not be deletable");
         let resp: axum::response::Response = err.into_response();
         assert_eq!(resp.status(), axum::http::StatusCode::CONFLICT);
-        assert!(state
-            .node_registry
-            .as_ref()
-            .unwrap()
-            .read()
-            .await
-            .get("gpu-1")
-            .is_some());
+        assert!(
+            state
+                .node_registry
+                .as_ref()
+                .unwrap()
+                .read()
+                .await
+                .get("gpu-1")
+                .is_some()
+        );
     }
 
     #[tokio::test]
@@ -1904,14 +1923,16 @@ mod tests {
         .expect_err("a stranger may not delete someone else's node");
         let resp: axum::response::Response = err.into_response();
         assert_eq!(resp.status(), axum::http::StatusCode::FORBIDDEN);
-        assert!(state
-            .node_registry
-            .as_ref()
-            .unwrap()
-            .read()
-            .await
-            .get("gpu-1")
-            .is_some());
+        assert!(
+            state
+                .node_registry
+                .as_ref()
+                .unwrap()
+                .read()
+                .await
+                .get("gpu-1")
+                .is_some()
+        );
     }
 
     #[tokio::test]

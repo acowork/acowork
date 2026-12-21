@@ -173,8 +173,8 @@ async fn notify(
     if let Some(err) = authorize(&state, &headers, CAP_NOTIFY) {
         return err;
     }
-    let payload: serde_json::Value = serde_json::from_slice(&body)
-        .unwrap_or(serde_json::Value::Null);
+    let payload: serde_json::Value =
+        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
     let level = payload
         .get("level")
         .and_then(|v| v.as_str())
@@ -191,10 +191,7 @@ async fn notify(
 
 /// SSE event channel for apps that declared `events.subscribe`.
 /// Emits a heartbeat every 15s; richer event fan-out can layer on later.
-async fn events(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
+async fn events(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     if let Some(err) = authorize(&state, &headers, CAP_EVENTS) {
         return err;
     }
@@ -203,16 +200,15 @@ async fn events(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("unknown")
         .to_string();
-    let stream = IntervalStream::new(tokio::time::interval(Duration::from_secs(15))).map(
-        move |_| {
+    let stream =
+        IntervalStream::new(tokio::time::interval(Duration::from_secs(15))).map(move |_| {
             let data = serde_json::json!({
                 "type": "heartbeat",
                 "app_id": app_id,
                 "ts": now_unix(),
             });
             Ok::<Event, Infallible>(Event::default().event("platform").data(data.to_string()))
-        },
-    );
+        });
     Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
         .into_response()

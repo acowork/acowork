@@ -39,11 +39,11 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::header::HeaderValue;
 use tokio_tungstenite::tungstenite;
 
-use crate::startup::ownership;
 use crate::http::auth_middleware::AuthContext;
 use crate::http::nodes_api::node_owner_rec;
 use crate::http::proxy::{is_hop_by_hop_header, node_token_for};
 use crate::http::routes::{ApiError, AppState};
+use crate::startup::ownership;
 
 pub fn lsp_proxy_routes() -> Router<AppState> {
     Router::new().route("/api/nodes/{id}/lsp/{*tail}", any(proxy_lsp_relay))
@@ -81,9 +81,7 @@ fn relay_unavailable(status: StatusCode, message: &str, code: &str) -> Response 
 impl From<RelayFailure> for Response {
     fn from(f: RelayFailure) -> Response {
         match f {
-            RelayFailure::NotFound => {
-                ApiError::not_found("node not found").into_response()
-            }
+            RelayFailure::NotFound => ApiError::not_found("node not found").into_response(),
             RelayFailure::Offline => relay_unavailable(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "node is offline",
@@ -139,9 +137,8 @@ pub async fn proxy_lsp_relay(
         && method == Method::GET
     {
         let url = relay_ws_url(&target.base, &tail, query.as_deref());
-        return ws.on_upgrade(move |client| {
-            bridge_relay_ws(client, url, target.node_token, node_id)
-        });
+        return ws
+            .on_upgrade(move |client| bridge_relay_ws(client, url, target.node_token, node_id));
     }
 
     let path = format!("/relay/{tail}");
@@ -366,7 +363,10 @@ pub(crate) fn ws_handshake_request(
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
         .header("Sec-WebSocket-Version", "13")
-        .header("Sec-WebSocket-Key", tungstenite::handshake::client::generate_key())
+        .header(
+            "Sec-WebSocket-Key",
+            tungstenite::handshake::client::generate_key(),
+        )
         .header("X-ACowork-Node-Token", node_token)
         .body(())
         .map_err(Into::into)
@@ -379,12 +379,12 @@ pub(crate) fn map_to_tungstenite(m: AxumMessage) -> tungstenite::Message {
         AxumMessage::Binary(b) => tungstenite::Message::Binary(b),
         AxumMessage::Ping(p) => tungstenite::Message::Ping(p),
         AxumMessage::Pong(p) => tungstenite::Message::Pong(p),
-        AxumMessage::Close(c) => tungstenite::Message::Close(c.map(|c| {
-            tungstenite::protocol::CloseFrame {
+        AxumMessage::Close(c) => {
+            tungstenite::Message::Close(c.map(|c| tungstenite::protocol::CloseFrame {
                 code: c.code.into(),
                 reason: c.reason.to_string().into(),
-            }
-        })),
+            }))
+        }
     }
 }
 
@@ -416,7 +416,11 @@ mod tests {
     #[test]
     fn relay_ws_url_converts_scheme_and_keeps_query() {
         assert_eq!(
-            relay_ws_url("http://192.168.17.113:19900", "lsp/rust", Some("workspace_root=%2Ftmp")),
+            relay_ws_url(
+                "http://192.168.17.113:19900",
+                "lsp/rust",
+                Some("workspace_root=%2Ftmp")
+            ),
             "ws://192.168.17.113:19900/relay/lsp/rust?workspace_root=%2Ftmp"
         );
         assert_eq!(
@@ -456,9 +460,9 @@ mod tests {
 
     #[tokio::test]
     async fn lsp_is_503_when_node_tunnel_online() {
+        use crate::adapter::node_tunnel::NodeTunnelRegistry;
         use crate::http::auth::HttpAuth;
         use crate::http::routes::AppState;
-        use crate::adapter::node_tunnel::NodeTunnelRegistry;
         use acowork_core::relay::driver::spawn_driver;
         use axum::body::Body;
         use axum::http::{Request, StatusCode};

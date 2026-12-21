@@ -130,10 +130,7 @@ pub async fn build_publish(
 
 /// Resolve the node hosting an installed agent (publish operates on the
 /// node that owns the package).
-async fn node_id_of(
-    state: &AppState,
-    agent_id: &str,
-) -> Result<String, ApiError> {
+async fn node_id_of(state: &AppState, agent_id: &str) -> Result<String, ApiError> {
     let gw = state.gateway_state.read().await;
     gw.installed(agent_id)
         .map(|i| i.node_id.clone())
@@ -141,9 +138,7 @@ async fn node_id_of(
 }
 
 /// Parse the structured result a node reported in `NodeEvent.result_json`.
-fn parse_result<T: serde::de::DeserializeOwned>(
-    event: &NodeEvent,
-) -> Result<T, ApiError> {
+fn parse_result<T: serde::de::DeserializeOwned>(event: &NodeEvent) -> Result<T, ApiError> {
     let json = event
         .result_json
         .as_deref()
@@ -170,18 +165,18 @@ pub async fn install_locally(
     Json(req): Json<InstallLocallyRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     // Extract the manifest to route the install command and register cron.
-    let manifest = crate::http::agents::extract_manifest_from_package(
-        std::path::Path::new(&req.package_path),
-    )
-    .map_err(|e| ApiError::bad_request(&format!("{}", e)))?;
+    let manifest =
+        crate::http::agents::extract_manifest_from_package(std::path::Path::new(&req.package_path))
+            .map_err(|e| ApiError::bad_request(&format!("{}", e)))?;
     let agent_id = manifest.agent_id.clone();
     // ADR-073: a local install is a NEW instance — the Gateway
     // generates the identity.
     let instance_id = uuid::Uuid::new_v4().to_string();
 
-    let lifecycle = state.node_lifecycle.clone().ok_or_else(|| {
-        ApiError::internal("Node control plane unavailable (MQTT disabled)")
-    })?;
+    let lifecycle = state
+        .node_lifecycle
+        .clone()
+        .ok_or_else(|| ApiError::internal("Node control plane unavailable (MQTT disabled)"))?;
     // ADR-113: the caller names the node. No "own-machine" resolution —
     // that would make the same request behave differently depending on
     // which process happened to start the node.
@@ -250,9 +245,10 @@ pub async fn export_package(
         crate::http::agents::resolve_agent_identity(&state, &agent_id).await?;
     let (output_dir, version) = {
         let gw = state.gateway_state.read().await;
-        let info = gw.installed_agents.get(&instance_id).ok_or_else(|| {
-            ApiError::not_found(&format!("Agent not found: {}", agent_id))
-        })?;
+        let info = gw
+            .installed_agents
+            .get(&instance_id)
+            .ok_or_else(|| ApiError::not_found(&format!("Agent not found: {}", agent_id)))?;
 
         let output_dir = gw
             .config

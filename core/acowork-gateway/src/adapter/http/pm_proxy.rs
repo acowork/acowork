@@ -40,10 +40,10 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 
-use crate::startup::state::GatewayState;
 use crate::http::auth_middleware::{AuthContext, trusted_rest_actor};
 use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
 use crate::http::routes::AppState;
+use crate::startup::state::GatewayState;
 
 /// Build the PM reverse-proxy router.
 ///
@@ -73,7 +73,10 @@ async fn pm_proxy_handler(
     // `transfer-owner` gate reads (PM has no account store of its own). Taken
     // from the authenticated `AuthContext`, never the client (there is no
     // `AuthContext` under `local`, so it is `false` there).
-    let actor_admin = auth.as_ref().map(|Extension(c)| c.is_admin()).unwrap_or(false);
+    let actor_admin = auth
+        .as_ref()
+        .map(|Extension(c)| c.is_admin())
+        .unwrap_or(false);
     // 读取 PM 进程实际绑定端口 + 身份注入所需状态（supervisor 在 PM ready 后写入）。
     let (port, trusted_headers) = {
         let gw = state.gateway_state.read().await;
@@ -257,10 +260,10 @@ mod tests {
     use tower::ServiceExt;
 
     use super::is_mcp_face_path;
-    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use crate::http::routes::{AppState, build_router};
     use crate::service::lifecycle::pm_supervisor::PmProcessState;
+    use crate::startup::state::GatewayState;
 
     /// 构造最小 `AppState`（与 `routes.rs::tests::test_app_state` 等价）。
     fn test_app_state() -> AppState {
@@ -776,7 +779,10 @@ mod tests {
         let echoed = proxy_echo_headers(
             state,
             "/api/pm/mcp",
-            &[("X-ACowork-Node-Token", "tok-abc"), ("X-MCP-Actor", "ghost")],
+            &[
+                ("X-ACowork-Node-Token", "tok-abc"),
+                ("X-MCP-Actor", "ghost"),
+            ],
         )
         .await;
 
@@ -868,7 +874,8 @@ mod tests {
 
     /// MCP 路径：无 `X-MCP-Actor` 保持匿名（不注入）。
     #[tokio::test]
-    async fn mcp_path_keeps_anonymous_when_absent() {        let state = test_app_state();
+    async fn mcp_path_keeps_anonymous_when_absent() {
+        let state = test_app_state();
         let port = start_echo_pm_server().await;
         set_pm_process(&state, port).await;
 

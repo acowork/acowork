@@ -21,9 +21,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 
 use crate::app::registry::resolve_app_port;
-use crate::startup::state::GatewayState;
 use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
 use crate::http::routes::AppState;
+use crate::startup::state::GatewayState;
 
 pub fn app_mcp_routes() -> Router<AppState> {
     Router::new().route("/api/apps/{id}/mcp", any(app_mcp_handler))
@@ -103,7 +103,9 @@ async fn app_mcp_handler(
                 .unwrap_or_else(|_| {
                     (
                         StatusCode::BAD_GATEWAY,
-                        axum::Json(serde_json::json!({ "error": "failed to build proxy response" })),
+                        axum::Json(
+                            serde_json::json!({ "error": "failed to build proxy response" }),
+                        ),
                     )
                         .into_response()
                 })
@@ -191,9 +193,9 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::app::registry::AppProcessState;
-    use crate::startup::state::{AgentInfo, GatewayState};
     use crate::http::auth::HttpAuth;
     use crate::http::routes::{AppState, build_router};
+    use crate::startup::state::{AgentInfo, GatewayState};
 
     const SERVICE_TOKEN: &str = "test-svc-token";
     const AGENT: &str = "inst-0001-0000-0000-0000-000000000001";
@@ -201,11 +203,8 @@ mod tests {
     fn test_state() -> AppState {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "acowork-app-mcp-{}-{}",
-            std::process::id(),
-            unique
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("acowork-app-mcp-{}-{}", std::process::id(), unique));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut gw = GatewayState::new(&dir.to_string_lossy());
@@ -349,12 +348,8 @@ label = "Clone"
         add_agent(&state, AGENT).await;
         let port = start_echo_mcp().await;
         register_clone(&state, Some(port), true).await;
-        let (status, body) = call(
-            state,
-            "/api/apps/doc-clone/mcp",
-            &[("X-MCP-Actor", AGENT)],
-        )
-        .await;
+        let (status, body) =
+            call(state, "/api/apps/doc-clone/mcp", &[("X-MCP-Actor", AGENT)]).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["x-mcp-actor"], serde_json::json!(AGENT));
     }
@@ -369,10 +364,7 @@ label = "Clone"
         let (status, body) = call(
             state,
             "/api/apps/doc-clone/mcp",
-            &[
-                ("X-MCP-Actor", AGENT),
-                ("X-MCP-Workspace-Root", root),
-            ],
+            &[("X-MCP-Actor", AGENT), ("X-MCP-Workspace-Root", root)],
         )
         .await;
         assert_eq!(status, StatusCode::OK);

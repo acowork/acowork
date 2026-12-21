@@ -116,14 +116,11 @@ impl NodeTunnelPinStore {
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("mkdir for node-tunnel pins: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir for node-tunnel pins: {e}"))?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)
-        .map_err(|e| format!("writing node-tunnel pins tmp: {e}"))?;
-    std::fs::rename(&tmp, path)
-        .map_err(|e| format!("renaming node-tunnel pins: {e}"))?;
+    std::fs::write(&tmp, bytes).map_err(|e| format!("writing node-tunnel pins tmp: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("renaming node-tunnel pins: {e}"))?;
     Ok(())
 }
 

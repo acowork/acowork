@@ -18,20 +18,20 @@
 
 use std::sync::{Arc, RwLock as StdRwLock};
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
 use axum::response::IntoResponse;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
 use acowork_gateway::gateway::state::GatewayState;
 use acowork_gateway::http::auth::HttpAuth;
-use acowork_gateway::http::proxy::{new_shared_registry, SharedRuntimeHttpRegistry};
-use acowork_gateway::http::routes::{build_router, AppState};
+use acowork_gateway::http::proxy::{SharedRuntimeHttpRegistry, new_shared_registry};
+use acowork_gateway::http::routes::{AppState, build_router};
 
 /// Test-only instance identity (ADR-073: must be a UUIDv4).
 const INSTANCE_ID: &str = "0a0b0c0d-1e2f-4a3b-8c7d-9e8f7a6b5c4d";
@@ -59,11 +59,11 @@ async fn record_write(recorder: &Recorder, req: Request) {
     let method = req.method().to_string();
     let path = req.uri().path().to_string();
     let bytes = to_bytes(req.into_body(), usize::MAX).await.unwrap();
-    recorder
-        .writes
-        .write()
-        .unwrap()
-        .push((method, path, String::from_utf8_lossy(&bytes).to_string()));
+    recorder.writes.write().unwrap().push((
+        method,
+        path,
+        String::from_utf8_lossy(&bytes).to_string(),
+    ));
 }
 
 /// Start a fake Runtime HTTP server on a random loopback port.
@@ -83,7 +83,11 @@ async fn spawn_fake_runtime(fail_status: bool) -> (u16, Recorder) {
                 async move {
                     record(&rec, &req);
                     if fail_status {
-                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "boom"}))).into_response();
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": "boom"})),
+                        )
+                            .into_response();
                     }
                     Json(json!({
                         "isRepo": true,
@@ -147,7 +151,9 @@ async fn spawn_fake_runtime(fail_status: bool) -> (u16, Recorder) {
         .expect("bind fake runtime");
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
-        axum::serve(listener, app).await.expect("fake runtime serve");
+        axum::serve(listener, app)
+            .await
+            .expect("fake runtime serve");
     });
     (port, recorder)
 }
@@ -168,12 +174,11 @@ fn gateway_state(registry: SharedRuntimeHttpRegistry) -> (AppState, std::path::P
     // in-process proxy oneshots look like a sibling service (pm today).
     gw_state.internal_service_token = Some(TEST_SVC_TOKEN.to_string());
     let mut state = AppState::new(
-        Arc::new(RwLock::new(gw_state)),  // tokio::sync::RwLock
+        Arc::new(RwLock::new(gw_state)), // tokio::sync::RwLock
         Arc::new(HttpAuth::new(false)),
     );
-    state.runtime_endpoints = Some(
-        acowork_gateway::service::runtime_endpoint::new_runtime_endpoint_service(registry),
-    );
+    state.runtime_endpoints =
+        Some(acowork_gateway::service::runtime_endpoint::new_runtime_endpoint_service(registry));
     (state, dir)
 }
 
@@ -215,11 +220,18 @@ async fn gateway_get(
 async fn status_forwards_query_and_passthrough_json() {
     let (port, recorder) = spawn_fake_runtime(false).await;
     let registry = new_shared_registry();
-    registry.write().await.register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
+    registry
+        .write()
+        .await
+        .register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
     let (state, _dir) = gateway_state(registry);
     let router = build_router(state);
 
-    let (status, body, _) = gateway_get(&router, &format!("/api/agents/{INSTANCE_ID}/git/status?workspace_id=ws-1&x=1")).await;
+    let (status, body, _) = gateway_get(
+        &router,
+        &format!("/api/agents/{INSTANCE_ID}/git/status?workspace_id=ws-1&x=1"),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     // Upstream JSON untouched.
     assert_eq!(body["isRepo"], true);
@@ -228,18 +240,28 @@ async fn status_forwards_query_and_passthrough_json() {
     let reqs = recorder.requests.read().unwrap().clone();
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].0, "/git/status");
-    assert_eq!(reqs[0].1, "workspace_id=ws-1&x=1", "query forwarded verbatim");
+    assert_eq!(
+        reqs[0].1, "workspace_id=ws-1&x=1",
+        "query forwarded verbatim"
+    );
 }
 
 #[tokio::test]
 async fn diff_forwards_path_and_cached() {
     let (port, recorder) = spawn_fake_runtime(false).await;
     let registry = new_shared_registry();
-    registry.write().await.register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
+    registry
+        .write()
+        .await
+        .register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
     let (state, _dir) = gateway_state(registry);
     let router = build_router(state);
 
-    let (status, body, _) = gateway_get(&router, &format!("/api/agents/{INSTANCE_ID}/git/diff?path=a.txt&cached=1")).await;
+    let (status, body, _) = gateway_get(
+        &router,
+        &format!("/api/agents/{INSTANCE_ID}/git/diff?path=a.txt&cached=1"),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["kind"], "modified");
     assert_eq!(body["original"], "hello\n");
@@ -253,11 +275,18 @@ async fn diff_forwards_path_and_cached() {
 async fn log_forwards_path_and_limit() {
     let (port, recorder) = spawn_fake_runtime(false).await;
     let registry = new_shared_registry();
-    registry.write().await.register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
+    registry
+        .write()
+        .await
+        .register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
     let (state, _dir) = gateway_state(registry);
     let router = build_router(state);
 
-    let (status, body, _) = gateway_get(&router, &format!("/api/agents/{INSTANCE_ID}/git/log?path=a.txt&limit=50")).await;
+    let (status, body, _) = gateway_get(
+        &router,
+        &format!("/api/agents/{INSTANCE_ID}/git/log?path=a.txt&limit=50"),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["commits"][0]["shortHash"], "abc123");
 
@@ -270,7 +299,10 @@ async fn log_forwards_path_and_limit() {
 async fn revert_forwards_post_method_body_and_passthrough_json() {
     let (port, recorder) = spawn_fake_runtime(false).await;
     let registry = new_shared_registry();
-    registry.write().await.register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
+    registry
+        .write()
+        .await
+        .register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
     let (state, _dir) = gateway_state(registry);
     let router = build_router(state);
 
@@ -299,14 +331,20 @@ async fn revert_forwards_post_method_body_and_passthrough_json() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, "POST", "method forwarded");
     assert_eq!(writes[0].1, "/git/revert", "path forwarded");
-    assert_eq!(writes[0].2, r#"{"path":"a.txt","oldPath":null}"#, "body forwarded verbatim");
+    assert_eq!(
+        writes[0].2, r#"{"path":"a.txt","oldPath":null}"#,
+        "body forwarded verbatim"
+    );
 }
 
 #[tokio::test]
 async fn utf8_path_is_percent_encoded_when_forwarded() {
     let (port, recorder) = spawn_fake_runtime(false).await;
     let registry = new_shared_registry();
-    registry.write().await.register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
+    registry
+        .write()
+        .await
+        .register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
     let (state, _dir) = gateway_state(registry);
     let router = build_router(state);
 
@@ -319,7 +357,10 @@ async fn utf8_path_is_percent_encoded_when_forwarded() {
     assert_eq!(status, StatusCode::OK);
 
     let reqs = recorder.requests.read().unwrap().clone();
-    assert_eq!(reqs[0].1, "path=%E4%B8%AD%E6%96%87.txt", "UTF-8 path round-trips losslessly");
+    assert_eq!(
+        reqs[0].1, "path=%E4%B8%AD%E6%96%87.txt",
+        "UTF-8 path round-trips losslessly"
+    );
 }
 
 #[tokio::test]
@@ -339,12 +380,19 @@ async fn unregistered_agent_returns_503_with_retry_after() {
 async fn upstream_error_status_passes_through() {
     let (port, _recorder) = spawn_fake_runtime(true).await;
     let registry = new_shared_registry();
-    registry.write().await.register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
+    registry
+        .write()
+        .await
+        .register(INSTANCE_ID, &format!("http://127.0.0.1:{port}"));
     let (state, _dir) = gateway_state(registry);
     let router = build_router(state);
 
     let (status, body, _) =
         gateway_get(&router, &format!("/api/agents/{INSTANCE_ID}/git/status")).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "500 passes through");
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "500 passes through"
+    );
     assert_eq!(body["error"], "boom");
 }

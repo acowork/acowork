@@ -17,18 +17,18 @@
 //! [`super::intent_api`]). This module only proves the caller is the instance
 //! whose name it passes down.
 
+use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post, put};
-use axum::Router;
 use serde::Deserialize;
 
 use crate::http::intent_api::verify_sender_identity;
 use crate::http::proxy::runtime_http_client;
-use crate::http::user_proxy::forwardable_response_headers;
 use crate::http::routes::{ApiError, AppState};
+use crate::http::user_proxy::forwardable_response_headers;
 
 /// Header the user service reads to learn the verified uploader.
 pub(crate) const CREATOR_HEADER: &str = "x-acowork-creator-instance";
@@ -45,15 +45,15 @@ struct SenderQuery {
 pub fn transfer_routes() -> Router<AppState> {
     Router::new()
         .route("/api/transfers/uploads", post(create_upload))
-        .route(
-            "/api/transfers/uploads/{upload_id}",
-            any(upload_id_verb),
-        )
+        .route("/api/transfers/uploads/{upload_id}", any(upload_id_verb))
         .route(
             "/api/transfers/uploads/{upload_id}/complete",
             post(complete_upload),
         )
-        .route("/api/transfers/uploads/{upload_id}/{offset}", put(put_chunk))
+        .route(
+            "/api/transfers/uploads/{upload_id}/{offset}",
+            put(put_chunk),
+        )
         .route("/api/transfers/{transfer_id}/{what}", get(read_transfer))
 }
 
@@ -92,7 +92,10 @@ async fn forward(
     if let Some(ct) = headers.get(axum::http::header::CONTENT_TYPE) {
         request = request.header(axum::http::header::CONTENT_TYPE, ct.clone());
     }
-    request = request.header(identity.0, HeaderValue::from_str(&identity.1).unwrap_or_else(|_| HeaderValue::from_static("")));
+    request = request.header(
+        identity.0,
+        HeaderValue::from_str(&identity.1).unwrap_or_else(|_| HeaderValue::from_static("")),
+    );
     if let Some(body) = body
         && !body.is_empty()
     {
@@ -188,7 +191,9 @@ async fn upload_id_verb(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if method != Method::HEAD && method != Method::DELETE {
-        return Err(ApiError::bad_request("transfer upload verb must be HEAD or DELETE"));
+        return Err(ApiError::bad_request(
+            "transfer upload verb must be HEAD or DELETE",
+        ));
     }
     verify_sender_identity(&state, &headers, &q.sender).await?;
     Ok(forward(
@@ -262,8 +267,8 @@ mod tests {
     /// attribute — no identity, no forwarding. (The happy path needs a live
     /// user service and is covered by the e2e suite.)
     fn test_state() -> AppState {
-        use crate::startup::state::GatewayState;
         use crate::http::auth::HttpAuth;
+        use crate::startup::state::GatewayState;
         use std::sync::Arc;
         use tokio::sync::RwLock;
 
@@ -287,7 +292,9 @@ mod tests {
             .oneshot(
                 axum::http::Request::builder()
                     .method("GET")
-                    .uri("/api/transfers/00000000-0000-4000-8000-000000000000/content?sender=inst-x")
+                    .uri(
+                        "/api/transfers/00000000-0000-4000-8000-000000000000/content?sender=inst-x",
+                    )
                     .body(TestBody::empty())
                     .unwrap(),
             )

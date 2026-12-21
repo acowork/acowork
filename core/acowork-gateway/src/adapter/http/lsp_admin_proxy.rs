@@ -30,11 +30,11 @@ use axum::routing::any;
 use axum::{Json, Router};
 use reqwest::header::HeaderValue;
 
-use crate::startup::ownership::{self, OwnerRecord};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::nodes_api::node_owner_rec;
 use crate::http::proxy::{is_hop_by_hop_header, node_token_for};
 use crate::http::routes::{ApiError, AppState};
+use crate::startup::ownership::{self, OwnerRecord};
 
 pub fn lsp_admin_routes() -> Router<AppState> {
     Router::new().route("/api/nodes/{id}/lsp-admin/{*tail}", any(proxy_lsp_admin))
@@ -185,7 +185,17 @@ pub async fn proxy_lsp_admin(
         None => return unavailable_response(Unavailable::NotEnrolled),
     };
 
-    forward_to_node(&base, &node_id, &node_token, tail, method, headers, query, body).await
+    forward_to_node(
+        &base,
+        &node_id,
+        &node_token,
+        tail,
+        method,
+        headers,
+        query,
+        body,
+    )
+    .await
 }
 
 /// Buffered forward of one registry call to the Node's `/lsp/...` surface.

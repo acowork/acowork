@@ -7,8 +7,8 @@
 //! In Phase 2+, the Gateway also subscribes to agent status topics
 //! for the Agent Registry. Phase 1 uses this client only for publishing.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rumqttc::{AsyncClient, QoS};
@@ -205,10 +205,7 @@ impl GatewayMqttClient {
     /// Attach the ADR-059 §7.2 replay guard so every gateway (re)connect
     /// (ConnAck) opens the replay window for node offline signals.
     pub fn set_replay_guard(&self, guard: Arc<crate::mqtt::dispatch::NodeReplayGuard>) {
-        *self
-            .replay_guard
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(guard);
+        *self.replay_guard.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
     }
 }
 
@@ -276,7 +273,10 @@ impl GatewayMqttClient {
             "Gateway MQTT session started (connection state is reported on the state stream)"
         );
 
-        Ok(Self { inner, replay_guard })
+        Ok(Self {
+            inner,
+            replay_guard,
+        })
     }
 
     /// Construct a session and wait, for at most
@@ -340,12 +340,15 @@ impl GatewayMqttClient {
         self.inner.force_reconnect();
     }
 
-    pub async fn new_publisher(
-        host: &str,
-        port: u16,
-    ) -> Result<Self, GatewayMqttClientError> {
-        Self::connect(host, port, defaults::GATEWAY_MQTT_PUBLISHER_CLIENT_ID, None, None)
-            .await
+    pub async fn new_publisher(host: &str, port: u16) -> Result<Self, GatewayMqttClientError> {
+        Self::connect(
+            host,
+            port,
+            defaults::GATEWAY_MQTT_PUBLISHER_CLIENT_ID,
+            None,
+            None,
+        )
+        .await
     }
 
     /// Create a publisher with the internal credentials (ADR-055 Phase
@@ -403,11 +406,7 @@ impl GatewayMqttClient {
 
     /// Create the Gateway publisher client with default localhost settings.
     pub async fn new_default_publisher() -> Result<Self, GatewayMqttClientError> {
-        Self::new_publisher(
-            defaults::GATEWAY_MQTT_HOST,
-            defaults::GATEWAY_MQTT_PORT,
-        )
-        .await
+        Self::new_publisher(defaults::GATEWAY_MQTT_HOST, defaults::GATEWAY_MQTT_PORT).await
     }
 
     /// Publish a `DataEnvelope` payload to a topic.
@@ -421,7 +420,8 @@ impl GatewayMqttClient {
         retain: bool,
     ) -> Result<(), GatewayMqttClientError> {
         let payload = prost::Message::encode_to_vec(envelope);
-        self.client().await
+        self.client()
+            .await
             .publish(topic, qos.into(), retain, payload)
             .await
             .map_err(|e| GatewayMqttClientError::Publish(format!("'{}': {}", topic, e)))?;
@@ -438,7 +438,8 @@ impl GatewayMqttClient {
         instance_id: &str,
         command: acowork_core::mqtt_proto::ControlCommand,
     ) -> Result<(), GatewayMqttClientError> {
-        let topic = format!("acowork/agents/{}/sessions/control/{}",
+        let topic = format!(
+            "acowork/agents/{}/sessions/control/{}",
             instance_id,
             match &command.command {
                 // ADR-076 §决策 4: this is the *only* user-invisible control
@@ -455,9 +456,12 @@ impl GatewayMqttClient {
         );
         let envelope = DataEnvelope {
             version: 1,
-            payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::ControlCommand(command)),
+            payload: Some(
+                acowork_core::mqtt_proto::data_envelope::Payload::ControlCommand(command),
+            ),
         };
-        self.publish_envelope(&topic, &envelope, MqttQoS::AtLeastOnce, false).await
+        self.publish_envelope(&topic, &envelope, MqttQoS::AtLeastOnce, false)
+            .await
     }
 
     /// Publish a raw binary payload to a topic.
@@ -468,7 +472,8 @@ impl GatewayMqttClient {
         qos: MqttQoS,
         retain: bool,
     ) -> Result<(), GatewayMqttClientError> {
-        self.client().await
+        self.client()
+            .await
             .publish(topic, qos.into(), retain, payload)
             .await
             .map_err(|e| GatewayMqttClientError::Publish(format!("'{}': {}", topic, e)))?;
@@ -483,7 +488,8 @@ impl GatewayMqttClient {
         qos: MqttQoS,
         retain: bool,
     ) -> Result<(), GatewayMqttClientError> {
-        self.client().await
+        self.client()
+            .await
             .publish(topic, qos.into(), retain, payload.as_bytes())
             .await
             .map_err(|e| GatewayMqttClientError::Publish(format!("'{}': {}", topic, e)))?;
@@ -497,7 +503,8 @@ impl GatewayMqttClient {
         filter: &str,
         qos: MqttQoS,
     ) -> Result<(), GatewayMqttClientError> {
-        self.client().await
+        self.client()
+            .await
             .subscribe(filter, qos.into())
             .await
             .map_err(|e| GatewayMqttClientError::Subscribe(format!("'{}': {}", filter, e)))?;
@@ -545,8 +552,8 @@ mod tests {
         // is free. `start_broker` parks the broker on a
         // background OS thread instead.
         let port = crate::test_support::free_port();
-        let broker_handle = crate::mqtt::broker::start_broker("127.0.0.1", port)
-            .expect("broker should start");
+        let broker_handle =
+            crate::mqtt::broker::start_broker("127.0.0.1", port).expect("broker should start");
 
         // Connect a publisher client
         let client = GatewayMqttClient::new_publisher("127.0.0.1", port)
@@ -555,12 +562,7 @@ mod tests {
 
         // Publish a test message
         client
-            .publish_text(
-                "acowork/test/status",
-                "online",
-                MqttQoS::AtLeastOnce,
-                true,
-            )
+            .publish_text("acowork/test/status", "online", MqttQoS::AtLeastOnce, true)
             .await
             .expect("publish should succeed");
 
@@ -574,8 +576,8 @@ mod tests {
         let port = crate::test_support::free_port();
         // Threaded mode — see `test_gateway_client_connects_to_broker`
         // for why `start_broker` must not be called on the test thread.
-        let broker_handle = crate::mqtt::broker::start_broker("127.0.0.1", port)
-            .expect("broker should start");
+        let broker_handle =
+            crate::mqtt::broker::start_broker("127.0.0.1", port).expect("broker should start");
 
         let client = GatewayMqttClient::new_publisher("127.0.0.1", port)
             .await
@@ -584,14 +586,16 @@ mod tests {
         // Build and publish a DataEnvelope
         let envelope = DataEnvelope {
             version: 1,
-            payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
-                acowork_core::mqtt_proto::AvailableProviders {
-                    version: 1,
-                    providers: vec![],
-                    // ADR-056: the user's fallback chain (empty here).
-                    default_fallback_models: vec![],
-                },
-            )),
+            payload: Some(
+                acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
+                    acowork_core::mqtt_proto::AvailableProviders {
+                        version: 1,
+                        providers: vec![],
+                        // ADR-056: the user's fallback chain (empty here).
+                        default_fallback_models: vec![],
+                    },
+                ),
+            ),
         };
 
         client

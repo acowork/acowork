@@ -22,18 +22,18 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::GatewayError;
-use crate::startup::ownership::{self, OwnerRecord, Visibility};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::permission;
 use crate::http::routes::{ApiError, AppState, OperationAck};
-use crate::startup::state::GatewayState;
 use crate::service::node_lifecycle::{
     NodeInstallDispatch, NodeLifecycleService, NodePackageSource, check_reply,
 };
-use std::sync::Arc;
+use crate::startup::ownership::{self, OwnerRecord, Visibility};
+use crate::startup::state::GatewayState;
+use acowork_core::AgentManifest;
 use acowork_core::error_codes::StructuredErrorBody;
 use acowork_core::operation::{OperationId, OperationRecord};
-use acowork_core::AgentManifest;
+use std::sync::Arc;
 
 /// Build the agent management router
 pub fn agent_routes() -> Router<AppState> {
@@ -45,10 +45,7 @@ pub fn agent_routes() -> Router<AppState> {
         )
         .route("/api/agents/install", post(install_agent))
         // User-driven interaction timestamp touch. See `record_interaction`.
-        .route(
-            "/api/agents/{id}/interactions",
-            post(record_interaction),
-        )
+        .route("/api/agents/{id}/interactions", post(record_interaction))
         // ADR-073: declarative "make sure this package is installed".
         // Idempotent by construction (unlike `/install`, which always
         // lands one more instance) — repeated callers converge on one
@@ -56,10 +53,7 @@ pub fn agent_routes() -> Router<AppState> {
         .route("/api/agents/ensure", post(ensure_agent))
         // ADR-055 §3.2: package distribution source — remote Nodes pull
         // the uploaded `.bot` file from the Gateway's registry here.
-        .route(
-            "/api/packages/{agent_id}/download",
-            get(download_package),
-        )
+        .route("/api/packages/{agent_id}/download", get(download_package))
         .route("/api/agents/{id}/clone", post(clone_agent))
         .route("/api/agents/{id}/upgrade", post(upgrade_agent))
         .route("/api/agents/{id}/start", post(start_agent))
@@ -119,10 +113,7 @@ pub fn agent_routes() -> Router<AppState> {
         // name the agent is told about itself.
         // ADR-055 §6.7 (Phase 4): resolve the LSP relay endpoint of the
         // node hosting this agent, for Desktop code-editing features.
-        .route(
-            "/api/agents/{id}/lsp-endpoint",
-            get(get_agent_lsp_endpoint),
-        )
+        .route("/api/agents/{id}/lsp-endpoint", get(get_agent_lsp_endpoint))
 }
 
 // ── Response types ────────────────────────────────────────────────────
@@ -131,9 +122,7 @@ pub fn agent_routes() -> Router<AppState> {
 /// The Desktop gates on these strings (`lifecycleAtLeast` in
 /// `agentStore`); keep in sync with `AgentLifecycleState` in
 /// `proto/mqtt_payload.proto` and the Tauri `agent_status` event.
-pub(crate) fn lifecycle_name(
-    state: acowork_core::mqtt_proto::AgentLifecycleState,
-) -> &'static str {
+pub(crate) fn lifecycle_name(state: acowork_core::mqtt_proto::AgentLifecycleState) -> &'static str {
     use acowork_core::mqtt_proto::AgentLifecycleState as S;
     match state {
         S::Unspecified => "unspecified",
@@ -360,12 +349,14 @@ pub async fn list_agents(
     // truth for local, remote and node-hosted Runtimes. No process/PID
     // probing happens here: PID liveness is meaningless across host
     // boundaries.
-    let registry_snapshot: std::collections::HashMap<String, crate::mqtt::agent_registry::AgentOnlineState> =
-        if let Some(ref presence) = state.agent_presence {
-            presence.snapshot().await.into_iter().collect()
-        } else {
-            std::collections::HashMap::new()
-        };
+    let registry_snapshot: std::collections::HashMap<
+        String,
+        crate::mqtt::agent_registry::AgentOnlineState,
+    > = if let Some(ref presence) = state.agent_presence {
+        presence.snapshot().await.into_iter().collect()
+    } else {
+        std::collections::HashMap::new()
+    };
 
     let mut agents: Vec<AgentListResponse> = gw
         .installed_agents
@@ -399,14 +390,16 @@ pub async fn list_agents(
             {
                 return None;
             }
-            let can_manage =
-                Some(permission::caller_can_manage(auth.as_ref().map(|e| &e.0), rec.as_ref()));
-            let can_use =
-                Some(permission::caller_can_use(auth.as_ref().map(|e| &e.0), rec.as_ref()));
-            let is_guest = ownership::is_guest(
+            let can_manage = Some(permission::caller_can_manage(
+                auth.as_ref().map(|e| &e.0),
                 rec.as_ref(),
-                auth.as_ref().map(|e| e.0.user_id.as_str()),
-            );
+            ));
+            let can_use = Some(permission::caller_can_use(
+                auth.as_ref().map(|e| &e.0),
+                rec.as_ref(),
+            ));
+            let is_guest =
+                ownership::is_guest(rec.as_ref(), auth.as_ref().map(|e| e.0.user_id.as_str()));
             let visibility = match rec.as_ref().map(|r| r.visibility) {
                 Some(Visibility::Private) => "private",
                 _ => "shared",
@@ -435,7 +428,9 @@ pub async fn list_agents(
             // ADR-085: FAILED detail rides the list response so the
             // sidebar can surface the reason after a page refresh.
             let lifecycle_detail = if lifecycle == "failed" {
-                running_info.map(|r| r.lifecycle_detail.clone()).unwrap_or_default()
+                running_info
+                    .map(|r| r.lifecycle_detail.clone())
+                    .unwrap_or_default()
             } else {
                 String::new()
             };
@@ -481,10 +476,7 @@ pub async fn list_agents(
                 .agent_id
                 .as_deref()
                 .is_none_or(|pkg| a.agent_id == pkg);
-            let node_ok = query
-                .node_id
-                .as_deref()
-                .is_none_or(|n| a.node_id == n);
+            let node_ok = query.node_id.as_deref().is_none_or(|n| a.node_id == n);
             pkg_ok && node_ok
         });
     }
@@ -566,7 +558,10 @@ pub async fn get_agent_detail(
         Some(c) => ownership::can_view(rec.as_ref(), &c.0.user_id, c.0.is_admin()),
     };
     if !visible {
-        return Err(ApiError::not_found(&format!("Agent not found: {}", agent_id)));
+        return Err(ApiError::not_found(&format!(
+            "Agent not found: {}",
+            agent_id
+        )));
     }
 
     let gw = state.gateway_state.read().await;
@@ -607,7 +602,9 @@ pub async fn get_agent_detail(
         alive,
         lifecycle: lifecycle.to_string(),
         lifecycle_detail: if lifecycle == "failed" {
-            running_info.map(|r| r.lifecycle_detail.clone()).unwrap_or_default()
+            running_info
+                .map(|r| r.lifecycle_detail.clone())
+                .unwrap_or_default()
         } else {
             String::new()
         },
@@ -618,8 +615,14 @@ pub async fn get_agent_detail(
             .map(|r| r.debug_state)
             .unwrap_or(crate::startup::state::DebugState::Disabled),
         debug_port: running_info.and_then(|r| r.debug_port),
-        can_manage: Some(permission::caller_can_manage(auth.as_ref().map(|e| &e.0), rec.as_ref())),
-        can_use: Some(permission::caller_can_use(auth.as_ref().map(|e| &e.0), rec.as_ref())),
+        can_manage: Some(permission::caller_can_manage(
+            auth.as_ref().map(|e| &e.0),
+            rec.as_ref(),
+        )),
+        can_use: Some(permission::caller_can_use(
+            auth.as_ref().map(|e| &e.0),
+            rec.as_ref(),
+        )),
         visibility: match rec.as_ref().map(|r| r.visibility) {
             Some(Visibility::Private) => "private",
             _ => "shared",
@@ -629,7 +632,6 @@ pub async fn get_agent_detail(
     };
     Ok(Json(resp))
 }
-
 
 // ── ADR-073: route variable → instance identity ────────────────
 
@@ -720,7 +722,11 @@ pub(crate) async fn resolve_agent_node_id(
         gw.installed_agents
             .get(instance_id)
             .map(|i| i.node_id.clone())
-            .or_else(|| gw.running_agents.get(instance_id).map(|r| r.node_id.clone()))
+            .or_else(|| {
+                gw.running_agents
+                    .get(instance_id)
+                    .map(|r| r.node_id.clone())
+            })
     };
     resolved.ok_or_else(|| {
         // Callers are lifecycle routes (start/stop/uninstall/...) that do
@@ -790,9 +796,9 @@ pub async fn download_package(
     };
 
     let path = registry_dir.join(format!("{}.bot", agent_id));
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|e| ApiError::not_found(&format!("Package '{}' not in registry: {}", agent_id, e)))?;
+    let bytes = tokio::fs::read(&path).await.map_err(|e| {
+        ApiError::not_found(&format!("Package '{}' not in registry: {}", agent_id, e))
+    })?;
 
     let body = Body::from(bytes);
     Response::builder()
@@ -827,10 +833,7 @@ pub(crate) async fn gateway_dev_mode(state: &AppState) -> bool {
 /// to the command round-trip (which surfaces a timeout / offline error),
 /// because the version gate should only reject nodes whose protocol is
 /// known to be too old, not nodes that haven't reported yet.
-pub(crate) async fn check_node_compatible(
-    state: &AppState,
-    node_id: &str,
-) -> Result<(), ApiError> {
+pub(crate) async fn check_node_compatible(state: &AppState, node_id: &str) -> Result<(), ApiError> {
     let Some(topology) = state.node_topology.as_ref() else {
         // No node topology (MQTT disabled) — the command path fails later
         // with a clearer "control plane unavailable" error.
@@ -910,11 +913,13 @@ async fn get_agent_permissions(
     let held = policy.get_agent(&instance_id);
     let rec = held.as_ref();
     let local = auth.is_none();
-    let user_id = auth.as_ref().map(|a| a.0.user_id.clone()).unwrap_or_default();
+    let user_id = auth
+        .as_ref()
+        .map(|a| a.0.user_id.clone())
+        .unwrap_or_default();
     let is_admin = auth.as_ref().is_some_and(|a| a.0.is_admin());
-    let can_attribute = local
-        || is_admin
-        || rec.and_then(|r| r.owner_user_id.as_deref()) == Some(user_id.as_str());
+    let can_attribute =
+        local || is_admin || rec.and_then(|r| r.owner_user_id.as_deref()) == Some(user_id.as_str());
     Ok(Json(serde_json::json!({
         "owner_user_id": rec.and_then(|r| r.owner_user_id.clone()),
         "guests": rec.map(|r| r.guests.clone()).unwrap_or_default(),
@@ -967,7 +972,11 @@ async fn patch_agent_visibility(
     let vis = match vs {
         "shared" => Visibility::Shared,
         "private" => Visibility::Private,
-        _ => return Err(ApiError::bad_request("visibility must be `shared` or `private`")),
+        _ => {
+            return Err(ApiError::bad_request(
+                "visibility must be `shared` or `private`",
+            ));
+        }
     };
     // Read the row before editing so the guard can distinguish
     // "ownerless" from "owned but private" — only the former conflicts.
@@ -1016,8 +1025,7 @@ async fn patch_agent_guests(
         return Err(ApiError::bad_request("guests must be user-id strings"));
     }
     let guests_for_store = guests.clone();
-    edit_agent_owner(&state, &id, move |rec| rec.guests = guests_for_store)
-        .await?;
+    edit_agent_owner(&state, &id, move |rec| rec.guests = guests_for_store).await?;
     Ok(Json(serde_json::json!({ "guests": guests })))
 }
 
@@ -1062,12 +1070,11 @@ async fn patch_agent_owner(
         _ => {
             return Err(ApiError::bad_request(
                 "missing `owner_user_id` (string or null)",
-            ))
+            ));
         }
     };
     let owner_for_store = new_owner.clone();
-    edit_agent_owner(&state, &id, move |rec| rec.owner_user_id = owner_for_store)
-        .await?;
+    edit_agent_owner(&state, &id, move |rec| rec.owner_user_id = owner_for_store).await?;
     Ok(Json(serde_json::json!({ "owner_user_id": new_owner })))
 }
 
@@ -1177,7 +1184,11 @@ pub async fn get_agent_lsp_endpoint(
         gw.running_agents
             .get(&agent_id)
             .map(|r| r.node_id.clone())
-            .or_else(|| gw.installed_agents.get(&agent_id).map(|i| i.node_id.clone()))
+            .or_else(|| {
+                gw.installed_agents
+                    .get(&agent_id)
+                    .map(|i| i.node_id.clone())
+            })
             .ok_or_else(|| ApiError::not_found(&format!("Agent not found: {}", agent_id)))?
     };
 
@@ -1191,11 +1202,7 @@ pub async fn get_agent_lsp_endpoint(
             // the proxy could not forward anyway (ADR-089 D4 gating —
             // `ready` no longer rides on the retained endpoint alone,
             // which stays published after an LWT offline flip).
-            None => (
-                None,
-                false,
-                Some("no_lsp_sidecar".to_string()),
-            ),
+            None => (None, false, Some("no_lsp_sidecar".to_string())),
             Some(n) if !n.online => (None, false, Some("node_offline".to_string())),
             // The retained `lsp_endpoint` is the relay's node-local
             // loopback address (ADR-089 D1) — never hand it to a
@@ -1296,14 +1303,12 @@ async fn read_agent_upload(mut multipart: Multipart) -> Result<AgentUploadForm, 
         return Err(ApiError::bad_request("Package file is empty"));
     }
 
-    let node_id = node_id
-        .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| {
-            ApiError::bad_request(
-                "missing required field: 'node_id' — installs must name an explicit target node; \
+    let node_id = node_id.filter(|id| !id.trim().is_empty()).ok_or_else(|| {
+        ApiError::bad_request(
+            "missing required field: 'node_id' — installs must name an explicit target node; \
                  query GET /api/nodes for available nodes",
-            )
-        })?;
+        )
+    })?;
 
     Ok(AgentUploadForm {
         package_bytes,
@@ -1350,7 +1355,12 @@ pub(crate) async fn ensure_node_ready(state: &AppState, node_id: &str) -> Result
                 .unwrap_or_else(|_| "unknown".to_string());
             (phase, s.phase_detail)
         })
-        .unwrap_or_else(|| ("unknown".to_string(), "orchestrator unavailable".to_string()));
+        .unwrap_or_else(|| {
+            (
+                "unknown".to_string(),
+                "orchestrator unavailable".to_string(),
+            )
+        });
     Err(ApiError::conflict_structured(
         StructuredErrorBody::dependency_not_ready(Some(phase), Some(phase_detail), 500),
     ))
@@ -1373,11 +1383,7 @@ pub(crate) enum EnsureResolution {
 /// The Gateway's view lags the node (it is fed by retained inventory
 /// messages), so this is a fast path and never the authority: a miss here
 /// only means "ask the node".
-pub(crate) fn resolve_ensure(
-    gw: &GatewayState,
-    agent_id: &str,
-    node_id: &str,
-) -> EnsureResolution {
+pub(crate) fn resolve_ensure(gw: &GatewayState, agent_id: &str, node_id: &str) -> EnsureResolution {
     let mut matches = gw
         .installed_agents
         .values()
@@ -1437,11 +1443,7 @@ pub async fn ensure_agent(
 
     // ADR-087 D4: ensure is an install-intent on the target node →
     // Node-manage, on both the fast and the dispatch path.
-    permission::check_node_manage(
-        &state,
-        auth.as_ref().map(|e| &e.0),
-        &node_id,
-    )?;
+    permission::check_node_manage(&state, auth.as_ref().map(|e| &e.0), &node_id)?;
 
     // The package must be opened to learn its `agent_id`; the staged temp
     // file is deleted when this scope ends, whichever way it ends.
@@ -1501,7 +1503,13 @@ pub async fn ensure_agent(
     // ADR-087: a dispatched ensure creates a new instance owned by the
     // caller. The already-present fast path above never touches the
     // owner record (ensure hit must not reassign ownership).
-    permission::stage_agent_owner(&state, auth.as_ref().map(|e| &e.0), &instance_id, &agent_id, Some(&node_id));
+    permission::stage_agent_owner(
+        &state,
+        auth.as_ref().map(|e| &e.0),
+        &instance_id,
+        &agent_id,
+        Some(&node_id),
+    );
 
     Ok((
         StatusCode::ACCEPTED,
@@ -1525,11 +1533,7 @@ pub async fn install_agent(
     let expected_version = form.expected_version;
 
     // ADR-087 D4: installing onto a node is using that node → Node-manage.
-    permission::check_node_manage(
-        &state,
-        auth.as_ref().map(|e| &e.0),
-        &node_id,
-    )?;
+    permission::check_node_manage(&state, auth.as_ref().map(|e| &e.0), &node_id)?;
 
     // Persist the source into the package registry and build the download
     // URL the node will use (advertise_host = the address other machines
@@ -1590,7 +1594,13 @@ pub async fn install_agent(
         .map_err(|e| ApiError::internal(&format!("Install dispatch failed: {}", e)))?;
 
     // ADR-087 D2/D3: the caller becomes the owner of the new instance.
-    permission::stage_agent_owner(&state, auth.as_ref().map(|e| &e.0), &instance_id, &agent_id, Some(&node_id));
+    permission::stage_agent_owner(
+        &state,
+        auth.as_ref().map(|e| &e.0),
+        &instance_id,
+        &agent_id,
+        Some(&node_id),
+    );
 
     Ok((StatusCode::ACCEPTED, Json(ack)))
 }
@@ -1733,9 +1743,9 @@ pub(crate) fn extract_manifest_from_package(
             e
         ))
     })?;
-    let mut manifest_file = archive.by_name("manifest.toml").map_err(|e| {
-        GatewayError::Package(format!("manifest.toml not found in package: {}", e))
-    })?;
+    let mut manifest_file = archive
+        .by_name("manifest.toml")
+        .map_err(|e| GatewayError::Package(format!("manifest.toml not found in package: {}", e)))?;
     let mut manifest_str = String::new();
     manifest_file
         .read_to_string(&mut manifest_str)
@@ -1755,9 +1765,7 @@ async fn track_running_agent(state: &AppState, agent_id: &str, dev_mode: bool) {
     let (resolved_agent_id, workspace, node_id) = {
         let gw = state.gateway_state.read().await;
         let info = gw.installed(agent_id);
-        let resolved_agent_id = info
-            .map(|i| i.agent_id.clone())
-            .unwrap_or_default();
+        let resolved_agent_id = info.map(|i| i.agent_id.clone()).unwrap_or_default();
         let workspace = info
             .map(|i| {
                 std::path::PathBuf::from(&i.install_path)
@@ -1865,8 +1873,7 @@ pub async fn clone_agent(
     // the source's own package id is a first-class operation (two agents
     // from one package, distinguished only by instance). Uniqueness lives
     // on the instance id, which the node mints.
-    let (instance_id, resolved_agent_id) =
-        resolve_agent_identity(&state, &agent_id).await?;
+    let (instance_id, resolved_agent_id) = resolve_agent_identity(&state, &agent_id).await?;
     let node_id = {
         let gw = state.gateway_state.read().await;
         gw.installed(&instance_id)
@@ -1876,11 +1883,7 @@ pub async fn clone_agent(
     // ADR-087 D4: clone creates an instance on the source's node →
     // Node-manage on that node (the Agent-manage gate on the source ran
     // in the permission middleware).
-    permission::check_node_manage(
-        &state,
-        auth.as_ref().map(|e| &e.0),
-        &node_id,
-    )?;
+    permission::check_node_manage(&state, auth.as_ref().map(|e| &e.0), &node_id)?;
 
     let mode = match req.mode {
         CloneModeParam::Skeleton => "skeleton",
@@ -1993,8 +1996,7 @@ pub async fn upgrade_agent(
 
     // Upgrade targets an existing agent — default to the node hosting it.
     // ADR-073: the route variable is the INSTANCE identity (UUIDv4).
-    let (instance_id, resolved_agent_id) =
-        resolve_agent_identity(&state, &agent_id).await?;
+    let (instance_id, resolved_agent_id) = resolve_agent_identity(&state, &agent_id).await?;
     let node_id = match node_id {
         Some(n) => n,
         None => {
@@ -2068,22 +2070,13 @@ pub async fn uninstall_agent(
     // retained installed-info entry; the Gateway drops the agent from
     // installed_agents via the dispatch aggregation path.
     let lifecycle = node_lifecycle(&state)?;
-    let (instance_id, resolved_agent_id) =
-        resolve_agent_identity(&state, &agent_id).await?;
+    let (instance_id, resolved_agent_id) = resolve_agent_identity(&state, &agent_id).await?;
     let node_id = resolve_agent_node_id(&state, &instance_id).await?;
     // ADR-087 D4: uninstall is Node-manage ∧ Agent-manage — the agent
     // half ran in the permission middleware; add the node half here.
-    permission::check_node_manage(
-        &state,
-        auth.as_ref().map(|e| &e.0),
-        &node_id,
-    )?;
+    permission::check_node_manage(&state, auth.as_ref().map(|e| &e.0), &node_id)?;
     let event = lifecycle
-        .uninstall_agent(
-            &node_id,
-            &instance_id,
-            &resolved_agent_id,
-        )
+        .uninstall_agent(&node_id, &instance_id, &resolved_agent_id)
         .await
         .map_err(|e| ApiError::internal(&format!("Uninstall failed: {}", e)))?;
     check_reply(&instance_id, &event)
@@ -2091,7 +2084,11 @@ pub async fn uninstall_agent(
 
     // Drop the installed entry immediately (the node's retained clear is
     // the eventual-consistency backstop for a fresh Gateway).
-    state.gateway_state.write().await.remove_installed(&instance_id);
+    state
+        .gateway_state
+        .write()
+        .await
+        .remove_installed(&instance_id);
     // ADR-087 D7: the ownership row dies with the instance.
     permission::remove_agent_owner(&state, &instance_id);
     // Wake the inventory-change notifier — subscribers (Desktop) refetch
@@ -2115,7 +2112,6 @@ pub struct StartAgentRequest {
     pub dev_mode: bool,
 }
 
-
 /// `POST /api/agents/:id/interactions` — record a user-driven interaction
 /// for the given `instance_id` (ADR-073). Returns 204 No Content.
 ///
@@ -2135,7 +2131,6 @@ pub async fn record_interaction(
     gw.touch_interaction(&instance_id, chrono::Utc::now());
     StatusCode::NO_CONTENT
 }
-
 
 /// `POST /api/agents/:id/start` — start an agent
 pub async fn start_agent(
@@ -2229,11 +2224,7 @@ pub async fn start_agent(
             // Reconcile still takes the raw SharedAgentRegistry (MQTT
             // dispatch shape) — same Arc via presence escape hatch.
             let reg = presence.shared_registry();
-            crate::mqtt::dispatch::reconcile_running_agents(
-                &state.gateway_state,
-                &reg,
-            )
-            .await;
+            crate::mqtt::dispatch::reconcile_running_agents(&state.gateway_state, &reg).await;
             let still_desynced = {
                 let gw_guard = state.gateway_state.read().await;
                 !gw_guard.is_running(&agent_id)
@@ -2244,10 +2235,7 @@ pub async fn start_agent(
                     "POST /start: reconcile restored running_agents entry; idempotent 200"
                 );
                 return Ok(Json(MessageResponse {
-                    message: format!(
-                        "Agent already running: {} (reconciled)",
-                        agent_id
-                    ),
+                    message: format!("Agent already running: {} (reconciled)", agent_id),
                 }));
             }
             tracing::warn!(
@@ -2299,8 +2287,7 @@ pub async fn start_agent(
         )
     })?;
     // ADR-073: route the command to the instance identity.
-    let (instance_id, resolved_agent_id) =
-        resolve_agent_identity(&state, &agent_id).await?;
+    let (instance_id, resolved_agent_id) = resolve_agent_identity(&state, &agent_id).await?;
     // ADR-055 §6.2: route to the node HOSTING the instance — the
     // command topic is per-node, so a hardcoded local node would
     // publish into a topic nobody subscribes to (timeout + Desktop
@@ -2308,16 +2295,11 @@ pub async fn start_agent(
     let node_id = resolve_agent_node_id(&state, &instance_id).await?;
     check_node_compatible(&state, &node_id).await?;
     let event = lifecycle
-        .start_agent(
-            &node_id,
-            &instance_id,
-            &resolved_agent_id,
-            req.dev_mode,
-        )
+        .start_agent(&node_id, &instance_id, &resolved_agent_id, req.dev_mode)
         .await
         .map_err(|e| map_node_control_error("start", &instance_id, e))?;
-    check_reply(&instance_id, &event)
-        .map_err(|e| ApiError::structured(
+    check_reply(&instance_id, &event).map_err(|e| {
+        ApiError::structured(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("Start rejected by node: {}", e),
             StructuredErrorBody {
@@ -2327,7 +2309,8 @@ pub async fn start_agent(
                 retry_hint: None,
                 ..Default::default()
             },
-        ))?;
+        )
+    })?;
 
     // Track the running entry in GatewayState (node-hosted, pid 0).
     track_running_agent(&state, &instance_id, req.dev_mode).await;
@@ -2409,9 +2392,7 @@ fn map_node_control_error(
             ),
             StructuredErrorBody {
                 code: StructuredErrorCode::HandshakeTimeout,
-                phase_detail: Some(format!(
-                    "{op_name}_node_command_timeout agent={agent_id}"
-                )),
+                phase_detail: Some(format!("{op_name}_node_command_timeout agent={agent_id}")),
                 retry_hint: Some(RetryHint {
                     retry_after_ms: Some(1500),
                     retry_count: 5,
@@ -2470,12 +2451,17 @@ fn map_node_control_error(
         // `agent_not_installed`, `spawn_failed`, `permission_denied`).
         // This is the node-side definitive answer; retrying would
         // produce the same answer.
-        E::CommandFailed { agent_id: aid, message } => ApiError::structured(
+        E::CommandFailed {
+            agent_id: aid,
+            message,
+        } => ApiError::structured(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("{op_name}: node rejected command for '{aid}': {message}"),
             StructuredErrorBody {
                 code: StructuredErrorCode::OperationExpired,
-                phase_detail: Some(format!("{op_name}_command_failed agent={aid} message={message}")),
+                phase_detail: Some(format!(
+                    "{op_name}_command_failed agent={aid} message={message}"
+                )),
                 retry_hint: None,
                 ..Default::default()
             },
@@ -2511,21 +2497,15 @@ pub async fn stop_agent(
             },
         )
     })?;
-    let (instance_id, resolved_agent_id) =
-        resolve_agent_identity(&state, &agent_id).await?;
+    let (instance_id, resolved_agent_id) = resolve_agent_identity(&state, &agent_id).await?;
     // ADR-055 §6.2: route to the node hosting the instance.
     let node_id = resolve_agent_node_id(&state, &instance_id).await?;
     let event = lifecycle
-        .stop_agent(
-            &node_id,
-            &instance_id,
-            &resolved_agent_id,
-            "user",
-        )
+        .stop_agent(&node_id, &instance_id, &resolved_agent_id, "user")
         .await
         .map_err(|e| map_node_control_error("stop", &instance_id, e))?;
-    check_reply(&instance_id, &event)
-        .map_err(|e| ApiError::structured(
+    check_reply(&instance_id, &event).map_err(|e| {
+        ApiError::structured(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("stop: node rejected command: {}", e),
             StructuredErrorBody {
@@ -2534,7 +2514,8 @@ pub async fn stop_agent(
                 retry_hint: None,
                 ..Default::default()
             },
-        ))?;
+        )
+    })?;
 
     // Close the liveness race (2026-09-22 stop-UI delay): the node ACK
     // returns before the Runtime's MQTT teardown delivers the LWT, so a
@@ -2661,21 +2642,15 @@ pub async fn restart_agent_in_debug(
     })?;
 
     // Stop current process
-    let (instance_id, resolved_agent_id) =
-        resolve_agent_identity(&state, &agent_id).await?;
+    let (instance_id, resolved_agent_id) = resolve_agent_identity(&state, &agent_id).await?;
     // ADR-055 §6.2: route to the node hosting the instance.
     let node_id = resolve_agent_node_id(&state, &instance_id).await?;
     let stop_event = lifecycle
-        .stop_agent(
-            &node_id,
-            &instance_id,
-            &resolved_agent_id,
-            "debug-restart",
-        )
+        .stop_agent(&node_id, &instance_id, &resolved_agent_id, "debug-restart")
         .await
         .map_err(|e| map_node_control_error("restart-debug:stop", &instance_id, e))?;
-    check_reply(&instance_id, &stop_event)
-        .map_err(|e| ApiError::structured(
+    check_reply(&instance_id, &stop_event).map_err(|e| {
+        ApiError::structured(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("restart-debug: stop before restart failed: {}", e),
             StructuredErrorBody {
@@ -2684,21 +2659,17 @@ pub async fn restart_agent_in_debug(
                 retry_hint: None,
                 ..Default::default()
             },
-        ))?;
+        )
+    })?;
     state.gateway_state.write().await.remove_running(&agent_id);
 
     // Start with dev_mode=true
     let start_event = lifecycle
-        .start_agent(
-            &node_id,
-            &instance_id,
-            &resolved_agent_id,
-            true,
-        )
+        .start_agent(&node_id, &instance_id, &resolved_agent_id, true)
         .await
         .map_err(|e| map_node_control_error("restart-debug:start", &instance_id, e))?;
-    check_reply(&instance_id, &start_event)
-        .map_err(|e| ApiError::structured(
+    check_reply(&instance_id, &start_event).map_err(|e| {
+        ApiError::structured(
             StatusCode::UNPROCESSABLE_ENTITY,
             &format!("restart-debug: start with dev_mode=true failed: {}", e),
             StructuredErrorBody {
@@ -2707,7 +2678,8 @@ pub async fn restart_agent_in_debug(
                 retry_hint: None,
                 ..Default::default()
             },
-        ))?;
+        )
+    })?;
     track_running_agent(&state, &agent_id, true).await;
 
     // Bump Gateway's log level to DEBUG so the Settings UI reflects it.
@@ -2802,8 +2774,8 @@ pub async fn get_agent_model(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::startup::state::{AgentInfo, GatewayState};
     use crate::http::auth::HttpAuth;
+    use crate::startup::state::{AgentInfo, GatewayState};
     use std::sync::Arc;
     use tokio::sync::RwLock;
 
@@ -2813,7 +2785,8 @@ mod tests {
     const INSTANCE_FOO_BAZ: &str = "4d5e6f7a-8b9c-4d0e-9f1a-3b4c5d6e7f8a";
     const INSTANCE_WEATHER: &str = "5e6f7a8b-9c0d-4e1f-a02b-4c5d6e7f8a9b";
 
-    fn test_manifest(agent_id: &str) -> acowork_core::AgentManifest {        acowork_core::AgentManifest {
+    fn test_manifest(agent_id: &str) -> acowork_core::AgentManifest {
+        acowork_core::AgentManifest {
             config: Default::default(),
             labels: Vec::new(),
             mcp_servers: Vec::new(),
@@ -2857,8 +2830,9 @@ mod tests {
         let dir = crate::test_support::unique_temp_dir(format!("agent-perms-{inst}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        state.ownership =
-            Some(crate::service::ownership_policy::new_ownership_policy_in(&dir));
+        state.ownership = Some(crate::service::ownership_policy::new_ownership_policy_in(
+            &dir,
+        ));
         state
             .gateway_state
             .write()
@@ -2892,7 +2866,10 @@ mod tests {
         let Json(list) = list_agents(
             State(state),
             Some(ctx),
-            Query(AgentListQuery { agent_id: None, node_id: None }),
+            Query(AgentListQuery {
+                agent_id: None,
+                node_id: None,
+            }),
         )
         .await;
         assert!(
@@ -2915,7 +2892,10 @@ mod tests {
         let Json(list) = list_agents(
             State(state),
             Some(ctx),
-            Query(AgentListQuery { agent_id: None, node_id: None }),
+            Query(AgentListQuery {
+                agent_id: None,
+                node_id: None,
+            }),
         )
         .await;
         assert!(
@@ -2934,21 +2914,18 @@ mod tests {
         let dir = crate::test_support::unique_temp_dir(format!("agent-node-{inst}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        state.ownership =
-            Some(crate::service::ownership_policy::new_ownership_policy_in(&dir));
-        state
-            .gateway_state
-            .write()
-            .await
-            .add_installed(AgentInfo {
-                instance_id: inst.to_string(),
-                agent_id: "com.foo.bar".to_string(),
-                version: "1.0.0".to_string(),
-                name: "Foo Bar".to_string(),
-                install_path: format!("/tmp/pkg/{}", inst),
-                manifest: test_manifest("com.foo.bar"),
-                node_id: node_id.to_string(),
-            });
+        state.ownership = Some(crate::service::ownership_policy::new_ownership_policy_in(
+            &dir,
+        ));
+        state.gateway_state.write().await.add_installed(AgentInfo {
+            instance_id: inst.to_string(),
+            agent_id: "com.foo.bar".to_string(),
+            version: "1.0.0".to_string(),
+            name: "Foo Bar".to_string(),
+            install_path: format!("/tmp/pkg/{}", inst),
+            manifest: test_manifest("com.foo.bar"),
+            node_id: node_id.to_string(),
+        });
         state.ownership.as_ref().unwrap().put_agent(
             inst,
             OwnerRecord {
@@ -2997,7 +2974,10 @@ mod tests {
         let Json(list) = list_agents(
             State(state),
             Some(ctx),
-            Query(AgentListQuery { agent_id: None, node_id: None }),
+            Query(AgentListQuery {
+                agent_id: None,
+                node_id: None,
+            }),
         )
         .await;
         assert!(
@@ -3021,7 +3001,10 @@ mod tests {
         let Json(list) = list_agents(
             State(state),
             Some(ctx),
-            Query(AgentListQuery { agent_id: None, node_id: None }),
+            Query(AgentListQuery {
+                agent_id: None,
+                node_id: None,
+            }),
         )
         .await;
         assert!(
@@ -3040,7 +3023,10 @@ mod tests {
         let Json(list) = list_agents(
             State(state),
             None,
-            Query(AgentListQuery { agent_id: None, node_id: None }),
+            Query(AgentListQuery {
+                agent_id: None,
+                node_id: None,
+            }),
         )
         .await;
         assert!(
@@ -3074,7 +3060,10 @@ mod tests {
         let Json(list) = list_agents(
             State(state),
             Some(ctx),
-            Query(AgentListQuery { agent_id: None, node_id: None }),
+            Query(AgentListQuery {
+                agent_id: None,
+                node_id: None,
+            }),
         )
         .await;
         assert!(
@@ -3101,7 +3090,10 @@ mod tests {
         let Json(list) = list_agents(
             State(state.clone()),
             Some(ctx("stranger")),
-            Query(AgentListQuery { agent_id: None, node_id: None }),
+            Query(AgentListQuery {
+                agent_id: None,
+                node_id: None,
+            }),
         )
         .await;
         let listed = list.iter().any(|a| a.instance_id == inst);
@@ -3224,7 +3216,10 @@ mod tests {
         )
         .await
         .expect_err("ownerless + shared must be rejected, not silently downgraded");
-        assert_eq!(err.code, 409, "the client must be able to branch on the status");
+        assert_eq!(
+            err.code, 409,
+            "the client must be able to branch on the status"
+        );
         assert!(
             err.error.contains("owner"),
             "the error must name the cause (claim an owner first): {}",
@@ -3416,18 +3411,21 @@ mod tests {
                         online,
                         instance_id: instance_id.to_string(),
                         node_id: "local".to_string(),
-                        state: if online { acowork_core::mqtt_proto::AgentLifecycleState::SessionsReady } else { acowork_core::mqtt_proto::AgentLifecycleState::Offline } as i32,
+                        state: if online {
+                            acowork_core::mqtt_proto::AgentLifecycleState::SessionsReady
+                        } else {
+                            acowork_core::mqtt_proto::AgentLifecycleState::Offline
+                        } as i32,
                         detail: String::new(),
-                                            },
+                    },
                 ),
             ),
         };
         let payload = prost::Message::encode_to_vec(&envelope);
         let reg = crate::mqtt::agent_registry::new_shared_registry();
-        reg.write().await.update_from_mqtt(
-            &format!("acowork/agents/{}/status", instance_id),
-            &payload,
-        );
+        reg.write()
+            .await
+            .update_from_mqtt(&format!("acowork/agents/{}/status", instance_id), &payload);
 
         let mut state = AppState::new(gw, Arc::new(HttpAuth::new(false)));
         state.agent_presence = Some(crate::service::agent_presence::new_agent_presence_service(
@@ -3444,11 +3442,9 @@ mod tests {
         // already online (MQTT LWT) must return immediately instead of
         // paying a control/start round-trip that can hang up to
         // COMMAND_TIMEOUT (30s) while the Node recovers.
-        let state = state_with_registry_status(
-            "com.acowork.senior-engineer",
-            INSTANCE_SENIOR_ENG,
-            true,
-        ).await;
+        let state =
+            state_with_registry_status("com.acowork.senior-engineer", INSTANCE_SENIOR_ENG, true)
+                .await;
         let result = start_agent(
             State(state),
             Path(INSTANCE_SENIOR_ENG.to_string()),
@@ -3471,11 +3467,9 @@ mod tests {
     async fn start_agent_not_short_circuited_when_offline() {
         // An offline agent has no online short-circuit either — the
         // node-control path must run.
-        let state = state_with_registry_status(
-            "com.acowork.senior-engineer",
-            INSTANCE_SENIOR_ENG,
-            false,
-        ).await;
+        let state =
+            state_with_registry_status("com.acowork.senior-engineer", INSTANCE_SENIOR_ENG, false)
+                .await;
         let result = start_agent(
             State(state),
             Path(INSTANCE_SENIOR_ENG.to_string()),
@@ -3546,7 +3540,10 @@ mod tests {
             entry.alive,
             "pid=0 node-hosted Runtime must report alive=true from the MQTT registry"
         );
-        assert_eq!(entry.lifecycle, "sessions_ready", "lifecycle must mirror the tracked state");
+        assert_eq!(
+            entry.lifecycle, "sessions_ready",
+            "lifecycle must mirror the tracked state"
+        );
     }
 
     /// ADR-073: a single package may be installed as MULTIPLE instances
@@ -3607,7 +3604,10 @@ mod tests {
         sorted_instances.sort();
         assert_eq!(
             sorted_instances,
-            vec!["6a7a8a9a-0b1b-4c2c-8d3d-9e4e5f6a7b8c".to_string(), "7b8b9c0d-1c2c-4d3d-8e4e-af5f6a7b8c9d".to_string()],
+            vec![
+                "6a7a8a9a-0b1b-4c2c-8d3d-9e4e5f6a7b8c".to_string(),
+                "7b8b9c0d-1c2c-4d3d-8e4e-af5f6a7b8c9d".to_string()
+            ],
             "both instances of the same package must survive the list"
         );
 
@@ -3646,7 +3646,6 @@ mod tests {
 
     #[test]
     fn test_agent_list_response_serialization() {
-
         let resp = AgentListResponse {
             instance_id: INSTANCE_WEATHER.to_string(),
             agent_id: "com.example.weather".to_string(),
@@ -3778,10 +3777,20 @@ mod tests {
     #[test]
     fn sort_groups_alive_before_dead() {
         let mut list = vec![
-            entry("com.acowork.stopped1", "Stopped 1", false, Some("2026-06-18T10:00:00Z")),
+            entry(
+                "com.acowork.stopped1",
+                "Stopped 1",
+                false,
+                Some("2026-06-18T10:00:00Z"),
+            ),
             entry("com.acowork.running1", "Running 1", true, None),
             entry("com.acowork.stopped2", "Stopped 2", false, None),
-            entry("com.acowork.running2", "Running 2", true, Some("2026-06-18T09:00:00Z")),
+            entry(
+                "com.acowork.running2",
+                "Running 2",
+                true,
+                Some("2026-06-18T09:00:00Z"),
+            ),
         ];
         sort_agent_list(&mut list);
         let order: Vec<&str> = list.iter().map(|a| a.agent_id.as_str()).collect();
@@ -3790,10 +3799,10 @@ mod tests {
         assert_eq!(
             order,
             vec![
-                "com.acowork.running2",  // alive, has time
-                "com.acowork.running1",  // alive, no time (last in alive group)
-                "com.acowork.stopped1",  // dead, has time
-                "com.acowork.stopped2",  // dead, no time (last overall)
+                "com.acowork.running2", // alive, has time
+                "com.acowork.running1", // alive, no time (last in alive group)
+                "com.acowork.stopped1", // dead, has time
+                "com.acowork.stopped2", // dead, no time (last overall)
             ]
         );
     }
@@ -3831,11 +3840,7 @@ mod tests {
         // alive group first (alphabetical), then dead group
         assert_eq!(
             order,
-            vec![
-                "com.acowork.aaa",
-                "com.acowork.zzz",
-                "com.acowork.mmm",
-            ]
+            vec!["com.acowork.aaa", "com.acowork.zzz", "com.acowork.mmm",]
         );
     }
 
@@ -3866,9 +3871,14 @@ mod tests {
             "human message must surface the request_id for log correlation; got: {}",
             err.error
         );
-        let s = err.structured.expect("transient errors MUST carry a structured body");
+        let s = err
+            .structured
+            .expect("transient errors MUST carry a structured body");
         assert_eq!(s.code, StructuredErrorCode::HandshakeTimeout);
-        let hint = s.retry_hint.as_ref().expect("transient must carry retry_hint");
+        let hint = s
+            .retry_hint
+            .as_ref()
+            .expect("transient must carry retry_hint");
         assert_eq!(hint.retry_after_ms, Some(1500));
         assert_eq!(hint.retry_count, 5);
 
@@ -3879,7 +3889,9 @@ mod tests {
             NodeControlError::Publish("client disconnected".to_string()),
         );
         assert_eq!(err.code, 503, "Publish must map to HTTP 503");
-        let s = err.structured.expect("transient errors MUST carry a structured body");
+        let s = err
+            .structured
+            .expect("transient errors MUST carry a structured body");
         assert_eq!(s.code, StructuredErrorCode::DependencyNotReady);
         assert_eq!(s.retry_hint.as_ref().map(|r| r.retry_count), Some(5));
     }
@@ -3902,7 +3914,9 @@ mod tests {
             },
         );
         assert_eq!(err.code, 503);
-        let s = err.structured.expect("structural errors still carry a body for classification");
+        let s = err
+            .structured
+            .expect("structural errors still carry a body for classification");
         assert_eq!(s.code, StructuredErrorCode::DependencyNotReady);
         assert!(
             s.retry_hint.is_none(),
@@ -3910,21 +3924,17 @@ mod tests {
             s.retry_hint
         );
         assert!(
-            s.phase_detail
-                .as_deref()
-                .unwrap_or("")
-                .contains("node-x"),
+            s.phase_detail.as_deref().unwrap_or("").contains("node-x"),
             "phase_detail must identify the offending node for the operator toast"
         );
 
         // STRUCTURAL — broker disabled (NoClient) → 503, NO retry
-        let err = map_node_control_error(
-            "start",
-            "com.acowork.architect",
-            NodeControlError::NoClient,
-        );
+        let err =
+            map_node_control_error("start", "com.acowork.architect", NodeControlError::NoClient);
         assert_eq!(err.code, 503);
-        let s = err.structured.expect("structural errors still carry a body for classification");
+        let s = err
+            .structured
+            .expect("structural errors still carry a body for classification");
         assert_eq!(s.code, StructuredErrorCode::DependencyNotReady);
         assert!(
             s.retry_hint.is_none(),
@@ -3941,7 +3951,9 @@ mod tests {
             },
         );
         assert_eq!(err.code, 422, "CommandFailed must map to HTTP 422");
-        let s = err.structured.expect("structural errors still carry a body for classification");
+        let s = err
+            .structured
+            .expect("structural errors still carry a body for classification");
         assert_eq!(s.code, StructuredErrorCode::OperationExpired);
         assert!(
             s.retry_hint.is_none(),
@@ -3980,10 +3992,7 @@ mod tests {
             );
             let s = err.structured.expect("body");
             assert!(
-                s.phase_detail
-                    .as_deref()
-                    .unwrap_or("")
-                    .contains(op_name),
+                s.phase_detail.as_deref().unwrap_or("").contains(op_name),
                 "phase_detail must contain op_name={op_name}; got: {:?}",
                 s.phase_detail
             );
@@ -4005,12 +4014,8 @@ mod tests {
     async fn start_agent_reconciles_when_registry_online_but_running_agents_missing() {
         // Pre-condition: registry says online (the broker has the
         // retained snapshot), but `running_agents` is empty.
-        let state = state_with_registry_status(
-            "com.acowork.architect",
-            INSTANCE_ARCHITECT,
-            true,
-        )
-        .await;
+        let state =
+            state_with_registry_status("com.acowork.architect", INSTANCE_ARCHITECT, true).await;
         // Sanity: registry online, no entry.
         {
             let reg = state.agent_registry.as_ref().expect("registry seeded");
@@ -4077,8 +4082,7 @@ mod tests {
     async fn start_agent_fast_path_returns_idempotent_200_when_views_agree() {
         // Pre-condition: registry online AND entry present.
         let state =
-            state_with_registry_status("com.acowork.architect", INSTANCE_ARCHITECT, true)
-                .await;
+            state_with_registry_status("com.acowork.architect", INSTANCE_ARCHITECT, true).await;
         {
             let mut gw = state.gateway_state.write().await;
             gw.add_running(crate::startup::state::RunningAgentInfo {
@@ -4167,8 +4171,18 @@ mod tests {
     #[tokio::test]
     async fn resolve_ensure_is_stable_when_a_package_has_several_instances() {
         let mut gw = GatewayState::new("/tmp/acowork-resolve-ensure-multi-vault");
-        insert_instance(&mut gw, "com.acowork.senior-engineer", INSTANCE_SENIOR_ENG, "local");
-        insert_instance(&mut gw, "com.acowork.senior-engineer", INSTANCE_ARCHITECT, "local");
+        insert_instance(
+            &mut gw,
+            "com.acowork.senior-engineer",
+            INSTANCE_SENIOR_ENG,
+            "local",
+        );
+        insert_instance(
+            &mut gw,
+            "com.acowork.senior-engineer",
+            INSTANCE_ARCHITECT,
+            "local",
+        );
 
         let first = resolve_ensure(&gw, "com.acowork.senior-engineer", "local");
         let expected = EnsureResolution::Present(
@@ -4180,7 +4194,10 @@ mod tests {
         );
         assert_eq!(first, expected);
         for _ in 0..8 {
-            assert_eq!(resolve_ensure(&gw, "com.acowork.senior-engineer", "local"), expected);
+            assert_eq!(
+                resolve_ensure(&gw, "com.acowork.senior-engineer", "local"),
+                expected
+            );
         }
     }
 }

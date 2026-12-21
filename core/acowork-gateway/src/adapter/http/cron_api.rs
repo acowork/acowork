@@ -20,8 +20,8 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::service::cron::{CronEntry, CronEntryPatch};
 use crate::http::routes::{ApiError, AppState};
+use crate::service::cron::{CronEntry, CronEntryPatch};
 
 /// Build the cron management router
 pub fn cron_routes() -> Router<AppState> {

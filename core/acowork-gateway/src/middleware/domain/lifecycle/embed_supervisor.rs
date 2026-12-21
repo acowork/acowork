@@ -135,10 +135,7 @@ pub type SharedEmbedState = SharedState;
 /// On reaching the restart cap, the supervisor clears the shared state
 /// and returns — the gateway's HTTP API will then fall back to remote
 /// embedding providers.
-pub fn start_embed_supervisor(
-    cfg: EmbedSupervisorConfig,
-    state: SharedEmbedState,
-) {
+pub fn start_embed_supervisor(cfg: EmbedSupervisorConfig, state: SharedEmbedState) {
     let port = cfg.port;
     tokio::spawn(async move {
         run_supervisor(cfg, state, port).await;
@@ -149,11 +146,7 @@ pub fn start_embed_supervisor(
 /// heartbeat timeout or connection failure, restarts the embed with
 /// exponential backoff. Gives up after `MAX_RESTART_ATTEMPTS` recent
 /// failures.
-async fn run_supervisor(
-    cfg: EmbedSupervisorConfig,
-    state: SharedEmbedState,
-    port: u16,
-) {
+async fn run_supervisor(cfg: EmbedSupervisorConfig, state: SharedEmbedState, port: u16) {
     let mut history = RestartHistory::new();
     // We start in a "startup grace" window during which connection
     // failures do NOT count as restart attempts. The freshly spawned
@@ -212,7 +205,8 @@ async fn run_supervisor(
                     tracing::info!("Embed monitor session ended cleanly");
                     return;
                 }
-                exit @ MonitorExit::HeartbeatTimeout { .. } | exit @ MonitorExit::ConnectionLost => exit,
+                exit @ MonitorExit::HeartbeatTimeout { .. }
+                | exit @ MonitorExit::ConnectionLost => exit,
             };
 
         // During startup grace, failures don't count — the embed is
@@ -512,7 +506,9 @@ async fn run_monitor_session(
     // the rebuild flow has nothing to key off. `/health` is authoritative
     // and cheap, so we keep asking until it says ready.
     if !await_state_from_health(port, state).await {
-        tracing::warn!("Embed /health did not report a ready model during bootstrap; continuing with SSE only");
+        tracing::warn!(
+            "Embed /health did not report a ready model during bootstrap; continuing with SSE only"
+        );
     }
 
     // Verify the model can actually produce embeddings, not just respond
@@ -723,15 +719,14 @@ async fn probe_inference(port: u16) -> bool {
             }
             // Verify the response contains a valid embedding.
             match resp.json::<serde_json::Value>().await {
-                Ok(json) => {
-                    json.get("data")
-                        .and_then(|d| d.as_array())
-                        .and_then(|arr| arr.first())
-                        .and_then(|item| item.get("embedding"))
-                        .and_then(|emb| emb.as_array())
-                        .map(|arr| !arr.is_empty())
-                        .unwrap_or(false)
-                }
+                Ok(json) => json
+                    .get("data")
+                    .and_then(|d| d.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|item| item.get("embedding"))
+                    .and_then(|emb| emb.as_array())
+                    .map(|arr| !arr.is_empty())
+                    .unwrap_or(false),
                 Err(_) => false,
             }
         }
@@ -769,10 +764,7 @@ async fn try_connect_events(port: u16) -> bool {
 
 /// Apply a parsed `state` event to the shared gateway state and push
 /// the change to running agents so they pick up the new model.
-async fn apply_state_event(
-    state: &SharedEmbedState,
-    event: StateEvent,
-) {
+async fn apply_state_event(state: &SharedEmbedState, event: StateEvent) {
     // Snapshot the new values for the lock, plus the old values for change
     // detection, in a single short-lived critical section.
     let (new_model_id, new_dimension, changed) = {
@@ -837,10 +829,18 @@ mod tests {
         assert!(stale.is_some());
 
         // Still within the window — keep waiting.
-        assert!(!stale_should_restart(&mut stale, t0 + Duration::from_secs(29), timeout));
+        assert!(!stale_should_restart(
+            &mut stale,
+            t0 + Duration::from_secs(29),
+            timeout
+        ));
 
         // Timeout reached — restart.
-        assert!(stale_should_restart(&mut stale, t0 + Duration::from_secs(30), timeout));
+        assert!(stale_should_restart(
+            &mut stale,
+            t0 + Duration::from_secs(30),
+            timeout
+        ));
 
         // After the caller resets on restart, a fresh sighting gets a
         // fresh window.

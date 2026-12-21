@@ -123,39 +123,42 @@ pub fn baseline_request(model: &str, trimmed: bool) -> Value {
 
 /// L3 request: ask for one call to the synthetic no-op tool.
 pub fn round_trip_request(model: &str, trimmed: bool) -> Value {
-    with_reasoning(json!({
-        "model": model,
-        "instructions": "You are a protocol probe. Call the provided tool exactly \
-                         once with the requested arguments, then stop.",
-        "input": [{
-            "type": "message",
-            "role": "user",
-            "content": [{
-                "type": "input_text",
-                "text": format!(
-                    "Call the {PROBE_TOOL_NAME} tool with {{\"value\": 1}}."
-                ),
+    with_reasoning(
+        json!({
+            "model": model,
+            "instructions": "You are a protocol probe. Call the provided tool exactly \
+                             once with the requested arguments, then stop.",
+            "input": [{
+                "type": "message",
+                "role": "user",
+                "content": [{
+                    "type": "input_text",
+                    "text": format!(
+                        "Call the {PROBE_TOOL_NAME} tool with {{\"value\": 1}}."
+                    ),
+                }],
             }],
-        }],
-        "tools": [{
-            "type": "function",
-            "name": PROBE_TOOL_NAME,
-            "description": "Echo the given value back. Always call this tool when asked.",
-            "strict": false,
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "value": { "type": "integer", "description": "Any integer." },
+            "tools": [{
+                "type": "function",
+                "name": PROBE_TOOL_NAME,
+                "description": "Echo the given value back. Always call this tool when asked.",
+                "strict": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "value": { "type": "integer", "description": "Any integer." },
+                    },
+                    "required": ["value"],
+                    "additionalProperties": false,
                 },
-                "required": ["value"],
-                "additionalProperties": false,
-            },
-        }],
-        "tool_choice": "auto",
-        "max_output_tokens": ROUND_TRIP_MAX_OUTPUT_TOKENS,
-        "stream": false,
-        "store": false,
-    }), trimmed)
+            }],
+            "tool_choice": "auto",
+            "max_output_tokens": ROUND_TRIP_MAX_OUTPUT_TOKENS,
+            "stream": false,
+            "store": false,
+        }),
+        trimmed,
+    )
 }
 
 /// L3 replay request: hand the produced `function_call` back with its output.
@@ -164,25 +167,28 @@ pub fn round_trip_request(model: &str, trimmed: bool) -> Value {
 /// `function_call` but rejects the matching `function_call_output` cannot run
 /// a tool loop, and therefore cannot serve the Runtime (D5).
 pub fn round_trip_replay_request(model: &str, call: &ProbeFunctionCall, trimmed: bool) -> Value {
-    with_reasoning(json!({
-        "model": model,
-        "input": [
-            {
-                "type": "function_call",
-                "call_id": call.call_id,
-                "name": call.name,
-                "arguments": call.arguments,
-            },
-            {
-                "type": "function_call_output",
-                "call_id": call.call_id,
-                "output": "ok",
-            },
-        ],
-        "max_output_tokens": BASELINE_MAX_OUTPUT_TOKENS,
-        "stream": false,
-        "store": false,
-    }), trimmed)
+    with_reasoning(
+        json!({
+            "model": model,
+            "input": [
+                {
+                    "type": "function_call",
+                    "call_id": call.call_id,
+                    "name": call.name,
+                    "arguments": call.arguments,
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": call.call_id,
+                    "output": "ok",
+                },
+            ],
+            "max_output_tokens": BASELINE_MAX_OUTPUT_TOKENS,
+            "stream": false,
+            "store": false,
+        }),
+        trimmed,
+    )
 }
 
 /// L1 — the response envelope must be a Responses object.
@@ -213,12 +219,9 @@ pub fn assert_usage(body: &Value) -> Result<ProbeUsage, String> {
             truncate(&body.to_string(), 200)
         )
     })?;
-    let usage = body.get("usage").ok_or_else(|| {
-        format!(
-            "response (status={}) has no `usage` object",
-            status
-        )
-    })?;
+    let usage = body
+        .get("usage")
+        .ok_or_else(|| format!("response (status={}) has no `usage` object", status))?;
     let input_tokens = usage
         .get("input_tokens")
         .and_then(Value::as_u64)
@@ -384,8 +387,8 @@ mod tests {
             }
         );
 
-        let err = assert_usage(&json!({"usage": {"input_tokens": 1, "output_tokens": 1}}))
-            .unwrap_err();
+        let err =
+            assert_usage(&json!({"usage": {"input_tokens": 1, "output_tokens": 1}})).unwrap_err();
         assert!(err.contains("`status`"), "{err}");
 
         let err = assert_usage(&json!({"status": "completed"})).unwrap_err();

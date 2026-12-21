@@ -39,7 +39,10 @@ impl OperationStore {
     /// already exists the record is NOT overwritten and `false` is
     /// returned (duplicate submit detection, ADR-059 §7.4).
     pub fn insert(&self, record: OperationRecord) -> bool {
-        self.inner.lock().insert(record.operation_id.clone(), record).is_none()
+        self.inner
+            .lock()
+            .insert(record.operation_id.clone(), record)
+            .is_none()
     }
 
     /// Look up a record by id.
@@ -159,7 +162,9 @@ mod tests {
 
         store.transition(&id, OperationState::Completed, Some(7), None);
         // A late event must not un-complete the operation.
-        let after = store.transition(&id, OperationState::Running, None, None).unwrap();
+        let after = store
+            .transition(&id, OperationState::Running, None, None)
+            .unwrap();
         assert_eq!(after.state, OperationState::Completed);
     }
 
@@ -170,11 +175,8 @@ mod tests {
         let id = record.operation_id.clone();
         store.insert(record);
 
-        let error = StructuredErrorBody::dependency_not_ready(
-            Some("BOOTING".to_string()),
-            None,
-            500,
-        );
+        let error =
+            StructuredErrorBody::dependency_not_ready(Some("BOOTING".to_string()), None, 500);
         store.fail(&id, error);
         let record = store.get(&id).unwrap();
         assert_eq!(record.state, OperationState::Failed);
@@ -185,8 +187,15 @@ mod tests {
     fn unknown_operation_transition_is_noop() {
         let store = OperationStore::new();
         let id = OperationId::new();
-        assert!(store.transition(&id, OperationState::Completed, None, None).is_none());
-        store.fail(&id, StructuredErrorBody::dependency_not_ready(None, None, 0));
+        assert!(
+            store
+                .transition(&id, OperationState::Completed, None, None)
+                .is_none()
+        );
+        store.fail(
+            &id,
+            StructuredErrorBody::dependency_not_ready(None, None, 0),
+        );
         assert!(store.is_empty());
     }
 

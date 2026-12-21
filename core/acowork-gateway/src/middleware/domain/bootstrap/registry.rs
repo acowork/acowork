@@ -261,11 +261,14 @@ impl SubsystemReadinessRegistry {
         let weak = Arc::downgrade(self);
         {
             let mut inner = self.inner.lock();
-            inner.subsystems.entry(id.clone()).or_insert(SubsystemRecord {
-                state: SubsystemState::Booting,
-                kind,
-                detail: None,
-            });
+            inner
+                .subsystems
+                .entry(id.clone())
+                .or_insert(SubsystemRecord {
+                    state: SubsystemState::Booting,
+                    kind,
+                    detail: None,
+                });
         }
         SubsystemHandle { id, registry: weak }
     }
@@ -659,7 +662,9 @@ mod tests {
     #[test]
     fn snapshot_returns_full_state() {
         let registry = SubsystemReadinessRegistry::new_shared();
-        registry.register("vault", ReadinessKind::Required).mark_ready(None);
+        registry
+            .register("vault", ReadinessKind::Required)
+            .mark_ready(None);
         registry.register("embedding", ReadinessKind::Optional);
         registry
             .register("publisher", ReadinessKind::Required)

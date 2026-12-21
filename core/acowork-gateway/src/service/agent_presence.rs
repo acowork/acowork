@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::adapter::mqtt::{GatewayMqttClient, MqttQoS};
 use crate::middleware::domain::mqtt_control::agent_registry::{
     AgentOnlineState, SharedAgentRegistry,
 };
-use crate::adapter::mqtt::{GatewayMqttClient, MqttQoS};
 
 /// Build the production presence service around the shared registry.
 pub fn new_agent_presence_service(
@@ -78,18 +78,11 @@ impl AgentPresenceService for GatewayAgentPresence {
     }
 
     async fn instance(&self, instance_id: &str) -> Option<AgentOnlineState> {
-        self.registry
-            .read()
-            .await
-            .instance(instance_id)
-            .cloned()
+        self.registry.read().await.instance(instance_id).cloned()
     }
 
     async fn apply_status_bytes(&self, topic: &str, payload: &[u8]) {
-        self.registry
-            .write()
-            .await
-            .update_from_mqtt(topic, payload);
+        self.registry.write().await.update_from_mqtt(topic, payload);
     }
 
     async fn publish_retained_status(

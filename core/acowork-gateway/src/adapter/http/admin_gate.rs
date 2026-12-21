@@ -101,7 +101,7 @@ pub async fn admin_write_gate(req: Request, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::Body, http::Request as HttpRequest, routing::any, Router};
+    use axum::{Router, body::Body, http::Request as HttpRequest, routing::any};
     use tower::ServiceExt;
 
     use acowork_core::account::Role;
@@ -179,10 +179,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         req.extensions_mut().insert("no-context-marker");
-        assert_eq!(
-            app().oneshot(req).await.unwrap().status(),
-            StatusCode::OK
-        );
+        assert_eq!(app().oneshot(req).await.unwrap().status(), StatusCode::OK);
     }
 
     #[test]

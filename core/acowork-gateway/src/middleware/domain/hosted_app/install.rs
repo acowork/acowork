@@ -73,7 +73,11 @@ pub fn install_app_package(
     opts: &InstallOptions,
 ) -> Result<InstallOutcome, InstallError> {
     let meta = fs::metadata(package_path).map_err(|e| {
-        InstallError::new("package_malformed", 400, format!("cannot read package: {e}"))
+        InstallError::new(
+            "package_malformed",
+            400,
+            format!("cannot read package: {e}"),
+        )
     })?;
     if meta.len() > MAX_APP_PACKAGE_BYTES {
         return Err(InstallError::new(
@@ -101,7 +105,11 @@ pub fn install_app_package(
 
     // Copy into staging so a mid-flight failure never touches the live tree.
     fs::copy(package_path, &staging_pkg).map_err(|e| {
-        InstallError::new("package_malformed", 500, format!("staging copy failed: {e}"))
+        InstallError::new(
+            "package_malformed",
+            500,
+            format!("staging copy failed: {e}"),
+        )
     })?;
 
     let cleanup = |staging_pkg: &Path, staging_dir: &Path| {
@@ -149,7 +157,10 @@ pub fn install_app_package(
             return Err(InstallError::new(
                 "platform_unsupported",
                 400,
-                format!("package platforms {:?} do not include {host}", pkg.platforms),
+                format!(
+                    "package platforms {:?} do not include {host}",
+                    pkg.platforms
+                ),
             ));
         }
         if pkg.platform_app && signer.as_deref() != Some("platform") {
@@ -201,9 +212,7 @@ pub fn install_app_package(
                     .as_ref()
                     .map(|s| s.current.clone())
                     .unwrap_or_else(|| manifest.version.clone()),
-                fingerprint: state
-                    .and_then(|s| s.fingerprint)
-                    .or(fingerprint),
+                fingerprint: state.and_then(|s| s.fingerprint).or(fingerprint),
                 origin: opts.origin.clone(),
             });
         }
@@ -217,9 +226,9 @@ pub fn install_app_package(
 
         let state = AppInstallState {
             current: manifest.version.clone(),
-            fingerprint: fingerprint.clone().or_else(|| {
-                existing.and_then(|s| s.fingerprint)
-            }),
+            fingerprint: fingerprint
+                .clone()
+                .or_else(|| existing.and_then(|s| s.fingerprint)),
             origin: opts.origin.clone(),
             installed_at: now_rfc3339(),
         };
@@ -255,19 +264,17 @@ pub fn write_upload_with_limit(
         .join(".staging")
         .join(format!("{}.app", Uuid::new_v4()));
     if let Some(parent) = staging.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            InstallError::new("package_malformed", 500, format!("staging: {e}"))
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|e| InstallError::new("package_malformed", 500, format!("staging: {e}")))?;
     }
-    let mut file = File::create(&staging).map_err(|e| {
-        InstallError::new("package_malformed", 500, format!("create staging: {e}"))
-    })?;
+    let mut file = File::create(&staging)
+        .map_err(|e| InstallError::new("package_malformed", 500, format!("create staging: {e}")))?;
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
-        let n = body.read(&mut buf).map_err(|e| {
-            InstallError::new("package_malformed", 400, format!("read body: {e}"))
-        })?;
+        let n = body
+            .read(&mut buf)
+            .map_err(|e| InstallError::new("package_malformed", 400, format!("read body: {e}")))?;
         if n == 0 {
             break;
         }
@@ -289,9 +296,16 @@ pub fn write_upload_with_limit(
 }
 
 /// List installed versions for one app id.
-pub fn list_versions(apps_root: &Path, app_id: &str) -> Result<(String, Vec<VersionInfo>), InstallError> {
+pub fn list_versions(
+    apps_root: &Path,
+    app_id: &str,
+) -> Result<(String, Vec<VersionInfo>), InstallError> {
     if !is_valid_app_id(app_id) {
-        return Err(InstallError::new("package_malformed", 400, "invalid app id"));
+        return Err(InstallError::new(
+            "package_malformed",
+            400,
+            "invalid app id",
+        ));
     }
     let app_dir = apps_root.join(APPS_DIR_NAME).join(app_id);
     let state = read_state(&app_dir).ok_or_else(|| {
@@ -332,7 +346,11 @@ pub fn rollback_app(
     version: &str,
 ) -> Result<AppInstallState, InstallError> {
     if !is_valid_app_id(app_id) || version.contains("..") || version.contains('/') {
-        return Err(InstallError::new("package_malformed", 400, "invalid id/version"));
+        return Err(InstallError::new(
+            "package_malformed",
+            400,
+            "invalid id/version",
+        ));
     }
     let app_dir = apps_root.join(APPS_DIR_NAME).join(app_id);
     let mut state = read_state(&app_dir).ok_or_else(|| {
@@ -352,11 +370,7 @@ pub fn rollback_app(
 }
 
 /// Move `apps/{id}` into `.trash` and optionally purge `app-data/{id}`.
-pub fn uninstall_app(
-    apps_root: &Path,
-    app_id: &str,
-    purge_data: bool,
-) -> Result<(), InstallError> {
+pub fn uninstall_app(apps_root: &Path, app_id: &str, purge_data: bool) -> Result<(), InstallError> {
     if !is_valid_app_id(app_id) {
         return Err(InstallError::new("invalid_app_id", 400, "invalid app id"));
     }
@@ -369,13 +383,16 @@ pub fn uninstall_app(
     }
     let app_dir = apps_root.join(APPS_DIR_NAME).join(app_id);
     if !app_dir.exists() {
-        return Err(InstallError::new("app_not_installed", 404, "app not installed"));
+        return Err(InstallError::new(
+            "app_not_installed",
+            404,
+            "app not installed",
+        ));
     }
     let trash = trash_root(apps_root).join(format!("{app_id}.{}", now_unix()));
     if let Some(parent) = trash.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            InstallError::new("uninstall_failed", 500, format!("trash: {e}"))
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|e| InstallError::new("uninstall_failed", 500, format!("trash: {e}")))?;
     }
     // Windows `std::fs::rename` uses MoveFileEx(MOVEFILE_REPLACE_EXISTING),
     // which MSDN forbids for directories — uninstall then 500s even after
@@ -495,10 +512,7 @@ fn verify_trust(
     opts: &InstallOptions,
 ) -> Result<(Option<String>, Option<String>), InstallError> {
     match acowork_sign::verify::verify_package(package_path) {
-        Ok(result) => Ok((
-            Some(result.certificate_fingerprint),
-            Some(result.signer),
-        )),
+        Ok(result) => Ok((Some(result.certificate_fingerprint), Some(result.signer))),
         Err(e) => {
             let msg = e.to_string();
             if msg.contains("No signers")
@@ -520,11 +534,7 @@ fn verify_trust(
                 ));
             }
             if msg.contains("Digest") || msg.contains("Signature") || msg.contains("tamper") {
-                return Err(InstallError::new(
-                    "package_tampered",
-                    400,
-                    msg,
-                ));
+                return Err(InstallError::new("package_tampered", 400, msg));
             }
             // Unsigned ZIPs typically fail while extracting the signing block.
             if opts.allow_unsigned {
@@ -541,19 +551,16 @@ fn verify_trust(
 }
 
 fn extract_package(package_path: &Path, dest: &Path) -> Result<(), InstallError> {
-    fs::create_dir_all(dest).map_err(|e| {
-        InstallError::new("package_malformed", 500, format!("create dest: {e}"))
-    })?;
-    let file = File::open(package_path).map_err(|e| {
-        InstallError::new("package_malformed", 400, format!("open package: {e}"))
-    })?;
-    let mut archive = ZipArchive::new(file).map_err(|e| {
-        InstallError::new("package_malformed", 400, format!("invalid zip: {e}"))
-    })?;
+    fs::create_dir_all(dest)
+        .map_err(|e| InstallError::new("package_malformed", 500, format!("create dest: {e}")))?;
+    let file = File::open(package_path)
+        .map_err(|e| InstallError::new("package_malformed", 400, format!("open package: {e}")))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| InstallError::new("package_malformed", 400, format!("invalid zip: {e}")))?;
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| {
-            InstallError::new("package_malformed", 400, format!("zip entry: {e}"))
-        })?;
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| InstallError::new("package_malformed", 400, format!("zip entry: {e}")))?;
         let name = entry.name().to_string();
         if name.contains("..")
             || name.starts_with('/')
@@ -578,22 +585,19 @@ fn extract_package(package_path: &Path, dest: &Path) -> Result<(), InstallError>
         }
         let out_path = dest.join(&name);
         if entry.is_dir() {
-            fs::create_dir_all(&out_path).map_err(|e| {
-                InstallError::new("package_malformed", 500, format!("mkdir: {e}"))
-            })?;
+            fs::create_dir_all(&out_path)
+                .map_err(|e| InstallError::new("package_malformed", 500, format!("mkdir: {e}")))?;
             continue;
         }
         if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                InstallError::new("package_malformed", 500, format!("mkdir: {e}"))
-            })?;
+            fs::create_dir_all(parent)
+                .map_err(|e| InstallError::new("package_malformed", 500, format!("mkdir: {e}")))?;
         }
         let mut outfile = File::create(&out_path).map_err(|e| {
             InstallError::new("package_malformed", 500, format!("create file: {e}"))
         })?;
-        io::copy(&mut entry, &mut outfile).map_err(|e| {
-            InstallError::new("package_malformed", 500, format!("extract: {e}"))
-        })?;
+        io::copy(&mut entry, &mut outfile)
+            .map_err(|e| InstallError::new("package_malformed", 500, format!("extract: {e}")))?;
     }
     Ok(())
 }
@@ -605,9 +609,10 @@ fn load_and_validate_manifest(staging_dir: &Path) -> Result<AppManifest, Install
     })?;
     let manifest = AppManifest::from_toml(&text)
         .map_err(|e| InstallError::new("package_malformed", 400, e))?;
-    let pkg = manifest.package.as_ref().ok_or_else(|| {
-        InstallError::new("package_malformed", 400, "missing [package] segment")
-    })?;
+    let pkg = manifest
+        .package
+        .as_ref()
+        .ok_or_else(|| InstallError::new("package_malformed", 400, "missing [package] segment"))?;
     validate_package_spec(pkg, &manifest.process.binary)
         .map_err(|e| InstallError::new("package_malformed", 400, e))?;
     Ok(manifest)
@@ -620,13 +625,11 @@ fn assert_binaries(staging_dir: &Path, manifest: &AppManifest) -> Result<(), Ins
         .and_then(|p| p.entry.clone())
         .unwrap_or_else(|| default_package_entry(&manifest.process.binary));
     let path = staging_dir.join(&entry);
-    let alt = staging_dir
-        .join("bin")
-        .join(if cfg!(windows) {
-            format!("{}.exe", manifest.process.binary)
-        } else {
-            manifest.process.binary.clone()
-        });
+    let alt = staging_dir.join("bin").join(if cfg!(windows) {
+        format!("{}.exe", manifest.process.binary)
+    } else {
+        manifest.process.binary.clone()
+    });
     let bin = if path.is_file() {
         path
     } else if alt.is_file() {
@@ -664,20 +667,17 @@ fn read_state(app_dir: &Path) -> Option<AppInstallState> {
 }
 
 fn write_state_atomic(app_dir: &Path, state: &AppInstallState) -> Result<(), InstallError> {
-    fs::create_dir_all(app_dir).map_err(|e| {
-        InstallError::new("package_malformed", 500, format!("mkdir app: {e}"))
-    })?;
+    fs::create_dir_all(app_dir)
+        .map_err(|e| InstallError::new("package_malformed", 500, format!("mkdir app: {e}")))?;
     let path = app_dir.join(APP_STATE_FILE);
     let tmp = app_dir.join(format!("{APP_STATE_FILE}.tmp"));
     let text = serde_json::to_string_pretty(state).map_err(|e| {
         InstallError::new("package_malformed", 500, format!("serialize state: {e}"))
     })?;
-    fs::write(&tmp, text).map_err(|e| {
-        InstallError::new("package_malformed", 500, format!("write state: {e}"))
-    })?;
-    fs::rename(&tmp, &path).map_err(|e| {
-        InstallError::new("package_malformed", 500, format!("commit state: {e}"))
-    })?;
+    fs::write(&tmp, text)
+        .map_err(|e| InstallError::new("package_malformed", 500, format!("write state: {e}")))?;
+    fs::rename(&tmp, &path)
+        .map_err(|e| InstallError::new("package_malformed", 500, format!("commit state: {e}")))?;
     Ok(())
 }
 
@@ -808,7 +808,8 @@ entry = "{entry}"
 
     #[test]
     fn reject_unsigned_by_default() {
-        let root = std::env::temp_dir().join(format!("acowork-app-unsigned-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("acowork-app-unsigned-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let src = sample_app_dir(&root, "denyapp", "1.0.0");
@@ -831,10 +832,7 @@ entry = "{entry}"
         let _ = fs::remove_dir_all(&root);
         let trash = trash_root(&root);
         let now = now_unix();
-        for (name, stamp) in [
-            ("stale", now - TRASH_RETENTION_SECS - 60),
-            ("fresh", now),
-        ] {
+        for (name, stamp) in [("stale", now - TRASH_RETENTION_SECS - 60), ("fresh", now)] {
             fs::create_dir_all(trash.join(format!("{name}.{stamp}"))).unwrap();
         }
         fs::write(trash.join(format!("garbage.{}", now - 10)), b"x").unwrap();
@@ -842,7 +840,11 @@ entry = "{entry}"
         // Retention keeps the fresh tree and leaves the non-directory entry alone.
         cleanup_trash(&root, TRASH_RETENTION_SECS);
         assert!(trash.join(format!("fresh.{now}")).is_dir());
-        assert!(!trash.join(format!("stale.{}", now - TRASH_RETENTION_SECS - 60)).exists());
+        assert!(
+            !trash
+                .join(format!("stale.{}", now - TRASH_RETENTION_SECS - 60))
+                .exists()
+        );
 
         // 0 = an explicit "drop it all now".
         cleanup_trash(&root, 0);
@@ -861,7 +863,11 @@ entry = "{entry}"
         let app_dir = root.join(APPS_DIR_NAME).join("demoapp");
         fs::create_dir_all(app_dir.join("versions").join("1.0.0").join("bin")).unwrap();
         fs::write(
-            app_dir.join("versions").join("1.0.0").join("bin").join("demoapp.exe"),
+            app_dir
+                .join("versions")
+                .join("1.0.0")
+                .join("bin")
+                .join("demoapp.exe"),
             b"not-a-real-binary",
         )
         .unwrap();

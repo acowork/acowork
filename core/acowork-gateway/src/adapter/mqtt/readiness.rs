@@ -92,7 +92,10 @@ pub fn project(state: &SessionState) -> Projection {
 /// path, not a shutdown path — a correct owner publishes `Closed`
 /// before dropping the sender — and it is recorded as a failure rather
 /// than left as a stale `Booting`.
-pub fn spawn_projection(state_rx: SessionStateRx, handle: SubsystemHandle) -> tokio::task::JoinHandle<()> {
+pub fn spawn_projection(
+    state_rx: SessionStateRx,
+    handle: SubsystemHandle,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let (state, detail) = project(&state_rx.current());
         apply(&handle, state, detail);
@@ -195,7 +198,10 @@ mod tests {
         let (tx, rx) = acowork_mqtt_session::SessionStateTx::new(SessionState::Connecting);
         let task = spawn_projection(rx, handle);
 
-        assert_eq!(registry.state(&"mqtt".into()), Some(SubsystemState::Booting));
+        assert_eq!(
+            registry.state(&"mqtt".into()),
+            Some(SubsystemState::Booting)
+        );
 
         tx.set(SessionState::Connected);
         wait_state(&registry, SubsystemState::Ready, Duration::from_secs(2)).await;
@@ -221,7 +227,8 @@ mod tests {
         let (tx, rx) = acowork_mqtt_session::SessionStateTx::new(SessionState::Connecting);
         let task = spawn_projection(rx, handle);
         drop(tx);
-        task.await.expect("projection task must end when the source is gone");
+        task.await
+            .expect("projection task must end when the source is gone");
         assert_eq!(registry.state(&"mqtt".into()), Some(SubsystemState::Failed));
     }
 
@@ -252,7 +259,10 @@ mod tests {
         .await
         .expect("constructing a session must not fail because the broker is not up yet");
         let task = spawn_projection(client.state_rx(), handle);
-        assert_eq!(registry.state(&"mqtt".into()), Some(SubsystemState::Booting));
+        assert_eq!(
+            registry.state(&"mqtt".into()),
+            Some(SubsystemState::Booting)
+        );
 
         // The outage must be *visible* while it lasts: the retry counter
         // reaches the record, so a stuck boot names its blocker.

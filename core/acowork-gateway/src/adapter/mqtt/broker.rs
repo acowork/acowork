@@ -22,8 +22,8 @@ use acowork_core::defaults;
 use acowork_core::node::NODE_CLIENT_ID_PREFIX;
 
 use super::enrollment::{
-    constant_time_eq, EnrollmentTokenStore, NodeTokenStore, SharedEnrollmentTokenStore,
-    SharedNodeTokenStore, TokenValidation,
+    EnrollmentTokenStore, NodeTokenStore, SharedEnrollmentTokenStore, SharedNodeTokenStore,
+    TokenValidation, constant_time_eq,
 };
 
 /// Error type for MQTT broker operations.
@@ -93,7 +93,10 @@ fn remote_client_shape(client_id: &str) -> Option<&str> {
         if let Some(idx) = rest.find(sep) {
             let (name, tail) = rest.split_at(idx);
             let device = &tail[sep.len()..];
-            if !name.is_empty() && !device.is_empty() && !name.contains(':') && !device.contains(':')
+            if !name.is_empty()
+                && !device.is_empty()
+                && !name.contains(':')
+                && !device.contains(':')
             {
                 return Some(name);
             }
@@ -124,7 +127,6 @@ pub fn check_remote_connect_auth(
         Err(_) => false,
     }
 }
-
 
 /// Pure CONNECT authentication decision (ADR-055 §6.8, Phase 5a).
 ///
@@ -390,12 +392,9 @@ pub fn start_broker_with_auth(
     auth: Option<BrokerAuth>,
     remote: Option<RemoteMqttListener>,
 ) -> Result<MqttBrokerHandle, MqttBrokerError> {
-    let listen_addr: SocketAddr = format!("{}:{}", host, port)
-        .parse()
-        .map_err(|e| MqttBrokerError::Config(format!(
-            "Invalid listen address '{}:{}': {}",
-            host, port, e
-        )))?;
+    let listen_addr: SocketAddr = format!("{}:{}", host, port).parse().map_err(|e| {
+        MqttBrokerError::Config(format!("Invalid listen address '{}:{}': {}", host, port, e))
+    })?;
 
     // The remote listener is configured unconditionally. rumqttd 0.20
     // runs every server on its own thread and only *logs* a server's
@@ -416,8 +415,11 @@ pub fn start_broker_with_auth(
     std::thread::Builder::new()
         .name("mqtt-broker".into())
         .spawn(move || {
-            let mut config =
-                build_broker_config(&h, port, remote_bind.as_ref().map(|(h, p)| (h.as_str(), *p)));
+            let mut config = build_broker_config(
+                &h,
+                port,
+                remote_bind.as_ref().map(|(h, p)| (h.as_str(), *p)),
+            );
             // The liveness probe authenticates as an internal publisher,
             // so it needs the token before `auth` moves into the handler.
             let probe_token = auth.as_ref().map(|a| a.publisher_token.clone());
@@ -428,8 +430,9 @@ pub fn start_broker_with_auth(
                     auth_enabled = auth.auth_enabled,
                     "MQTT broker CONNECT auth handler installed (ADR-055 Phase 5a)"
                 );
-                server.connections.set_auth_handler(
-                    move |client_id, username, password| {
+                server
+                    .connections
+                    .set_auth_handler(move |client_id, username, password| {
                         // std::sync::Mutex poisoning is unrecoverable
                         // here — any poisoned lock means a panicked
                         // holder, so fall back to the inner guard and
@@ -439,10 +442,8 @@ pub fn start_broker_with_auth(
                                 .enrollment_tokens
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
-                            let node_tokens = auth
-                                .node_tokens
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
+                            let node_tokens =
+                                auth.node_tokens.lock().unwrap_or_else(|e| e.into_inner());
                             let ctx = ConnectAuthContext {
                                 auth_enabled: auth.auth_enabled,
                                 enrollment_tokens: &enrollment,
@@ -452,8 +453,7 @@ pub fn start_broker_with_auth(
                             };
                             check_connect_auth(&client_id, &username, &password, &ctx)
                         })
-                    },
-                );
+                    });
             }
             // Strict remote listener handler (§7.2): every CONNECT
             // re-reads the CURRENT verifier from GatewayState, so the
@@ -471,8 +471,9 @@ pub fn start_broker_with_auth(
                 tracing::info!(
                     "strict remote MQTT CONNECT auth handler installed (design doc 24 §7.2)"
                 );
-                server.connections.set_auth_handler(
-                    move |client_id, _username, password| {
+                server
+                    .connections
+                    .set_auth_handler(move |client_id, _username, password| {
                         let state = state.clone();
                         async move {
                             let gw = state.read().await;
@@ -486,8 +487,7 @@ pub fn start_broker_with_auth(
                                 None => false,
                             }
                         }
-                    },
-                );
+                    });
             }
             // Supervised lifetime. The decisive fact about rumqttd
             // 0.20: `Broker::start()` joins **every** server thread, so
@@ -521,10 +521,7 @@ pub fn start_broker_with_auth(
             // No owner (handle dropped) counts as shutdown: a broker
             // nobody can observe must not keep retrying forever.
             let stopped = |rx: &std::sync::mpsc::Receiver<()>| {
-                !matches!(
-                    rx.try_recv(),
-                    Err(std::sync::mpsc::TryRecvError::Empty)
-                )
+                !matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
             };
             let policy = acowork_mqtt_session::ReconnectPolicy::default();
             let mut attempt: u32 = 0;
@@ -541,7 +538,9 @@ pub fn start_broker_with_auth(
                         drop(probe_bind);
                         None
                     }
-                    Err(e) => Some(format!("listen address {listen_addr} is not available: {e}")),
+                    Err(e) => Some(format!(
+                        "listen address {listen_addr} is not available: {e}"
+                    )),
                 };
 
                 let reason = match unavailable {
@@ -557,11 +556,8 @@ pub fn start_broker_with_auth(
                             "Starting embedded MQTT broker (rumqttd)"
                         );
 
-                        let probe = spawn_listen_probe(
-                            listen_addr,
-                            probe_token.clone(),
-                            state_tx.clone(),
-                        );
+                        let probe =
+                            spawn_listen_probe(listen_addr, probe_token.clone(), state_tx.clone());
                         let outcome = broker.start();
                         probe.stop();
                         drop(broker);
@@ -833,7 +829,8 @@ impl MqttBrokerHandle {
             .shutdown_tx
             .take()
             .ok_or_else(|| "broker already shut down".to_string())?;
-        tx.send(()).map_err(|_| "broker thread already exited".to_string())?;
+        tx.send(())
+            .map_err(|_| "broker thread already exited".to_string())?;
         Ok(())
     }
 }
@@ -860,10 +857,7 @@ mod tests {
         let v4 = config.v4.as_ref().expect("v4 servers must be configured");
         let server = v4.get("acowork").expect("server 'acowork' must exist");
         assert_eq!(server.listen.port(), defaults::GATEWAY_MQTT_PORT);
-        assert_eq!(
-            server.connections.max_payload_size,
-            10 * 1024 * 1024
-        );
+        assert_eq!(server.connections.max_payload_size, 10 * 1024 * 1024);
         assert!(server.tls.is_none(), "TLS should be disabled for localhost");
         assert!(
             !v4.contains_key("acowork-remote"),
@@ -896,8 +890,14 @@ mod tests {
 
     #[test]
     fn remote_client_shape_accepts_desktop_and_mobile() {
-        assert_eq!(remote_client_shape("user:alice:desktop:mac-1"), Some("alice"));
-        assert_eq!(remote_client_shape("user:alice:mobile:phone-1"), Some("alice"));
+        assert_eq!(
+            remote_client_shape("user:alice:desktop:mac-1"),
+            Some("alice")
+        );
+        assert_eq!(
+            remote_client_shape("user:alice:mobile:phone-1"),
+            Some("alice")
+        );
         assert_eq!(remote_client_shape("user:大鱼:desktop:mac-1"), Some("大鱼"));
         // Mobile opens a SECOND connection for agent presence (design doc 25
         // §8.1): the device segment gets a `-presence` suffix, so this exact
@@ -906,9 +906,7 @@ mod tests {
         // the suffix is a hyphen. Coupled to
         // `apps/acowork-mobile/src/main.tsx`.
         assert_eq!(
-            remote_client_shape(
-                "user:alice:mobile:3f9a2b1c-6d4e-4f70-8a1b-2c5d9e0f1a2b-presence"
-            ),
+            remote_client_shape("user:alice:mobile:3f9a2b1c-6d4e-4f70-8a1b-2c5d9e0f1a2b-presence"),
             Some("alice")
         );
     }
@@ -958,19 +956,18 @@ mod tests {
             &verifier,
             now
         ));
-        let issuer = acowork_core::auth::TokenIssuer::new(ed25519_dalek::SigningKey::from_bytes(
-            &{
+        let issuer =
+            acowork_core::auth::TokenIssuer::new(ed25519_dalek::SigningKey::from_bytes(&{
                 // Same seed as test_support — a refresh token from the
                 // SAME issuer verifies as a signature but fails the
                 // kind check.
                 const S: [u8; 32] = [
-                    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc,
-                    0xdd, 0xee, 0xff, 0x00, 0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78,
-                    0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2, 0xe1, 0xf0,
+                    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                    0xee, 0xff, 0x00, 0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96,
+                    0xa5, 0xb4, 0xc3, 0xd2, 0xe1, 0xf0,
                 ];
                 S
-            },
-        ));
+            }));
         let refresh = issuer.sign_refresh("alice", "alice.family-1", now);
         assert!(!check_remote_connect_auth(
             "user:alice:desktop:mac-1",
@@ -1078,7 +1075,12 @@ mod tests {
         assert!(!check_connect_auth("gateway:publisher", "", "wrong", &ctx));
         // No publisher token configured → reject.
         let ctx = test_ctx(true, &enrollment, &node_tokens, None, Some("h"));
-        assert!(!check_connect_auth("gateway:publisher", "", "pub-tok", &ctx));
+        assert!(!check_connect_auth(
+            "gateway:publisher",
+            "",
+            "pub-tok",
+            &ctx
+        ));
     }
 
     #[test]
@@ -1141,11 +1143,26 @@ mod tests {
         let enrollment = empty_enrollment();
         let node_tokens = empty_node_tokens();
         let ctx = test_ctx(true, &enrollment, &node_tokens, Some("p"), Some("http-tok"));
-        assert!(check_connect_auth("user:nicholas:desktop:mac-1", "", "http-tok", &ctx));
-        assert!(!check_connect_auth("user:nicholas:desktop:mac-1", "", "wrong", &ctx));
+        assert!(check_connect_auth(
+            "user:nicholas:desktop:mac-1",
+            "",
+            "http-tok",
+            &ctx
+        ));
+        assert!(!check_connect_auth(
+            "user:nicholas:desktop:mac-1",
+            "",
+            "wrong",
+            &ctx
+        ));
         // No http token → reject desktop client ids.
         let ctx = test_ctx(true, &enrollment, &node_tokens, Some("p"), None);
-        assert!(!check_connect_auth("user:nicholas:desktop:mac-1", "", "http-tok", &ctx));
+        assert!(!check_connect_auth(
+            "user:nicholas:desktop:mac-1",
+            "",
+            "http-tok",
+            &ctx
+        ));
     }
 
     #[test]
@@ -1153,7 +1170,12 @@ mod tests {
         let enrollment = empty_enrollment();
         let node_tokens = empty_node_tokens();
         let ctx = test_ctx(true, &enrollment, &node_tokens, Some("p"), Some("h"));
-        assert!(!check_connect_auth("user:nicholas:web:mac-1", "", "h", &ctx));
+        assert!(!check_connect_auth(
+            "user:nicholas:web:mac-1",
+            "",
+            "h",
+            &ctx
+        ));
         assert!(!check_connect_auth("random", "", "", &ctx));
         assert!(!check_connect_auth("node:", "", "", &ctx), "empty node id");
     }
@@ -1207,12 +1229,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         client
-            .publish(
-                "acowork/test/hello",
-                QoS::AtLeastOnce,
-                false,
-                b"smoke test",
-            )
+            .publish("acowork/test/hello", QoS::AtLeastOnce, false, b"smoke test")
             .await
             .expect("publish should succeed");
 
@@ -1245,7 +1262,10 @@ mod tests {
                 return current;
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            assert!(!remaining.is_zero(), "never reached {what}; last state {current:?}");
+            assert!(
+                !remaining.is_zero(),
+                "never reached {what}; last state {current:?}"
+            );
             tokio::time::timeout(remaining, rx.changed())
                 .await
                 .unwrap_or_else(|_| panic!("never reached {what}; last state {current:?}"))
@@ -1267,12 +1287,17 @@ mod tests {
         let mut rx = handle.state_rx();
 
         // Bounded exit from Starting without any consumer deadline.
-        let state = await_state(&mut rx, std::time::Duration::from_secs(5), "Retrying", |s| {
-            matches!(s, BrokerState::Retrying { .. })
-        })
+        let state = await_state(
+            &mut rx,
+            std::time::Duration::from_secs(5),
+            "Retrying",
+            |s| matches!(s, BrokerState::Retrying { .. }),
+        )
         .await;
         match state {
-            BrokerState::Retrying { attempt, retry_in, .. } => {
+            BrokerState::Retrying {
+                attempt, retry_in, ..
+            } => {
                 assert!(attempt >= 1, "attempt counter must advance");
                 assert!(!retry_in.is_zero(), "retry must be scheduled");
             }
@@ -1283,11 +1308,18 @@ mod tests {
         // Release the port: the supervisor rebuilds the broker and the
         // probe confirms it. No process restart involved.
         drop(blocker);
-        await_state(&mut rx, std::time::Duration::from_secs(10), "Listening", |s| {
-            s.is_listening()
-        })
+        await_state(
+            &mut rx,
+            std::time::Duration::from_secs(10),
+            "Listening",
+            |s| s.is_listening(),
+        )
         .await;
-        assert!(handle.wait_listening(std::time::Duration::from_millis(1)).await);
+        assert!(
+            handle
+                .wait_listening(std::time::Duration::from_millis(1))
+                .await
+        );
     }
 
     /// A consumer budget expires without killing anything: `false` means
@@ -1304,7 +1336,9 @@ mod tests {
         );
         drop(blocker);
         assert!(
-            handle.wait_listening(std::time::Duration::from_secs(10)).await,
+            handle
+                .wait_listening(std::time::Duration::from_secs(10))
+                .await,
             "the same handle must still recover after an expired budget"
         );
     }

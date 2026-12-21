@@ -97,10 +97,7 @@ pub fn chat_completions_round_trip_request(model: &str) -> Value {
 ///
 /// Chat Completions replays a tool call as a `tool` role message carrying the
 /// `tool_call_id` — the same contract the Runtime's own loop uses.
-pub fn chat_completions_replay_request(
-    model: &str,
-    call: &ProbeFunctionCall,
-) -> Value {
+pub fn chat_completions_replay_request(model: &str, call: &ProbeFunctionCall) -> Value {
     json!({
         "model": model,
         "messages": [
@@ -442,8 +439,10 @@ mod tests {
         // The Responses names are NOT accepted here — accepting them would
         // hide the shape drift the probe exists to catch.
         assert!(
-            assert_chat_completions_usage(&json!({"usage": {"input_tokens": 7, "output_tokens": 1}}))
-                .is_err()
+            assert_chat_completions_usage(
+                &json!({"usage": {"input_tokens": 7, "output_tokens": 1}})
+            )
+            .is_err()
         );
     }
 

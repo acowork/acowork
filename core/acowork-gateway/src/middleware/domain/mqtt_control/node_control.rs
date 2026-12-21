@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acowork_core::mqtt_proto::{
-    data_envelope, node_control_command, DataEnvelope, NodeControlCommand, NodeEvent,
+    DataEnvelope, NodeControlCommand, NodeEvent, data_envelope, node_control_command,
 };
 use acowork_core::node::{node_agent_control_topic, node_control_topic};
 use tokio::sync::{Mutex, oneshot};
@@ -124,7 +124,12 @@ impl NodeControlClient {
     }
 
     /// Publish an agent-scoped command and await the correlated reply.
-    async fn send(&self, node_id: &str, instance_id: &str, command: NodeControlCommand) -> Result<NodeEvent, NodeControlError> {
+    async fn send(
+        &self,
+        node_id: &str,
+        instance_id: &str,
+        command: NodeControlCommand,
+    ) -> Result<NodeEvent, NodeControlError> {
         let cmd_name = command_name(&command);
         // ADR-073: control-plane topics are scoped to the INSTANCE
         // identity (`nodes/{node}/agents/{instance_id}/control/{cmd}`).
@@ -141,10 +146,18 @@ impl NodeControlClient {
     /// Same correlation machinery, different address: commands that name a
     /// set of instances rather than one coherent `(node, instance)` target
     /// travel on `acowork/nodes/{node}/control/{cmd}`.
-    async fn send_node_scoped(&self, node_id: &str, command: NodeControlCommand) -> Result<NodeEvent, NodeControlError> {
+    async fn send_node_scoped(
+        &self,
+        node_id: &str,
+        command: NodeControlCommand,
+    ) -> Result<NodeEvent, NodeControlError> {
         let cmd_name = command_name(&command);
-        self.send_on(node_control_topic(node_id, &cmd_name), command, COMMAND_TIMEOUT)
-            .await
+        self.send_on(
+            node_control_topic(node_id, &cmd_name),
+            command,
+            COMMAND_TIMEOUT,
+        )
+        .await
     }
 
     /// Publish `command` on `topic` and await the NodeEvent reply that
@@ -255,15 +268,25 @@ impl NodeControlClient {
             )),
         };
         let cmd_name = command_name(&command);
-        self.send_on(node_control_topic(node_id, &cmd_name), command, SELF_UPDATE_TIMEOUT)
-            .await
+        self.send_on(
+            node_control_topic(node_id, &cmd_name),
+            command,
+            SELF_UPDATE_TIMEOUT,
+        )
+        .await
     }
 
     /// Start an agent Runtime on a node.
     ///
     /// ADR-073: `instance_id` scopes the control topic; `agent_id` is the
     /// package identity carried in the payload.
-    pub async fn start_agent(&self, node_id: &str, instance_id: &str, agent_id: &str, dev_mode: bool) -> Result<NodeEvent, NodeControlError> {
+    pub async fn start_agent(
+        &self,
+        node_id: &str,
+        instance_id: &str,
+        agent_id: &str,
+        dev_mode: bool,
+    ) -> Result<NodeEvent, NodeControlError> {
         self.send(
             node_id,
             instance_id,
@@ -283,7 +306,13 @@ impl NodeControlClient {
     }
 
     /// Stop an agent Runtime on a node.
-    pub async fn stop_agent(&self, node_id: &str, instance_id: &str, agent_id: &str, reason: &str) -> Result<NodeEvent, NodeControlError> {
+    pub async fn stop_agent(
+        &self,
+        node_id: &str,
+        instance_id: &str,
+        agent_id: &str,
+        reason: &str,
+    ) -> Result<NodeEvent, NodeControlError> {
         self.send(
             node_id,
             instance_id,
@@ -303,7 +332,12 @@ impl NodeControlClient {
     }
 
     /// Uninstall an agent package on a node.
-    pub async fn uninstall_agent(&self, node_id: &str, instance_id: &str, agent_id: &str) -> Result<NodeEvent, NodeControlError> {
+    pub async fn uninstall_agent(
+        &self,
+        node_id: &str,
+        instance_id: &str,
+        agent_id: &str,
+    ) -> Result<NodeEvent, NodeControlError> {
         self.send(
             node_id,
             instance_id,
@@ -327,17 +361,21 @@ impl NodeControlClient {
     /// time and used verbatim by the node for the on-disk landing
     /// directory `{agent_id}/{instance_id}/` and the Runtime's
     /// `--agent-instance-id`.
-    pub async fn install_agent(&self, dispatch: NodeInstallDispatch<'_>) -> Result<NodeEvent, NodeControlError> {
-        let (node_id, instance_id) = (dispatch.node_id.to_string(), dispatch.instance_id.to_string());
+    pub async fn install_agent(
+        &self,
+        dispatch: NodeInstallDispatch<'_>,
+    ) -> Result<NodeEvent, NodeControlError> {
+        let (node_id, instance_id) = (
+            dispatch.node_id.to_string(),
+            dispatch.instance_id.to_string(),
+        );
         self.send(
             &node_id,
             &instance_id,
             NodeControlCommand {
                 node_id: node_id.clone(),
                 request_id: Uuid::new_v4().to_string(),
-                command: Some(node_control_command::Command::Install(
-                    dispatch.to_proto(),
-                )),
+                command: Some(node_control_command::Command::Install(dispatch.to_proto())),
             },
         )
         .await
@@ -374,9 +412,7 @@ impl NodeControlClient {
         let command = NodeControlCommand {
             node_id: node_id.clone(),
             request_id: operation_id,
-            command: Some(node_control_command::Command::Install(
-                dispatch.to_proto(),
-            )),
+            command: Some(node_control_command::Command::Install(dispatch.to_proto())),
         };
         let topic = node_agent_control_topic(&node_id, &instance_id, "install");
         let envelope = DataEnvelope {
@@ -519,7 +555,13 @@ impl NodeControlClient {
     }
 
     /// Import a skills ZIP on a node (path is node-local).
-    pub async fn skills_import(&self, node_id: &str, instance_id: &str, agent_id: &str, zip_path: &str) -> Result<NodeEvent, NodeControlError> {
+    pub async fn skills_import(
+        &self,
+        node_id: &str,
+        instance_id: &str,
+        agent_id: &str,
+        zip_path: &str,
+    ) -> Result<NodeEvent, NodeControlError> {
         self.send(
             node_id,
             instance_id,
@@ -699,8 +741,14 @@ mod tests {
     #[test]
     fn command_name_phase_3b_commands() {
         let cases = [
-            (node_control_command::Command::Clone(Default::default()), "clone"),
-            (node_control_command::Command::Upgrade(Default::default()), "upgrade"),
+            (
+                node_control_command::Command::Clone(Default::default()),
+                "clone",
+            ),
+            (
+                node_control_command::Command::Upgrade(Default::default()),
+                "upgrade",
+            ),
             (
                 node_control_command::Command::PublishPrepare(Default::default()),
                 "publish_prepare",
@@ -782,6 +830,9 @@ mod tests {
                 ..ev
             },
         );
-        assert_eq!(failure.to_string(), "Node command failed for 'inst-1': agent not installed");
+        assert_eq!(
+            failure.to_string(),
+            "Node command failed for 'inst-1': agent not installed"
+        );
     }
 }

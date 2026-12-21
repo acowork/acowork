@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use acowork_core::mqtt_proto::{data_envelope, AgentStatus, DataEnvelope};
+use acowork_core::mqtt_proto::{AgentStatus, DataEnvelope, data_envelope};
 use prost::Message as _;
 use tokio::sync::RwLock;
 
@@ -95,7 +95,8 @@ impl AgentRegistry {
     pub fn update_from_mqtt(&mut self, topic: &str, payload: &[u8]) {
         // Parse the instance id from the topic: acowork/agents/{instance_id}/status
         let parts: Vec<&str> = topic.split('/').collect();
-        if parts.len() != 4 || parts[0] != "acowork" || parts[1] != "agents" || parts[3] != "status" {
+        if parts.len() != 4 || parts[0] != "acowork" || parts[1] != "agents" || parts[3] != "status"
+        {
             tracing::warn!(topic, "Invalid agent status topic format");
             return;
         }
@@ -221,7 +222,9 @@ mod tests {
     /// `acowork-runtime/src/mqtt/client.rs`); the helper exists here so
     /// `agent_registry` tests do not depend on the runtime crate.
     fn status_bytes(instance_id: &str, online: bool, node_id: &str) -> Vec<u8> {
-        use acowork_core::mqtt_proto::{data_envelope, AgentStatus as AgentStatusProto, DataEnvelope};
+        use acowork_core::mqtt_proto::{
+            AgentStatus as AgentStatusProto, DataEnvelope, data_envelope,
+        };
         use prost::Message as _;
         DataEnvelope {
             version: 1,
@@ -312,7 +315,10 @@ mod tests {
             "the loopback must NOT create an empty-key entry"
         );
         assert_eq!(registry.online_count(), 1);
-        let state = registry.agents.get(uuid).expect("entry keyed by instance id");
+        let state = registry
+            .agents
+            .get(uuid)
+            .expect("entry keyed by instance id");
         assert_eq!(state.instance_id, uuid);
         assert_eq!(state.node_id, "node-a");
     }

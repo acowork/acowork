@@ -57,7 +57,9 @@ impl ProbeCache {
         }
         let mut guard = self.entries.write().ok()?;
         match guard.get(key) {
-            Some(entry) if entry.stored_at.elapsed() < PROBE_CACHE_TTL => Some(entry.outcome.clone()),
+            Some(entry) if entry.stored_at.elapsed() < PROBE_CACHE_TTL => {
+                Some(entry.outcome.clone())
+            }
             Some(_) => {
                 guard.remove(key);
                 None
@@ -75,13 +77,7 @@ impl ProbeCache {
     /// (no fake clock, no `sleep`).
     pub fn insert_at(&self, key: &str, outcome: ProbeOutcome, stored_at: Instant) {
         if let Ok(mut guard) = self.entries.write() {
-            guard.insert(
-                key.to_string(),
-                CachedProbe {
-                    outcome,
-                    stored_at,
-                },
-            );
+            guard.insert(key.to_string(), CachedProbe { outcome, stored_at });
         }
     }
 
@@ -112,7 +108,11 @@ mod tests {
     fn outcome(ok: bool) -> ProbeOutcome {
         ProbeOutcome {
             success: ok,
-            tier_passed: if ok { vec!["L1".into(), "L2".into()] } else { vec![] },
+            tier_passed: if ok {
+                vec!["L1".into(), "L2".into()]
+            } else {
+                vec![]
+            },
             latency_ms: 12,
             observed_base_url: None,
             usage: ok.then_some(ProbeUsage {

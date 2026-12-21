@@ -16,9 +16,7 @@ pub use crate::middleware::domain::mqtt_control::node_control::{
 };
 
 /// Build the production lifecycle service around a shared control client.
-pub fn new_node_lifecycle_service(
-    client: NodeControlClient,
-) -> Arc<dyn NodeLifecycleService> {
+pub fn new_node_lifecycle_service(client: NodeControlClient) -> Arc<dyn NodeLifecycleService> {
     Arc::new(GatewayNodeLifecycleService { client })
 }
 

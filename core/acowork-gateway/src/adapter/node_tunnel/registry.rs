@@ -148,10 +148,7 @@ impl NodeTunnelRegistry {
             handle,
             last_pong: Mutex::new(Instant::now()),
             http: Arc::new(HttpPool::new()),
-            stats: TunnelStats::new(
-                Arc::new(TunnelCounters::default()),
-                self.counters.clone(),
-            ),
+            stats: TunnelStats::new(Arc::new(TunnelCounters::default()), self.counters.clone()),
         });
         let mut map = self.inner.lock();
         if let Some(old) = map.remove(&node_id) {

@@ -44,11 +44,11 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 
-use crate::startup::state::GatewayState;
 use crate::http::acl::{self, Op, Resource};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
 use crate::http::routes::AppState;
+use crate::startup::state::GatewayState;
 
 /// Build the memory reverse-proxy router.
 ///
@@ -84,16 +84,7 @@ async fn agent_memory_proxy_handler(
     // `instance_id` is discarded rather than merged.
     let query = with_instance_id(query.as_deref(), &id);
     let target_path = format!("/memory/{rest}");
-    forward(
-        &state,
-        &target_path,
-        &query,
-        method,
-        &headers,
-        false,
-        body,
-    )
-    .await
+    forward(&state, &target_path, &query, method, &headers, false, body).await
 }
 
 /// `ANY /api/memory/{*rest}` → the service's flat surface.
@@ -285,7 +276,9 @@ fn build_trusted_headers(headers: &HeaderMap, is_mcp: bool, gw: &GatewayState) -
         if is_mcp && name == "x-mcp-actor" {
             // Untrusted / missing → not injected; the service then refuses the
             // call instead of falling back to some default namespace.
-            if let Ok(actor) = value.to_str() && gw.is_installed(actor) {
+            if let Ok(actor) = value.to_str()
+                && gw.is_installed(actor)
+            {
                 out.insert(name, value.clone());
             }
             continue;
@@ -335,10 +328,10 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use crate::http::routes::{AppState, build_router};
     use crate::service::lifecycle::memory_supervisor::MemoryProcessState;
+    use crate::startup::state::GatewayState;
 
     fn test_app_state() -> AppState {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -385,7 +378,10 @@ mod tests {
             axum::Json(serde_json::Value::Object(map))
         };
         let app = axum::Router::new()
-            .route("/memory/{*rest}", get(echo).post(echo).put(echo).delete(echo))
+            .route(
+                "/memory/{*rest}",
+                get(echo).post(echo).put(echo).delete(echo),
+            )
             .route("/mcp", get(echo).post(echo))
             .route("/admin/{*rest}", get(echo).post(echo));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -430,7 +426,10 @@ mod tests {
 
     #[test]
     fn query_param_reads_values_only() {
-        assert_eq!(query_param(Some("a=1&instance_id=x&b=2"), "instance_id"), Some("x"));
+        assert_eq!(
+            query_param(Some("a=1&instance_id=x&b=2"), "instance_id"),
+            Some("x")
+        );
         assert_eq!(query_param(Some("instance_id="), "instance_id"), None);
         assert_eq!(query_param(None, "instance_id"), None);
     }
@@ -451,7 +450,10 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
-            response.headers().get("Retry-After").map(|v| v.to_str().unwrap()),
+            response
+                .headers()
+                .get("Retry-After")
+                .map(|v| v.to_str().unwrap()),
             Some("2"),
             "503 must carry Retry-After: 2 for with503Retry"
         );
@@ -511,7 +513,10 @@ mod tests {
         let body = read_json(response).await;
         let query = body["query"].as_str().unwrap();
         assert!(query.contains("instance_id=inst-42"), "{body}");
-        assert!(!query.contains("victim"), "forged id must be dropped: {body}");
+        assert!(
+            !query.contains("victim"),
+            "forged id must be dropped: {body}"
+        );
     }
 
     /// The flat surface maps `/api/memory/search` to `/memory/search` and
@@ -717,4 +722,3 @@ mod tests {
         });
     }
 }
-

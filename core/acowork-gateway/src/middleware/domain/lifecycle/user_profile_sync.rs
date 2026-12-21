@@ -58,7 +58,9 @@ pub async fn refresh(state: &SharedState) -> bool {
         gw.resource_cache.user_profile_list = list;
         // Cloned out of the lock: the publisher loop must never be woken
         // while a `GatewayState` lock is held.
-        gw.mqtt_publisher_handle.as_ref().map(|h| h.create_trigger())
+        gw.mqtt_publisher_handle
+            .as_ref()
+            .map(|h| h.create_trigger())
     };
 
     // No MQTT (disabled / not yet started) is not a failure: the cache holds
@@ -72,10 +74,7 @@ pub async fn refresh(state: &SharedState) -> bool {
 /// The port the running service actually bound, if it is up.
 async fn service_port(state: &SharedState) -> Option<u16> {
     let gw = state.read().await;
-    gw.user_process
-        .as_ref()
-        .filter(|p| p.ready)
-        .map(|p| p.port)
+    gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port)
 }
 
 /// Fetch and decode the snapshot. `None` on any failure (logged).
@@ -169,13 +168,12 @@ mod tests {
         let state: SharedState = std::sync::Arc::new(tokio::sync::RwLock::new(
             crate::gateway::state::GatewayState::new("/tmp/acowork-profile-sync-test"),
         ));
-        state.write().await.user_process = Some(
-            crate::lifecycle::user_supervisor::UserProcessState {
+        state.write().await.user_process =
+            Some(crate::lifecycle::user_supervisor::UserProcessState {
                 pid: 0,
                 port,
                 ready: true,
-            },
-        );
+            });
 
         // First pull: the empty startup cache is replaced.
         assert!(refresh(&state).await);
@@ -202,13 +200,12 @@ mod tests {
         ));
         // A service that is "up" but points at a closed port: the pull fails
         // and the cached (empty) list survives untouched.
-        state.write().await.user_process = Some(
-            crate::lifecycle::user_supervisor::UserProcessState {
+        state.write().await.user_process =
+            Some(crate::lifecycle::user_supervisor::UserProcessState {
                 pid: 0,
                 port: 1,
                 ready: true,
-            },
-        );
+            });
         assert!(!refresh(&state).await);
         let gw = state.read().await;
         assert!(gw.resource_cache.user_profile_list.users.is_empty());

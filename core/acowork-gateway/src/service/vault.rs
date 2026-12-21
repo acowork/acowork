@@ -14,10 +14,10 @@ pub use crate::middleware::domain::vault::*;
 use crate::startup::state::GatewayState;
 
 /// Build the production vault service bound to shared gateway state.
-pub fn new_gateway_vault_service(
-    state: Arc<RwLock<GatewayState>>,
-) -> Arc<dyn VaultService> {
-    Arc::new(crate::middleware::domain::vault::GatewayVaultService::new(state))
+pub fn new_gateway_vault_service(state: Arc<RwLock<GatewayState>>) -> Arc<dyn VaultService> {
+    Arc::new(crate::middleware::domain::vault::GatewayVaultService::new(
+        state,
+    ))
 }
 
 /// Lock / unlock / readiness restore for the Gateway vault.

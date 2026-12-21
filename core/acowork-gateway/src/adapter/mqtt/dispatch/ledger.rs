@@ -26,7 +26,9 @@ const REPLAY_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 pub(super) fn node_ready_info_once(node_id: &str) -> bool {
     static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     let set = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
-    set.lock().unwrap_or_else(|e| e.into_inner()).insert(node_id.to_string())
+    set.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(node_id.to_string())
 }
 
 /// Per-node boot generations and the autostart claims against them.
@@ -145,9 +147,7 @@ pub const NODE_OFFLINE_REMOVAL_GRACE: std::time::Duration = std::time::Duration:
 /// suppression deterministic.
 #[derive(Default)]
 pub struct NodeReplayGuard {
-    last_online_signal: std::sync::Mutex<
-        std::collections::HashMap<String, std::time::Instant>,
-    >,
+    last_online_signal: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     last_gateway_reconnect: std::sync::Mutex<Option<std::time::Instant>>,
 }
 

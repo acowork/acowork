@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use acowork_core::mqtt_proto::{data_envelope, DataEnvelope, NodeEnrollResult};
+use acowork_core::mqtt_proto::{DataEnvelope, NodeEnrollResult, data_envelope};
 use prost::Message as _;
 
 use crate::mqtt::client::{GatewayMqttClient, MqttQoS};
@@ -299,9 +299,7 @@ pub(super) async fn process_enroll_message(
             // is a product decision, so it runs whenever an enroll was
             // accepted.
             if let Some(owners) = node_owners.as_ref() {
-                let presented = enrollment_token
-                    .as_deref()
-                    .filter(|t| !t.is_empty());
+                let presented = enrollment_token.as_deref().filter(|t| !t.is_empty());
                 let owner = presented
                     .and_then(|token| {
                         enrollment_tokens.as_ref().and_then(|store| {
@@ -404,8 +402,8 @@ pub(super) async fn publish_enroll_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
     use crate::mqtt::enrollment::{EnrollmentTokenStore, NodeTokenStore};
+    use acowork_core::mqtt_proto::{DataEnvelope, data_envelope};
 
     fn temp_test_dir(name: &str) -> std::path::PathBuf {
         let dir = crate::test_support::unique_temp_dir(format!("dispatch-{name}"));
@@ -466,9 +464,7 @@ mod tests {
             version: 1,
             payload: Some(data_envelope::Payload::NodeInfo(info)),
         };
-        assert!(
-            parse_enroll_payload(&prost::Message::encode_to_vec(&envelope), "gpu-1").is_err()
-        );
+        assert!(parse_enroll_payload(&prost::Message::encode_to_vec(&envelope), "gpu-1").is_err());
     }
 
     #[test]

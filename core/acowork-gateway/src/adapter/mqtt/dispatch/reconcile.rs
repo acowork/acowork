@@ -1,7 +1,7 @@
 //! Running-agent reconciliation against the broker view.
 
-use crate::startup::state::SharedState;
 use crate::mqtt::agent_registry::SharedAgentRegistry;
+use crate::startup::state::SharedState;
 
 /// How often the reconcile loop re-aligns `running_agents` to the
 /// authoritative `agent_registry` view. Cheap (a couple of `HashMap`
@@ -326,7 +326,7 @@ mod tests {
                         agent_id: "com.acowork.architect".to_string(),
                         version: "1.0.0".to_string(),
                         name: "Architect".to_string(),
-                                role: None,
+                        role: None,
                         avatar: None,
                         builtin_avatar: None,
                         description: "test".to_string(),
@@ -460,7 +460,7 @@ mod tests {
                         agent_id: "com.acowork.architect".to_string(),
                         version: "1.0.0".to_string(),
                         name: "Architect".to_string(),
-                                role: None,
+                        role: None,
                         avatar: None,
                         builtin_avatar: None,
                         description: "test".to_string(),

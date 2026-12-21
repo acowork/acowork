@@ -5,9 +5,9 @@
 //! auto-starts on the next boot; `disable` mirrors it. The runtime
 //! state itself lives behind [`crate::service::RelayTunnelService`].
 
-use axum::{Json, Router};
 use axum::extract::State;
 use axum::routing::{get, post};
+use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::http::routes::{ApiError, AppState};
@@ -76,9 +76,7 @@ async fn relay_enable(
 }
 
 /// `POST /api/relay/disable` — stop the tunnel and persist the intent.
-async fn relay_disable(
-    State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+async fn relay_disable(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
     let relay = state
         .relay
         .as_ref()

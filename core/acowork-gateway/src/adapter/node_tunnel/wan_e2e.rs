@@ -22,14 +22,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use axum::Router;
 use axum::extract::ws::{Message as AxumMessage, WebSocket, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use axum::Router;
 use ed25519_dalek::SigningKey;
 use futures_util::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use futures_util::{SinkExt as _, StreamExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::compat::{FuturesAsyncReadCompatExt as _, TokioAsyncReadCompatExt as _};
 
@@ -142,18 +142,10 @@ struct DuplexTunnel {
 
 async fn open_duplex_tunnel(node_addr: SocketAddr) -> DuplexTunnel {
     let (gw_io, node_io) = duplex_pair();
-    let (gw_handle, _gw_inbound, gw_task) = spawn_driver(
-        gw_io,
-        yamux::Config::default(),
-        yamux::Mode::Server,
-        8,
-    );
-    let (_node_handle, mut node_inbound, node_task) = spawn_driver(
-        node_io,
-        yamux::Config::default(),
-        yamux::Mode::Client,
-        8,
-    );
+    let (gw_handle, _gw_inbound, gw_task) =
+        spawn_driver(gw_io, yamux::Config::default(), yamux::Mode::Server, 8);
+    let (_node_handle, mut node_inbound, node_task) =
+        spawn_driver(node_io, yamux::Config::default(), yamux::Mode::Client, 8);
 
     let http_streams = Arc::new(AtomicUsize::new(0));
     let counter = http_streams.clone();
@@ -370,7 +362,10 @@ async fn node_opened_mqtt_stream_bridges_to_the_broker() {
     ));
 
     for round in 1..=2 {
-        let mut stream = node_handle.open_stream(Some(STREAM_TAG_MQTT)).await.unwrap();
+        let mut stream = node_handle
+            .open_stream(Some(STREAM_TAG_MQTT))
+            .await
+            .unwrap();
         stream.write_all(b"connect").await.unwrap();
         stream.flush().await.unwrap();
         let mut buf = [0u8; 7];
@@ -405,7 +400,10 @@ async fn node_opened_http_stream_is_refused() {
         test_stats(),
     ));
 
-    let mut stream = node_handle.open_stream(Some(STREAM_TAG_HTTP)).await.unwrap();
+    let mut stream = node_handle
+        .open_stream(Some(STREAM_TAG_HTTP))
+        .await
+        .unwrap();
     // The Gateway closes it: a read returns EOF (or an explicit reset).
     let mut buf = [0u8; 1];
     let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
@@ -442,7 +440,8 @@ async fn node_tunnel_ws_rejects_pin_mismatch() {
     let url = format!("ws://{addr}{NODE_TUNNEL_PATH}");
     let (ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
     let io = WsByteStream::tungstenite(ws);
-    let (handle, _inbound, _task) = spawn_driver(io, yamux::Config::default(), yamux::Mode::Client, 8);
+    let (handle, _inbound, _task) =
+        spawn_driver(io, yamux::Config::default(), yamux::Mode::Client, 8);
     let mut control = handle.open_stream(None).await.unwrap();
     write_control_frame(
         &mut control,
@@ -456,10 +455,13 @@ async fn node_tunnel_ws_rejects_pin_mismatch() {
     .await
     .unwrap();
 
-    let frame = tokio::time::timeout(Duration::from_secs(5), read_control_frame_known(&mut control))
-        .await
-        .expect("Rejected within 5s")
-        .expect("frame ok");
+    let frame = tokio::time::timeout(
+        Duration::from_secs(5),
+        read_control_frame_known(&mut control),
+    )
+    .await
+    .expect("Rejected within 5s")
+    .expect("frame ok");
     match frame {
         ControlFrame::Rejected { reason } => assert_eq!(reason, REASON_PUBKEY_MISMATCH),
         other => panic!("expected Rejected, got {other:?}"),
@@ -482,7 +484,8 @@ async fn node_tunnel_ws_rejects_bad_proof() {
     let url = format!("ws://{addr}{NODE_TUNNEL_PATH}");
     let (ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
     let io = WsByteStream::tungstenite(ws);
-    let (handle, _inbound, _task) = spawn_driver(io, yamux::Config::default(), yamux::Mode::Client, 8);
+    let (handle, _inbound, _task) =
+        spawn_driver(io, yamux::Config::default(), yamux::Mode::Client, 8);
     let mut control = handle.open_stream(None).await.unwrap();
     write_control_frame(
         &mut control,
@@ -497,10 +500,13 @@ async fn node_tunnel_ws_rejects_bad_proof() {
     .unwrap();
 
     // Challenge arrives (the pin matched), but the proof signs the wrong nonce.
-    let _nonce = match tokio::time::timeout(Duration::from_secs(5), read_control_frame_known(&mut control))
-        .await
-        .expect("Challenge within 5s")
-        .expect("frame ok")
+    let _nonce = match tokio::time::timeout(
+        Duration::from_secs(5),
+        read_control_frame_known(&mut control),
+    )
+    .await
+    .expect("Challenge within 5s")
+    .expect("frame ok")
     {
         ControlFrame::Challenge { nonce } => nonce,
         other => panic!("expected Challenge, got {other:?}"),
@@ -514,10 +520,13 @@ async fn node_tunnel_ws_rejects_bad_proof() {
     .await
     .unwrap();
 
-    let frame = tokio::time::timeout(Duration::from_secs(5), read_control_frame_known(&mut control))
-        .await
-        .expect("Rejected within 5s")
-        .expect("frame ok");
+    let frame = tokio::time::timeout(
+        Duration::from_secs(5),
+        read_control_frame_known(&mut control),
+    )
+    .await
+    .expect("Rejected within 5s")
+    .expect("frame ok");
     match frame {
         ControlFrame::Rejected { reason } => assert_eq!(reason, REASON_BAD_PROOF),
         other => panic!("expected Rejected, got {other:?}"),
@@ -644,7 +653,8 @@ async fn node_tunnel_ws_accept_then_proxy_agents() {
 async fn supersede_keeps_the_newer_session() {
     let dir = tempfile::tempdir().unwrap();
     let pins = Arc::new(NodeTunnelPinStore::load_or_empty(dir.path().join("pins.json")).unwrap());
-    let (addr, registry, _mqtt) = spawn_accept_node(pins, Some(spawn_fake_node_proxy().await)).await;
+    let (addr, registry, _mqtt) =
+        spawn_accept_node(pins, Some(spawn_fake_node_proxy().await)).await;
 
     let seed = generate_device_seed();
     let sk_a = SigningKey::from_bytes(&seed);
@@ -730,7 +740,10 @@ async fn fifty_requests_ride_one_stream_and_are_counted() {
     let session = registry.session(NODE_ID).expect("live session");
     let c = session.stats().snapshot();
     assert_eq!(c.http_requests, 50);
-    assert_eq!(c.http_streams_opened, 1, "50 requests must share one stream");
+    assert_eq!(
+        c.http_streams_opened, 1,
+        "50 requests must share one stream"
+    );
     assert_eq!(c.http_failures, 0);
 
     let totals = registry.totals();
@@ -824,9 +837,16 @@ async fn a_node_opened_http_stream_is_refused_and_counted() {
         .await
         .expect("refusal within 5s")
         .expect("read ok");
-    assert_eq!(read, 0, "the Gateway closes the stream instead of bridging it");
+    assert_eq!(
+        read, 0,
+        "the Gateway closes the stream instead of bridging it"
+    );
 
-    let c = registry.session(NODE_ID).expect("live session").stats().snapshot();
+    let c = registry
+        .session(NODE_ID)
+        .expect("live session")
+        .stats()
+        .snapshot();
     assert_eq!(c.inbound_streams_refused, 1);
     assert_eq!(registry.totals().inbound_streams_refused, 1);
     node.kill();
@@ -999,9 +1019,7 @@ async fn spawn_accept_node(
     // connects here unless a test opens an MQTT stream.
     let mqtt = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mqtt_addr = mqtt.local_addr().unwrap();
-    let mqtt_task = tokio::spawn(async move {
-        while mqtt.accept().await.is_ok() {}
-    });
+    let mqtt_task = tokio::spawn(async move { while mqtt.accept().await.is_ok() {} });
 
     let accept_state = NodeTunnelAcceptState {
         registry: registry.clone(),

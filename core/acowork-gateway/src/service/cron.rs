@@ -56,5 +56,7 @@ pub trait CronService: Send + Sync {
 
 /// Production cron service bound to shared gateway state.
 pub fn new_gateway_cron_service(state: Arc<RwLock<GatewayState>>) -> Arc<dyn CronService> {
-    Arc::new(crate::middleware::domain::cron::GatewayCronService::new(state))
+    Arc::new(crate::middleware::domain::cron::GatewayCronService::new(
+        state,
+    ))
 }

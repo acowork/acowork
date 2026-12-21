@@ -71,23 +71,23 @@
 use std::collections::BTreeMap;
 
 use axum::{
+    Json, Router,
     extract::State,
-    http::{header::RETRY_AFTER, HeaderValue, StatusCode},
+    http::{HeaderValue, StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
     routing::get,
-    Json, Router,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::Serialize;
 
-use acowork_core::mqtt_proto::{data_envelope::Payload, DataEnvelope};
+use acowork_core::mqtt_proto::{DataEnvelope, data_envelope::Payload};
 
-use crate::service::bootstrap::orchestrator::BootstrapPhase;
 use crate::http::routes::AppState;
 use crate::mqtt::global_resources_builders::{
     build_available_embedding_models, build_available_mcps, build_available_providers,
     build_available_users,
 };
+use crate::service::bootstrap::orchestrator::BootstrapPhase;
 
 /// MQTT topic constants — must stay in lockstep with
 /// `mqtt::global_resources_publisher::topics` and
@@ -261,9 +261,7 @@ pub async fn get_global_resources(State(state): State<AppState>) -> Response {
     // exist on the owned `Option<BootstrapSnapshot>` we have here).
     let snapshot = {
         let gw = state.gateway_state.read().await;
-        gw.bootstrap.orchestrator
-            .as_ref()
-            .map(|o| o.snapshot())
+        gw.bootstrap.orchestrator.as_ref().map(|o| o.snapshot())
     };
 
     let snapshot = match snapshot {
@@ -372,10 +370,10 @@ mod tests {
 
     use acowork_core::mqtt_proto::DataEnvelope;
 
+    use crate::http::auth::HttpAuth;
     use crate::service::bootstrap::orchestrator::{BootstrapOrchestrator, BootstrapSnapshot};
     use crate::service::bootstrap::registry::SubsystemReadinessRegistry;
     use crate::startup::state::GatewayState;
-    use crate::http::auth::HttpAuth;
 
     /// Consume the response and parse its body as JSON `Value`. The wire
     /// views are `Serialize`-only by design, and `NotReadyView` carries
@@ -400,8 +398,7 @@ mod tests {
     // concurrently inside one process, and a shared fixed path made
     // `remove_dir_all` + `create_dir_all` race each other (sporadic
     // OS error 183).
-    static DIR_SEQ: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
+    static DIR_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// ADR-059 §5.3: the Gateway generation id is a UUIDv4. Tests must
     /// use one coherent value — the snapshot the handler projects and
@@ -611,14 +608,14 @@ mod tests {
 
         for (topic, b64) in cases {
             let bytes = BASE64.decode(&b64).expect("valid base64");
-            let envelope = DataEnvelope::decode(&bytes[..])
-                .unwrap_or_else(|e| panic!("decode {topic}: {e}"));
+            let envelope =
+                DataEnvelope::decode(&bytes[..]).unwrap_or_else(|e| panic!("decode {topic}: {e}"));
             assert!(matches!(
                 envelope.payload,
                 Some(Payload::AvailableProviders(_))
-                | Some(Payload::AvailableMcps(_))
-                | Some(Payload::AvailableEmbeddingModels(_))
-                | Some(Payload::AvailableUsers(_))
+                    | Some(Payload::AvailableMcps(_))
+                    | Some(Payload::AvailableEmbeddingModels(_))
+                    | Some(Payload::AvailableUsers(_))
             ));
         }
     }

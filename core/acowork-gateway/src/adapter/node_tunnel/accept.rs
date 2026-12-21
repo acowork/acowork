@@ -22,32 +22,32 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use axum::extract::ws::{Message as AxumMessage, WebSocket, WebSocketUpgrade};
+use axum::Router;
 use axum::extract::ConnectInfo;
+use axum::extract::ws::{Message as AxumMessage, WebSocket, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Router;
 use futures_util::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{Semaphore, mpsc};
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
-use acowork_core::node_tunnel::tuning::yamux_config;
 use acowork_core::node_tunnel::proto::{
     ControlFrame, PROTO_VERSION, REASON_BAD_PROOF, REASON_UNSUPPORTED_PROTO, decode_pubkey,
     generate_nonce, proto_is_supported, read_control_frame_known, verify_nonce_sig,
     write_control_frame,
 };
+use acowork_core::node_tunnel::tuning::yamux_config;
 use acowork_core::relay::driver::{copy_bidirectional, spawn_driver};
 use acowork_core::relay::ws_stream::{WsByteStream, WsReader, WsWriter};
 use acowork_core::relay::{PIPE_IDLE_TIMEOUT, STREAM_TAG_MQTT, TEARDOWN_GRACE};
 
-use crate::model::node_tunnel_pins::NodeTunnelPinStore;
 use super::registry::SharedNodeTunnelRegistry;
 use super::stats::TunnelStats;
+use crate::model::node_tunnel_pins::NodeTunnelPinStore;
 
 /// HTTP path for the reverse tunnel upgrade.
 pub const NODE_TUNNEL_PATH: &str = "/node-tunnel";
@@ -154,45 +154,42 @@ async fn run_accept(ws: WebSocket, state: NodeTunnelAcceptState) {
         }
     };
 
-    let hello = match tokio::time::timeout(
-        HANDSHAKE_TIMEOUT,
-        read_control_frame_known(&mut control),
-    )
-    .await
-    {
-        Ok(Ok(ControlFrame::Hello {
-            node_id,
-            pubkey,
-            proto,
-            caps: _,
-        })) => {
-            if !proto_is_supported(proto) {
-                reject(&mut control, REASON_UNSUPPORTED_PROTO).await;
+    let hello =
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, read_control_frame_known(&mut control)).await
+        {
+            Ok(Ok(ControlFrame::Hello {
+                node_id,
+                pubkey,
+                proto,
+                caps: _,
+            })) => {
+                if !proto_is_supported(proto) {
+                    reject(&mut control, REASON_UNSUPPORTED_PROTO).await;
+                    state.registry.counters().rejected();
+                    driver_task.abort();
+                    return;
+                }
+                (node_id, pubkey)
+            }
+            Ok(Ok(other)) => {
+                tracing::warn!(?other, "node-tunnel: expected Hello");
                 state.registry.counters().rejected();
                 driver_task.abort();
                 return;
             }
-            (node_id, pubkey)
-        }
-        Ok(Ok(other)) => {
-            tracing::warn!(?other, "node-tunnel: expected Hello");
-            state.registry.counters().rejected();
-            driver_task.abort();
-            return;
-        }
-        Ok(Err(e)) => {
-            tracing::warn!(error = %e, "node-tunnel: hello read failed");
-            state.registry.counters().rejected();
-            driver_task.abort();
-            return;
-        }
-        Err(_) => {
-            tracing::warn!("node-tunnel: hello not received within handshake timeout");
-            state.registry.counters().rejected();
-            driver_task.abort();
-            return;
-        }
-    };
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "node-tunnel: hello read failed");
+                state.registry.counters().rejected();
+                driver_task.abort();
+                return;
+            }
+            Err(_) => {
+                tracing::warn!("node-tunnel: hello not received within handshake timeout");
+                state.registry.counters().rejected();
+                driver_task.abort();
+                return;
+            }
+        };
 
     let (node_id, pubkey_b64) = hello;
     let vk = match decode_pubkey(&pubkey_b64) {
@@ -368,8 +365,8 @@ pub(super) async fn dispatch_inbound(
                         Ok(tcp) => {
                             let mut tcp = tcp.compat();
                             tracing::debug!(%node_id, %mqtt_broker, "node-tunnel: MQTT bridge up");
-                            let _ = copy_bidirectional(&mut stream, &mut tcp, PIPE_IDLE_TIMEOUT)
-                                .await;
+                            let _ =
+                                copy_bidirectional(&mut stream, &mut tcp, PIPE_IDLE_TIMEOUT).await;
                         }
                         Err(e) => tracing::warn!(
                             %node_id,
@@ -472,7 +469,7 @@ impl WsReader for AxumWsReader {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => return Poll::Ready(Ok(None)),
                 Poll::Ready(Some(Err(e))) => {
-                    return Poll::Ready(Err(std::io::Error::other(e.to_string())))
+                    return Poll::Ready(Err(std::io::Error::other(e.to_string())));
                 }
                 Poll::Ready(Some(Ok(msg))) => match msg {
                     AxumMessage::Binary(data) => return Poll::Ready(Ok(Some(data.to_vec()))),
@@ -480,7 +477,7 @@ impl WsReader for AxumWsReader {
                         return Poll::Ready(Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
                             "unexpected text WS frame",
-                        )))
+                        )));
                     }
                     AxumMessage::Ping(_) | AxumMessage::Pong(_) => continue,
                     AxumMessage::Close(_) => return Poll::Ready(Ok(None)),

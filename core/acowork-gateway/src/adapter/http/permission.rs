@@ -40,10 +40,10 @@ use axum::{
 };
 use serde_json::json;
 
-use crate::startup::ownership::{self, OwnerRecord, Visibility};
 use crate::http::acl::{self, Op};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::routes::AppState;
+use crate::startup::ownership::{self, OwnerRecord, Visibility};
 
 /// Does this node-scoped remainder address a route that enforces its own
 /// gate inside the handler?
@@ -102,7 +102,9 @@ pub fn extract_target<'a>(method: &Method, path: &'a str) -> Target<'a> {
                 // `classify` only ever yields agent-scoped tiers, so the
                 // routing decision is binary: an agent path or not.
                 match classify(method, rest).1 {
-                    Tier::Agent | Tier::Attribution | Tier::Admin | Tier::Claim => Target::Agent(id),
+                    Tier::Agent | Tier::Attribution | Tier::Admin | Tier::Claim => {
+                        Target::Agent(id)
+                    }
                 }
             }
         },
@@ -328,11 +330,23 @@ pub fn classify(method: &Method, rest: &str) -> (Op, Tier) {
     // merely reading them is ordinary `view`.
     if matches!(
         head,
-        "config" | "prompts" | "skills" | "model" | "providers" | "mcp-servers"
+        "config"
+            | "prompts"
+            | "skills"
+            | "model"
+            | "providers"
+            | "mcp-servers"
             | "mcp-ensure"
             | "mcp-reconnect"
-            | "mcp-tools" | "builtin-tools" | "tools" | "shell-risk-rules" | "avatar"
-            | "avatar-config" | "avatar-file" | "cron" | "manifest"
+            | "mcp-tools"
+            | "builtin-tools"
+            | "tools"
+            | "shell-risk-rules"
+            | "avatar"
+            | "avatar-config"
+            | "avatar-file"
+            | "cron"
+            | "manifest"
     ) {
         return if matches!(method, &Method::GET | &Method::HEAD) {
             (Op::View, Tier::Agent)
@@ -839,7 +853,10 @@ mod tests {
         // Workspace *definition* write is `manage`; reading the tree is
         // working-data -> `use`.
         assert_eq!(classify(&Method::GET, "workspaces/file"), agent(Op::Use));
-        assert_eq!(classify(&Method::PUT, "workspaces/current"), agent(Op::Manage));
+        assert_eq!(
+            classify(&Method::PUT, "workspaces/current"),
+            agent(Op::Manage)
+        );
         // ADR-112: a preview ticket is the same read right in browser-carryable
         // form, so it rides `use` — not `manage`. Pinned here because widening
         // it to `manage` silently makes HTML previews owner-only.
@@ -884,10 +901,7 @@ mod tests {
             extract_target(&Method::DELETE, "/api/agents/i-1"),
             Target::Agent("i-1")
         );
-        assert_eq!(
-            extract_target(&Method::GET, "/api/nodes"),
-            Target::None
-        );
+        assert_eq!(extract_target(&Method::GET, "/api/nodes"), Target::None);
         assert_eq!(
             extract_target(&Method::POST, "/api/nodes/enrollment-tokens"),
             Target::None
@@ -956,14 +970,20 @@ mod tests {
 
     #[test]
     fn query_target_parses() {
-        assert_eq!(query_target("path=C%3A%5C&target=node-uuid"), Some("node-uuid"));
+        assert_eq!(
+            query_target("path=C%3A%5C&target=node-uuid"),
+            Some("node-uuid")
+        );
         assert_eq!(query_target("path=x"), None);
         assert_eq!(query_target(""), None);
     }
 
     #[test]
     fn agent_rest_extraction() {
-        assert_eq!(agent_rest("/api/agents/i-1/workspaces/file"), "workspaces/file");
+        assert_eq!(
+            agent_rest("/api/agents/i-1/workspaces/file"),
+            "workspaces/file"
+        );
         assert_eq!(agent_rest("/api/agents/i-1"), "");
     }
 
@@ -974,16 +994,15 @@ mod tests {
     // the auth gate would have produced. This exercises the full
     // classify → resolve → tier-decide path, not just the pure functions.
 
-
     mod middleware {
         use super::*;
         use acowork_core::account::Role;
+        use axum::Router;
         use axum::body::Body;
         use axum::http::Request;
-        use axum::middleware::{from_fn, from_fn_with_state, Next};
+        use axum::middleware::{Next, from_fn, from_fn_with_state};
         use axum::response::IntoResponse;
         use axum::routing::{any, patch};
-        use axum::Router;
         use std::sync::Arc;
         use tokio::sync::RwLock;
         use tower::ServiceExt;
@@ -1010,8 +1029,9 @@ mod tests {
                 Arc::new(RwLock::new(gw)),
                 Arc::new(crate::http::auth::HttpAuth::new(false)),
             );
-            state.ownership =
-                Some(crate::service::ownership_policy::new_ownership_policy_in(&dir));
+            state.ownership = Some(crate::service::ownership_policy::new_ownership_policy_in(
+                &dir,
+            ));
             state
         }
 
@@ -1077,7 +1097,11 @@ mod tests {
         /// Full stack: caller injection (outermost — stands in for the
         /// auth gate), the REAL permission middleware, stub routes
         /// mirroring the production surface.
-        async fn app(caller: Option<AuthContext>, instance: &str, rec: Option<OwnerRecord>) -> Router {
+        async fn app(
+            caller: Option<AuthContext>,
+            instance: &str,
+            rec: Option<OwnerRecord>,
+        ) -> Router {
             let state = base_state();
             seed_installed(&state, instance).await;
             if let Some(r) = rec {
@@ -1120,12 +1144,22 @@ mod tests {
         #[tokio::test]
         async fn claim_owner_is_admin_only() {
             assert_eq!(
-                get(app(Some(user("admin", true)), "i-1", None).await, "PATCH", "/api/agents/i-1/owner").await,
+                get(
+                    app(Some(user("admin", true)), "i-1", None).await,
+                    "PATCH",
+                    "/api/agents/i-1/owner"
+                )
+                .await,
                 StatusCode::OK,
                 "admin claim passes the gate"
             );
             assert_eq!(
-                get(app(Some(user("mallory", false)), "i-1", None).await, "PATCH", "/api/agents/i-1/owner").await,
+                get(
+                    app(Some(user("mallory", false)), "i-1", None).await,
+                    "PATCH",
+                    "/api/agents/i-1/owner"
+                )
+                .await,
                 StatusCode::FORBIDDEN,
                 "non-admin claim denied"
             );
@@ -1142,7 +1176,12 @@ mod tests {
         async fn shared_agent_non_guest_may_view_but_not_use() {
             let rec = Some(owned("alice", Visibility::Shared));
             assert_eq!(
-                get(app(Some(user("bob", false)), "i-1", rec.clone()).await, "GET", "/api/agents/i-1").await,
+                get(
+                    app(Some(user("bob", false)), "i-1", rec.clone()).await,
+                    "GET",
+                    "/api/agents/i-1"
+                )
+                .await,
                 StatusCode::OK,
                 "shared detail read"
             );
@@ -1156,7 +1195,12 @@ mod tests {
                 ("GET", "/api/agents/i-1/permissions"),
             ] {
                 assert_eq!(
-                    get(app(Some(user("bob", false)), "i-1", rec.clone()).await, method, uri).await,
+                    get(
+                        app(Some(user("bob", false)), "i-1", rec.clone()).await,
+                        method,
+                        uri
+                    )
+                    .await,
                     StatusCode::OK,
                     "shared agent is visible to a logged-in non-guest: {method} {uri}"
                 );
@@ -1175,7 +1219,12 @@ mod tests {
                 ("GET", "/api/agents/i-1/files"),
             ] {
                 assert_eq!(
-                    get(app(Some(user("bob", false)), "i-1", rec.clone()).await, method, uri).await,
+                    get(
+                        app(Some(user("bob", false)), "i-1", rec.clone()).await,
+                        method,
+                        uri
+                    )
+                    .await,
                     StatusCode::FORBIDDEN,
                     "shared does not grant use to a non-guest: {method} {uri}"
                 );
@@ -1187,7 +1236,12 @@ mod tests {
                 ("POST", "/api/agents/i-1/stop"),
             ] {
                 assert_eq!(
-                    get(app(Some(user("bob", false)), "i-1", rec.clone()).await, method, uri).await,
+                    get(
+                        app(Some(user("bob", false)), "i-1", rec.clone()).await,
+                        method,
+                        uri
+                    )
+                    .await,
                     StatusCode::FORBIDDEN,
                     "shared does not grant manage: {method} {uri}"
                 );
@@ -1213,7 +1267,12 @@ mod tests {
                 ("GET", "/api/agents/i-1/search"),
             ] {
                 assert_eq!(
-                    get(app(Some(user("bob", false)), "i-1", Some(rec.clone())).await, method, uri).await,
+                    get(
+                        app(Some(user("bob", false)), "i-1", Some(rec.clone())).await,
+                        method,
+                        uri
+                    )
+                    .await,
                     StatusCode::OK,
                     "guest may {method} {uri}"
                 );
@@ -1225,7 +1284,12 @@ mod tests {
                 ("POST", "/api/agents/i-1/stop"),
             ] {
                 assert_eq!(
-                    get(app(Some(user("bob", false)), "i-1", Some(rec.clone())).await, method, uri).await,
+                    get(
+                        app(Some(user("bob", false)), "i-1", Some(rec.clone())).await,
+                        method,
+                        uri
+                    )
+                    .await,
                     StatusCode::FORBIDDEN,
                     "guest is use-tier, not manage: {method} {uri}"
                 );
@@ -1238,12 +1302,22 @@ mod tests {
         async fn private_agent_read_404_write_403() {
             let rec = Some(owned("alice", Visibility::Private));
             assert_eq!(
-                get(app(Some(user("bob", false)), "i-1", rec.clone()).await, "GET", "/api/agents/i-1").await,
+                get(
+                    app(Some(user("bob", false)), "i-1", rec.clone()).await,
+                    "GET",
+                    "/api/agents/i-1"
+                )
+                .await,
                 StatusCode::NOT_FOUND,
                 "private detail does not leak existence"
             );
             assert_eq!(
-                get(app(Some(user("bob", false)), "i-1", rec).await, "POST", "/api/agents/i-1/workspaces").await,
+                get(
+                    app(Some(user("bob", false)), "i-1", rec).await,
+                    "POST",
+                    "/api/agents/i-1/workspaces"
+                )
+                .await,
                 StatusCode::FORBIDDEN,
                 "private manage write denied"
             );
@@ -1303,12 +1377,22 @@ mod tests {
         #[tokio::test]
         async fn node_owner_patch_admin_only() {
             assert_eq!(
-                get(app(Some(user("mallory", false)), "i-1", None).await, "PATCH", "/api/nodes/n-1/owner").await,
+                get(
+                    app(Some(user("mallory", false)), "i-1", None).await,
+                    "PATCH",
+                    "/api/nodes/n-1/owner"
+                )
+                .await,
                 StatusCode::FORBIDDEN,
                 "plain user cannot touch node owner"
             );
             assert_eq!(
-                get(app(Some(user("admin", true)), "i-1", None).await, "PATCH", "/api/nodes/n-1/owner").await,
+                get(
+                    app(Some(user("admin", true)), "i-1", None).await,
+                    "PATCH",
+                    "/api/nodes/n-1/owner"
+                )
+                .await,
                 StatusCode::OK,
                 "admin may claim node owner"
             );
@@ -1319,7 +1403,12 @@ mod tests {
         #[tokio::test]
         async fn fs_browse_gated_by_node_manage() {
             assert_eq!(
-                get(app(Some(user("mallory", false)), "i-1", None).await, "GET", "/api/fs/browse?target=n-1").await,
+                get(
+                    app(Some(user("mallory", false)), "i-1", None).await,
+                    "GET",
+                    "/api/fs/browse?target=n-1"
+                )
+                .await,
                 StatusCode::FORBIDDEN,
                 "no manage relation -> 403"
             );
@@ -1397,12 +1486,22 @@ mod tests {
             seed_local_node(&mut state, "n-local").await;
 
             assert_eq!(
-                get(browse_router(state.clone(), Some(user("alice", false))), "GET", "/api/fs/browse").await,
+                get(
+                    browse_router(state.clone(), Some(user("alice", false))),
+                    "GET",
+                    "/api/fs/browse"
+                )
+                .await,
                 StatusCode::OK,
                 "the machine's owner browses it without naming a target"
             );
             assert_eq!(
-                get(browse_router(state.clone(), Some(user("mallory", false))), "GET", "/api/fs/browse").await,
+                get(
+                    browse_router(state.clone(), Some(user("mallory", false))),
+                    "GET",
+                    "/api/fs/browse"
+                )
+                .await,
                 StatusCode::FORBIDDEN,
                 "a stranger does not inherit the machine's row"
             );
@@ -1416,7 +1515,12 @@ mod tests {
                 .unwrap()
                 .put_node("n-local", owned("alice", Visibility::Private));
             assert_eq!(
-                get(browse_router(bare, Some(user("alice", false))), "GET", "/api/fs/browse").await,
+                get(
+                    browse_router(bare, Some(user("alice", false))),
+                    "GET",
+                    "/api/fs/browse"
+                )
+                .await,
                 StatusCode::FORBIDDEN,
                 "no registry -> nothing to consult -> ownerless"
             );

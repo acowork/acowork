@@ -18,10 +18,10 @@ use axum::{
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
-use crate::startup::state::GatewayState;
 use crate::http::auth::HttpAuth;
 use crate::http::routes::{AppState, build_router};
 use crate::service::lifecycle::pm_supervisor::PmProcessState;
+use crate::startup::state::GatewayState;
 
 const SERVICE_TOKEN: &str = "test-svc-token";
 
@@ -185,8 +185,14 @@ async fn ui_and_api_channels_forward_with_injected_identity() {
     assert_eq!(echoed["x-actor"], "human");
     assert_eq!(echoed["x-actor-admin"], "false");
     assert_eq!(echoed["x-app-platform-url"], "http://127.0.0.1:19876");
-    assert!(echoed.get("authorization").is_none(), "bearer must not leak");
-    assert!(echoed.get("x-app-session").is_none(), "ticket must not leak");
+    assert!(
+        echoed.get("authorization").is_none(),
+        "bearer must not leak"
+    );
+    assert!(
+        echoed.get("x-app-session").is_none(),
+        "ticket must not leak"
+    );
 }
 
 /// A ticket minted for one app cannot be replayed against another, and an
@@ -211,10 +217,18 @@ async fn session_is_bound_to_one_app_and_required() {
         &[("x-app-session", &ticket)],
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "cross-app replay must fail");
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "cross-app replay must fail"
+    );
 
     let (status, _, _) = call(state, "GET", "/api/apps/pm/api/app-context", &[]).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "missing session must fail");
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "missing session must fail"
+    );
 }
 
 /// The enable/disable control plane stays behind the bearer gate. ADR-127:
@@ -371,7 +385,10 @@ async fn install_url_answers_202_and_the_job_reports_its_outcome() {
         state.clone(),
         "POST",
         "/api/apps/install-url",
-        &[("authorization", "Bearer test-svc-token"), ("content-type", "application/json")],
+        &[
+            ("authorization", "Bearer test-svc-token"),
+            ("content-type", "application/json"),
+        ],
         body,
     )
     .await;
@@ -386,7 +403,10 @@ async fn install_url_answers_202_and_the_job_reports_its_outcome() {
         state.clone(),
         "POST",
         "/api/apps/install-url",
-        &[("authorization", "Bearer test-svc-token"), ("content-type", "application/json")],
+        &[
+            ("authorization", "Bearer test-svc-token"),
+            ("content-type", "application/json"),
+        ],
         Body::from(
             serde_json::json!({
                 "url": "http://127.0.0.1:1/nope.app",
@@ -420,7 +440,10 @@ async fn install_url_answers_202_and_the_job_reports_its_outcome() {
     assert_eq!(job["phase"].as_str(), Some("failed"), "job: {job}");
     assert_eq!(job["error_code"].as_str(), Some("package_malformed"));
     assert!(
-        job["error"].as_str().unwrap_or_default().contains("download"),
+        job["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("download"),
         "the failing step must keep its detail: {job}"
     );
     assert!(job["finished_at"].as_u64().is_some());

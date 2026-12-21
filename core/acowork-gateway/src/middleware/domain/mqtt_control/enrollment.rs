@@ -581,8 +581,14 @@ mod tests {
             Some("user-1".into()),
             "  node-a  ",
         );
-        assert_eq!(store.validate_token_for(&token, "node-a"), TokenValidation::Valid);
-        assert_eq!(store.validate_token_for(&token, "node-b"), TokenValidation::WrongNode);
+        assert_eq!(
+            store.validate_token_for(&token, "node-a"),
+            TokenValidation::Valid
+        );
+        assert_eq!(
+            store.validate_token_for(&token, "node-b"),
+            TokenValidation::WrongNode
+        );
         assert_eq!(
             store.validate_token(&token),
             TokenValidation::WrongNode,
@@ -601,8 +607,14 @@ mod tests {
         let dir = test_dir("enroll-unbound");
         let mut store = EnrollmentTokenStore::load(&dir);
         let token = store.create_token(Duration::from_secs(3600), None);
-        assert_eq!(store.validate_token_for(&token, "node-a"), TokenValidation::Valid);
-        assert_eq!(store.validate_token_for(&token, "node-b"), TokenValidation::Valid);
+        assert_eq!(
+            store.validate_token_for(&token, "node-a"),
+            TokenValidation::Valid
+        );
+        assert_eq!(
+            store.validate_token_for(&token, "node-b"),
+            TokenValidation::Valid
+        );
         assert_eq!(store.validate_token(&token), TokenValidation::Valid);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -622,7 +634,12 @@ mod tests {
         }
         let store = EnrollmentTokenStore::load(&dir);
         assert_eq!(store.records.len(), 2);
-        assert!(store.records.iter().any(|r| r.bound_node_id.as_deref() == Some("node-a")));
+        assert!(
+            store
+                .records
+                .iter()
+                .any(|r| r.bound_node_id.as_deref() == Some("node-a"))
+        );
         assert!(store.records.iter().any(|r| r.bound_node_id.is_none()));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -636,7 +653,10 @@ mod tests {
             normalize_node_binding(" 6A5B1E0C-0F6D-4A1A-9A20-8B0E4F6A1C11 ").unwrap(),
             "6a5b1e0c-0f6d-4a1a-9a20-8b0e4f6a1c11"
         );
-        assert!(normalize_node_binding("gpu-1").is_err(), "a name is not a node id");
+        assert!(
+            normalize_node_binding("gpu-1").is_err(),
+            "a name is not a node id"
+        );
         assert!(normalize_node_binding("   ").is_err());
     }
 
@@ -658,7 +678,10 @@ mod tests {
         let token = store.upsert("gpu-1");
         assert!(store.node_token_matches("gpu-1", &token));
         assert!(!store.node_token_matches("gpu-1", "wrong"));
-        assert!(!store.node_token_matches("gpu-2", &token), "unenrolled node");
+        assert!(
+            !store.node_token_matches("gpu-2", &token),
+            "unenrolled node"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

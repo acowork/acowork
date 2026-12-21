@@ -136,7 +136,10 @@ impl CapabilityRegistry {
     /// router is gone; nothing calls this. Kept for the capability
     /// overview surface only if a future feature needs reverse lookup;
     /// do NOT wire it into a new delivery path.
-    #[deprecated(since = "1.0.0", note = "Intent delivery addresses instances, not actions (ADR-073/D8)")]
+    #[deprecated(
+        since = "1.0.0",
+        note = "Intent delivery addresses instances, not actions (ADR-073/D8)"
+    )]
     pub fn find_by_action(&self, action: &str) -> Vec<&RegisteredCapability> {
         self.capabilities
             .values()
@@ -350,8 +353,14 @@ mod tests {
         let weather_caps = registry.capabilities_for_agent("com.example.weather");
         assert_eq!(weather_caps.len(), 2);
         // Instance scoping is exact.
-        assert_eq!(registry.capabilities_for_instance("inst-weather-1").len(), 1);
-        assert_eq!(registry.capabilities_for_instance("inst-weather-2").len(), 1);
+        assert_eq!(
+            registry.capabilities_for_instance("inst-weather-1").len(),
+            1
+        );
+        assert_eq!(
+            registry.capabilities_for_instance("inst-weather-2").len(),
+            1
+        );
     }
 
     /// ADR-073: the same package installed twice registers INDEPENDENT

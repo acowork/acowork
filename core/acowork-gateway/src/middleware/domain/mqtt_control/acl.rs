@@ -7,7 +7,6 @@
 //!
 //! See `docs/zh/protocols/mqtt.md` §10 for the ACL design.
 
-
 /// ACL permission for a single topic filter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AclPermission {
@@ -60,42 +59,97 @@ impl AclConfig {
             AclRule {
                 client_id_pattern: "user:*:desktop:*".to_string(),
                 topics: vec![
-                    ("acowork/agents/+/status".to_string(), AclPermission::Subscribe),
-                    ("acowork/agents/+/meta".to_string(), AclPermission::Subscribe),
-                    ("acowork/agents/+/config".to_string(), AclPermission::Subscribe),
+                    (
+                        "acowork/agents/+/status".to_string(),
+                        AclPermission::Subscribe,
+                    ),
+                    (
+                        "acowork/agents/+/meta".to_string(),
+                        AclPermission::Subscribe,
+                    ),
+                    (
+                        "acowork/agents/+/config".to_string(),
+                        AclPermission::Subscribe,
+                    ),
                     ("acowork/global/#".to_string(), AclPermission::Subscribe),
-                    ("acowork/agents/+/sessions/created".to_string(), AclPermission::Subscribe),
-                    ("acowork/agents/+/sessions/deleted".to_string(), AclPermission::Subscribe),
-                    ("acowork/agents/+/sessions/+/config".to_string(), AclPermission::Subscribe),
-                    ("acowork/agents/+/sessions/+/state".to_string(), AclPermission::Subscribe),
-                    ("acowork/agents/+/sessions/+/messages/#".to_string(), AclPermission::Subscribe),
-                    ("acowork/sidecar/+/status".to_string(), AclPermission::Subscribe),
-                    ("acowork/agents/+/sessions/control/#".to_string(), AclPermission::Publish),
+                    (
+                        "acowork/agents/+/sessions/created".to_string(),
+                        AclPermission::Subscribe,
+                    ),
+                    (
+                        "acowork/agents/+/sessions/deleted".to_string(),
+                        AclPermission::Subscribe,
+                    ),
+                    (
+                        "acowork/agents/+/sessions/+/config".to_string(),
+                        AclPermission::Subscribe,
+                    ),
+                    (
+                        "acowork/agents/+/sessions/+/state".to_string(),
+                        AclPermission::Subscribe,
+                    ),
+                    (
+                        "acowork/agents/+/sessions/+/messages/#".to_string(),
+                        AclPermission::Subscribe,
+                    ),
+                    (
+                        "acowork/sidecar/+/status".to_string(),
+                        AclPermission::Subscribe,
+                    ),
+                    (
+                        "acowork/agents/+/sessions/control/#".to_string(),
+                        AclPermission::Publish,
+                    ),
                 ],
             },
             // Runtime clients: publish agent data, subscribe to global + control.
             AclRule {
                 client_id_pattern: "agent:*".to_string(),
                 topics: vec![
-                    ("acowork/agents/+/status".to_string(), AclPermission::PublishSubscribe),
+                    (
+                        "acowork/agents/+/status".to_string(),
+                        AclPermission::PublishSubscribe,
+                    ),
                     ("acowork/agents/+/meta".to_string(), AclPermission::Publish),
-                    ("acowork/agents/+/config".to_string(), AclPermission::Publish),
-                    ("acowork/agents/+/sessions/created".to_string(), AclPermission::Publish),
-                    ("acowork/agents/+/sessions/deleted".to_string(), AclPermission::Publish),
-                    ("acowork/agents/+/sessions/+/config".to_string(), AclPermission::Publish),
-                    ("acowork/agents/+/sessions/+/state".to_string(), AclPermission::Publish),
-                    ("acowork/agents/+/sessions/+/messages/#".to_string(), AclPermission::Publish),
-                    ("acowork/agents/+/memory/#".to_string(), AclPermission::Publish),
+                    (
+                        "acowork/agents/+/config".to_string(),
+                        AclPermission::Publish,
+                    ),
+                    (
+                        "acowork/agents/+/sessions/created".to_string(),
+                        AclPermission::Publish,
+                    ),
+                    (
+                        "acowork/agents/+/sessions/deleted".to_string(),
+                        AclPermission::Publish,
+                    ),
+                    (
+                        "acowork/agents/+/sessions/+/config".to_string(),
+                        AclPermission::Publish,
+                    ),
+                    (
+                        "acowork/agents/+/sessions/+/state".to_string(),
+                        AclPermission::Publish,
+                    ),
+                    (
+                        "acowork/agents/+/sessions/+/messages/#".to_string(),
+                        AclPermission::Publish,
+                    ),
+                    (
+                        "acowork/agents/+/memory/#".to_string(),
+                        AclPermission::Publish,
+                    ),
                     ("acowork/global/#".to_string(), AclPermission::Subscribe),
-                    ("acowork/agents/+/sessions/control/#".to_string(), AclPermission::Subscribe),
+                    (
+                        "acowork/agents/+/sessions/control/#".to_string(),
+                        AclPermission::Subscribe,
+                    ),
                 ],
             },
             // Gateway publisher: only publish global available state.
             AclRule {
                 client_id_pattern: "gateway:publisher".to_string(),
-                topics: vec![
-                    ("acowork/global/#".to_string(), AclPermission::Publish),
-                ],
+                topics: vec![("acowork/global/#".to_string(), AclPermission::Publish)],
             },
         ]
     }
@@ -115,7 +169,11 @@ impl AclConfig {
         }
 
         let content = std::fs::read_to_string(path).map_err(|e| {
-            AclConfigError::Io(format!("Failed to read ACL config '{}': {}", path.display(), e))
+            AclConfigError::Io(format!(
+                "Failed to read ACL config '{}': {}",
+                path.display(),
+                e
+            ))
         })?;
 
         // Parse the rumqttd TOML to extract the server config.
@@ -205,21 +263,39 @@ mod tests {
     #[test]
     fn test_pattern_matching() {
         assert!(AclConfig::matches_pattern("agent:*", "agent:com.example"));
-        assert!(AclConfig::matches_pattern("user:*:desktop:*", "user:abc:desktop:123"));
+        assert!(AclConfig::matches_pattern(
+            "user:*:desktop:*",
+            "user:abc:desktop:123"
+        ));
         assert!(!AclConfig::matches_pattern("agent:*", "gateway:publisher"));
-        assert!(!AclConfig::matches_pattern("user:*:desktop:*", "user:abc:desktop:123:extra"));
-        assert!(AclConfig::matches_pattern("gateway:publisher", "gateway:publisher"));
+        assert!(!AclConfig::matches_pattern(
+            "user:*:desktop:*",
+            "user:abc:desktop:123:extra"
+        ));
+        assert!(AclConfig::matches_pattern(
+            "gateway:publisher",
+            "gateway:publisher"
+        ));
     }
 
     #[test]
     fn test_single_user_rules_cover_all_client_types() {
         let rules = AclConfig::single_user_rules();
-        assert_eq!(rules.len(), 3, "should have desktop, runtime, and gateway publisher rules");
+        assert_eq!(
+            rules.len(),
+            3,
+            "should have desktop, runtime, and gateway publisher rules"
+        );
 
         // Desktop rule
         let desktop = &rules[0];
         assert!(desktop.client_id_pattern.starts_with("user:*:desktop"));
-        assert!(desktop.topics.iter().any(|(t, _)| t == "acowork/agents/+/status"));
+        assert!(
+            desktop
+                .topics
+                .iter()
+                .any(|(t, _)| t == "acowork/agents/+/status")
+        );
 
         // Runtime rule
         let runtime = &rules[1];

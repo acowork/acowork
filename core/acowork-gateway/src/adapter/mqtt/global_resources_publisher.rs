@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use tokio::sync::{watch, Notify};
+use tokio::sync::{Notify, watch};
 
 use acowork_core::mqtt_proto::{
     self, AvailableEmbeddingModels, AvailableMcps, AvailableProviders, AvailableUsers, DataEnvelope,
@@ -311,9 +311,12 @@ impl LoopHelper {
     async fn publish_providers(&self, payload: AvailableProviders) {
         let envelope = DataEnvelope {
             version: 1,
-            payload: Some(mqtt_proto::data_envelope::Payload::AvailableProviders(payload)),
+            payload: Some(mqtt_proto::data_envelope::Payload::AvailableProviders(
+                payload,
+            )),
         };
-        self.publish_envelope_raw(topics::PROVIDERS, &envelope).await;
+        self.publish_envelope_raw(topics::PROVIDERS, &envelope)
+            .await;
     }
 
     async fn publish_mcps(&self, payload: AvailableMcps) {
@@ -329,7 +332,8 @@ impl LoopHelper {
             version: 1,
             payload: Some(mqtt_proto::data_envelope::Payload::AvailableEmbeddingModels(payload)),
         };
-        self.publish_envelope_raw(topics::EMBEDDING_MODELS, &envelope).await;
+        self.publish_envelope_raw(topics::EMBEDDING_MODELS, &envelope)
+            .await;
     }
 
     /// ADR-042: publish the active user profile snapshot.
@@ -342,7 +346,8 @@ impl LoopHelper {
             version: 1,
             payload: Some(mqtt_proto::data_envelope::Payload::AvailableUsers(payload)),
         };
-        self.publish_envelope_raw(topics::USER_PROFILE, &envelope).await;
+        self.publish_envelope_raw(topics::USER_PROFILE, &envelope)
+            .await;
     }
 
     /// Helper: publish a DataEnvelope with Retained=true.
@@ -371,8 +376,8 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn test_publisher_publishes_retained_snapshot() {
-        use crate::startup::state::GatewayState;
         use crate::http::routes::SharedHttpState;
+        use crate::startup::state::GatewayState;
         use std::sync::Arc;
         use tokio::sync::RwLock;
 
@@ -380,8 +385,8 @@ mod tests {
         // Threaded mode: `start_broker` blocks forever on rumqttd's
         // `Broker::start()` (it joins the server threads), so calling it
         // from the test thread would hang whenever the port is free.
-        let broker = crate::mqtt::broker::start_broker("127.0.0.1", port)
-            .expect("broker should start");
+        let broker =
+            crate::mqtt::broker::start_broker("127.0.0.1", port).expect("broker should start");
 
         let client = GatewayMqttClient::new_publisher("127.0.0.1", port)
             .await

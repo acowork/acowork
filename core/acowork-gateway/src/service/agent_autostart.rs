@@ -26,11 +26,7 @@ pub fn new_gateway_agent_autostart(state: SharedState) -> Arc<dyn AgentAutostart
 #[async_trait]
 pub trait AgentAutostartService: Send + Sync {
     /// Late-bind ownership + node-control handles constructed at Gateway boot.
-    fn attach(
-        &self,
-        owners: Option<SharedOwnershipStore>,
-        control: Option<NodeControlClient>,
-    );
+    fn attach(&self, owners: Option<SharedOwnershipStore>, control: Option<NodeControlClient>);
 
     /// Ask `node_id` to bring up every installed instance whose preference is on.
     async fn autostart_node_agents(&self, node_id: &str);

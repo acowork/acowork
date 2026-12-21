@@ -7,12 +7,10 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use acowork_core::protocol::ProviderListItem;
+use async_trait::async_trait;
 
-pub use crate::middleware::domain::probe::{
-    ProbeError, ProbeOutcome, ProbeReport, ProbeTier,
-};
+pub use crate::middleware::domain::probe::{ProbeError, ProbeOutcome, ProbeReport, ProbeTier};
 
 use crate::middleware::domain::probe::ProbeCache;
 use crate::startup::state::SharedState;

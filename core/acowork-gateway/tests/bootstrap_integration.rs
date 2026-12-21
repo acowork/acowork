@@ -40,21 +40,21 @@ use prost::Message as _;
 use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS};
 use tokio::sync::RwLock;
 
-use acowork_core::mqtt_proto::{data_envelope, BootstrapState, DataEnvelope};
+use acowork_core::mqtt_proto::{BootstrapState, DataEnvelope, data_envelope};
 use acowork_core::node::{
     node_agent_events_topic, node_agent_installed_topic, node_ready_topic, node_status_topic,
 };
+use acowork_gateway::bootstrap::orchestrator::BootstrapPhase;
 use acowork_gateway::bootstrap::{
     BootstrapOrchestrator, ReadinessKind, SubsystemReadinessRegistry,
 };
-use acowork_gateway::bootstrap::orchestrator::BootstrapPhase;
 use acowork_gateway::gateway::state::GatewayState;
 use acowork_gateway::http::auth::HttpAuth;
 use acowork_gateway::http::routes::{AppState, SharedHttpState};
-use acowork_gateway::mqtt::broker::start_broker;
 use acowork_gateway::mqtt::bootstrap_publisher::{
     BootstrapPublisher, BootstrapPublisherOptions, TOPIC_BOOTSTRAP,
 };
+use acowork_gateway::mqtt::broker::start_broker;
 use acowork_gateway::mqtt::client::GatewayMqttClient;
 use acowork_gateway::mqtt::dispatch;
 use acowork_gateway::mqtt::global_resources_publisher::MqttGlobalResourcesPublisher;
@@ -175,11 +175,8 @@ async fn collect_first_publish_payload(
     let start = std::time::Instant::now();
     while start.elapsed() < deadline {
         let remaining = deadline.saturating_sub(start.elapsed());
-        if let Some(Event::Incoming(Incoming::Publish(p))) = poll_one_event(
-            sub_eventloop,
-            remaining.min(Duration::from_millis(100)),
-        )
-        .await
+        if let Some(Event::Incoming(Incoming::Publish(p))) =
+            poll_one_event(sub_eventloop, remaining.min(Duration::from_millis(100))).await
             && p.topic == target_topic
         {
             return Some(p.payload.to_vec());
@@ -255,11 +252,8 @@ async fn collect_until_publish(
     let start = std::time::Instant::now();
     while start.elapsed() < deadline {
         let remaining = deadline.saturating_sub(start.elapsed());
-        if let Some(Event::Incoming(Incoming::Publish(p))) = poll_one_event(
-            sub_eventloop,
-            remaining.min(Duration::from_millis(100)),
-        )
-        .await
+        if let Some(Event::Incoming(Incoming::Publish(p))) =
+            poll_one_event(sub_eventloop, remaining.min(Duration::from_millis(100))).await
         {
             if p.topic != target_topic {
                 continue;
@@ -393,9 +387,9 @@ async fn build_surface(port: u16, instance_id: &str) -> TestSurface {
     let node_control = NodeControlClient::new(Arc::new(gw_client.clone()));
     let mut app_state = AppState::new(gw_state.clone(), Arc::new(HttpAuth::new(false)));
     app_state.bootstrap.attach_registry(registry.clone());
-    app_state.operations = Some(acowork_gateway::service::operation_tracker::new_operation_tracker(
-        operation_store.clone(),
-    ));
+    app_state.operations = Some(
+        acowork_gateway::service::operation_tracker::new_operation_tracker(operation_store.clone()),
+    );
     // Dual-wire with production boot: HTTP install paths use `node_lifecycle`,
     // while MQTT / Intent plane still take the raw client.
     app_state.node_lifecycle = Some(
@@ -467,13 +461,14 @@ fn build_shared_state(vault_dir: &std::path::Path, password: &str) -> SharedHttp
     };
     gw_state.config = Some(config);
 
-    gw_state.resource_cache.provider_list.providers = vec![acowork_core::protocol::ProviderListItem {
-        id: PROVIDER_ID.to_string(),
-        base_url: "https://api.minimaxi.com/v1".to_string(),
-        protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
-        custom: false,
-        models: vec![],
-    }];
+    gw_state.resource_cache.provider_list.providers =
+        vec![acowork_core::protocol::ProviderListItem {
+            id: PROVIDER_ID.to_string(),
+            base_url: "https://api.minimaxi.com/v1".to_string(),
+            protocol_type: acowork_core::protocol::ProtocolType::OpenAI,
+            custom: false,
+            models: vec![],
+        }];
     gw_state.resource_cache.provider_list.version = 1;
 
     Arc::new(RwLock::new(gw_state))
@@ -517,7 +512,8 @@ fn multipart_body(fields: &[(&str, Vec<u8>)], boundary: &str) -> Vec<u8> {
 /// bearer token with it, so the pair always agrees. `load_or_generate` keeps
 /// it on disk so the two call sites do not have to hand the issuer around.
 fn token_issuer() -> &'static acowork_core::auth::TokenIssuer {
-    static ISSUER: std::sync::OnceLock<acowork_core::auth::TokenIssuer> = std::sync::OnceLock::new();
+    static ISSUER: std::sync::OnceLock<acowork_core::auth::TokenIssuer> =
+        std::sync::OnceLock::new();
     ISSUER.get_or_init(|| {
         let key_path = std::env::temp_dir().join("acowork-bootstrap-e2e-token.key");
         acowork_core::auth::TokenIssuer::load_or_generate(&key_path).expect("test token issuer")
@@ -633,7 +629,9 @@ async fn cold_start_first_publisher_carries_key_then_readiness() {
     // System Agent is intentionally NOT Required (ADR-077).
     let registry = SubsystemReadinessRegistry::new_shared();
     for id in ["vault", "mqtt", "publisher", "node.local"] {
-        registry.register(id, ReadinessKind::Required).mark_ready(None);
+        registry
+            .register(id, ReadinessKind::Required)
+            .mark_ready(None);
     }
     let orchestrator = BootstrapOrchestrator::new("instance-cold".to_string(), registry.clone());
     // The registrations above happened BEFORE the orchestrator existed,
@@ -725,7 +723,10 @@ async fn early_install_returns_dependency_not_ready_then_succeeds() {
 
     // Same install now succeeds → 202 + operation_id.
     let (status, body) = post_install(&surface.app_state, NODE_ID, &package_bytes, None).await;
-    assert_eq!(status, 202, "install after NodeReady must be accepted: {body}");
+    assert_eq!(
+        status, 202,
+        "install after NodeReady must be accepted: {body}"
+    );
     let ack_json: serde_json::Value = serde_json::from_str(&body).expect("ack json");
     let op_id = ack_json["operation_id"]
         .as_str()
@@ -810,7 +811,10 @@ async fn bootstrap_succeeds_without_system_agent() {
     .await
     .expect("bootstrap reaches READY without system_agent");
     assert_eq!(payload.phase, 2, "phase READY (proto enum 2)");
-    assert!(payload.version >= 2, "version must advance past initial BOOTING");
+    assert!(
+        payload.version >= 2,
+        "version must advance past initial BOOTING"
+    );
 
     drop(sub_client);
     drop(_bp);
@@ -845,13 +849,20 @@ async fn concurrent_installs_unique_ids_and_aggregate_inventory() {
         out
     };
     let unique: std::collections::HashSet<_> = ids.iter().collect();
-    assert_eq!(unique.len(), 3, "concurrent installs must yield unique operation ids");
+    assert_eq!(
+        unique.len(),
+        3,
+        "concurrent installs must yield unique operation ids"
+    );
     assert_eq!(store.len(), 3);
 
     // Re-submitting the same id is a no-op (idempotency).
     let record = acowork_core::operation::OperationRecord::new(0);
     assert!(store.insert(record.clone()));
-    assert!(!store.insert(record), "duplicate operation_id must be rejected");
+    assert!(
+        !store.insert(record),
+        "duplicate operation_id must be rejected"
+    );
     assert_eq!(store.len(), 4);
 
     // Inventory aggregation: three retained installed entries over the
@@ -896,10 +907,16 @@ async fn concurrent_installs_unique_ids_and_aggregate_inventory() {
 
     let state = surface.gw_state.clone();
     let aggregated = wait_until(Duration::from_secs(5), move || {
-        state.try_read().map(|gw| gw.installed_agents.len() == 3).unwrap_or(false)
+        state
+            .try_read()
+            .map(|gw| gw.installed_agents.len() == 3)
+            .unwrap_or(false)
     })
     .await;
-    assert!(aggregated, "3 retained installed entries must aggregate exactly once");
+    assert!(
+        aggregated,
+        "3 retained installed entries must aggregate exactly once"
+    );
     {
         let gw = surface.gw_state.read().await;
         assert_eq!(gw.installed_agents.len(), 3);
@@ -924,9 +941,9 @@ async fn concurrent_provider_writes_carry_correct_versions() {
     let operation_store = OperationStore::new_shared();
 
     let mut app_state = AppState::new(shared_state.clone(), Arc::new(HttpAuth::new(false)));
-    app_state.operations = Some(acowork_gateway::service::operation_tracker::new_operation_tracker(
-        operation_store.clone(),
-    ));
+    app_state.operations = Some(
+        acowork_gateway::service::operation_tracker::new_operation_tracker(operation_store.clone()),
+    );
 
     // Concurrent mutations: 2 providers.
     let app_for_p1 = app_state.clone();
@@ -1018,7 +1035,10 @@ async fn concurrent_provider_writes_carry_correct_versions() {
         other => panic!("expected AvailableProviders, got {other:?}"),
     };
     assert_eq!(providers.providers.len(), 3, "minimax + deepseek + openai");
-    assert!(providers.version >= 3, "providers retained version must be >= 3");
+    assert!(
+        providers.version >= 3,
+        "providers retained version must be >= 3"
+    );
 
     let (sub_client2, mut sub_eventloop2) =
         subscribe("acowork/global/user_profile", "test:bootstrap:mut-u", port).await;
@@ -1117,7 +1137,10 @@ async fn reconnect_observes_new_instance_and_old_operation_is_uncertain() {
     // System Agent is intentionally NOT Required (ADR-077).
     let surface_a = build_surface(port, "instance-A").await;
     for id in ["vault", "mqtt", "publisher", "node.local"] {
-        surface_a.registry.register(id, ReadinessKind::Required).mark_ready(None);
+        surface_a
+            .registry
+            .register(id, ReadinessKind::Required)
+            .mark_ready(None);
     }
     // Fold the registrations into the snapshot before the publisher
     // starts: the listener observes readiness events asynchronously, so
@@ -1133,13 +1156,10 @@ async fn reconnect_observes_new_instance_and_old_operation_is_uncertain() {
     let mut desktop = DesktopView::new();
     let (sub_client, mut sub_eventloop) =
         subscribe(TOPIC_BOOTSTRAP, "test:bootstrap:reconnect", port).await;
-    let payload = collect_first_publish_payload(
-        &mut sub_eventloop,
-        TOPIC_BOOTSTRAP,
-        Duration::from_secs(5),
-    )
-    .await
-    .expect("generation A retained");
+    let payload =
+        collect_first_publish_payload(&mut sub_eventloop, TOPIC_BOOTSTRAP, Duration::from_secs(5))
+            .await
+            .expect("generation A retained");
     let bs_a = decode_bootstrap_state(&payload);
     assert_eq!(bs_a.instance_id, "instance-A");
     assert_eq!(bs_a.phase, 2);
@@ -1175,10 +1195,17 @@ async fn reconnect_observes_new_instance_and_old_operation_is_uncertain() {
     assert_eq!(bs_b.instance_id, "instance-B");
     assert_eq!(bs_b.version, 1);
     assert_eq!(bs_b.phase, 1, "fresh instance must start BOOTING");
-    assert!(desktop.apply(&bs_b), "version-1 snapshot must switch the baseline");
+    assert!(
+        desktop.apply(&bs_b),
+        "version-1 snapshot must switch the baseline"
+    );
     assert_eq!(desktop.instance_id.as_deref(), Some("instance-B"));
     assert_eq!(desktop.version, 1);
-    assert_eq!(desktop.phase, Some(1), "desktop must not see READY from B yet");
+    assert_eq!(
+        desktop.phase,
+        Some(1),
+        "desktop must not see READY from B yet"
+    );
 
     // A stale retained redelivery from generation A must be rejected.
     let stale = acowork_core::mqtt_proto::BootstrapState {
@@ -1205,11 +1232,13 @@ async fn reconnect_observes_new_instance_and_old_operation_is_uncertain() {
     drop(old_store);
 
     let new_store = OperationStore::new_shared();
-    assert!(new_store.get(&old_op).is_none(), "old operation lost on restart");
-    assert_eq!(new_store.sweep_expired(), 0);
-    let uncertain = acowork_core::error_codes::StructuredErrorBody::operation_uncertain(
-        old_op.as_str(),
+    assert!(
+        new_store.get(&old_op).is_none(),
+        "old operation lost on restart"
     );
+    assert_eq!(new_store.sweep_expired(), 0);
+    let uncertain =
+        acowork_core::error_codes::StructuredErrorBody::operation_uncertain(old_op.as_str());
     assert_eq!(
         uncertain.code,
         acowork_core::error_codes::StructuredErrorCode::OperationUncertain
@@ -1234,7 +1263,10 @@ async fn cross_generation_restart_does_not_prematurely_ready() {
     // System Agent is intentionally NOT Required (ADR-077).
     let surface_a = build_surface(port, "instance-A").await;
     for id in ["vault", "mqtt", "publisher", "node.local"] {
-        surface_a.registry.register(id, ReadinessKind::Required).mark_ready(None);
+        surface_a
+            .registry
+            .register(id, ReadinessKind::Required)
+            .mark_ready(None);
     }
     // Fold the registrations into the snapshot before the publisher
     // starts: the listener observes readiness events asynchronously, so
@@ -1249,13 +1281,10 @@ async fn cross_generation_restart_does_not_prematurely_ready() {
     let mut desktop = DesktopView::new();
     let (sub_client, mut sub_eventloop) =
         subscribe(TOPIC_BOOTSTRAP, "test:bootstrap:crossgen", port).await;
-    let payload = collect_first_publish_payload(
-        &mut sub_eventloop,
-        TOPIC_BOOTSTRAP,
-        Duration::from_secs(5),
-    )
-    .await
-    .expect("generation A READY retained");
+    let payload =
+        collect_first_publish_payload(&mut sub_eventloop, TOPIC_BOOTSTRAP, Duration::from_secs(5))
+            .await
+            .expect("generation A READY retained");
     let bs_a = decode_bootstrap_state(&payload);
     assert!(desktop.apply(&bs_a));
     assert_eq!(desktop.phase, Some(2));
@@ -1309,7 +1338,10 @@ async fn cross_generation_restart_does_not_prematurely_ready() {
     // B becomes fully ready → READY, with a higher version.
     // System Agent is intentionally NOT Required (ADR-077).
     for id in ["vault", "node.local"] {
-        surface_b.registry.register(id, ReadinessKind::Required).mark_ready(None);
+        surface_b
+            .registry
+            .register(id, ReadinessKind::Required)
+            .mark_ready(None);
     }
     let orch_b = surface_b.orchestrator.clone();
     let ready = wait_until(Duration::from_secs(5), move || {
@@ -1359,13 +1391,10 @@ async fn http_and_mqtt_projections_agree() {
     ))
     .await
     .expect("GET /api/bootstrap");
-    let payload = collect_first_publish_payload(
-        &mut sub_eventloop,
-        TOPIC_BOOTSTRAP,
-        Duration::from_secs(5),
-    )
-    .await
-    .expect("mqtt retained bootstrap");
+    let payload =
+        collect_first_publish_payload(&mut sub_eventloop, TOPIC_BOOTSTRAP, Duration::from_secs(5))
+            .await
+            .expect("mqtt retained bootstrap");
     let mqtt = decode_bootstrap_state(&payload);
     assert_eq!(http_view.instance_id, mqtt.instance_id);
     assert_eq!(http_view.version, mqtt.version);
@@ -1378,7 +1407,10 @@ async fn http_and_mqtt_projections_agree() {
     // Reach READY; both channels must advance in lockstep.
     // System Agent is intentionally NOT Required (ADR-077).
     for id in ["vault", "node.local"] {
-        surface.registry.register(id, ReadinessKind::Required).mark_ready(None);
+        surface
+            .registry
+            .register(id, ReadinessKind::Required)
+            .mark_ready(None);
     }
     let orch = surface.orchestrator.clone();
     let ready = wait_until(Duration::from_secs(5), move || {
@@ -1422,9 +1454,14 @@ async fn remote_node_reconnect_restores_readiness() {
     let surface = build_surface(port, "instance-node").await;
     // System Agent is intentionally NOT Required (ADR-077).
     for id in ["vault", "mqtt", "publisher"] {
-        surface.registry.register(id, ReadinessKind::Required).mark_ready(None);
+        surface
+            .registry
+            .register(id, ReadinessKind::Required)
+            .mark_ready(None);
     }
-    surface.registry.register(format!("node.{NODE_ID}"), ReadinessKind::Required);
+    surface
+        .registry
+        .register(format!("node.{NODE_ID}"), ReadinessKind::Required);
 
     let _bp = BootstrapPublisher::start(BootstrapPublisherOptions {
         client: &surface.gw_client,
@@ -1539,7 +1576,10 @@ async fn restart_old_operation_ids_resolve_to_operation_uncertain() {
         body.code,
         acowork_core::error_codes::StructuredErrorCode::OperationUncertain
     );
-    assert_eq!(body.operation_id.as_ref().map(|i| i.as_str()), Some(op_id.as_str()));
+    assert_eq!(
+        body.operation_id.as_ref().map(|i| i.as_str()),
+        Some(op_id.as_str())
+    );
 
     // A duplicate submit after restart is a fresh operation, not a
     // resumption of the old one.
@@ -1564,7 +1604,9 @@ async fn ocp_wire_fields_stable_under_subsystem_churn() {
     // fields stay stable (only the subsystem NAMES differ).
     // System Agent is intentionally NOT Required (ADR-077).
     for id in ["vault", "publisher", "node.local"] {
-        registry1.register(id, ReadinessKind::Required).mark_ready(None);
+        registry1
+            .register(id, ReadinessKind::Required)
+            .mark_ready(None);
     }
     let orch1 = BootstrapOrchestrator::new("instance-ocp-1".to_string(), registry1.clone());
     // Registrations happened before construction — fold them in so the
@@ -1582,7 +1624,9 @@ async fn ocp_wire_fields_stable_under_subsystem_churn() {
     // across the churn (the test asserts equality on the wire shape).
     let registry2 = SubsystemReadinessRegistry::new_shared();
     for id in ["renamed-vault", "embedding", "extra"] {
-        registry2.register(id, ReadinessKind::Required).mark_ready(None);
+        registry2
+            .register(id, ReadinessKind::Required)
+            .mark_ready(None);
     }
     let orch2 = BootstrapOrchestrator::new("instance-ocp-2".to_string(), registry2.clone());
     // Registrations happened before construction — fold them in so the
@@ -1633,10 +1677,19 @@ async fn ocp_wire_fields_stable_under_subsystem_churn() {
     ];
     assert_eq!(codes.len(), 5);
     for (code, name) in [
-        (StructuredErrorCode::DependencyNotReady, "dependency_not_ready"),
-        (StructuredErrorCode::OperationUncertain, "operation_uncertain"),
+        (
+            StructuredErrorCode::DependencyNotReady,
+            "dependency_not_ready",
+        ),
+        (
+            StructuredErrorCode::OperationUncertain,
+            "operation_uncertain",
+        ),
         (StructuredErrorCode::OperationExpired, "operation_expired"),
-        (StructuredErrorCode::ResourceVersionConflict, "resource_version_conflict"),
+        (
+            StructuredErrorCode::ResourceVersionConflict,
+            "resource_version_conflict",
+        ),
         (StructuredErrorCode::HandshakeTimeout, "handshake_timeout"),
     ] {
         assert_eq!(serde_json::to_value(code).unwrap(), serde_json::json!(name));
@@ -1654,7 +1707,11 @@ async fn ocp_wire_fields_stable_under_subsystem_churn() {
     .expect("GET /api/bootstrap");
     let json = serde_json::to_value(view.0).unwrap();
     let obj = json.as_object().unwrap();
-    assert_eq!(obj.len(), 6, "/api/bootstrap must expose exactly 6 protocol fields");
+    assert_eq!(
+        obj.len(),
+        6,
+        "/api/bootstrap must expose exactly 6 protocol fields"
+    );
     for key in [
         "protocol_version",
         "instance_id",

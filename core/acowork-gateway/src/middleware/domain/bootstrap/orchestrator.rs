@@ -20,17 +20,17 @@
 //! `SHUTTING_DOWN` overrides every other condition and is set
 //! imperatively via [`BootstrapOrchestrator::mark_shutting_down`].
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::bootstrap::BOOTSTRAP_PROTOCOL_VERSION;
 use crate::bootstrap::registry::{
     SharedSubsystemReadinessRegistry, SubsystemReadinessRegistry, SubsystemState,
 };
-use crate::bootstrap::BOOTSTRAP_PROTOCOL_VERSION;
 
 /// Aggregated lifecycle phase of the Gateway.
 ///
@@ -207,10 +207,7 @@ impl BootstrapOrchestrator {
     /// `instance_id` MUST be unique per Gateway process and stable for
     /// the lifetime of the process — typically a UUID generated at
     /// startup and persisted to the data dir (Phase 0.3).
-    pub fn new(
-        instance_id: String,
-        registry: SharedSubsystemReadinessRegistry,
-    ) -> Arc<Self> {
+    pub fn new(instance_id: String, registry: SharedSubsystemReadinessRegistry) -> Arc<Self> {
         let snapshot = BootstrapSnapshot::booting(instance_id.clone());
         let subscription = registry.subscribe();
         let (change_tx, _) = watch::channel(1u64);
@@ -420,10 +417,7 @@ impl BootstrapOrchestrator {
 /// Build a human-readable `phase_detail` from the current registry
 /// view. Aggregated counts only — never include subsystem IDs or
 /// error details (ADR-059 §5.4.4).
-fn derive_phase_detail(
-    phase: BootstrapPhase,
-    registry: &SubsystemReadinessRegistry,
-) -> String {
+fn derive_phase_detail(phase: BootstrapPhase, registry: &SubsystemReadinessRegistry) -> String {
     let snap = registry.snapshot();
     if snap.is_empty() {
         return match phase {
@@ -462,9 +456,7 @@ fn derive_phase_detail(
         BootstrapPhase::Degraded => format!(
             "{ready_required}/{total_required} required ready, {failed_optional} optional failed"
         ),
-        BootstrapPhase::Failed => format!(
-            "{failed_required}/{total_required} required failed"
-        ),
+        BootstrapPhase::Failed => format!("{failed_required}/{total_required} required failed"),
         BootstrapPhase::ShuttingDown => "gateway shutting down".to_string(),
         BootstrapPhase::Unspecified => "unspecified".to_string(),
     }
@@ -512,9 +504,15 @@ mod tests {
     #[test]
     fn optional_failure_yields_degraded() {
         let (orch, registry) = build();
-        registry.register("vault", ReadinessKind::Required).mark_ready(None);
-        registry.register("publisher", ReadinessKind::Required).mark_ready(None);
-        registry.register("embedding", ReadinessKind::Optional).mark_failed(None);
+        registry
+            .register("vault", ReadinessKind::Required)
+            .mark_ready(None);
+        registry
+            .register("publisher", ReadinessKind::Required)
+            .mark_ready(None);
+        registry
+            .register("embedding", ReadinessKind::Optional)
+            .mark_failed(None);
         orch.recompute();
         let snap = orch.snapshot();
         assert_eq!(snap.phase, BootstrapPhase::Degraded);
@@ -528,8 +526,12 @@ mod tests {
         // Optional and must not drag the aggregated phase out of
         // READY (a starting Desktop waits for READY/DEGRADED).
         let (orch, registry) = build();
-        registry.register("vault", ReadinessKind::Required).mark_ready(None);
-        registry.register("publisher", ReadinessKind::Required).mark_ready(None);
+        registry
+            .register("vault", ReadinessKind::Required)
+            .mark_ready(None);
+        registry
+            .register("publisher", ReadinessKind::Required)
+            .mark_ready(None);
         let node = registry.register("node.remote", ReadinessKind::Optional);
         node.mark_ready(None);
         orch.recompute();
@@ -547,9 +549,15 @@ mod tests {
     #[test]
     fn required_failure_yields_failed() {
         let (orch, registry) = build();
-        registry.register("vault", ReadinessKind::Required).mark_ready(None);
-        registry.register("publisher", ReadinessKind::Required).mark_failed(None);
-        registry.register("embedding", ReadinessKind::Optional).mark_ready(None);
+        registry
+            .register("vault", ReadinessKind::Required)
+            .mark_ready(None);
+        registry
+            .register("publisher", ReadinessKind::Required)
+            .mark_failed(None);
+        registry
+            .register("embedding", ReadinessKind::Optional)
+            .mark_ready(None);
         orch.recompute();
         assert_eq!(orch.snapshot().phase, BootstrapPhase::Failed);
     }
@@ -562,7 +570,9 @@ mod tests {
     #[test]
     fn required_skipped_satisfies_readiness() {
         let (orch, registry) = build();
-        registry.register("vault", ReadinessKind::Required).mark_ready(None);
+        registry
+            .register("vault", ReadinessKind::Required)
+            .mark_ready(None);
         let mqtt = registry.register("mqtt", ReadinessKind::Required);
         let publisher = registry.register("publisher", ReadinessKind::Required);
         mqtt.mark_skipped(Some("mqtt disabled by configuration".into()));
@@ -592,8 +602,12 @@ mod tests {
     #[test]
     fn shutting_down_is_sticky() {
         let (orch, registry) = build();
-        registry.register("vault", ReadinessKind::Required).mark_ready(None);
-        registry.register("publisher", ReadinessKind::Required).mark_ready(None);
+        registry
+            .register("vault", ReadinessKind::Required)
+            .mark_ready(None);
+        registry
+            .register("publisher", ReadinessKind::Required)
+            .mark_ready(None);
         orch.recompute();
         assert_eq!(orch.snapshot().phase, BootstrapPhase::Ready);
 
@@ -601,7 +615,9 @@ mod tests {
         assert_eq!(orch.snapshot().phase, BootstrapPhase::ShuttingDown);
 
         // Adding a ready subsystem does not leave SHUTTING_DOWN.
-        registry.register("late", ReadinessKind::Required).mark_ready(None);
+        registry
+            .register("late", ReadinessKind::Required)
+            .mark_ready(None);
         orch.recompute();
         assert_eq!(orch.snapshot().phase, BootstrapPhase::ShuttingDown);
     }
@@ -641,8 +657,12 @@ mod tests {
     #[test]
     fn phase_detail_never_exposes_subsystem_ids() {
         let (orch, registry) = build();
-        registry.register("vault", ReadinessKind::Required).mark_ready(None);
-        registry.register("publisher", ReadinessKind::Required).mark_ready(None);
+        registry
+            .register("vault", ReadinessKind::Required)
+            .mark_ready(None);
+        registry
+            .register("publisher", ReadinessKind::Required)
+            .mark_ready(None);
         registry
             .register("embedding", ReadinessKind::Optional)
             .mark_failed(None);

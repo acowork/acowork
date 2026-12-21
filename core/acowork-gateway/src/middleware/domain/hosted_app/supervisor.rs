@@ -19,7 +19,7 @@ use tokio::time::sleep;
 use acowork_core::health::supervisor_defaults;
 use acowork_core::supervisor::{RestartHistory, backoff_with_jitter};
 
-use super::registry::{resolve_app_binary, AppProcessState};
+use super::registry::{AppProcessState, resolve_app_binary};
 use crate::startup::state::SharedState;
 
 /// Stop signals for running generic supervisors (design doc 34 §6.10).
@@ -140,7 +140,10 @@ pub async fn wait_process_gone(pid: u32, timeout: Duration) {
         }
         sleep(Duration::from_millis(50)).await;
     }
-    tracing::warn!(pid, "app process still listed after kill; continuing uninstall");
+    tracing::warn!(
+        pid,
+        "app process still listed after kill; continuing uninstall"
+    );
 }
 
 /// Resolve binary + start a generic app declared in the registry.
@@ -164,8 +167,7 @@ pub fn start_app(
     let app_data = apps_root
         .join(acowork_core::app::APP_DATA_DIR_NAME)
         .join(&manifest.id);
-    std::fs::create_dir_all(&app_data)
-        .map_err(|e| format!("create app-data: {e}"))?;
+    std::fs::create_dir_all(&app_data).map_err(|e| format!("create app-data: {e}"))?;
     let cfg = config_from_manifest(
         manifest,
         binary,
@@ -439,7 +441,10 @@ async fn check_health(port: u16, path: &str) -> bool {
 pub async fn stop_all_apps(state: &SharedState) {
     let app_ids: Vec<String> = {
         let guard = stop_map();
-        guard.as_ref().map(|m| m.keys().cloned().collect()).unwrap_or_default()
+        guard
+            .as_ref()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
     };
     for app_id in app_ids {
         stop_app(&app_id, state).await;
@@ -522,10 +527,7 @@ mod tests {
         assert_eq!(cfg.port_file, PathBuf::from("/apps/pm.port"));
         assert_eq!(cfg.data_dir, PathBuf::from("/apps/app-data/pm"));
         assert_eq!(expand("{gateway_url}", &cfg), "http://127.0.0.1:19876");
-        assert_eq!(
-            expand("{internal_service_token}", &cfg),
-            "secret-token"
-        );
+        assert_eq!(expand("{internal_service_token}", &cfg), "secret-token");
         assert!(
             cfg.extra_args.iter().all(|a| !a.contains("secret-token")),
             "credentials must never appear in argv"

@@ -268,9 +268,7 @@ pub async fn browse_fs(
 
     // Normalize path for consistent output (strip Windows \\?\ prefix)
     let base_str = dir_path.to_string_lossy();
-    let normalized_base = base_str
-        .strip_prefix(r"\\?\")
-        .unwrap_or(base_str.as_ref());
+    let normalized_base = base_str.strip_prefix(r"\\?\").unwrap_or(base_str.as_ref());
     let normalized_base = normalized_base.replace('\\', "/");
 
     for entry in read_dir {
@@ -431,7 +429,11 @@ mod tests {
         fs::write(dir.join(".hidden"), "x").unwrap();
         fs::create_dir(dir.join("subdir")).unwrap();
 
-        assert_eq!(count_visible_children(&dir, false), 3, "expected 3 visible entries");
+        assert_eq!(
+            count_visible_children(&dir, false),
+            3,
+            "expected 3 visible entries"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

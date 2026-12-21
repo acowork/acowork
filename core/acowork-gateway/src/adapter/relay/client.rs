@@ -24,13 +24,13 @@ use std::time::Duration;
 
 use futures_util::io::{AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use serde::Serialize;
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
 use acowork_core::relay::driver::{copy_bidirectional, spawn_driver};
 use acowork_core::relay::proto::{
-    read_control_frame_known, write_control_frame, ControlFrame, PROTO_VERSION, encode_pubkey,
-    sign_nonce,
+    ControlFrame, PROTO_VERSION, encode_pubkey, read_control_frame_known, sign_nonce,
+    write_control_frame,
 };
 use acowork_core::relay::ws_stream::WsByteStream;
 use acowork_core::relay::{PIPE_IDLE_TIMEOUT, STREAM_TAG_HTTP, STREAM_TAG_MQTT, TEARDOWN_GRACE};
@@ -201,7 +201,10 @@ impl RelayClient {
             // against the relay. Bounded — a wedged task is aborted past
             // the deadline (dropping the socket closes the tunnel anyway).
             let mut task = sup.task;
-            if tokio::time::timeout(SHUTDOWN_WAIT, &mut task).await.is_err() {
+            if tokio::time::timeout(SHUTDOWN_WAIT, &mut task)
+                .await
+                .is_err()
+            {
                 tracing::warn!("relay supervisor did not exit within shutdown wait; aborting");
                 task.abort();
             }
@@ -257,7 +260,10 @@ async fn supervise(
             TunnelEnd::Shutdown => break,
             TunnelEnd::Goaway(reason) => {
                 tracing::info!(reason = %reason, "relay sent GOAWAY; will reconnect");
-                if sleep_or_shutdown(GOAWAY_RECONNECT_PAUSE, &mut shutdown).await.is_shutdown() {
+                if sleep_or_shutdown(GOAWAY_RECONNECT_PAUSE, &mut shutdown)
+                    .await
+                    .is_shutdown()
+                {
                     break;
                 }
                 backoff = BACKOFF_MIN_SECS;
@@ -286,10 +292,7 @@ async fn supervise(
 }
 
 /// Sleep `duration`, but wake early when shutdown fires.
-async fn sleep_or_shutdown(
-    duration: Duration,
-    shutdown: &mut watch::Receiver<bool>,
-) -> WakeReason {
+async fn sleep_or_shutdown(duration: Duration, shutdown: &mut watch::Receiver<bool>) -> WakeReason {
     tokio::select! {
         _ = tokio::time::sleep(duration) => WakeReason::Timeout,
         _ = shutdown.changed() => {
@@ -332,13 +335,12 @@ async fn run_tunnel_once(
     status: &Arc<StatusCell>,
 ) -> TunnelEnd {
     // 1. Connect (WSS to the relay service domain).
-    let ws = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url))
-        .await
-    {
-        Err(_) => return TunnelEnd::Failed("connect timeout".into()),
-        Ok(Err(e)) => return TunnelEnd::Failed(format!("connect: {e}")),
-        Ok(Ok((ws, _response))) => ws,
-    };
+    let ws =
+        match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url)).await {
+            Err(_) => return TunnelEnd::Failed("connect timeout".into()),
+            Ok(Err(e)) => return TunnelEnd::Failed(format!("connect: {e}")),
+            Ok(Ok((ws, _response))) => ws,
+        };
 
     let (driver, mut inbound_rx, driver_task) = spawn_driver(
         WsByteStream::tungstenite(ws),
@@ -538,9 +540,7 @@ async fn handshake(
             let (reader, writer) = control.into_inner().split();
             Ok((writer, reader, keepalive_s, session_id))
         }
-        ControlFrame::Rejected { reason } => {
-            Err(format!("relay rejected registration: {reason}"))
-        }
+        ControlFrame::Rejected { reason } => Err(format!("relay rejected registration: {reason}")),
         other => Err(format!("expected REGISTERED, got {other:?}")),
     }
 }
@@ -590,7 +590,9 @@ async fn serve_inbound(stream: yamux::Stream, http_target: SocketAddr) {
             // Reserved (§5.2): the v0.2 topology carries MQTT-over-WSS
             // through the HTTP listener's `/mqtt` route, so a raw MQTT
             // stream is unexpected — log and drop.
-            tracing::warn!("relay stream: MQTT tag received but no raw MQTT listener exists; closing");
+            tracing::warn!(
+                "relay stream: MQTT tag received but no raw MQTT listener exists; closing"
+            );
         }
         other => {
             tracing::warn!(tag = other, "relay stream: unknown tag; closing");

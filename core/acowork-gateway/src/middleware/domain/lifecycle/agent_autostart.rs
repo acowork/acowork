@@ -73,11 +73,7 @@ impl GatewayAgentAutostart {
 
 #[async_trait::async_trait]
 impl crate::service::AgentAutostartService for GatewayAgentAutostart {
-    fn attach(
-        &self,
-        owners: Option<SharedOwnershipStore>,
-        control: Option<NodeControlClient>,
-    ) {
+    fn attach(&self, owners: Option<SharedOwnershipStore>, control: Option<NodeControlClient>) {
         *self.deps.lock().unwrap_or_else(|e| e.into_inner()) = AutostartDeps { owners, control };
     }
 
@@ -202,7 +198,7 @@ fn select_wanted(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::ownership::{new_shared_agent_owners, OwnerRecord};
+    use crate::gateway::ownership::{OwnerRecord, new_shared_agent_owners};
     use crate::gateway::state::AgentInfo;
     use tokio::sync::RwLock;
 

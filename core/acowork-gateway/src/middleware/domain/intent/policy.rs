@@ -106,16 +106,13 @@ mod tests {
             let grant = chat_grant(blank, false, Some(true));
             assert_eq!(grant.surface, None, "a blank Chat id names no surface");
             assert_eq!(
-                grant.has_human,
-                None,
+                grant.has_human, None,
                 "and asserts nothing about a human — unknown, not absent"
             );
         }
     }
 
-    fn owners(
-        rows: &[(&str, Option<&str>, &[&str])],
-    ) -> impl FnMut(&str) -> Option<OwnerRecord> {
+    fn owners(rows: &[(&str, Option<&str>, &[&str])]) -> impl FnMut(&str) -> Option<OwnerRecord> {
         let map: std::collections::HashMap<String, OwnerRecord> = rows
             .iter()
             .map(|(id, owner, guests)| {
@@ -164,7 +161,10 @@ mod tests {
     #[test]
     fn seed_is_non_empty_from_acl_alone() {
         let seed = aware_users_seed(
-            owners(&[("lucy", Some("owner-lucy"), &[]), ("pm", Some("owner-pm"), &[])]),
+            owners(&[
+                ("lucy", Some("owner-lucy"), &[]),
+                ("pm", Some("owner-pm"), &[]),
+            ]),
             "lucy",
             "pm",
             None,

@@ -103,10 +103,7 @@ struct ProbeContext {
 }
 
 /// Read the provider row and its key.
-async fn probe_context(
-    state: &SharedState,
-    provider_id: &str,
-) -> Result<ProbeContext, ProbeError> {
+async fn probe_context(state: &SharedState, provider_id: &str) -> Result<ProbeContext, ProbeError> {
     let gw = state.read().await;
 
     let provider = gw
@@ -116,9 +113,7 @@ async fn probe_context(
         .iter()
         .find(|p| p.id == provider_id)
         .cloned()
-        .ok_or_else(|| {
-            ProbeError::NotFound(format!("Provider '{}' not found", provider_id))
-        })?;
+        .ok_or_else(|| ProbeError::NotFound(format!("Provider '{}' not found", provider_id)))?;
 
     // A key-less provider (local model server, key-less custom endpoint) is
     // legitimately probeable — the header is simply omitted.
@@ -132,10 +127,7 @@ async fn probe_context(
 /// A provider without a configured bucket always grants, matching
 /// [`crate::rate::bucket::RateLimiter::try_acquire_for`] — probing must not
 /// invent a limit the operator never set.
-async fn checkout_rate_token(
-    state: &SharedState,
-    provider_id: &str,
-) -> crate::rate::RateResult {
+async fn checkout_rate_token(state: &SharedState, provider_id: &str) -> crate::rate::RateResult {
     let mut gw = state.write().await;
     match gw.rate_limiter_mut() {
         Some(limiter) => limiter.try_acquire_for(provider_id, PROBE_RATE_AGENT),
@@ -320,8 +312,7 @@ pub async fn probe_one(
         })
         .ok_or_else(|| {
             ProbeError::BadRequest(
-                "provider has no base_url to probe; set one before probing Responses"
-                    .to_string(),
+                "provider has no base_url to probe; set one before probing Responses".to_string(),
             )
         })?;
 
@@ -340,7 +331,13 @@ pub async fn probe_one(
             }
             let runner = ProbeRunner::new();
             let outcome = runner
-                .run_protocol(model, &base_url, ctx.api_key.as_deref(), tier, probe_protocol)
+                .run_protocol(
+                    model,
+                    &base_url,
+                    ctx.api_key.as_deref(),
+                    tier,
+                    probe_protocol,
+                )
                 .await;
             probe_cache.insert(&key, outcome.clone());
             outcome
@@ -624,10 +621,7 @@ impl GatewayProbeService {
 #[async_trait::async_trait]
 impl crate::service::ProbeService for GatewayProbeService {
     fn attach_publisher(&self, trigger: MqttPublisherTrigger) {
-        *self
-            .publisher
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(trigger);
+        *self.publisher.lock().unwrap_or_else(|e| e.into_inner()) = Some(trigger);
     }
 
     async fn run_save_time_probes(
@@ -674,8 +668,8 @@ impl crate::service::ProbeService for GatewayProbeService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acowork_core::protocol::{ProbeState, ProviderModelEntry};
     use crate::probe::test_support;
+    use acowork_core::protocol::{ProbeState, ProviderModelEntry};
 
     fn provider(models: Vec<ProviderModelEntry>) -> ProviderListItem {
         test_support::provider("https://api.acme.test/v1", models)
@@ -750,9 +744,21 @@ mod tests {
             plan_item("c", ProbeTier::Standard),
         ];
         let mut verdicts = vec![
-            ("a".to_string(), ProbeProtocol::Responses, outcome(&["L1", "L2", "L3"], None)),
-            ("b".to_string(), ProbeProtocol::Responses, outcome(&["L1", "L2"], None)),
-            ("c".to_string(), ProbeProtocol::Responses, outcome(&["L1", "L2"], None)),
+            (
+                "a".to_string(),
+                ProbeProtocol::Responses,
+                outcome(&["L1", "L2", "L3"], None),
+            ),
+            (
+                "b".to_string(),
+                ProbeProtocol::Responses,
+                outcome(&["L1", "L2"], None),
+            ),
+            (
+                "c".to_string(),
+                ProbeProtocol::Responses,
+                outcome(&["L1", "L2"], None),
+            ),
         ];
         let mut reports = vec![
             report("a", verdicts[0].2.clone()),
@@ -783,8 +789,16 @@ mod tests {
             unsupported_field: None,
         };
         let mut verdicts = vec![
-            ("a".to_string(), ProbeProtocol::Responses, outcome(&["L1", "L2"], Some(failure.clone()))),
-            ("b".to_string(), ProbeProtocol::Responses, outcome(&["L1", "L2"], None)),
+            (
+                "a".to_string(),
+                ProbeProtocol::Responses,
+                outcome(&["L1", "L2"], Some(failure.clone())),
+            ),
+            (
+                "b".to_string(),
+                ProbeProtocol::Responses,
+                outcome(&["L1", "L2"], None),
+            ),
         ];
         let mut reports = vec![
             report("a", verdicts[0].2.clone()),
@@ -820,7 +834,11 @@ mod tests {
                     }),
                 ),
             ),
-            ("b".to_string(), ProbeProtocol::Responses, outcome(&["L1", "L2"], None)),
+            (
+                "b".to_string(),
+                ProbeProtocol::Responses,
+                outcome(&["L1", "L2"], None),
+            ),
         ];
         let mut reports = vec![
             report("a", verdicts[0].2.clone()),
@@ -852,7 +870,10 @@ mod tests {
         assert_eq!(plan.len(), 2);
         assert_eq!(plan[0].model, "m1");
         assert_eq!(plan[0].protocol, ProbeProtocol::Responses);
-        assert_eq!(plan[0].base_url.as_deref(), Some("https://api.acme.test/v1"));
+        assert_eq!(
+            plan[0].base_url.as_deref(),
+            Some("https://api.acme.test/v1")
+        );
         assert_eq!(plan[1].model, "m2");
         assert_eq!(plan[1].protocol, ProbeProtocol::ChatCompletions);
     }

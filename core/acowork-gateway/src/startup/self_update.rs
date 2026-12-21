@@ -14,8 +14,8 @@
 
 use acowork_core::update::bundle;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The release channel's manifest — the very document the Desktop shell's
@@ -77,7 +77,11 @@ fn cached_channel() -> (String, bool) {
     if let Ok(guard) = CHANNEL_CACHE.lock()
         && let Some((at, version)) = guard.as_ref()
     {
-        let ttl = if version.is_empty() { CHANNEL_RETRY } else { CHANNEL_TTL };
+        let ttl = if version.is_empty() {
+            CHANNEL_RETRY
+        } else {
+            CHANNEL_TTL
+        };
         return (version.clone(), at.elapsed() < ttl);
     }
     (String::new(), false)
@@ -318,8 +322,13 @@ async fn run_apply(version: &str, base_url: Option<&str>) -> Result<CoreUpdateOu
                 .to_string(),
         );
     }
-    let platform = bundle::platform_key()
-        .ok_or_else(|| format!("no release bundle for {}/{}", std::env::consts::OS, std::env::consts::ARCH))?;
+    let platform = bundle::platform_key().ok_or_else(|| {
+        format!(
+            "no release bundle for {}/{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )
+    })?;
     let asset = bundle::bundle_asset(&platform);
     let base = base_url.unwrap_or(bundle::RELEASE_BASE);
     let url = bundle::asset_url(base, version, &asset);
@@ -426,7 +435,10 @@ mod tests {
         // task cannot have finished and made the first job terminal.)
         let first = super::spawn_apply("0.1.5", Some("http://127.0.0.1:1".to_string()));
         let second = super::spawn_apply("0.1.6", Some("http://127.0.0.1:1".to_string()));
-        assert_eq!(second.version, "0.1.5", "the second caller joined the first");
+        assert_eq!(
+            second.version, "0.1.5",
+            "the second caller joined the first"
+        );
         assert_eq!(second.started_at, first.started_at);
     }
 

@@ -855,7 +855,9 @@ impl Default for MqttConfig {
     }
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 /// Intent delivery tuning (intent-delivery-tech-debt-plan D8).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -898,11 +900,15 @@ impl Default for IntentConfig {
         }
     }
 }
-fn default_mqtt_host() -> String { "127.0.0.1".to_string() }
+fn default_mqtt_host() -> String {
+    "127.0.0.1".to_string()
+}
 /// Exposed as `pub(crate)` so the HTTP `/api/status` handler can report
 /// the broker port to the Desktop without duplicating the constant
 /// (ADR-055 D3 §6.3, L3-6).
-pub(crate) fn default_mqtt_port() -> u16 { 19875 }
+pub(crate) fn default_mqtt_port() -> u16 {
+    19875
+}
 
 /// Data flow tuning configuration (ADR-020).
 ///
@@ -1607,7 +1613,8 @@ data_dir = "/tmp/test-data"
         );
         assert_eq!(
             config.apps_root(),
-            tmp.join("acowork").join(acowork_core::app::APPS_ROOT_DIR_NAME)
+            tmp.join("acowork")
+                .join(acowork_core::app::APPS_ROOT_DIR_NAME)
         );
 
         // An explicit `apps_dir` wins over the default.
@@ -1661,11 +1668,7 @@ data_dir = "/tmp/test-data"
 
     #[test]
     fn test_config_from_cli_overrides() {
-        let cli = Cli::parse_from([
-            "acowork-gateway",
-            "--log-level",
-            "debug",
-        ]);
+        let cli = Cli::parse_from(["acowork-gateway", "--log-level", "debug"]);
         let config = GatewayConfig::from_cli(&cli).unwrap();
         assert_eq!(config.log_level, "debug");
     }
@@ -2054,9 +2057,12 @@ request_ttl_hours = 24
         let config = GatewayConfig::default();
         assert!(config.security.allowed_node_ips.is_empty());
         assert!(config.security.to_allowlist().is_empty());
-        assert!(config.security.to_allowlist().allows(
-            "10.1.2.3".parse::<std::net::IpAddr>().unwrap()
-        ));
+        assert!(
+            config
+                .security
+                .to_allowlist()
+                .allows("10.1.2.3".parse::<std::net::IpAddr>().unwrap())
+        );
     }
 
     #[test]
@@ -2119,4 +2125,3 @@ allowed_node_ips = ["192.168.1.20", "10.0.0.0/24", "fd00::1"]
         assert_eq!(sec.allowed_node_ips.len(), 1);
     }
 }
-

@@ -536,9 +536,7 @@ impl GatewayState {
     /// be the instance identity (ADR-073 table key); returns `None`
     /// for any non-instance input.
     pub fn resolve_running_key(&self, id: &str) -> Option<String> {
-        self.running_agents
-            .contains_key(id)
-            .then(|| id.to_string())
+        self.running_agents.contains_key(id).then(|| id.to_string())
     }
 
     /// Look up a running agent. `id` is the instance identity
@@ -571,8 +569,11 @@ impl GatewayState {
         // S4.2.2: Register capabilities from manifest on install.
         // ADR-073: keyed by INSTANCE identity — a package installed
         // twice registers two independent capability sets.
-        self.capability_registry
-            .register_from_manifest(&info.instance_id, &info.agent_id, &info.manifest);
+        self.capability_registry.register_from_manifest(
+            &info.instance_id,
+            &info.agent_id,
+            &info.manifest,
+        );
         self.installed_agents.insert(info.instance_id.clone(), info);
     }
 
@@ -585,7 +586,8 @@ impl GatewayState {
         self.agent_identity.remove(id);
         if let Some(info) = &removed {
             // S4.2.3: Unregister capabilities on uninstall (instance-scoped).
-            self.capability_registry.unregister_instance(&info.instance_id);
+            self.capability_registry
+                .unregister_instance(&info.instance_id);
         }
         removed
     }
@@ -658,13 +660,7 @@ impl GatewayState {
         // `agent_config.json`. Record it OUTSIDE the manifest so the next
         // re-publish cannot wipe it; an absent payload means "not
         // materialized yet".
-        self.set_identity(
-            &instance_id,
-            entry
-                .identity
-                .clone()
-                .unwrap_or_default(),
-        );
+        self.set_identity(&instance_id, entry.identity.clone().unwrap_or_default());
         Some(instance_id)
     }
 
@@ -675,16 +671,22 @@ impl GatewayState {
         instance_id: &str,
         identity: acowork_core::mqtt_proto::AgentIdentity,
     ) {
-        if identity.name.is_empty() && identity.avatar.is_empty() && identity.builtin_avatar.is_empty()
+        if identity.name.is_empty()
+            && identity.avatar.is_empty()
+            && identity.builtin_avatar.is_empty()
         {
             self.agent_identity.remove(instance_id);
         } else {
-            self.agent_identity.insert(instance_id.to_string(), identity);
+            self.agent_identity
+                .insert(instance_id.to_string(), identity);
         }
     }
 
     /// An instance's identity, if the Node has reported one.
-    pub fn identity_of(&self, instance_id: &str) -> Option<&acowork_core::mqtt_proto::AgentIdentity> {
+    pub fn identity_of(
+        &self,
+        instance_id: &str,
+    ) -> Option<&acowork_core::mqtt_proto::AgentIdentity> {
         self.agent_identity.get(instance_id)
     }
 
@@ -838,22 +840,12 @@ entry = "bin/figcraft-acowork"
 
         let wrong = GatewayState::new(&vault);
         assert!(
-            wrong
-                .app_registry
-                .read()
-                .unwrap()
-                .get("figcraft")
-                .is_none(),
+            wrong.app_registry.read().unwrap().get("figcraft").is_none(),
             "vault-only load must not see data_dir installs"
         );
 
         let state = GatewayState::with_dirs(&vault, &data);
-        let manifest = state
-            .app_registry
-            .read()
-            .unwrap()
-            .get("figcraft")
-            .cloned();
+        let manifest = state.app_registry.read().unwrap().get("figcraft").cloned();
         assert_eq!(
             manifest.as_ref().map(|m| m.name.as_str()),
             Some("FigCraft (ACowork)")
@@ -1004,4 +996,3 @@ entry = "bin/figcraft-acowork"
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

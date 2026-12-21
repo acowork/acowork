@@ -126,4 +126,3 @@ pub const DEFAULT_TEMPERATURE: f32 = 0.3;
 /// **Keep aligned** with `acowork_runtime::model::config::DEFAULT_CONTEXT_WINDOW`.
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 pub const DEFAULT_SHELL_APPROVAL_THRESHOLD: ShellApprovalThreshold = ShellApprovalThreshold::High;
-

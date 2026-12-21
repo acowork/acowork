@@ -1339,7 +1339,10 @@ pub async fn start_agent_via_mqtt(
             if event.status == "ok" {
                 println!("Started '{agent_id}' on node '{node_id}'");
             } else {
-                println!("'{agent_id}' on node '{node_id}': {} ({})", event.message, event.status);
+                println!(
+                    "'{agent_id}' on node '{node_id}': {} ({})",
+                    event.message, event.status
+                );
             }
             Ok(())
         }
@@ -1362,7 +1365,10 @@ pub async fn stop_agent_via_mqtt(
             if event.status == "ok" {
                 println!("Stopped '{agent_id}' on node '{node_id}'");
             } else {
-                println!("'{agent_id}' on node '{node_id}': {} ({})", event.message, event.status);
+                println!(
+                    "'{agent_id}' on node '{node_id}': {} ({})",
+                    event.message, event.status
+                );
             }
             Ok(())
         }

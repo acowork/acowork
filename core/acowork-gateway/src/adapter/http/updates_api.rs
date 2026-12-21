@@ -35,11 +35,11 @@
 //! single-build model cannot honour.
 
 use axum::{
+    Json, Router,
     extract::{Extension, State},
     http::StatusCode,
     response::IntoResponse,
     routing::get,
-    Json, Router,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -153,9 +153,7 @@ pub async fn get_updates(State(state): State<AppState>) -> Json<UpdatesResponse>
                     .map(|i| i.node_version.clone())
                     .filter(|v| !v.is_empty());
                 NodeUpdate {
-                    update_available: version
-                        .as_deref()
-                        .is_some_and(|v| outdated(v, &target)),
+                    update_available: version.as_deref().is_some_and(|v| outdated(v, &target)),
                     node_id: n.node_id,
                     node_name: n.node_name,
                     hostname: info.as_ref().map(|i| i.hostname.clone()),
@@ -246,11 +244,9 @@ pub async fn apply_node_update(
     axum::extract::Path(node_id): axum::extract::Path<String>,
     auth: Option<Extension<AuthContext>>,
 ) -> axum::response::Response {
-    if let Err(deny) = crate::http::permission::check_node_manage(
-        &state,
-        auth.as_ref().map(|e| &e.0),
-        &node_id,
-    ) {
+    if let Err(deny) =
+        crate::http::permission::check_node_manage(&state, auth.as_ref().map(|e| &e.0), &node_id)
+    {
         return deny.into_response();
     }
     let target = target_version(&state).await;

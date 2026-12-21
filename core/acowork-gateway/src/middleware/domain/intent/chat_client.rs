@@ -173,10 +173,7 @@ pub async fn service_port(
     state: &tokio::sync::RwLock<crate::gateway::state::GatewayState>,
 ) -> Option<u16> {
     let gw = state.read().await;
-    gw.user_process
-        .as_ref()
-        .filter(|p| p.ready)
-        .map(|p| p.port)
+    gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port)
 }
 
 fn client() -> reqwest::Client {
@@ -192,7 +189,9 @@ fn client() -> reqwest::Client {
 /// one agent (the user service resolves who is human from its accounts).
 pub async fn ensure_pair(port: u16, a: &str, b: &str, kind: &str) -> Result<SessionInfo, String> {
     let resp = client()
-        .post(format!("http://127.0.0.1:{port}/internal/chat-sessions/pair"))
+        .post(format!(
+            "http://127.0.0.1:{port}/internal/chat-sessions/pair"
+        ))
         .json(&serde_json::json!({ "a": a, "b": b, "kind": kind }))
         .send()
         .await
@@ -214,7 +213,9 @@ pub async fn ensure_group(
     owner: Option<&str>,
 ) -> Result<SessionInfo, String> {
     let resp = client()
-        .post(format!("http://127.0.0.1:{port}/internal/chat-sessions/group"))
+        .post(format!(
+            "http://127.0.0.1:{port}/internal/chat-sessions/group"
+        ))
         .json(&serde_json::json!({
             "project_id": project_id,
             "title": title,
@@ -387,9 +388,7 @@ fn attachment_meta_from_row(row: &serde_json::Value) -> Vec<ChatAttachmentMeta> 
         .map(|items| {
             items
                 .iter()
-                .filter_map(|item| {
-                    serde_json::from_value::<ChatAttachmentMeta>(item.clone()).ok()
-                })
+                .filter_map(|item| serde_json::from_value::<ChatAttachmentMeta>(item.clone()).ok())
                 .collect()
         })
         .unwrap_or_default()
@@ -472,7 +471,11 @@ pub async fn read_messages(
         .get(format!(
             "http://127.0.0.1:{port}/internal/chat-sessions/{session_id}/messages"
         ))
-        .query(&[("who", who), ("offset", &offset.to_string()), ("limit", &limit.to_string())])
+        .query(&[
+            ("who", who),
+            ("offset", &offset.to_string()),
+            ("limit", &limit.to_string()),
+        ])
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -513,7 +516,12 @@ pub async fn rounds_read(
         return Err(format!("round cache read {status}: {body}"));
     }
     let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(Some(v.get("rounds").and_then(|r| r.as_array()).cloned().unwrap_or_default()))
+    Ok(Some(
+        v.get("rounds")
+            .and_then(|r| r.as_array())
+            .cloned()
+            .unwrap_or_default(),
+    ))
 }
 
 /// `PUT /internal/chat-sessions/{id}/rounds` — write back freshly fetched
@@ -625,7 +633,9 @@ pub async fn sync_group(
     owner: Option<&str>,
 ) -> Result<SessionInfo, String> {
     let resp = client()
-        .post(format!("http://127.0.0.1:{port}/internal/chat-sessions/group/sync"))
+        .post(format!(
+            "http://127.0.0.1:{port}/internal/chat-sessions/group/sync"
+        ))
         .json(&serde_json::json!({
             "project_id": project_id,
             "title": title,

@@ -191,17 +191,17 @@ fn peer_is_loopback(req: &Request) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use crate::http::routes::AppState;
+    use crate::startup::state::GatewayState;
     use acowork_core::account::AccountSystemState;
     use axum::{
+        Router,
         body::Body,
         extract::connect_info::ConnectInfo,
         http::{Request, StatusCode},
         middleware,
         routing::get,
-        Router,
     };
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -230,10 +230,10 @@ mod tests {
             .try_write()
             .expect("fresh state")
             .user_snapshot = Some(crate::service::lifecycle::user_supervisor::UserSnapshot {
-                account_state,
-                registration_open: false,
-                ..Default::default()
-            });
+            account_state,
+            registration_open: false,
+            ..Default::default()
+        });
         let router = Router::new()
             .route("/api/anything", get(ok_handler))
             .route("/health", get(ok_handler))
@@ -551,7 +551,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["account_state"], "uninitialized");
     }

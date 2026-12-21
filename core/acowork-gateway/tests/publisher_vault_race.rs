@@ -27,15 +27,15 @@
 //! unit test in `mqtt/global_resources_publisher.rs` but exercises the
 //! ready-barrier semantics end-to-end.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use prost::Message as _;
 use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS};
 use tokio::sync::RwLock;
 
-use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
+use acowork_core::mqtt_proto::{DataEnvelope, data_envelope};
 use acowork_core::protocol::{
     ModelCapabilitiesInfo, ProtocolType, ProviderListItem, ProviderModelEntry,
 };
@@ -183,11 +183,8 @@ async fn collect_first_publish_payload(
     let start = std::time::Instant::now();
     while start.elapsed() < deadline {
         let remaining = deadline.saturating_sub(start.elapsed());
-        if let Some(Event::Incoming(Incoming::Publish(p))) = poll_one_event(
-            sub_eventloop,
-            remaining.min(Duration::from_millis(100)),
-        )
-        .await
+        if let Some(Event::Incoming(Incoming::Publish(p))) =
+            poll_one_event(sub_eventloop, remaining.min(Duration::from_millis(100))).await
             && p.topic == target_topic
         {
             return Some(p.payload.to_vec());
@@ -272,8 +269,12 @@ async fn publisher_defers_initial_publish_until_mark_ready() {
 
     // 5. Subscribe BEFORE mark_ready so the broker has a subscriber
     //    ready to receive the retained snapshot the moment it lands.
-    let (sub_client, mut sub_eventloop) =
-        subscribe("acowork/global/providers", "test:publisher-vault-race:defer", port).await;
+    let (sub_client, mut sub_eventloop) = subscribe(
+        "acowork/global/providers",
+        "test:publisher-vault-race:defer",
+        port,
+    )
+    .await;
 
     // 6. While ready=false, the publisher must NOT emit
     //    acowork/global/providers. Poll the subscriber for 1 s and

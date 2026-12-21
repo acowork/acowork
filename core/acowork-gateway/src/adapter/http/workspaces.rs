@@ -111,8 +111,5 @@ pub fn workspace_routes() -> Router<AppState> {
             "/workspace-files/{agent_id}/{workspace_id}/{*path}",
             get(serve_workspace_ws_file),
         )
-        .route(
-            "/ws-files/{agent_id}/{*path}",
-            get(serve_ws_file),
-        )
+        .route("/ws-files/{agent_id}/{*path}", get(serve_ws_file))
 }

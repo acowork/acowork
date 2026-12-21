@@ -33,7 +33,7 @@
 //! ready", which is exactly the signal the Desktop's retry button is
 //! meant to re-verify.
 
-use axum::{extract::State, routing::get, Json, Router};
+use axum::{Json, Router, extract::State, routing::get};
 
 use serde::Serialize;
 
@@ -402,11 +402,13 @@ mod tests {
         let state = test_app_state();
         {
             let mut gw = state.gateway_state.write().await;
-            gw.user_process = Some(crate::service::lifecycle::user_supervisor::UserProcessState {
-                pid: 5150,
-                port: 18085,
-                ready: true,
-            });
+            gw.user_process = Some(
+                crate::service::lifecycle::user_supervisor::UserProcessState {
+                    pid: 5150,
+                    port: 18085,
+                    ready: true,
+                },
+            );
         }
         let Json(resp) = diagnose_services(State(state)).await;
         assert!(resp.user.running);
@@ -428,7 +430,7 @@ mod tests {
     /// Build a retained `AvailableLsps` envelope exactly like the Node
     /// publishes it on `acowork/nodes/{id}/lsps`.
     fn lsps_envelope(endpoint: &str, ready: bool) -> Vec<u8> {
-        use acowork_core::mqtt_proto::{data_envelope, AvailableLsps, DataEnvelope};
+        use acowork_core::mqtt_proto::{AvailableLsps, DataEnvelope, data_envelope};
         use prost::Message as _;
         let envelope = DataEnvelope {
             version: 1,
@@ -497,4 +499,3 @@ mod tests {
         assert!(!resp.nodes.items[0].has_lsp_relay);
     }
 }
-

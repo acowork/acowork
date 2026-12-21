@@ -13,13 +13,9 @@
 //! the dev-mode cold-start auto-unlock — the relock recovery path is
 //! the same code, not a duplicate implementation (ADR-059 Phase 5.4).
 
-use axum::{
-    Json, Router,
-    extract::State,
-    routing::post,
-};
 #[cfg(test)]
 use axum::http::StatusCode;
+use axum::{Json, Router, extract::State, routing::post};
 use serde::{Deserialize, Serialize};
 
 use crate::http::routes::{ApiError, AppState};
@@ -123,8 +119,14 @@ mod tests {
         let registry = SubsystemReadinessRegistry::new_shared();
         let handle = registry.register("vault", crate::service::bootstrap::ReadinessKind::Required);
         // Runtime registration happens in `Gateway::run`; mirror it here.
-        gateway_state.blocking_write().bootstrap.vault_readiness_handle = Some(handle);
-        AppState::new(gateway_state, Arc::new(crate::http::auth::HttpAuth::new(false)))
+        gateway_state
+            .blocking_write()
+            .bootstrap
+            .vault_readiness_handle = Some(handle);
+        AppState::new(
+            gateway_state,
+            Arc::new(crate::http::auth::HttpAuth::new(false)),
+        )
     }
 
     #[test]

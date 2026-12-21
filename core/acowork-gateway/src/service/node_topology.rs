@@ -20,11 +20,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use crate::adapter::mqtt::SharedNodeTokenStore;
 use crate::adapter::mqtt::dispatch::NodeReplayGuard;
 use crate::middleware::domain::mqtt_control::node_registry::{
     self, NodeInfoState, SharedNodeRegistry,
 };
-use crate::adapter::mqtt::SharedNodeTokenStore;
 
 /// Build the production topology service around the shared MQTT Arcs.
 pub fn new_node_topology_service(

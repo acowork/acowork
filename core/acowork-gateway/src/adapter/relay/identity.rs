@@ -72,10 +72,7 @@ impl RelayIdentity {
             .map_err(|e| format!("invalid seed in relay identity '{}': {e}", path.display()))?
             .try_into()
             .map_err(|v: Vec<u8>| {
-                format!(
-                    "relay identity seed must be 32 bytes, got {}",
-                    v.len()
-                )
+                format!("relay identity seed must be 32 bytes, got {}", v.len())
             })?;
         Ok(Self {
             gw_id: file.gw_id,

@@ -9,15 +9,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum;
-use axum::extract::{ws::WebSocketUpgrade, ConnectInfo};
+use axum::extract::{ConnectInfo, ws::WebSocketUpgrade};
 use axum::routing::get;
 use tokio::sync::RwLock;
 
 use crate::config::HttpConfig;
 use crate::error::GatewayError;
-use crate::startup::state::GatewayState;
 use crate::http::auth::HttpAuth;
 use crate::http::routes::{self, AppState};
+use crate::startup::state::GatewayState;
 
 /// PID file content for Desktop App discovery
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -112,7 +112,11 @@ pub fn cleanup_stale_pidfile(data_dir: &Path) {
     if pid_path.exists() {
         match std::fs::remove_file(&pid_path) {
             Ok(()) => tracing::info!("Removed stale pidfile '{}'", pid_path.display()),
-            Err(e) => tracing::warn!("Failed to remove stale pidfile '{}': {}", pid_path.display(), e),
+            Err(e) => tracing::warn!(
+                "Failed to remove stale pidfile '{}': {}",
+                pid_path.display(),
+                e
+            ),
         }
     }
 }
@@ -185,10 +189,7 @@ pub(crate) async fn start_http_server(
     auth.write_token_file(data_dir)?;
 
     // Build app state
-    let mut app_state = AppState::new(
-        gateway_state,
-        auth,
-    );
+    let mut app_state = AppState::new(gateway_state, auth);
     app_state.log_reload_handle = log_reload_handle;
     app_state.mqtt_gateway_client = mqtt_client;
     app_state.mqtt_publisher_trigger = mqtt_publisher_trigger;
@@ -207,15 +208,17 @@ pub(crate) async fn start_http_server(
         runtime_http_registry.map(crate::service::runtime_endpoint::new_runtime_endpoint_service);
     app_state.agent_registry = agent_registry;
     if let Some(ref registry) = app_state.agent_registry {
-        app_state.agent_presence = Some(crate::service::agent_presence::new_agent_presence_service(
-            registry.clone(),
-            app_state.mqtt_gateway_client.clone(),
-        ));
+        app_state.agent_presence =
+            Some(crate::service::agent_presence::new_agent_presence_service(
+                registry.clone(),
+                app_state.mqtt_gateway_client.clone(),
+            ));
     }
     app_state.node_control = node_control;
     if let Some(ref client) = app_state.node_control {
-        app_state.node_lifecycle =
-            Some(crate::service::node_lifecycle::new_node_lifecycle_service(client.clone()));
+        app_state.node_lifecycle = Some(
+            crate::service::node_lifecycle::new_node_lifecycle_service(client.clone()),
+        );
     }
     app_state.node_registry = node_registry;
     app_state.node_tokens = Some(node_tokens);
@@ -273,13 +276,16 @@ pub(crate) async fn start_http_server(
                 .unwrap_or(false)
         };
         app_state.node_tunnel_pins = node_tunnel_pins;
-        app_state.node_tunnel_registry =
-            Some(std::sync::Arc::new(crate::adapter::node_tunnel::NodeTunnelRegistry::new()));
+        app_state.node_tunnel_registry = Some(std::sync::Arc::new(
+            crate::adapter::node_tunnel::NodeTunnelRegistry::new(),
+        ));
         app_state.node_tunnel_enabled = enabled && app_state.node_tunnel_pins.is_some();
         if app_state.node_tunnel_enabled {
             tracing::info!("node-tunnel accept enabled at /node-tunnel (ADR-134)");
         } else if enabled {
-            tracing::warn!("node-tunnel enabled in config but pin store unavailable; accept disabled");
+            tracing::warn!(
+                "node-tunnel enabled in config but pin store unavailable; accept disabled"
+            );
         }
     }
     app_state.node_owners = Some(node_owners);
@@ -329,7 +335,9 @@ pub(crate) async fn start_http_server(
             }
             app_state.ip_allowlist = allowlist;
         } else {
-            tracing::debug!("security: no gateway config snapshot — allowlist disabled (allow all)");
+            tracing::debug!(
+                "security: no gateway config snapshot — allowlist disabled (allow all)"
+            );
         }
     }
 
@@ -339,12 +347,8 @@ pub(crate) async fn start_http_server(
 
     // Find an available port, probing occupied ports to distinguish between
     // another Gateway instance (fatal) and unrelated applications (skip).
-    let (actual_port, std_listener) = find_available_port(
-        &http_config.host,
-        http_config.port,
-        http_config.port_max,
-    )
-    .await?;
+    let (actual_port, std_listener) =
+        find_available_port(&http_config.host, http_config.port, http_config.port_max).await?;
 
     // Write pidfile for Desktop App discovery
     let _pidfile_guard = write_pidfile(data_dir, actual_port)?;
@@ -393,14 +397,16 @@ pub(crate) async fn start_http_server(
             );
             app.route(
                 "/mqtt",
-                get(move |ws: WebSocketUpgrade, ConnectInfo(peer): ConnectInfo<SocketAddr>| {
-                    crate::relay::remote_listener::lan_mqtt_bridge(
-                        ws,
-                        peer,
-                        mqtt_port,
-                        allowlist.clone(),
-                    )
-                }),
+                get(
+                    move |ws: WebSocketUpgrade, ConnectInfo(peer): ConnectInfo<SocketAddr>| {
+                        crate::relay::remote_listener::lan_mqtt_bridge(
+                            ws,
+                            peer,
+                            mqtt_port,
+                            allowlist.clone(),
+                        )
+                    },
+                ),
             )
         }
         None => app,
@@ -539,10 +545,7 @@ async fn backfill_agent_owner_node_ids(state: &AppState) {
         // number of agents installed before the migration, which is
         // small; batching would need a bulk `persist` to be exposed
         // and buys nothing at that size.
-        if policy.update_agent(
-            &id,
-            Box::new(move |rec| rec.node_id = Some(node_id)),
-        ) {
+        if policy.update_agent(&id, Box::new(move |rec| rec.node_id = Some(node_id))) {
             filled += 1;
         }
     }
@@ -593,10 +596,7 @@ async fn find_available_port(
 
 /// Write pidfile for Desktop App discovery.
 /// Returns a `PidFileGuard` that will delete the pidfile on Drop.
-fn write_pidfile(
-    data_dir: &Path,
-    http_port: u16,
-) -> Result<PidFileGuard, GatewayError> {
+fn write_pidfile(data_dir: &Path, http_port: u16) -> Result<PidFileGuard, GatewayError> {
     let pid_file = PidFile {
         pid: std::process::id(),
         http_port,
@@ -704,11 +704,17 @@ mod tests {
         let pid_path = dir.join("gateway.pid");
         let content = serde_json::to_string_pretty(&pid_file).unwrap();
         std::fs::write(&pid_path, &content).unwrap();
-        assert!(pid_path.exists(), "stale pidfile should exist before cleanup");
+        assert!(
+            pid_path.exists(),
+            "stale pidfile should exist before cleanup"
+        );
 
         // cleanup_stale_pidfile should simply remove it
         cleanup_stale_pidfile(&dir);
-        assert!(!pid_path.exists(), "stale pidfile should be removed after cleanup");
+        assert!(
+            !pid_path.exists(),
+            "stale pidfile should be removed after cleanup"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,11 +1,6 @@
 //! Project-group, task-dispatch/close, and review receipt routes.
 
-use axum::{
-    extract::State,
-    http::HeaderMap,
-    routing::post,
-    Json, Router,
-};
+use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use serde::Deserialize;
 
 use crate::http::routes::{ApiError, AppState};
@@ -286,13 +281,15 @@ async fn dispatch_task(
     let gw = state.gateway_state.read().await;
     let mailbox = gw.intent_mailbox.clone();
     let user_port = gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port);
-    let (mqtt, registry) = (state.mqtt_gateway_client.clone(), state.agent_registry.clone());
+    let (mqtt, registry) = (
+        state.mqtt_gateway_client.clone(),
+        state.agent_registry.clone(),
+    );
     drop(gw);
     // §9-3: the group chat is the Intent's source surface — task dispatch
     // has no mailbox-only degradation.
-    let port = user_port.ok_or_else(|| {
-        ApiError::service_unavailable("task dispatch requires the user service")
-    })?;
+    let port = user_port
+        .ok_or_else(|| ApiError::service_unavailable("task dispatch requires the user service"))?;
 
     // Chat session: the PM-provided one, else the project's group as PM
     // provisioned it. Dispatch never derives a roster — `[creator, target]` was
@@ -491,7 +488,9 @@ async fn dispatch_task(
     // Past the last early exit that can refuse a dispatch: from here the
     // delivery needs the control plane that carries it.
     if mqtt.is_none() || registry.is_none() {
-        return Err(ApiError::internal("Gateway MQTT control plane is not available"));
+        return Err(ApiError::internal(
+            "Gateway MQTT control plane is not available",
+        ));
     }
     let chat_grant = chat_grant(&chat_session_id, target_in_group, Some(true));
     let dreq = delivery::DeliveryRequest {
@@ -523,7 +522,9 @@ async fn dispatch_task(
         // A human dispatch, not a peer request: `pm_task` keeps the
         // Runtime on initiator semantics (full tool set, human text
         // rendered) while the task key stays the routing contract.
-        kind: acowork_core::intent::TurnOrigin::PmTask.as_str().to_string(),
+        kind: acowork_core::intent::TurnOrigin::PmTask
+            .as_str()
+            .to_string(),
         in_reply_to: String::new(),
         status: String::new(),
         // PM dispatch lands in a project group the human owner belongs to: this
@@ -550,7 +551,10 @@ async fn dispatch_task(
     };
     let outcome = state
         .intent_delivery
-        .wake_and_deliver(&dreq, acowork_core::timeout_config::constants::INTENT_DEFAULT)
+        .wake_and_deliver(
+            &dreq,
+            acowork_core::timeout_config::constants::INTENT_DEFAULT,
+        )
         .await;
     // The publish proves the broker took the bytes — not that the target
     // could route them (the incident: a Runtime whose session-meta store
@@ -684,7 +688,10 @@ async fn close_task_context(
             "task context close requires a valid internal-service token",
         ));
     }
-    if req.project_id.trim().is_empty() || req.task_id.trim().is_empty() || req.target_agent.trim().is_empty() {
+    if req.project_id.trim().is_empty()
+        || req.task_id.trim().is_empty()
+        || req.target_agent.trim().is_empty()
+    {
         return Err(ApiError::bad_request(
             "project_id, task_id and target_agent are required",
         ));
@@ -706,7 +713,9 @@ async fn close_task_context(
         })));
     };
     let client = crate::http::proxy::runtime_http_client();
-    let mut request = client.post(format!("{}/intent-context/close", endpoint)).json(&serde_json::json!({ "key": key }));
+    let mut request = client
+        .post(format!("{}/intent-context/close", endpoint))
+        .json(&serde_json::json!({ "key": key }));
     if let Some(token) = crate::http::proxy::resolve_node_token(&state, &req.target_agent).await {
         request = request.header(acowork_core::auth::NODE_TOKEN_HEADER, token);
     }
@@ -881,9 +890,7 @@ async fn deliver_review_to_session(
         request = request.header(acowork_core::auth::NODE_TOKEN_HEADER, token);
     }
     match request.send().await {
-        Ok(r) if r.status().is_success() || r.status().as_u16() == 202 => {
-            "delivered".into()
-        }
+        Ok(r) if r.status().is_success() || r.status().as_u16() == 202 => "delivered".into(),
         Ok(r) => format!("failed:runtime_{}", r.status()),
         Err(e) => format!("failed:{e}"),
     }
@@ -929,16 +936,14 @@ async fn deliver_review_to_assignee(
         request = request.header(acowork_core::auth::NODE_TOKEN_HEADER, token);
     }
     match request.send().await {
-        Ok(r) if r.status().is_success() => {
-            match r.json::<serde_json::Value>().await {
-                Ok(body) => body
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("delivered")
-                    .to_string(),
-                Err(_) => "delivered".into(),
-            }
-        }
+        Ok(r) if r.status().is_success() => match r.json::<serde_json::Value>().await {
+            Ok(body) => body
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("delivered")
+                .to_string(),
+            Err(_) => "delivered".into(),
+        },
         Ok(r) => format!("failed:runtime_{}", r.status()),
         Err(e) => format!("failed:{e}"),
     }
@@ -1001,7 +1006,9 @@ async fn doc_review_receipt(
         ));
     }
     if req.request_id.trim().is_empty() || req.submitted_by.trim().is_empty() {
-        return Err(ApiError::bad_request("request_id and submitted_by are required"));
+        return Err(ApiError::bad_request(
+            "request_id and submitted_by are required",
+        ));
     }
     let result = match req.result.as_str() {
         "approved" | "rejected" => req.result.clone(),
@@ -1192,7 +1199,6 @@ fn review_receipt_row(
     }
 }
 
-
 #[cfg(test)]
 mod dispatch_helper_tests {
     use super::*;
@@ -1225,7 +1231,10 @@ mod dispatch_helper_tests {
     fn a_dispatch_row_carries_only_keys_the_store_declares() {
         let meta = dispatch_turn_meta("t-1", "task:p-1:t-1", "git@example/repo.git");
         assert_eq!(meta["conversation_id"], "task:p-1:t-1");
-        assert_eq!(meta["task_id"], "t-1", "the row's origin marker and search key");
+        assert_eq!(
+            meta["task_id"], "t-1",
+            "the row's origin marker and search key"
+        );
         assert_eq!(meta["repo"], "git@example/repo.git");
         assert!(
             meta.get("project_id").is_none(),
@@ -1236,7 +1245,6 @@ mod dispatch_helper_tests {
             "a playbook in the chat log is the defect this row must not reintroduce"
         );
     }
-
 }
 
 /// `POST /api/intents/project-group/deleted` — the PM's delete-stamp push
@@ -1250,10 +1258,10 @@ mod dispatch_helper_tests {
 #[cfg(test)]
 mod project_group_deleted_route_tests {
     use super::*;
+    use crate::http::auth::HttpAuth;
+    use crate::startup::state::GatewayState;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use crate::startup::state::GatewayState;
-    use crate::http::auth::HttpAuth;
     use tower::ServiceExt;
 
     fn state(user_ready: bool) -> AppState {
@@ -1265,11 +1273,13 @@ mod project_group_deleted_route_tests {
         // A configured service token fails closed on callers that present
         // nothing — local no-token mode would skip the check entirely.
         gw.internal_service_token = Some("svc-token".to_string());
-        gw.user_process = user_ready.then_some(crate::service::lifecycle::user_supervisor::UserProcessState {
-            pid: 0,
-            port: 1,
-            ready: true,
-        });
+        gw.user_process = user_ready.then_some(
+            crate::service::lifecycle::user_supervisor::UserProcessState {
+                pid: 0,
+                port: 1,
+                ready: true,
+            },
+        );
         AppState::new(
             std::sync::Arc::new(tokio::sync::RwLock::new(gw)),
             std::sync::Arc::new(HttpAuth::new(false)),
@@ -1294,7 +1304,12 @@ mod project_group_deleted_route_tests {
 
     #[tokio::test]
     async fn missing_credential_is_401() {
-        let status = post(state(true), serde_json::json!({ "project_id": "p-1" }), None).await;
+        let status = post(
+            state(true),
+            serde_json::json!({ "project_id": "p-1" }),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
@@ -1333,11 +1348,11 @@ mod project_group_deleted_route_tests {
 #[cfg(test)]
 mod task_dispatch_human_tests {
     use super::*;
+    use crate::http::auth::HttpAuth;
+    use crate::startup::state::GatewayState;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::response::IntoResponse;
-    use crate::startup::state::GatewayState;
-    use crate::http::auth::HttpAuth;
     use std::sync::{Arc, Mutex};
     use tower::ServiceExt;
 
@@ -1389,11 +1404,13 @@ mod task_dispatch_human_tests {
         ));
         let mut gw = GatewayState::new(&dir.to_string_lossy());
         gw.internal_service_token = Some("svc-token".to_string());
-        gw.user_process = Some(crate::service::lifecycle::user_supervisor::UserProcessState {
-            pid: 0,
-            port,
-            ready: true,
-        });
+        gw.user_process = Some(
+            crate::service::lifecycle::user_supervisor::UserProcessState {
+                pid: 0,
+                port,
+                ready: true,
+            },
+        );
         (
             AppState::new(
                 Arc::new(tokio::sync::RwLock::new(gw)),
@@ -1403,10 +1420,7 @@ mod task_dispatch_human_tests {
         )
     }
 
-    async fn dispatch(
-        state: AppState,
-        target: &str,
-    ) -> (StatusCode, serde_json::Value) {
+    async fn dispatch(state: AppState, target: &str) -> (StatusCode, serde_json::Value) {
         let body = serde_json::json!({
             "project_id": "p-1",
             "task_id": "t-1",
@@ -1432,15 +1446,23 @@ mod task_dispatch_human_tests {
             .await
             .unwrap();
         let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
     }
 
     /// A stub user service that knows one project group and counts every
     /// attempt to create one. Dispatch must resolve the group through the
     /// project id and never post a roster of its own.
-    async fn grouped_state()
-        -> (AppState, Arc<Mutex<Vec<serde_json::Value>>>, Arc<Mutex<usize>>) {
+    async fn grouped_state() -> (
+        AppState,
+        Arc<Mutex<Vec<serde_json::Value>>>,
+        Arc<Mutex<usize>>,
+    ) {
         let rows: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
         let creates: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
         let sink = Arc::clone(&rows);
@@ -1495,11 +1517,13 @@ mod task_dispatch_human_tests {
         ));
         let mut gw = GatewayState::new(&dir.to_string_lossy());
         gw.internal_service_token = Some("svc-token".to_string());
-        gw.user_process = Some(crate::service::lifecycle::user_supervisor::UserProcessState {
-            pid: 0,
-            port,
-            ready: true,
-        });
+        gw.user_process = Some(
+            crate::service::lifecycle::user_supervisor::UserProcessState {
+                pid: 0,
+                port,
+                ready: true,
+            },
+        );
         (
             AppState::new(
                 Arc::new(tokio::sync::RwLock::new(gw)),
@@ -1542,7 +1566,9 @@ mod task_dispatch_human_tests {
             .await
             .unwrap();
         let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(status, StatusCode::OK, "self dispatch: {body}");
         assert_eq!(
@@ -1575,14 +1601,17 @@ mod task_dispatch_human_tests {
             )
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
             body["error_code"], "project_group_missing",
             "a project without a group is reported, not papered over: {body}"
         );
         assert_eq!(
-            *creates.lock().unwrap(), 0,
+            *creates.lock().unwrap(),
+            0,
             "dispatch never provisions a project group — PM owns its roster"
         );
     }
@@ -1592,12 +1621,18 @@ mod task_dispatch_human_tests {
         let (state, rows) = state().await;
         let (status, body) = dispatch(state, "u-dana").await;
         assert_eq!(status, StatusCode::OK, "dispatch: {body}");
-        assert_eq!(body["status"], "delivered", "PM stamps `dispatched_at` on: {body}");
+        assert_eq!(
+            body["status"], "delivered",
+            "PM stamps `dispatched_at` on: {body}"
+        );
 
         let rows = rows.lock().unwrap();
         assert_eq!(rows.len(), 1, "one sentence, one row: {rows:?}");
         let msg = &rows[0]["message"];
-        assert_eq!(msg["from"], "pm-agent", "the voice is the task's creator: {msg}");
+        assert_eq!(
+            msg["from"], "pm-agent",
+            "the voice is the task's creator: {msg}"
+        );
         assert_eq!(msg["to"], "u-dana", "the assignment names the human: {msg}");
         assert_eq!(msg["kind"], "agent_message", "PM speaks as an agent: {msg}");
         assert_eq!(msg["body"], "## 背景\n把这页做出来");
@@ -1616,7 +1651,10 @@ mod task_dispatch_human_tests {
         let (status, body) = dispatch(state, "agent-gone").await;
         assert_eq!(status, StatusCode::OK, "dispatch: {body}");
         assert_eq!(body["error_code"], "target_not_installed", "{body}");
-        assert!(rows.lock().unwrap().is_empty(), "a failed dispatch writes no row");
+        assert!(
+            rows.lock().unwrap().is_empty(),
+            "a failed dispatch writes no row"
+        );
     }
 
     #[tokio::test]
@@ -1660,8 +1698,8 @@ mod pm_task_initiator_tests {
 #[cfg(test)]
 mod task_review_receipt_tests {
     use super::*;
-    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
+    use crate::startup::state::GatewayState;
     use axum::body::Body;
     use axum::http::Request;
     use axum::http::StatusCode;
@@ -1751,14 +1789,18 @@ mod task_review_receipt_tests {
 #[cfg(test)]
 mod doc_review_receipt_tests {
     use super::*;
-    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
+    use crate::startup::state::GatewayState;
     use axum::body::Body;
-    use axum::http::StatusCode;
     use axum::http::Request;
+    use axum::http::StatusCode;
     use tower::ServiceExt;
 
-    async fn post_receipt(state: AppState, body: serde_json::Value, token: &str) -> (StatusCode, serde_json::Value) {
+    async fn post_receipt(
+        state: AppState,
+        body: serde_json::Value,
+        token: &str,
+    ) -> (StatusCode, serde_json::Value) {
         let app = crate::http::intent::intent_routes().with_state(state);
         let resp = app
             .oneshot(
@@ -1878,7 +1920,10 @@ mod doc_review_receipt_tests {
             serde_json::from_value(receipt_body("agent-1")).expect("receipt body");
         let approved = doc_review_wake_content(&req, "approved");
         assert!(approved.contains("approved"), "{approved}");
-        assert!(approved.contains("项目管理/p-1/技术方案/x.md"), "{approved}");
+        assert!(
+            approved.contains("项目管理/p-1/技术方案/x.md"),
+            "{approved}"
+        );
         assert!(approved.contains("r-abc123"), "{approved}");
         assert!(approved.contains("Reason: ok"), "{approved}");
         let rejected = doc_review_wake_content(&req, "rejected");
@@ -1921,11 +1966,9 @@ mod doc_review_receipt_tests {
         assert_eq!(status, StatusCode::OK, "{v}");
         assert_eq!(v["status"], "ok", "{v}");
         assert_eq!(
-            v["source_delivery"],
-            "skipped:runtime_registry_unavailable",
+            v["source_delivery"], "skipped:runtime_registry_unavailable",
             "{v}"
         );
         assert_eq!(v["chat_status"], "skipped:no_owner_chat", "{v}");
     }
 }
-

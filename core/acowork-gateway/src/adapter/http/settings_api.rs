@@ -160,7 +160,8 @@ mod tests {
     fn request_deserialization_pre_rename_key_still_saves() {
         // An older Desktop build PUTs the pre-rename key; it must update the
         // chain, not clear it.
-        let json = r#"{"default_compact_models":[{"provider_id":"ollama","model_id":"qwen2.5:0.5b"}]}"#;
+        let json =
+            r#"{"default_compact_models":[{"provider_id":"ollama","model_id":"qwen2.5:0.5b"}]}"#;
         let req: PutFallbackModelsRequest = serde_json::from_str(json).unwrap();
         let list = req.default_fallback_models.unwrap_or_default();
         assert_eq!(list.len(), 1);

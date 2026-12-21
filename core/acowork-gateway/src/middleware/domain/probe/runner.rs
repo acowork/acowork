@@ -117,9 +117,7 @@ impl ProbeProtocol {
     /// serves Gemini through the OpenAI-compatible adapter, Ollama through
     /// its own native client, and an unknown wire value must never be
     /// guessed. All three therefore return `None`.
-    pub fn from_protocol_type(
-        protocol: &acowork_core::protocol::ProtocolType,
-    ) -> Option<Self> {
+    pub fn from_protocol_type(protocol: &acowork_core::protocol::ProtocolType) -> Option<Self> {
         use acowork_core::protocol::ProtocolType;
         match protocol {
             ProtocolType::Responses => Some(Self::Responses),
@@ -242,11 +240,7 @@ impl ProbeOutcome {
     pub fn summary(&self) -> String {
         match &self.error {
             Some(err) => format!("{}: {}", err.class, err.message),
-            None => format!(
-                "{} passed ({:?})",
-                self.tier_passed.join("+"),
-                self.state()
-            ),
+            None => format!("{} passed ({:?})", self.tier_passed.join("+"), self.state()),
         }
     }
 }
@@ -517,7 +511,9 @@ impl ProbeRunner {
                 ProbeProtocol::Anthropic => request
                     .header("x-api-key", key)
                     .header("anthropic-version", "2023-06-01"),
-                ProbeProtocol::Responses | ProbeProtocol::ChatCompletions => request.bearer_auth(key),
+                ProbeProtocol::Responses | ProbeProtocol::ChatCompletions => {
+                    request.bearer_auth(key)
+                }
             };
         }
 
@@ -528,10 +524,7 @@ impl ProbeRunner {
                 let secs = PROBE_REQUEST_TIMEOUT.as_secs();
                 ProbeFailure::new(
                     "TransportTimeout",
-                    truncate(
-                        &format!("probe request timed out after {secs}s: {e}"),
-                        300,
-                    ),
+                    truncate(&format!("probe request timed out after {secs}s: {e}"), 300),
                 )
             } else {
                 ProbeFailure::new("TransportError", truncate(&e.to_string(), 300))
@@ -902,7 +895,12 @@ mod tests {
         drop(listener);
 
         let outcome = ProbeRunner::new()
-            .run("gpt-5", &format!("http://{addr}"), None, ProbeTier::Standard)
+            .run(
+                "gpt-5",
+                &format!("http://{addr}"),
+                None,
+                ProbeTier::Standard,
+            )
             .await;
 
         assert!(!outcome.success);
@@ -915,7 +913,7 @@ mod tests {
         );
     }
 
-// ── D8/S7: the trim path and the `Degraded` verdict ────────────────
+    // ── D8/S7: the trim path and the `Degraded` verdict ────────────────
 
     /// MiniMax M3.1-Flash wording: 400 that blames the `reasoning` parameter.
     const REASONING_400: &str = r#"{"error":{"code":"invalid_parameter","message":"invalid parameter: `reasoning`","param":"reasoning","type":"invalid_request_error"}}"#;
@@ -965,7 +963,12 @@ mod tests {
         mount_reasoning_intolerant_provider(&mut server);
 
         let outcome = ProbeRunner::new()
-            .run("m3.1-flash", &server.url(), Some("sk-test"), ProbeTier::Deep)
+            .run(
+                "m3.1-flash",
+                &server.url(),
+                Some("sk-test"),
+                ProbeTier::Deep,
+            )
             .await;
 
         // The probe proves the endpoint works — after dropping one field.
@@ -1036,7 +1039,12 @@ mod tests {
             .create();
 
         let outcome = ProbeRunner::new()
-            .run("m3.1-flash", &server.url(), Some("sk-test"), ProbeTier::Deep)
+            .run(
+                "m3.1-flash",
+                &server.url(),
+                Some("sk-test"),
+                ProbeTier::Deep,
+            )
             .await;
 
         assert!(outcome.success, "{:?}", outcome.error);

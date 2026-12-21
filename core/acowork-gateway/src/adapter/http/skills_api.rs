@@ -91,7 +91,10 @@ pub async fn import_skill(
     {
         let gw = state.gateway_state.read().await;
         if !gw.installed_agents.contains_key(&agent_id) {
-            return Err(ApiError::not_found(&format!("Agent not found: {}", agent_id)));
+            return Err(ApiError::not_found(&format!(
+                "Agent not found: {}",
+                agent_id
+            )));
         }
     }
 
@@ -124,12 +127,7 @@ pub async fn import_skill(
     // dispatch into the non-routable "local" anchor.
     let node_id = crate::http::agents::resolve_agent_node_id(&state, &instance_id).await?;
     let event = lifecycle
-        .skills_import(
-            &node_id,
-            &instance_id,
-            &resolved_agent_id,
-            &zip_path,
-        )
+        .skills_import(&node_id, &instance_id, &resolved_agent_id, &zip_path)
         .await
         .map_err(|e| {
             let _ = std::fs::remove_file(&temp_file);

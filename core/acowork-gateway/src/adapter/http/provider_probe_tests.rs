@@ -49,7 +49,9 @@ fn temp_dir(tag: &str) -> PathBuf {
 async fn state_with(dir: &std::path::Path) -> AppState {
     let mut gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
     // Provider writes store API keys, which needs an unlocked vault.
-    gw.vault.unlock("probe-test-password").expect("vault unlock");
+    gw.vault
+        .unlock("probe-test-password")
+        .expect("vault unlock");
     let state = AppState::new(Arc::new(RwLock::new(gw)), Arc::new(HttpAuth::new(false)));
     {
         let mut guard = state.gateway_state.write().await;
@@ -185,7 +187,11 @@ async fn save_probes_changed_responses_rows_and_persists_the_verdict() {
 
     // Persisted: intent + verdict both on the model row.
     let row = persisted_provider(&dir);
-    let model = row.models.iter().find(|m| m.id == MODEL).expect("model row");
+    let model = row
+        .models
+        .iter()
+        .find(|m| m.id == MODEL)
+        .expect("model row");
     assert_eq!(model.protocol_type, Some(ProtocolType::Responses));
     let probe = model.protocol_probe.as_ref().expect("verdict persisted");
     assert_eq!(probe.state, ProbeState::Verified);
@@ -224,8 +230,15 @@ async fn failed_probe_does_not_block_the_save() {
     // The provider itself is committed, and the verdict records the failure, so
     // the D1 gate keeps `Responses` inert.
     let row = persisted_provider(&dir);
-    let model = row.models.iter().find(|m| m.id == MODEL).expect("model row");
-    let probe = model.protocol_probe.as_ref().expect("failed verdict persisted");
+    let model = row
+        .models
+        .iter()
+        .find(|m| m.id == MODEL)
+        .expect("model row");
+    let probe = model
+        .protocol_probe
+        .as_ref()
+        .expect("failed verdict persisted");
     assert_eq!(probe.state, ProbeState::Failed);
     assert!(probe.reason.is_some());
     assert!(!probe.state.gates_responses());
@@ -280,7 +293,11 @@ async fn a_selected_responses_row_is_probed_on_save() {
 
     // The verdict is persisted, so the D1 gate can enable `Responses`.
     let row = persisted_provider(&dir);
-    let model = row.models.iter().find(|m| m.id == MODEL).expect("model row");
+    let model = row
+        .models
+        .iter()
+        .find(|m| m.id == MODEL)
+        .expect("model row");
     assert_eq!(model.protocol_type, Some(ProtocolType::Responses));
     let probe = model.protocol_probe.as_ref().expect("verdict");
     assert_eq!(probe.state, ProbeState::Verified);
@@ -763,9 +780,7 @@ fn mount_anthropic_only(server: &mut mockito::ServerGuard) {
 
 /// The provider row for the regression: an Anthropic provider whose model
 /// row selects Chat Completions.
-fn anthropic_provider_with_openai_override(
-    base_url: &str,
-) -> AddProviderRequest {
+fn anthropic_provider_with_openai_override(base_url: &str) -> AddProviderRequest {
     serde_json::from_value(json!({
         "provider": PROVIDER,
         "key": "sk-test",
@@ -797,11 +812,10 @@ async fn an_unprobed_protocol_override_does_not_take_effect() {
     .await
     .expect("save");
 
-    let mut models =
-        crate::http::models_api::resolve_provider_models(&state, PROVIDER)
-            .await
-            .expect("model list resolves")
-            .models;
+    let mut models = crate::http::models_api::resolve_provider_models(&state, PROVIDER)
+        .await
+        .expect("model list resolves")
+        .models;
     crate::http::models_api::annotate_protocol_fields(&state, PROVIDER, &mut models).await;
 
     let row = models.iter().find(|m| m.id == MODEL).expect("model row");
@@ -872,7 +886,10 @@ async fn a_verdict_about_another_protocol_does_not_enable_the_selection() {
     .await
     .expect("save");
     let row = persisted_provider(&dir);
-    let saved = row.models[0].protocol_probe.as_ref().expect("responses verdict");
+    let saved = row.models[0]
+        .protocol_probe
+        .as_ref()
+        .expect("responses verdict");
     assert_eq!(saved.state, ProbeState::Verified);
     assert_eq!(saved.protocol, Some(ProtocolType::Responses));
 
@@ -896,11 +913,10 @@ async fn a_verdict_about_another_protocol_does_not_enable_the_selection() {
             .protocol_type = Some(ProtocolType::Anthropic);
     }
 
-    let mut models =
-        crate::http::models_api::resolve_provider_models(&state, PROVIDER)
-            .await
-            .expect("model list resolves")
-            .models;
+    let mut models = crate::http::models_api::resolve_provider_models(&state, PROVIDER)
+        .await
+        .expect("model list resolves")
+        .models;
     crate::http::models_api::annotate_protocol_fields(&state, PROVIDER, &mut models).await;
     let row = models.iter().find(|m| m.id == MODEL).expect("model row");
     assert_eq!(

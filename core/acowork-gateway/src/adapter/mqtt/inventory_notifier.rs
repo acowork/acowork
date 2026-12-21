@@ -233,11 +233,8 @@ mod tests {
         let start = std::time::Instant::now();
         while start.elapsed() < budget {
             let remaining = budget.saturating_sub(start.elapsed());
-            match tokio::time::timeout(
-                remaining.min(Duration::from_millis(100)),
-                eventloop.poll(),
-            )
-            .await
+            match tokio::time::timeout(remaining.min(Duration::from_millis(100)), eventloop.poll())
+                .await
             {
                 Ok(Ok(rumqttc::Event::Incoming(rumqttc::Incoming::Publish(p)))) => {
                     if p.topic == topic {
@@ -262,11 +259,7 @@ mod tests {
     /// straight after `subscribe().await` therefore loses the first
     /// message, which is exactly the kind of harness bug that makes a
     /// delivery test lie in both directions.
-    async fn subscribe_and_wait(
-        client: &AsyncClient,
-        eventloop: &mut EventLoop,
-        filter: &str,
-    ) {
+    async fn subscribe_and_wait(client: &AsyncClient, eventloop: &mut EventLoop, filter: &str) {
         client.subscribe(filter, QoS::AtLeastOnce).await.unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
@@ -341,8 +334,8 @@ mod tests {
         let (sub, mut eventloop) = subscriber(port, "test:inventory-sub-b");
         subscribe_and_wait(&sub, &mut eventloop, TOPIC_INVENTORY).await;
 
-        let late = next_publish_on(&mut eventloop, TOPIC_INVENTORY, Duration::from_millis(800))
-            .await;
+        let late =
+            next_publish_on(&mut eventloop, TOPIC_INVENTORY, Duration::from_millis(800)).await;
         assert!(
             late.is_none(),
             "the inventory signal must not be retained, but a late subscriber received {:?}",
@@ -353,6 +346,4 @@ mod tests {
         drop(handle);
         drop(broker);
     }
-
-
 }

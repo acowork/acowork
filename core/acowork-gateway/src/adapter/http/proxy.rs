@@ -198,10 +198,7 @@ pub fn proxy_routes() -> Router<AppState> {
         // local-calendar window (`?window=week|month|all&tz_offset_minutes`).
         // Transparent like `token-stats`: the Runtime owns the ledger, the
         // Gateway never reads `private.sqlite` (ADR-009 §5).
-        .route(
-            "/api/agents/{id}/working-stats",
-            get(proxy_working_stats),
-        )
+        .route("/api/agents/{id}/working-stats", get(proxy_working_stats))
         // Per-chat token ledger read (plan §4.6 phase two): the desktop
         // usage view fans this out per agent participant of a chat. Pure
         // statistics, Runtime-side store, transparent proxy like
@@ -401,7 +398,10 @@ pub fn proxy_routes() -> Router<AppState> {
             "/api/agents/{id}/sessions/{sid}/uploads/{*rest}",
             any(proxy_upload_chunk),
         )
-        .route("/api/agents/{id}/workspaces/uploads", any(proxy_upload_chunk))
+        .route(
+            "/api/agents/{id}/workspaces/uploads",
+            any(proxy_upload_chunk),
+        )
         .route(
             "/api/agents/{id}/workspaces/uploads/{*rest}",
             any(proxy_upload_chunk),
@@ -1996,16 +1996,7 @@ async fn proxy_upload_chunk(
     let Ok(upstream_method) = reqwest::Method::from_bytes(method.as_str().as_bytes()) else {
         return (StatusCode::METHOD_NOT_ALLOWED, "unsupported upload verb").into_response();
     };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        path,
-        query,
-        upstream_method,
-        payload,
-        &headers,
-    )
-    .await
+    proxy_to_runtime_with_method(&state, &id, path, query, upstream_method, payload, &headers).await
 }
 
 /// Reverse-proxy `GET /api/agents/{id}/files/{document_id}`
@@ -3166,15 +3157,21 @@ pub(crate) async fn runtime_json_get(
             let status = StatusCode::from_u16(response.status().as_u16())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             let body = response.bytes().await.map_err(|e| {
-                (StatusCode::BAD_GATEWAY, format!("runtime body read failed: {e}"))
+                (
+                    StatusCode::BAD_GATEWAY,
+                    format!("runtime body read failed: {e}"),
+                )
             })?;
             if !status.is_success() {
-                let message: String =
-                    String::from_utf8_lossy(&body).chars().take(512).collect();
+                let message: String = String::from_utf8_lossy(&body).chars().take(512).collect();
                 return Err((status, format!("runtime answered {status}: {message}")));
             }
-            serde_json::from_slice(&body)
-                .map_err(|e| (StatusCode::BAD_GATEWAY, format!("runtime JSON parse failed: {e}")))
+            serde_json::from_slice(&body).map_err(|e| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    format!("runtime JSON parse failed: {e}"),
+                )
+            })
         }
         Err(e) => Err((
             StatusCode::BAD_GATEWAY,
@@ -3291,8 +3288,10 @@ mod tests {
         });
 
         // ── Gateway state with the mock Runtime registered ──
-        let dir =
-            crate::test_support::unique_temp_dir(format!("acowork-test-debug-proxy-{}", std::process::id()));
+        let dir = crate::test_support::unique_temp_dir(format!(
+            "acowork-test-debug-proxy-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
@@ -3305,9 +3304,8 @@ mod tests {
             .write()
             .await
             .register("glm-5.3_common", &format!("http://127.0.0.1:{}", port));
-        state.runtime_endpoints = Some(
-            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
-        );
+        state.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry));
 
         let app = super::proxy_routes().with_state(state);
 
@@ -3443,9 +3441,8 @@ mod tests {
             .write()
             .await
             .register("com.test.mcp-tools", &format!("http://127.0.0.1:{}", port));
-        state.runtime_endpoints = Some(
-            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
-        );
+        state.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry));
 
         let app = super::proxy_routes().with_state(state);
 
@@ -3564,15 +3561,11 @@ mod tests {
             .write()
             .await
             .register("agent-pin", &format!("http://127.0.0.1:{port}"));
-        state.runtime_endpoints = Some(
-            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
-        );
+        state.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry));
 
         let mut scope = axum::http::HeaderMap::new();
-        scope.insert(
-            "x-user-id",
-            axum::http::HeaderValue::from_static("u-alice"),
-        );
+        scope.insert("x-user-id", axum::http::HeaderValue::from_static("u-alice"));
 
         // Happy read: query and scope headers arrive, JSON comes back parsed.
         let body = super::runtime_json_get(
@@ -3676,11 +3669,10 @@ mod tests {
         use std::sync::Arc as StdArc;
         use tokio::sync::RwLock as TokioRwLock;
 
-        let shared_state: crate::http::routes::SharedHttpState = StdArc::new(TokioRwLock::new(
-            GatewayState::new(
+        let shared_state: crate::http::routes::SharedHttpState =
+            StdArc::new(TokioRwLock::new(GatewayState::new(
                 &crate::test_support::unique_temp_dir("proxy-state").to_string_lossy(),
-            ),
-        ));
+            )));
         {
             let mut gw = shared_state.write().await;
             gw.add_running(RunningAgentInfo {
@@ -3746,11 +3738,10 @@ mod tests {
         use std::sync::Arc as StdArc;
         use tokio::sync::RwLock as TokioRwLock;
 
-        let shared_state: crate::http::routes::SharedHttpState = StdArc::new(TokioRwLock::new(
-            GatewayState::new(
+        let shared_state: crate::http::routes::SharedHttpState =
+            StdArc::new(TokioRwLock::new(GatewayState::new(
                 &crate::test_support::unique_temp_dir("proxy-state").to_string_lossy(),
-            ),
-        ));
+            )));
         {
             let mut gw = shared_state.write().await;
             gw.add_running(RunningAgentInfo {
@@ -3952,9 +3943,8 @@ mod tests {
             .write()
             .await
             .register(agent_id, &format!("http://127.0.0.1:{}", port));
-        state.runtime_endpoints = Some(
-            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry.clone()),
-        );
+        state.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry.clone()));
         (state, registry)
     }
 
@@ -4057,9 +4047,8 @@ mod tests {
         // Note: registry is initialized but EMPTY — no agent registered.
         let registry = crate::http::proxy::new_shared_registry();
         let mut state = state;
-        state.runtime_endpoints = Some(
-            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
-        );
+        state.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry));
         let app = super::proxy_routes().with_state(state);
 
         let resp = app
@@ -4188,4 +4177,3 @@ mod tests {
         assert_eq!(body_json["error"], "session_not_ready");
     }
 }
-

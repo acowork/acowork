@@ -54,11 +54,17 @@ pub struct Acceptance {
 
 impl Acceptance {
     pub fn accepted() -> Self {
-        Self { accepted: true, error: String::new() }
+        Self {
+            accepted: true,
+            error: String::new(),
+        }
     }
 
     pub fn rejected(error: impl Into<String>) -> Self {
-        Self { accepted: false, error: error.into() }
+        Self {
+            accepted: false,
+            error: error.into(),
+        }
     }
 
     /// The `accept_status` spelling used on the wire and in the mailbox.
@@ -104,7 +110,10 @@ impl AcceptanceWaiter {
             .entry(message_id.to_string())
             .or_default()
             .push(tx);
-        Self { message_id: message_id.to_string(), rx: Some(rx) }
+        Self {
+            message_id: message_id.to_string(),
+            rx: Some(rx),
+        }
     }
 
     /// Wait for the receipt, at most `timeout`.
@@ -174,7 +183,10 @@ mod tests {
     #[tokio::test]
     async fn waiter_is_woken_by_notify() {
         let waiter = AcceptanceWaiter::register("msg-woken");
-        assert!(notify("msg-woken", Acceptance::rejected("no such column: intent_key")));
+        assert!(notify(
+            "msg-woken",
+            Acceptance::rejected("no such column: intent_key")
+        ));
         let acceptance = waiter.wait(Duration::from_secs(5)).await.expect("receipt");
         assert!(!acceptance.accepted);
         assert_eq!(acceptance.error, "no such column: intent_key");
@@ -185,7 +197,10 @@ mod tests {
         let waiter = AcceptanceWaiter::register("msg-silent");
         let started = std::time::Instant::now();
         assert_eq!(waiter.wait(Duration::from_millis(50)).await, None);
-        assert!(started.elapsed() < Duration::from_secs(2), "wait must be bounded");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "wait must be bounded"
+        );
     }
 
     #[tokio::test]
@@ -197,7 +212,10 @@ mod tests {
     async fn a_settled_waiter_leaves_no_registration_behind() {
         let waiter = AcceptanceWaiter::register("msg-pruned");
         assert!(notify("msg-pruned", Acceptance::accepted()));
-        assert_eq!(waiter.wait(Duration::from_secs(5)).await, Some(Acceptance::accepted()));
+        assert_eq!(
+            waiter.wait(Duration::from_secs(5)).await,
+            Some(Acceptance::accepted())
+        );
         // Only our own id: other tests hold registrations in this process-
         // wide static concurrently under the default parallel harness.
         assert!(
@@ -223,8 +241,14 @@ mod tests {
         let first = AcceptanceWaiter::register("msg-dup");
         let second = AcceptanceWaiter::register("msg-dup");
         assert!(notify("msg-dup", Acceptance::accepted()));
-        assert_eq!(first.wait(Duration::from_secs(5)).await, Some(Acceptance::accepted()));
-        assert_eq!(second.wait(Duration::from_secs(5)).await, Some(Acceptance::accepted()));
+        assert_eq!(
+            first.wait(Duration::from_secs(5)).await,
+            Some(Acceptance::accepted())
+        );
+        assert_eq!(
+            second.wait(Duration::from_secs(5)).await,
+            Some(Acceptance::accepted())
+        );
     }
 
     #[test]

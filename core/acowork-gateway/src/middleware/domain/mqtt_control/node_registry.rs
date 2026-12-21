@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 use prost::Message as _;
 use tokio::sync::RwLock;
 
-use acowork_core::mqtt_proto::{data_envelope, DataEnvelope, NodeInfo};
+use acowork_core::mqtt_proto::{DataEnvelope, NodeInfo, data_envelope};
 
 /// Gateway-side view of one Node Agent.
 #[derive(Debug, Clone)]
@@ -89,10 +89,7 @@ impl NodeRegistry {
     /// Inventory changes when that node is online and publishes them.
     pub fn update_status_from_mqtt(&mut self, topic: &str, payload: &[u8]) {
         let parts: Vec<&str> = topic.split('/').collect();
-        if parts.len() != 4
-            || parts[0] != "acowork"
-            || parts[1] != "nodes"
-            || parts[3] != "status"
+        if parts.len() != 4 || parts[0] != "acowork" || parts[1] != "nodes" || parts[3] != "status"
         {
             tracing::warn!(topic, "Invalid node status topic format");
             return;
@@ -172,11 +169,7 @@ impl NodeRegistry {
     /// MQTT message on `acowork/nodes/{node_id}/info`.
     pub fn update_info_from_mqtt(&mut self, topic: &str, payload: &[u8]) {
         let parts: Vec<&str> = topic.split('/').collect();
-        if parts.len() != 4
-            || parts[0] != "acowork"
-            || parts[1] != "nodes"
-            || parts[3] != "info"
-        {
+        if parts.len() != 4 || parts[0] != "acowork" || parts[1] != "nodes" || parts[3] != "info" {
             tracing::warn!(topic, "Invalid node info topic format");
             return;
         }
@@ -205,10 +198,7 @@ impl NodeRegistry {
         let info = match envelope.payload {
             Some(data_envelope::Payload::NodeInfo(info)) => info,
             _ => {
-                tracing::warn!(
-                    topic,
-                    "node info topic carried a non-NodeInfo envelope"
-                );
+                tracing::warn!(topic, "node info topic carried a non-NodeInfo envelope");
                 return;
             }
         };
@@ -248,11 +238,7 @@ impl NodeRegistry {
     /// unavailable or an empty retained payload (node cleared it) → None.
     pub fn update_lsps_from_mqtt(&mut self, topic: &str, payload: &[u8]) {
         let parts: Vec<&str> = topic.split('/').collect();
-        if parts.len() != 4
-            || parts[0] != "acowork"
-            || parts[1] != "nodes"
-            || parts[3] != "lsps"
-        {
+        if parts.len() != 4 || parts[0] != "acowork" || parts[1] != "nodes" || parts[3] != "lsps" {
             tracing::warn!(topic, "Invalid node lsps topic format");
             return;
         }
@@ -281,7 +267,10 @@ impl NodeRegistry {
         let lsps = match envelope.payload {
             Some(data_envelope::Payload::AvailableLsps(lsps)) => lsps,
             _ => {
-                tracing::warn!(topic, "node lsps topic carried a non-AvailableLsps envelope");
+                tracing::warn!(
+                    topic,
+                    "node lsps topic carried a non-AvailableLsps envelope"
+                );
                 return;
             }
         };
@@ -467,11 +456,7 @@ mod tests {
 
     /// Info fixture reporting an arbitrary hostname (cross-machine
     /// scenarios).
-    fn info_envelope_on_host(
-        node_id: &str,
-        node_name: &str,
-        hostname: &str,
-    ) -> Vec<u8> {
+    fn info_envelope_on_host(node_id: &str, node_name: &str, hostname: &str) -> Vec<u8> {
         let info = NodeInfo {
             node_id: node_id.to_string(),
             node_name: node_name.to_string(),
@@ -590,7 +575,11 @@ mod tests {
         let mut registry = NodeRegistry::new();
         registry.update_status_from_mqtt("acowork/nodes/zeta/status", b"online");
         registry.update_status_from_mqtt("acowork/nodes/alpha/status", b"online");
-        let ids: Vec<String> = registry.list_nodes().into_iter().map(|n| n.node_id).collect();
+        let ids: Vec<String> = registry
+            .list_nodes()
+            .into_iter()
+            .map(|n| n.node_id)
+            .collect();
         assert_eq!(ids, vec!["alpha".to_string(), "zeta".to_string()]);
     }
 
@@ -678,13 +667,10 @@ mod tests {
 
         // Info reporting this machine's hostname → resolved, with no
         // spawn-marker involved anywhere in the chain.
-        registry
-            .write()
-            .await
-            .update_info_from_mqtt(
-                "acowork/nodes/node-1/info",
-                &info_envelope("node-1", "box-1"),
-            );
+        registry.write().await.update_info_from_mqtt(
+            "acowork/nodes/node-1/info",
+            &info_envelope("node-1", "box-1"),
+        );
         assert_eq!(local_node_id(&registry).await.as_deref(), Some("node-1"));
 
         // Offline → None again.
@@ -703,13 +689,10 @@ mod tests {
                 .write()
                 .await
                 .update_status_from_mqtt(&format!("acowork/nodes/{id}/status"), b"online");
-            registry
-                .write()
-                .await
-                .update_info_from_mqtt(
-                    &format!("acowork/nodes/{id}/info"),
-                    &info_envelope(id, &format!("{id}-box")),
-                );
+            registry.write().await.update_info_from_mqtt(
+                &format!("acowork/nodes/{id}/info"),
+                &info_envelope(id, &format!("{id}-box")),
+            );
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         // local-2 was updated last → it wins.
@@ -726,13 +709,10 @@ mod tests {
             .write()
             .await
             .update_status_from_mqtt("acowork/nodes/remote-managed/status", b"online");
-        registry
-            .write()
-            .await
-            .update_info_from_mqtt(
-                "acowork/nodes/remote-managed/info",
-                &info_envelope_on_host("remote-managed", "nytb", "OTHER-PC"),
-            );
+        registry.write().await.update_info_from_mqtt(
+            "acowork/nodes/remote-managed/info",
+            &info_envelope_on_host("remote-managed", "nytb", "OTHER-PC"),
+        );
         assert_eq!(local_node_id(&registry).await, None);
 
         // The real local node (reports this machine's hostname) still
@@ -741,13 +721,10 @@ mod tests {
             .write()
             .await
             .update_status_from_mqtt("acowork/nodes/local-1/status", b"online");
-        registry
-            .write()
-            .await
-            .update_info_from_mqtt(
-                "acowork/nodes/local-1/info",
-                &info_envelope("local-1", "local-box"),
-            );
+        registry.write().await.update_info_from_mqtt(
+            "acowork/nodes/local-1/info",
+            &info_envelope("local-1", "local-box"),
+        );
         assert_eq!(local_node_id(&registry).await.as_deref(), Some("local-1"));
     }
 
@@ -760,13 +737,10 @@ mod tests {
             .write()
             .await
             .update_status_from_mqtt("acowork/nodes/unknown-host/status", b"online");
-        registry
-            .write()
-            .await
-            .update_info_from_mqtt(
-                "acowork/nodes/unknown-host/info",
-                &info_envelope_on_host("unknown-host", "m1", ""),
-            );
+        registry.write().await.update_info_from_mqtt(
+            "acowork/nodes/unknown-host/info",
+            &info_envelope_on_host("unknown-host", "m1", ""),
+        );
         assert_eq!(local_node_id(&registry).await, None);
     }
 
@@ -780,13 +754,10 @@ mod tests {
                 .write()
                 .await
                 .update_status_from_mqtt(&format!("acowork/nodes/{id}/status"), b"online");
-            registry
-                .write()
-                .await
-                .update_info_from_mqtt(
-                    &format!("acowork/nodes/{id}/info"),
-                    &info_envelope(id, &format!("{id}-box")),
-                );
+            registry.write().await.update_info_from_mqtt(
+                &format!("acowork/nodes/{id}/info"),
+                &info_envelope(id, &format!("{id}-box")),
+            );
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         // local-2 is newer, but the exact anchor wins.
@@ -809,13 +780,10 @@ mod tests {
             .write()
             .await
             .update_status_from_mqtt("acowork/nodes/local-1/status", b"online");
-        registry
-            .write()
-            .await
-            .update_info_from_mqtt(
-                "acowork/nodes/local-1/info",
-                &info_envelope("local-1", "local-box"),
-            );
+        registry.write().await.update_info_from_mqtt(
+            "acowork/nodes/local-1/info",
+            &info_envelope("local-1", "local-box"),
+        );
         assert_eq!(local_node_id(&registry).await.as_deref(), Some("local-1"));
     }
 }

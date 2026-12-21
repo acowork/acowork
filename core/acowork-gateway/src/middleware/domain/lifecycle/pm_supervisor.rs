@@ -240,9 +240,12 @@ async fn spawn_pm(cfg: &PmSupervisorConfig) -> Result<(tokio::process::Child, u3
         cmd.process_group(0);
     }
 
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn acowork-pm (binary: {:?}): {}", cfg.pm_bin, e))?;
+    let child = cmd.spawn().map_err(|e| {
+        format!(
+            "Failed to spawn acowork-pm (binary: {:?}): {}",
+            cfg.pm_bin, e
+        )
+    })?;
     let pid = child.id().unwrap_or(0);
     tracing::info!(pid, port = cfg.port, "PM process spawned");
     Ok((child, pid))

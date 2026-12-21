@@ -10,19 +10,21 @@
 //! the realistic in-process test shape and avoids needing an embedded
 //! MQTT broker.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
-use acowork_core::protocol::{FallbackModelRef, ProtocolType, ProviderListItem, ProviderModelEntry};
+use acowork_core::protocol::{
+    FallbackModelRef, ProtocolType, ProviderListItem, ProviderModelEntry,
+};
 use acowork_gateway::gateway::state::GatewayState;
 use acowork_gateway::http::auth::HttpAuth;
-use acowork_gateway::http::routes::{build_router, AppState};
+use acowork_gateway::http::routes::{AppState, build_router};
 
 /// Build an `AppState` wired to a fresh temp directory.
 fn test_app_state() -> (AppState, std::path::PathBuf) {
@@ -48,13 +50,17 @@ fn test_app_state() -> (AppState, std::path::PathBuf) {
     gw_state.user_verifier = Some(Arc::new(token_issuer().verifier()));
 
     (
-        AppState::new(Arc::new(RwLock::new(gw_state)), Arc::new(HttpAuth::new(false))),
+        AppState::new(
+            Arc::new(RwLock::new(gw_state)),
+            Arc::new(HttpAuth::new(false)),
+        ),
         dir,
     )
 }
 
 fn token_issuer() -> &'static acowork_core::auth::TokenIssuer {
-    static ISSUER: std::sync::OnceLock<acowork_core::auth::TokenIssuer> = std::sync::OnceLock::new();
+    static ISSUER: std::sync::OnceLock<acowork_core::auth::TokenIssuer> =
+        std::sync::OnceLock::new();
     ISSUER.get_or_init(|| {
         use ed25519_dalek::SigningKey;
         // Fixture seed — not a secret; only signs tokens for this binary.
@@ -291,10 +297,7 @@ async fn put_default_fallback_models_with_unknown_provider_returns_422() {
     let (status, body) = json_body(resp).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
-        body["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("anthropic"),
+        body["error"].as_str().unwrap_or("").contains("anthropic"),
         "error should mention the unknown provider_id: {body}"
     );
 
@@ -379,7 +382,9 @@ async fn put_default_fallback_models_with_null_clears() {
                 .uri("/api/settings/fallback-models")
                 .header("authorization", auth_header())
                 .header("content-type", "application/json")
-                .body(Body::from(json!({ "default_fallback_models": [] }).to_string()))
+                .body(Body::from(
+                    json!({ "default_fallback_models": [] }).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -391,7 +396,12 @@ async fn put_default_fallback_models_with_null_clears() {
 
     // Disk also cleared.
     let reloaded_cache = acowork_gateway::resource_cache::load_resource_cache(&dir);
-    assert!(reloaded_cache.provider_list.default_fallback_models.is_empty());
+    assert!(
+        reloaded_cache
+            .provider_list
+            .default_fallback_models
+            .is_empty()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -452,7 +462,9 @@ async fn put_default_fallback_models_list_form_round_trips_ordered() {
                 .uri("/api/settings/fallback-models")
                 .header("authorization", auth_header())
                 .header("content-type", "application/json")
-                .body(Body::from(json!({ "default_fallback_models": list }).to_string()))
+                .body(Body::from(
+                    json!({ "default_fallback_models": list }).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -488,8 +500,14 @@ async fn put_default_fallback_models_list_form_round_trips_ordered() {
 
     // Old list survives the failed PUT.
     let reloaded_cache = acowork_gateway::resource_cache::load_resource_cache(&dir);
-    assert_eq!(reloaded_cache.provider_list.default_fallback_models.len(), 2);
-    assert_eq!(reloaded_cache.provider_list.default_fallback_models[0].provider_id, "deepseek");
+    assert_eq!(
+        reloaded_cache.provider_list.default_fallback_models.len(),
+        2
+    );
+    assert_eq!(
+        reloaded_cache.provider_list.default_fallback_models[0].provider_id,
+        "deepseek"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

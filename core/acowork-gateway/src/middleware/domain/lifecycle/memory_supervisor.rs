@@ -205,7 +205,9 @@ async fn wait_for_ready(cfg: &MemorySupervisorConfig, pid: u32) -> Option<u16> {
 }
 
 /// Spawn the `acowork-memory` process with supervisor-managed args.
-async fn spawn_memory(cfg: &MemorySupervisorConfig) -> Result<(tokio::process::Child, u32), String> {
+async fn spawn_memory(
+    cfg: &MemorySupervisorConfig,
+) -> Result<(tokio::process::Child, u32), String> {
     if !cfg.memory_bin.exists() {
         return Err(format!(
             "acowork-memory binary not found at {:?}",
@@ -305,4 +307,3 @@ async fn clear_state(state: &SharedState) {
     let mut gw = state.write().await;
     gw.memory_process = None;
 }
-

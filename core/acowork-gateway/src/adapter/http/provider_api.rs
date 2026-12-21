@@ -322,16 +322,15 @@ pub async fn list_providers(
     // Group vault accounts by provider so we can join against the
     // provider_list.json cache below. `vault.list_keys()` already
     // expands one row per account, so this is a 1:N fan-out.
-    let mut accounts_by_provider: std::collections::HashMap<
-        String,
-        Vec<(String, String, String)>,
-    > = std::collections::HashMap::new();
+    let mut accounts_by_provider: std::collections::HashMap<String, Vec<(String, String, String)>> =
+        std::collections::HashMap::new();
     if let Ok(entries) = gw.vault.list_keys() {
         for e in entries {
-            accounts_by_provider
-                .entry(e.provider)
-                .or_default()
-                .push((e.account_id, e.alias, e.key_preview));
+            accounts_by_provider.entry(e.provider).or_default().push((
+                e.account_id,
+                e.alias,
+                e.key_preview,
+            ));
         }
     }
 
@@ -633,10 +632,7 @@ pub async fn add_provider(
 
     // 4. Add to in-memory provider list (replace if already exists).
     resource_cache::remove_provider_from_memory(&mut gw, &body.provider);
-    gw.resource_cache
-        .provider_list
-        .providers
-        .push(item);
+    gw.resource_cache.provider_list.providers.push(item);
 
     // 5. Persist to disk and bump version.
     let data_dir = get_data_dir_from_gw(&gw);
@@ -964,16 +960,13 @@ pub async fn update_provider(
     //     reordering models does not: it changes nothing about what the
     //     endpoint answers for the rows that stayed put.
     let key_changed = has_legacy_key_change || body.keys.iter().any(|k| !k.key.trim().is_empty());
-    let probe_inputs_changed = previous_entry
-        .as_ref()
-        .is_some_and(|prev| crate::service::probe::service::probe_inputs_changed(prev, &item, key_changed));
+    let probe_inputs_changed = previous_entry.as_ref().is_some_and(|prev| {
+        crate::service::probe::service::probe_inputs_changed(prev, &item, key_changed)
+    });
 
     // 6. Replace in in-memory list.
     resource_cache::remove_provider_from_memory(&mut gw, &provider);
-    gw.resource_cache
-        .provider_list
-        .providers
-        .push(item);
+    gw.resource_cache.provider_list.providers.push(item);
 
     // 7. Persist to disk.
     let data_dir = get_data_dir_from_gw(&gw);
@@ -1222,7 +1215,11 @@ mod tests {
             vec![(String::new(), String::new(), "(no key)".to_string())]
         );
         // Accounts present: handed through untouched.
-        let accounts = vec![("acc-1".to_string(), "alias".to_string(), "sk-...123".to_string())];
+        let accounts = vec![(
+            "acc-1".to_string(),
+            "alias".to_string(),
+            "sk-...123".to_string(),
+        )];
         assert_eq!(
             account_rows_for_provider(false, Some(accounts.clone())),
             accounts
@@ -1314,7 +1311,6 @@ mod tests {
         assert_eq!(req.alias.as_deref(), Some("prod"));
         assert_eq!(req.key.as_deref(), Some("sk-rotated"));
     }
-
 
     #[test]
     fn logo_source_accepts_the_query_name_the_desktop_actually_sends() {

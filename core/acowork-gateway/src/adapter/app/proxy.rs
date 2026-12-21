@@ -33,8 +33,7 @@ use tower_http::compression::CompressionLayer;
 
 use crate::app::registry::resolve_app_port;
 use crate::app::ticket::{
-    SESSION_HEADER, SESSION_TTL_SECS, read_session_cookie, session_cookie,
-    verify_session_ticket,
+    SESSION_HEADER, SESSION_TTL_SECS, read_session_cookie, session_cookie, verify_session_ticket,
 };
 use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
 use crate::http::routes::AppState;
@@ -75,7 +74,12 @@ async fn app_proxy_handler(
     // "is the process ready" (`resolve_app_port`), not a per-user hide flag.
     let manifest = {
         let gw = state.gateway_state.read().await;
-        match gw.app_registry.read().ok().and_then(|r| r.get(&id).cloned()) {
+        match gw
+            .app_registry
+            .read()
+            .ok()
+            .and_then(|r| r.get(&id).cloned())
+        {
             Some(m) => m,
             None => {
                 return (
@@ -183,9 +187,7 @@ async fn app_proxy_handler(
                 builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
             }
             // ADR-127 D7: never buffer the upstream body — stream it through.
-            let stream = upstream
-                .bytes_stream()
-                .map_err(std::io::Error::other);
+            let stream = upstream.bytes_stream().map_err(std::io::Error::other);
             builder.body(Body::from_stream(stream)).unwrap_or_else(|_| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -238,7 +240,8 @@ pub(crate) fn channel_for(rest: &str, declared_ui_path: &str) -> Option<(&'stati
     if rest == "fonts" || rest.starts_with("fonts/") {
         return Some(("ui", rest.to_string()));
     }
-    rest.strip_prefix("api/").map(|tail| ("api", tail.to_string()))
+    rest.strip_prefix("api/")
+        .map(|tail| ("api", tail.to_string()))
 }
 
 /// `/ui/` → the app's declared ui path; `/ui/foo.css` keeps its tail.
@@ -275,12 +278,7 @@ fn authenticated_user(
                 .into_response(),
         ));
     };
-    match verify_session_ticket(
-        &state.app_session_secret,
-        &ticket,
-        app_id,
-        now_unix(),
-    ) {
+    match verify_session_ticket(&state.app_session_secret, &ticket, app_id, now_unix()) {
         Ok((_, user)) => Ok(user),
         Err(e) => Err(Box::new(
             (
@@ -295,12 +293,7 @@ fn authenticated_user(
     }
 }
 
-fn exchange_session(
-    state: &AppState,
-    app_id: &str,
-    headers: &HeaderMap,
-    body: &Bytes,
-) -> Response {
+fn exchange_session(state: &AppState, app_id: &str, headers: &HeaderMap, body: &Bytes) -> Response {
     let payload: serde_json::Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => {
@@ -322,24 +315,20 @@ fn exchange_session(
         )
             .into_response();
     };
-    let (expires_at, user) = match verify_session_ticket(
-        &state.app_session_secret,
-        ticket,
-        app_id,
-        now_unix(),
-    ) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(serde_json::json!({
-                    "error": "invalid app session",
-                    "reason": format!("{e:?}"),
-                })),
-            )
-                .into_response();
-        }
-    };
+    let (expires_at, user) =
+        match verify_session_ticket(&state.app_session_secret, ticket, app_id, now_unix()) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(serde_json::json!({
+                        "error": "invalid app session",
+                        "reason": format!("{e:?}"),
+                    })),
+                )
+                    .into_response();
+            }
+        };
     let max_age = expires_at.saturating_sub(now_unix()).min(SESSION_TTL_SECS);
     let cookie = session_cookie(app_id, ticket, max_age);
     let Ok(cookie_value) = HeaderValue::from_str(&cookie) else {
@@ -349,8 +338,8 @@ fn exchange_session(
         )
             .into_response();
     };
-    let mut response = axum::Json(serde_json::json!({ "app_id": app_id, "user": user }))
-        .into_response();
+    let mut response =
+        axum::Json(serde_json::json!({ "app_id": app_id, "user": user })).into_response();
     response
         .headers_mut()
         .insert(header::SET_COOKIE, cookie_value);
@@ -421,7 +410,10 @@ mod tests {
         assert_eq!(normalize_ui_path("ui/", "/ui/"), "/ui/");
         assert_eq!(normalize_ui_path("ui", "/ui/"), "/ui/");
         assert_eq!(normalize_ui_path("ui/app.css", "/ui/"), "/ui/app.css");
-        assert_eq!(normalize_ui_path("ui/index.html", "/panel/"), "/panel/index.html");
+        assert_eq!(
+            normalize_ui_path("ui/index.html", "/panel/"),
+            "/panel/index.html"
+        );
     }
 
     #[test]
@@ -447,12 +439,8 @@ mod tests {
         headers.insert("x-actor-admin", HeaderValue::from_static("true"));
         headers.insert("authorization", HeaderValue::from_static("Bearer leaked"));
         headers.insert("x-app-session", HeaderValue::from_static("ticket"));
-        let out = build_forwarded_headers(
-            &headers,
-            "pm",
-            Some("u-alice"),
-            "http://127.0.0.1:19876",
-        );
+        let out =
+            build_forwarded_headers(&headers, "pm", Some("u-alice"), "http://127.0.0.1:19876");
         assert_eq!(out.get("x-actor").unwrap(), "u-alice");
         assert_eq!(out.get("x-app-id").unwrap(), "pm");
         assert_eq!(out.get("x-actor-admin").unwrap(), "false");

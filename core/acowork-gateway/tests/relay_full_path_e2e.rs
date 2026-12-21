@@ -33,12 +33,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acowork_core::auth::now_unix;
-use acowork_gateway::relay::RelayClient;
-use acowork_gateway::relay::start_remote_http_listener;
+use acowork_gateway::gateway::state::GatewayState;
 use acowork_gateway::http::auth::HttpAuth;
 use acowork_gateway::http::routes::AppState;
-use acowork_gateway::mqtt::{start_broker_with_auth, RemoteMqttAuth, RemoteMqttListener};
-use acowork_gateway::gateway::state::GatewayState;
+use acowork_gateway::mqtt::{RemoteMqttAuth, RemoteMqttListener, start_broker_with_auth};
+use acowork_gateway::relay::RelayClient;
+use acowork_gateway::relay::start_remote_http_listener;
 
 /// Fixed test ports, offset from the M3 e2e ports (27974/27975/27977)
 /// and far from the production defaults so parallel test runs and a
@@ -50,12 +50,15 @@ const TEST_REMOTE_HTTP: u16 = 27997;
 /// Mint the test key pair (same fixture idea as
 /// `http::test_support`, which is `cfg(test)`-gated and thus invisible
 /// to integration tests — the seed is a fixture, not a secret).
-fn test_keys() -> (acowork_core::auth::TokenIssuer, acowork_core::auth::TokenVerifier) {
-    let issuer = acowork_core::auth::TokenIssuer::new(ed25519_dalek::SigningKey::from_bytes(
-        &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
-        0xff, 0x00, 0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4,
-        0xc3, 0xd2, 0xe1, 0xf0],
-    ));
+fn test_keys() -> (
+    acowork_core::auth::TokenIssuer,
+    acowork_core::auth::TokenVerifier,
+) {
+    let issuer = acowork_core::auth::TokenIssuer::new(ed25519_dalek::SigningKey::from_bytes(&[
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+        0x00, 0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2,
+        0xe1, 0xf0,
+    ]));
     let verifier = issuer.verifier();
     (issuer, verifier)
 }
@@ -107,7 +110,10 @@ fn connack_return_code(frame: &[u8]) -> Option<u8> {
 /// Wait until a TCP port accepts connections (bounded).
 async fn wait_listening(port: u16) {
     for _ in 0..100 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -205,7 +211,11 @@ async fn relay_full_path_e2e() {
         .send()
         .await
         .unwrap();
-    assert_eq!(health.status(), 200, "device domain must reach /health through the tunnel");
+    assert_eq!(
+        health.status(),
+        200,
+        "device domain must reach /health through the tunnel"
+    );
 
     let debug = http
         .post(format!("{relay_base}/api/debug/mqtt/start"))
@@ -213,7 +223,11 @@ async fn relay_full_path_e2e() {
         .send()
         .await
         .unwrap();
-    assert_eq!(debug.status(), 404, "debug endpoints must stay hidden through the tunnel");
+    assert_eq!(
+        debug.status(),
+        404,
+        "debug endpoints must stay hidden through the tunnel"
+    );
 
     let fs = http
         .get(format!("{relay_base}/api/fs/browse"))
@@ -221,7 +235,11 @@ async fn relay_full_path_e2e() {
         .send()
         .await
         .unwrap();
-    assert_eq!(fs.status(), 404, "fs browse must stay hidden through the tunnel");
+    assert_eq!(
+        fs.status(),
+        404,
+        "fs browse must stay hidden through the tunnel"
+    );
 
     // ── 2. MQTT over WSS through the tunnel ──────────────────────────
     use futures_util::{SinkExt as _, StreamExt as _};
@@ -231,7 +249,10 @@ async fn relay_full_path_e2e() {
     /// WS-upgrade request at the relay's address but carrying the DEVICE
     /// domain in the Host header (production: DNS maps the device domain
     /// to the relay; the SNI/Host router then picks the tunnel).
-    async fn ws_to_relay(relay_port: u16, device_host: &str) -> (
+    async fn ws_to_relay(
+        relay_port: u16,
+        device_host: &str,
+    ) -> (
         tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
         tokio_tungstenite::tungstenite::http::Response<Option<Vec<u8>>>,
     ) {
@@ -306,7 +327,11 @@ async fn relay_full_path_e2e() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), 502, "device domain must report DEVICE_OFFLINE after disable");
+    assert_eq!(
+        resp.status(),
+        502,
+        "device domain must report DEVICE_OFFLINE after disable"
+    );
 
     http_server.abort();
     server.shutdown();

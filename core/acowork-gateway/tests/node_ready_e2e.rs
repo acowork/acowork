@@ -28,10 +28,12 @@ use prost::Message as _;
 use rumqttc::{AsyncClient, MqttOptions, QoS};
 use tokio::sync::RwLock;
 
-use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
+use acowork_core::mqtt_proto::{DataEnvelope, data_envelope};
 use acowork_core::node::node_ready_topic;
-use acowork_gateway::bootstrap::{BootstrapOrchestrator, ReadinessKind, SubsystemReadinessRegistry};
 use acowork_gateway::bootstrap::orchestrator::BootstrapPhase;
+use acowork_gateway::bootstrap::{
+    BootstrapOrchestrator, ReadinessKind, SubsystemReadinessRegistry,
+};
 use acowork_gateway::gateway::state::GatewayState;
 use acowork_gateway::http::routes::SharedHttpState;
 use acowork_gateway::mqtt::broker::start_broker;
@@ -274,7 +276,12 @@ async fn node_restart_redelivers_node_ready() {
 
     // Graceful shutdown: the node clears its retained snapshot.
     node_a
-        .publish(node_ready_topic(NODE_ID), QoS::AtLeastOnce, true, Vec::new())
+        .publish(
+            node_ready_topic(NODE_ID),
+            QoS::AtLeastOnce,
+            true,
+            Vec::new(),
+        )
         .await
         .expect("clear retained NodeReady");
     drop(node_a);
@@ -284,7 +291,10 @@ async fn node_restart_redelivers_node_ready() {
         snapshot.snapshot().phase == BootstrapPhase::Booting
     })
     .await;
-    assert!(demoted, "phase must drop back to BOOTING after retained clear");
+    assert!(
+        demoted,
+        "phase must drop back to BOOTING after retained clear"
+    );
 
     // Restart: the new process re-announces NodeReady.
     let node_b = node_publisher(port, "node:verify-node-b").await;
@@ -302,7 +312,10 @@ async fn node_restart_redelivers_node_ready() {
         snapshot.snapshot().phase == BootstrapPhase::Ready
     })
     .await;
-    assert!(re_ready, "phase must return to READY after re-announced NodeReady");
+    assert!(
+        re_ready,
+        "phase must return to READY after re-announced NodeReady"
+    );
 
     drop(node_b);
     drop(gw_client);
@@ -351,7 +364,10 @@ async fn node_lwt_offline_demotes_readiness() {
         snapshot.snapshot().phase == BootstrapPhase::Booting
     })
     .await;
-    assert!(demoted, "phase must drop to BOOTING after status=offline (LWT)");
+    assert!(
+        demoted,
+        "phase must drop to BOOTING after status=offline (LWT)"
+    );
 
     // Re-announcement from the reconnected node restores READY.
     let node2 = node_publisher(port, "node:verify-node-lwt-2").await;
@@ -369,7 +385,10 @@ async fn node_lwt_offline_demotes_readiness() {
         snapshot.snapshot().phase == BootstrapPhase::Ready
     })
     .await;
-    assert!(re_ready, "phase must return to READY after reconnect NodeReady");
+    assert!(
+        re_ready,
+        "phase must return to READY after reconnect NodeReady"
+    );
 
     drop(node2);
     drop(gw_client);
@@ -459,9 +478,14 @@ async fn wake_reconnect_stale_replay_does_not_stall_bootstrap() {
     )
     .await
     .expect("publish status=offline");
-    node.publish(node_ready_topic(NODE_ID), QoS::AtLeastOnce, true, Vec::new())
-        .await
-        .expect("clear retained NodeReady");
+    node.publish(
+        node_ready_topic(NODE_ID),
+        QoS::AtLeastOnce,
+        true,
+        Vec::new(),
+    )
+    .await
+    .expect("clear retained NodeReady");
     drop(node);
     let snapshot = surface.orchestrator.clone();
     let demoted = wait_until(Duration::from_secs(5), move || {
@@ -475,11 +499,7 @@ async fn wake_reconnect_stale_replay_does_not_stall_bootstrap() {
     // (its connection died during sleep) and reconnect.
     drop(surface.gw_client);
     let (gw_result, node_wake) = tokio::join!(
-        GatewayMqttClient::new_publisher_with_callback(
-            "127.0.0.1",
-            port,
-            surface.callback.clone(),
-        ),
+        GatewayMqttClient::new_publisher_with_callback("127.0.0.1", port, surface.callback.clone(),),
         async {
             let n = fast_node_publisher(port, "node:verify-node-wake-2").await;
             n.publish(
@@ -518,7 +538,10 @@ async fn wake_reconnect_stale_replay_does_not_stall_bootstrap() {
         snapshot.snapshot().phase == BootstrapPhase::Ready
     })
     .await;
-    assert!(re_ready, "phase must return to READY after the wake reconnect");
+    assert!(
+        re_ready,
+        "phase must return to READY after the wake reconnect"
+    );
 
     // Hold well past the replay delivery: a late stale replay (the bug
     // delivered it ~10 ms after the live NodeReady) must NOT demote.

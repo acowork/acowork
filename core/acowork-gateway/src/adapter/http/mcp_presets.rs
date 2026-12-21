@@ -26,12 +26,15 @@
 //! are already platform capabilities — listing an MCP server that duplicates
 //! them would just be a second, worse path to the same thing.
 
-use axum::{Json, extract::State, routing::get, Router};
+use axum::{Json, Router, extract::State, routing::get};
 use serde::Serialize;
 use std::sync::LazyLock;
 
 use crate::http::routes::AppState;
-use acowork_core::protocol::{InstallState, McpInstallSpec, McpPackageSpec, McpServerConfigDef, McpTransportDef, PackageKind, PypiRunner};
+use acowork_core::protocol::{
+    InstallState, McpInstallSpec, McpPackageSpec, McpServerConfigDef, McpTransportDef, PackageKind,
+    PypiRunner,
+};
 
 /// One curated MCP server definition.
 ///
@@ -158,7 +161,9 @@ async fn list_presets(State(_state): State<AppState>) -> Json<McpPresetsResponse
 /// one card without downloading the whole registry. 404 (not an empty body) for
 /// an unknown id: a package may reference a preset this platform version does
 /// not have, and the caller must be able to tell "removed" from "empty".
-async fn get_preset(axum::extract::Path(id): axum::extract::Path<String>) -> axum::response::Response {
+async fn get_preset(
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> axum::response::Response {
     use axum::response::IntoResponse;
     match preset(&id) {
         Some(p) => Json(McpPresetResponse::from(p)).into_response(),
@@ -229,164 +234,164 @@ pub static MCP_PRESETS: LazyLock<Vec<McpPreset>> = LazyLock::new(build_presets);
 
 fn build_presets() -> Vec<McpPreset> {
     vec![
-    // ── Browser automation ─────────────────────────────────────────────
-    McpPreset {
-        id: "playwright",
-        name: "Playwright",
-        description: "Browser automation — navigate pages, take screenshots, fill forms, extract \
+        // ── Browser automation ─────────────────────────────────────────────
+        McpPreset {
+            id: "playwright",
+            name: "Playwright",
+            description: "Browser automation — navigate pages, take screenshots, fill forms, extract \
                       structured content. Supports Chromium, Firefox, WebKit.",
-        category: "browser",
-        transport: McpTransportDef::Stdio,
-        command: "npx",
-        args: &["-y", "@playwright/mcp@latest"],
-        required_env: &[],
-        install_hint: "npx auto-installs. First run downloads browser binaries (~300MB). \
+            category: "browser",
+            transport: McpTransportDef::Stdio,
+            command: "npx",
+            args: &["-y", "@playwright/mcp@latest"],
+            required_env: &[],
+            install_hint: "npx auto-installs. First run downloads browser binaries (~300MB). \
                        No API key required.",
-        icon: "Monitor",
-        install_package: npm("@playwright/mcp@latest"),
-    },
-    McpPreset {
-        id: "computer-use",
-        name: "Computer Use",
-        description: "OS-level desktop automation: screenshots, mouse and keyboard control, \
+            icon: "Monitor",
+            install_package: npm("@playwright/mcp@latest"),
+        },
+        McpPreset {
+            id: "computer-use",
+            name: "Computer Use",
+            description: "OS-level desktop automation: screenshots, mouse and keyboard control, \
                       clicking UI elements by coordinates. Drives GUI applications that have no \
                       API or MCP integration.",
-        category: "browser",
-        transport: McpTransportDef::Stdio,
-        command: "npx",
-        args: &["-y", "computer-use-mcp"],
-        required_env: &[],
-        install_hint: "npx auto-installs. Requires OS-level input-control permissions \
+            category: "browser",
+            transport: McpTransportDef::Stdio,
+            command: "npx",
+            args: &["-y", "computer-use-mcp"],
+            required_env: &[],
+            install_hint: "npx auto-installs. Requires OS-level input-control permissions \
                        (macOS: Accessibility + Screen Recording; Linux: X11/Wayland; \
                        Windows: UAC prompts). No API key required.",
-        icon: "MousePointer",
-        install_package: npm("computer-use-mcp"),
-    },
-    // ── Search ─────────────────────────────────────────────────────────
-    McpPreset {
-        id: "brave-search",
-        name: "Brave Search",
-        description: "Privacy-first web & local search via the Brave Search API. Good for \
+            icon: "MousePointer",
+            install_package: npm("computer-use-mcp"),
+        },
+        // ── Search ─────────────────────────────────────────────────────────
+        McpPreset {
+            id: "brave-search",
+            name: "Brave Search",
+            description: "Privacy-first web & local search via the Brave Search API. Good for \
                       general knowledge, news, and factual lookups.",
-        category: "search",
-        transport: McpTransportDef::Stdio,
-        command: "npx",
-        args: &["-y", "@modelcontextprotocol/server-brave-search"],
-        required_env: &["BRAVE_API_KEY"],
-        install_hint: "Get a free API key at https://brave.com/search/api/ — generous free \
+            category: "search",
+            transport: McpTransportDef::Stdio,
+            command: "npx",
+            args: &["-y", "@modelcontextprotocol/server-brave-search"],
+            required_env: &["BRAVE_API_KEY"],
+            install_hint: "Get a free API key at https://brave.com/search/api/ — generous free \
                        tier (2K queries/month).",
-        icon: "Search",
-        install_package: npm("@modelcontextprotocol/server-brave-search"),
-    },
-    McpPreset {
-        id: "exa-search",
-        name: "Exa Search",
-        description: "AI-native semantic search engine. Returns clean, structured content \
+            icon: "Search",
+            install_package: npm("@modelcontextprotocol/server-brave-search"),
+        },
+        McpPreset {
+            id: "exa-search",
+            name: "Exa Search",
+            description: "AI-native semantic search engine. Returns clean, structured content \
                       optimized for LLM consumption. Supports neural search, auto-crawl and \
                       content extraction.",
-        category: "search",
-        transport: McpTransportDef::Stdio,
-        command: "npx",
-        args: &["-y", "exa-mcp-server"],
-        required_env: &["EXA_API_KEY"],
-        install_hint: "Get an API key at https://exa.ai — free tier includes 1000 \
+            category: "search",
+            transport: McpTransportDef::Stdio,
+            command: "npx",
+            args: &["-y", "exa-mcp-server"],
+            required_env: &["EXA_API_KEY"],
+            install_hint: "Get an API key at https://exa.ai — free tier includes 1000 \
                        searches/month. Better than keyword search for complex queries.",
-        icon: "Globe",
-        install_package: npm("exa-mcp-server"),
-    },
-    McpPreset {
-        id: "context7",
-        name: "Context7",
-        description: "Fetch up-to-date library documentation and code examples. Prevents \
+            icon: "Globe",
+            install_package: npm("exa-mcp-server"),
+        },
+        McpPreset {
+            id: "context7",
+            name: "Context7",
+            description: "Fetch up-to-date library documentation and code examples. Prevents \
                       hallucinations by grounding responses in real, version-specific docs.",
-        category: "search",
-        transport: McpTransportDef::Stdio,
-        command: "npx",
-        args: &["-y", "@upstash/context7-mcp@latest"],
-        required_env: &[],
-        install_hint: "npx auto-installs. No API key required. Covers 20K+ libraries (React, \
+            category: "search",
+            transport: McpTransportDef::Stdio,
+            command: "npx",
+            args: &["-y", "@upstash/context7-mcp@latest"],
+            required_env: &[],
+            install_hint: "npx auto-installs. No API key required. Covers 20K+ libraries (React, \
                        Next.js, Python, Rust crates, …).",
-        icon: "BookOpen",
-        install_package: npm("@upstash/context7-mcp@latest"),
-    },
-    // ── Document processing ────────────────────────────────────────────
-    McpPreset {
-        id: "docling",
-        name: "Docling",
-        description: "Advanced document understanding: OCR for image-based PDFs, layout \
+            icon: "BookOpen",
+            install_package: npm("@upstash/context7-mcp@latest"),
+        },
+        // ── Document processing ────────────────────────────────────────────
+        McpPreset {
+            id: "docling",
+            name: "Docling",
+            description: "Advanced document understanding: OCR for image-based PDFs, layout \
                       analysis, table extraction, and legacy Office formats (.doc/.ppt/.xls). \
                       Fills the doc_reader gaps.",
-        category: "document",
-        transport: McpTransportDef::Stdio,
-        command: "uvx",
-        args: &[
-            "--from",
-            "docling-mcp",
-            "docling-mcp-server",
-            "--transport",
-            "stdio",
-        ],
-        required_env: &[],
-        install_hint: "Requires uv (install: `pip install uv`, see https://docs.astral.sh/uv/). \
+            category: "document",
+            transport: McpTransportDef::Stdio,
+            command: "uvx",
+            args: &[
+                "--from",
+                "docling-mcp",
+                "docling-mcp-server",
+                "--transport",
+                "stdio",
+            ],
+            required_env: &[],
+            install_hint: "Requires uv (install: `pip install uv`, see https://docs.astral.sh/uv/). \
                        First run downloads ML models (~500MB). No API key — fully local.",
-        icon: "FileText",
-        install_package: McpPackageSpec {
-            kind: PackageKind::Pypi,
-            spec: "docling-mcp".to_string(),
-            runner: Some(PypiRunner::Uvx),
-            // The console script is NOT the package name, and the default
-            // transport is streamable-http, so stdio must be requested.
-            entry_point: Some("docling-mcp-server".to_string()),
-            spawn_args: vec!["--transport".to_string(), "stdio".to_string()],
-            http_probe_ports: vec![8000],
-            exec_override: None,
-            install_script: None,
+            icon: "FileText",
+            install_package: McpPackageSpec {
+                kind: PackageKind::Pypi,
+                spec: "docling-mcp".to_string(),
+                runner: Some(PypiRunner::Uvx),
+                // The console script is NOT the package name, and the default
+                // transport is streamable-http, so stdio must be requested.
+                entry_point: Some("docling-mcp-server".to_string()),
+                spawn_args: vec!["--transport".to_string(), "stdio".to_string()],
+                http_probe_ports: vec![8000],
+                exec_override: None,
+                install_script: None,
+            },
         },
-    },
-    // ── Knowledge & collaboration ──────────────────────────────────────
-    McpPreset {
-        id: "notion",
-        name: "Notion",
-        description: "Read, write and search Notion pages and databases: knowledge bases, \
+        // ── Knowledge & collaboration ──────────────────────────────────────
+        McpPreset {
+            id: "notion",
+            name: "Notion",
+            description: "Read, write and search Notion pages and databases: knowledge bases, \
                       docs, structured data.",
-        category: "knowledge",
-        transport: McpTransportDef::Stdio,
-        command: "npx",
-        args: &["-y", "@notionhq/notion-mcp-server"],
-        required_env: &["NOTION_API_KEY"],
-        install_hint: "Create an integration at https://www.notion.so/my-integrations — then \
+            category: "knowledge",
+            transport: McpTransportDef::Stdio,
+            command: "npx",
+            args: &["-y", "@notionhq/notion-mcp-server"],
+            required_env: &["NOTION_API_KEY"],
+            install_hint: "Create an integration at https://www.notion.so/my-integrations — then \
                        share the target pages with that integration.",
-        icon: "FileText",
-        install_package: npm("@notionhq/notion-mcp-server"),
-    },
-    // ── Design ─────────────────────────────────────────────────────────
-    McpPreset {
-        id: "figma",
-        name: "Figma",
-        description: "Read Figma designs — layouts, styles, components and assets — so an \
+            icon: "FileText",
+            install_package: npm("@notionhq/notion-mcp-server"),
+        },
+        // ── Design ─────────────────────────────────────────────────────────
+        McpPreset {
+            id: "figma",
+            name: "Figma",
+            description: "Read Figma designs — layouts, styles, components and assets — so an \
                       agent can understand a UI design and generate matching code.",
-        category: "design",
-        transport: McpTransportDef::Stdio,
-        command: "npx",
-        args: &[
-            "-y",
-            "figma-developer-mcp",
-            "--figma-api-key=$FIGMA_API_KEY",
-            "--stdio",
-        ],
-        required_env: &["FIGMA_API_KEY"],
-        install_hint: "Generate a personal access token at \
+            category: "design",
+            transport: McpTransportDef::Stdio,
+            command: "npx",
+            args: &[
+                "-y",
+                "figma-developer-mcp",
+                "--figma-api-key=$FIGMA_API_KEY",
+                "--stdio",
+            ],
+            required_env: &["FIGMA_API_KEY"],
+            install_hint: "Generate a personal access token at \
                        https://www.figma.com/developers/api#access-tokens — then share the Figma \
                        files with the token owner.",
-        icon: "PenTool",
-        install_package: McpPackageSpec {
-            spawn_args: vec![
-                "--figma-api-key=$FIGMA_API_KEY".to_string(),
-                "--stdio".to_string(),
-            ],
-            ..npm("figma-developer-mcp")
+            icon: "PenTool",
+            install_package: McpPackageSpec {
+                spawn_args: vec![
+                    "--figma-api-key=$FIGMA_API_KEY".to_string(),
+                    "--stdio".to_string(),
+                ],
+                ..npm("figma-developer-mcp")
+            },
         },
-    },
     ]
 }
 
@@ -432,18 +437,29 @@ mod tests {
 
     #[test]
     fn required_env_mirrors_into_required_secrets() {
-        let entry = preset("brave-search").unwrap().to_catalog_entry("preset:brave-search");
+        let entry = preset("brave-search")
+            .unwrap()
+            .to_catalog_entry("preset:brave-search");
         assert_eq!(entry.required_secrets, vec!["BRAVE_API_KEY".to_string()]);
-        assert_eq!(entry.env.len(), 0, "a secret is never pre-filled by the registry");
+        assert_eq!(
+            entry.env.len(),
+            0,
+            "a secret is never pre-filled by the registry"
+        );
         assert_eq!(entry.origin.as_deref(), Some("preset:brave-search"));
     }
 
     #[test]
     fn catalog_entry_carries_the_install_spec() {
-        let entry = preset("docling").unwrap().to_catalog_entry("preset:docling");
+        let entry = preset("docling")
+            .unwrap()
+            .to_catalog_entry("preset:docling");
         let install = entry.install.expect("install spec");
         assert_eq!(install.package.kind, PackageKind::Pypi);
-        assert_eq!(install.package.entry_point.as_deref(), Some("docling-mcp-server"));
+        assert_eq!(
+            install.package.entry_point.as_deref(),
+            Some("docling-mcp-server")
+        );
         assert_eq!(install.state, InstallState::Unknown);
     }
 
