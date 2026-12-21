@@ -209,6 +209,32 @@ describe("VisualAppPreview", () => {
         const last = h.frames[h.frames.length - 1];
         expect(last.openFile).toBe(handed);
     });
+
+    it("keeps AppFrame mounted across an fs-watch blob reload and applies new bytes", async () => {
+        // MCP autosave → previewSeq bump → blob cache miss. Unmounting AppFrame
+        // cold-boots the wasm package; skipping the new bytes leaves the canvas
+        // stale. Keep the frame, feed the new document.
+        const { rerender, queryByTestId } = render(<VisualAppPreview file={file()} />);
+        await waitFor(() => expect(queryByTestId("visual-app-frame")).toBeTruthy());
+        const handed = h.frames[h.frames.length - 1].openFile;
+
+        h.blob.loading = true;
+        h.blob.blob = null;
+        rerender(<VisualAppPreview file={{ ...file(), previewSeq: 1 }} />);
+        expect(queryByTestId("visual-app-frame")).toBeTruthy();
+        expect(h.frames[h.frames.length - 1].openFile).toBe(handed);
+
+        h.blob.loading = false;
+        h.blob.blob = new Blob([new Uint8Array([9, 9, 9])]);
+        rerender(<VisualAppPreview file={{ ...file(), previewSeq: 1 }} />);
+        await waitFor(() =>
+            expect(Array.from(h.frames[h.frames.length - 1].openFile!.getBytes())).toEqual([
+                9, 9, 9,
+            ]),
+        );
+        expect(queryByTestId("visual-app-frame")).toBeTruthy();
+        expect(h.frames[h.frames.length - 1].openFile).not.toBe(handed);
+    });
     it("saves a workspace file's Save into 我的文档, never into the agent workspace", async () => {
         const noted = vi.spyOn(useFileEditorStore.getState(), "noteHostedAppSave");
         const opened = vi

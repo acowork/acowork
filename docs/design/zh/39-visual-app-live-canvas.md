@@ -234,7 +234,7 @@ Gateway：为 live 增加反代（WS 升级），**按 `app_id` 通用**，不�
 
 | 阶段 | 内容 |
 |---|---|
-| M1 | **VectorCraft** 打样：DocSession + LiveHub + MCP→Session；WS subscribe/snapshot；扇出 **整档**（P1）；Gateway 通用 WS 反代；Desktop 预览订阅 |
+| M1 | **VectorCraft** 打样：MCP 写后自动 save + LiveHub；**SSE** `/live` 整档扇出（P1；跨机走既有 HTTP 反代，WS 后置）；Gateway `/api/apps/{id}/live`；Desktop/bridge 订阅 |
 | M1b | **WordCraft** 同契约接入（证明文档类与绘图类同一套）；验收 §9 |
 | M2 | **DeckCraft** / **GridCraft** 同构；扇出升 **增量**（P0）按应用能力逐步开；断线重连与 revision；自动打开预览加强 |
 | M3 | **FigCraft** 及剩余 visual；可选 presence；缩略图与 live 解耦 |

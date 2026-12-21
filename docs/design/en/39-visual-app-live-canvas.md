@@ -234,7 +234,7 @@ Run the checklist for **each** wired visual app (at least VectorCraft + WordCraf
 
 | Milestone | Content |
 |---|---|
-| M1 | **VectorCraft** spike: DocSession + LiveHub + MCP→Session; WS subscribe/snapshot; **full-doc** fan-out (P1); Gateway generic WS proxy; Desktop preview subscribe |
+| M1 | **VectorCraft** spike: MCP write → autosave + LiveHub; **SSE** `/live` full-doc fan-out (P1; HTTP proxy, WS later); Gateway `/api/apps/{id}/live`; Desktop/bridge subscribe |
 | M1b | **WordCraft** on the same contract (proves docs ≡ drawing apps); §9 acceptance |
 | M2 | **DeckCraft** / **GridCraft** same shape; raise fan-out to **incremental** (P0) per app capability; reconnect + revision; stronger auto-open preview |
 | M3 | **FigCraft** and remaining visual apps; optional presence; thumb vs live policy cleanup |

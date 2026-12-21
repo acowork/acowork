@@ -3095,6 +3095,19 @@ pub(crate) fn runtime_http_client() -> &'static reqwest::Client {
     })
 }
 
+/// Long-lived stream proxy (design doc 39 `/live` SSE). No overall request
+/// timeout — the connection stays open until the client or app drops it.
+pub(crate) fn runtime_stream_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .no_proxy()
+            .build()
+            .expect("Failed to build stream HTTP client")
+    })
+}
+
 /// Gateway-internal JSON `GET` against an agent's Runtime HTTP server.
 ///
 /// Same addressing as the reverse proxy (registry endpoint lookup, local

@@ -75,6 +75,8 @@ export interface AppFrameOpenFile {
 export interface AppFrameOpenFileInput {
     name: string;
     getBytes: () => Uint8Array;
+    /** Workspace-relative path for live subscribe (design doc 39). Falls back to `name`. */
+    path?: string;
 }
 
 /** The app's Save: its bytes, plus whether the user picked the destination. */
@@ -243,7 +245,13 @@ export function AppFrame({
                 setNotice(`The app did not take ${payload?.name ?? "the document"}. Reopen it to try again.`);
                 return;
             }
-            post({ type: "openFile", name: payload.name, bytes: payload.getBytes(), id });
+            post({
+                type: "openFile",
+                name: payload.name,
+                path: payload.path ?? payload.name,
+                bytes: payload.getBytes(),
+                id,
+            });
             armDelivery(id, tries + 1);
         }, DELIVERY_RETRY_MS);
         deliveryRef.current = { id, timer };
@@ -260,8 +268,19 @@ export function AppFrame({
         if (deliveryRef.current) return; // one document in flight at a time
         const id = ++deliverySeq.current;
         deliveryRef.current = { id, timer: null };
-        post({ type: "openFile", name: payload.name, bytes: payload.getBytes(), id });
-        setDocInFlight(true);
+        post({
+            type: "openFile",
+            name: payload.name,
+            path: payload.path ?? payload.name,
+            bytes: payload.getBytes(),
+            id,
+        });
+        // Cover the iframe only for the first hand-off. Follow-up openFile
+        // (MCP autosave / disk echo) refreshes the canvas in place — hiding
+        // behind "Opening …" again looks like a full app reload.
+        if (!ackedRef.current) {
+            setDocInFlight(true);
+        }
         // A v1 package answers nothing: one hand-over and no verdict.
         if (bridgeRef.current >= 2) armDelivery(id, 0);
     };

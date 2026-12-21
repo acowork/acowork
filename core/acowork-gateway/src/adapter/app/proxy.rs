@@ -7,6 +7,7 @@
 //! |---|---|---|
 //! | `/api/apps/{id}/ui/*` | `/ui/*` (app's own bundle) | public static bytes |
 //! | `/api/apps/{id}/fonts/*` | `/fonts/*` (machine fonts it serves) | public static bytes |
+//! | `/api/apps/{id}/live` | `/live` (SSE doc snapshots, design doc 39) | public (path-scoped) |
 //! | `/api/apps/{id}/api/*` | `/*` (app's own REST) | app session ticket |
 //! | `/api/apps/{id}/session` | — | one-time ticket → cookie exchange |
 //!
@@ -41,11 +42,29 @@ use crate::http::workspace_preview::now_unix;
 
 /// ADR-127: the `ui` channel is cacheable static bytes. Brotli is applied by
 /// `CompressionLayer` from `Accept-Encoding` (streaming — never re-buffers).
+///
+/// `/live` (design doc 39 SSE) is registered **without** compression: brotli
+/// would buffer the event stream and destroy near-real-time fan-out.
 pub fn app_proxy_routes() -> Router<AppState> {
-    Router::new()
+    let compressed = Router::new()
         .route("/api/apps/{id}/{*rest}", any(app_proxy_handler))
         // Feature `compression-br` only — brotli alone, no gzip/deflate.
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new());
+    Router::new()
+        .route("/api/apps/{id}/live", any(app_live_proxy_handler))
+        .merge(compressed)
+}
+
+/// Exact `/live` path — Path only captures `{id}` (no `{*rest}`).
+async fn app_live_proxy_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    method: Method,
+    body: Bytes,
+) -> Response {
+    proxy_app_request(state, id, "live".into(), query, headers, method, body).await
 }
 
 /// Headers a client must never be allowed to assert into an app process.
@@ -66,6 +85,18 @@ async fn app_proxy_handler(
     State(state): State<AppState>,
     Path((id, rest)): Path<(String, String)>,
     RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    method: Method,
+    body: Bytes,
+) -> Response {
+    proxy_app_request(state, id, rest, query, headers, method, body).await
+}
+
+async fn proxy_app_request(
+    state: AppState,
+    id: String,
+    rest: String,
+    query: Option<String>,
     headers: HeaderMap,
     method: Method,
     body: Bytes,
@@ -152,7 +183,13 @@ async fn app_proxy_handler(
     };
 
     let forwarded = build_forwarded_headers(&headers, &id, user_id.as_deref(), &platform_url);
-    let mut request = runtime_http_client().request(method, &target_url);
+    // SSE `/live` must not inherit the 30s Runtime client timeout.
+    let client = if rest == "live" || rest.starts_with("live/") {
+        crate::http::proxy::runtime_stream_http_client()
+    } else {
+        runtime_http_client()
+    };
+    let mut request = client.request(method, &target_url);
     for (name, value) in forwarded.iter() {
         request = request.header(name, value);
     }
@@ -238,6 +275,12 @@ pub(crate) fn channel_for(rest: &str, declared_ui_path: &str) -> Option<(&'stati
     // The machine fonts a document names: the app reads them itself and never ships them in
     // a package (the licence forbids it). Same public treatment as its bundle, no user data.
     if rest == "fonts" || rest.starts_with("fonts/") {
+        return Some(("ui", rest.to_string()));
+    }
+    // Design doc 39: live document snapshots (SSE). Public like `/ui` for M1 so
+    // EventSource from the iframe can connect without custom headers; the app
+    // scopes by workspace-relative `path` query. Ticket auth is a follow-up.
+    if rest == "live" || rest.starts_with("live/") {
         return Some(("ui", rest.to_string()));
     }
     rest.strip_prefix("api/")
@@ -414,6 +457,16 @@ mod tests {
             normalize_ui_path("ui/index.html", "/panel/"),
             "/panel/index.html"
         );
+    }
+
+    #[test]
+    fn live_channel_is_public_like_ui() {
+        let (ch, up) = channel_for("live", "/ui/").expect("live");
+        assert_eq!(ch, "ui");
+        assert_eq!(up, "live");
+        let (ch2, up2) = channel_for("live/", "/ui/").expect("live/");
+        assert_eq!(ch2, "ui");
+        assert_eq!(up2, "live/");
     }
 
     #[test]
