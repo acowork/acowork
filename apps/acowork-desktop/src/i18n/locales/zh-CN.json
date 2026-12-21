@@ -277,6 +277,8 @@
   },
   "chatView": {
     "empty": "该聊天暂无消息",
+    "shortcutSearchHint": "搜索 Bot · 群组 · 项目 · 文档 · 工作流",
+    "shortcutCreateHint": "创建 Bot · 项目 · 文档 · 工作流",
     "routerFallback": "已自动分配任务",
     "deliveryFailed": "消息未能送达 {{name}}，请重试或 @ 该 Bot",
     "deliveryFailedNoTarget": "消息未能送达，请重试或 @ 该 Bot",

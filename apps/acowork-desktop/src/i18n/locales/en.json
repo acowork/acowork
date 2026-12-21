@@ -182,6 +182,8 @@
   },
   "chatView": {
     "empty": "No messages yet",
+    "shortcutSearchHint": "Search bots · groups · projects · docs · workflows",
+    "shortcutCreateHint": "Create bots · projects · docs · workflows",
     "routerFallback": "Assigned automatically",
     "deliveryFailed": "The message didn't reach {{name}} — retry, or @ the bot",
     "deliveryFailedNoTarget": "The message wasn't delivered — retry, or @ the bot",
