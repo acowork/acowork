@@ -441,6 +441,15 @@ pub struct ManifestDraft {
     pub author: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    /// Packaged avatar image path inside the `.bot` (`"assets/avatar.png"`).
+    /// Mutually exclusive with `builtin_avatar` on the read side — see
+    /// [`AgentManifest::avatar`]'s precedence note.
+    #[serde(default)]
+    pub avatar: Option<String>,
+    /// Bundled builtin icon id (`"icon-05"`), used at first install when the
+    /// package ships no `avatar` image.
+    #[serde(default)]
+    pub builtin_avatar: Option<String>,
     /// Search/attribute tags (ADR-104).
     #[serde(default)]
     pub labels: Vec<String>,
@@ -541,8 +550,18 @@ impl ManifestDraft {
             version,
             name,
             role: self.role.clone().filter(|s| !s.trim().is_empty()),
-            avatar: None,
-            builtin_avatar: None,
+            avatar: self
+                .avatar
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            builtin_avatar: self
+                .builtin_avatar
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             description,
             author,
             runtime_version: DEFAULT_DRAFT_RUNTIME_VERSION.to_string(),
@@ -1494,6 +1513,27 @@ mod tests {
         assert_eq!(m.config, ManifestConfigDefaults::default());
         assert!(m.tools.is_empty());
         assert!(m.capabilities.is_empty());
+    }
+
+    #[test]
+    fn draft_build_carries_the_avatar_fields() {
+        let mut d = draft();
+        // Blank is "not declared", not an empty path in the manifest.
+        d.builtin_avatar = Some("  ".to_string());
+        let m = d.build(&[]).expect("blank avatar builds");
+        assert!(m.builtin_avatar.is_none());
+        assert!(m.avatar.is_none());
+
+        let mut d = draft();
+        d.builtin_avatar = Some("icon-07".to_string());
+        assert_eq!(d.build(&[]).unwrap().builtin_avatar.as_deref(), Some("icon-07"));
+
+        let mut d = draft();
+        d.avatar = Some("assets/avatar.png".to_string());
+        assert_eq!(
+            d.build(&[]).unwrap().avatar.as_deref(),
+            Some("assets/avatar.png")
+        );
     }
 
     #[test]

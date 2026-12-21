@@ -272,6 +272,27 @@ describe("toCreateAgentDraft", () => {
     expect(draft.mcp_servers).toEqual([]);
     expect(draft.labels).toEqual([]);
   });
+
+  it("sends one avatar axis only — a picked image outranks a builtin icon", () => {
+    const builtin = toCreateAgentDraft(state({ builtinAvatar: "icon-07" }));
+    expect(builtin.builtin_avatar).toBe("icon-07");
+    expect(builtin.avatar_file_path).toBeUndefined();
+
+    const image = toCreateAgentDraft(
+      state({ builtinAvatar: "icon-07", avatarFile: "C:\\pics\\me.png" }),
+    );
+    expect(image.avatar_file_path).toBe("C:\\pics\\me.png");
+    expect(image.builtin_avatar).toBeUndefined();
+
+    const none = toCreateAgentDraft(state());
+    expect(none.builtin_avatar).toBeUndefined();
+    expect(none.avatar_file_path).toBeUndefined();
+  });
+
+  it("omits a blank prompt so Rust writes its own default", () => {
+    expect(toCreateAgentDraft(state({ systemPrompt: "  " })).system_prompt).toBeUndefined();
+    expect(toCreateAgentDraft(state({ systemPrompt: "Be brief." })).system_prompt).toBe("Be brief.");
+  });
 });
 
 describe("stepIssues — basic", () => {

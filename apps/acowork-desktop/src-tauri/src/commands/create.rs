@@ -36,6 +36,68 @@ pub async fn list_builtin_tools() -> Vec<BuiltinToolInfo> {
     acowork_core::tools::BUILTIN_TOOLS.to_vec()
 }
 
+/// The system prompt a freshly created Bot starts with.
+///
+/// One generator, two callers: the wizard prefills its Prompt step from this
+/// command, and `create_agent` falls back to it when the author left the
+/// prompt blank — so what the wizard shows is the text the package ships.
+///
+/// `description` is the raw step-1 field, possibly blank: the empty case falls
+/// back to `"{name} agent"` exactly like `ManifestDraft::build` does, which is
+/// the description `create_agent` ends up writing into the prompt.
+#[tauri::command]
+pub async fn default_system_prompt(name: String, description: Option<String>) -> String {
+    let name = name.trim();
+    let description = description
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{name} agent"));
+    system_prompt_template(name, &description)
+}
+
+fn system_prompt_template(name: &str, description: &str) -> String {
+    format!(
+        "You are {}, an AI assistant.\n\n\
+        Role: {}\n\n\
+        You can use available tools to help users complete tasks. \
+        Always be helpful, accurate, and concise.\n\n\
+        When using tools:\n\
+        - Explain what you're doing before calling a tool\n\
+        - Report the results clearly\n\
+        - Handle errors gracefully\n\n\
+        If you encounter a problem you cannot solve, \
+        explain what you've tried and suggest alternatives.\n",
+        name, description,
+    )
+}
+
+/// Package-relative path a picked avatar image lands at, or `None` when the
+/// author shipped no local image. Deterministic (`assets/avatar.<ext>` — the
+/// same convention the publish wizard uses) so the manifest reference is
+/// stable across rebuilds.
+///
+/// `preview_manifest` and `create_agent` both call this, so the previewed
+/// `avatar = "…"` line is the one that ships.
+fn packaged_avatar_path(file_path: Option<&str>) -> Result<Option<String>, String> {
+    let Some(file_path) = file_path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    if !acowork_core::avatar::has_avatar_extension(file_path) {
+        return Err(format!(
+            "Avatar image must be one of {:?}: {file_path}",
+            acowork_core::avatar::AVATAR_EXTENSIONS
+        ));
+    }
+    let ext = std::path::Path::new(file_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    Ok(Some(format!("assets/avatar.{ext}")))
+}
+
 /// One row the wizard renders for a user-supplied skill ZIP after we
 /// have parsed its `SKILL.md` frontmatter. The wizard uses this for
 /// previewing what will be installed, and `create_agent` uses it to
@@ -315,6 +377,15 @@ pub struct CreateAgentDraft {
     /// ADR-135 D11: specialist packages embedded under `subagents/<name>/`.
     #[serde(default)]
     pub subagent_packages: Vec<SubagentPackageInput>,
+    /// Prompt-step text. Blank = the generated default
+    /// (`default_system_prompt`) is written to `prompts/system.md` instead.
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    /// Absolute path of the avatar image the author picked from disk. The
+    /// bytes are copied into the package at `assets/avatar.<ext>` and
+    /// referenced from the manifest (`packaged_avatar_path`).
+    #[serde(default)]
+    pub avatar_file_path: Option<String>,
 }
 
 /// Result of `preview_manifest` — the real TOML plus the graph verdict.
@@ -358,7 +429,10 @@ pub async fn preview_manifest(draft: CreateAgentDraft) -> Result<ManifestPreview
     let parsed = parse_skill_files(&draft.skill_files)?;
     let decls: Vec<acowork_core::manifest::SkillDecl> =
         parsed.iter().map(|s| s.to_skill_decl()).collect();
-    let manifest = draft.manifest.build(&decls)?;
+    let mut manifest = draft.manifest.build(&decls)?;
+    if let Some(path) = packaged_avatar_path(draft.avatar_file_path.as_deref())? {
+        manifest.avatar = Some(path);
+    }
     let toml = manifest
         .to_toml()
         .map_err(|e| format!("Failed to serialize manifest: {e}"))?;
@@ -406,10 +480,23 @@ pub async fn create_agent(
     // runtime_version, label format, mcp declaration forms) and the ADR-104
     // capability→skill graph check, so bad input surfaces here rather than as
     // a confusing Gateway 400.
-    let manifest = manifest_draft.build(&decls)?;
+    let mut manifest = manifest_draft.build(&decls)?;
+    let avatar_path = packaged_avatar_path(draft.avatar_file_path.as_deref())?;
+    if let Some(path) = &avatar_path {
+        manifest.avatar = Some(path.clone());
+    }
     let manifest_toml = manifest
         .to_toml()
         .map_err(|e| format!("Failed to serialize manifest: {e}"))?;
+
+    // Read the avatar bytes now: a bad path must fail before the temp dir
+    // exists, not halfway through writing the package.
+    let avatar_bytes = match (&avatar_path, draft.avatar_file_path.as_deref()) {
+        (Some(_), Some(src)) => Some(
+            std::fs::read(src).map_err(|e| format!("Failed to read avatar image {src}: {e}"))?,
+        ),
+        _ => None,
+    };
 
     // Create a temp directory for the skeleton (use monotonic timestamp to avoid
     // collisions when concurrent Tauri commands run in the same process).
@@ -460,21 +547,25 @@ pub async fn create_agent(
     std::fs::write(temp_dir.join("manifest.toml"), &manifest_toml)
         .map_err(|e| format!("Failed to write manifest: {}", e))?;
 
-    // Generate default system prompt
-    let description = manifest.description.clone();
-    let system_prompt = format!(
-        "You are {}, an AI assistant.\n\n\
-        Role: {}\n\n\
-        You can use available tools to help users complete tasks. \
-        Always be helpful, accurate, and concise.\n\n\
-        When using tools:\n\
-        - Explain what you're doing before calling a tool\n\
-        - Report the results clearly\n\
-        - Handle errors gracefully\n\n\
-        If you encounter a problem you cannot solve, \
-        explain what you've tried and suggest alternatives.\n",
-        name, description,
-    );
+    // The authored avatar image, at the path the manifest points at.
+    if let (Some(path), Some(bytes)) = (&avatar_path, &avatar_bytes) {
+        let dest = temp_dir.join(path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create avatar dir: {e}"))?;
+        }
+        std::fs::write(&dest, bytes)
+            .map_err(|e| format!("Failed to write avatar image: {e}"))?;
+    }
+
+    // The author's prompt wins; a blank Prompt step means "use the default".
+    let system_prompt = draft
+        .system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| system_prompt_template(&name, &manifest.description));
 
     std::fs::write(prompts_dir.join("system.md"), &system_prompt)
         .map_err(|e| format!("Failed to write system prompt: {}", e))?;
@@ -583,6 +674,8 @@ pub async fn merge_subagents_package(
         },
         skill_files: Vec::new(),
         subagent_packages,
+        system_prompt: None,
+        avatar_file_path: None,
     };
     create_agent(state, draft, req.node_id).await
 }
