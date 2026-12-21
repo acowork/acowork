@@ -15,8 +15,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-use crate::startup::state::SharedState;
 use crate::http::auth::HttpAuth;
+use crate::startup::state::SharedState;
 use acowork_core::StructuredErrorBody;
 use acowork_core::operation::{OperationId, OperationRecord, OperationState};
 
@@ -468,7 +468,7 @@ pub fn build_router(state: AppState) -> Router {
         // Not-ready → 503 + `Retry-After`, same contract as `/api/pm`/`/api/doc`.
         .merge(crate::http::user_proxy::user_proxy_routes())
         .merge(crate::http::embedding_api::embedding_routes())
-        .merge(crate::service::embedding_providers::embedding_providers_routes())
+        .merge(crate::http::embedding_providers::embedding_providers_routes())
         .merge(crate::http::fs_browse::fs_routes())
         .merge(crate::http::global_resources_api::global_resources_routes())
         .merge(crate::http::proxy::proxy_routes())
@@ -1045,9 +1045,10 @@ impl ApiError {
 mod tests {
     #[test]
     fn redact_access_token_only_touches_that_param() {
-        let uri: axum::http::Uri = "/api/nodes/n-1/lsp/lsp/rust?workspace_root=%2Ftmp&access_token=SECRET"
-            .parse()
-            .unwrap();
+        let uri: axum::http::Uri =
+            "/api/nodes/n-1/lsp/lsp/rust?workspace_root=%2Ftmp&access_token=SECRET"
+                .parse()
+                .unwrap();
         let red = super::redact_access_token(uri).to_string();
         assert_eq!(
             red,
@@ -1055,12 +1056,15 @@ mod tests {
         );
         // No token -> untouched; other params keep their order/value.
         let plain: axum::http::Uri = "/api/nodes?x=1".parse().unwrap();
-        assert_eq!(super::redact_access_token(plain).to_string(), "/api/nodes?x=1");
+        assert_eq!(
+            super::redact_access_token(plain).to_string(),
+            "/api/nodes?x=1"
+        );
     }
 
     use super::*;
-    use axum::body::Body;
     use crate::startup::state::GatewayState;
+    use axum::body::Body;
     use tokio::sync::RwLock;
     use tower::ServiceExt;
 
@@ -1426,4 +1430,3 @@ mod tests {
         assert!(structured_err.structured.is_some());
     }
 }
-

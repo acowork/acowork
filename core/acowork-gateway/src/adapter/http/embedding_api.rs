@@ -19,7 +19,6 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 
 use crate::http::routes::AppState;
-use crate::service::embedding_providers as selection;
 use crate::service::lifecycle::embed;
 
 // ── Response types ─────────────────────────────────────────────────────
@@ -688,7 +687,7 @@ pub async fn select_model(
                 // Picking a local model is an embedding-selection change like
                 // any other: end it at the same choke point every other write
                 // path uses.
-                selection::republish_embedding_resources(&state).await;
+                crate::http::embedding_providers::push_embedding_selection(&state).await;
 
                 tracing::info!(
                     model_id = %model_id,
@@ -726,7 +725,7 @@ pub async fn select_model(
                 "Embedding model switched (same dimension)"
             );
 
-            selection::republish_embedding_resources(&state).await;
+            crate::http::embedding_providers::push_embedding_selection(&state).await;
 
             Json(EmbeddingModelActionResponse {
                 model_id,

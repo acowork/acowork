@@ -23,15 +23,12 @@
 - **为何搁置**：无产品收益；拆线成本高
 - **触发**：plane/dispatch **本身**要改接线时再顺手拆
 
-### G-018 — embedding 选择记录改由网关仲裁，common 新吃 `crate::lifecycle::embed`
-
-- **现状**：`middleware/common/embedding_providers.rs` 的 `republish_embedding_resources`（embedding 选择 6 条写路径的唯一收口）在云端生效时调 `crate::lifecycle::embed::unload_embed_model` 释放本地 ONNX session。红线放行（`crate::lifecycle` 属过渡根别名），但 direction 上是 common → domain。
-- **为何搁置**：真正的修法是把这 6 个写路径 handler 从 `middleware/common` 迁到 `adapter/http`（它们本来就该在 adapter），再把 sidecar 释放放到 adapter service 边界；那是一整块搬迁，和「embedding 谁生效」这个修复不是一件事。
-- **触发**：`adapter/http/embedding_api.rs` 与 `embedding_providers.rs` 的 provider 路由合并迁移时一起做。
-
----
-
 ## 已消化
+
+### G-018 — embedding provider 的 HTTP 面迁出 common
+
+- `/api/embedding-providers/*` 的 views 与 6 条写路径 handler 从 `middleware/common/embedding_providers.rs` 迁到 `adapter/http/embedding_providers.rs`；common 只留 catalog / 选择记录 / 仲裁器。
+- 云端生效后释放本地 ONNX session 的动作（`release_local_embed_model_if_cloud` + `unload_embed_model`）随 handler 上移到 adapter，common 不再吃 `crate::lifecycle::embed`。
 
 ### G-001 — Intent / Lifecycle / Probe 抽 trait
 
