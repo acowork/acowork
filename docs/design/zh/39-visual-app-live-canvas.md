@@ -169,11 +169,9 @@ Live **不得**要求 Desktop 直连 Gateway 机上的 app 端口。
 
 | 应用 | 建议顺序 | 说明 |
 |---|---|---|
-| **VectorCraft**（`vectorcraft-acowork`） | M1 打样 | DocSession + LiveHub + MCP→Session + Desktop 订阅；扇出可先整档 |
-| **WordCraft** | M1 后紧跟或并行 | Agent 改 docx 时，已开预览的 Desktop **几乎实时**跟上；验证「文档类」与「绘图类」同契约 |
-| **DeckCraft** / **GridCraft** | 同构复制 | 幻灯片 / 表格；验收与 WordCraft 同形 |
-| **FigCraft** | 同构 | 设计稿；可与 VectorCraft 共用模式库 |
-| PdfCraft / LightCraft 等 | 跟进 | 仍按 `extensions` 认领 path |
+| **VectorCraft**（`vectorcraft-acowork`） | M1 打样（已落地） | MCP 写后 autosave + LiveHub SSE；Desktop 订阅；扇出先整档 |
+| **WordCraft** / **DeckCraft** / **GridCraft** / **PdfCraft** / **FigCraft** | 同构已落地，待逐个打包验收 | 与 VectorCraft 同一套 `/live` + bridge；扩展名与 save 工具名按应用区分 |
+| LightCraft 等 | 跟进 | 仍按 `extensions` 认领 path |
 
 ### 6.1 改哪里（落地边界）
 

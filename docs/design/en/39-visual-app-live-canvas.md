@@ -169,11 +169,9 @@ The contract is the **same** for every `ui.canvas.kind = visual` app that uses w
 
 | App | Suggested order | Notes |
 |---|---|---|
-| **VectorCraft** (`vectorcraft-acowork`) | M1 spike | DocSession + LiveHub + MCP→Session + Desktop subscribe; full-doc fan-out OK at first |
-| **WordCraft** | Right after M1 or in parallel | When the Agent edits docx, open Desktop previews follow **nearly in real time**; proves docs share the drawing-app contract |
-| **DeckCraft** / **GridCraft** | Same shape | Slides / sheets; acceptance mirrors WordCraft |
-| **FigCraft** | Same shape | Design files; may share a pattern library with VectorCraft |
-| PdfCraft / LightCraft, … | Follow | Still keyed by `extensions` |
+| **VectorCraft** (`vectorcraft-acowork`) | M1 spike (landed) | MCP write → autosave + LiveHub SSE; Desktop subscribe; full-doc fan-out first |
+| **WordCraft** / **DeckCraft** / **GridCraft** / **PdfCraft** / **FigCraft** | Same shape landed; pack & accept per app | Same `/live` + bridge as VectorCraft; extensions and save tool names differ per app |
+| LightCraft / … | Follow | Still keyed by `extensions` |
 
 ### 6.1 Where the code lands
 
