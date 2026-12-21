@@ -851,6 +851,7 @@ mod tests {
                 active_names: Some(vec!["custom".into(), "preset".into()]),
                 recommended: vec![],
                 dismissed: vec![],
+                auto_activated: Vec::new(),
             };
             agent_config::save_agent_mcp_config(&work_dir, &cfg).unwrap();
         };

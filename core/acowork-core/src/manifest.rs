@@ -234,6 +234,24 @@ pub struct McpServerDecl {
     /// "required", and a missing secret is named on the card.
     #[serde(default)]
     pub required: bool,
+    /// Activate this server for the agent as soon as it exists in the
+    /// agent's catalog, instead of waiting for the user to tick the
+    /// recommendation card.
+    ///
+    /// Legal on the `hosted` form only: the Gateway-hosted servers are the
+    /// platform's own (and the hosted app MCPs published by the app
+    /// registry, ADR-116), so the platform knows exactly what is being
+    /// switched on. A preset or inline remote server carries third-party
+    /// executables or endpoints — those stay behind the user's activation
+    /// choice (ADR-090 D5 is untouched for them).
+    ///
+    /// The activation is one-shot and reversible: the Runtime records it
+    /// in `agent_mcp.json`'s `auto_activated` list, so a user who later
+    /// unticks the server is never silently re-enabled by a catalog push.
+    /// While the owning app is not installed the server is absent from the
+    /// catalog and the row simply remains a recommendation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_activate: bool,
     /// Author's reason, shown verbatim in the Tools panel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
@@ -280,6 +298,13 @@ impl McpServerDecl {
                         "mcp_servers `{label}`: `preset` cannot be combined with `hosted` / inline fields"
                     ));
                 }
+                if self.auto_activate {
+                    return Err(format!(
+                        "mcp_servers `{label}`: `auto_activate` is only legal on the `hosted` form \
+                         — a preset ships third-party executables and must stay behind the user's \
+                         activation choice"
+                    ));
+                }
             }
             McpSourceKind::Hosted => {
                 if self.url.is_some() || self.transport.is_some() {
@@ -292,6 +317,12 @@ impl McpServerDecl {
                 if self.preset.is_some() || self.hosted.is_some() {
                     return Err(format!(
                         "mcp_servers `{label}`: inline form cannot be combined with `preset` / `hosted`"
+                    ));
+                }
+                if self.auto_activate {
+                    return Err(format!(
+                        "mcp_servers `{label}`: `auto_activate` is only legal on the `hosted` form \
+                         — an inline remote endpoint must stay behind the user's activation choice"
                     ));
                 }
                 match self.transport {

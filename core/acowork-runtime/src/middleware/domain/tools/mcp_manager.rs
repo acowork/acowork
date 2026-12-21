@@ -497,6 +497,7 @@ mod filter_tests {
             active_names: None,
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         crate::middleware::domain::agent::config::save_agent_mcp_config(dir.path(), &cfg).expect("save catalog");
         dir

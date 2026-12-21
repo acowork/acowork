@@ -6436,6 +6436,7 @@ name"] {
                 ..Default::default()
             }],
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         crate::middleware::domain::agent::config::save_agent_mcp_config(std::path::Path::new(&temp_dir), &initial_mcp)
             .unwrap();
