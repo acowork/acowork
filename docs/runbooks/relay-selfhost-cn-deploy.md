@@ -4,6 +4,8 @@
 > 依据：[设计文档 24](../design/zh/24-cloud-relay-remote-access.md)（SNI 路由与中继职责边界）、
 > [ADR-088](../adr/zh/ADR-088-cloud-hub-application-layer-remote-access.md)（Relay 定位为自托管 BYO 档，协议冻结在 `proto=1`）。
 > 姊妹篇：[relay-ecs-cloudflare-deploy.md](./relay-ecs-cloudflare-deploy.md)（Cloudflare 注册 + 泛解析路径）。
+> **域名 DNS 托管在 ESA（NS 为 `*.ns.atrustdns.com`）时，§2 与 §5 不适用** —— 改用
+> [relay-esa-dns-deploy.md](./relay-esa-dns-deploy.md)（ESA 记录 + ESA DNS API 签发 + 定时续期）。
 >
 > **本文按顺序执行，每步自带验证命令。验证不通过就别往下走** —— 后面的步骤都建立在前一步已通过的前提上。
 
@@ -94,7 +96,7 @@
 | Type | Name | Content | 说明 |
 |------|------|---------|------|
 | `A` | `relay` | `<ECS 公网 IP>` | 控制面 |
-| `A` | `*` | `<ECS 公网 IP>` | **泛解析**，覆盖所有 `<gw-id>.relay.<域名>` |
+| `A` | `*.relay` | `<ECS 公网 IP>` | **泛解析**，覆盖所有 `<gw-id>.relay.<域名>`（`*.` 只盖一层，所以是 `*.relay` 不是 `*`） |
 
 > ⚠️ **若 DNS 托管在 Cloudflare：两条记录都必须是「仅 DNS / 灰云」。** 橙云代理会在 Cloudflare 边缘终结 TLS，只回明文 HTTP，而中继靠 **TLS SNI** 判断是控制面还是设备隧道 —— SNI 到不了源站就无法路由。（与姊妹篇同一条约束）
 
@@ -161,9 +163,9 @@ curl https://get.acme.sh | sh -s email=<你的邮箱>
 export Ali_Key="<AccessKeyId>"
 export Ali_Secret="<AccessKeySecret>"
 
-# 签发（DNS-01）
+# 签发（DNS-01）—— 两个 -d 都要，且第二个是 *.<relay 那级域名>
 ~/.acme.sh/acme.sh --issue --dns dns_ali \
-  -d relay.<你的域名> -d '*.<你的域名>'
+  -d relay.<你的域名> -d '*.relay.<你的域名>'
 ```
 
 ### 路线 B：DNS 仍在 Cloudflare
@@ -173,7 +175,7 @@ export Ali_Secret="<AccessKeySecret>"
 ```bash
 sudo certbot certonly --dns-cloudflare \
   --dns-cloudflare-credentials /etc/letsencrypt/api-credentials/cloudflare.ini \
-  -d relay.<你的域名> -d '*.<你的域名>'
+  -d relay.<你的域名> -d '*.relay.<你的域名>'
 ```
 
 > 注意：**备案看的是注册商和 TLD，不是 DNS 托管地**。注册商合规的域名，DNS 放在 Cloudflare 也可以（Cloudflare 必须灰云，见 §2）。
@@ -201,7 +203,7 @@ sudo ls -l /etc/letsencrypt/live/$DOMAIN/
 
 echo | openssl x509 -in /etc/letsencrypt/live/$DOMAIN/fullchain.pem -noout -text \
   | grep -A1 "Alternative Name"
-# 期望：DNS:relay.<你的域名>, DNS:*.<你的域名>   ← 两个都要有
+# 期望：DNS:relay.<你的域名>, DNS:*.relay.<你的域名>   ← 两个都要有
 ```
 
 ---
@@ -317,6 +319,19 @@ sudo grep -E 'service-domain|device-domain-suffix|tls-cert|tls-key' /etc/systemd
 
 > unit 已设置 `ProtectSystem=strict` + `ReadWritePaths=/var/lib/acowork-relay`，证书目录只读即可，无需额外放行。
 
+> ⚠️ **改 unit 前先看有没有覆盖件**：`sudo systemctl cat acowork-relay` 会列出 drop-in
+> （`/etc/systemd/system/acowork-relay.service.d/*.conf`）。只要某处写了 `ExecStart=`，生效的就是它，
+> 不是你正在 `sed` 的那份。改完必须核对**实际命令行**：
+>
+> ```bash
+> systemctl show acowork-relay -p ExecStart --value
+> sudo ss -tlnp | grep :443      # --listen 必须是 0.0.0.0:443
+> ```
+>
+> Desktop 的中继地址是隐式 443，监听落在别的端口（自建的旧配置里有 51820 的）等于服务没起，
+> 症状是 `curl https://relay.<域名>/health` 直接 `Connection refused`（不是 502），
+> 而 `systemctl is-active` 仍是 `active`。
+
 **启动**：
 
 ```bash
@@ -341,6 +356,95 @@ sudo journalctl -u acowork-relay -n 50 --no-pager
 | `tls_cert and tls_key must be provided together` | unit 里只替换了一个路径 → 检查 §8 的 `grep` 输出 |
 | `depends on a target or service not named` | `/var/lib/acowork-relay` 不存在或属主不对 → 重跑 `install -d` |
 
+### 8.1 收紧接入：只允许预登记的 gw_id（自建自用强烈建议）
+
+中继的**隧道握手不看 token**：它只认 Ed25519 设备签名，且默认 TOFU（首次连接即自动登记，
+[tunnel.rs:250](../../core/acowork-relay/src/tunnel.rs#L250)）。域名一旦被扫到，任何人都能先占一条隧道
+（之后仍过不了 Gateway 的账号登录，但配额与带宽是你的）。两个参数把它收紧：
+
+| 参数 | 作用 |
+|---|---|
+| `--require-registration` | 拒绝未预登记的 gw_id，日志 `unknown device <id> (TOFU disabled on this relay)` |
+| `--admin-token ${ACOWORK_RELAY_ADMIN_TOKEN}` | 打开管理 API；不给 token 时 `/api/admin/*` 整个不存在（[entry.rs:445](../../core/acowork-relay/src/entry.rs#L445)） |
+
+token 是**你自己 `openssl rand -hex 32` 生成的随机串**，全局一个（不是每个 gw-id 一个，
+[entry.rs:444](../../core/acowork-relay/src/entry.rs#L444) 只做一次 bearer 比较）；它只管管理 API，不参与隧道握手。
+
+```bash
+sudo sh -c 'printf "ACOWORK_RELAY_ADMIN_TOKEN=%s\n" "$(openssl rand -hex 32)" > /etc/acowork-relay/env'
+sudo chmod 600 /etc/acowork-relay/env
+# unit 里的 EnvironmentFile=-/etc/acowork-relay/env 已就位，${} 由 systemd 展开成单个参数
+sudo sed -i 's#^\(  --data-dir /var/lib/acowork-relay\)$#\1 \\\n  --admin-token ${ACOWORK_RELAY_ADMIN_TOKEN}#' \
+  /etc/systemd/system/acowork-relay.service
+sudo sed -n '/ExecStart/,/^$/p' /etc/systemd/system/acowork-relay.service   # 核对参数挂对了
+sudo systemctl daemon-reload && sudo systemctl restart acowork-relay
+```
+
+> token 会出现在进程命令行里（`/proc/<pid>/cmdline` 可读）；本机只有你一个运维账号时可接受。
+
+**顺序不能颠倒**：先让设备在库里有记录，再加 `--require-registration`，否则自己也被拒。
+
+```bash
+# 1) 设备库是 <data-dir>/devices.json —— TOFU 登记后才存在（[device_store.rs:62](../../core/acowork-relay/src/device_store.rs#L62)）
+#    ls 该目录要 sudo：目录是 0750 acowork-relay，普通用户展开 glob 会报 No such file
+sudo cat /var/lib/acowork-relay/devices.json      # gw_id 应与 Gateway 的 relay_identity.json 一致
+# 2) 没有记录 / gw_id 不一致 → 先按 §9.3 让 Gateway 连一次，再回来看
+# 3) 确认有记录后再加 --require-registration，重启，重连仍 connected:true
+```
+
+管理 API 自检（都在 ECS 上、`relay.<域名>` 自签证书有效即可）：
+
+```bash
+TOKEN=$(sudo sh -c '. /etc/acowork-relay/env; echo $ACOWORK_RELAY_ADMIN_TOKEN')
+curl -s https://relay.<你的域名>/api/admin/devices -H "Authorization: Bearer $TOKEN"
+curl -s https://relay.<你的域名>/api/admin/tunnels -H "Authorization: Bearer $TOKEN"
+curl -s -X DELETE https://relay.<你的域名>/api/admin/devices/<旧gw-id> -H "Authorization: Bearer $TOKEN"
+```
+
+> `{"devices":[]}` 而 Gateway 侧 `/api/relay/status` 还是 `connected:false`，说明是 Gateway 没连上，不是 token 问题。
+> **gw_id 变了 = 不是同一条设备身份**（`relay_identity.json` 被删/重建会重新生成）；换域名不影响它，但要撤销设备库里的旧记录。
+
+### 8.2 预登记第二台 Gateway（`--require-registration` 开着的时候）
+
+收紧态下新设备连不进来，用管理 API **预登记**它的 gw_id + 公钥，relay 不用停也不用改配置。
+（另一条路是临时摘掉 `--require-registration` 让它 TOFU 一次再装回去 —— 要重启 relay，不推荐。）
+
+公钥不在 `relay_identity.json` 里（那文件只存 `seed`，base64url 无 padding），要在**那台 Gateway 上**派生：
+
+```bash
+# 在「新 Gateway」机器上执行（需要 python3 + cryptography 包）
+python3 -c '
+import json, base64
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization as s
+p = json.load(open("'"$HOME"'/.acowork/acowork-gateway/config/relay_identity.json"))
+seed = base64.urlsafe_b64decode(p["seed"] + "=" * (-len(p["seed"]) % 4))
+pub = Ed25519PrivateKey.from_private_bytes(seed).public_key() \
+        .public_bytes(s.Encoding.Raw, s.PublicFormat.Raw)
+print(p["gw_id"], base64.urlsafe_b64encode(pub).decode().rstrip("="))'
+```
+
+输出的两个值就是 `gw_id` 和 `pubkey`（公钥格式 = raw 32 字节的 base64url 无 padding，
+[proto.rs:261](../../core/acowork-core/src/relay/proto.rs#L261)）。没有 `cryptography` 包就
+`pip3 install --user cryptography`，或退回「临时摘开关让它 TOFU」。
+
+在 **ECS** 上登记并核对：
+
+```bash
+TOKEN=$(sudo sh -c '. /etc/acowork-relay/env; echo $ACOWORK_RELAY_ADMIN_TOKEN')
+curl -s -X POST https://relay.<你的域名>/api/admin/devices \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"gw_id":"<gw_id>","pubkey":"<pubkey>"}'
+# 期望：{"gw_id":"...","registered":true}
+curl -s https://relay.<你的域名>/api/admin/devices -H "Authorization: Bearer $TOKEN"
+```
+
+然后在**新 Gateway** 上把 `gateway.toml` 的 `[relay] url` 指向同一台中转、重启 Gateway，
+`/api/relay/status` 应为 `connected:true`；隧道数用 `/api/admin/tunnels` 复核（每台 Gateway 一条）。
+`relay_identity.json` 不要在两台机器之间拷贝 —— 那是同一台设备身份，两边同时连会互相踢掉。
+
+> 每台 Gateway 有自己的账号库与 `gw_id`；多台 Gateway 各自独立，账号不通用。
+
 ---
 
 ## 9. 端到端验证
@@ -354,7 +458,7 @@ curl -sS https://relay.<你的域名>/health          # 期望：ok
 ```bash
 echo | openssl s_client -connect relay.<你的域名>:443 -servername relay.<你的域名> 2>/dev/null \
   | openssl x509 -noout -text | grep -A1 "Alternative Name"
-# 期望：DNS:relay.<你的域名>, DNS:*.<你的域名>
+# 期望：DNS:relay.<你的域名>, DNS:*.relay.<你的域名>
 ```
 
 ### 9.2 设备域路由（裸 IP 做不到的那一步）
@@ -520,6 +624,27 @@ journalctl -t acowork-relay-cert --since "-5 min" --no-pager
 | **换非标端口规避备案检测** | 既是规避性质、又丢掉 443 的防火墙友好性（设计 24 §5.2 选 443 的理由）。**不推荐** |
 | **境外 ECS 自建** | 境内客户端 → 境外节点过国际出口，VPN/代理类长连接会被识别与重置；且涉及**跨境信道**合规问题。**在境内网络下不可用** |
 | **家庭宽带对外提供 relay** | 运营商协议禁止对外提供服务；无公网 IPv4（多在 CGNAT 后）；入站 80/443 常被封；上行限速 |
+
+---
+
+## 14. 换域名（旧域名 → 新域名）的清理清单
+
+按位置逐项过；每项都有一条命令确认。**先切新域名并验证通过（§9），再删旧域名**。
+
+| 位置 | 动作 / 核对 |
+|---|---|
+| ECS unit | `--service-domain`、`--device-domain-suffix`、`--tls-cert`、`--tls-key` 四处的域名（`sudo sed -i 's/<旧>/<新>/g' /etc/systemd/system/acowork-relay.service`），并按 §8 核对**实际命令行**（注意 drop-in 覆盖） |
+| systemd drop-in | `sudo systemctl cat acowork-relay` —— `*.service.d/override.conf` 里若有同名参数会覆盖主 unit |
+| 证书 | 新域名签一套放 `/etc/letsencrypt/live/relay.<新域名>/`（§5–§6）；旧域名删 `live/`、`archive/`、`renewal/*.conf`，acme.sh 签的用 `acme.sh --remove -d relay.<旧域名>` |
+| 续期 | `reload-cert.sh` 里的 `D=` 路径；cron 由 acme.sh 自己维护（`crontab -l \| grep acme`） |
+| DNS | 新域名加 `relay` + `*.relay` 两条 A；旧域名删这两条。**同一区里别的记录别动**（见下） |
+| DNS API 凭据 | 不用的 `api-credentials/*.ini`、`~/.acme.sh/account.conf` 里的旧凭据删掉并到控制台撤销 |
+| Gateway | `gateway.toml` 的 `[relay] url`；`relay_identity.json` **不要动**（gw_id 与域名无关） |
+| Desktop | 设置 → 网关 → 中继地址 `https://<gw-id>.relay.<新域名>` |
+| 数据 | `/var/lib/acowork-relay`（`devices.json`）**保留** —— 换域名不掉设备 |
+
+> ⚠️ **别删旧域名的整个区**：同一域下还有 `gallery.<域名>`（目录，[appGallery.ts:29](../../apps/acowork-desktop/src/lib/appGallery.ts#L29)）
+> 和 `hub.<域名>`（Agent Hub，[hub_client.rs:24](../../apps/acowork-desktop/src-tauri/src/hub_client.rs#L24)），客户端仍在用。
 
 ---
 

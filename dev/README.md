@@ -155,7 +155,8 @@ GitHub Release that a maintainer publishes by hand.
 
 Deployment walkthrough: [`docs/runbooks/relay-ecs-cloudflare-deploy.md`](../docs/runbooks/relay-ecs-cloudflare-deploy.md)
 (Cloudflare DNS + Aliyun ECS) · [`docs/runbooks/relay-selfhost-cn-deploy.md`](../docs/runbooks/relay-selfhost-cn-deploy.md)
-(self-host in mainland China, ICP filing). Design: [design doc 24 §3](../docs/design/zh/24-cloud-relay-remote-access.md).
+(self-host in mainland China, ICP filing) · [`docs/runbooks/relay-esa-dns-deploy.md`](../docs/runbooks/relay-esa-dns-deploy.md)
+(domain DNS hosted by Alibaba Cloud ESA — records, cert issuance and renewal). Design: [design doc 24 §3](../docs/design/zh/24-cloud-relay-remote-access.md).
 
 ## What is deliberately absent
 
