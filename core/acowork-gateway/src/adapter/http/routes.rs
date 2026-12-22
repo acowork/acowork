@@ -1036,6 +1036,18 @@ impl ApiError {
         }
     }
 
+    /// A *permanent* 409: the request collides with existing state (a
+    /// provider id already in use). Distinct from [`Self::conflict`], which
+    /// is the retry-me "resource not ready" of ADR-059 §2.3 — a caller must
+    /// not retry this one, it has to change the request.
+    pub fn taken(msg: &str) -> Self {
+        Self {
+            error: msg.to_string(),
+            code: 409,
+            structured: None,
+        }
+    }
+
     /// ADR-059 §6.3: structured conflict — HTTP 409 whose body carries
     /// a protocol-level [`StructuredErrorBody`] (e.g.
     /// `resource_version_conflict` with both version numbers).

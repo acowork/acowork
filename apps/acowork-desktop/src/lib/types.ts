@@ -569,6 +569,8 @@ export interface VaultKeyEntry {
   local?: boolean;
   /** Whether this is a user-defined custom provider (not listed in models.dev) */
   custom?: boolean;
+  /** Owning account of this row's key. Absent = 公共 (shared, admin-managed). */
+  owner_user_id?: string;
 }
 
 /**
@@ -1457,6 +1459,9 @@ export interface ProviderListEntry {
   local?: boolean;
   /** Whether this is a user-defined custom provider (not listed in models.dev) */
   custom?: boolean;
+  /** Owning account of this key. Absent = 公共 (shared, admin-managed);
+   *  present = private to that account. Drives the 公共 / 我的 split. */
+  owner_user_id?: string;
 }
 
 // ── ADR-056: Global fallback model chain (cross-provider, ordered) ────

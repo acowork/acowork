@@ -1379,6 +1379,7 @@ impl GatewayClient {
         models: Option<&[String]>,
         model_capabilities: &HashMap<String, ModelCapabilities>,
         custom: bool,
+        shared: bool,
         model_protocols: &ModelProtocolIntent,
         model_base_urls: &HashMap<String, String>,
     ) -> Result<ProviderAddResult> {
@@ -1402,6 +1403,11 @@ impl GatewayClient {
         }
         if custom {
             body["custom"] = serde_json::Value::Bool(true);
+        }
+        // Only honoured when the caller is an administrator; the Gateway
+        // rejects it with 403 for everyone else.
+        if shared {
+            body["shared"] = serde_json::Value::Bool(true);
         }
         if let Some(url) = base_url {
             body["base_url"] = serde_json::Value::String(url.to_string());
@@ -1919,6 +1925,11 @@ pub struct VaultKeyEntry {
     /// Whether this is a user-defined custom provider (not listed in models.dev)
     #[serde(default)]
     pub custom: bool,
+    /// Owning account of this key. Absent = 公共 (shared, admin-managed);
+    /// present = private to that account. Mirrors the Gateway's
+    /// `ProviderEntryResponse.owner_user_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_user_id: Option<String>,
 }
 
 /// ADR-103 D1: per-model protocol intent (`model id -> protocol`).

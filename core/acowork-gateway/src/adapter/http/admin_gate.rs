@@ -43,7 +43,11 @@ const ADMIN_WRITE_PREFIXES: &[&str] = &[
     "/api/config",              // log level, upload cap, deployment mode
     "/api/logs",                // deleting the Gateway's log files
     "/api/relay",               // relay tunnel enable / disable
-    "/api/providers",           // provider definitions and their API keys
+    // `/api/providers` is deliberately NOT here any more: its handlers own
+    // the rule per row/key — 公共 rows and keys stay administrator-only,
+    // while an ordinary account may manage the keys and custom provider
+    // rows it owns (see `provider_api::Caller`). A blanket gate here would
+    // have to reject those legal user writes.
     "/api/models",              // model catalog and per-provider model list
     "/api/embedding-models",    // download / select / delete embedding models
     "/api/embedding-providers", // embedding provider and its API key
@@ -147,8 +151,9 @@ mod tests {
         );
         assert_eq!(
             call("POST", "/api/providers/acme", user()).await,
-            StatusCode::FORBIDDEN,
-            "a provider entry carries an API key"
+            StatusCode::OK,
+            "provider writes are no longer blanket-admin: provider_api owns the \
+             per-row/per-key rule (公共 = admin, private = owner)"
         );
     }
 
@@ -180,6 +185,16 @@ mod tests {
             .unwrap();
         req.extensions_mut().insert("no-context-marker");
         assert_eq!(app().oneshot(req).await.unwrap().status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn providers_are_no_longer_gated_here() {
+        assert!(!is_admin_write(&Method::POST, "/api/providers"));
+        assert!(!is_admin_write(&Method::PUT, "/api/providers/openai"));
+        assert!(!is_admin_write(
+            &Method::DELETE,
+            "/api/providers/openai/keys/abc"
+        ));
     }
 
     #[test]

@@ -244,6 +244,12 @@ acowork/agents/{agent_id}/
 │                                     #   Purpose: Desktop subscribes for UI sync display;
 │                                     #            Desktop modifies via HTTP PUT
 │                                     #   No "Runtime pulls config from Gateway" flow exists
+├── providers                         # [Retained] Provider set in effect for this agent = public ∪ owner's private
+│                                     #   payload identical to `acowork/global/providers` (AvailableProviders)
+│                                     #   Published for every owned instance (Retained: skipping would pin the previous snapshot)
+│                                     #   Owner: Gateway
+│                                     #   Purpose: Runtime subscribes here first and falls back to the global topic,
+│                                     #            so one account's API key is never delivered to another's agent
 ├── sessions/
     ├── created                       # [Increment event] session created under agent
     │                                 #   Runtime PUBLISHes, Desktop SUBSCRIBEs

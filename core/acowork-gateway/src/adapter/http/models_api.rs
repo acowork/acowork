@@ -10,6 +10,7 @@
 use axum::{
     Json, Router,
     extract::{Path, State},
+    Extension,
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -18,6 +19,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
+use crate::http::auth_middleware::AuthContext;
 use crate::http::routes::AppState;
 
 // ── Local provider registry ───────────────────────────────────────────
@@ -1153,8 +1155,9 @@ fn resolve_provider(
 /// Returns offline provider data from the static in-memory cache, plus
 /// custom providers from resource_cache (user-defined OpenAI-compatible
 /// endpoints) so the frontend can display them in the providers list.
-async fn list_all_providers(
+pub(crate) async fn list_all_providers(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     let data = offline_providers().clone();
 
@@ -1218,13 +1221,41 @@ async fn list_all_providers(
         }
     }
 
+    // Stamp row ownership onto the catalog/local entries. A configured
+    // provider's id is in the static catalog whether or not its row is
+    // private, so without this pass a private row looks ownerless here and the
+    // Settings page files it under 公共 — and the catalog would hand another
+    // account the id of a row it may not see.
+    {
+        let gw = state.gateway_state.read().await;
+        let caller = crate::http::permission::Caller::of(&auth);
+        let list = &gw.resource_cache.provider_list;
+        result.retain_mut(|entry| {
+            let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+            match list.owner_of(id) {
+                Some(owner) if !caller.can_see(Some(owner)) => false,
+                Some(owner) => {
+                    entry["owner_user_id"] = serde_json::json!(owner);
+                    true
+                }
+                None => true,
+            }
+        });
+    }
+
     // Append custom providers from resource_cache (user-defined OpenAI-compatible
     // endpoints). These are NOT in offline_providers.json, so without this they
     // would be invisible in the provider list on the frontend.
     {
         let gw = state.gateway_state.read().await;
+        let caller = crate::http::permission::Caller::of(&auth);
         for cfg in &gw.resource_cache.provider_list.providers {
             if cfg.custom {
+                // Per-user privacy: a custom row belongs to whoever defined it;
+                // anyone else only sees the public ones.
+                if !caller.can_see(gw.resource_cache.provider_list.owner_of(&cfg.id)) {
+                    continue;
+                }
                 // Skip if already present (shouldn't happen, but defensive)
                 if result
                     .iter()
@@ -1232,14 +1263,18 @@ async fn list_all_providers(
                 {
                     continue;
                 }
-                result.push(serde_json::json!({
+                let mut entry = serde_json::json!({
                     "id": cfg.id,
                     "name": cfg.id,
                     "model_count": cfg.models.len(),
                     "local": false,
                     "custom": true,
                     "api": cfg.base_url,
-                }));
+                });
+                if let Some(owner) = gw.resource_cache.provider_list.owner_of(&cfg.id) {
+                    entry["owner_user_id"] = serde_json::json!(owner);
+                }
+                result.push(entry);
             }
         }
     }
@@ -1278,10 +1313,27 @@ async fn list_all_providers(
 /// The ADR-103 D11 protocol fields (`shape` / `protocol_selected` /
 /// `protocol_active` / `protocol_probe`) are projected onto every row here —
 /// after resolution, before responding — so no resolution path can forget them.
-async fn get_provider_models(
+pub(crate) async fn get_provider_models(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
     Path(provider_id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    // A private row is invisible to every account but its owner. Discovery
+    // below would spend the row's stored API key and echo its model list, so
+    // the gate sits here — and answers exactly like an unknown id (empty
+    // list), leaving no oracle for probing which ids exist.
+    {
+        let gw = state.gateway_state.read().await;
+        let caller = crate::http::permission::Caller::of(&auth);
+        if !caller.can_see(gw.resource_cache.provider_list.owner_of(&provider_id)) {
+            return Ok(Json(ProviderModels {
+                id: provider_id.clone(),
+                name: provider_id,
+                models: vec![],
+            }));
+        }
+    }
+
     let mut resp = resolve_provider_models(&state, &provider_id).await?;
     annotate_protocol_fields(&state, &provider_id, &mut resp.models).await;
     Ok(Json(resp))

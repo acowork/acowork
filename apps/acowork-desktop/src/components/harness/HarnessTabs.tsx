@@ -28,6 +28,7 @@ import { ListBox, ListRow } from "../common/list";
 import { SettingsSection } from "../settings/SettingsSection";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useToast } from "../common/ToastProvider";
+import { useAuthStore } from "../../stores/authStore";
 import {
   summarizeSaveProbes,
   type ProviderSaveResultLike,
@@ -40,6 +41,11 @@ export function ProvidersTab() {
   const [keys, setKeys] = useState<VaultKeyEntry[]>([]);
   const [keysLoading, setKeysLoading] = useState(true);
   const [showEditDialog, setShowEditDialog] = useState<string | null>(null);
+  /** Whether the dialog's provider row is the caller's to edit (their own
+   *  private row, or any row for an administrator). When false the dialog
+   *  only manages the caller's own credentials — the row-level forms are
+   *  hidden and the save skips the row write, which the Gateway would 403. */
+  const [editRowWritable, setEditRowWritable] = useState(true);
 
   // AddProviderFlow state
   const [showAddFlow, setShowAddFlow] = useState(false);
@@ -158,6 +164,29 @@ export function ProvidersTab() {
     }));
   }, [keys]);
 
+  // Per-user provider privacy: a row with no owner is 公共 (deployment-wide,
+  // admin-managed); a row owned by this account is 我的. The owner comes from
+  // the provider row (`/api/models`), falling back to the key's owner for
+  // rows the model list doesn't carry.
+  const isAdmin = useAuthStore((s) => s.account?.role === "admin");
+  const myUid = useAuthStore((s) => s.account?.user_id);
+  const rowOwner = useCallback(
+    (provider: string): string | undefined =>
+      dynamicProviders.find((p) => p.id === provider)?.owner_user_id,
+    [dynamicProviders],
+  );
+  const publicGroups = useMemo(
+    () => keysByProvider.filter((g) => {
+      const owner = rowOwner(g.provider);
+      return !owner || owner !== myUid;
+    }),
+    [keysByProvider, rowOwner, myUid],
+  );
+  const mineGroups = useMemo(
+    () => keysByProvider.filter((g) => rowOwner(g.provider) && rowOwner(g.provider) === myUid),
+    [keysByProvider, rowOwner, myUid],
+  );
+
   // Remove the entire provider entry — drops every key in one call.
   // Per-account edits/removes still happen inside the edit dialog.
   const handleRemoveProvider = async (provider: string, count: number) => {
@@ -199,8 +228,11 @@ export function ProvidersTab() {
     // Snapshot every existing account for this provider into the dialog
     // state. The user can rename, rotate keys, or remove any of these
     // inline. Originals are kept for change detection on save.
+    // Only the credentials this caller may manage: every account for an
+    // administrator, their own otherwise — the Gateway rejects a write to
+    // another account's key with 403 and would fail the whole save.
     const providerAccounts = keys.filter(
-      (k) => k.provider === provider && k.account_id,
+      (k) => k.provider === provider && k.account_id && (isAdmin || k.owner_user_id === myUid),
     );
     setEditExistingEntries(
       providerAccounts.map((k) => ({
@@ -217,6 +249,8 @@ export function ProvidersTab() {
     setEditModels(configuredModels);
     setEditModelCaps({});
     setEditExpandedModels(new Set());
+    const owner = rowOwner(provider);
+    setEditRowWritable(isAdmin || (!!owner && owner === myUid));
     setShowEditDialog(provider);
     // Fetch models from Gateway API (includes input_modalities, context_window, etc.)
     setEditModelsLoading(true);
@@ -307,7 +341,11 @@ export function ProvidersTab() {
       if (Object.keys(protocolIntent.model_base_urls).length > 0) {
         updatePayload.modelBaseUrls = protocolIntent.model_base_urls;
       }
-      const saved = await invoke<ProviderSaveResultLike>("update_key", updatePayload);
+      // A 公共 row on someone else's behalf: only the account-level writes
+      // above are ours to make, so the row write is skipped.
+      const saved = editRowWritable
+        ? await invoke<ProviderSaveResultLike>("update_key", updatePayload)
+        : null;
 
       setShowEditDialog(null);
       await fetchKeys();
@@ -331,97 +369,146 @@ export function ProvidersTab() {
         providers={dynamicProviders}
       />
 
-      {/* Configured Providers — Setup-panel level-1 collapsible card:
-          chevron + title + count badge in the header, default open;
-          configured keys render as unified rows in the inset body. */}
+      {/* Configured Providers — two cards split by ownership: 公共 (the
+          deployment-wide rows an administrator manages) and 我的 (rows this
+          account defined). A key added to a 公共 provider stays in the 公共
+          card — the row is not the caller's to edit, so the row actions
+          differ per card. */}
       {keysLoading ? (
         <div className="py-3 text-center text-xs text-text-tertiary">{t("harness.loadingKeys")}</div>
-      ) : keys.length > 0 && (
-        <SettingsSection title={t("harness.configuredProviders", { count: keysByProvider.length })}>
-            <ListBox variant="plain">
-              {keysByProvider.map(({ provider, accounts }) => {
-                const providerMeta = dynamicProviders.find((p) => p.id === provider);
-                const providerName = providerMeta?.name || provider;
-                const isLocal = accounts[0]?.local || isLocalProvider(provider);
-                const isCustom = accounts[0]?.custom || providerMeta?.custom;
-                const isDefault = config?.default_provider === provider;
-                // Per-provider model list lives on every account entry
-                // (same value across accounts); surface the first one.
-                const first = accounts[0];
+      ) : (
+        [
+          { id: "public", groups: publicGroups, ownRows: isAdmin },
+          { id: "mine", groups: mineGroups, ownRows: true },
+        ]
+          .filter((card) => card.groups.length > 0)
+          .map((card) => (
+            <SettingsSection
+              key={card.id}
+              title={t(
+                card.id === "public" ? "harness.publicProviders" : "harness.myProviders",
+                { count: card.groups.length },
+              )}
+            >
+              <ListBox variant="plain">
+                {card.groups.map(({ provider, accounts }) => {
+                  const providerMeta = dynamicProviders.find((p) => p.id === provider);
+                  const providerName = providerMeta?.name || provider;
+                  const isLocal = accounts[0]?.local || isLocalProvider(provider);
+                  const isCustom = accounts[0]?.custom || providerMeta?.custom;
+                  const isDefault = config?.default_provider === provider;
+                  // Per-provider model list lives on every account entry
+                  // (same value across accounts); surface the first one.
+                  const first = accounts[0];
 
-                return (
-                  <ListRow
-                    key={provider}
-                    trailing={
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Tooltip content={isDefault ? t("harness.defaultProvider") : t("harness.setDefaultProvider")} variant="plain">
-                          <button
-                            type="button"
-                            onClick={() => handleSetDefaultProvider(provider)}
-                            aria-label={t("harness.setDefaultProvider")}
-                            className={cn(
-                              "rounded p-0.5",
-                              isDefault
-                                ? "text-warning"
-                                : "text-text-tertiary hover:text-warning",
-                            )}
-                          >
-                            <Star className="h-3.5 w-3.5" />
-                          </button>
-                        </Tooltip>
-                        <button
-                          type="button"
-                          onClick={() => handleEdit(provider)}
-                          className="rounded btn-solid px-2 py-0.5 text-xs"
-                        >
-                          {t("harness.edit")}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveProvider(provider, accounts.length)}
-                          className="rounded btn-solid px-2 py-0.5 text-xs"
-                        >
-                          {t("harness.remove")}
-                        </button>
+                  return (
+                    <ListRow
+                      key={provider}
+                      trailing={
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Tooltip content={isDefault ? t("harness.defaultProvider") : t("harness.setDefaultProvider")} variant="plain">
+                            <button
+                              type="button"
+                              onClick={() => handleSetDefaultProvider(provider)}
+                              aria-label={t("harness.setDefaultProvider")}
+                              className={cn(
+                                "rounded p-0.5",
+                                isDefault
+                                  ? "text-warning"
+                                  : "text-text-tertiary hover:text-warning",
+                              )}
+                            >
+                              <Star className="h-3.5 w-3.5" />
+                            </button>
+                          </Tooltip>
+                          {card.ownRows ? (
+                            <>
+                              {/* Edit only when this account holds a credential
+                                  there — the dialog manages credentials, and on
+                                  a 公共 row those are the only writable part. */}
+                              {accounts.some((a) => a.owner_user_id === myUid) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleEdit(provider)}
+                                  className="rounded btn-solid px-2 py-0.5 text-xs"
+                                >
+                                  {t("harness.edit")}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveProvider(provider, accounts.length)}
+                                className="rounded btn-solid px-2 py-0.5 text-xs"
+                              >
+                                {t("harness.remove")}
+                              </button>
+                            </>
+                          ) : (
+                            /* 公共 row, non-admin: the row is admin-managed, but
+                               the dialog still manages this account's own
+                               credentials (rename / rotate / remove), and a
+                               new one is attached through the add flow. */
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleEdit(provider)}
+                                className="rounded btn-solid px-2 py-0.5 text-xs"
+                              >
+                                {t("harness.edit")}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddFlowProvider(provider);
+                                  setAddFlowEntry(providerMeta);
+                                  setShowAddFlow(true);
+                                }}
+                                className="rounded btn-solid px-2 py-0.5 text-xs"
+                              >
+                                {t("harness.addKey")}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      }
+                    >
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <ProviderLogo providerId={provider} size={12} />
+                        <span className="truncate text-xs font-medium text-text-secondary ">{providerName}</span>
+                        <span className="text-xs" style={{ color: "var(--color-accent)" }}>{t("harness.active")}</span>
+                        {isCustom ? (
+                          <Tooltip content={t("harness.customProviderNoKey")} variant="plain">
+                            <span className="rounded bg-info-surface px-1.5 py-0.5 text-10 text-info">
+                              🔧 {t("harness.custom")}
+                            </span>
+                          </Tooltip>
+                        ) : isLocal ? (
+                          <Tooltip content={t("harness.localProviderNoKey")} variant="plain">
+                            <span className="rounded bg-surface-hover px-1.5 py-0.5 text-10 text-text-secondary ">
+                              🏠 {t("harness.local")}
+                            </span>
+                          </Tooltip>
+                        ) : (
+                          <span className="rounded bg-surface-hover px-1.5 py-0.5 text-10 text-text-secondary">
+                            {t("harness.keysCount", { count: accounts.length })}
+                          </span>
+                        )}
                       </div>
-                    }
-                  >
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <ProviderLogo providerId={provider} size={12} />
-                      <span className="truncate text-xs font-medium text-text-secondary ">{providerName}</span>
-                      <span className="text-xs" style={{ color: "var(--color-accent)" }}>{t("harness.active")}</span>
-                      {isCustom ? (
-                        <Tooltip content={t("harness.customProviderNoKey")} variant="plain">
-                          <span className="rounded bg-info-surface px-1.5 py-0.5 text-10 text-info">
-                            🔧 {t("harness.custom")}
-                          </span>
-                        </Tooltip>
-                      ) : isLocal ? (
-                        <Tooltip content={t("harness.localProviderNoKey")} variant="plain">
-                          <span className="rounded bg-surface-hover px-1.5 py-0.5 text-10 text-text-secondary ">
-                            🏠 {t("harness.local")}
-                          </span>
-                        </Tooltip>
-                      ) : (
-                        <span className="rounded bg-surface-hover px-1.5 py-0.5 text-10 text-text-secondary">
-                          {t("harness.keysCount", { count: accounts.length })}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      {first?.models?.length ? (
-                        <span className="text-11 text-text-tertiary">{first.models.join(", ")}</span>
-                      ) : first?.default_model ? (
-                        <span className="text-11 text-text-tertiary">{first.default_model}</span>
-                      ) : (
-                        <span className="text-11 text-text-tertiary">—</span>
-                      )}
-                    </div>
-                  </ListRow>
-                );
-              })}
-            </ListBox>
-          </SettingsSection>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        {first?.models?.length ? (
+                          <span className="text-11 text-text-tertiary">{first.models.join(", ")}</span>
+                        ) : first?.default_model ? (
+                          <span className="text-11 text-text-tertiary">{first.default_model}</span>
+                        ) : (
+                          <span className="text-11 text-text-tertiary">—</span>
+                        )}
+                      </div>
+                    </ListRow>
+                  );
+                })}
+              </ListBox>
+            </SettingsSection>
+          ))
       )}
 
       {/* Available Providers — shared ProviderPicker renders three level-1
@@ -535,8 +622,10 @@ export function ProvidersTab() {
                     ))}
                     {/* New accounts — appended at the bottom. Disabled
                         when the only row is already empty (otherwise the
-                        UI has no editable surface). */}
-                    {editKeyEntries.map((entry, idx) => (
+                        UI has no editable surface). Hidden when the row is
+                        not ours to write: appending goes through the row
+                        write, which the Gateway 403s. */}
+                    {editRowWritable && editKeyEntries.map((entry, idx) => (
                       <div key={`new-${idx}`} className="flex items-center gap-1.5">
                         <StyledInput
                           type="text"
@@ -572,21 +661,27 @@ export function ProvidersTab() {
                       </div>
                     ))}
                   </OverlayScrollbar>
-                  <button
-                    type="button"
-                    onClick={() => setEditKeyEntries([...editKeyEntries, { alias: "", key: "" }])}
-                    disabled={editKeyEntries.length >= EDIT_MAX_KEY_ENTRIES}
-                    className="mt-1.5 flex items-center gap-1 text-xs text-text-tertiary hover:text-text-primary disabled:opacity-30 disabled:hover:text-text-tertiary"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {t("harness.addKey", { defaultValue: "Add key" })}
-                  </button>
+                  {editRowWritable && (
+                    <button
+                      type="button"
+                      onClick={() => setEditKeyEntries([...editKeyEntries, { alias: "", key: "" }])}
+                      disabled={editKeyEntries.length >= EDIT_MAX_KEY_ENTRIES}
+                      className="mt-1.5 flex items-center gap-1 text-xs text-text-tertiary hover:text-text-primary disabled:opacity-30 disabled:hover:text-text-tertiary"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {t("harness.addKey", { defaultValue: "Add key" })}
+                    </button>
+                  )}
                 </div>
               )}
 
               {/* Hairline between functional areas — the whole dialog is a
                   stack of unrelated forms (keys / endpoint / models), and the
                   `space-y-2` gaps alone read as one continuous list. */}
+              {/* Row-level config (endpoint / model list) belongs to whoever
+                  owns the row — hidden for a 公共 row an administrator owns. */}
+              {editRowWritable && (
+              <>
               {!isLocalProvider(showEditDialog) && <div className="-mx-5 border-t border-border-divider" />}
 
               {(
@@ -632,6 +727,8 @@ export function ProvidersTab() {
                   />
                 );
               })()}
+              </>
+              )}
             </OverlayScrollbar>
 
             {/* Footer */}

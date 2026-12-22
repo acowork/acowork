@@ -545,6 +545,10 @@ struct BootstrapData {
     /// Prefix used to route incoming `control/#` publishes to
     /// `control_tx` (ends with `/`, **no** `#`).
     control_filter_prefix: String,
+    /// This Runtime's own provider snapshot (`acowork/agents/{instance_id}/providers`,
+    /// Retained): 公共 ∪ the agent owner's private provider rows/keys. Only
+    /// this instance's topic is read; every other instance's is ignored.
+    providers_topic: String,
     /// ADR-055 §6.7 (Phase 4): the node's LSP relay topic
     /// (`acowork/nodes/{node_id}/lsps`). `None` when the Runtime runs
     /// without `--node-id` (standalone / Gateway-spawned).
@@ -636,6 +640,14 @@ struct RuntimeHandler {
 #[async_trait::async_trait]
 impl MqttClientHandler for RuntimeHandler {
     async fn on_publish(&self, topic: &str, payload: &[u8]) {
+        // This instance's own provider snapshot (公共 ∪ owner's private
+        // providers). Only our own topic is read — another instance's is
+        // somebody else's key material and is dropped on the floor.
+        if topic == self.bootstrap_data.providers_topic {
+            let mut cache_write = self.available_cache.write().await;
+            cache_write.update_agent_providers(payload);
+            return;
+        }
         if topic.starts_with("acowork/global/") {
             let mut cache_write = self.available_cache.write().await;
             cache_write.update_from_mqtt(topic, payload);
@@ -1011,6 +1023,7 @@ impl RuntimeMqttClient {
             config_topic: format!("acowork/agents/{}/config", instance_id),
             control_filter: format!("acowork/agents/{}/sessions/control/#", instance_id),
             control_filter_prefix: format!("acowork/agents/{}/sessions/control/", instance_id),
+            providers_topic: format!("acowork/agents/{}/providers", instance_id),
             node_lsps_topic: cfg.node_id.map(acowork_core::node::node_lsps_topic),
             node_info_topic: cfg.node_id.map(acowork_core::node::node_info_topic),
             current_lifecycle: std::sync::atomic::AtomicU8::new(0),
@@ -1289,6 +1302,14 @@ impl RuntimeMqttClient {
             .subscribe("acowork/global/#", QoS::AtLeastOnce)
             .await
             .map_err(|e| RuntimeMqttClientError::Subscribe(format!("global: {}", e)))?;
+
+        // Step 4b: SUBSCRIBE this instance's own provider snapshot. The
+        // Gateway publishes 公共 ∪ this agent owner's private providers here;
+        // absent (no private providers) the 公共 snapshot is the whole set.
+        client
+            .subscribe(&data.providers_topic, QoS::AtLeastOnce)
+            .await
+            .map_err(|e| RuntimeMqttClientError::Subscribe(format!("providers: {}", e)))?;
 
         // Step 5: SUBSCRIBE agents/{id}/sessions/control/#.
         client

@@ -51,7 +51,17 @@ impl_versioned!(
 /// Updated atomically when new Retained messages arrive on `acowork/global/#`.
 #[derive(Debug, Clone, Default)]
 pub struct AvailableResourceCache {
+    /// The provider set consumers read: the per-instance snapshot when the
+    /// Gateway published one for this Runtime
+    /// (`acowork/agents/{instance_id}/providers` — 公共 ∪ this agent owner's
+    /// private rows/keys), otherwise the 公共 snapshot. Kept as one field so
+    /// every existing reader stays correct.
     pub providers: Option<AvailableProviders>,
+    /// Last `acowork/global/providers` (公共) snapshot. Read only to rebuild
+    /// `providers` when the per-instance publication is absent or cleared.
+    pub global_providers: Option<AvailableProviders>,
+    /// Last per-instance snapshot. A complete set, not a delta.
+    pub agent_providers: Option<AvailableProviders>,
     pub mcps: Option<AvailableMcps>,
     pub embedding_models: Option<AvailableEmbeddingModels>,
     pub lsps: Option<AvailableLsps>,
@@ -116,10 +126,11 @@ impl AvailableResourceCache {
             acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(p) => {
                 // ADR-059 §5.3: reject stale retained re-delivery (see
                 // `is_newer_or_first`).
-                if !self.is_newer_or_first(&self.providers, &p) {
+                if !self.is_newer_or_first(&self.global_providers, &p) {
                     tracing::warn!(
                         stale_version = p.version,
-                        current_version = self.providers.as_ref().map(|c| c.version).unwrap_or(0),
+                        current_version =
+                            self.global_providers.as_ref().map(|c| c.version).unwrap_or(0),
                         "Rejected stale AvailableProviders retained re-delivery"
                     );
                     return;
@@ -129,7 +140,8 @@ impl AvailableResourceCache {
                     count = p.providers.len(),
                     "Cached AvailableProviders"
                 );
-                self.providers = Some(p);
+                self.global_providers = Some(p);
+                self.recompute_effective_providers();
             }
             acowork_core::mqtt_proto::data_envelope::Payload::AvailableMcps(p) => {
                 // ADR-059 §5.3: reject stale retained re-delivery (see
@@ -257,6 +269,8 @@ impl AvailableResourceCache {
                             "BootstrapState generation switch - cleared old-generation resource snapshots"
                         );
                         self.providers = None;
+                        self.global_providers = None;
+                        self.agent_providers = None;
                         self.mcps = None;
                         self.embedding_models = None;
                         self.lsps = None;
@@ -275,6 +289,54 @@ impl AvailableResourceCache {
                 // Not a global resource payload — ignore
             }
         }
+    }
+
+    /// Fold the per-instance provider snapshot
+    /// (`acowork/agents/{instance_id}/providers`, a COMPLETE set: 公共 +
+    /// this agent owner's private rows/keys) into the cache.
+    ///
+    /// The payload uses the same `AvailableProviders` shape as the 公共 topic,
+    /// so it lands in its own slot and `providers` — the field every consumer
+    /// already reads — is recomputed from it.
+    pub fn update_agent_providers(&mut self, payload: &[u8]) {
+        let envelope: DataEnvelope = match prost::Message::decode(payload) {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "Failed to decode DataEnvelope from the per-instance providers topic"
+                );
+                return;
+            }
+        };
+        let Some(acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(p)) =
+            envelope.payload
+        else {
+            return;
+        };
+        if !self.is_newer_or_first(&self.agent_providers, &p) {
+            tracing::warn!(
+                stale_version = p.version,
+                "Rejected stale per-instance AvailableProviders retained re-delivery"
+            );
+            return;
+        }
+        tracing::debug!(
+            version = p.version,
+            count = p.providers.len(),
+            "Cached per-instance AvailableProviders"
+        );
+        self.agent_providers = Some(p);
+        self.recompute_effective_providers();
+    }
+
+    /// `providers` is the per-instance snapshot when one arrived (it is a
+    /// complete set), else the 公共 snapshot.
+    fn recompute_effective_providers(&mut self) {
+        self.providers = self
+            .agent_providers
+            .clone()
+            .or_else(|| self.global_providers.clone());
     }
 
     /// Check if a provider is in the available list AND callable.

@@ -923,6 +923,10 @@ impl Gateway {
         // retained-inventory clear prunes agent rows).
         let node_owners = crate::gateway::ownership::new_shared_node_owners(&data_dir_path);
         let agent_owners = crate::gateway::ownership::new_shared_agent_owners(&data_dir_path);
+        // The MQTT publisher needs instance → owner to build each Runtime's
+        // per-instance provider snapshot (private rows/keys). Same Arc as the
+        // dispatch context and AppState — a second store would drift.
+        shared_state.write().await.agent_owners = Some(agent_owners.clone());
         // ADR-133 / G-001: construct once before MQTT callback registration;
         // attach ownership + node-control when those handles exist, then
         // share the same Arc with DispatchContext and AppState.

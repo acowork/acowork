@@ -20,7 +20,7 @@
 //! in the save response.
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -28,7 +28,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::http::auth_middleware::AuthContext;
 use crate::http::models_api;
+use crate::http::permission::Caller;
 use crate::http::routes::{ApiError, AppState, OperationAck};
 use crate::service::resource_cache;
 use acowork_core::operation::{OperationRecord, OperationState};
@@ -86,10 +88,48 @@ pub struct ProviderEntryResponse {
     /// Per-model capabilities map (model ID → capabilities), including user-configured overrides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_capabilities: Option<HashMap<String, ModelCapabilitiesInfo>>,
+    /// Owning account of this row's key. Absent = 公共 (shared, admin-writable).
+    /// Present = private to that account. The Desktop uses it to split the
+    /// settings page into 公共 / 我的 cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_user_id: Option<String>,
 }
+
+/// One visible vault account as the list response needs it:
+/// `(account_id, alias, key_preview, owning account)`.
+type VisibleAccounts = std::collections::HashMap<String, Vec<(String, String, String, Option<String>)>>;
 
 /// Default max output tokens when gateway config doesn't specify a limit.
 const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 16_384;
+
+/// The provider id is already taken by a row this caller does not own — the
+/// custom-provider dialog tells the user to pick another id.
+fn provider_id_taken(provider: &str) -> ApiError {
+    ApiError::taken(&format!(
+        "provider id '{provider}' is already in use; choose another id"
+    ))
+}
+
+/// Refuse a write to a key the caller does not own: a 公共 key is the
+/// administrator's, a private key is its owner's.
+fn require_account_writable(
+    gw: &crate::startup::state::GatewayState,
+    caller: &Caller,
+    provider: &str,
+    account_id: &str,
+) -> Result<(), ApiError> {
+    let entry = gw.vault.get_account(provider, account_id).map_err(|e| {
+        ApiError::not_found(&format!(
+            "Account '{account_id}' not found for provider '{provider}': {e}"
+        ))
+    })?;
+    if !caller.can_write(entry.owner_user_id.as_deref()) {
+        return Err(ApiError::forbidden(
+            "this API key belongs to another account",
+        ));
+    }
+    Ok(())
+}
 
 /// One API key entry inside an `AddProviderRequest.keys` array.
 #[derive(Deserialize)]
@@ -134,6 +174,10 @@ pub struct AddProviderRequest {
     /// Custom providers always use OpenAI-compatible protocol.
     #[serde(default)]
     pub custom: Option<bool>,
+    /// Publish the new row for every account (公共) instead of keeping it
+    /// private to the caller. Administrator-only; ignored for an existing row.
+    #[serde(default)]
+    pub shared: Option<bool>,
     /// Per-model capabilities overrides (model ID → capabilities).
     /// User-configured fields (e.g. `default_reasoning_effort`) are merged
     /// into the offline models.dev data so the Runtime sees user preferences.
@@ -316,32 +360,68 @@ fn account_rows_for_provider(
 /// (no API key) keep emitting a single row with empty `account_id`.
 pub async fn list_providers(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Vec<ProviderEntryResponse>>, ApiError> {
+    let caller = Caller::of(&auth);
     let gw = state.gateway_state.read().await;
 
     // Group vault accounts by provider so we can join against the
     // provider_list.json cache below. `vault.list_keys()` already
-    // expands one row per account, so this is a 1:N fan-out.
-    let mut accounts_by_provider: std::collections::HashMap<String, Vec<(String, String, String)>> =
-        std::collections::HashMap::new();
+    // expands one row per account, so this is a 1:N fan-out. Keys this
+    // caller may not see (another account's private key) are dropped here
+    // — the list is the only read path, so filtering it is the whole
+    // confidentiality story for the settings page.
+    let mut accounts_by_provider: VisibleAccounts = VisibleAccounts::new();
     if let Ok(entries) = gw.vault.list_keys() {
         for e in entries {
+            if !caller.can_see(e.owner_user_id.as_deref()) {
+                continue;
+            }
             accounts_by_provider.entry(e.provider).or_default().push((
                 e.account_id,
                 e.alias,
                 e.key_preview,
+                e.owner_user_id,
             ));
         }
     }
 
     // Iterate resource_cache as source of truth for which providers exist.
     let mut response: Vec<ProviderEntryResponse> = Vec::new();
-    for cfg in &gw.resource_cache.provider_list.providers {
+    let list = &gw.resource_cache.provider_list;
+    for cfg in &list.providers {
+        // A private row belongs to one account; everyone else does not even
+        // know it exists.
+        if !caller.can_see(list.owner_of(&cfg.id)) {
+            continue;
+        }
         let is_local = models_api::is_local_provider(&cfg.id);
         let accounts = accounts_by_provider.remove(&cfg.id);
-        let accounts_for_provider = account_rows_for_provider(is_local, accounts);
+        // Keep the owner before flattening the tuple for
+        // `account_rows_for_provider` (which predates the owner dimension).
+        let owner_by_account: HashMap<String, Option<String>> = accounts
+            .as_ref()
+            .map(|rows| {
+                rows.iter()
+                    .map(|(account_id, _, _, owner)| (account_id.clone(), owner.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let accounts_for_provider = account_rows_for_provider(
+            is_local,
+            accounts.map(|rows| {
+                rows.into_iter()
+                    .map(|(a, b, c, _)| (a, b, c))
+                    .collect::<Vec<_>>()
+            }),
+        );
 
         for (account_id, alias, key_preview) in accounts_for_provider {
+            let owner = owner_by_account
+                .get(&account_id)
+                .cloned()
+                .flatten()
+                .or_else(|| list.owner_of(&cfg.id).map(str::to_string));
             response.push(ProviderEntryResponse {
                 provider: cfg.id.clone(),
                 account_id,
@@ -364,6 +444,7 @@ pub async fn list_providers(
                         .collect();
                     if caps.is_empty() { None } else { Some(caps) }
                 },
+                owner_user_id: owner,
             });
         }
     }
@@ -373,7 +454,7 @@ pub async fn list_providers(
     // populated yet). Surface them too so the user can see and edit
     // orphaned accounts.
     for (provider, accounts) in accounts_by_provider {
-        for (account_id, alias, key_preview) in accounts {
+        for (account_id, alias, key_preview, owner) in accounts {
             response.push(ProviderEntryResponse {
                 provider: provider.clone(),
                 account_id,
@@ -385,6 +466,7 @@ pub async fn list_providers(
                 local: false,
                 custom: false,
                 model_capabilities: None,
+                owner_user_id: owner,
             });
         }
     }
@@ -524,6 +606,7 @@ fn logo_client() -> &'static reqwest::Client {
 /// request + offline capabilities, stored in provider_list.json via resource_cache.
 pub async fn add_provider(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
     Json(body): Json<AddProviderRequest>,
 ) -> Result<(StatusCode, Json<ProviderSaveResponse>), ApiError> {
     // ADR-059 §7.3: reject stale writers before touching the vault.
@@ -564,9 +647,69 @@ pub async fn add_provider(
 
     let mut gw = state.gateway_state.write().await;
 
+    // 0. Ownership. The provider id namespace is shared by every account, so
+    //    the id a caller picks must be free (the UI tells them to pick
+    //    another one) and an existing row they do not own is not theirs to
+    //    rewrite: a plain user posting `{"provider":"openai","base_url":…}`
+    //    would otherwise redirect every account's traffic.
+    let caller = Caller::of(&auth);
+    let row_owner = gw
+        .resource_cache
+        .provider_list
+        .owner_of(&body.provider)
+        .map(str::to_string);
+    let row_exists = gw
+        .resource_cache
+        .provider_list
+        .providers
+        .iter()
+        .any(|p| p.id == body.provider);
+    if row_exists && !caller.can_write(row_owner.as_deref()) {
+        // Defining a custom provider under a taken id is a clash — tell the
+        // user to pick another id (custom ids are theirs to choose).
+        if is_custom {
+            return Err(provider_id_taken(&body.provider));
+        }
+        // Otherwise this is a plain user attaching their OWN key to a 公共
+        // provider: allowed, key-only — the definition stays as the
+        // administrator wrote it (step 3 below is skipped).
+    }
+    if !row_exists && !caller.admin && !is_custom {
+        // A private row may only be a custom provider: a catalog provider
+        // (openai, anthropic…) is shared by definition, and letting a user
+        // publish their own `openai` base_url for everyone is the hijack this
+        // whole check exists to stop.
+        return Err(ApiError::forbidden(
+            "only an administrator may define a catalog provider; add your own key to the \
+             shared provider, or create a custom provider",
+        ));
+    }
+    // Where a NEW row lands. Default: private to whoever created it — an
+    // administrator's own provider is theirs too, so a single-admin
+    // deployment does not silently publish every key it adds. Public
+    // (ownerless) only when an administrator explicitly asks for it with
+    // `shared: true`. An existing row keeps the owner it already has, so a
+    // rewrite can never hand a row over.
+    let row_owner_for_write = if row_exists {
+        row_owner.clone()
+    } else if body.shared.unwrap_or(false) {
+        if !caller.admin {
+            return Err(ApiError::forbidden(
+                "only an administrator may publish a provider for every account",
+            ));
+        }
+        None
+    } else {
+        caller.user_id.clone()
+    };
+
     // 1. Store each API key as a separate Vault account. Local / key-less
     //    custom providers still get a single default account so the
     //    Runtime can resolve a (provider, account) pair.
+    // The key belongs to the row it was added for — `row_owner_for_write`,
+    // not the owner the row had before this write (a brand-new row had none,
+    // which would file an administrator's private key as 公共).
+    let key_owner = caller.key_owner(row_owner_for_write.as_deref());
     for (alias, raw_key) in &key_entries {
         let effective_key = if is_local {
             "local".to_string()
@@ -576,10 +719,70 @@ pub async fn add_provider(
             raw_key.clone()
         };
         gw.vault
-            .add_account(&body.provider, alias.as_deref(), &effective_key)
+            .add_account(
+                &body.provider,
+                key_owner.as_deref(),
+                alias.as_deref(),
+                &effective_key,
+            )
             .map_err(|e| ApiError::internal(&format!("Failed to store key: {}", e)))?;
     }
 
+    // 2–5 write the provider DEFINITION. A plain user attaching a key to a
+    // 公共 provider stops here: the row is the administrator's.
+    let row_write = !row_exists || caller.can_write(row_owner.as_deref());
+    if row_write {
+        write_provider_row(&mut gw, &body, is_custom, &row_owner_for_write);
+    }
+    let resource_version = gw.resource_cache.provider_list.version;
+    drop(gw);
+
+    // 5b. ADR-103 D12.1/D12.2: probe the `responses` rows this write
+    //     introduced, and persist the verdicts. Runs after the save is
+    //     durable (D12.5 — a probe can never fail the save) and outside the
+    //     state lock, because probing is network I/O.
+    let probes = if row_write {
+        state
+            .probe
+            .run_save_time_probes(&body.provider, None, false)
+            .await
+    } else {
+        Vec::new()
+    };
+
+    // 6. Hot-push to running agents — handled by MQTT publisher trigger below.
+    // ADR-033: Trigger MQTT global resource republish after resource change.
+    if let Some(sig) = state.mqtt_signal.as_ref() {
+        sig.republish_resources();
+    }
+
+    // 7. ADR-059 §6: open a committed operation record so the client
+    // can correlate this mutation by `operation_id` and observe the
+    // resulting `resource_version`. The side effect (vault + disk)
+    // already completed synchronously, so the record starts terminal-
+    // ready in `Committed` and is swept after its deadline.
+    let mut record = OperationRecord::new(body.expected_version.unwrap_or(0));
+    record.state = OperationState::Committed;
+    record.resource_version = Some(resource_version);
+    let ack = OperationAck::from_record(&record);
+    if let Some(ops) = state.operations.as_ref() {
+        ops.insert(record);
+    }
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ProviderSaveResponse { ack, probes }),
+    ))
+}
+
+/// Write the provider definition (steps 2–5 of `add_provider`): build the
+/// `ProviderListItem`, replace the in-memory row, stamp its owner, persist.
+fn write_provider_row(
+    gw: &mut crate::startup::state::GatewayState,
+    body: &AddProviderRequest,
+    is_custom: bool,
+    row_owner: &Option<String>,
+) {
     // 2. Resolve models list.
     let resolved_models: Vec<String> = if !body.models.is_empty() {
         body.models.clone()
@@ -631,75 +834,73 @@ pub async fn add_provider(
     );
 
     // 4. Add to in-memory provider list (replace if already exists).
-    resource_cache::remove_provider_from_memory(&mut gw, &body.provider);
+    resource_cache::remove_provider_from_memory(gw, &body.provider);
     gw.resource_cache.provider_list.providers.push(item);
 
+    // 4b. Stamp the row's owner: absent = 公共, present = private to that
+    //     account (only this account's sessions and settings may see it).
+    gw.resource_cache
+        .provider_list
+        .set_owner(&body.provider, row_owner.as_deref());
+
     // 5. Persist to disk and bump version.
-    let data_dir = get_data_dir_from_gw(&gw);
-    resource_cache::persist_provider_cache(&mut gw, &data_dir);
-    let resource_version = gw.resource_cache.provider_list.version;
-    drop(gw);
-
-    // 5b. ADR-103 D12.1/D12.2: probe the `responses` rows this write
-    //     introduced, and persist the verdicts. Runs after the save is
-    //     durable (D12.5 — a probe can never fail the save) and outside the
-    //     state lock, because probing is network I/O.
-    let probes = state
-        .probe
-        .run_save_time_probes(&body.provider, None, false)
-        .await;
-
-    // 6. Hot-push to running agents — handled by MQTT publisher trigger below.
-    // ADR-033: Trigger MQTT global resource republish after resource change.
-    if let Some(sig) = state.mqtt_signal.as_ref() {
-        sig.republish_resources();
-    }
-
-    // 7. ADR-059 §6: open a committed operation record so the client
-    // can correlate this mutation by `operation_id` and observe the
-    // resulting `resource_version`. The side effect (vault + disk)
-    // already completed synchronously, so the record starts terminal-
-    // ready in `Committed` and is swept after its deadline.
-    let mut record = OperationRecord::new(body.expected_version.unwrap_or(0));
-    record.state = OperationState::Committed;
-    record.resource_version = Some(resource_version);
-    let ack = OperationAck::from_record(&record);
-    if let Some(ops) = state.operations.as_ref() {
-        ops.insert(record);
-    }
-
-    Ok((
-        StatusCode::CREATED,
-        Json(ProviderSaveResponse { ack, probes }),
-    ))
+    let data_dir = get_data_dir_from_gw(gw);
+    resource_cache::persist_provider_cache(gw, &data_dir);
 }
 
 /// `DELETE /api/providers/:provider` — remove a provider (key + config).
 pub async fn remove_provider(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
     Path(provider): Path<String>,
 ) -> Result<Json<MessageResponse>, ApiError> {
+    let caller = Caller::of(&auth);
     let mut gw = state.gateway_state.write().await;
 
-    // 1. Remove API keys from Vault. A provider can legitimately have no
-    //    account left (every key removed, or a leftover id from a rename)
-    //    and is still configured in `provider_list.json` — such a provider
-    //    must stay deletable, so a missing key is not an error here. Only
-    //    skip the vault call when we can *prove* there is nothing to
-    //    remove; an enumeration failure keeps the strict path.
-    let has_keys = gw
+    // Only the row's owner (or an administrator for a 公共 row) may delete it.
+    let row_owner = gw
+        .resource_cache
+        .provider_list
+        .owner_of(&provider)
+        .map(str::to_string);
+    if !caller.can_write(row_owner.as_deref()) {
+        return Err(ApiError::forbidden(
+            "only an administrator may delete a shared provider",
+        ));
+    }
+    // Delete only the keys this caller may write: an administrator clears the
+    // whole provider, a user deleting their own private row clears theirs. A
+    // 公共 provider keeps other accounts' keys untouched.
+    let owned_accounts: Vec<String> = gw
         .vault
         .list_keys()
-        .map(|entries| entries.iter().any(|e| e.provider == provider))
-        .unwrap_or(true);
-    if has_keys {
-        gw.vault.remove_key(&provider).map_err(|e| {
-            ApiError::not_found(&format!("Key not found for provider '{}': {}", provider, e))
-        })?;
+        .map(|entries| {
+            entries
+                .into_iter()
+                .filter(|e| e.provider == provider && caller.can_write(e.owner_user_id.as_deref()))
+                .map(|e| e.account_id)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // 1. Remove this caller's API keys from the Vault. A provider can
+    //    legitimately have no account left (every key removed, or a leftover
+    //    id from a rename) and is still configured in `provider_list.json` —
+    //    such a provider must stay deletable, so a missing key is not an error.
+    for account_id in &owned_accounts {
+        gw.vault
+            .remove_account(&provider, account_id)
+            .map_err(|e| {
+                ApiError::not_found(&format!(
+                    "Key not found for provider '{}': {}",
+                    provider, e
+                ))
+            })?;
     }
 
-    // 2. Remove from in-memory provider list.
+    // 2. Remove from in-memory provider list (and drop its ownership tag).
     resource_cache::remove_provider_from_memory(&mut gw, &provider);
+    gw.resource_cache.provider_list.set_owner(&provider, None);
 
     // 3. Persist to disk.
     let data_dir = get_data_dir_from_gw(&gw);
@@ -727,9 +928,12 @@ pub async fn remove_provider(
 /// returns to the "not yet configured" list.
 pub async fn remove_provider_account(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
     Path((provider, account_id)): Path<(String, String)>,
 ) -> Result<Json<MessageResponse>, ApiError> {
+    let caller = Caller::of(&auth);
     let mut gw = state.gateway_state.write().await;
+    require_account_writable(&gw, &caller, &provider, &account_id)?;
 
     // Vault::delete removes the on-disk entry as well, so no extra
     // persistence step here (unlike provider_list.json below).
@@ -761,6 +965,7 @@ pub async fn remove_provider_account(
 /// account's UUID.
 pub async fn update_provider_account(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
     Path((provider, account_id)): Path<(String, String)>,
     Json(body): Json<UpdateProviderAccountRequest>,
 ) -> Result<Json<MessageResponse>, ApiError> {
@@ -770,7 +975,9 @@ pub async fn update_provider_account(
         ));
     }
 
+    let caller = Caller::of(&auth);
     let mut gw = state.gateway_state.write().await;
+    require_account_writable(&gw, &caller, &provider, &account_id)?;
     if let Some(ref new_alias) = body.alias {
         gw.vault
             .update_alias(&provider, &account_id, new_alias)
@@ -825,6 +1032,7 @@ pub struct UpdateProviderAccountRequest {
 /// preserved from provider_list.json.
 pub async fn update_provider(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
     Path(provider): Path<String>,
     Json(body): Json<UpdateProviderRequest>,
 ) -> Result<Json<ProviderUpdateResponse>, ApiError> {
@@ -838,7 +1046,20 @@ pub async fn update_provider(
         ));
     }
 
+    let caller = Caller::of(&auth);
     let mut gw = state.gateway_state.write().await;
+    let row_owner = gw
+        .resource_cache
+        .provider_list
+        .owner_of(&provider)
+        .map(str::to_string);
+    if !caller.can_write(row_owner.as_deref()) {
+        return Err(ApiError::forbidden(
+            "this provider is shared; only an administrator may change its definition \
+             (add a key of your own instead)",
+        ));
+    }
+    let key_owner = caller.key_owner(row_owner.as_deref());
 
     // 0. ADR-103 D12.2/D12.4: the row as stored *before* this write. It decides
     //    which models count as "changed" (only those get probed) and whether the
@@ -859,7 +1080,7 @@ pub async fn update_provider(
     if has_legacy_key_change && body.keys.is_empty() {
         let api_key = body.key.as_ref().expect("checked above").clone();
         gw.vault
-            .store_key(&provider, &api_key)
+            .add_account(&provider, key_owner.as_deref(), None, &api_key)
             .map_err(|e| ApiError::internal(&format!("Failed to update key: {}", e)))?;
     }
 
@@ -873,7 +1094,7 @@ pub async fn update_provider(
             continue;
         }
         gw.vault
-            .add_account(&provider, alias, api_key)
+            .add_account(&provider, key_owner.as_deref(), alias, api_key)
             .map_err(|e| ApiError::internal(&format!("Failed to add account: {}", e)))?;
     }
 
@@ -1133,10 +1354,25 @@ fn merge_user_capabilities(
 /// 4xx.
 pub async fn probe_provider(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
     Path(provider): Path<String>,
     Query(query): Query<ProbeQuery>,
     Json(body): Json<ProbeProviderRequest>,
 ) -> Result<Json<ProbeResponse>, ApiError> {
+    {
+        let caller = Caller::of(&auth);
+        let gw = state.gateway_state.read().await;
+        let owner = gw
+            .resource_cache
+            .provider_list
+            .owner_of(&provider)
+            .map(str::to_string);
+        if !caller.can_see(owner.as_deref()) {
+            return Err(ApiError::not_found(&format!(
+                "Provider '{provider}' not found"
+            )));
+        }
+    }
     let protocol = body
         .protocol
         .clone()

@@ -42,6 +42,7 @@ pub async fn add_key(
     models: Option<Vec<String>>,
     model_capabilities: Option<HashMap<String, ModelCapabilities>>,
     custom: Option<bool>,
+    shared: Option<bool>,
     model_protocols: Option<ModelProtocolIntent>,
     model_base_urls: Option<HashMap<String, String>>,
 ) -> Result<ProviderAddResult, String> {
@@ -56,6 +57,7 @@ pub async fn add_key(
             models.as_deref(),
             &caps,
             custom.unwrap_or(false),
+            shared.unwrap_or(false),
             &model_protocols.unwrap_or_default(),
             &model_base_urls.unwrap_or_default(),
         )

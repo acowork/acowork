@@ -328,6 +328,12 @@ pub struct GatewayState {
     /// `GatewayState` stays a stable contract while this concern grows
     /// with each ADR-059 phase.
     pub bootstrap: BootstrapState,
+    /// ADR-087 agent-instance ownership rows (`instance_id` → owner), the
+    /// same shared store the HTTP permission layer reads. Held here so the
+    /// MQTT publisher can resolve "which account owns this Runtime" when it
+    /// builds the per-instance provider snapshot (private provider rows and
+    /// keys are delivered to that instance's Runtime only).
+    pub agent_owners: Option<crate::startup::ownership::SharedOwnershipStore>,
     /// ADR-064: PM 独立进程状态（supervisor 管理）。
     ///
     /// 由 `Gateway::run` 启动 PM supervisor 后写入；`None` 表示 PM 进程
@@ -455,6 +461,7 @@ impl GatewayState {
             mqtt_publisher_handle: None,
             instance_id: String::new(),
             bootstrap: BootstrapState::default(),
+            agent_owners: None,
             pm_process: None,
             pm_mcp_url: None,
             doc_process: None,

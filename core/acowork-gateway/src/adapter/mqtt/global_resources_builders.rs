@@ -94,9 +94,29 @@ fn gateway_hosted_mcp_ref(name: &str, url: String) -> McpRef {
 /// ready providers (the health-check loop is the gate). Vault decryption is
 /// performed here so both MQTT and HTTP channels see the same key.
 pub(crate) fn build_available_providers(gw: &GatewayState) -> AvailableProviders {
+    build_available_providers_for(gw, None)
+}
+
+/// The 公共 provider list plus one account's private rows and keys.
+///
+/// `owner = None` is the deployment-wide (公共) view: rows nobody owns and
+/// keys nobody owns. `owner = Some(uid)` adds that account's private rows
+/// and keys on top. Private entries never appear in the 公共 view, which is
+/// what keeps one account's API key out of every other account's Runtime.
+pub(crate) fn build_available_providers_for(
+    gw: &GatewayState,
+    owner: Option<&str>,
+) -> AvailableProviders {
     let cache = &gw.resource_cache.provider_list;
     let mut providers: Vec<ProviderRef> = Vec::new();
     for p in &cache.providers {
+        // Row visibility: an ownerless row is 公共; an owned row belongs to
+        // exactly one account.
+        match cache.owner_of(&p.id) {
+            None => {}
+            Some(row_owner) if Some(row_owner) == owner => {}
+            Some(_) => continue,
+        }
         // Decrypt every account key for this provider; one ProviderRef
         // per `(provider, account)` pair. `vault.list_keys()` returns
         // one row per account, so this is a 1:N fan-out.
@@ -109,6 +129,12 @@ pub(crate) fn build_available_providers(gw: &GatewayState) -> AvailableProviders
                 entries
                     .into_iter()
                     .filter(|e| e.provider == p.id)
+                    // Key visibility: ownerless keys are 公共, an owned key is
+                    // its owner's alone.
+                    .filter(|e| match e.owner_user_id.as_deref() {
+                        None => true,
+                        Some(k) => Some(k) == owner,
+                    })
                     .collect::<Vec<_>>(),
             ),
             Err(e) => {

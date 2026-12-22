@@ -59,9 +59,38 @@ pub struct ProviderListFile {
     /// Read-on-migrate only — see `migrate_legacy_defaults`.
     #[serde(default, skip_serializing, alias = "default_compact_model")]
     pub default_fallback_model_legacy: Option<FallbackModelRef>,
+    /// Private provider rows: `provider id → owning account`.
+    ///
+    /// Absent = the row is the deployment-wide (公共) definition every account
+    /// sees. The provider id stays globally unique (the write path rejects a
+    /// collision), so this map is a visibility tag, not part of any key —
+    /// keeping it here instead of on [`ProviderListItem`] means the shared
+    /// runtime protocol type carries no ownership field at all.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub provider_owners: std::collections::HashMap<String, String>,
 }
 
 impl ProviderListFile {
+    /// Owning account of a provider row, `None` = 公共 (deployment-wide).
+    pub fn owner_of(&self, id: &str) -> Option<&str> {
+        self.provider_owners.get(id).map(String::as_str)
+    }
+
+    /// Tag a row as owned by an account, or clear the tag (`None` = 公共).
+    /// The only write path for `provider_owners` — callers go through here
+    /// rather than poking the map, so the invariant "an owned id has an
+    /// owner and an ownerless id has none" lives in one place.
+    pub fn set_owner(&mut self, id: &str, owner: Option<&str>) {
+        match owner {
+            Some(uid) => {
+                self.provider_owners.insert(id.to_string(), uid.to_string());
+            }
+            None => {
+                self.provider_owners.remove(id);
+            }
+        }
+    }
+
     /// Fold the legacy single default model into the ordered list.
     /// Idempotent; called once after loading from disk.
     pub fn migrate_legacy_defaults(&mut self) {
@@ -645,6 +674,7 @@ mod tests {
             version: 1,
             default_fallback_models: Vec::new(),
             default_fallback_model_legacy: None,
+            provider_owners: std::collections::HashMap::new(),
             providers: vec![ProviderListItem {
                 id: "openai".to_string(),
                 base_url: "https://api.openai.com/v1".to_string(),
@@ -785,6 +815,7 @@ mod tests {
             version: 7,
             default_fallback_models: Vec::new(),
             default_fallback_model_legacy: None,
+            provider_owners: std::collections::HashMap::new(),
             providers: vec![
                 ProviderListItem {
                     id: "ollama".to_string(),

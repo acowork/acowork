@@ -91,6 +91,13 @@ pub struct ProviderEntry {
     pub alias: String,
     /// API key for this account.
     pub api_key: String,
+    /// Owning account. `None` = a deployment-wide (公共) key every account
+    /// shares; `Some(uid)` = a private key only that account may see or use.
+    /// `#[serde(default)]` — entries written before this field existed
+    /// deserialize as `None`, i.e. the historical shared behaviour, with no
+    /// migration pass.
+    #[serde(default)]
+    pub owner_user_id: Option<String>,
 }
 
 /// Key entry for HTTP API listing (masked preview).
@@ -107,6 +114,10 @@ pub struct VaultKeyEntry {
     pub alias: String,
     /// Masked key preview (first 3 + last 3 chars)
     pub key_preview: String,
+    /// Owning account of this key (`None` = shared / 公共). Lets the HTTP
+    /// layer and the MQTT publisher split private keys from public ones
+    /// without a second lookup.
+    pub owner_user_id: Option<String>,
 }
 
 /// Vault facade for Gateway
@@ -239,6 +250,7 @@ impl VaultFacade {
             account_id: LEGACY_ACCOUNT_ID.to_string(),
             alias: format!("{old_name}-default"),
             api_key,
+            owner_user_id: None,
         };
         let json = serde_json::to_string(&entry)
             .map_err(|e| GatewayError::Vault(format!("Migration serialise: {}", e)))?;
@@ -313,7 +325,7 @@ impl VaultFacade {
     /// default alias `"{provider}-default"`. New callers should use
     /// [`add_account`] directly so they can pick the alias.
     pub fn store_key(&mut self, provider: &str, api_key: &str) -> Result<(), GatewayError> {
-        let _ = self.add_account(provider, None, api_key)?;
+        let _ = self.add_account(provider, None, None, api_key)?;
         Ok(())
     }
 
@@ -325,6 +337,7 @@ impl VaultFacade {
     pub fn add_account(
         &mut self,
         provider: &str,
+        owner_user_id: Option<&str>,
         alias: Option<&str>,
         api_key: &str,
     ) -> Result<String, GatewayError> {
@@ -351,6 +364,7 @@ impl VaultFacade {
             account_id: account_id.clone(),
             alias,
             api_key: api_key.to_string(),
+            owner_user_id: owner_user_id.map(str::to_string),
         };
         let json = serde_json::to_string(&entry).map_err(|e| {
             GatewayError::Vault(format!("Failed to serialize provider entry: {}", e))
@@ -513,6 +527,7 @@ impl VaultFacade {
                     account_id: LEGACY_ACCOUNT_ID.to_string(),
                     alias: format!("{provider}-default"),
                     api_key: raw.to_string(),
+                    owner_user_id: None,
                 });
             }
         }
@@ -572,6 +587,7 @@ impl VaultFacade {
                     account_id: account_id.clone(),
                     alias: entry.alias.clone(),
                     key_preview: preview,
+                    owner_user_id: entry.owner_user_id.clone(),
                 });
             }
         }
@@ -744,6 +760,7 @@ impl VaultFacade {
                     account_id: format!("embedding:{provider}"),
                     alias: String::new(),
                     key_preview: preview,
+                    owner_user_id: None,
                 });
             }
         }
@@ -1131,10 +1148,10 @@ mod tests {
         vault.unlock("password123").unwrap();
 
         let a1 = vault
-            .add_account("openai", Some("work"), "sk-work")
+            .add_account("openai", None, Some("work"), "sk-work")
             .unwrap();
         let a2 = vault
-            .add_account("openai", Some("personal"), "sk-personal")
+            .add_account("openai", None, Some("personal"), "sk-personal")
             .unwrap();
         assert_ne!(a1, a2, "each add_account must mint a fresh UUID");
 
@@ -1158,7 +1175,7 @@ mod tests {
         let dir = temp_vault_dir("default_alias");
         let mut vault = VaultFacade::new(&dir);
         vault.unlock("password123").unwrap();
-        vault.add_account("alibaba", None, "sk-a").unwrap();
+        vault.add_account("alibaba", None, None, "sk-a").unwrap();
         let entry = vault.get_provider("alibaba").unwrap();
         assert_eq!(entry.alias, "alibaba-default");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1170,7 +1187,7 @@ mod tests {
         let mut vault = VaultFacade::new(&dir);
         vault.unlock("password123").unwrap();
         let account = vault
-            .add_account("anthropic", Some("dev"), "sk-dev")
+            .add_account("anthropic", None, Some("dev"), "sk-dev")
             .unwrap();
         vault.update_alias("anthropic", &account, "prod").unwrap();
         // account_id must not change; only the alias does.
@@ -1186,7 +1203,7 @@ mod tests {
         let mut vault = VaultFacade::new(&dir);
         vault.unlock("password123").unwrap();
         let account = vault
-            .add_account("anthropic", Some("dev"), "sk-old")
+            .add_account("anthropic", None, Some("dev"), "sk-old")
             .unwrap();
         vault
             .update_account_key("anthropic", &account, "sk-new")
@@ -1211,10 +1228,10 @@ mod tests {
         let mut vault = VaultFacade::new(&dir);
         vault.unlock("password123").unwrap();
         let a1 = vault
-            .add_account("deepseek", Some("primary"), "sk-1")
+            .add_account("deepseek", None, Some("primary"), "sk-1")
             .unwrap();
         let _a2 = vault
-            .add_account("deepseek", Some("backup"), "sk-2")
+            .add_account("deepseek", None, Some("backup"), "sk-2")
             .unwrap();
         vault.remove_account("deepseek", &a1).unwrap();
         let keys = vault.list_keys().unwrap();

@@ -251,6 +251,17 @@ Gateway 缓存了 avatar 资源（即便 Bot 停止也能读取）；通过 MQTT
 全局 LLM 资源。API Key 加密存于 Gateway Vault，配置（base_url / models / model_capabilities）
 存于 `provider_list.json`。
 
+**归属（公共 / 私有）**：每一行 provider 与每个 API key 都可带一个 owner 账号；无 owner = 公共，
+所有账号可见、由 admin 管理。**新建的行默认私有**，owner 就是创建者——admin 也一样，共享不是
+身份带来的特权，而是显式的选择：只有 admin 可以带 `shared: true` 把新建的行放进公共空间（
+普通账号带 `shared: true` → 403；已存在的行保持原 owner，重写不能转移归属）。普通用户只能创建
+自己的（私有）provider，也可以在公共 provider 上挂自己的 key（`POST`），但不能改写公共行（
+`PUT` / `DELETE` → 403）。一个新建的私有行，其 key 与行同属一个 owner——否则公共 key 里会露出
+私有行的 id。provider id 全局唯一，撞已有 id 返回 409，前端提示换名。`GET /api/providers` 与
+`GET /api/models` 按调用者过滤，响应里的 `owner_user_id` 用于 Settings 的「公共 / 我的」两张
+卡片。私有 key 只通过 `acowork/agents/{instance_id}/providers` 下发给该账号自己的 agent
+（见 MQTT 协议）。
+
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/api/providers` | Provider 列表（API Key 掩码） |

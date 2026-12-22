@@ -33,6 +33,7 @@
 //!    are already restricted by their own credential checks per route.
 
 use axum::{
+    Extension,
     extract::{Request, State},
     http::{Method, StatusCode},
     middleware::Next,
@@ -77,6 +78,65 @@ pub enum Target<'a> {
     /// deployment with no node service falls back to the ownerless row.
     Node(&'a str),
 }
+
+/// Who a provider request speaks for.
+///
+/// The model this enforces: a provider row and each of its API keys carries
+/// an optional owning account. **No owner = 公共**: the deployment-wide row
+/// every account sees, writable only by an administrator. **Owner = uid**:
+/// private to that account — invisible to everyone else, and never published
+/// in the deployment-wide provider broadcast.
+///
+/// A request with no injected identity is a machine actor (node / internal
+/// service token) — the same actor `admin_gate` waves through — so it is
+/// treated as an administrator here too.
+pub(crate) struct Caller {
+    pub(crate) user_id: Option<String>,
+    pub(crate) admin: bool,
+}
+
+impl Caller {
+    pub(crate) fn of(auth: &Option<Extension<AuthContext>>) -> Self {
+        match auth {
+            Some(Extension(ctx)) => Caller {
+                admin: ctx.is_admin() && ctx.as_user.is_none(),
+                user_id: Some(ctx.effective_user_id().to_string()),
+            },
+            None => Caller {
+                user_id: None,
+                admin: true,
+            },
+        }
+    }
+
+    /// Can this caller see a row / key owned by `owner`?
+    pub(crate) fn can_see(&self, owner: Option<&str>) -> bool {
+        match owner {
+            None => true,
+            Some(o) => self.admin || self.user_id.as_deref() == Some(o),
+        }
+    }
+
+    /// Can this caller modify a row / key owned by `owner`?
+    pub(crate) fn can_write(&self, owner: Option<&str>) -> bool {
+        match owner {
+            None => self.admin,
+            Some(o) => self.admin || self.user_id.as_deref() == Some(o),
+        }
+    }
+
+    /// Owner stamped on a key this caller adds to a row owned by `row_owner`:
+    /// a private row keeps its owner; a 公共 row gets the caller's own uid,
+    /// except for an administrator, whose keys stay shared (公共) — the
+    /// pre-existing behaviour.
+    pub(crate) fn key_owner(&self, row_owner: Option<&str>) -> Option<String> {
+        match row_owner {
+            Some(o) => Some(o.to_string()),
+            None => self.user_id.clone().filter(|_| !self.admin),
+        }
+    }
+}
+
 
 /// Which resource a request path addresses. Pure function of the path;
 /// unit-tested exhaustively.

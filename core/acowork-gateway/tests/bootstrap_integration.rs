@@ -951,6 +951,7 @@ async fn concurrent_provider_writes_carry_correct_versions() {
     let p1 = tokio::spawn(async move {
         acowork_gateway::http::provider_api::add_provider(
             axum::extract::State(app_for_p1),
+            None::<axum::Extension<acowork_gateway::http::auth_middleware::AuthContext>>,
             axum::Json(acowork_gateway::http::provider_api::AddProviderRequest {
                 provider: "deepseek".to_string(),
                 key: "sk-deepseek-1".to_string(),
@@ -959,6 +960,7 @@ async fn concurrent_provider_writes_carry_correct_versions() {
                 default_model: None,
                 models: vec!["deepseek-chat".to_string()],
                 custom: Some(true),
+                shared: None,
                 model_capabilities: None,
                 protocol: None,
                 model_protocols: None,
@@ -971,6 +973,7 @@ async fn concurrent_provider_writes_carry_correct_versions() {
     let p2 = tokio::spawn(async move {
         acowork_gateway::http::provider_api::add_provider(
             axum::extract::State(app_for_p2),
+            None::<axum::Extension<acowork_gateway::http::auth_middleware::AuthContext>>,
             axum::Json(acowork_gateway::http::provider_api::AddProviderRequest {
                 provider: "openai".to_string(),
                 key: "sk-openai-1".to_string(),
@@ -979,6 +982,7 @@ async fn concurrent_provider_writes_carry_correct_versions() {
                 default_model: None,
                 models: vec!["gpt-4o".to_string()],
                 custom: Some(true),
+                shared: None,
                 model_capabilities: None,
                 protocol: None,
                 model_protocols: None,

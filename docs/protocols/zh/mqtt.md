@@ -245,6 +245,12 @@ acowork/agents/{agent_id}/
 │                                     #   用途：Desktop 订阅同步 UI 显示；
 │                                     #         Desktop 通过 HTTP PUT 修改
 │                                     #   不存在“Runtime 向 Gateway 拉 config”这种流程
+├── providers                         # [Retained] 该 agent 生效的 provider 集合 = 公共 ∪ agent owner 的私有
+│                                     #   payload 同 `acowork/global/providers`（AvailableProviders）
+│                                     #   每个有 owner 的实例都发布（Retained：跳过会留下上一版快照）
+│                                     #   Owner：Gateway
+│                                     #   用途：Runtime 优先订阅本主题，缺失时回退全局主题，
+│                                     #         使某个账号的 API key 不会下发给别人的 agent
 ├── sessions/
     ├── created                       # 【增量事件】agent 下发生了 session 创建
     │                                 #   Runtime PUBLISH，Desktop SUB
