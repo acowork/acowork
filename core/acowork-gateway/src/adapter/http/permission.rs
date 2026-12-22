@@ -357,13 +357,15 @@ pub fn classify(method: &Method, rest: &str) -> (Op, Tier) {
             (Op::Manage, Tier::Agent)
         };
     }
-    // Per-model token statistics (proxied to Runtime's session metadata)
-    // and the per-chat ledger read (plan §4.6 phase two).
+    // Per-model token statistics (proxied to Runtime's session metadata),
+    // the per-chat ledger read (plan §4.6 phase two) and the agent's
+    // working-time ledger (`working-stats`, proxied to Runtime's
+    // `/sessions/working-stats`).
     // Confirmed default-deny per ADR-087 §8: aggregate usage can surface
     // provider/model configuration, so it stays in the manage bucket until
     // an owner decision widens it. Kept explicit so the red-line sync in
     // `dev/ci.sh` documents the decision rather than the fall-through.
-    if head == "token-stats" || head == "chat-usage" {
+    if head == "token-stats" || head == "chat-usage" || head == "working-stats" {
         return (Op::Manage, Tier::Agent);
     }
     // Default -- fail-closed: an UNREGISTERED route (any method) lands in
