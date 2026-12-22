@@ -20,7 +20,7 @@
 ---
 
 <p align="center">
-  <img src="assets/collab-map.svg" alt="ACowork 协作地图：人与 Bot 共用同一份项目计划、同一套流程、同一篇文档，Bot 运行在 PC、手机与嵌入式设备上。" width="100%" />
+  <img src="assets/collab-map.svg" alt="ACowork 协作地图：人与 Bot 共用同一份项目计划、同一套流程、同一篇文档，Bot 运行在 PC、手机与嵌入式设备上。" width="440" />
   <br />
   <em>同一个工作区，同一份项目计划：人与 Bot 共用同一份计划、同一套流程、同一篇文档。脏活累活交给 Bot，决策和审批留给人。</em>
 </p>
@@ -216,6 +216,9 @@ ACowork 的设计深受以下开源项目启发：
 ## 📄 License
 
 Apache-2.0 —— 详见 [`LICENSE`](./LICENSE)。
+
+代码是开源的；**ACowork** 名称、文字标与 Logo 是 TRANXON 的商标，
+不随该许可证授权，详见 [`LICENSE`](./LICENSE) 末尾的 TRADEMARKS 一节。
 
 ---
 

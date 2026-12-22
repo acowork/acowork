@@ -38,6 +38,14 @@ type Props = {
 /** Row gap — matches the `space-y-3` this list used as a plain `.map`. */
 const ROW_GAP_PX = 12;
 
+/**
+ * Stable fallback for the capsule selector. A fresh `{}`/`[]` inside a zustand
+ * selector is a new snapshot on every check, so useSyncExternalStore re-renders
+ * forever ("Maximum update depth exceeded") whenever the agent has no capsules
+ * yet — the normal state on a cold start.
+ */
+const EMPTY_BY_PARENT: Record<string, SubagentCapsule[]> = {};
+
 function entriesToMessages(
   entries: ConversationEntry[],
   agentId: string,
@@ -170,7 +178,9 @@ export function SubagentReadonlyView({ agentId }: Props) {
   const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
-  const byParent = useSubagentCapsuleStore((s) => s.agents[agentId]?.byParent ?? {});
+  const byParent = useSubagentCapsuleStore(
+    (s) => s.agents[agentId]?.byParent ?? EMPTY_BY_PARENT,
+  );
   const agentName = useAgentStore((s) => s.agents[agentId]?.meta?.name) ?? "subagent";
   const viewportRef = useRef<HTMLDivElement | null>(null);
 

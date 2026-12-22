@@ -215,6 +215,14 @@ pub async fn spawn_embed_process(
         cmd.arg("--model").arg(model_id);
     }
 
+    // A cloud provider in force at boot: don't warm up a local model the
+    // arbiter will not use — the ONNX session costs ~GB of RAM. Switching back
+    // to a local model loads one on demand (`POST /models/{id}/load`), so
+    // nothing is lost by starting empty.
+    if crate::service::embedding_providers::load_active_embedding_provider(data_dir).is_some() {
+        cmd.arg("--no-autoload");
+    }
+
     // On Unix, create a new process group
     #[cfg(unix)]
     #[allow(unused_imports)]
@@ -329,6 +337,31 @@ pub async fn select_embed_model(port: u16, model_id: &str) -> Result<(), Gateway
     Ok(())
 }
 
+/// Ask acowork-embed to drop the model it is holding.
+///
+/// The process stays up (its HTTP surface keeps answering `/health` and
+/// `/models`); only the ONNX session — the part that costs memory — goes
+/// away. Called when a cloud embedding provider takes over, since the local
+/// model is then dead weight until the user switches back.
+pub async fn unload_embed_model(port: u16) -> Result<bool, GatewayError> {
+    let url = format!("http://127.0.0.1:{}/models/unload", port);
+    let resp = http_client().post(&url).send().await.map_err(|e| {
+        GatewayError::Lifecycle(format!("Failed to call embed unload endpoint: {e}"))
+    })?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(GatewayError::Lifecycle(format!(
+            "Unload embedding model failed (HTTP {status}): {body}"
+        )));
+    }
+    let body: serde_json::Value = resp.json().await.unwrap_or_default();
+    Ok(body
+        .get("unloaded")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false))
+}
+
 /// Ask acowork-embed to re-read `embedding_models.json`.
 ///
 /// The embed process loads the registry once at startup. The Gateway writes a
@@ -368,17 +401,12 @@ pub async fn download_embed_model(
         "variant": variant
     });
 
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| {
-            GatewayError::Lifecycle(format!(
-                "Failed to call download endpoint for model '{}': {}",
-                model_id, e
-            ))
-        })?;
+    let resp = client.post(&url).json(&body).send().await.map_err(|e| {
+        GatewayError::Lifecycle(format!(
+            "Failed to call download endpoint for model '{}': {}",
+            model_id, e
+        ))
+    })?;
 
     // 202 Accepted (fire-and-forget) or 200 OK (already_downloaded)
     if !resp.status().is_success() && resp.status() != reqwest::StatusCode::ACCEPTED {
@@ -541,9 +569,10 @@ pub async fn test_embed_model(port: u16) -> Result<EmbedTestResult, GatewayError
 /// child's dynamic-linker search path).
 fn locate_ort_lib_dir() -> Option<String> {
     if let Ok(dir) = std::env::var("ORT_LIB_LOCATION")
-        && !dir.is_empty() {
-            return Some(dir);
-        }
+        && !dir.is_empty()
+    {
+        return Some(dir);
+    }
     let cwd = std::env::current_dir().ok()?;
     let ort_base = cwd.join(".ort");
     let entries = std::fs::read_dir(&ort_base).ok()?;

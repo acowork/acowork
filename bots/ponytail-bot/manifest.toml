@@ -1,14 +1,14 @@
-# Ponytail Agent (ACowork edition)
+# Ponytail Bot (ACowork edition)
 #
 # A third-party MIT derivative of github.com/DietrichGebert/ponytail.
 # The upstream author never authorised or published this package; see README.md
 # for provenance, the upstream license and what was changed here.
 
 agent_id = "github.ponytail"
-version = "1.1.2"
+version = "1.1.3"
 name = "Ponytail"
 role = "Senior Software Engineer"
-description = "Senior engineer agent for code review, legacy audits and debt triage — it proposes the smallest safe change instead of a rewrite."
+description = "Senior engineer bot for code review, legacy audits and debt triage — it proposes the smallest safe change instead of a rewrite."
 author = "DietrichGebert"
 runtime_version = "0.1.0"
 dev = false
@@ -126,11 +126,11 @@ enabled = false
 [[mcp_servers]]
 hosted = "pm"
 why = "Claim, work and submit project tasks — the participation surface, not the management one"
-# The task tools this agent needs to take part in a project: see the queue it
+# The task tools this bot needs to take part in a project: see the queue it
 # was given, read the task and its acceptance criteria, claim it, report
 # progress and blockers, and submit the result. The management-plane tools
 # (creating projects, changing tasks, managing the roster) stay with the PM
-# agent, so the boundary is enforced by the declaration itself rather than by
+# bot, so the boundary is enforced by the declaration itself rather than by
 # prose the model might ignore.
 tools = [
   "pm_list_tasks", "pm_get_task", "pm_get_project", "pm_claim_task",

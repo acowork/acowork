@@ -22,25 +22,22 @@ pub mod debug_mqtt;
 // ADR-084: the user domain (`account_api` / `users_api` / `chat_api` /
 // `auth_api`) moved to the `acowork-user` crate; the Gateway only proxies it.
 pub mod doc_proxy;
-#[cfg(test)]
-pub mod test_support;
-pub mod user_proxy;
 pub mod embedding_api;
+pub mod embedding_providers;
 pub mod fs_browse;
 pub mod global_resources_api;
 pub mod intent;
 pub mod intent_api;
-pub mod mcp_catalog_api;
-pub mod mcp_presets;
 pub mod lsp_admin_proxy;
 pub mod lsp_proxy;
+pub mod mcp_catalog_api;
+pub mod mcp_presets;
 pub mod memory_api;
 pub mod memory_proxy;
 pub mod models_api;
 pub mod nodes_api;
-pub mod pm_proxy;
 pub mod permission;
-pub mod shell_proxy;
+pub mod pm_proxy;
 pub mod provider_api;
 #[cfg(test)]
 mod provider_probe_tests;
@@ -51,10 +48,14 @@ pub mod restricted_mode;
 pub mod routes;
 pub mod server;
 pub mod services_api;
-pub mod updates_api;
-pub mod transfers_api;
 pub mod settings_api;
+pub mod shell_proxy;
 pub mod skills_api;
+#[cfg(test)]
+pub mod test_support;
+pub mod transfers_api;
+pub mod updates_api;
+pub mod user_proxy;
 pub mod vault_api;
 pub mod workspace_preview;
 pub mod workspaces;

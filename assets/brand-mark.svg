@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 333.02 96" width="333.02" height="96" role="img" aria-label="ACowork">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 336.25 96" width="336.25" height="96" role="img" aria-label="ACowork">
   <title>ACowork</title>
   <!-- Frame = the artwork's ink box + a uniform 6px gutter, so the mark reads
        centred in whatever frame renders it (workspace preview, login, splash).
-       Ink box (solid geometry, shadow excluded) is x 14..335.02, y 2..86 in the
+       Ink box (solid geometry, shadow excluded) is x 14..338.25, y 2..86 in the
        artwork's own coordinates; translate(-8 4) moves its top-left corner to
-       (6, 6), hence viewBox 0 0 333.02 96. Keep them in step:
-         width  = ink width  + 2*6 = 321.02 + 12
+       (6, 6), hence viewBox 0 0 336.25 96. Keep them in step:
+         width  = ink width  + 2*6 = 324.25 + 12
          height = ink height + 2*6 = 84.00 + 12
        Re-measure rather than estimate: render at 4x on a transparent
        background and take the alpha bounding box twice: once as shipped,
@@ -15,7 +15,9 @@
       <img> cannot reach the app's @font-face, so a text node would land on
       whatever local font matches and move the right gutter by up to 8px. The
       contours are Century Gothic Bold letterforms (cap height 47, baseline 68,
-      ink x 101.5..335.02) cut with fontTools and inlined here — no font is
+      ink x 104.73..338.25 — the group carries a +3.23 x-shift so the
+      chip-edge→"C"-ink gap reads 9.69px, 1.5× the previous 6.46px) cut with
+      fontTools and inlined here — no font is
       referenced or needed to render this file. Open question, tracked outside
       the artwork: the letterforms derive from a licensed font (Monotype). -->
   <defs>
@@ -117,7 +119,7 @@
     <circle cx="56" cy="56.62" r="11.38" fill="url(#inkDark)" mask="url(#bite)"/>
   </g>
   </g>
-<g id="wordmark">
+<g id="wordmark" transform="translate(3.23 0)">
     <path transform="translate(101.50 68.0) scale(0.03117 -0.03117)" d="M1520 1212 1324 1025Q1124 1236 874 1236Q663 1236 518.5 1092.0Q374 948 374 737Q374 590 438.0 476.0Q502 362 619.0 297.0Q736 232 879 232Q1001 232 1102.0 277.5Q1203 323 1324 443L1514 245Q1351 86 1206.0 24.5Q1061 -37 875 -37Q532 -37 313.5 180.5Q95 398 95 738Q95 958 194.5 1129.0Q294 1300 479.5 1404.0Q665 1508 879 1508Q1061 1508 1229.5 1431.0Q1398 1354 1520 1212Z" fill="#23A36F"/>
     <path transform="translate(147.97 68.0) scale(0.03117 -0.03117)" d="M649 1116Q803 1116 938.5 1039.0Q1074 962 1150.0 830.0Q1226 698 1226 545Q1226 391 1149.5 257.0Q1073 123 941.0 47.5Q809 -28 650 -28Q416 -28 250.5 138.5Q85 305 85 543Q85 798 272 968Q436 1116 649 1116ZM653 859Q526 859 441.5 770.5Q357 682 357 544Q357 402 440.5 314.0Q524 226 652 226Q780 226 865.0 315.0Q950 404 950 544Q950 684 866.5 771.5Q783 859 653 859Z" fill="#23A36F"/>
     <path transform="translate(186.23 68.0) scale(0.03117 -0.03117)" d="M17 1088H284L503 469L739 1088H902L1133 476L1352 1088H1621L1224 0H1051L819 620L580 0H409Z" fill="#4D7CF3"/>

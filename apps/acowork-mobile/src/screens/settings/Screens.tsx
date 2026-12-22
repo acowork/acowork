@@ -22,6 +22,7 @@ import { ACCENTS, resolveTheme, type ThemePref } from '../../lib/theme'
 import { ListRow, Segmented, Banner } from '../../components/ui'
 import { User, Cog, Palette, Server, Puzzle } from 'lucide-react'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
+import { PairNodeModal } from './PairNodeModal'
 import { useT } from '../../i18n/useT'
 import {
   LANGS, LANG_LABEL, currentLang, languageOverride, normalizeLang,
@@ -219,6 +220,7 @@ export function GatewayScreen() {
   const changeAddress = useAuthStore((s) => s.changeAddress)
   const logout = useAuthStore((s) => s.logout)
   const [confirming, setConfirming] = useState(false)
+  const [pairing, setPairing] = useState(false)
 
   // Refresh gateway status on entry (uptime, agents etc) without touching
   // the auth phase — the old `probe()` call unconditionally set login.
@@ -260,6 +262,15 @@ export function GatewayScreen() {
         hint={t('gateway.changeAddressHint')}
         onClick={changeAddress}
       />
+
+      {/* An Android host with no camera cannot scan a Desktop QR; it shows its
+          own and this app pushes the bound token back over the LAN. */}
+      <ListRow
+        label={t('gateway.pairNode')}
+        hint={t('gateway.pairNodeHint')}
+        onClick={() => setPairing(true)}
+      />
+      {pairing ? <PairNodeModal onClose={() => setPairing(false)} /> : null}
 
       <div style={{ padding: 'var(--space-4)' }}>
         {confirming ? (

@@ -106,4 +106,18 @@ describe("GroupRightPanel tabs", () => {
     fireEvent.click(screen.getByTestId("group-tab-docs"));
     expect(screen.getByTestId("group-tasks-review-dot")).toBeTruthy();
   });
+
+  it("squeezes the strip to icons instead of clipping it when the pane is narrow", () => {
+    // The pane floors at MIN_RIGHT_WIDTH (200px) but three labelled pills need
+    // ~300px: the strip is a container, and every label is hidden until the
+    // container clears 320px (the tab keeps its text as the title).
+    render(<GroupRightPanel width={200} />);
+    expect(screen.getByRole("tablist").parentElement?.className).toContain("@container");
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(tab.getAttribute("title")).toBeTruthy();
+      expect(tab.querySelector("span > span")?.className).toBe(
+        "hidden truncate @min-[320px]:inline-block",
+      );
+    }
+  });
 });

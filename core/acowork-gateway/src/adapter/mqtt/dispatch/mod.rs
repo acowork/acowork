@@ -514,13 +514,13 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
                     // trigger, and a per-heartbeat round-trip is waste).
                     // Backgrounded: it waits for the retained inventory and
                     // then issues one control command.
-                    if autostart_ledger.claim_autostart_pass(&node_id_owned, ready.boot_epoch) {
-                        if let Some(svc) = autostart_svc {
-                            let node_for_autostart = node_id_owned.clone();
-                            tokio::spawn(async move {
-                                svc.autostart_node_agents(&node_for_autostart).await;
-                            });
-                        }
+                    if autostart_ledger.claim_autostart_pass(&node_id_owned, ready.boot_epoch)
+                        && let Some(svc) = autostart_svc
+                    {
+                        let node_for_autostart = node_id_owned.clone();
+                        tokio::spawn(async move {
+                            svc.autostart_node_agents(&node_for_autostart).await;
+                        });
                     }
                 }
                 _ => {

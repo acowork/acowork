@@ -2,7 +2,7 @@
 //
 // ## Why this is not in the component
 //
-// The wizard edits eleven fields across five steps and then hands them to
+// The wizard edits eleven fields across six steps and then hands them to
 // `create_agent` as ONE draft. Two things about that are worth testing on
 // their own, without a DOM:
 //
@@ -107,6 +107,14 @@ export interface CreateAgentDraftWire {
    * Copied into `subagents/<name>/` excluding `workspace/`.
    */
   subagent_package_dirs: string[];
+  /** Bundled icon id (`"icon-07"`), when the author picked a builtin avatar. */
+  builtin_avatar?: string;
+  /** Absolute path of the avatar image the author picked from disk. Rust
+   *  copies it into the package at `assets/avatar.<ext>` and points the
+   *  manifest's `avatar` at it — the wizard never guesses the path. */
+  avatar_file_path?: string;
+  /** Prompt-step text; blank = Rust writes the generated default. */
+  system_prompt?: string;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -203,6 +211,13 @@ export interface WizardState {
   author: string;
   description: string;
   labels: string[];
+  /** Builtin avatar icon id (`"icon-07"`). "" = none picked. */
+  builtinAvatar: string;
+  /** Absolute path of a local avatar image. "" = none picked. Mutually
+   *  exclusive with `builtinAvatar` in practice — picking one clears the other. */
+  avatarFile: string;
+  /** Prompt-step text — the generated default until the user edits it. */
+  systemPrompt: string;
   config: ConfigInput;
   tools: string[];
   mcp: McpPick[];
@@ -220,6 +235,9 @@ export const EMPTY_WIZARD_STATE: WizardState = {
   author: "",
   description: "",
   labels: [],
+  builtinAvatar: "",
+  avatarFile: "",
+  systemPrompt: "",
   config: { ...EMPTY_CONFIG_INPUT },
   // Empty here and seeded by the wizard from the catalog's `default_enabled`
   // flags once `list_builtin_tools` resolves (`defaultBuiltinSelection`).
@@ -416,6 +434,16 @@ export function toCreateAgentDraft(state: WizardState): CreateAgentDraftWire {
   if (author) draft.author = author;
   const description = opt(state.description);
   if (description) draft.description = description;
+  // One avatar axis: a picked image wins over a builtin icon, the same
+  // precedence the Runtime applies at install time.
+  const avatarFile = opt(state.avatarFile);
+  if (avatarFile) draft.avatar_file_path = avatarFile;
+  else {
+    const builtinAvatar = opt(state.builtinAvatar);
+    if (builtinAvatar) draft.builtin_avatar = builtinAvatar;
+  }
+  const systemPrompt = opt(state.systemPrompt);
+  if (systemPrompt) draft.system_prompt = systemPrompt;
   const config = configFromInput(state.config);
   if (config) draft.config = config;
   return draft;
@@ -427,6 +455,7 @@ export function toCreateAgentDraft(state: WizardState): CreateAgentDraftWire {
 
 export type WizardStepKey =
   | "basic"
+  | "prompt"
   | "config"
   | "tools"
   | "skills"
@@ -492,6 +521,10 @@ export function stepIssues(
       if (state.labels.length > MAX_LABELS) issues.push("tooManyLabels");
       break;
     }
+    case "prompt":
+      // Prefilled with the generated default; any text the user leaves there
+      // is valid, including "unchanged".
+      break;
     case "config": {
       for (const field of Object.keys(CONFIG_LIMITS) as Array<keyof ConfigInput>) {
         // `temperature` also has a `max`; integer fields do not. `configFieldError`

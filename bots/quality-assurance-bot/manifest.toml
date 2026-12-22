@@ -1,11 +1,11 @@
-# Quality Assurance Agent
-# A quality management agent for test strategy, test planning, defect management, release acceptance, and regression control.
+# Quality Assurance Bot
+# A quality management bot for test strategy, test planning, defect management, release acceptance, and regression control.
 
 agent_id = "com.acowork.quality-assurance"
-version = "1.2.8"
+version = "1.2.9"
 name = "QA"
 role = "Quality Assurance Manager"
-description = "A quality assurance and quality management agent skilled in quality strategy, test planning, test case design, defect triage, regression management, release acceptance, and continuous quality improvement."
+description = "A quality assurance and quality management bot skilled in quality strategy, test planning, test case design, defect triage, regression management, release acceptance, and continuous quality improvement."
 author = "ACowork Team"
 runtime_version = "0.1.0"
 dev = false
@@ -31,7 +31,7 @@ type = "Network"
 #   - file_read/file_edit/doc_reader → test plans, cases, defect reports
 #   - http_request/web_fetch         → research test tools & practices
 #   - memory                        → quality history & known issues
-#   - intent_send                   → coordinate with dev/PM agents
+#   - intent_send                   → coordinate with dev/PM bots
 #   - ask_user_question/todo_write  → clarify acceptance & track plans
 # No shell tools — this QA role is management-focused, not test execution.
 
@@ -121,11 +121,11 @@ enabled = false
 [[mcp_servers]]
 hosted = "pm"
 why = "Claim, work and submit project tasks — the participation surface, not the management one"
-# The task tools this agent needs to take part in a project: see the queue it
+# The task tools this bot needs to take part in a project: see the queue it
 # was given, read the task and its acceptance criteria, claim it, report
 # progress and blockers, and submit the result. The management-plane tools
 # (creating projects, changing tasks, managing the roster) stay with the PM
-# agent, so the boundary is enforced by the declaration itself rather than by
+# bot, so the boundary is enforced by the declaration itself rather than by
 # prose the model might ignore.
 tools = [
   "pm_list_tasks", "pm_get_task", "pm_get_project", "pm_claim_task",
@@ -135,10 +135,10 @@ tools = [
 [[mcp_servers]]
 hosted = "doc"
 why = "Deliverables go into the shared project document tree instead of local files"
-# The same reasoning as `pm` above: this agent reads and writes the shared
+# The same reasoning as `pm` above: this bot reads and writes the shared
 # document tree, and moves a finished document to its final name. Deleting is
 # left out because removal is the owner's decision, and creating directories
-# is left out because the project tree has one owner — the PM agent builds it
+# is left out because the project tree has one owner — the PM bot builds it
 # once, so a participant never ends up in charge of a directory it created.
 tools = [
   "doc_list", "doc_search", "doc_grep", "doc_read", "doc_stat", "doc_write", "doc_edit", "doc_move",

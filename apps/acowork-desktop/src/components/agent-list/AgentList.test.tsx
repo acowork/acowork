@@ -252,11 +252,11 @@ describe("AgentList L1 section focus", () => {
     // selection tint (`listRowSelectedTint`), not a neutral grey.
     const lit = screen
       .getAllByTestId("tree-section-header")
-      // Match the exact active pair, not the bare `/15` — every header also
+      // Match the exact active pair, not the bare tint — every header also
       // carries `dark:hover:bg-[var(--color-accent)]/15`.
       .filter((el) =>
         el.className.includes(
-          "bg-[var(--color-accent)]/15 dark:bg-[var(--color-accent)]/20",
+          "bg-[var(--color-accent)]/20 dark:bg-[var(--color-accent)]/25",
         ),
       );
     expect(lit).toHaveLength(1);

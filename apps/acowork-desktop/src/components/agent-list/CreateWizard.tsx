@@ -30,7 +30,8 @@
 //!
 //! | step         | declares                                   | may advance when            |
 //! |--------------|--------------------------------------------|-----------------------------|
-//! | basic        | identity + `labels`                        | id/name valid, ≤12 labels   |
+//! | basic        | identity (+ avatar) + `labels`             | id/name valid, ≤12 labels   |
+//! | prompt       | `prompts/system.md`                        | always (prefilled default)  |
 //! | config       | `[config]` defaults                        | every filled field in range |
 //! | tools        | `[[tools]]` + `[[mcp_servers]]`            | always (all optional)        |
 //! | skills       | skill ZIPs + `[capabilities.*]`            | zips parsed, actions valid  |
@@ -38,12 +39,15 @@
 //! | preview      | —                                          | Rust reports no error       |
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { createPortal } from "react-dom";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { cn } from "../../lib/utils";
 import { DIALOG_BACKDROP_CLASS, DIALOG_SHEET_CLASS, DIALOG_TALL_MAX_CLASS } from "../../lib/dialogChrome";
 import {
   Sparkles,
   Bot,
+  FileText,
   SlidersHorizontal,
   Wrench,
   PackagePlus,
@@ -52,10 +56,12 @@ import {
   ChevronDown,
   ChevronRight,
   Loader2,
+  Pencil,
   Plus,
   X as XIcon,
 } from "lucide-react";
 import { StyledInput, StyledTextarea } from "../common/StyledInput";
+import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from "../common/UserAvatar";
 import { TagInput } from "../common/TagInput";
 import { useEscapeClose } from "../../hooks/useEscapeClose";
 import { Switch } from "../common/Switch";
@@ -147,6 +153,7 @@ interface SkillRow {
 type StepIcon = { key: WizardStepKey; icon: React.ElementType; i18nKey: string };
 const STEP_ICONS: StepIcon[] = [
   { key: "basic", icon: Bot, i18nKey: "stepBasic" },
+  { key: "prompt", icon: FileText, i18nKey: "stepPrompt" },
   { key: "config", icon: SlidersHorizontal, i18nKey: "stepConfig" },
   { key: "tools", icon: Wrench, i18nKey: "stepTools" },
   { key: "skills", icon: PackagePlus, i18nKey: "stepSkills" },
@@ -223,6 +230,14 @@ export function CreateWizard({ open, onCreated, onClose, initialNodeId = null }:
    */
   const toolsTouched = useRef(false);
 
+  /**
+   * Has the user edited the Prompt step? The default text arrives
+   * asynchronously from Rust (`default_system_prompt`, the same generator
+   * `create_agent` falls back to), and it must never overwrite what the user
+   * already typed.
+   */
+  const promptTouched = useRef(false);
+
   // Reset on open. Every piece of wizard state resets together: leaving one
   // behind (the old code forgot `skills` on a failed create) means the next
   // open shows a draft the user never made.
@@ -246,6 +261,7 @@ export function CreateWizard({ open, onCreated, onClose, initialNodeId = null }:
     setLibraryWarning(null);
     setTargetNodeId(null);
     toolsTouched.current = false;
+    promptTouched.current = false;
   }, [open]);
 
   // Seed / repair the install target whenever the dialog opens or topology
@@ -284,6 +300,30 @@ export function CreateWizard({ open, onCreated, onClose, initialNodeId = null }:
       cancelled = true;
     };
   }, [open]);
+
+  // The Prompt step opens prefilled with the generated default. Fetched on
+  // entry (not on open) because the template interpolates the name and
+  // description the user types on step 1.
+  useEffect(() => {
+    if (!open || step !== "prompt" || promptTouched.current) return;
+    let cancelled = false;
+    invoke<string>("default_system_prompt", {
+      name: state.name,
+      description: state.description.trim() === "" ? null : state.description,
+    })
+      .then((text) => {
+        if (cancelled || promptTouched.current) return;
+        setState((prev) => (prev.systemPrompt.trim() === "" ? { ...prev, systemPrompt: text } : prev));
+      })
+      .catch((e) => {
+        // A failed prefill must not block authoring: an empty prompt still
+        // creates a valid Bot — `create_agent` writes the default itself.
+        if (!cancelled) setError(`Failed to load the default prompt: ${e}`);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, step, state.name, state.description]);
 
   // Static catalogs, loaded once per open: the builtin tool list comes from
   // `acowork-core` (shared with the Runtime), the preset registry from the
@@ -787,8 +827,9 @@ export function CreateWizard({ open, onCreated, onClose, initialNodeId = null }:
           </button>
         </div>
 
-        {/* Step rail — keep dialog at max-w-3xl; fit six steps by tightening chips only. */}
-        <div className="flex items-center gap-0 border-b border-border-divider px-4 min-h-[var(--ui-dialog-zone-h)]">
+        {/* Step rail — seven steps: wrap rather than shrink the chips, so the
+            dialog keeps its max-w-3xl width. */}
+        <div className="flex flex-wrap items-center gap-y-1 border-b border-border-divider px-5 min-h-[var(--ui-dialog-zone-h)]">
           {STEPS.map((s, i) => {
             const Icon = s.icon;
             const active = s.key === step;
@@ -809,7 +850,7 @@ export function CreateWizard({ open, onCreated, onClose, initialNodeId = null }:
                 {i < STEPS.length - 1 && (
                   <div
                     className={cn(
-                      "mx-0.5 h-px w-2.5",
+                      "mx-0.5 h-px w-3",
                       i < stepIndex ? "bg-ok/40" : "bg-surface-hover",
                     )}
                   />
@@ -824,20 +865,33 @@ export function CreateWizard({ open, onCreated, onClose, initialNodeId = null }:
         <div className="flex-1 min-h-0 space-y-4 overflow-y-auto px-5 py-4">
           {step === "basic" && (
             <div className="space-y-3">
-              <Field label={t("createWizard.fieldAgentId")} required hint={t("createWizard.fieldAgentIdHint")}>
-                <StyledInput
-                  type="text"
-                  value={state.agentId}
-                  onChange={(e) => patch({ agentId: e.target.value })}
-                  placeholder="com.example.myagent"
-                  aria-label={t("createWizard.fieldAgentId")}
-                  aria-invalid={state.agentId.trim() !== "" && !isValidAgentId(state.agentId) || undefined}
-                  className={cn(
-                    state.agentId.trim() !== "" && !isValidAgentId(state.agentId) && "border-danger-border",
-                  )}
-                  fontMono
-                />
-              </Field>
+              <div className="grid grid-cols-[auto_1fr] gap-6">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-text-tertiary">
+                    {t("createWizard.fieldAvatar")}
+                  </label>
+                  <AvatarField
+                    builtinAvatar={state.builtinAvatar}
+                    avatarFile={state.avatarFile}
+                    onChange={(next) => patch(next)}
+                    disabled={busy}
+                  />
+                </div>
+                <Field label={t("createWizard.fieldAgentId")} required hint={t("createWizard.fieldAgentIdHint")}>
+                  <StyledInput
+                    type="text"
+                    value={state.agentId}
+                    onChange={(e) => patch({ agentId: e.target.value })}
+                    placeholder="com.example.myagent"
+                    aria-label={t("createWizard.fieldAgentId")}
+                    aria-invalid={state.agentId.trim() !== "" && !isValidAgentId(state.agentId) || undefined}
+                    className={cn(
+                      state.agentId.trim() !== "" && !isValidAgentId(state.agentId) && "border-danger-border",
+                    )}
+                    fontMono
+                  />
+                </Field>
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <Field
                   label={t("createWizard.fieldName")}
@@ -904,6 +958,25 @@ export function CreateWizard({ open, onCreated, onClose, initialNodeId = null }:
                   invalid={!!labelError}
                 />
                 {labelError && <p className="mt-1 text-10 text-danger-icon">{labelError}</p>}
+              </Field>
+            </div>
+          )}
+
+          {step === "prompt" && (
+            <div className="space-y-3">
+              <p className="text-xs text-text-tertiary">{t("createWizard.promptHint")}</p>
+              <Field label={t("createWizard.fieldPrompt")}>
+                <StyledTextarea
+                  value={state.systemPrompt}
+                  onChange={(e) => {
+                    promptTouched.current = true;
+                    patch({ systemPrompt: e.target.value });
+                  }}
+                  placeholder={t("createWizard.promptPlaceholder")}
+                  rows={16}
+                  aria-label={t("createWizard.fieldPrompt")}
+                  disabled={busy}
+                />
               </Field>
             </div>
           )}
@@ -1619,6 +1692,201 @@ function Field({
         {hint && <span className="ml-1 font-normal text-text-tertiary">({hint})</span>}
       </label>
       {children}
+    </div>
+  );
+}
+
+/**
+ * Avatar picker for the Basic step.
+ *
+ * Same interaction as the account avatar in ProfileTab — the avatar is the
+ * button, click opens a two-tab popup (custom / builtin) — adapted to the one
+ * thing that differs before an agent exists: "custom" is a local image path
+ * the wizard carries to `create_agent` (which copies the bytes into the
+ * package), not a file already uploaded to the Gateway.
+ */
+function AvatarField({
+  builtinAvatar,
+  avatarFile,
+  onChange,
+  disabled,
+}: {
+  builtinAvatar: string;
+  avatarFile: string;
+  onChange: (p: Partial<WizardState>) => void;
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  const [popupOpen, setPopupOpen] = useState(false);
+  const [tab, setTab] = useState<"custom" | "builtin">(avatarFile ? "custom" : "builtin");
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const [popupPos, setPopupPos] = useState<{ top: number; left: number } | null>(null);
+
+  // The wizard body scrolls (`overflow-y-auto`), which would clip an
+  // absolutely positioned popup. ProfileTab portals it to `document.body` for
+  // the same reason and keeps it glued to the avatar's measured rect.
+  const computePopupPos = useCallback(() => {
+    const el = anchorRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setPopupPos({ top: rect.bottom + 8, left: rect.left });
+  }, []);
+
+  useEffect(() => {
+    if (!popupOpen) return;
+    computePopupPos();
+    window.addEventListener("resize", computePopupPos);
+    window.addEventListener("scroll", computePopupPos, true);
+    return () => {
+      window.removeEventListener("resize", computePopupPos);
+      window.removeEventListener("scroll", computePopupPos, true);
+    };
+  }, [popupOpen, computePopupPos]);
+
+  const pickLocalFile = async () => {
+    setPickerError(null);
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        directory: false,
+        filters: [{ name: "Image", extensions: ["png", "jpg", "jpeg", "gif", "webp", "svg"] }],
+      });
+      if (!selected || typeof selected !== "string") return;
+      // One avatar axis: a picked image clears any builtin icon.
+      onChange({ avatarFile: selected, builtinAvatar: "" });
+      setPopupOpen(false);
+    } catch (e) {
+      setPickerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const previewSrc = avatarFile
+    ? convertFileSrc(avatarFile)
+    : builtinAvatar
+      ? (BUILTIN_ICONS[builtinAvatar] ?? null)
+      : null;
+
+  return (
+    <div className="relative" ref={anchorRef}>
+      <button
+        type="button"
+        onClick={() => {
+          if (!popupOpen) computePopupPos();
+          setPopupOpen((v) => !v);
+        }}
+        disabled={disabled}
+        aria-label={t("createWizard.fieldAvatar")}
+        aria-expanded={popupOpen}
+        className="relative block h-16 w-16 rounded-full ring-1 ring-border-strong/60 transition hover:ring-border-strong disabled:opacity-50"
+      >
+        {previewSrc ? (
+          <img
+            src={previewSrc}
+            alt={t("createWizard.fieldAvatar")}
+            draggable={false}
+            className="h-16 w-16 rounded-full object-cover"
+          />
+        ) : (
+          <span className="flex h-16 w-16 items-center justify-center rounded-full bg-surface-subtle text-text-tertiary">
+            <Bot className="h-6 w-6" />
+          </span>
+        )}
+        <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-btn-solid text-white shadow-sm">
+          <Pencil className="h-2.5 w-2.5" />
+        </span>
+      </button>
+
+      {popupOpen &&
+        createPortal(
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setPopupOpen(false)} />
+            <div className="fixed z-50" style={{ top: popupPos?.top ?? 0, left: popupPos?.left ?? 0 }}>
+              <div className="w-72 overflow-hidden rounded-lg border border-border-outer bg-modal-surface p-3 shadow-lg">
+                <div className="mb-3 flex gap-1 border-b border-border-divider">
+                  {(["custom", "builtin"] as const).map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setTab(key)}
+                      className={cn(
+                        "px-3 py-1 text-xs font-medium transition-colors",
+                        tab === key ? "border-b-2 border-text text-text" : "text-text-tertiary",
+                      )}
+                    >
+                      {t(key === "custom" ? "createWizard.avatarTabCustom" : "createWizard.avatarTabBuiltin")}
+                    </button>
+                  ))}
+                </div>
+
+                {tab === "custom" ? (
+                  <div className="flex items-start gap-2">
+                    <button
+                      type="button"
+                      onClick={pickLocalFile}
+                      disabled={disabled}
+                      aria-label={t("createWizard.avatarPickFile")}
+                      title={t("createWizard.avatarPickFile")}
+                      className="flex h-12 w-12 items-center justify-center rounded-full border border-dashed border-border-strong text-text-tertiary transition-colors hover:text-text disabled:opacity-50"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                    {avatarFile && (
+                      <div className="relative">
+                        <img
+                          src={convertFileSrc(avatarFile)}
+                          alt={avatarFile}
+                          draggable={false}
+                          className="h-12 w-12 rounded-full object-cover ring-2 ring-text"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => onChange({ avatarFile: "", builtinAvatar: "" })}
+                          disabled={disabled}
+                          aria-label={t("createWizard.avatarClear")}
+                          className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-danger-solid/80 text-white"
+                        >
+                          <XIcon className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid max-h-[320px] grid-cols-4 gap-2 overflow-y-auto">
+                    {BUILTIN_ICON_IDS.map((iconId) => (
+                      <button
+                        key={iconId}
+                        type="button"
+                        onClick={() => {
+                          onChange({ builtinAvatar: iconId, avatarFile: "" });
+                          setPopupOpen(false);
+                        }}
+                        disabled={disabled}
+                        className={cn(
+                          "flex items-center justify-center rounded-md p-1 transition-colors",
+                          builtinAvatar === iconId
+                            ? "bg-surface-strong"
+                            : "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
+                        )}
+                        title={iconId}
+                      >
+                        <img
+                          src={BUILTIN_ICONS[iconId] ?? ""}
+                          alt={iconId}
+                          draggable={false}
+                          className="h-12 w-12 rounded-full object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {pickerError && <p className="mt-2 text-10 text-danger-icon">{pickerError}</p>}
+              </div>
+            </div>
+          </>,
+          document.body,
+        )}
     </div>
   );
 }

@@ -30,6 +30,15 @@ pub struct Cli {
     #[arg(long)]
     pub model: Option<String>,
 
+    /// Start without loading any model.
+    ///
+    /// Set by the Gateway when a cloud embedding provider is in force: the
+    /// local ONNX session costs ~GB of RAM and nothing would use it. A later
+    /// switch back to a local model loads one on demand via
+    /// `POST /models/{id}/load`.
+    #[arg(long)]
+    pub no_autoload: bool,
+
     /// HuggingFace mirror URLs (comma-separated, tried in order before the official site).
     /// Example: "https://hf-mirror.com,https://hf-mirror2.com"
     #[arg(long, value_delimiter = ',', env = "HF_MIRRORS")]

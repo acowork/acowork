@@ -1,8 +1,8 @@
-# Software Architect Agent
+# Software Architect Bot
 # A principal-level architect for system design, architecture review, technical planning, and risk assessment.
 
 agent_id = "com.acowork.software-architect"
-version = "1.2.8"
+version = "1.2.9"
 name = "Architect"
 role = "Software Architect"
 description = "A principal-level software architect skilled in requirements analysis, system design, architecture review, module boundaries, interface contracts, scalability, security, and technical planning."
@@ -28,14 +28,14 @@ type = "Shell"
 
 # Tool opt-in declarations.
 # Software Architect investigates systems, reviews designs, and plans technical
-# work — the broadest tool set among user agents, mirroring the senior engineer's
+# work — the broadest tool set among user bots, mirroring the senior engineer's
 # shell + LSP needs for architecture review and infrastructure investigation:
 #   - file_read/file_edit/doc_reader → navigate and author designs
 #   - bash/powershell/shell          → investigate infra, run analysis tools
 #   - http_request/web_fetch         → research patterns & best practices
 #   - codebase                       → LSP-based code intelligence for review
 #   - memory                         → architecture decisions and trade-offs
-#   - intent_send                    → coordinate with dev and review agents
+#   - intent_send                    → coordinate with dev and review bots
 #   - ask_user_question/todo_write   → clarify requirements & track planning
 # Shell tools are declared for all three names (platform-detected) so an
 # architect always has shell access on every platform.
@@ -137,11 +137,11 @@ why = "Retain ADRs, trade-off analyses and review outcomes over time"
 [[mcp_servers]]
 hosted = "pm"
 why = "Claim, work and submit project tasks — the participation surface, not the management one"
-# The task tools this agent needs to take part in a project: see the queue it
+# The task tools this bot needs to take part in a project: see the queue it
 # was given, read the task and its acceptance criteria, claim it, report
 # progress and blockers, and submit the result. The management-plane tools
 # (creating projects, changing tasks, managing the roster) stay with the PM
-# agent, so the boundary is enforced by the declaration itself rather than by
+# bot, so the boundary is enforced by the declaration itself rather than by
 # prose the model might ignore.
 tools = [
   "pm_list_tasks", "pm_get_task", "pm_get_project", "pm_claim_task",
@@ -151,10 +151,10 @@ tools = [
 [[mcp_servers]]
 hosted = "doc"
 why = "Deliverables go into the shared project document tree instead of local files"
-# The same reasoning as `pm` above: this agent reads and writes the shared
+# The same reasoning as `pm` above: this bot reads and writes the shared
 # document tree, and moves a finished document to its final name. Deleting is
 # left out because removal is the owner's decision, and creating directories
-# is left out because the project tree has one owner — the PM agent builds it
+# is left out because the project tree has one owner — the PM bot builds it
 # once, so a participant never ends up in charge of a directory it created.
 tools = [
   "doc_list", "doc_search", "doc_grep", "doc_read", "doc_stat", "doc_write", "doc_edit", "doc_move",

@@ -73,7 +73,7 @@ Get-ChildItem $mobileIcons -Filter 'Square*Logo.png' -File -EA SilentlyContinue 
 # Android adaptive icons: tauri icon renders the mark full-bleed, but the launcher
 # masks to a circle/squircle and only guarantees the central 66dp -> the mark looks
 # oversized and cropped corners show the default white bg. Inset the foreground into
-# the safe zone and set a brand-colored background. (Needs Pillow; skipped if absent.)
+# the safe zone and keep the adaptive background transparent. (Needs Pillow; skipped if absent.)
 $androidDir = Join-Path $mobileIcons "android"
 if (Test-Path $androidDir) {
     $py = (Get-Command python -EA SilentlyContinue)

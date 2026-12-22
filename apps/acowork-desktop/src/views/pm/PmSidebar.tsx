@@ -53,7 +53,10 @@ import { ProjectAvatar } from "../../components/common/ProjectAvatar";
 import { SidebarEntityRow } from "../../components/common/SidebarEntityRow";
 import { showToast } from "../../components/common/ToastProvider";
 import { SIDEBAR_GROUP_BANNER_CN } from "../../components/common/sidebarGroupBanner";
-import { COUNT_BADGE_NEUTRAL_CN } from "../../components/common/sidebarCountBadge";
+import {
+  COUNT_BADGE_NEUTRAL_CN,
+  COUNT_BADGE_PLAIN_CN,
+} from "../../components/common/sidebarCountBadge";
 import { cn } from "../../lib/utils";
 import { myActorId } from "../../lib/pm-actor";
 import { getAvatarPx } from "../../lib/ui-styles";
@@ -437,7 +440,7 @@ export function PmSidebar({ width }: { width?: number }) {
                   meta={w.description}
                   trailing={
                     c.total > 0 ? (
-                      <span className={cn(COUNT_BADGE_NEUTRAL_CN, "leading-none")}>
+                      <span className={cn(COUNT_BADGE_PLAIN_CN, "leading-none")}>
                         {c.total}
                       </span>
                     ) : (

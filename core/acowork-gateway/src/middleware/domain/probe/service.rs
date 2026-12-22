@@ -267,6 +267,7 @@ pub async fn run_save_time_probes(
 ///
 /// Works with the platform gate off (see the module docs). `force` bypasses the
 /// 24 h cache.
+#[allow(clippy::too_many_arguments)] // one positional arg per probe input; a struct would be a one-caller wrapper
 pub async fn probe_one(
     state: &SharedState,
     probe_cache: &ProbeCache,

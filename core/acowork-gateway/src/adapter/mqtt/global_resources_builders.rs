@@ -17,13 +17,17 @@
 
 use acowork_core::mqtt_proto::{
     AvailableEmbeddingModels, AvailableMcps, AvailableProviders, AvailableUsers,
-    EmbeddingModelRef, FallbackModelRef, McpRef, ProviderModelRef, ProviderRef, UserProfileRef,
+    EffectiveEmbedding, EmbeddingSource as EmbeddingSourceProto, FallbackModelRef, McpRef,
+    ProviderModelRef, ProviderRef, UserProfileRef,
 };
 use acowork_core::protocol::{McpTransportDef, ProtocolType};
 
 use crate::config::default_workflow_mcp_http_path;
-use crate::startup::state::GatewayState;
+use crate::service::embedding_providers::{
+    EffectiveEmbeddingResolution, EmbeddingSource, LocalEmbedSidecar,
+};
 use crate::service::util::preview_key;
+use crate::startup::state::GatewayState;
 
 /// Whether a provider with **no** vault account is still published to
 /// runtimes.
@@ -223,7 +227,10 @@ pub(crate) fn build_available_providers(gw: &GatewayState) -> AvailableProviders
                                 input_modalities,
                                 output_modalities,
                                 supports_reasoning: m.capabilities.supports_reasoning,
-                                default_reasoning_effort: m.capabilities.default_reasoning_effort.clone(),
+                                default_reasoning_effort: m
+                                    .capabilities
+                                    .default_reasoning_effort
+                                    .clone(),
                                 reasoning_efforts: m
                                     .capabilities
                                     .reasoning_efforts
@@ -408,61 +415,72 @@ pub(crate) fn build_available_mcps(gw: &GatewayState) -> AvailableMcps {
     }
 }
 
-/// Build `AvailableEmbeddingModels` from the GatewayState resource cache
-/// + embed process state + active cloud embedding selection (Vault).
-pub(crate) fn build_available_embedding_models(gw: &GatewayState) -> AvailableEmbeddingModels {
-    let cache = &gw.resource_cache.embedding_models;
-    let models: Vec<EmbeddingModelRef> = cache
-        .models
-        .iter()
-        .map(|m| EmbeddingModelRef {
-            id: m.id.clone(),
-            name: m.name.clone(),
-            description: m.description.clone().unwrap_or_default(),
-            dimension: m.dimension as u32,
-            max_tokens: m.max_tokens as u32,
-            size_mb: m.size_mb,
-            languages: m.languages.clone(),
-            hf_repo: m.hf_repo.clone(),
-            onnx_file: m.onnx_file.clone(),
-            tokenizer_file: m.tokenizer_file.clone(),
-            bundled: m.bundled,
-            recommended: m.recommended,
-        })
-        .collect();
+/// The local ONNX sidecar as the arbiter needs to see it: `None` while the
+/// process is down or has not reported a loaded model.
+fn local_embed_sidecar(gw: &GatewayState) -> Option<LocalEmbedSidecar> {
+    let eps = gw.embed_process.as_ref()?;
+    if !eps.ready {
+        return None;
+    }
+    let model_id = eps.active_model_id.clone()?;
+    if model_id.is_empty() {
+        return None;
+    }
+    Some(LocalEmbedSidecar {
+        // ADR-055 D3: advertise host instead of hard-coded 127.0.0.1.
+        endpoint: format!("http://{}:{}/v1", gw.advertise_host, eps.port),
+        model_id,
+        dimension: eps.active_dimension.unwrap_or(0),
+    })
+}
 
-    // Active model info from embed process state.
-    let (active_model_id, active_dimension, endpoint) = match &gw.embed_process {
-        Some(eps) if eps.ready => (
-            eps.active_model_id.clone().unwrap_or_default(),
-            eps.active_dimension.unwrap_or(0) as u32,
-            // ADR-055 D3: advertise host instead of hard-coded 127.0.0.1.
-            format!("http://{}:{}/v1", gw.advertise_host, eps.port),
-        ),
-        _ => (String::new(), 0, String::new()),
-    };
-
-    // Cloud embedding selection (S1-5b): read active selection from disk +
-    // decrypt the API key from the Vault. When the snapshot is empty, the
-    // proto defaults to empty strings and Runtime continues with local
-    // ONNX.
-    let data_dir: Option<&std::path::Path> = gw
+/// Resolve the one embedding backend in force for a live `GatewayState`.
+///
+/// Every projection — the MQTT retained topic, `GET /api/global-resources`
+/// and the desktop's `GET /api/embedding-models` — goes through here, so
+/// "which embedding is in force" cannot answer differently per channel.
+pub(crate) fn resolve_effective_embedding_for(gw: &GatewayState) -> EffectiveEmbeddingResolution {
+    let data_dir = gw
         .config
         .as_ref()
-        .map(|c| std::path::Path::new(&c.data_dir));
-    let cloud = data_dir
-        .map(|dir| crate::service::embedding_providers::resolve_active_cloud_embedding(dir, &gw.vault))
-        .unwrap_or_default();
+        .map(|c| std::path::Path::new(&c.data_dir))
+        .unwrap_or_else(|| std::path::Path::new(""));
+    crate::service::embedding_providers::resolve_effective_embedding(
+        data_dir,
+        &gw.vault,
+        local_embed_sidecar(gw),
+    )
+}
 
-    AvailableEmbeddingModels {
-        version: cache.version,
-        models,
-        active_model_id,
-        active_dimension,
-        endpoint,
-        active_provider_id: cloud.active_provider_id,
-        active_api_key: cloud.active_api_key,
-        active_base_url: cloud.active_base_url,
+/// Build `AvailableEmbeddingModels` — the one embedding backend in force.
+///
+/// Publishes the arbiter's verdict and nothing else: consumers read
+/// `effective` and POST to it. The catalog of downloadable local models is
+/// the desktop's business (`GET /api/embedding-models`) and is no longer
+/// part of the wire contract.
+pub(crate) fn build_available_embedding_models(gw: &GatewayState) -> AvailableEmbeddingModels {
+    let version = gw.resource_cache.embedding_models.version;
+    match resolve_effective_embedding_for(gw) {
+        EffectiveEmbeddingResolution::Ready(effective) => AvailableEmbeddingModels {
+            version,
+            effective: Some(EffectiveEmbedding {
+                source: match effective.source {
+                    EmbeddingSource::Local => EmbeddingSourceProto::Local as i32,
+                    EmbeddingSource::Cloud => EmbeddingSourceProto::Cloud as i32,
+                },
+                base_url: effective.base_url,
+                model_id: effective.model_id,
+                dimension: effective.dimension as u32,
+                api_key: effective.api_key,
+                provider_id: effective.provider_id.unwrap_or_default(),
+            }),
+            unavailable_reason: String::new(),
+        },
+        EffectiveEmbeddingResolution::Unavailable(reason) => AvailableEmbeddingModels {
+            version,
+            effective: None,
+            unavailable_reason: reason,
+        },
     }
 }
 
@@ -517,7 +535,9 @@ pub(crate) fn map_protocol_type(pt: &ProtocolType) -> acowork_core::mqtt_proto::
         // total; publishing it as UNSPECIFIED would let old Runtimes silently
         // pick OpenAI, so keep it visible.
         ProtocolType::Unknown => {
-            tracing::warn!("map_protocol_type: Unknown protocol published as UNSPECIFIED (should be unreachable)");
+            tracing::warn!(
+                "map_protocol_type: Unknown protocol published as UNSPECIFIED (should be unreachable)"
+            );
             acowork_core::mqtt_proto::LlmProtocol::Unspecified
         }
     }
@@ -548,10 +568,7 @@ mod tests {
                 ("BRAVE_API_KEY".to_string(), "k1".to_string()),
                 ("BLANK".to_string(), "   ".to_string()),
             ]),
-            headers: std::collections::HashMap::from([(
-                "X-API-KEY".to_string(),
-                "h1".to_string(),
-            )]),
+            headers: std::collections::HashMap::from([("X-API-KEY".to_string(), "h1".to_string())]),
             ..Default::default()
         };
         assert!(secret_configured(&entry, "BRAVE_API_KEY"), "env hit");
@@ -560,7 +577,8 @@ mod tests {
         assert!(!secret_configured(&entry, "MISSING"));
         // env wins when both carry the name (same convention as
         // extract_api_key_from_mcp_config — presence in either suffices).
-        entry.headers
+        entry
+            .headers
             .insert("BRAVE_API_KEY".to_string(), "h2".to_string());
         assert!(secret_configured(&entry, "BRAVE_API_KEY"));
     }
@@ -662,7 +680,10 @@ mod tests {
             .find(|s| s.id == "workflow")
             .expect("workflow MCP face must be published under id \"workflow\"");
         assert_eq!(workflow.name, "workflow");
-        assert_eq!(workflow.url, "http://192.168.1.50:19876/api/pm/workflow-mcp");
+        assert_eq!(
+            workflow.url,
+            "http://192.168.1.50:19876/api/pm/workflow-mcp"
+        );
         assert_ne!(workflow.url, pm.url, "the two faces are distinct endpoints");
         assert_eq!(workflow.tool_timeout_secs, 60);
         assert_eq!(
@@ -804,10 +825,7 @@ mod tests {
             "memory MCP must use HTTP transport"
         );
         assert_eq!(
-            memory
-                .headers
-                .get("X-MCP-Actor")
-                .map(|s| s.as_str()),
+            memory.headers.get("X-MCP-Actor").map(|s| s.as_str()),
             Some("{instance_id}"),
             "memory MCP must carry X-MCP-Actor identity template (ADR-101 instance namespace)"
         );
@@ -831,16 +849,13 @@ mod tests {
     }
 }
 
-
 // ── ADR-103 S1: model-level wire emission tests ───────────────────────
 
 #[cfg(test)]
 mod adr103_builder_tests {
     use super::*;
     use acowork_core::mqtt_proto::LlmProtocol;
-    use acowork_core::protocol::{
-        ModelCapabilitiesInfo, ProviderListItem, ProviderModelEntry,
-    };
+    use acowork_core::protocol::{ModelCapabilitiesInfo, ProviderListItem, ProviderModelEntry};
 
     fn caps() -> ModelCapabilitiesInfo {
         serde_json::from_value(serde_json::json!({

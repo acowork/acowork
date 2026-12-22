@@ -699,6 +699,7 @@ pub fn run() {
             commands::create::preview_manifest,
             commands::create::list_builtin_tools,
             commands::create::parse_skill_zip_preview,
+            commands::create::default_system_prompt,
             commands::gateway::set_gateway_config,
             commands::gateway::get_gateway_config,
             commands::gateway::set_gateway_access_token,

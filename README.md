@@ -20,7 +20,7 @@
 ---
 
 <p align="center">
-  <img src="assets/collab-map.svg" alt="ACowork collaboration map: people and bots share one project plan, one workflow and one document, while the bots run on PCs, phones and embedded devices." width="100%" />
+  <img src="assets/collab-map.svg" alt="ACowork collaboration map: people and bots share one project plan, one workflow and one document, while the bots run on PCs, phones and embedded devices." width="440" />
   <br />
   <em>One workspace, one project plan — people and bots work the same plan, the same workflow, the same document. The bots take the grind; you keep the decisions and the approvals.</em>
 </p>
@@ -225,6 +225,10 @@ The project is in **active implementation (Alpha)**. Code, design feedback, and 
 ## 📄 License
 
 Apache-2.0 — see [`LICENSE`](./LICENSE) for details.
+
+The code is open source. The **ACowork** name, wordmark and logo are trademarks
+of TRANXON and are not covered by that license — see the TRADEMARKS section at
+the end of [`LICENSE`](./LICENSE).
 
 ---
 

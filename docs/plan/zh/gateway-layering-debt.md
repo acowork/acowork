@@ -23,9 +23,12 @@
 - **为何搁置**：无产品收益；拆线成本高
 - **触发**：plane/dispatch **本身**要改接线时再顺手拆
 
----
-
 ## 已消化
+
+### G-018 — embedding provider 的 HTTP 面迁出 common
+
+- `/api/embedding-providers/*` 的 views 与 6 条写路径 handler 从 `middleware/common/embedding_providers.rs` 迁到 `adapter/http/embedding_providers.rs`；common 只留 catalog / 选择记录 / 仲裁器。
+- 云端生效后释放本地 ONNX session 的动作（`release_local_embed_model_if_cloud` + `unload_embed_model`）随 handler 上移到 adapter，common 不再吃 `crate::lifecycle::embed`。
 
 ### G-001 — Intent / Lifecycle / Probe 抽 trait
 

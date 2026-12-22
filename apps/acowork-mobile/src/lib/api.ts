@@ -306,6 +306,20 @@ export async function startAgent(agentId: string): Promise<void> {
   await req<void>('POST', `/api/agents/${agentId}/start`, { dev_mode: false })
 }
 
+/**
+ * `POST /api/nodes/enrollment-tokens` — mint a one-time enrollment token and
+ * return its plaintext (shown once; the Gateway keeps only the sha256).
+ *
+ * `nodeId` binds the token to that node: the pairing flow mints for the exact
+ * node whose QR was scanned, and the Gateway then refuses it for any other
+ * node. Omit it for the operator case (a token any node may redeem).
+ */
+export async function mintNodeEnrollmentToken(nodeId?: string, ttlSeconds = 3600): Promise<string> {
+  const body = nodeId ? { node_id: nodeId, ttl_seconds: ttlSeconds } : { ttl_seconds: ttlSeconds }
+  const r = await req<{ token: string }>('POST', '/api/nodes/enrollment-tokens', body)
+  return r?.token ?? ''
+}
+
 export async function fetchDirectory(): Promise<DirectoryEntry[]> {
   const r = await req<{ users: DirectoryEntry[] }>('GET', '/api/users/directory')
   return r.users ?? []

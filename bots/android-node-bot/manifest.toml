@@ -1,8 +1,8 @@
-# Android Node Agent
-# The phone-side agent for ACowork on Android: remote phone control — observe the screen, act on it, manage apps, capture media and sensor data, and talk to BLE/USB peripherals. Everything it produces goes back to the chat, because the user is not holding the phone.
+# Android Node Bot
+# The phone-side bot for ACowork on Android: remote phone control — observe the screen, act on it, manage apps, capture media and sensor data, and talk to BLE/USB peripherals. Everything it produces goes back to the chat, because the user is not holding the phone.
 
 agent_id = "com.acowork.android-node"
-version = "0.1.12"
+version = "0.1.13"
 name = "AndroidNode"
 role = "Phone Remote Operator"
 description = "Operates an Android phone on the user's behalf from a distance: screen observation and automation, app install and launch, media and sensor capture, location, speech, clipboard, notifications, and BLE/USB peripherals. All results are delivered through chat."
@@ -25,7 +25,7 @@ type = "Network"
 
 # Tool opt-in declarations.
 #
-# The android_* set is the agent's whole reason to exist. On the phone engine
+# The android_* set is the bot's whole reason to exist. On the phone engine
 # these tools are ALSO default-on through the platform exception
 # (`android_device_default_enabled`, android-remote-control-tools design §2),
 # so this declaration is belt-and-braces: it documents the intent, and it
@@ -166,7 +166,7 @@ context_window = 232000
 max_output_tokens = 32000
 max_iterations = 500
 
-# The five android skills are the agent's procedure library; the model must
+# The five android skills are the bot's procedure library; the model must
 # see they exist to route a "connect this sensor to the phone" request into
 # the BLE skill instead of improvising.
 [skills]
@@ -189,11 +189,11 @@ enabled = false
 [[mcp_servers]]
 hosted = "pm"
 why = "Claim, work and submit project tasks — the participation surface, not the management one"
-# The task tools this agent needs to take part in a project: see the queue it
+# The task tools this bot needs to take part in a project: see the queue it
 # was given, read the task and its acceptance criteria, claim it, report
 # progress and blockers, and submit the result. The management-plane tools
 # (creating projects, changing tasks, managing the roster) stay with the PM
-# agent, so the boundary is enforced by the declaration itself rather than by
+# bot, so the boundary is enforced by the declaration itself rather than by
 # prose the model might ignore.
 tools = [
   "pm_list_tasks", "pm_get_task", "pm_get_project", "pm_claim_task",

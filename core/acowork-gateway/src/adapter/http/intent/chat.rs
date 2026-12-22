@@ -2085,7 +2085,6 @@ mod chat_params_tests {
 /// rejection must be *recorded* (so `GET /api/intents/{id}` can explain a
 /// silent task), the reason must survive verbatim (it is the only bug report
 /// the sender ever gets), and it must not touch `delivered_at` (the publish
-
 #[cfg(test)]
 mod mention_refs_tests {
     use super::*;
@@ -2242,7 +2241,6 @@ mod mention_refs_tests {
 /// authorization gate for a pre-pinned echo too. A forged `{session_id, round_id}`
 /// naming a session the caller cannot read (a different Chat on this host) must
 /// be refused, while a legible echo keeps its own frozen coordinates and is
-
 #[cfg(test)]
 mod pin_reference_rounds_tests {
     use super::*;

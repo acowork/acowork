@@ -152,7 +152,9 @@ export function DocVectorIndexCard() {
                 {status.markdown_docs > 0
                   ? ` / ${status.markdown_docs}`
                   : ""}
-                {coveragePct != null ? ` (${coveragePct}%)` : ""}
+                {coveragePct != null && status.markdown_docs > 0
+                  ? ` (${coveragePct}%)`
+                  : ""}
               </span>
               <span>{t("doc.settingsPanel.vectorChunks")}</span>
               <span className="text-right tabular-nums text-text-primary">

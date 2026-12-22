@@ -371,6 +371,7 @@ impl MqttCapture {
         opts.set_keep_alive(Duration::from_secs(2));
         let (client, mut eventloop) = AsyncClient::new(opts, 20);
         let (tx, rx) = std::sync::mpsc::channel();
+        let (connack_tx, connack_rx) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -378,6 +379,9 @@ impl MqttCapture {
                 .expect("capture poller runtime");
             loop {
                 match rt.block_on(eventloop.poll()) {
+                    Ok(Event::Incoming(Incoming::ConnAck(_))) => {
+                        let _ = connack_tx.send(());
+                    }
                     Ok(Event::Incoming(Incoming::Publish(p))) => {
                         if tx.send((p.topic, p.payload.to_vec())).is_err() {
                             break;
@@ -388,6 +392,12 @@ impl MqttCapture {
                 }
             }
         });
+        // A retained publish queued before the broker answered CONNECT is not
+        // a publish: wait for the handshake rather than for a sleep long
+        // enough to look like one.
+        connack_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the capture client never connected to the broker");
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

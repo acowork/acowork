@@ -19,7 +19,11 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import i18n from "../../i18n";
 
 const invoke = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+const openDialog = vi.hoisted(() => vi.fn());
+// `convertFileSrc` only runs when a local image is picked; identity keeps the
+// assertion on the picked path readable.
+vi.mock("@tauri-apps/api/core", () => ({ invoke, convertFileSrc: (p: string) => p }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openDialog }));
 
 const fetchMcpPresets = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/mcpPresets", async () => {
@@ -79,6 +83,9 @@ const BUILTIN_TOOLS = [
   { name: "file_read", description: "Read a file" },
 ];
 
+/** What `default_system_prompt` answers — the real one lives in Rust. */
+const DEFAULT_PROMPT = "You are Agent, an AI assistant.";
+
 /** What the mocked `pm` server advertises on `tools/list`. */
 const PM_TOOLS = [
   { name: "pm_list_projects", description: "List all projects." },
@@ -95,6 +102,8 @@ function wireInvoke(overrides: Record<string, (args: unknown) => unknown> = {}) 
         return BUILTIN_TOOLS;
       case "list_local_agent_packages":
         return { rows: [], warning: null };
+      case "default_system_prompt":
+        return DEFAULT_PROMPT;
       case "parse_skill_zip_preview":
         return { name: "requirements-analysis", description: "Collect requirements", tool_deps: ["file_read"] };
       case "preview_manifest":
@@ -125,6 +134,17 @@ function renderWizard(initialNodeId: string | null = "n1") {
 const next = () => screen.getByRole("button", { name: /Next|下一步|次へ/ });
 const back = () => screen.getByRole("button", { name: /Back|上一步/ });
 
+/**
+ * Advance one *asking* step: the Prompt sheet is prefilled and gates nothing,
+ * so "the next step" in these tests means the next step that has fields to
+ * fill. Prompt-specific behaviour is covered in its own describe block, which
+ * clicks `next()` directly.
+ */
+function nextStep() {
+  fireEvent.click(next());
+  if (screen.queryByLabelText("System prompt")) fireEvent.click(next());
+}
+
 async function fillBasics(agentId = "com.example.agent", name = "Agent") {
   fireEvent.change(screen.getByLabelText("Bot ID"), { target: { value: agentId } });
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: name } });
@@ -134,6 +154,7 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
   useAgentStore.setState({ agents: {}, nodes: [node("n1", "Workstation")] });
   invoke.mockReset();
+  openDialog.mockReset();
   fetchMcpPresets.mockReset();
   fetchMcpPresets.mockResolvedValue([PRESET]);
   fetchHostedMcpTools.mockReset();
@@ -144,10 +165,11 @@ beforeEach(async () => {
 });
 
 describe("CreateWizard — step rail", () => {
-  it("offers all six steps, including specialists before preview", () => {
+  it("offers all seven steps, in order", () => {
     renderWizard();
     for (const label of [
       "Basic",
+      "Prompt",
       "Model & Params",
       "Tools & MCP",
       "Skills & Capabilities",
@@ -166,20 +188,20 @@ describe("CreateWizard — step 1: identity and labels", () => {
     expect(screen.queryByText(/Bot ID must be reverse-domain/)).toBeNull();
     expect(screen.queryByText(/A name is required/)).toBeNull();
 
-    fireEvent.click(next());
+    nextStep();
     // Still on step 1, and now the problems are spelled out.
     expect(screen.getByLabelText("Bot ID")).toBeTruthy();
     expect(screen.getByText(/Bot ID must be reverse-domain/)).toBeTruthy();
     expect(screen.getByText(/A name is required/)).toBeTruthy();
 
     await fillBasics("not-a-domain", "Agent");
-    fireEvent.click(next());
+    nextStep();
     expect(screen.getByLabelText("Bot ID")).toBeTruthy();
 
     await fillBasics("com.example.agent", "Agent");
     // The list clears itself once the fields are valid.
     expect(screen.queryByText(/Bot ID must be reverse-domain/)).toBeNull();
-    fireEvent.click(next());
+    nextStep();
     // Advanced to step 2 (config).
     expect(screen.queryByLabelText("Bot ID")).toBeNull();
   });
@@ -208,9 +230,9 @@ describe("CreateWizard — step 1: identity and labels", () => {
       fireEvent.change(input, { target: { value: label } });
       fireEvent.keyDown(input, { key: "Enter" });
     }
-    fireEvent.click(next());
+    nextStep();
     // Step 2 is config — walk straight to preview.
-    while (!screen.queryByText("Review your bot")) fireEvent.click(next());
+    while (!screen.queryByText("Review your bot")) nextStep();
 
     await waitFor(() => expect(lastDraftFor("preview_manifest").labels).toEqual([
       "project-management",
@@ -219,14 +241,96 @@ describe("CreateWizard — step 1: identity and labels", () => {
   });
 });
 
-describe("CreateWizard — step 2: [config] defaults", () => {
-  it("sends no config table when every field is left empty", async () => {
+describe("CreateWizard — step 1: avatar", () => {
+  it("carries a builtin icon into the draft", async () => {
+    renderWizard();
+    await fillBasics();
+    fireEvent.click(screen.getByLabelText("Avatar"));
+    fireEvent.click(screen.getByTitle("icon-03"));
+    while (!screen.queryByText("Review your bot")) nextStep();
+
+    await waitFor(() =>
+      expect(lastDraftFor("preview_manifest").builtin_avatar).toBe("icon-03"),
+    );
+    expect(lastDraftFor("preview_manifest").avatar_file_path).toBeUndefined();
+  });
+
+  it("carries a picked local image as a path the backend packages", async () => {
+    openDialog.mockResolvedValue("C:\\pics\\me.png");
+    renderWizard();
+    await fillBasics();
+    // Pick a builtin icon first: a later image pick must clear it — one
+    // avatar axis reaches the manifest.
+    fireEvent.click(screen.getByLabelText("Avatar"));
+    fireEvent.click(screen.getByTitle("icon-05"));
+    fireEvent.click(screen.getByLabelText("Avatar"));
+    fireEvent.click(screen.getByText("Local image"));
+    fireEvent.click(screen.getByLabelText("Pick an image"));
+    while (!screen.queryByText("Review your bot")) nextStep();
+
+    await waitFor(() =>
+      expect(lastDraftFor("preview_manifest").avatar_file_path).toBe("C:\\pics\\me.png"),
+    );
+    expect(lastDraftFor("preview_manifest").builtin_avatar).toBeUndefined();
+  });
+});
+
+describe("CreateWizard — step 2: prompt", () => {
+  /** Basic → Prompt, and wait for the prefilled default to land. */
+  async function goToPrompt() {
     renderWizard();
     await fillBasics();
     fireEvent.click(next());
-    expect(screen.getByText(/Defaults this package suggests/)).toBeTruthy();
+    await waitFor(() =>
+      expect((screen.getByLabelText("System prompt") as HTMLTextAreaElement).value).toBe(
+        DEFAULT_PROMPT,
+      ),
+    );
+    return screen.getByLabelText("System prompt") as HTMLTextAreaElement;
+  }
+
+  it("prefills the default the backend generates", async () => {
+    await goToPrompt();
+    // The template interpolates step 1 — a blank description is sent as
+    // absent so Rust applies its own "{name} agent" fallback.
+    const args = invoke.mock.calls.find((c) => c[0] === "default_system_prompt")?.[1];
+    expect(args).toEqual({ name: "Agent", description: null });
+  });
+
+  it("keeps the user's edit when the step is revisited", async () => {
+    const box = await goToPrompt();
+    fireEvent.change(box, { target: { value: "You are a pirate." } });
+    fireEvent.click(back());
     fireEvent.click(next());
-    while (!screen.queryByText("Review your bot")) fireEvent.click(next());
+    // The late/again prefill must not overwrite what the author wrote.
+    expect((screen.getByLabelText("System prompt") as HTMLTextAreaElement).value).toBe(
+      "You are a pirate.",
+    );
+
+    while (!screen.queryByText("Review your bot")) nextStep();
+    await waitFor(() =>
+      expect(lastDraftFor("preview_manifest").system_prompt).toBe("You are a pirate."),
+    );
+  });
+
+  it("sends no prompt at all when the user empties it", async () => {
+    const box = await goToPrompt();
+    fireEvent.change(box, { target: { value: "   " } });
+    while (!screen.queryByText("Review your bot")) nextStep();
+    await waitFor(() => expect(lastDraftFor("preview_manifest").agent_id).toBe("com.example.agent"));
+    // Absent, not "": `create_agent` writes its own default for a blank prompt.
+    expect(lastDraftFor("preview_manifest").system_prompt).toBeUndefined();
+  });
+});
+
+describe("CreateWizard — step 3: [config] defaults", () => {
+  it("sends no config table when every field is left empty", async () => {
+    renderWizard();
+    await fillBasics();
+    nextStep();
+    expect(screen.getByText(/Defaults this package suggests/)).toBeTruthy();
+    nextStep();
+    while (!screen.queryByText("Review your bot")) nextStep();
 
     await waitFor(() => expect("config" in lastDraftFor("preview_manifest")).toBe(false));
   });
@@ -234,11 +338,11 @@ describe("CreateWizard — step 2: [config] defaults", () => {
   it("sends only the fields the author filled", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
+    nextStep();
     fireEvent.change(screen.getByLabelText("Temperature"), { target: { value: "0.5" } });
     fireEvent.change(screen.getByLabelText("Context window"), { target: { value: "128000" } });
-    fireEvent.click(next());
-    while (!screen.queryByText("Review your bot")) fireEvent.click(next());
+    nextStep();
+    while (!screen.queryByText("Review your bot")) nextStep();
 
     await waitFor(() =>
       expect(lastDraftFor("preview_manifest").config).toEqual({
@@ -251,12 +355,12 @@ describe("CreateWizard — step 2: [config] defaults", () => {
   it("blocks the step on an out-of-range value", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
+    nextStep();
     fireEvent.change(screen.getByLabelText("Temperature"), { target: { value: "5" } });
     // Step-level issue text is visible next to the field, not in a dialog.
     expect(screen.getAllByText(/outside its allowed range/).length).toBeGreaterThan(0);
     // And the wizard refuses to leave the step — saying why, once.
-    fireEvent.click(next());
+    nextStep();
     expect(screen.getByText(/error\(s\) - cannot create/)).toBeTruthy();
     expect(screen.getByLabelText("Temperature")).toBeTruthy();
   });
@@ -266,16 +370,16 @@ describe("CreateWizard — step 3: tools and MCP", () => {
   it("declares a builtin tool and both MCP forms", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
 
     fireEvent.click(screen.getByLabelText("bash"));
     fireEvent.click(screen.getByLabelText("pm"));
     await waitFor(() => expect(screen.getByLabelText("Brave Search")).toBeTruthy());
     fireEvent.click(screen.getByLabelText("Brave Search"));
 
-    fireEvent.click(next());
-    while (!screen.queryByText("Review your bot")) fireEvent.click(next());
+    nextStep();
+    while (!screen.queryByText("Review your bot")) nextStep();
 
     await waitFor(() => {
       const draft = lastDraftFor("preview_manifest");
@@ -291,8 +395,8 @@ describe("CreateWizard — step 3: tools and MCP", () => {
   it("records the author's why and the required flag on the pick", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
     await waitFor(() => expect(screen.getByLabelText("Brave Search")).toBeTruthy());
     fireEvent.click(screen.getByLabelText("Brave Search"));
 
@@ -300,8 +404,8 @@ describe("CreateWizard — step 3: tools and MCP", () => {
     fireEvent.change(why, { target: { value: "fresh docs" } });
     fireEvent.click(screen.getByRole("switch", { name: "Required" }));
 
-    fireEvent.click(next());
-    while (!screen.queryByText("Review your bot")) fireEvent.click(next());
+    nextStep();
+    while (!screen.queryByText("Review your bot")) nextStep();
 
     await waitFor(() =>
       expect(lastDraftFor("preview_manifest").mcp_servers).toEqual([
@@ -319,8 +423,8 @@ describe("CreateWizard — step 3: tools and MCP", () => {
   it("names every selected server next to its own required switch", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
     await waitFor(() => expect(screen.getByLabelText("Brave Search")).toBeTruthy());
     fireEvent.click(screen.getByLabelText("Brave Search"));
     fireEvent.click(screen.getByLabelText("pm"));
@@ -345,8 +449,8 @@ describe("CreateWizard — step 3: tools and MCP", () => {
     fetchMcpPresets.mockRejectedValue(new Error("gateway down"));
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
     // The failure is reported in place of the preset list, without a dialog.
     await waitFor(() => expect(screen.getByText("gateway down")).toBeTruthy());
     // Platform-hosted servers need no catalog, so the step still works.
@@ -356,8 +460,8 @@ describe("CreateWizard — step 3: tools and MCP", () => {
   it("expands a hosted pick into per-tool switches and carries the whitelist", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
     fireEvent.click(screen.getByLabelText("pm"));
 
     // Second level: the pick card is expandable, and expanding probes the
@@ -371,8 +475,8 @@ describe("CreateWizard — step 3: tools and MCP", () => {
 
     fireEvent.click(screen.getByRole("switch", { name: "pm_claim_task" }));
 
-    fireEvent.click(next());
-    while (!screen.queryByText("Review your bot")) fireEvent.click(next());
+    nextStep();
+    while (!screen.queryByText("Review your bot")) nextStep();
 
     await waitFor(() => {
       const servers = lastDraftFor("preview_manifest").mcp_servers as Record<string, unknown>[];
@@ -390,8 +494,8 @@ describe("CreateWizard — step 3: tools and MCP", () => {
   it("refuses the last enabled switch (an empty whitelist would mean all-on)", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
     fireEvent.click(screen.getByLabelText("pm"));
     fireEvent.click(screen.getByRole("button", { name: "pm tools" }));
     await waitFor(() =>
@@ -413,16 +517,16 @@ describe("CreateWizard — step 3: tools and MCP", () => {
     fetchHostedMcpTools.mockRejectedValue(new Error("gateway down"));
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
     fireEvent.click(screen.getByLabelText("pm"));
     fireEvent.click(screen.getByRole("button", { name: "pm tools" }));
 
     // The failure is explained, not thrown — and the pick stays at "no
     // opinion", so the draft must not carry a guessed whitelist.
     await waitFor(() => expect(screen.getByText(/Tool list unavailable/)).toBeTruthy());
-    fireEvent.click(next());
-    while (!screen.queryByText("Review your bot")) fireEvent.click(next());
+    nextStep();
+    while (!screen.queryByText("Review your bot")) nextStep();
     await waitFor(() =>
       expect((lastDraftFor("preview_manifest").mcp_servers as Record<string, unknown>[])[0].tools).toEqual([]),
     );
@@ -437,8 +541,8 @@ describe("CreateWizard — step 3: tools and MCP", () => {
       .mockResolvedValueOnce(PM_TOOLS);
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
     fireEvent.click(screen.getByLabelText("pm"));
 
     const header = () => screen.getByRole("button", { name: "pm tools" });
@@ -457,8 +561,8 @@ describe("CreateWizard — step 3: tools and MCP", () => {
   it("does not offer a second level for presets (their server is not connected)", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
     await waitFor(() => expect(screen.getByLabelText("Brave Search")).toBeTruthy());
     fireEvent.click(screen.getByLabelText("Brave Search"));
 
@@ -480,8 +584,8 @@ describe("CreateWizard — step 3: builtin tool defaults", () => {
     wireInvoke({ list_builtin_tools: () => CATALOG_WITH_DEFAULTS });
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
 
     await waitFor(() =>
       expect((screen.getByLabelText("file_write") as HTMLInputElement).checked).toBe(true),
@@ -492,8 +596,8 @@ describe("CreateWizard — step 3: builtin tool defaults", () => {
     // Deselecting a default is still allowed and wins.
     fireEvent.click(screen.getByLabelText("todo_write"));
 
-    fireEvent.click(next());
-    while (!screen.queryByText("Review your bot")) fireEvent.click(next());
+    nextStep();
+    while (!screen.queryByText("Review your bot")) nextStep();
     await waitFor(() => expect(lastDraftFor("preview_manifest").tools).toEqual(["file_write"]));
   });
 
@@ -501,8 +605,8 @@ describe("CreateWizard — step 3: builtin tool defaults", () => {
     // A backend that predates the flag must not make the wizard invent a list.
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
     await waitFor(() => expect(screen.getByLabelText("bash")).toBeTruthy());
 
     expect((screen.getByLabelText("bash") as HTMLInputElement).checked).toBe(false);
@@ -523,9 +627,9 @@ describe("CreateWizard — step 4: skills and capabilities", () => {
     });
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
+    nextStep();
 
     const file = new File([new Uint8Array([1, 2, 3])], "req.zip", { type: "application/zip" });
     fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
@@ -536,7 +640,7 @@ describe("CreateWizard — step 4: skills and capabilities", () => {
     // Quiet until the user tries to leave the step.
     expect(screen.queryByText(/still parsing, or failed to parse/)).toBeNull();
 
-    fireEvent.click(next());
+    nextStep();
     // The reason is spelled out, and the wizard stays put.
     expect(screen.getByText(/still parsing, or failed to parse/)).toBeTruthy();
     expect(
@@ -551,9 +655,9 @@ describe("CreateWizard — step 4: skills and capabilities", () => {
   it("does not turn an uploaded skill into a capability (the old 1:1 bug)", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
+    nextStep();
 
     const file = new File([new Uint8Array([1, 2, 3])], "req.zip", { type: "application/zip" });
     fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
@@ -561,8 +665,8 @@ describe("CreateWizard — step 4: skills and capabilities", () => {
     });
     await waitFor(() => expect(screen.getByText("requirements-analysis")).toBeTruthy());
 
-    fireEvent.click(next());
-    while (!screen.queryByText("Review your bot")) fireEvent.click(next());
+    nextStep();
+    while (!screen.queryByText("Review your bot")) nextStep();
 
     await waitFor(() => {
       const draft = lastDraftFor("preview_manifest");
@@ -575,9 +679,9 @@ describe("CreateWizard — step 4: skills and capabilities", () => {
   it("links a capability to the skills it is implemented by", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
+    nextStep();
 
     const file = new File([new Uint8Array([1])], "req.zip", { type: "application/zip" });
     fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
@@ -594,8 +698,8 @@ describe("CreateWizard — step 4: skills and capabilities", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "requirements-analysis" }));
 
-    fireEvent.click(next());
-    while (!screen.queryByText("Review your bot")) fireEvent.click(next());
+    nextStep();
+    while (!screen.queryByText("Review your bot")) nextStep();
 
     await waitFor(() =>
       expect(lastDraftFor("preview_manifest").capabilities).toEqual([
@@ -611,15 +715,15 @@ describe("CreateWizard — step 4: skills and capabilities", () => {
   it("blocks on a malformed action name and on bad JSON", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
+    nextStep();
 
     fireEvent.click(screen.getByRole("button", { name: "Add action" }));
     fireEvent.change(screen.getByLabelText("Action name"), { target: { value: "Bad-Action" } });
     // Quiet until the user tries to leave the step.
     expect(screen.queryByText(/must match \[a-z0-9_\]/)).toBeNull();
-    fireEvent.click(next());
+    nextStep();
     expect(screen.getByText(/must match \[a-z0-9_\]/)).toBeTruthy();
     // Still on the skills step.
     expect(screen.getByLabelText("Action name")).toBeTruthy();
@@ -632,16 +736,16 @@ describe("CreateWizard — step 4: skills and capabilities", () => {
     fireEvent.change(screen.getByLabelText("Input schema"), { target: { value: "{oops" } });
     // The list stays armed after the first attempt, so it reports live.
     expect(screen.getAllByText(/not valid JSON/).length).toBeGreaterThan(0);
-    fireEvent.click(next());
+    nextStep();
     expect(screen.getByLabelText("Input schema")).toBeTruthy();
   });
 
   it("warns about a skill dependency nothing declares, without blocking", async () => {
     renderWizard();
     await fillBasics();
-    fireEvent.click(next());
-    fireEvent.click(next());
-    fireEvent.click(next());
+    nextStep();
+    nextStep();
+    nextStep();
 
     const file = new File([new Uint8Array([1])], "req.zip", { type: "application/zip" });
     fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
@@ -662,12 +766,12 @@ describe("CreateWizard — preview and create", () => {
     renderWizard();
     await fillBasics();
     if (configure) await configure();
-    // basic → config → tools → skills → specialists → preview
-    fireEvent.click(next());
-    fireEvent.click(next());
-    fireEvent.click(next());
-    fireEvent.click(next());
-    fireEvent.click(next());
+    // basic → prompt (prefilled, no gate) → config → tools → skills → specialists → preview
+    nextStep();
+    nextStep();
+    nextStep();
+    nextStep();
+    nextStep();
     await waitFor(() => expect(screen.getByText("Review your bot")).toBeTruthy());
     await waitFor(() => expect(invoke.mock.calls.some((c) => c[0] === "preview_manifest")).toBe(true));
   }
@@ -775,11 +879,11 @@ describe("CreateWizard — target node", () => {
 async function goToPreviewViaBasics() {
   renderWizard(null);
   await fillBasics();
-  fireEvent.click(next());
-  fireEvent.click(next());
-  fireEvent.click(next());
-  fireEvent.click(next());
-  fireEvent.click(next());
+  nextStep();
+  nextStep();
+  nextStep();
+  nextStep();
+  nextStep();
   await waitFor(() => expect(screen.getByText("Review your bot")).toBeTruthy());
 }
 

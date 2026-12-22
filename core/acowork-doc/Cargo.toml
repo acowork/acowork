@@ -59,6 +59,10 @@ parking_lot.workspace = true
 # Document vector index (ADR-081 P2 / ADR-082 storage contract)
 rusqlite.workspace = true
 
+# Gateway global-resources snapshot (base64 protobuf topics) — same
+# channel the memory service consumes.
+base64.workspace = true
+
 # Text traversal / search
 regex.workspace = true
 

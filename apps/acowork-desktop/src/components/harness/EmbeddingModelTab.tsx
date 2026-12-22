@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useGatewayStore, type MigrationSession } from "../../stores/gatewayStore";
 import { useTranslation } from "../../i18n/useTranslation";
-import type { EmbeddingModelWithStatus, CloudEmbeddingProvider, ActiveCloudEmbeddingProvider, CloudEmbeddingProvidersResponse } from "../../lib/types";
+import type { EmbeddingModelWithStatus, CloudEmbeddingProvider, ActiveCloudEmbeddingProvider, CloudEmbeddingProvidersResponse, EffectiveEmbedding } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { DIALOG_FRAME_CLASS, DIALOG_STD_MAX_CLASS } from "../../lib/dialogChrome";
 import { ConfirmDialog } from "../common/ConfirmDialog";
@@ -24,6 +24,16 @@ export function EmbeddingModelTab() {
     const pollMigrationProgress = useGatewayStore((s) => s.pollMigrationProgress);
     const [models, setModels] = useState<EmbeddingModelWithStatus[]>([]);
     const [activeModelId, setActiveModelId] = useState<string | null>(null);
+    // The Gateway's verdict on which embedding backend is in force. Every
+    // "active" affordance on this page reads it — the local sidecar's own
+    // loaded model is an input to the choice, not the answer.
+    const [effective, setEffective] = useState<EffectiveEmbedding | null>(null);
+    const [unavailableReason, setUnavailableReason] = useState("");
+    // The local model the Gateway's verdict points at, if any (a cloud
+    // provider in force means no local row is the active one).
+    const localActiveId = effective
+        ? (effective.source === "local" ? effective.model_id : null)
+        : activeModelId;
     const [serviceRunning, setServiceRunning] = useState(false);
     const [loading, setLoading] = useState(false);
     const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
@@ -77,6 +87,8 @@ export function EmbeddingModelTab() {
             const resp = await fetchEmbeddingModels();
             setModels(resp.models);
             setActiveModelId(resp.active_model_id);
+            setEffective(resp.effective ?? null);
+            setUnavailableReason(resp.unavailable_reason ?? "");
             setServiceRunning(resp.service_running);
         } catch (e) {
             setError(e instanceof Error ? e.message : "Failed to load models");
@@ -383,6 +395,13 @@ export function EmbeddingModelTab() {
         }
     }, [status, loadCloudProviders]);
 
+    // Anything that moves the embedding selection moves both halves of this
+    // page: the cloud list carries the selection record, /api/embedding-models
+    // carries the Gateway's verdict on what is actually in force.
+    const refreshAll = useCallback(async () => {
+        await Promise.all([loadModels(), loadCloudProviders()]);
+    }, [loadModels, loadCloudProviders]);
+
     const handleCloudSelect = useCallback(
         async (providerId: string, modelId: string) => {
             const key = `${providerId}/${modelId}`;
@@ -390,14 +409,14 @@ export function EmbeddingModelTab() {
             setCloudError(null);
             try {
                 await selectCloudEmbeddingModel(providerId, modelId);
-                await loadCloudProviders();
+                await refreshAll();
             } catch (e) {
                 setCloudError(e instanceof Error ? e.message : "Select failed");
             } finally {
                 setCloudSelecting(null);
             }
         },
-        [loadCloudProviders],
+        [refreshAll],
     );
 
     const handleCloudKeySubmit = useCallback(
@@ -409,7 +428,7 @@ export function EmbeddingModelTab() {
                 await setCloudEmbeddingApiKey(providerId, keyDraft.trim());
                 setKeyEditingProvider(null);
                 setKeyDraft("");
-                await loadCloudProviders();
+                await refreshAll();
                 // After the key is persisted, fire a verification ping so
                 // the user sees whether the provider accepted it. Backend
                 // POST /api/embedding-providers/{id}/test returns
@@ -445,7 +464,7 @@ export function EmbeddingModelTab() {
                 setKeySaving(false);
             }
         },
-        [keyDraft, loadCloudProviders],
+        [keyDraft, refreshAll],
     );
 
     const handleCloudKeyDelete = useCallback(
@@ -453,12 +472,12 @@ export function EmbeddingModelTab() {
             setCloudError(null);
             try {
                 await deleteCloudEmbeddingApiKey(providerId);
-                await loadCloudProviders();
+                await refreshAll();
             } catch (e) {
                 setCloudError(e instanceof Error ? e.message : "Failed to remove API key");
             }
         },
-        [loadCloudProviders],
+        [refreshAll],
     );
 
     const handleCloudTest = useCallback(async (providerId: string) => {
@@ -549,12 +568,32 @@ export function EmbeddingModelTab() {
                                 {serviceRunning ? t("embedding.running") : t("embedding.stopped")}
                             </span>
                         </div>
-                        {activeModelId && serviceRunning && (
+                        {effective && (
                             <div className="flex items-center gap-2 text-xs">
-                                <span className="text-text-tertiary ">{t("embedding.activeModel")}</span>
-                                <span className="font-medium">{activeModelId}</span>
+                                <span className="text-text-tertiary">{t("embedding.activeModel")}</span>
+                                {effective.source === "cloud" && (
+                                    <Cloud className="h-3 w-3 text-text-tertiary" />
+                                )}
+                                <span className="font-medium">
+                                    {effective.source === "cloud" && effective.provider_id
+                                        ? `${effective.provider_id}/${effective.model_id}`
+                                        : effective.model_id}
+                                </span>
+                                {effective.dimension > 0 && (
+                                    <span className="text-text-tertiary">· {effective.dimension}d</span>
+                                )}
                             </div>
                         )}
+                        {!effective && unavailableReason && (
+                            <div className="flex items-center gap-2 text-xs">
+                                <span className="text-text-tertiary">{t("embedding.activeModel")}</span>
+                                <span className="text-warning">{unavailableReason}</span>
+                            </div>
+                        )}
+                        {/* The Test button pings the LOCAL embed service, so it
+                            keys off the sidecar's loaded model — not off which
+                            backend is in force (a cloud selection still leaves
+                            the local service running and testable). */}
                         {serviceRunning && activeModelId && (
                             <div className="flex items-center gap-2">
                                 <button
@@ -673,7 +712,7 @@ export function EmbeddingModelTab() {
                                     <ModelCard
                                         key={model.id}
                                         model={model}
-                                        isActive={model.id === activeModelId}
+                                        isActive={model.id === localActiveId}
                                         isDownloading={downloadingIds.has(model.id)}
                                         isSelecting={selectingId === model.id}
                                         isDeleting={deletingId === model.id}
@@ -729,8 +768,10 @@ export function EmbeddingModelTab() {
                         </div>
                 }
             >
-                    {/* Active cloud selection summary — inline status row */}
-                    {cloudActive && (
+                    {/* Active cloud selection summary — inline status row,
+                        gated on the Gateway's verdict so a stale selection
+                        record can never claim to be in force. */}
+                    {cloudActive && effective?.source === "cloud" && (
                         <div className="mx-3 mt-3 flex items-center gap-2 text-11">
                             <Badge tone="accent">{t("embedding.cloudActive")}</Badge>
                             <span className="font-medium">
@@ -765,7 +806,7 @@ export function EmbeddingModelTab() {
                                 <CloudProviderCard
                                     key={provider.id}
                                     provider={provider}
-                                    active={cloudActive?.provider_id === provider.id ? cloudActive : null}
+                                    active={effective?.source === "cloud" && cloudActive?.provider_id === provider.id ? cloudActive : null}
                                     testing={cloudTesting === provider.id}
                                     testResult={
                                         // Hide result while testing this card OR while editing
