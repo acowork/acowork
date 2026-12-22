@@ -109,18 +109,13 @@ pub const ADMIN_SCOPE_HEADER: &str = "x-acowork-scope-admin";
 /// deliberately does **not** list this function's callers: this file is the one
 /// place the constants may appear, and a proxy that merely asks "is this an
 /// identity header?" is not a writer.
+///
+/// The list itself moved to [`acowork_core::local_plane`]: the Node now
+/// installs the same family on the loopback data plane (a ticket carries the
+/// assertion the Gateway would have injected), and two copies of the list
+/// would drift.
 pub fn is_identity_assertion_header(name: &str) -> bool {
-    // `HeaderName::as_str()` is lowercase-normalised, and every constant here
-    // is lowercase, so exact matching is also the case-insensitive answer.
-    matches!(
-        name,
-        USER_SCOPE_HEADER
-            | ADMIN_SCOPE_HEADER
-            | CHAT_SCOPE_HEADER
-            | acowork_core::auth::AUTH_USER_HEADER
-            | acowork_core::auth::AUTH_ROLE_HEADER
-            | acowork_core::auth::AUTH_AS_USER_HEADER
-    )
+    acowork_core::local_plane::is_identity_assertion_header(name)
 }
 
 /// Scope value meaning "no filtering" — the administrator view.
@@ -145,7 +140,7 @@ pub fn trusted_rest_actor(auth: Option<&AuthContext>) -> String {
 ///
 /// A plain user is always themselves; `as_user` applies only to an
 /// administrator (already enforced at `AuthContext` construction).
-fn scope_value(ctx: &AuthContext) -> String {
+pub(crate) fn scope_value(ctx: &AuthContext) -> String {
     match (ctx.as_user.as_deref(), ctx.is_admin()) {
         (Some(u), true) => u.to_string(),
         (_, true) => SCOPE_ALL.to_string(),

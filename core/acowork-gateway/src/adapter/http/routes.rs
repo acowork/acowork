@@ -451,6 +451,10 @@ pub fn build_router(state: AppState) -> Router {
         // session endpoints. The proxy is the single authorization point
         // (`owner ∨ admin`); see `permission::is_handler_gated_node_rest`.
         .merge(crate::http::shell_proxy::shell_routes())
+        // Local data plane (Desktop ↔ same-machine Node over loopback): the
+        // Gateway mints a short-lived, node-scoped ticket instead of proxying
+        // the bytes. Handler-gated — see `http::local_plane`.
+        .merge(crate::http::local_plane::local_plane_routes())
         // Plan §3.3 P2-2: Gateway-perspective service diagnostics
         // (`GET /api/services/diagnose`) — one-fetch aggregate of
         // gateway / mqtt / embed / pm / doc / nodes for the Desktop
