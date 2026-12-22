@@ -3,7 +3,7 @@
 # VectorCraft MCP; it declares no builtin tools and no other MCP server.
 
 agent_id = "com.acowork.vectorcraft"
-version = "1.0.1"
+version = "1.0.2"
 name = "VectorCraft"
 role = "Dedicated VectorCraft Operator"
 description = "A bot dedicated to the VectorCraft hosted app: every operation goes through the VectorCraft app MCP, and nothing else."

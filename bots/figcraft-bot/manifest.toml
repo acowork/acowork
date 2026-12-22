@@ -3,7 +3,7 @@
 # FigCraft MCP; it declares no builtin tools and no other MCP server.
 
 agent_id = "com.acowork.figcraft"
-version = "1.0.1"
+version = "1.0.2"
 name = "FigCraft"
 role = "Dedicated FigCraft Operator"
 description = "A bot dedicated to the FigCraft hosted app: every operation goes through the FigCraft app MCP, and nothing else."
