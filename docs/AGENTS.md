@@ -48,6 +48,8 @@ docs/
 | PM 工作流（与项目平级的 DAG + 周期 Run） | [`design/zh/36-pm-workflow.md`](./design/zh/36-pm-workflow.md) · 产品 [`prd/zh/prd-pm-workflow.md`](./prd/zh/prd-pm-workflow.md) |
 | Desktop 区域截屏与标注（全局热键 / Overlay / 输入框+剪贴板） | [`design/zh/38-desktop-screenshot-capture.md`](./design/zh/38-desktop-screenshot-capture.md) |
 | Visual 托管应用实时投影（跨机 · 多 Desktop；含 Word/Deck/Grid/Fig/Vector） | [`design/zh/39-visual-app-live-canvas.md`](./design/zh/39-visual-app-live-canvas.md) · [en](./design/en/39-visual-app-live-canvas.md) |
+| 第三方 Agent 胶水协议（external-runtime / EGP / Orca 覆盖） | [`design/zh/40-external-runtime-protocol.md`](./design/zh/40-external-runtime-protocol.md) |
+| Runtime 协议壳与可插拔引擎（**builtin** ARP/EIP） | [`design/zh/30-runtime-protocol-and-pluggable-engine.md`](./design/zh/30-runtime-protocol-and-pluggable-engine.md) |
 | 架构决策记录 | [`adr/zh/`](./adr/zh/) |
 | 包级 LLM prompt 覆盖约定（`prompts/<file>.md`） | [`adr/zh/ADR-063-package-level-prompt-override.md`](./adr/zh/ADR-063-package-level-prompt-override.md) |
 | Runtime 内硬编码 prompt 清单 | [`prompt-audit/zh/runtime-prompts-summary.md`](./prompt-audit/zh/runtime-prompts-summary.md) |

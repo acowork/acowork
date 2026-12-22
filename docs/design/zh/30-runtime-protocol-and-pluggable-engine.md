@@ -2,9 +2,10 @@
 
 > **版本**: v0.2.1（纳入四条核心诉求；v0.1→v0.2 与 v0.2.1 变更见 §14）
 > **状态**: 📝 待评审（REQ-01~04 为**约束条件**，不再开放讨论；§11 剩 4 个开放问题）
-> **范围**: ACowork 平台协议层（Gateway / Node / Runtime / Desktop 四方契约）
+> **范围**: ACowork 平台协议层（Gateway / Node / Runtime / Desktop 四方契约）——**本文件约束 builtin 轨（`acowork-runtime` + EIP）**
 > **一句话结论**: ACowork 只定义**一个协议壳 + 一套能力模型**，不定义引擎该有什么能力。壳的必选面是三件事：**轮次流、session 基础配置（模型 / reasoning / workspace）、bot 参数设置面**；其余全部由 runtime 自行声明，声明的词汇表由 ACowork 拥有。Desktop 只有一套界面和一套交互逻辑，差异一律表现为能力开关的**开与关**，不表现为代码分支。
 > **Android 高权限 runtime** 是本框架下的第 2 个内置引擎实现，不是特例（§9）。
+> **双轨**: Codex / Claude Code 等「厂商登录、先接进来」的路径见 **[40-external-runtime-protocol](./40-external-runtime-protocol.md)**（`acowork-external-runtime` + EGP 配置驱动）。REQ-01~04 **不**一刀切套到 external 轨。
 
 ---
 
