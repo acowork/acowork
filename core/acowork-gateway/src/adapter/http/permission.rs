@@ -148,6 +148,9 @@ pub fn extract_target<'a>(method: &Method, path: &'a str) -> Target<'a> {
             }
         },
         Some("fs") if segs.next() == Some("browse") => Target::Node(""), // id from ?target=
+        // Everything else — e.g. `GET /api/operations/{id}` — is pass-through:
+        // bearer-gated by the auth middleware, and the unguessable UUIDv4
+        // operation id is the capability for that record.
         _ => Target::None,
     }
 }

@@ -464,6 +464,12 @@ impl NodeControlClient {
     /// Upgrade an installed agent from a Gateway-hosted download URL
     /// (ADR-055 §3.2). Fire-and-forget — completion is observed via the
     /// retained `installed` inventory entry with the new version.
+    ///
+    /// ADR-059 §6: `operation_id` is carried as the command's
+    /// `request_id` so the node's NodeEvent reply (same id) is correlated
+    /// back to the tracked operation — an `error` reply marks the
+    /// operation Failed with the node's message instead of leaving the
+    /// client to time out on the inventory wait.
     pub async fn upgrade_agent_by_url(
         &self,
         node_id: &str,
@@ -471,10 +477,19 @@ impl NodeControlClient {
         agent_id: &str,
         package_url: &str,
         dev_mode: bool,
+        operation_id: &str,
     ) -> Result<(), NodeControlError> {
+        // Same defence as `install_agent_by_url`: callers without an
+        // operation ledger (the CLI path) pass an empty id — the node
+        // still requires a non-empty request_id for dedup.
+        let request_id = if operation_id.is_empty() {
+            Uuid::new_v4().to_string()
+        } else {
+            operation_id.to_string()
+        };
         let command = NodeControlCommand {
             node_id: node_id.to_string(),
-            request_id: Uuid::new_v4().to_string(),
+            request_id,
             command: Some(node_control_command::Command::Upgrade(
                 acowork_core::mqtt_proto::NodeUpgrade {
                     agent_id: agent_id.to_string(),

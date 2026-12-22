@@ -1955,13 +1955,18 @@ pub async fn clone_agent(
 /// `node_id`.
 ///
 /// The Gateway spools the package to the registry and dispatches an
-/// asynchronous upgrade to the node (ADR-055 §3.2) — completion is observed
-/// via the node's retained installed inventory with the new version.
+/// asynchronous upgrade to the node (ADR-055 §3.2). Answers 202 with an
+/// [`OperationAck`] (ADR-059 §6): the node's NodeEvent reply carries the
+/// same id as its `request_id`, so the tracked operation flips to
+/// Failed/Completed and a client polling `GET /api/operations/{id}`
+/// surfaces the node's error message instead of timing out on the
+/// inventory wait. Success is still confirmed by the retained installed
+/// inventory reporting the new version.
 pub async fn upgrade_agent(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
     mut multipart: Multipart,
-) -> Result<(StatusCode, Json<MessageResponse>), ApiError> {
+) -> Result<(StatusCode, Json<OperationAck>), ApiError> {
     let mut package_bytes: Option<Vec<u8>> = None;
     let mut node_id: Option<String> = None;
 
@@ -2018,29 +2023,49 @@ pub async fn upgrade_agent(
         )));
     }
 
-    // Dispatch the asynchronous upgrade (fire-and-forget).
     let lifecycle = node_lifecycle(&state)?;
     check_node_compatible(&state, &node_id).await?;
-    lifecycle
+
+    // ADR-059 §6: open an Accepted operation BEFORE dispatch — the node's
+    // NodeEvent reply (same `request_id`) transitions it to
+    // Completed/Failed. The ack carries the operation_id so the client can
+    // correlate the async outcome.
+    //
+    // The record's 60 s default deadline is inert here: nothing sweeps the
+    // operation store in production and `get_operation` reports records
+    // as-is, so it outlives the Desktop's 180 s version wait — the same
+    // posture as `install_agent`.
+    let record = OperationRecord::new(0);
+    let ack = OperationAck::from_record(&record);
+    let operation_id = record.operation_id.clone();
+    if let Some(ops) = state.operations.as_ref() {
+        ops.insert(record);
+    }
+
+    // Dispatch the asynchronous upgrade (fire-and-forget).
+    if let Err(e) = lifecycle
         .upgrade_agent_by_url(
             &node_id,
             &instance_id,
             &resolved_agent_id,
             &package_url,
             gateway_dev_mode(&state).await,
+            operation_id.as_str(),
         )
         .await
-        .map_err(|e| ApiError::internal(&format!("Upgrade dispatch failed: {}", e)))?;
+    {
+        // The command never left the Gateway: drop the tracked record so a
+        // poller does not see a phantom Accepted operation.
+        if let Some(ops) = state.operations.as_ref() {
+            ops.shared().remove(&operation_id);
+        }
+        return Err(ApiError::internal(&format!(
+            "Upgrade dispatch failed: {}",
+            e
+        )));
+    }
 
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(MessageResponse {
-            message: format!(
-                "Upgrade dispatched to node '{}': {}",
-                node_id, resolved_agent_id
-            ),
-        }),
-    ))
+    Ok((StatusCode::ACCEPTED, Json(ack)))
 }
 
 /// `DELETE /api/agents/:id` — uninstall an agent

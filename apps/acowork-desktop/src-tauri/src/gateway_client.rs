@@ -630,17 +630,25 @@ impl GatewayClient {
     /// swaps every file under `{agent_id}/{instance_id}/` except `workspace/`:
     /// sessions, settings and the instance's own name survive.
     ///
-    /// Answers 202 — the async completion signal is the retained inventory
-    /// entry carrying the new version, so callers converge through
-    /// [`GatewayClient::wait_for_agent_version_change`]. The node refuses to
-    /// upgrade a RUNNING instance, so the caller stops it first
+    /// Answers 202 with an ADR-059 [`OperationAck`]: the node's NodeEvent
+    /// reply carries the same id as its `request_id`, so polling
+    /// [`GatewayClient::get_operation`] turns a node-side failure into an
+    /// immediate error instead of a version-wait timeout. Success is still
+    /// confirmed by the retained inventory entry reporting the new version
+    /// through [`GatewayClient::wait_for_agent_version_change`]. The node
+    /// refuses to upgrade a RUNNING instance, so the caller stops it first
     /// (`commands::agent_library::upgrade_instance`).
+    ///
+    /// An older Gateway answers the legacy `{ "message": ... }` shape with
+    /// no operation id; that decodes to `Ok(None)` and the caller falls back
+    /// to the version-only wait — anything else would misread a dispatched
+    /// upgrade as a failed request.
     pub async fn upgrade_agent(
         &self,
         instance_id: &str,
         package_bytes: &[u8],
         node_id: &str,
-    ) -> Result<GenericMessageResponse> {
+    ) -> Result<Option<OperationAck>> {
         let url = format!("{}/api/agents/{}/upgrade", self.base_url, instance_id);
         let resp = self
             .send(|| {
@@ -650,7 +658,32 @@ impl GatewayClient {
                     .multipart(upload_form(package_bytes, node_id)?))
             })
             .await?;
-        parse_gateway_response(resp).await
+        let ack: UpgradeAck = parse_gateway_response(resp).await?;
+        Ok(match ack {
+            UpgradeAck::Tracked(ack) => Some(*ack),
+            UpgradeAck::Legacy { message } => {
+                tracing::debug!(
+                    message = %message,
+                    "legacy upgrade ack (no operation id) — waiting on the inventory version only"
+                );
+                None
+            }
+        })
+    }
+
+    /// `GET /api/operations/{id}` — ADR-059 §6: read a tracked operation's
+    /// state.
+    ///
+    /// `Ok(None)` on 404: the Gateway's ledger is in-memory, so an unknown
+    /// id (swept / Gateway restarted) is "no signal" for a poller rather
+    /// than an error.
+    pub async fn get_operation(&self, operation_id: &str) -> Result<Option<OperationAck>> {
+        let url = format!("{}/api/operations/{}", self.base_url, operation_id);
+        let resp = self.send(|| Ok(self.client.get(&url))).await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        parse_gateway_response(resp).await.map(Some)
     }
 
     /// ADR-059 §6 — wait until the agent appears in the Gateway
@@ -686,7 +719,8 @@ impl GatewayClient {
     }
 
     /// Wait until an instance's inventory version differs from `previous` —
-    /// the upgrade's completion signal (`GET /api/agents/{id}`).
+    /// the upgrade's completion signal (`GET /api/agents/{id}`) — or the
+    /// tracked `operation_id` reports a terminal failure.
     ///
     /// "Differs", not "equals the version the caller uploaded": the bytes are
     /// the node's to parse, so a caller whose idea of the new version is wrong
@@ -694,14 +728,28 @@ impl GatewayClient {
     /// that actually succeeded. A 404 is expected while the node swaps the
     /// instance directory (`state.remove_installed` → reinstall), so it is
     /// treated as "not yet" rather than an error.
+    ///
+    /// The operation ledger records the node's `error` reply (ADR-059 §6) the
+    /// moment the NodeEvent lands; checking it every round fails fast with
+    /// the node's own message instead of waiting out the full timeout for a
+    /// version that will never change. `operation_id` is `None` against a
+    /// Gateway that predates upgrade operation tracking — the wait then
+    /// degrades to the version check alone.
     pub async fn wait_for_agent_version_change(
         &self,
         instance_id: &str,
         previous: &str,
+        operation_id: Option<&str>,
         timeout: std::time::Duration,
     ) -> Result<AgentDetailResponse> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
+            if let Some(operation_id) = operation_id
+                && let Ok(Some(op)) = self.get_operation(operation_id).await
+                && let Some(detail) = Self::operation_failure(&op)
+            {
+                anyhow::bail!("{detail}");
+            }
             let resp = self
                 .send(|| {
                     Ok(self
@@ -725,6 +773,25 @@ impl GatewayClient {
             }
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         }
+    }
+
+    /// The node-reported failure text of a terminal `Failed` operation, or
+    /// `None` while the operation is still in flight / completed.
+    ///
+    /// MQTT dispatch stores a NodeEvent `error` reply's message in
+    /// `terminal_error.phase_detail` (gateway `adapter/mqtt/dispatch`), so
+    /// that field carries the node's own error text (e.g. an upgrade's
+    /// `upgrade 'x' failed: Package error: ...`).
+    fn operation_failure(op: &OperationAck) -> Option<String> {
+        if op.state != "failed" {
+            return None;
+        }
+        Some(
+            op.terminal_error
+                .as_ref()
+                .and_then(|e| e.phase_detail.clone())
+                .unwrap_or_else(|| "operation failed (gateway reported no detail)".to_string()),
+        )
     }
 
     /// `POST /api/agents/:id/manifest/avatar` — write avatar / builtin_avatar
@@ -1740,6 +1807,22 @@ pub struct OperationAck {
     pub instance_id: Option<String>,
 }
 
+/// Wire shape of `POST /api/agents/{id}/upgrade`.
+///
+/// Current Gateways answer with an ADR-059 [`OperationAck`]; older ones
+/// still answer the legacy `MessageResponse` (`{ "message": ... }`, no
+/// `operation_id`). Accepting both keeps a new Desktop talking to an older
+/// Gateway (remote / relay mode) from treating a successful dispatch as a
+/// malformed response.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum UpgradeAck {
+    // `OperationAck` is much larger than the legacy variant; boxed so the
+    // enum stays small (clippy::large_enum_variant).
+    Tracked(Box<OperationAck>),
+    Legacy { message: String },
+}
+
 /// Clone response
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloneResponse {
@@ -2087,5 +2170,63 @@ mod tests {
             serde_json::from_str(json).expect("POST /api/providers must decode");
         assert_eq!(body.ack.state, "committed");
         assert!(body.probes.is_empty());
+    }
+
+    /// ADR-059 §6 — a failed operation carries the node's error message in
+    /// `terminal_error.phase_detail`; `operation_failure` is what turns it
+    /// into an immediate upgrade error instead of waiting out the 180s
+    /// version timeout. An in-flight or completed operation yields no
+    /// failure text.
+    #[test]
+    fn operation_failure_reads_the_node_message_from_phase_detail() {
+        let failed: super::OperationAck = serde_json::from_str(
+            r#"{
+                "operation_id": "b1f0e2c4-0000-4000-8000-000000000002",
+                "state": "failed",
+                "terminal_error": {
+                    "code": "operation_uncertain",
+                    "phase_detail": "upgrade 'com.acowork.product-manager' failed: os error 32",
+                    "operation_id": "b1f0e2c4-0000-4000-8000-000000000002"
+                }
+            }"#,
+        )
+        .expect("failed operation ack must decode");
+        assert_eq!(
+            super::GatewayClient::operation_failure(&failed).as_deref(),
+            Some("upgrade 'com.acowork.product-manager' failed: os error 32")
+        );
+
+        for state in ["accepted", "running", "completed"] {
+            let op: super::OperationAck =
+                serde_json::from_str(&format!(r#"{{"operation_id": "x", "state": "{state}"}}"#))
+                    .expect("operation ack must decode");
+            assert!(
+                super::GatewayClient::operation_failure(&op).is_none(),
+                "state '{state}' must not be reported as a failure"
+            );
+        }
+    }
+
+    /// `POST /api/agents/{id}/upgrade` must decode both the current
+    /// `OperationAck` body and the legacy `{ "message": ... }` body: a new
+    /// Desktop talking to an older Gateway (remote / relay mode) otherwise
+    /// reports a dispatched upgrade as a malformed response.
+    #[test]
+    fn upgrade_ack_accepts_tracked_and_legacy_shapes() {
+        let tracked: super::UpgradeAck = serde_json::from_str(
+            r#"{
+                "operation_id": "b1f0e2c4-0000-4000-8000-000000000002",
+                "state": "accepted",
+                "resource_version": 0
+            }"#,
+        )
+        .expect("OperationAck shape must decode");
+        assert!(matches!(tracked, super::UpgradeAck::Tracked(_)));
+
+        let legacy: super::UpgradeAck = serde_json::from_str(
+            r#"{"message": "Upgrade dispatched to node 'n-1': com.example"}"#,
+        )
+        .expect("legacy MessageResponse shape must decode");
+        assert!(matches!(legacy, super::UpgradeAck::Legacy { .. }));
     }
 }

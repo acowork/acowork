@@ -1289,6 +1289,9 @@ pub async fn upgrade_agent_via_mqtt(
             agent_id,
             &url,
             dispatch.dev_mode,
+            // CLI path: no operation ledger to correlate — an empty id
+            // synthesises a fresh request_id.
+            "",
         )
         .await
         .map_err(|e| crate::error::GatewayError::Lifecycle(e.to_string()))?;

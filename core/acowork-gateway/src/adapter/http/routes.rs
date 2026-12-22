@@ -6,7 +6,7 @@
 use axum::extract::Request;
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -393,6 +393,11 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health_check))
         .route("/api/status", get(system_status))
+        // ADR-059 §6: the read side of the operation ledger — a client
+        // that submitted an asynchronous mutation (install / ensure /
+        // upgrade) polls this to observe its terminal state instead of
+        // waiting out a convergence timeout on a node-side failure.
+        .route("/api/operations/{id}", get(get_operation))
         // ADR-059 Phase 1.3: readiness projection (liveness lives at
         // `/health`). `GET /api/bootstrap` exposes the same aggregated
         // snapshot as the retained MQTT topic `acowork/global/bootstrap`.
@@ -786,6 +791,31 @@ impl OperationAck {
             instance_id: None,
         }
     }
+}
+
+/// `GET /api/operations/{id}` — ADR-059 §6: observe an asynchronous
+/// mutation's state by its operation id.
+///
+/// 200 with the tracked [`OperationAck`] (state + `terminal_error` once
+/// the node reported a failure); 404 when the id is unknown — the ledger
+/// is in-memory, so a swept id or a Gateway restart leaves nothing to
+/// report and the caller falls back to its own convergence wait.
+///
+/// Authorization: bearer-gated like every other `/api/*` route, with no
+/// ownership tier (`extract_target` → `Target::None`). The unguessable
+/// UUIDv4 `operation_id` is the capability for the record, which exposes
+/// only protocol-level fields (state + structured error).
+pub async fn get_operation(
+    State(state): State<AppState>,
+    Path(operation_id): Path<String>,
+) -> Result<Json<OperationAck>, ApiError> {
+    let ops = state
+        .operations
+        .as_ref()
+        .ok_or_else(|| ApiError::not_found("Operation not found"))?;
+    ops.get(&OperationId::from(operation_id))
+        .map(|record| Json(OperationAck::from_record(&record)))
+        .ok_or_else(|| ApiError::not_found("Operation not found"))
 }
 
 /// ADR-059 §7.3 — validate the mutation's `expected_version` against
@@ -1330,6 +1360,48 @@ mod tests {
             crate::service::operation_store::OperationStore::new_shared(),
         ));
         let _router = build_router(state);
+    }
+
+    /// ADR-059 §6 — `GET /api/operations/{id}` is what lets a client
+    /// surface a Node-side failure (e.g. a failed upgrade) the moment the
+    /// NodeEvent `error` reply lands, instead of waiting out its own
+    /// timeout. The failed record's node message rides in
+    /// `terminal_error.phase_detail`; an unknown id answers 404.
+    #[tokio::test]
+    async fn get_operation_reports_failed_record_and_404s_unknown_ids() {
+        let mut state = test_app_state();
+        let store = crate::service::operation_store::OperationStore::new_shared();
+        state.operations = Some(crate::service::operation_tracker::new_operation_tracker(
+            store.clone(),
+        ));
+
+        let record = OperationRecord::new(0);
+        let op_id = record.operation_id.clone();
+        store.insert(record);
+        store.fail(
+            &op_id,
+            StructuredErrorBody {
+                code: acowork_core::error_codes::StructuredErrorCode::OperationUncertain,
+                phase_detail: Some("upgrade 'com.example' failed: disk busy".to_string()),
+                ..Default::default()
+            },
+        );
+
+        let Json(ack) = get_operation(State(state.clone()), Path(op_id.as_str().to_string()))
+            .await
+            .expect("tracked operation answers 200");
+        assert_eq!(ack.state, OperationState::Failed);
+        assert_eq!(
+            ack.terminal_error
+                .as_ref()
+                .and_then(|e| e.phase_detail.as_deref()),
+            Some("upgrade 'com.example' failed: disk busy")
+        );
+
+        let err = get_operation(State(state), Path("no-such-operation".to_string()))
+            .await
+            .expect_err("unknown operation answers 404");
+        assert_eq!(err.code, 404);
     }
 
     // ── 2026-09-07 incident follow-up: structured error layer ─────────

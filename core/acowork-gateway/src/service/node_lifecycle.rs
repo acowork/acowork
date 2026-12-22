@@ -77,6 +77,7 @@ pub trait NodeLifecycleService: Send + Sync {
     ) -> Result<NodeEvent, NodeControlError>;
 
     /// Fire-and-forget upgrade from a Gateway-hosted download URL.
+    /// `operation_id` rides as the command's `request_id` (ADR-059 §6).
     async fn upgrade_agent_by_url(
         &self,
         node_id: &str,
@@ -84,6 +85,7 @@ pub trait NodeLifecycleService: Send + Sync {
         agent_id: &str,
         package_url: &str,
         dev_mode: bool,
+        operation_id: &str,
     ) -> Result<(), NodeControlError>;
 
     /// Publish-preparation checks on a node.
@@ -207,9 +209,17 @@ impl NodeLifecycleService for GatewayNodeLifecycleService {
         agent_id: &str,
         package_url: &str,
         dev_mode: bool,
+        operation_id: &str,
     ) -> Result<(), NodeControlError> {
         self.client
-            .upgrade_agent_by_url(node_id, instance_id, agent_id, package_url, dev_mode)
+            .upgrade_agent_by_url(
+                node_id,
+                instance_id,
+                agent_id,
+                package_url,
+                dev_mode,
+                operation_id,
+            )
             .await
     }
 
