@@ -198,6 +198,12 @@ impl Cli {
         // messages are captured in both stderr and the rolling log file.
         acowork_core::logging::install_panic_hook();
 
+        // Windows: contain this Runtime and every descendant (shell jobs, MCP
+        // sidecars, ...) in a kill-on-close job object, so stopping or crashing
+        // never leaves an orphan holding the workspace directory handle that
+        // blocks the next upgrade. No-op on Unix.
+        acowork_core::process::contain_self_in_lifetime_job();
+
         // Build runtime config from CLI args
         let config = RuntimeConfig::from_cli(&self);
         tracing::info!(
