@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/nicovite96/tauri-v2-schema/main/schema.json",
   "productName": "ACowork",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "identifier": "com.acowork.mobile",
   "build": {
     "beforeDevCommand": "npm run dev",
