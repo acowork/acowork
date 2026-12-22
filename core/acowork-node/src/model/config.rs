@@ -83,8 +83,9 @@ pub struct NodeConfig {
     /// cmd` on Windows, `$SHELL > bash > sh` on Unix).
     pub shell_program: Option<String>,
     /// ADR-134: reverse-tunnel URL (`ws://` / `wss://…/node-tunnel`).
-    /// When set, MQTT dials the local tunnel bridge and `--gateway`
-    /// host:port is not used for dialling.
+    /// When set, MQTT dials the local tunnel bridge, spawned Runtimes
+    /// are pointed at the local HTTP bridge, and `--gateway` host:port is
+    /// not used for dialling (it still keys the identity bucket).
     pub gateway_tunnel: Option<String>,
 }
 

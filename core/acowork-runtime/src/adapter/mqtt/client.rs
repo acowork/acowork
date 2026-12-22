@@ -103,6 +103,21 @@ fn mcp_transport_to_def(t: i32) -> McpTransportDef {
     }
 }
 
+/// ADR-134: adapt a Gateway-published MCP catalog URL to the Runtime's path to
+/// the Gateway.
+///
+/// When `gateway_http_base` is set (the Node injected `--gateway-http-base`
+/// because this Runtime reaches the Gateway through the relay tunnel), the
+/// URL's scheme + authority are rewritten to that local bridge origin while
+/// the path and query are preserved. When `None` (direct / standalone), the
+/// URL is returned byte-for-byte.
+pub(crate) fn rewrite_catalog_url(url: &str, gateway_http_base: Option<&str>) -> String {
+    match gateway_http_base {
+        Some(base) => crate::model::config::rewrite_http_origin(url, base),
+        None => url.to_string(),
+    }
+}
+
 /// Error type for Runtime MQTT client operations.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeMqttClientError {
@@ -456,6 +471,13 @@ pub struct MqttConnectConfig<'a> {
     /// Used to build the standalone `http://127.0.0.1:{port}`
     /// fallback endpoint on (re)connect when no node base is set.
     pub http_port: Option<u16>,
+    /// ADR-134: local loopback bridge base (`--gateway-http-base`) when this
+    /// Runtime reaches the Gateway through the relay tunnel. When set, HTTP
+    /// URLs in the Gateway-published MCP catalog (`acowork/global/mcps`) are
+    /// rewritten to this origin before persistence so pm/doc/memory MCP
+    /// traffic rides the bridge too; `None` (direct/standalone) keeps the
+    /// catalog URLs verbatim.
+    pub gateway_http_base: Option<&'a str>,
 }
 
 /// Event payload for `publish_tool_approval_needed`.
@@ -635,6 +657,9 @@ struct RuntimeHandler {
     /// reconnect). A fact consumers can wait on, not a gate the
     /// constructor imposes.
     bootstrap_tx: tokio::sync::watch::Sender<u64>,
+    /// ADR-134: local Gateway HTTP bridge base; rewrites Gateway-published
+    /// MCP catalog origins when set (`None` keeps them verbatim).
+    gateway_http_base: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -714,7 +739,14 @@ impl MqttClientHandler for RuntimeHandler {
                         url: if s.url.is_empty() {
                             None
                         } else {
-                            Some(s.url.clone())
+                            // ADR-134: when the Runtime reaches the Gateway
+                            // through the tunnel bridge, rewrite the catalog
+                            // origin so pm/doc/memory MCP ride the bridge too.
+                            // Direct topologies keep the URL byte-for-byte.
+                            Some(rewrite_catalog_url(
+                                &s.url,
+                                self.gateway_http_base.as_deref(),
+                            ))
                         },
                         command: s.command.clone(),
                         args: s.args.clone(),
@@ -1097,6 +1129,7 @@ impl RuntimeMqttClient {
             node_proxy_update_tx: cfg.node_proxy_update_tx.clone(),
             last_node_proxy_base: std::sync::Arc::new(std::sync::Mutex::new(None)),
             bootstrap_tx,
+            gateway_http_base: cfg.gateway_http_base.map(str::to_string),
             // The lifecycle stamp (current_lifecycle / lifecycle_detail)
             // is not cloned into the handler struct — it lives on
             // `bootstrap_data` (an `Arc<BootstrapData>` clone is held by
@@ -2611,6 +2644,33 @@ mod tests {
     use rumqttc::Event;
     use std::time::Duration;
 
+    #[test]
+    fn catalog_urls_keep_the_gateway_origin_without_a_bridge() {
+        let source = "http://192.168.1.5:19876/api/pm/mcp";
+        assert_eq!(rewrite_catalog_url(source, None), source);
+        assert_eq!(rewrite_catalog_url("", None), "");
+    }
+
+    #[test]
+    fn catalog_urls_follow_the_tunnel_http_bridge_when_injected() {
+        assert_eq!(
+            rewrite_catalog_url(
+                "http://192.168.1.5:19876/api/pm/mcp",
+                Some("http://127.0.0.1:61234/")
+            ),
+            "http://127.0.0.1:61234/api/pm/mcp"
+        );
+        assert_eq!(
+            rewrite_catalog_url(
+                "http://gw.example:19876/api/memory/mcp?x=1",
+                Some("http://127.0.0.1:61234")
+            ),
+            "http://127.0.0.1:61234/api/memory/mcp?x=1"
+        );
+        // stdio entries (empty URL) stay empty; the caller maps that to None.
+        assert_eq!(rewrite_catalog_url("", Some("http://127.0.0.1:61234")), "");
+    }
+
     /// Regression: constructing a session must not wait for the broker.
     ///
     /// A Runtime is spawned by its Node, which can happen before the
@@ -2654,6 +2714,7 @@ mod tests {
             password: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
         };
 
         let client = tokio::time::timeout(Duration::from_secs(3), RuntimeMqttClient::spawn(cfg))
@@ -2945,6 +3006,7 @@ mod tests {
             password: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
         })
         .await
         .expect("Runtime MQTT session should be constructed");
@@ -3048,6 +3110,7 @@ mod tests {
             password: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
         })
         .await
         .expect("Runtime MQTT session should be constructed");
@@ -3165,6 +3228,7 @@ mod tests {
             password: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
         })
         .await
         .expect("Runtime MQTT session should be constructed");

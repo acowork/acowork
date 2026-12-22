@@ -79,6 +79,13 @@ pub struct RuntimeConfig {
     /// one a desktop instance holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_http_port: Option<u16>,
+    /// ADR-134: HTTP base URL of the local loopback bridge that forwards to
+    /// the Gateway's main HTTP listener. Injected by the Node at spawn time
+    /// (`--gateway-http-base`) when this Runtime reaches the Gateway through
+    /// the relay tunnel; `None` in direct topologies where every callback
+    /// targets `http://{gateway_host}:{defaults::gateway_http_port()}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_http_base: Option<String>,
     /// ADR-055 D3/§6.4: base URL of the Node reverse proxy (injected by
     /// the Node at spawn time). When set, the retained `http_endpoint`
     /// is published as `{base}/agents/{id}` instead of the direct
@@ -271,6 +278,7 @@ impl Default for RuntimeConfig {
             http_port: None,
             gateway_host: None,
             gateway_http_port: None,
+            gateway_http_base: None,
             http_advertise_endpoint: None,
             node_id: None,
             mqtt_username: None,
@@ -317,11 +325,150 @@ impl RuntimeConfig {
     pub fn instance_id(&self) -> &str {
         &self.agent_instance_id
     }
+
+    /// ADR-134: Gateway HTTP origin for callbacks — the tunnel bridge base
+    /// when injected, otherwise the direct legacy formula. See
+    /// [`gateway_http_origin`].
+    pub fn gateway_http_origin(&self) -> String {
+        gateway_http_origin(self.gateway_host.as_deref(), self.gateway_http_base.as_deref())
+    }
+
+    /// ADR-134: Gateway HTTP URL for `path` (which must start with `/`).
+    pub fn gateway_http_url(&self, path: &str) -> String {
+        gateway_http_url(
+            self.gateway_host.as_deref(),
+            self.gateway_http_base.as_deref(),
+            path,
+        )
+    }
+}
+
+/// Resolve the Gateway HTTP origin (`scheme://host:port`, no trailing slash).
+///
+/// ADR-134: `gateway_http_base` — injected via `--gateway-http-base` by a Node
+/// using the relay tunnel — wins whenever it is non-empty, so every callback
+/// reaches the Gateway through the local loopback bridge. When absent, the
+/// historical direct formula `http://{gateway_host|127.0.0.1}:{port}` is
+/// produced byte-for-byte, keeping direct topologies unchanged.
+pub fn gateway_http_origin(gateway_host: Option<&str>, gateway_http_base: Option<&str>) -> String {
+    if let Some(base) = gateway_http_base.map(str::trim).filter(|b| !b.is_empty()) {
+        return base.trim_end_matches('/').to_string();
+    }
+    format!(
+        "http://{}:{}",
+        gateway_host.unwrap_or("127.0.0.1"),
+        acowork_core::defaults::gateway_http_port()
+    )
+}
+
+/// Append a `/`-leading `path` to [`gateway_http_origin`].
+pub fn gateway_http_url(
+    gateway_host: Option<&str>,
+    gateway_http_base: Option<&str>,
+    path: &str,
+) -> String {
+    format!(
+        "{}{}",
+        gateway_http_origin(gateway_host, gateway_http_base),
+        path
+    )
+}
+
+/// Rewrite the scheme + authority of an HTTP(S) URL to `base`, preserving its
+/// path, query and fragment.
+///
+/// Used for Gateway-published MCP catalog entries (ADR-134) when the Runtime
+/// reaches the Gateway through the tunnel bridge: the Gateway advertises its
+/// own origin, which a relayed Node cannot reach directly. Non-HTTP(S) or
+/// originless values are returned unchanged.
+pub fn rewrite_http_origin(url: &str, base: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return url.to_string();
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return url.to_string();
+    }
+    let suffix_start = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    format!("{base}{}", &rest[suffix_start..])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_http_origin_falls_back_to_the_legacy_direct_formula() {
+        let port = acowork_core::defaults::gateway_http_port();
+        assert_eq!(
+            gateway_http_origin(None, None),
+            format!("http://127.0.0.1:{port}")
+        );
+        assert_eq!(
+            gateway_http_origin(Some("127.0.0.1"), None),
+            format!("http://127.0.0.1:{port}")
+        );
+        assert_eq!(
+            gateway_http_origin(Some("10.0.0.2"), None),
+            format!("http://10.0.0.2:{port}")
+        );
+        assert_eq!(
+            gateway_http_url(Some("10.0.0.2"), None, "/api/intents"),
+            format!("http://10.0.0.2:{port}/api/intents")
+        );
+    }
+
+    #[test]
+    fn gateway_http_origin_prefers_the_explicit_bridge_base() {
+        assert_eq!(
+            gateway_http_origin(Some("192.168.1.9"), Some("http://127.0.0.1:61234/")),
+            "http://127.0.0.1:61234"
+        );
+        assert_eq!(
+            gateway_http_url(
+                Some("192.168.1.9"),
+                Some(" http://127.0.0.1:61234 "),
+                "/api/global-resources"
+            ),
+            "http://127.0.0.1:61234/api/global-resources"
+        );
+        // Blank means unset — keep the legacy direct formula.
+        assert_eq!(
+            gateway_http_origin(Some("10.0.0.2"), Some("   ")),
+            format!(
+                "http://10.0.0.2:{}",
+                acowork_core::defaults::gateway_http_port()
+            )
+        );
+    }
+
+    #[test]
+    fn rewrite_http_origin_keeps_path_and_query() {
+        assert_eq!(
+            rewrite_http_origin("http://192.168.1.5:19876/api/pm/mcp?x=1", "http://127.0.0.1:61234/"),
+            "http://127.0.0.1:61234/api/pm/mcp?x=1"
+        );
+        assert_eq!(
+            rewrite_http_origin("https://gw.example/api/doc/mcp", "http://127.0.0.1:61234"),
+            "http://127.0.0.1:61234/api/doc/mcp"
+        );
+        assert_eq!(
+            rewrite_http_origin("http://gw.example:19876", "http://127.0.0.1:61234"),
+            "http://127.0.0.1:61234"
+        );
+        assert_eq!(rewrite_http_origin("not a url", "http://127.0.0.1:61234"), "not a url");
+        assert_eq!(
+            rewrite_http_origin("stdio://local", "http://127.0.0.1:61234"),
+            "stdio://local"
+        );
+        assert_eq!(
+            rewrite_http_origin("http://gw.example/x", "   "),
+            "http://gw.example/x"
+        );
+    }
 
     #[test]
     fn validate_accepts_uuid_instance_id() {

@@ -31,7 +31,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use acowork_core::defaults::gateway_http_port;
 use acowork_core::providers::traits::{
     CacheControl, ChatMessage, ChatRequest, ChatResponse, Provider, ToolCall,
 };
@@ -82,6 +81,9 @@ pub struct RouterDeps {
     /// This agent's instance id — the `sender` the Gateway attributes rows to.
     pub instance_id: String,
     pub gateway_host: String,
+    /// ADR-134: local Gateway HTTP bridge base injected in relay tunnel mode
+    /// (`None` in direct topologies).
+    pub gateway_http_base: Option<String>,
     pub node_token: String,
     pub work_dir: String,
     /// The agent's shared workspace registry, when it has one (it is set in
@@ -104,6 +106,7 @@ impl std::fmt::Debug for RouterDeps {
         f.debug_struct("RouterDeps")
             .field("instance_id", &self.instance_id)
             .field("gateway_host", &self.gateway_host)
+            .field("gateway_http_base", &self.gateway_http_base)
             .field("node_token", &"[redacted]")
             .field("work_dir", &self.work_dir)
             .field("resolver", &self.resolver.is_some())
@@ -132,6 +135,7 @@ impl RouterDeps {
                 .map(|h| h.trim().to_string())
                 .filter(|h| !h.is_empty())
                 .unwrap_or_else(|| "127.0.0.1".to_string()),
+            gateway_http_base: cfg.gateway_http_base.clone(),
             node_token: token,
             work_dir: cfg.work_dir.clone(),
             resolver,
@@ -1195,6 +1199,7 @@ async fn run_turn(
             let sent = crate::middleware::domain::agent::intent_turn::append_chat_row(
                 &deps.instance_id,
                 &deps.gateway_host,
+                deps.gateway_http_base.as_deref(),
                 &deps.node_token,
                 &chat_id,
                 acowork_core::intent::chat_kinds::AGENT_MESSAGE,
@@ -1260,6 +1265,7 @@ async fn run_turn(
             let asked = crate::middleware::domain::agent::intent_turn::emit_session_choice(
                 &deps.instance_id,
                 &deps.gateway_host,
+                deps.gateway_http_base.as_deref(),
                 &deps.node_token,
                 &chat_id,
                 &envelope.from,
@@ -1486,9 +1492,10 @@ async fn read_history(
     count: usize,
     timeout_ms: u64,
 ) -> Result<(Vec<ChatRow>, bool), String> {
-    let url = format!(
-        "http://{}:{}/api/intents/chat-history",
-        deps.gateway_host, gateway_http_port()
+    let url = crate::model::config::gateway_http_url(
+        Some(&deps.gateway_host),
+        deps.gateway_http_base.as_deref(),
+        "/api/intents/chat-history",
     );
     let mut req = reqwest::Client::new()
         .get(&url)
@@ -3425,6 +3432,7 @@ mod tests {
         RouterDeps {
             instance_id: "i-1".into(),
             gateway_host: "127.0.0.1".into(),
+            gateway_http_base: None,
             node_token: String::new(),
             work_dir: ".".into(),
             resolver: None,

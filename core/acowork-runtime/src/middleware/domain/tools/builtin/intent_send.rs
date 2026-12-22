@@ -24,7 +24,6 @@
 //! (design doc 27), not as this call's return value.
 
 use acowork_core::agent_instance_id::AgentInstanceId;
-use acowork_core::defaults::gateway_http_port;
 use acowork_core::tools::traits::{Tool, ToolContext, ToolResult, ToolSpec};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -37,6 +36,10 @@ pub struct IntentSendConfig {
     pub instance_id: String,
     /// Gateway HTTP host (same source as the global-resources pull).
     pub gateway_host: String,
+    /// ADR-134: local Gateway HTTP bridge base injected by the Node in relay
+    /// tunnel mode; `None` keeps the direct `http://{gateway_host}:{port}`
+    /// URLs.
+    pub gateway_http_base: Option<String>,
     /// Node token presented as `X-ACowork-Node-Token` (machine
     /// identity; empty = unenrolled local mode).
     pub node_token: String,
@@ -63,6 +66,7 @@ impl std::fmt::Debug for IntentSendConfig {
         f.debug_struct("IntentSendConfig")
             .field("instance_id", &self.instance_id)
             .field("gateway_host", &self.gateway_host)
+            .field("gateway_http_base", &self.gateway_http_base)
             .field("node_token_set", &(!self.node_token.is_empty()))
             .field("subagents_catalog", &self.subagents_catalog.is_some())
             .field("subagent_host", &self.subagent_host.is_some())
@@ -198,10 +202,10 @@ impl IntentSendTool {
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
 
-        let base = format!(
-            "http://{}:{}/api/transfers/uploads",
-            self.config.gateway_host,
-            gateway_http_port()
+        let base = crate::model::config::gateway_http_url(
+            Some(&self.config.gateway_host),
+            self.config.gateway_http_base.as_deref(),
+            "/api/transfers/uploads",
         );
         let sender = &self.config.instance_id;
 
@@ -447,9 +451,10 @@ impl Tool for IntentSendTool {
             None => Vec::new(),
         };
 
-        let url = format!(
-            "http://{}:{}/api/intents",
-            self.config.gateway_host, gateway_http_port()
+        let url = crate::model::config::gateway_http_url(
+            Some(&self.config.gateway_host),
+            self.config.gateway_http_base.as_deref(),
+            "/api/intents",
         );
         let body = serde_json::json!({
             "sender": self.config.instance_id,
@@ -586,6 +591,7 @@ mod tests {
         IntentSendTool::new(IntentSendConfig {
             instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
             gateway_host: "127.0.0.1".to_string(),
+            gateway_http_base: None,
             node_token: String::new(),
             subagents_catalog: None,
             subagent_host: None,
@@ -608,6 +614,7 @@ mod tests {
         let tool = IntentSendTool::new(IntentSendConfig {
             instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
             gateway_host: "127.0.0.1".to_string(),
+            gateway_http_base: None,
             node_token: String::new(),
             subagents_catalog: Some(" `subagent:researcher` (Researcher);".into()),
             subagent_host: None,
@@ -634,6 +641,7 @@ mod tests {
         let tool = IntentSendTool::new(IntentSendConfig {
             instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
             gateway_host: "127.0.0.1".to_string(),
+            gateway_http_base: None,
             node_token: String::new(),
             subagents_catalog: None,
             subagent_host: None,
@@ -721,6 +729,7 @@ mod tests {
         let tool = IntentSendTool::new(IntentSendConfig {
             instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
             gateway_host: "localhost.invalid.acowork.test".to_string(),
+            gateway_http_base: None,
             node_token: String::new(),
             subagents_catalog: None,
             subagent_host: None,

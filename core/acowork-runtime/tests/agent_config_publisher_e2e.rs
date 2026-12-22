@@ -94,6 +94,7 @@ async fn connect_runtime(port: u16, agent_id: &str) -> (RuntimeMqttClient, Strin
         node_proxy_update_tx: None,
         http_advertise_endpoint: None,
         http_port: None,
+        gateway_http_base: None,
         work_dir: std::env::temp_dir().join(format!("acowork-test-{}", uuid::Uuid::new_v4())),
         username: None,
         password: None,

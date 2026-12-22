@@ -92,6 +92,12 @@ async fn reap_agent(state: &SharedNodeState, instance_id: &str, generation: Opti
 /// the broker's `agent:{instance_id}` CONNECT rule (§6.8). The
 /// username MUST match the client_id namespace (ADR-073: every
 /// `{id}` in MQTT is the instance id).
+///
+/// `gateway_http_base` (ADR-134): when the reverse tunnel is active the
+/// node passes the local HTTP bridge base (`--gateway-http-base`), so the
+/// Runtime's HTTP callbacks reach the Gateway through the tunnel. `None`
+/// on a direct node — the flag is omitted and the Runtime derives the URL
+/// from `--gateway-host` exactly as before.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_agent_process(
     instance_id: &str,
@@ -108,6 +114,7 @@ pub async fn spawn_agent_process(
     http_port: u16,
     http_advertise_endpoint: Option<&str>,
     node_token: Option<&str>,
+    gateway_http_base: Option<&str>,
     shared_state: Option<SharedNodeState>,
     // The unit generation this spawn was granted (`state::unit`).
     // Carried into the reaper so an exit can only clear *its own* slot.
@@ -195,6 +202,12 @@ pub async fn spawn_agent_process(
     // `http_endpoint` (the Gateway then proxies through the Node).
     if let Some(base) = http_advertise_endpoint {
         cmd.arg("--http-advertise-endpoint").arg(base);
+    }
+
+    // ADR-134: tunnel-mode Runtimes reach the Gateway HTTP API through
+    // the node-local HTTP bridge; direct nodes omit the flag entirely.
+    if let Some(base) = gateway_http_base {
+        cmd.arg("--gateway-http-base").arg(base);
     }
 
     // Developer mode: lower log level to DEBUG for detailed diagnostics
@@ -389,6 +402,7 @@ mod tests {
             "127.0.0.1",
             "test-node",
             acowork_core::node::NODE_HTTP_PORT_BASE,
+            None,
             None,
             None,
             None,

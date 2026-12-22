@@ -874,10 +874,12 @@ impl SessionManager {
             .gateway_host
             .clone()
             .unwrap_or_else(|| "127.0.0.1".to_string());
+        let gateway_http_base = self.core.config.gateway_http_base.clone();
         let node_token = self.core.config.mqtt_password.clone().unwrap_or_default();
         crate::middleware::domain::agent::intent_turn::emit_session_choice(
             &self.core.config.agent_instance_id,
             &gateway_host,
+            gateway_http_base.as_deref(),
             &node_token,
             chat_session_id,
             to,

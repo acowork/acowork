@@ -24,7 +24,6 @@
 //! when a message that "was delivered" never ran.
 
 use acowork_core::auth::NODE_TOKEN_HEADER;
-use acowork_core::defaults::gateway_http_port;
 use acowork_core::intent::TurnOrigin;
 
 use crate::middleware::domain::agent::inbound::IntentEnvelope;
@@ -57,7 +56,8 @@ fn encode_path_segment(s: &str) -> String {
 pub struct AcceptanceReporter {
     instance_id: String,
     node_token: String,
-    /// `http://<gateway_host>:<port>` — the Gateway that published to us.
+    /// `http://<gateway_host>:<port>` (or the ADR-134 tunnel bridge base) —
+    /// the Gateway that published to us.
     base_url: String,
 }
 
@@ -65,12 +65,16 @@ impl AcceptanceReporter {
     pub fn new(
         instance_id: impl Into<String>,
         gateway_host: &str,
+        gateway_http_base: Option<&str>,
         node_token: impl Into<String>,
     ) -> Self {
         Self {
             instance_id: instance_id.into(),
             node_token: node_token.into(),
-            base_url: format!("http://{gateway_host}:{}", gateway_http_port()),
+            base_url: crate::model::config::gateway_http_origin(
+                Some(gateway_host),
+                gateway_http_base,
+            ),
         }
     }
 
@@ -190,15 +194,29 @@ mod tests {
     }
 
     fn reporter() -> AcceptanceReporter {
-        AcceptanceReporter::new("inst-1", "127.0.0.1", "tok")
+        AcceptanceReporter::new("inst-1", "127.0.0.1", None, "tok")
     }
 
     #[test]
     fn the_receipt_addresses_the_publishing_gateway() {
         let r = reporter();
-        assert_eq!(r.base_url, format!("http://127.0.0.1:{}", gateway_http_port()));
+        assert_eq!(
+            r.base_url,
+            format!("http://127.0.0.1:{}", acowork_core::defaults::gateway_http_port())
+        );
         assert_eq!(r.instance_id, "inst-1");
         assert_eq!(r.node_token, "tok");
+    }
+
+    #[test]
+    fn the_receipt_follows_an_explicit_http_bridge_base() {
+        let r = AcceptanceReporter::new(
+            "inst-1",
+            "192.168.1.9",
+            Some("http://127.0.0.1:61234/"),
+            "tok",
+        );
+        assert_eq!(r.base_url, "http://127.0.0.1:61234");
     }
 
     #[test]

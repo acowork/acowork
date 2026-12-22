@@ -24,6 +24,7 @@ impl RuntimeConfig {
             http_port: cli.http_port,
             gateway_host: cli.gateway_host.clone(),
             gateway_http_port: cli.gateway_http_port,
+            gateway_http_base: cli.gateway_http_base.clone(),
             http_advertise_endpoint: cli.http_advertise_endpoint.clone(),
             node_id: cli.node_id.clone(),
             mqtt_username: cli.mqtt_username.clone(),
@@ -137,6 +138,17 @@ pub struct Cli {
     /// port instead of binding the well-known one the desktop occupies.
     #[arg(long, env = "ACOWORK_GATEWAY_HTTP_PORT")]
     pub gateway_http_port: Option<u16>,
+
+    /// ADR-134: HTTP base URL (`http://127.0.0.1:<port>`) of the Node's local
+    /// loopback bridge that forwards to the Gateway's main HTTP listener.
+    /// Injected by the Node at spawn time when this Runtime reaches the
+    /// Gateway through the relay tunnel. When set, every Gateway HTTP
+    /// callback (intents, chat history, global-resources pull, MCP catalog
+    /// URLs) targets this base instead of
+    /// `http://{gateway_host}:{gateway_http_port}`; standalone and direct
+    /// modes omit it and keep the existing URLs byte-for-byte.
+    #[arg(long, env = "ACOWORK_GATEWAY_HTTP_BASE")]
+    pub gateway_http_base: Option<String>,
 
     /// ADR-055 D3/§6.4: base URL of the Node reverse proxy that fronts
     /// this Runtime's loopback HTTP server (e.g.

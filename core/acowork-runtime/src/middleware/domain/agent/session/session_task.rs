@@ -1765,6 +1765,11 @@ impl SessionTask {
                             .gateway_host
                             .clone()
                             .unwrap_or_else(|| "127.0.0.1".to_string());
+                        let gateway_http_base = agent_loop
+                            .core
+                            .config
+                            .gateway_http_base
+                            .clone();
                         let node_token = agent_loop
                             .core
                             .config
@@ -1786,6 +1791,7 @@ impl SessionTask {
                         for aid in &chat_attachment_ids {
                             match crate::middleware::domain::agent::intent_turn::pull_chat_attachment(
                                 &gateway_host,
+                                gateway_http_base.as_deref(),
                                 &node_token,
                                 &instance,
                                 &chat_id,
@@ -1867,16 +1873,7 @@ impl SessionTask {
                     let pulled_transfers = if transfer_attachments.is_empty() {
                         Vec::new()
                     } else {
-                        let gateway_host = agent_loop
-                            .core
-                            .config
-                            .gateway_host
-                            .clone()
-                            .unwrap_or_else(|| "127.0.0.1".to_string());
-                        let gateway_base = format!(
-                            "http://{gateway_host}:{}",
-                            acowork_core::defaults::gateway_http_port()
-                        );
+                        let gateway_base = agent_loop.core.config.gateway_http_origin();
                         let node_token = agent_loop
                             .core
                             .config
@@ -1967,6 +1964,7 @@ impl SessionTask {
                                         .gateway_host
                                         .clone()
                                         .unwrap_or_else(|| "127.0.0.1".to_string()),
+                                    agent_loop.core.config.gateway_http_base.as_deref(),
                                     &agent_loop
                                         .core
                                         .config
@@ -2024,6 +2022,7 @@ impl SessionTask {
                                         .gateway_host
                                         .clone()
                                         .unwrap_or_else(|| "127.0.0.1".to_string()),
+                                    agent_loop.core.config.gateway_http_base.as_deref(),
                                     &agent_loop
                                         .core
                                         .config

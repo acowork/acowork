@@ -287,12 +287,22 @@ pub async fn start_remote_http_listener(
         state.node_tunnel_registry.clone(),
         state.node_tunnel_pins.clone(),
     ) {
-        let mqtt_port = {
+        let (mqtt_port, gateway_http_port) = {
             let gw = state.gateway_state.read().await;
-            gw.config
+            let mqtt_port = gw
+                .config
                 .as_ref()
                 .map(|c| c.mqtt.port)
-                .unwrap_or(acowork_core::defaults::GATEWAY_MQTT_PORT)
+                .unwrap_or(acowork_core::defaults::GATEWAY_MQTT_PORT);
+            // The main HTTP listener's actual bound port (`server.rs` writes
+            // it before spawning this listener); fall back to the default
+            // when a test constructs `GatewayState` without one.
+            let gateway_http_port = if gw.http_port == 0 {
+                acowork_core::defaults::GATEWAY_HTTP_PORT
+            } else {
+                gw.http_port
+            };
+            (mqtt_port, gateway_http_port)
         };
         let accept = crate::adapter::node_tunnel::NodeTunnelAcceptState {
             registry,
@@ -300,6 +310,7 @@ pub async fn start_remote_http_listener(
             enabled: state.node_tunnel_enabled,
             ip_allowlist: state.ip_allowlist.clone(),
             mqtt_broker: SocketAddr::from(([127, 0, 0, 1], mqtt_port)),
+            gateway_http: SocketAddr::from(([127, 0, 0, 1], gateway_http_port)),
             node_tokens: state.node_tokens.clone(),
             enrollment_tokens: state.enrollment_tokens.clone(),
             handshake_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(

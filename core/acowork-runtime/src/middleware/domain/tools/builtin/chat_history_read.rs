@@ -110,9 +110,10 @@ impl Tool for ChatHistoryReadTool {
             .unwrap_or(DEFAULT_COUNT)
             .clamp(1, MAX_COUNT);
 
-        let url = format!(
-            "http://{}:{}/api/intents/chat-history",
-            self.config.gateway_host, acowork_core::defaults::gateway_http_port()
+        let url = crate::model::config::gateway_http_url(
+            Some(&self.config.gateway_host),
+            self.config.gateway_http_base.as_deref(),
+            "/api/intents/chat-history",
         );
         let mut req = self.client.get(&url).query(&[
             ("sender", self.config.instance_id.as_str()),

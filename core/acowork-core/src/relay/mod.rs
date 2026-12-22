@@ -52,8 +52,18 @@ pub const STREAM_TAG_HTTP: u8 = 0x01;
 /// Stream tag: forward the stream to the Gateway remote MQTT listener
 /// (`127.0.0.1:19874`) as raw MQTT bytes.
 ///
-/// Reserved for future use — in the v0.2 topology MQTT-over-WSS enters via
-/// the HTTP listener's `/mqtt` route, so all current traffic is
-/// [`STREAM_TAG_HTTP`]. The tag keeps the framing extensible without a
-/// protocol change should a raw-MQTT path be needed later.
+/// Reserved for the cloud-relay path — in the v0.2 topology MQTT-over-WSS
+/// enters via the HTTP listener's `/mqtt` route. The node reverse tunnel
+/// (ADR-134) reuses this tag in the Node-opened direction to bridge a local
+/// MQTT TCP connection to the Gateway's main broker.
 pub const STREAM_TAG_MQTT: u8 = 0x02;
+
+/// Stream tag: Node-opened bridge to the Gateway's **main** HTTP listener
+/// (`127.0.0.1:{http_port}`, the local authenticated API listener — NOT the
+/// remote strict listener reached by [`STREAM_TAG_HTTP`]).
+///
+/// Used by the node reverse tunnel (ADR-134): the Node exposes a loopback
+/// HTTP bridge for its Runtimes, and every accepted local TCP connection
+/// opens one of these streams so Runtime HTTP callbacks reach the Gateway
+/// without depending on a publicly reachable Gateway address.
+pub const STREAM_TAG_GATEWAY_HTTP: u8 = 0x03;

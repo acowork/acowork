@@ -17,6 +17,7 @@ fn ctx() -> LaunchContext {
         node_id: "local".to_string(),
         http_advertise_endpoint: None,
         node_token: None,
+        runtime_endpoints: Default::default(),
     }
 }
 

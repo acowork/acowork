@@ -817,6 +817,7 @@ impl SubagentHostManager {
                 .gateway_host
                 .clone()
                 .unwrap_or_else(|| "127.0.0.1".into()),
+            gateway_http_base: config.gateway_http_base.clone(),
             node_token: config.mqtt_password.clone().unwrap_or_default(),
             subagents_catalog: None,
             subagent_host: None,

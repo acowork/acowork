@@ -29,16 +29,20 @@ use crate::model::error::NodeError;
 use crate::model::identity::NodeIdentity;
 use crate::model::node_info::build_node_info;
 use crate::middleware::domain::agent_lifecycle::DaemonAgentLifecycle;
-use crate::service::agent_lifecycle::{AgentLifecycleService, LaunchContext};
+use crate::service::agent_lifecycle::{
+    AgentLifecycleService, LaunchContext, RuntimeBridgeEndpoints,
+};
 use crate::state::SharedNodeState;
-use crate::middleware::domain::node_enrollment::enroll::{handle_enroll_result, publish_enroll};
+use crate::middleware::domain::node_enrollment::enroll::{
+    handle_enroll_result, publish_enroll, should_wait_for_enroll_reply, wait_for_enroll_reply,
+};
 use super::watchdog::spawn_http_watchdog;
 
 impl NodeControlPlane {
     /// Run the daemon: connect, bootstrap on every (re)connect,
     /// answer control commands, republish the info heartbeat, and
     /// shut down cleanly on Ctrl-C.
-    pub async fn run(config: NodeConfig) -> Result<(), NodeError> {
+    pub async fn run(mut config: NodeConfig) -> Result<(), NodeError> {
         config.ensure_dirs()?;
 
         let gateway_addr = config.gateway_addr();
@@ -72,31 +76,40 @@ impl NodeControlPlane {
         ));
 
         // ADR-134: optional reverse tunnel. When set, MQTT dials the
-        // Node-local bridge instead of `--gateway` host:port.
+        // Node-local MQTT bridge and spawned Runtimes are pointed at the
+        // Node-local HTTP bridge instead of `--gateway` host:port.
         let mut mqtt_host = config.gateway_host.clone();
         let mut mqtt_port = config.gateway_mqtt_port;
+        let mut runtime_endpoints = RuntimeBridgeEndpoints::default();
         let _tunnel_handle = if let Some(url) = config.gateway_tunnel.clone() {
             let sk = identity.device_signing_key()?;
+            let ports_file = config.home.join("tunnel_bridge_ports.json");
             let handle = crate::adapter::node_tunnel::spawn_node_tunnel(
                 url,
                 node_id.clone(),
                 sk,
                 config.proxy_port,
                 mqtt_credentials.clone(),
+                ports_file,
             );
-            // Wait for the tunnel handshake to complete and the loopback
-            // MQTT bridge listener to publish its port. The Node opens one
-            // stream per local MQTT TCP connection, so a later reconnect
-            // needs no coordination with the Gateway.
+            // Wait for the tunnel supervisor to bind its two loopback
+            // bridges and publish their ports. The Node opens one stream
+            // per local TCP connection on each bridge, so a later
+            // reconnect needs no coordination with the Gateway.
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-            let bridge_port = loop {
-                if let Some(p) = *handle.mqtt_bridge_port.lock() {
-                    break p;
+            let (bridge_port, http_bridge_port) = loop {
+                // Read each cell in its own statement: a tuple written as
+                // one expression would keep both parking_lot guards alive
+                // through the loop body (and its await).
+                let mqtt = *handle.mqtt_bridge_port.lock();
+                let http = *handle.gateway_http_bridge_port.lock();
+                if let (Some(mqtt), Some(http)) = (mqtt, http) {
+                    break (mqtt, http);
                 }
                 if tokio::time::Instant::now() >= deadline {
                     handle.abort();
                     return Err(NodeError::Config(
-                        "node-tunnel: MQTT bridge did not come up within 30s \
+                        "node-tunnel: local bridges did not come up within 30s \
                          (is /node-tunnel reachable and is node_tunnel disabled?)"
                             .into(),
                     ));
@@ -105,9 +118,20 @@ impl NodeControlPlane {
             };
             mqtt_host = "127.0.0.1".into();
             mqtt_port = bridge_port;
+            let http_base = format!("http://127.0.0.1:{http_bridge_port}");
+            // The node's own Gateway HTTP calls (ADR-101 memory migration,
+            // etc.) also go through the local bridge — the Gateway's
+            // public address is not reachable from under the tunnel.
+            config.gateway_http = Some(http_base.clone());
+            runtime_endpoints = RuntimeBridgeEndpoints {
+                mqtt_host: Some("127.0.0.1".into()),
+                mqtt_port: Some(bridge_port),
+                gateway_http_base: Some(http_base),
+            };
             tracing::info!(
                 bridge_port,
-                "node-tunnel up; MQTT will dial the local bridge"
+                http_bridge_port,
+                "node-tunnel up; MQTT and Gateway HTTP callbacks will dial the local bridges"
             );
             Some(handle)
         } else {
@@ -142,6 +166,11 @@ impl NodeControlPlane {
                 node_id: node_id.clone(),
                 http_advertise_endpoint: Some(config.proxy_advertise_endpoint()),
                 node_token: identity.node_token.clone(),
+                // ADR-134: tunnel-mode readoption compares the candidate's
+                // `--mqtt-port` against the bridge port the manager uses,
+                // so the persisted bridge ports must be resolved before the
+                // scan (they were, above).
+                runtime_endpoints: runtime_endpoints.clone(),
             };
             service.readopt_orphans(&ctx).await
         };
@@ -175,6 +204,12 @@ impl NodeControlPlane {
         // ADR-055 Phase 5a: the credential slot was created above (before the
         // tunnel spawn so Hello shares it). Clone for the enroll_result swap.
         let bs_credentials = mqtt_credentials.clone();
+        // ADR-134: bumped by the message callback on every enroll_result it
+        // consumes. A first-boot bootstrap (no node_token yet) waits on it
+        // after publishing the enroll request, before announcing NodeReady,
+        // so the Gateway never routes work to a node whose Runtime
+        // credential handout would still be empty.
+        let (enroll_replied_tx, bs_enroll_rx) = tokio::sync::watch::channel(0u64);
         let bootstrap = Arc::new(move |client: AsyncClient| {
             let node_id = bs_node_id.clone();
             let config = bs_config.clone();
@@ -183,6 +218,7 @@ impl NodeControlPlane {
             let home = bs_home.clone();
             let gateway_addr = bs_gateway_addr.clone();
             let readopted = bs_readopted.clone();
+            let mut enroll_rx = bs_enroll_rx.clone();
             tokio::spawn(async move {
                 let status_topic = node_status_topic(&node_id);
                 let info_topic = node_info_topic(&node_id);
@@ -286,9 +322,18 @@ impl NodeControlPlane {
                 // otherwise live across the awaited publish and stall
                 // the identity writer (261a8f77 lock-discipline class).
                 let identity_snapshot = identity.read().await.clone();
-                publish_enroll(&client, &identity_snapshot, &config).await;
+                let had_token = identity_snapshot.node_token.is_some();
+                let enroll_cursor = *enroll_rx.borrow();
 
                 // Control subscriptions: node-level + agent-level.
+                //
+                // ADR-134: SUBSCRIBE **before** PUBLISH enroll. The session
+                // uses clean_session, so an enroll_result the broker routes
+                // before this SUBSCRIBE is processed is dropped — the
+                // first-boot node then never receives its node_token and
+                // the Gateway rejects every credential it hands out.
+                // rumqttc queues in order, so the broker sees the
+                // SUBSCRIBEs before the PUBLISH below.
                 for filter in [
                     format!("acowork/nodes/{node_id}/control/#"),
                     format!("acowork/nodes/{node_id}/agents/+/control/#"),
@@ -297,6 +342,43 @@ impl NodeControlPlane {
                 ] {
                     if let Err(e) = client.subscribe(filter, QoS::AtLeastOnce).await {
                         tracing::warn!(error = %e, "Failed to subscribe node control filter");
+                    }
+                }
+
+                let enroll_sent = publish_enroll(&client, &identity_snapshot, &config).await;
+
+                // ADR-134: a first boot has no credential until the
+                // Gateway answers enroll. Wait (bounded) for that reply
+                // before announcing NodeReady so the Gateway does not
+                // hand out Runtime credentials for a node that has none.
+                // Already-enrolled reconnects do not wait; a rejected or
+                // timed-out enrollment keeps the legacy behavior (warn
+                // and publish NodeReady anyway).
+                if should_wait_for_enroll_reply(had_token, enroll_sent) {
+                    let replied = wait_for_enroll_reply(
+                        &mut enroll_rx,
+                        enroll_cursor,
+                        std::time::Duration::from_secs(5),
+                    )
+                    .await;
+                    if replied {
+                        let token_present = identity.read().await.node_token.is_some();
+                        if token_present {
+                            tracing::info!(
+                                node_id = %node_id,
+                                "enroll_result received; node token ready"
+                            );
+                        } else {
+                            tracing::warn!(
+                                node_id = %node_id,
+                                "enroll_result received without a node token (rejected); publishing NodeReady anyway"
+                            );
+                        }
+                    } else {
+                        tracing::warn!(
+                            node_id = %node_id,
+                            "no enroll_result within 5s; publishing NodeReady anyway"
+                        );
                     }
                 }
 
@@ -377,12 +459,18 @@ impl NodeControlPlane {
         let dispatch_node_id = node_id.clone();
         let dispatch_dedup = dedup.clone();
         let dispatch_service: std::sync::Arc<dyn crate::service::node_control::NodeControlService> =
-            std::sync::Arc::new(crate::middleware::domain::node_control::DaemonNodeControl::new(
-                config.clone(),
-                state.clone(),
-            ));
+            std::sync::Arc::new(
+                crate::middleware::domain::node_control::DaemonNodeControl::with_runtime(
+                    config.clone(),
+                    state.clone(),
+                    // Live identity: commands read the freshest node_token.
+                    dispatch_identity.clone(),
+                    runtime_endpoints,
+                ),
+            );
         let dispatch_home = config.home.clone();
         let dispatch_credentials = bs_credentials.clone();
+        let dispatch_enroll_tx = enroll_replied_tx.clone();
         let message_callback: NodeMqttMessageCallback = Arc::new(move |topic, payload| {
             let node_id = dispatch_node_id.clone();
             let dedup = dispatch_dedup.clone();
@@ -390,6 +478,7 @@ impl NodeControlPlane {
             let identity = dispatch_identity.clone();
             let home = dispatch_home.clone();
             let credentials = dispatch_credentials.clone();
+            let enroll_tx = dispatch_enroll_tx.clone();
             tokio::spawn(async move {
                 // ADR-055 Phase 5a: enrollment reply — persist the
                 // Gateway-issued node_token into identity.json and
@@ -397,6 +486,10 @@ impl NodeControlPlane {
                 // never re-presents the (now consumed) enrollment
                 // token.
                 if handle_enroll_result(&topic, &payload, &identity, &home).await {
+                    // Wake a bootstrap waiting on the first-boot
+                    // credential gate (ADR-134), whether or not the
+                    // reply carried a token.
+                    enroll_tx.send_modify(|n| *n = n.wrapping_add(1));
                     // Snapshot the token before the awaited credential
                     // swap: a guard held across await (if-let scrutinee
                     // temporary) would stall the identity writer

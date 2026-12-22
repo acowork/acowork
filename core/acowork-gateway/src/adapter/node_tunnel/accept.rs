@@ -6,16 +6,20 @@
 //! Stream direction is decided by the **stream tag**, not by a "only the
 //! Gateway opens" rule (ADR-134 §5.1):
 //!
-//! | stream            | opener  | acceptor | handler                       |
-//! |-------------------|---------|----------|-------------------------------|
-//! | control (no tag)  | Node    | Gateway  | Hello/Challenge/Proof + Ping  |
-//! | `STREAM_TAG_HTTP` | Gateway | Node     | Node dials `127.0.0.1:19900`  |
-//! | `STREAM_TAG_MQTT` | **Node**| Gateway  | bridges to the main broker    |
+//! | stream                       | opener  | acceptor | handler                       |
+//! |------------------------------|---------|----------|-------------------------------|
+//! | control (no tag)             | Node    | Gateway  | Hello/Challenge/Proof + Ping  |
+//! | `STREAM_TAG_HTTP`            | Gateway | Node     | Node dials `127.0.0.1:19900`  |
+//! | `STREAM_TAG_MQTT`            | **Node**| Gateway  | bridges to the main broker    |
+//! | `STREAM_TAG_GATEWAY_HTTP`    | **Node**| Gateway  | bridges to the main HTTP port |
 //!
-//! MQTT is Node-opened because the Node's MQTT client — not the Gateway —
-//! owns when a connection exists and when it reconnects. With the direction
-//! rule replaced by a tag whitelist, a reconnect is just "accept a local TCP
-//! socket, open one stream", and the Gateway never has to guess.
+//! MQTT and Gateway-HTTP are Node-opened because the Node's clients — not the
+//! Gateway — own when a connection exists and when it reconnects. With the
+//! direction rule replaced by a tag whitelist, a reconnect is just "accept a
+//! local TCP socket, open one stream", and the Gateway never has to guess.
+//! `STREAM_TAG_GATEWAY_HTTP` is what a tunnel-mode Runtime's HTTP callbacks
+//! ride: the Node accepts the Runtime's loopback HTTP connection on its local
+//! bridge and opens one stream here per connection.
 //!
 //! The route sits outside the HTTP bearer gate, so the control handshake is
 //! the whole gate: `Hello` must carry a credential proving the peer holds
@@ -45,10 +49,14 @@ use acowork_core::node_tunnel::proto::{
     REASON_INVALID_CREDENTIAL, REASON_UNSUPPORTED_PROTO, decode_pubkey, generate_nonce,
     proto_is_supported, read_control_frame_known, verify_nonce_sig, write_control_frame,
 };
-use acowork_core::node_tunnel::tuning::yamux_config;
+use acowork_core::node_tunnel::tuning::{
+    MAX_GATEWAY_HTTP_BRIDGES_PER_TUNNEL, MAX_MQTT_BRIDGES_PER_TUNNEL, yamux_config,
+};
 use acowork_core::relay::driver::{copy_bidirectional, spawn_driver};
 use acowork_core::relay::ws_stream::{WsByteStream, WsReader, WsWriter};
-use acowork_core::relay::{PIPE_IDLE_TIMEOUT, STREAM_TAG_MQTT, TEARDOWN_GRACE};
+use acowork_core::relay::{
+    PIPE_IDLE_TIMEOUT, STREAM_TAG_GATEWAY_HTTP, STREAM_TAG_MQTT, TEARDOWN_GRACE,
+};
 
 use super::registry::SharedNodeTunnelRegistry;
 use super::stats::TunnelStats;
@@ -77,11 +85,6 @@ pub const MAX_TUNNELS: usize = 512;
 /// the tunnel table just by staying silent within the handshake deadline.
 pub const MAX_HANDSHAKE_SLOTS: usize = 512;
 
-/// How many MQTT bridges one node may hold open at a time. A well-behaved
-/// Node has one MQTT client; the headroom covers a reconnect that overlaps
-/// its predecessor without letting a buggy Node open streams without bound.
-const MAX_MQTT_BRIDGES_PER_TUNNEL: usize = 8;
-
 /// Dependencies injected into the `/node-tunnel` handler.
 #[derive(Clone)]
 pub struct NodeTunnelAcceptState {
@@ -95,6 +98,10 @@ pub struct NodeTunnelAcceptState {
     /// Node-opened `STREAM_TAG_MQTT` stream here, so the Node's MQTT client
     /// reaches the **main** broker (not the remote strict listener).
     pub mqtt_broker: SocketAddr,
+    /// Main Gateway HTTP listener (`127.0.0.1:{port}`) — the Gateway bridges
+    /// each Node-opened `STREAM_TAG_GATEWAY_HTTP` stream here, so a
+    /// tunnel-mode Runtime's HTTP callbacks reach the **main** HTTP surface.
+    pub gateway_http: SocketAddr,
     /// ADR-055 Phase 5a long-lived per-node tokens. `None` fails every
     /// handshake closed (no credential source → nobody is admitted).
     pub node_tokens: Option<crate::mqtt::SharedNodeTokenStore>,
@@ -357,6 +364,7 @@ async fn run_accept(
                 http_failures = c.http_failures,
                 http_replays = c.http_replays,
                 mqtt_bridges = c.mqtt_bridges_opened,
+                gateway_http_bridges = c.gateway_http_bridges_opened,
                 "node-tunnel: session closed"
             );
         }
@@ -366,6 +374,7 @@ async fn run_accept(
     let inbound_task = tokio::spawn(dispatch_inbound(
         inbound,
         state.mqtt_broker,
+        state.gateway_http,
         node_id.clone(),
         stats,
     ));
@@ -418,16 +427,20 @@ fn credential_admits(
 
 /// Route every stream the Node opens by its first byte (the tag).
 ///
-/// Only `STREAM_TAG_MQTT` is a Node-opened direction. `STREAM_TAG_HTTP` is
-/// Gateway-opened, so a Node presenting it is either a bug or an attempt to
-/// reach the Gateway's own HTTP surface — close it and say so.
+/// Only the Node-opened directions — `STREAM_TAG_MQTT` (to the main broker)
+/// and `STREAM_TAG_GATEWAY_HTTP` (to the main HTTP listener) — are accepted.
+/// `STREAM_TAG_HTTP` is Gateway-opened, so a Node presenting it is either a
+/// bug or an attempt to reach the Gateway's own HTTP surface without going
+/// through the main listener — close it and say so.
 pub(super) async fn dispatch_inbound(
     mut inbound: mpsc::Receiver<yamux::Stream>,
     mqtt_broker: SocketAddr,
+    gateway_http: SocketAddr,
     node_id: String,
     stats: TunnelStats,
 ) {
     let bridges = Arc::new(Semaphore::new(MAX_MQTT_BRIDGES_PER_TUNNEL));
+    let http_bridges = Arc::new(Semaphore::new(MAX_GATEWAY_HTTP_BRIDGES_PER_TUNNEL));
     while let Some(mut stream) = inbound.recv().await {
         let mut tag = [0u8; 1];
         if stream.read_exact(&mut tag).await.is_err() {
@@ -460,6 +473,40 @@ pub(super) async fn dispatch_inbound(
                             error = %e,
                             %mqtt_broker,
                             "node-tunnel: cannot reach main MQTT broker"
+                        ),
+                    }
+                });
+            }
+            STREAM_TAG_GATEWAY_HTTP => {
+                let Ok(permit) = http_bridges.clone().try_acquire_owned() else {
+                    stats.gateway_http_bridge_refused();
+                    tracing::warn!(
+                        %node_id,
+                        "node-tunnel: Gateway HTTP bridge limit reached; refusing a node-opened stream"
+                    );
+                    let _ = stream.close().await;
+                    continue;
+                };
+                stats.gateway_http_bridge_opened();
+                let node_id = node_id.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    match TcpStream::connect(gateway_http).await {
+                        Ok(tcp) => {
+                            let mut tcp = tcp.compat();
+                            tracing::debug!(
+                                %node_id,
+                                %gateway_http,
+                                "node-tunnel: Gateway HTTP bridge up"
+                            );
+                            let _ =
+                                copy_bidirectional(&mut stream, &mut tcp, PIPE_IDLE_TIMEOUT).await;
+                        }
+                        Err(e) => tracing::warn!(
+                            %node_id,
+                            error = %e,
+                            %gateway_http,
+                            "node-tunnel: cannot reach main Gateway HTTP listener"
                         ),
                     }
                 });

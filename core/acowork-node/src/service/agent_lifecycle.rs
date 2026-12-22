@@ -13,15 +13,32 @@ use async_trait::async_trait;
 
 use crate::model::error::NodeError;
 
+/// Tunnel-mode endpoint overrides for a spawned Runtime (ADR-134).
+///
+/// `None` fields fall back to the node's own configuration, so a direct
+/// (non-tunnel) node launches Runtimes with exactly the flags it always
+/// did. Under the reverse tunnel the node overrides all three: the
+/// Runtime's MQTT and HTTP callbacks must dial the node-local bridges
+/// rather than the (publicly unreachable) Gateway address.
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeBridgeEndpoints {
+    pub mqtt_host: Option<String>,
+    pub mqtt_port: Option<u16>,
+    pub gateway_http_base: Option<String>,
+}
+
 /// The per-call facts a launch needs, which change between commands:
 /// the node identity, the endpoint the Runtime is told to advertise, and
 /// the credential it authenticates with. Everything else (log rotation,
-/// broker host/port) is node configuration the implementation holds.
+/// broker host/port) is node configuration the implementation holds —
+/// except the tunnel bridge endpoints, which are only overridden when
+/// the reverse tunnel is active.
 #[derive(Debug, Clone)]
 pub struct LaunchContext {
     pub node_id: String,
     pub http_advertise_endpoint: Option<String>,
     pub node_token: Option<String>,
+    pub runtime_endpoints: RuntimeBridgeEndpoints,
 }
 
 /// A start is idempotent: the three "somebody already has this instance"

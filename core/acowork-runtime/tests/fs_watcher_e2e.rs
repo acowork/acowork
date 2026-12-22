@@ -167,6 +167,7 @@ fn fs_watcher_full_chain_e2e() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
             work_dir: std::env::temp_dir().join(format!("acowork-fs-e2e-{}", uuid::Uuid::new_v4())),
             username: None,
             password: None,
@@ -411,6 +412,7 @@ fn fs_watcher_two_instances_route_to_separate_topics() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
             work_dir: std::env::temp_dir()
                 .join(format!("acowork-fs-e2e-A-{}", uuid::Uuid::new_v4())),
             username: None,
@@ -437,6 +439,7 @@ fn fs_watcher_two_instances_route_to_separate_topics() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
             work_dir: std::env::temp_dir()
                 .join(format!("acowork-fs-e2e-B-{}", uuid::Uuid::new_v4())),
             username: None,

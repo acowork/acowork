@@ -1075,6 +1075,7 @@ impl AgentLoop {
             .gateway_host
             .clone()
             .unwrap_or_else(|| "127.0.0.1".to_string());
+        let gateway_http_base = self.core.config.gateway_http_base.clone();
         let node_token = self.core.config.mqtt_password.clone().unwrap_or_default();
         let meta = crate::middleware::domain::agent::intent_turn::execution_round_meta(
             round_id,
@@ -1085,6 +1086,7 @@ impl AgentLoop {
         let attempt = crate::middleware::domain::agent::intent_turn::append_chat_row(
             &instance_id,
             &gateway_host,
+            gateway_http_base.as_deref(),
             &node_token,
             chat_session_id,
             crate::middleware::domain::agent::intent_turn::KIND_EXECUTION_ROUND,
@@ -1123,6 +1125,7 @@ impl AgentLoop {
                 crate::middleware::domain::agent::intent_turn::append_chat_row(
                     &instance_id,
                     &gateway_host,
+                    gateway_http_base.as_deref(),
                     &node_token,
                     chat_session_id,
                     crate::middleware::domain::agent::intent_turn::KIND_EXECUTION_ROUND,

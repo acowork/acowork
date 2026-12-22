@@ -4,7 +4,8 @@
 //! - Hello/Challenge/Proof → Ok, then HTTP over the tunnel (agents list,
 //!   workspace file R/W) with connection reuse
 //! - shell WS upgrade on a tunnel stream
-//! - stream direction by tag: Node-opened MQTT reaches the broker, a
+//! - stream direction by tag: Node-opened MQTT reaches the broker,
+//!   Node-opened Gateway HTTP reaches the main HTTP listener, and a
 //!   Node-opened HTTP stream is refused
 //! - pin mismatch and bad proof are both `Rejected`
 //! - session supersede: the new epoch wins, the old one cannot tear it down
@@ -40,7 +41,9 @@ use acowork_core::node_tunnel::proto::{
 };
 use acowork_core::relay::driver::{copy_bidirectional, spawn_driver};
 use acowork_core::relay::ws_stream::WsByteStream;
-use acowork_core::relay::{PIPE_IDLE_TIMEOUT, STREAM_TAG_HTTP, STREAM_TAG_MQTT};
+use acowork_core::relay::{
+    PIPE_IDLE_TIMEOUT, STREAM_TAG_GATEWAY_HTTP, STREAM_TAG_HTTP, STREAM_TAG_MQTT,
+};
 
 use super::accept::{
     NODE_TUNNEL_PATH, NodeTunnelAcceptState, dispatch_inbound, mount_node_tunnel_route,
@@ -352,6 +355,7 @@ async fn spawn_echo_broker() -> SocketAddr {
 #[tokio::test]
 async fn node_opened_mqtt_stream_bridges_to_the_broker() {
     let broker_addr = spawn_echo_broker().await;
+    let gateway_http_addr = spawn_echo_broker().await;
 
     let (gw_io, node_io) = duplex_pair();
     let (gw_handle, gw_inbound, gw_task) =
@@ -362,6 +366,7 @@ async fn node_opened_mqtt_stream_bridges_to_the_broker() {
     let dispatch = tokio::spawn(dispatch_inbound(
         gw_inbound,
         broker_addr,
+        gateway_http_addr,
         NODE_ID.to_string(),
         test_stats(),
     ));
@@ -391,6 +396,7 @@ async fn node_opened_mqtt_stream_bridges_to_the_broker() {
 #[tokio::test]
 async fn node_opened_http_stream_is_refused() {
     let broker_addr = spawn_echo_broker().await;
+    let gateway_http_addr = spawn_echo_broker().await;
 
     let (gw_io, node_io) = duplex_pair();
     let (gw_handle, gw_inbound, gw_task) =
@@ -401,6 +407,7 @@ async fn node_opened_http_stream_is_refused() {
     let dispatch = tokio::spawn(dispatch_inbound(
         gw_inbound,
         broker_addr,
+        gateway_http_addr,
         NODE_ID.to_string(),
         test_stats(),
     ));
@@ -417,6 +424,62 @@ async fn node_opened_http_stream_is_refused() {
     assert!(
         matches!(read, Ok(0) | Err(_)),
         "a Node-opened HTTP stream must be closed, got {read:?}"
+    );
+
+    gw_handle_open_is_unused(&gw_handle);
+    gw_task.abort();
+    node_task.abort();
+    dispatch.abort();
+}
+
+/// Node-opened Gateway-HTTP stream reaches the Gateway's main HTTP listener —
+/// driven through the production [`dispatch_inbound`], not a copy of it.
+///
+/// Each tunnel-mode Runtime callback opens its own local bridge connection,
+/// so successive streams are bridged and counted independently.
+#[tokio::test]
+async fn node_opened_gateway_http_stream_bridges_to_the_gateway_http_listener() {
+    let broker_addr = spawn_echo_broker().await;
+    let gateway_http_addr = spawn_echo_broker().await;
+    let stats = test_stats();
+
+    let (gw_io, node_io) = duplex_pair();
+    let (gw_handle, gw_inbound, gw_task) =
+        spawn_driver(gw_io, yamux::Config::default(), yamux::Mode::Server, 8);
+    let (node_handle, _node_inbound, node_task) =
+        spawn_driver(node_io, yamux::Config::default(), yamux::Mode::Client, 8);
+
+    let dispatch = tokio::spawn(dispatch_inbound(
+        gw_inbound,
+        broker_addr,
+        gateway_http_addr,
+        NODE_ID.to_string(),
+        stats.clone(),
+    ));
+
+    let request = b"GET /api/bootstrap HTTP/1.1\r\n\r\n";
+    for round in 1..=2 {
+        let mut stream = node_handle
+            .open_stream(Some(STREAM_TAG_GATEWAY_HTTP))
+            .await
+            .unwrap();
+        stream.write_all(request).await.unwrap();
+        stream.flush().await.unwrap();
+        let mut buf = vec![0u8; request.len()];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut buf))
+            .await
+            .unwrap_or_else(|_| panic!("Gateway HTTP echo within 5s (stream #{round})"))
+            .expect("echo read");
+        assert_eq!(
+            buf.as_slice(),
+            request.as_slice(),
+            "stream #{round} reached the Gateway HTTP listener"
+        );
+    }
+    assert_eq!(
+        stats.snapshot().gateway_http_bridges_opened,
+        2,
+        "every Node-opened Gateway-HTTP stream is counted"
     );
 
     gw_handle_open_is_unused(&gw_handle);
@@ -1152,7 +1215,8 @@ impl NodeSide {
     }
 
     /// Open a stream from the Node side, the direction a Node should only use
-    /// for `STREAM_TAG_MQTT` (see the direction table in `accept.rs`).
+    /// for `STREAM_TAG_MQTT` or `STREAM_TAG_GATEWAY_HTTP` (see the direction
+    /// table in `accept.rs`).
     fn open_stream(
         &self,
         tag: Option<u8>,
@@ -1221,6 +1285,11 @@ async fn spawn_accept_node_with_stores(
     let mqtt = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mqtt_addr = mqtt.local_addr().unwrap();
     let mqtt_task = tokio::spawn(async move { while mqtt.accept().await.is_ok() {} });
+    let gateway_http = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway_http_addr = gateway_http.local_addr().unwrap();
+    let _gateway_http_task = tokio::spawn(async move {
+        while gateway_http.accept().await.is_ok() {}
+    });
 
     let accept_state = NodeTunnelAcceptState {
         registry: registry.clone(),
@@ -1228,6 +1297,7 @@ async fn spawn_accept_node_with_stores(
         enabled: true,
         ip_allowlist: crate::service::security::IpAllowlist::new(vec![]),
         mqtt_broker: mqtt_addr,
+        gateway_http: gateway_http_addr,
         node_tokens: Some(node_tokens),
         enrollment_tokens: Some(enrollment_tokens),
         handshake_slots: Arc::new(tokio::sync::Semaphore::new(

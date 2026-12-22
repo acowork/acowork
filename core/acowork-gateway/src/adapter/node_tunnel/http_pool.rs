@@ -26,15 +26,13 @@ use parking_lot::Mutex;
 use tokio::sync::Semaphore;
 use tokio_util::compat::FuturesAsyncReadCompatExt as _;
 
+use acowork_core::node_tunnel::tuning::{
+    MAX_HTTP_IDLE_CONNS_PER_NODE, MAX_HTTP_INFLIGHT_PER_NODE,
+};
 use acowork_core::relay::STREAM_TAG_HTTP;
 
 use super::registry::TunnelSession;
 
-/// Idle connections kept per node before the oldest are dropped.
-const MAX_IDLE_CONNS: usize = 8;
-/// Concurrent in-flight requests per node — the backpressure valve for a
-/// public-facing Gateway (each one is a yamux stream + an HTTP connection).
-const MAX_INFLIGHT: usize = 32;
 /// A connection idle longer than this is dropped instead of reused.
 const IDLE_TTL: Duration = Duration::from_secs(30);
 /// Bound on opening the stream + the HTTP handshake on it.
@@ -67,7 +65,7 @@ impl HttpPool {
     pub fn new() -> Self {
         Self {
             idle: Mutex::new(Vec::new()),
-            inflight: Arc::new(Semaphore::new(MAX_INFLIGHT)),
+            inflight: Arc::new(Semaphore::new(MAX_HTTP_INFLIGHT_PER_NODE)),
         }
     }
 
@@ -201,7 +199,7 @@ impl HttpPool {
             return;
         }
         let mut idle = self.idle.lock();
-        if idle.len() >= MAX_IDLE_CONNS {
+        if idle.len() >= MAX_HTTP_IDLE_CONNS_PER_NODE {
             return;
         }
         idle.push(IdleConn {

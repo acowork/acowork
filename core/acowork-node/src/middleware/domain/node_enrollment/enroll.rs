@@ -13,7 +13,7 @@ use crate::model::node_info::build_node_info;
 use prost::Message as _;
 use rumqttc::{AsyncClient, QoS};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{watch, RwLock};
 
 /// closed, matching the pre-Phase-5a behavior.
 /// ADR-055 Phase 5a: build the NodeEnroll request envelope.
@@ -154,6 +154,42 @@ pub(crate) async fn handle_enroll_result(
         Err(e) => tracing::warn!(error = %e, "Failed to persist node_token to identity.json"),
     }
     true
+}
+
+/// ADR-134: whether a fresh bootstrap must wait for the Gateway's
+/// enrollment reply before announcing NodeReady.
+///
+/// Only a first boot (no node token yet) whose enroll request was
+/// actually published needs the wait — an already-enrolled reconnect
+/// already holds its credential and must announce readiness immediately.
+pub(crate) fn should_wait_for_enroll_reply(had_token: bool, enroll_sent: bool) -> bool {
+    !had_token && enroll_sent
+}
+
+/// ADR-134: bounded wait for the message callback to consume an
+/// `enroll_result` (watch counter bumped past `cursor`).
+///
+/// Returns `true` when a reply was observed (token issued or rejected —
+/// the caller inspects the identity to tell them apart), `false` on
+/// timeout or a closed channel. The bump is a counter rather than a flag
+/// so a reconnect's wait cannot be satisfied by a reply from an earlier
+/// session.
+pub(crate) async fn wait_for_enroll_reply(
+    rx: &mut watch::Receiver<u64>,
+    cursor: u64,
+    timeout: std::time::Duration,
+) -> bool {
+    let wait = async {
+        loop {
+            if *rx.borrow() > cursor {
+                return true;
+            }
+            if rx.changed().await.is_err() {
+                return false;
+            }
+        }
+    };
+    matches!(tokio::time::timeout(timeout, wait).await, Ok(true))
 }
 
 #[cfg(test)]
@@ -318,5 +354,46 @@ mod tests {
             std::path::Path::new("/tmp"),
         )
         .await);
+    }
+
+    // ── ADR-134 first-boot credential gate ─────────────────────────
+
+    #[test]
+    fn only_a_tokenless_sent_enroll_waits_for_the_reply() {
+        assert!(should_wait_for_enroll_reply(false, true));
+        assert!(!should_wait_for_enroll_reply(true, true));
+        assert!(!should_wait_for_enroll_reply(false, false));
+        assert!(!should_wait_for_enroll_reply(true, false));
+    }
+
+    #[tokio::test]
+    async fn wait_for_enroll_reply_wakes_on_a_fresh_bump() {
+        let (tx, mut rx) = watch::channel(0u64);
+        let cursor = *rx.borrow();
+        let bump = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tx.send_modify(|n| *n = n.wrapping_add(1));
+        });
+        assert!(
+            wait_for_enroll_reply(&mut rx, cursor, std::time::Duration::from_secs(2)).await,
+            "a bump after the cursor must wake the waiter"
+        );
+        bump.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wait_for_enroll_reply_times_out_and_ignores_stale_bumps() {
+        let (tx, mut rx) = watch::channel(0u64);
+        tx.send_modify(|n| *n = n.wrapping_add(1));
+        // A bump that happened BEFORE this wait (an earlier session's
+        // reply) must not satisfy it.
+        let cursor = *rx.borrow();
+        assert!(
+            !wait_for_enroll_reply(&mut rx, cursor, std::time::Duration::from_millis(30)).await,
+            "no fresh reply → bounded wait must time out"
+        );
+        // Closed channel does not hang either.
+        drop(tx);
+        assert!(!wait_for_enroll_reply(&mut rx, cursor, std::time::Duration::from_millis(30)).await);
     }
 }

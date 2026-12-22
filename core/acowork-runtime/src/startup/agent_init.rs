@@ -420,6 +420,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             password: config.mqtt_password.as_deref(),
             http_advertise_endpoint: config.http_advertise_endpoint.as_deref(),
             http_port: runtime_http_port,
+            gateway_http_base: config.gateway_http_base.as_deref(),
         })
         .await
         {
@@ -1016,6 +1017,7 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             .gateway_host
             .clone()
             .unwrap_or_else(|| "127.0.0.1".to_string()),
+        gateway_http_base: config.gateway_http_base.clone(),
         node_token: config.mqtt_password.clone().unwrap_or_default(),
         subagents_catalog: prepared_subagents.tool_catalog.clone(),
         subagent_host: subagent_host.clone(),

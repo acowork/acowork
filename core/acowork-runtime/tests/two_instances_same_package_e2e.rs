@@ -135,6 +135,7 @@ fn runtime_connect_cfg<'a>(
         node_proxy_update_tx: None,
         http_advertise_endpoint: None,
         http_port: None,
+        gateway_http_base: None,
         work_dir: std::env::temp_dir()
             .join(format!("acowork-two-instances-{}", uuid::Uuid::new_v4())),
         username: None,

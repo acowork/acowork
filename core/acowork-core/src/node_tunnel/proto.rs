@@ -18,8 +18,9 @@
 //!
 //! Stream direction is decided by the first-byte stream tag, not by this
 //! module: the control stream is opened by the Node, `STREAM_TAG_HTTP`
-//! streams are opened by the Gateway, and `STREAM_TAG_MQTT` streams are
-//! opened by the Node (a reconnect is simply one more stream).
+//! streams are opened by the Gateway, and `STREAM_TAG_MQTT` /
+//! `STREAM_TAG_GATEWAY_HTTP` streams are opened by the Node (a reconnect is
+//! simply one more stream).
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
