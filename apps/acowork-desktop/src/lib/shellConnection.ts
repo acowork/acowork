@@ -17,6 +17,7 @@
  */
 
 import { log } from "./logger";
+import { loopbackSocketUrl } from "./localDataPlane";
 import {
   decodeServerFrame,
   encodePing,
@@ -187,8 +188,12 @@ async function toBytes(data: unknown): Promise<Uint8Array | null> {
  * instead of as a toast. Failures **after** open arrive as `onTransportLost`,
  * never as a rejection, because by then the caller holds the handle.
  */
-export function connectShell(opts: ConnectShellOptions): Promise<ShellConnection> {
-  const url = buildShellWsUrl(opts);
+export async function connectShell(opts: ConnectShellOptions): Promise<ShellConnection> {
+  const gatewayUrl = buildShellWsUrl(opts);
+  // Same machine as the node? Then the PTY is local and the socket skips the
+  // Gateway/relay hop (`lib/localDataPlane.ts`). The Gateway URL stays the
+  // fallback for every other node — and for a machine with no local node.
+  const url = (await loopbackSocketUrl(gatewayUrl)) ?? gatewayUrl;
   const socket = (opts.createSocket ?? ((u: string) => new WebSocket(u)))(url);
   socket.binaryType = "arraybuffer";
 

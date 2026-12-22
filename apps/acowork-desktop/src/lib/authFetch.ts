@@ -26,6 +26,7 @@
 
 import { acquire, reportRejected } from "./session/tokens";
 import { getGatewayUrl } from "./config";
+import { forgetLocalTicket, loopbackForRequest } from "./localDataPlane";
 import { log } from "./logger";
 
 function requestUrl(input: RequestInfo | URL): string {
@@ -83,6 +84,29 @@ export function installAuthFetchInterceptor(): () => void {
       hasAuthHeader(requestHeaders(input, init))
     ) {
       return original(input, init);
+    }
+
+    // Local data plane: this machine's own Node answers directly (see
+    // `lib/localDataPlane.ts`). Only reached for the capability families the
+    // Gateway-minted ticket grants, and any failure falls through to the
+    // Gateway path below, so a Node that is down or a stale ticket costs a
+    // round-trip and nothing else.
+    if (!(input instanceof Request)) {
+      const local = await loopbackForRequest(url, init?.method ?? "GET");
+      if (local) {
+        const headers = new Headers(requestHeaders(input, init));
+        headers.delete("Authorization");
+        headers.set("X-ACowork-Local-Ticket", local.ticket);
+        try {
+          const response = await original(local.url, { ...init, headers });
+          if (response.status !== 403) return response;
+          // Refused: expired or narrowed since it was minted. Re-mint next
+          // time; this request takes the Gateway path.
+          forgetLocalTicket();
+        } catch (err) {
+          log.debug("[authFetch] loopback failed, using the Gateway:", url, err);
+        }
+      }
     }
 
     // Take a token; never manage one. The session module rotates on its own

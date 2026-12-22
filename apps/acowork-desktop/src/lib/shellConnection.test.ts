@@ -116,6 +116,15 @@ function handlers(): ShellHandlers & Record<string, ReturnType<typeof vi.fn>> {
   };
 }
 
+/**
+ * `connectShell` resolves the loopback URL before it builds the socket, so the
+ * tests let those microtasks settle before driving the fake socket. No timers
+ * on purpose: the dead-peer cases run on fake timers.
+ */
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
 const baseOpts = { baseUrl: "http://h:1", nodeId: "n-1", token: "t", size: { cols: 80, rows: 24 } };
 
 describe("connectShell", () => {
@@ -123,6 +132,7 @@ describe("connectShell", () => {
     const socket = fakeSocket();
     const h = handlers();
     const p = connectShell({ ...baseOpts, handlers: h, createSocket: () => socket as unknown as WebSocket });
+    await flushMicrotasks();
     socket.open();
     const conn = await p;
 
@@ -138,6 +148,7 @@ describe("connectShell", () => {
     const socket = fakeSocket();
     const h = handlers();
     const p = connectShell({ ...baseOpts, handlers: h, createSocket: () => socket as unknown as WebSocket });
+    await flushMicrotasks();
     socket.open();
     const conn = await p;
 
@@ -152,6 +163,7 @@ describe("connectShell", () => {
     const socket = fakeSocket();
     const h = handlers();
     const p = connectShell({ ...baseOpts, handlers: h, createSocket: () => socket as unknown as WebSocket });
+    await flushMicrotasks();
     socket.open();
     const conn = await p;
 
@@ -167,6 +179,7 @@ describe("connectShell", () => {
     const lost = handlers();
     const a = fakeSocket();
     const p1 = connectShell({ ...baseOpts, handlers: lost, createSocket: () => a as unknown as WebSocket });
+    await flushMicrotasks();
     a.open();
     await p1;
     a.kill(); // no exit frame: relay tunnel died / node restarted
@@ -175,9 +188,11 @@ describe("connectShell", () => {
     const clean = handlers();
     const b = fakeSocket();
     const p2 = connectShell({ ...baseOpts, handlers: clean, createSocket: () => b as unknown as WebSocket });
+    await flushMicrotasks();
     b.open();
     await p2;
     b.message('{"t":"exit","code":0,"reason":"shell_exited"}');
+    await flushMicrotasks();
     b.kill();
     expect(clean.onTransportLost).not.toHaveBeenCalled();
   });
@@ -185,6 +200,7 @@ describe("connectShell", () => {
   it("rejects when the socket dies before it opens", async () => {
     const socket = fakeSocket();
     const p = connectShell({ ...baseOpts, handlers: handlers(), createSocket: () => socket as unknown as WebSocket });
+    await flushMicrotasks();
     socket.kill();
     await expect(p).rejects.toThrow(/closed before it opened/);
   });
@@ -193,6 +209,7 @@ describe("connectShell", () => {
     const socket = fakeSocket();
     const h = handlers();
     const p = connectShell({ ...baseOpts, handlers: h, createSocket: () => socket as unknown as WebSocket });
+    await flushMicrotasks();
     socket.open();
     await p;
     expect(() => socket.message('{"t":"future","x":1}')).not.toThrow();
@@ -226,6 +243,7 @@ describe("connectShell", () => {
         handlers: h,
         createSocket: () => socket as unknown as WebSocket,
       });
+      await flushMicrotasks();
       socket.open();
       await p;
 
@@ -246,6 +264,7 @@ describe("connectShell", () => {
         handlers: h,
         createSocket: () => socket as unknown as WebSocket,
       });
+      await flushMicrotasks();
       socket.open();
       await p;
       socket.message('{"t":"ready","session_id":"s","shell":"bash","cwd":"/","proto":1}');
@@ -265,6 +284,7 @@ describe("connectShell", () => {
         handlers: h,
         createSocket: () => socket as unknown as WebSocket,
       });
+      await flushMicrotasks();
       socket.open();
       await p;
       socket.message('{"t":"ready","session_id":"s","shell":"bash","cwd":"/","proto":1}');
@@ -285,6 +305,7 @@ describe("connectShell", () => {
         handlers: h,
         createSocket: () => socket as unknown as WebSocket,
       });
+      await flushMicrotasks();
       socket.open();
       await p;
       socket.message('{"t":"ready","session_id":"s","shell":"bash","cwd":"/","proto":1}');
@@ -315,6 +336,7 @@ describe("connectShell", () => {
       handlers: { ...h, onOutput: paneBlewUp },
       createSocket: () => socket as unknown as WebSocket,
     });
+    await flushMicrotasks();
     socket.open();
     await p;
 
@@ -330,6 +352,7 @@ describe("connectShell", () => {
   it("stops sending after close", async () => {
     const socket = fakeSocket();
     const p = connectShell({ ...baseOpts, handlers: handlers(), createSocket: () => socket as unknown as WebSocket });
+    await flushMicrotasks();
     socket.open();
     const conn = await p;
     conn.close();

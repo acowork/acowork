@@ -11,6 +11,7 @@ import { useAuthStore } from "../stores/authStore";
 import { MonacoVscodeApiWrapper } from "monaco-languageclient/vscodeApiWrapper";
 import type { MonacoVscodeApiConfig } from "monaco-languageclient/vscodeApiWrapper";
 import { log } from "./logger";
+import { loopbackSocketUrl } from "./localDataPlane";
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -298,7 +299,11 @@ export async function buildLspWsUrl(
         "→ result:",
         result,
     );
-    return result;
+    // Same machine as the relay's node? Connect straight to it — the Gateway
+    // only minted the authorization (`lib/localDataPlane.ts`). Rewritten here
+    // and not in `getCachedLspRelayEndpoint`: the endpoint is cached per agent
+    // but a ticket is not, so it must not be baked into the cache.
+    return (await loopbackSocketUrl(result)) ?? result;
 }
 
 // ── Absolute URI builder ───────────────────────────────────────────────
