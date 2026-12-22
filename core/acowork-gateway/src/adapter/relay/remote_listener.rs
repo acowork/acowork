@@ -300,6 +300,11 @@ pub async fn start_remote_http_listener(
             enabled: state.node_tunnel_enabled,
             ip_allowlist: state.ip_allowlist.clone(),
             mqtt_broker: SocketAddr::from(([127, 0, 0, 1], mqtt_port)),
+            node_tokens: state.node_tokens.clone(),
+            enrollment_tokens: state.enrollment_tokens.clone(),
+            handshake_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                crate::adapter::node_tunnel::MAX_HANDSHAKE_SLOTS,
+            )),
         };
         app = crate::adapter::node_tunnel::mount_node_tunnel_route(app, accept);
     }

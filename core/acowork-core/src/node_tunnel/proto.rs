@@ -3,7 +3,7 @@
 //! Frames are newline-delimited JSON on yamux stream 0:
 //!
 //! ```text
-//! Node → Gateway:  Hello { node_id, pubkey, proto, caps }
+//! Node → Gateway:  Hello { node_id, pubkey, proto, caps, credential? }
 //! Gateway → Node:  Challenge { nonce }
 //! Node → Gateway:  Proof { sig }          (Ed25519 over PROOF_PREFIX || nonce)
 //! Gateway → Node:  Ok | Rejected { reason }
@@ -41,6 +41,13 @@ pub fn proto_is_supported(version: u16) -> bool {
 /// Rejection reason when a peer announces an unsupported `proto`.
 pub const REASON_UNSUPPORTED_PROTO: &str = "unsupported protocol version";
 
+/// Rejection reason when Hello carries no credential at all.
+pub const REASON_CREDENTIAL_REQUIRED: &str = "credential required";
+
+/// Rejection reason when Hello's credential matches neither the node's
+/// long-lived token nor a live enrollment token bound to it.
+pub const REASON_INVALID_CREDENTIAL: &str = "invalid credential";
+
 /// Rejection reason when Hello's pubkey does not match the pinned one.
 pub const REASON_PUBKEY_MISMATCH: &str = "pubkey mismatch";
 
@@ -63,6 +70,12 @@ pub enum ControlFrame {
         proto: u16,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         caps: Vec<String>,
+        /// ADR-055 Phase 5a credential: the Node's long-lived `node_token`,
+        /// or its one-time enrollment token before the first enroll reply
+        /// swaps it in. `None` only comes from a pre-credential Node build
+        /// and is `Rejected` by current Gateways.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
     },
     /// Gateway → Node: single-use challenge (URL-safe base64, 32 bytes).
     Challenge { nonce: String },
@@ -250,6 +263,14 @@ mod tests {
             pubkey: "pub".into(),
             proto: PROTO_VERSION,
             caps: vec!["http".into()],
+            credential: Some("cred".into()),
+        });
+        roundtrip(ControlFrame::Hello {
+            node_id: "0f1e2d3c-4b5a-4678-9abc-def012345678".into(),
+            pubkey: "pub".into(),
+            proto: PROTO_VERSION,
+            caps: vec![],
+            credential: None,
         });
         roundtrip(ControlFrame::Challenge { nonce: "n".into() });
         roundtrip(ControlFrame::Proof { sig: "s".into() });
@@ -265,6 +286,23 @@ mod tests {
         roundtrip(ControlFrame::Goaway {
             reason: "superseded".into(),
         });
+    }
+
+    #[test]
+    fn hello_without_credential_still_decodes() {
+        // Rolling upgrade: a pre-credential Node omits the field entirely and
+        // must still decode (then be rejected by the credential gate).
+        let line = r#"{"type":"hello","node_id":"n","pubkey":"p"}"#;
+        assert_eq!(
+            decode_frame(line).unwrap(),
+            ControlFrame::Hello {
+                node_id: "n".into(),
+                pubkey: "p".into(),
+                proto: PROTO_VERSION,
+                caps: vec![],
+                credential: None,
+            }
+        );
     }
 
     #[test]

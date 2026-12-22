@@ -1164,11 +1164,16 @@ pub async fn create_local_node(
         return Ok(serde_json::json!({ "skipped_not_enrolled": true }));
     }
 
-    let mqtt_host = reqwest::Url::parse(&base_url)
-        .map_err(|e| format!("bad gateway base_url {base_url}: {e}"))?
+    let parsed = reqwest::Url::parse(&base_url)
+        .map_err(|e| format!("bad gateway base_url {base_url}: {e}"))?;
+    let mqtt_host = parsed
         .host_str()
         .ok_or_else(|| "gateway base_url has no host".to_string())?
         .to_string();
+    // ADR-134: a remote / relay Gateway cannot be dialled on :19875 directly
+    // (the relay only publishes HTTPS 443), so the node rides the outbound
+    // `/node-tunnel` WSS reverse tunnel instead of raw MQTT to the Gateway.
+    let tunnel_url = tunnel_url_for(&parsed);
     let status = client
         .system_status()
         .await
@@ -1184,9 +1189,11 @@ pub async fn create_local_node(
     command
         .arg("start")
         .arg("--gateway")
-        .arg(format!("{mqtt_host}:{}", status.mqtt_port))
-        .arg("--home")
-        .arg(&home);
+        .arg(format!("{mqtt_host}:{}", status.mqtt_port));
+    if let Some(url) = tunnel_url.as_deref() {
+        command.arg("--gateway-tunnel").arg(url);
+    }
+    command.arg("--home").arg(&home);
     if let Some(t) = token.as_deref() {
         command.arg("--token").arg(t);
     }
@@ -1215,6 +1222,45 @@ pub async fn create_local_node(
     std::mem::forget(child);
     tracing::info!(pid, enrolled, "ADR-087: local node started from Desktop");
     Ok(serde_json::json!({ "pid": pid, "was_enrolled": enrolled }))
+}
+
+/// ADR-134: the reverse-tunnel URL for a Gateway base URL, or `None` when
+/// the Gateway is loopback (same machine — direct MQTT dial still works).
+///
+/// A non-loopback Gateway is reached over the outbound `/node-tunnel`
+/// WebSocket instead: `https` → `wss`, `http` → `ws`, an explicit port is
+/// kept, and the path is always `/node-tunnel`. Relay mode's base URL is
+/// `https://<gw-id>.relay.<domain>` (no port) and the relay only publishes
+/// 443, so this is the only data path for a local node pointed at it.
+fn tunnel_url_for(gateway_base_url: &reqwest::Url) -> Option<String> {
+    const TUNNEL_PATH: &str = "/node-tunnel";
+    let host = gateway_base_url.host_str()?;
+    if is_loopback_host(host) {
+        return None;
+    }
+    let scheme = match gateway_base_url.scheme() {
+        "https" => "wss",
+        "http" => "ws",
+        _ => return None,
+    };
+    let mut url = format!("{scheme}://{host}");
+    if let Some(port) = gateway_base_url.port() {
+        url.push_str(&format!(":{port}"));
+    }
+    url.push_str(TUNNEL_PATH);
+    Some(url)
+}
+
+/// `localhost` or any loopback IP literal (`127.0.0.0/8`, `::1`).
+/// `Url::host_str` keeps IPv6 brackets, so strip them before parsing.
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    bare.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
 }
 
 /// ADR-087 follow-up: read-only local-node state for the Desktop launch
@@ -1658,5 +1704,40 @@ mod local_node_identity_tests {
         let (_, enrolled) = read_local_node_identity(&dir);
         assert!(!enrolled);
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod node_tunnel_url_tests {
+    use super::tunnel_url_for;
+    use reqwest::Url;
+
+    #[test]
+    fn relay_and_remote_hosts_use_wss_tunnel() {
+        let relay = Url::parse("https://293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn")
+            .unwrap();
+        assert_eq!(
+            tunnel_url_for(&relay).as_deref(),
+            Some("wss://293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn/node-tunnel")
+        );
+
+        let lan_http = Url::parse("http://192.168.1.20:19876").unwrap();
+        assert_eq!(
+            tunnel_url_for(&lan_http).as_deref(),
+            Some("ws://192.168.1.20:19876/node-tunnel")
+        );
+    }
+
+    #[test]
+    fn loopback_gateways_stay_direct() {
+        for raw in [
+            "http://127.0.0.1:19876",
+            "http://localhost:19876",
+            "http://[::1]:19876",
+            "https://127.0.0.2",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(tunnel_url_for(&url), None, "{raw} must stay a direct dial");
+        }
     }
 }

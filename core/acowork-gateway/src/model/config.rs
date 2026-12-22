@@ -234,8 +234,10 @@ pub struct GatewayConfig {
     pub relay: RelayClientConfig,
 
     /// Node data-plane reverse tunnel (ADR-134): accept outbound WS from
-    /// external Nodes at `/node-tunnel`. Disabled by default until ops
-    /// opt in; when off the route answers 503.
+    /// external Nodes at `/node-tunnel`. Enabled by default so a remote /
+    /// relay Gateway works out of the box; the handshake itself is gated by
+    /// the Node's credential, and `enabled = false` makes the route answer
+    /// 503.
     #[serde(default)]
     pub node_tunnel: NodeTunnelConfig,
 
@@ -394,15 +396,23 @@ impl Default for RelayClientConfig {
 
 /// Accept side of the Node reverse tunnel (ADR-134).
 ///
-/// Default **off**: `/node-tunnel` is an unauthenticated upgrade handler
-/// (device auth happens inside its own control handshake), so it stays
-/// closed until an operator opts in — and "turn the switch off" is the
-/// documented rollback for the whole feature.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Default **on**: relay mode must work out of the box — a remote Gateway
+/// serves `/node-tunnel` without a config edit. The route is not
+/// unauthenticated: the handshake requires the Node's credential (node token
+/// or a live enrollment token) plus an Ed25519 device-key proof before any
+/// TOFU pin is written. Setting `enabled = false` answers 503 on the route
+/// (the rollback switch for the whole feature).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeTunnelConfig {
     /// When false, `/node-tunnel` answers 503 and no handshake runs.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enabled: bool,
+}
+
+impl Default for NodeTunnelConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Local Node Agent configuration (ADR-055 §6.11 / §6.13).

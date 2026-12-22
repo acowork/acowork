@@ -15,7 +15,9 @@ pub mod stats;
 #[cfg(test)]
 mod wan_e2e;
 
-pub use accept::{NODE_TUNNEL_PATH, NodeTunnelAcceptState, mount_node_tunnel_route};
+pub use accept::{
+    MAX_HANDSHAKE_SLOTS, NODE_TUNNEL_PATH, NodeTunnelAcceptState, mount_node_tunnel_route,
+};
 pub use http_proxy::{proxy_http_via_tunnel, tunnel_error_response, tunnel_online};
 pub use registry::{LinkMode, NodeTunnelRegistry, SharedNodeTunnelRegistry, TunnelSession};
 pub use routing::{

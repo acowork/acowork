@@ -58,6 +58,19 @@ impl NodeControlPlane {
             "Node Agent starting"
         );
 
+        // ADR-055 Phase 5a: live CONNECT credential — starts as the
+        // node_token (reconnect) or the enrollment token (first boot)
+        // and is swapped to the node_token when the enroll_result
+        // reply arrives (a consumed enrollment token would be rejected
+        // on reconnect). Created before the tunnel so the tunnel's Hello
+        // carries the same live credential (ADR-134 credential gate).
+        let mqtt_credentials: SharedNodeMqttCredentials = Arc::new(Mutex::new(
+            identity
+                .node_token
+                .clone()
+                .or_else(|| config.token.clone()),
+        ));
+
         // ADR-134: optional reverse tunnel. When set, MQTT dials the
         // Node-local bridge instead of `--gateway` host:port.
         let mut mqtt_host = config.gateway_host.clone();
@@ -69,6 +82,7 @@ impl NodeControlPlane {
                 node_id.clone(),
                 sk,
                 config.proxy_port,
+                mqtt_credentials.clone(),
             );
             // Wait for the tunnel handshake to complete and the loopback
             // MQTT bridge listener to publish its port. The Node opens one
@@ -83,7 +97,7 @@ impl NodeControlPlane {
                     handle.abort();
                     return Err(NodeError::Config(
                         "node-tunnel: MQTT bridge did not come up within 30s \
-                         (is the Gateway accepting /node-tunnel with node_tunnel.enabled=true?)"
+                         (is /node-tunnel reachable and is node_tunnel disabled?)"
                             .into(),
                     ));
                 }
@@ -158,17 +172,8 @@ impl NodeControlPlane {
         // retry round, because a first boot mints it WHILE the pass waits.
         let migration_identity = bs_identity.clone();
 
-        // ADR-055 Phase 5a: live CONNECT credential — starts as the
-        // node_token (reconnect) or the enrollment token (first boot)
-        // and is swapped to the node_token when the enroll_result
-        // reply arrives (a consumed enrollment token would be rejected
-        // on reconnect).
-        let mqtt_credentials: SharedNodeMqttCredentials = Arc::new(Mutex::new(
-            identity
-                .node_token
-                .clone()
-                .or_else(|| config.token.clone()),
-        ));
+        // ADR-055 Phase 5a: the credential slot was created above (before the
+        // tunnel spawn so Hello shares it). Clone for the enroll_result swap.
         let bs_credentials = mqtt_credentials.clone();
         let bootstrap = Arc::new(move |client: AsyncClient| {
             let node_id = bs_node_id.clone();

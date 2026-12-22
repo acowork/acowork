@@ -68,7 +68,7 @@ Gateway calls `:19900` on its own machine (hitting the local node). `/api/nodes`
 - Lives in `acowork-core::node_tunnel` (sibling of `relay`). **Reuse only**
   `relay::{driver, ws_stream, PIPE_IDLE_TIMEOUT, TEARDOWN_GRACE, STREAM_TAG_HTTP, STREAM_TAG_MQTT}`;
   **MUST NOT** reuse `relay::proto::ControlFrame` / `PROOF_PREFIX`.
-- Stream 0 is the control stream (ndjson): `Hello{node_id,pubkey,proto_version,caps}` → `Challenge{nonce}` →
+- Stream 0 is the control stream (ndjson): `Hello{node_id,pubkey,proto_version,caps,credential?}` → `Challenge{nonce}` →
   `Proof{sig}` → `Ok|Rejected`; then `Ping`/`Pong` **MUST be < 60s** (`PIPE_IDLE_TIMEOUT`).
 - Domain-separation prefix: `acowork-node-tunnel-proof:` (**not** `acowork-relay-proof:`), so a signature cannot
   be replayed across protocols.
@@ -92,8 +92,14 @@ Gateway calls `:19900` on its own machine (hitting the local node). `/api/nodes`
 An external Node **MAY enroll outbound-only**. Order is fixed:
 
 1. Node generates and persists a device key (`identity.json` gains fields; the private key never leaves the machine).
-2. Node dials `/node-tunnel` and sends `Hello{node_id,pubkey,…}`.
-3. Gateway: **if that `node_id` is already pinned → pubkey MUST match, else `Rejected`**; **if unpinned → TOFU-write
+2. Node dials `/node-tunnel` and sends `Hello{node_id,pubkey,…,credential}`; `credential` is the Node's current MQTT
+   credential — its long-lived `node_token` once enrolled, or its one-time enrollment token on first boot (swapped to
+   the `node_token` once the enroll reply lands).
+3. Gateway **checks the credential first** (before writing any pin or sending `Challenge`):
+   `node_token_matches(node_id, credential)` or `validate_token_for(credential, node_id) == Valid`; missing or
+   mismatching → `Rejected` (`credential required` / `invalid credential`), **no pin written, no slot taken**.
+   The check only validates an enrollment token, never consumes it (consumption is the enroll handshake's job).
+   Once admitted: **if that `node_id` is already pinned → pubkey MUST match, else `Rejected`**; **if unpinned → TOFU-write
    the pin table** (same TOFU shape as design 24 for Gateway↔relay), then send `Challenge`.
 4. Valid `Proof` → `Ok`; Gateway marks the node tunnel-online.
 5. Node starts a loopback MQTT bridge; the MQTT client dials that bridge; enroll rides
@@ -114,7 +120,8 @@ P1 does **TOFU binding only**; key rotation (mirror relay `RotateKey` semantics 
 
 - **One route, two mounts**: main listener `:19876` and remote listener `127.0.0.1:{relay.remote_http_port}`.
 - **Mounted after `build_router`** (identical to `/mqtt` — see `server.rs` LAN MQTT bridge / `remote_listener.rs`):
-  **outside** the HTTP bearer / permission / admin layers. Device auth completes only on the control-stream handshake.
+  **outside** the HTTP bearer / permission / admin layers. Device auth completes only on the control-stream handshake
+  (credential + Ed25519 challenge-response, §5.2).
 - **No** user JWT, **no** `X-ACowork-Node-Token` (the remote surface already rejects that header). No other remote-listener
   path is opened to `node:*`.
 - When the main listener's outermost peer-IP allowlist would be skipped because the route sits outside the layer stack,
@@ -139,12 +146,16 @@ Do **not** overload `--gateway` with `wss://` — that would fork the existing `
   Desktop sees no breaking change: `link_mode` gains `unavailable` and `LspTab` filters both `tunnel` and
   `unavailable`.
 - Config on both sides: `node_tunnel.enabled` (Gateway refuses the handshake / Node does not dial).
-  Gateway defaults to **false** — `/node-tunnel` sits outside the bearer gate, so enabling it must be a deliberate
-  decision; turning it off is the rollback. Node still dials only when `--gateway-tunnel` is set (which accepts
-  `ws://` / `wss://` only — anything else is a startup error).
-- **Handshake hardening**: the control stream, `Hello` and `Proof` each carry a 10s deadline, and at most 64
-  tunnels are accepted concurrently (503 beyond that) — the route is outside the bearer gate, so an unauthenticated
-  peer must not be able to hold a yamux driver and its tasks open by never sending a frame.
+  Gateway defaults to **true** — relay mode works out of the box with no server config edit; the gate is the handshake
+  credential plus the Ed25519 device-key challenge-response (§5.2), and `enabled = false` answers 503 on the route
+  (the rollback switch for the whole feature). Node still dials only when `--gateway-tunnel` is set (which accepts
+  `ws://` / `wss://` only — anything else is a startup error); Desktop derives it from the Gateway URL when spawning
+  the local Node: a non-loopback (remote / relay) Gateway gets `--gateway-tunnel wss|ws://<host>[:port]/node-tunnel`
+  (`https→wss`, `http→ws`, explicit port kept), a loopback Gateway stays on the direct `--gateway` dial.
+- **Handshake hardening**: the control stream, `Hello` and `Proof` each carry a 10s deadline; at most 64 tunnels
+  are accepted concurrently and 64 handshakes may be in flight (503 beyond either); a `Hello` without a valid
+  credential is `Rejected` — the route is outside the bearer gate, so an unauthenticated peer must neither hold a
+  yamux driver and its tasks open by never sending a frame nor squat a `node_id`'s TOFU pin.
 - **Session epochs**: `NodeTunnelRegistry` hands out a monotonic epoch per tunnel; `touch` / `remove_if_current`
   must match it, so a stale control loop cannot tear down a newer session.
 - **HTTP over the tunnel**: request bodies stay fully buffered (callers hand us `&[u8]`), response bodies **stream**;
@@ -186,7 +197,7 @@ Do **not** overload `--gateway` with `wss://` — that would fork the existing `
 - **P3 acceptance** (`adapter/node_tunnel/wan_e2e.rs`): 50 requests share one pooled stream and reach the totals; a
   session torn down while a request is in flight fails that request fast (not at the 30s header timeout); a silently
   dead transport reaps its session on its own; a full table refuses the upgrade with 503 and counts `rejected`.
-- Mixed versions are safe: an old Node has no tunnel → today's behaviour; a new Node meeting an old Gateway → handshake
+- Mixed versions are safe: an old Node has no tunnel → today's behaviour; an old Node dialling manually without `credential` is `Rejected` (`credential required`) by a new Gateway; a new Node meeting an old Gateway → handshake
   404 → backoff reconnect, harmless.
 
 ## 8. Risks and open questions

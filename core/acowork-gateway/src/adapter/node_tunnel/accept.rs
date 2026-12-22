@@ -16,6 +16,11 @@
 //! owns when a connection exists and when it reconnects. With the direction
 //! rule replaced by a tag whitelist, a reconnect is just "accept a local TCP
 //! socket, open one stream", and the Gateway never has to guess.
+//!
+//! The route sits outside the HTTP bearer gate, so the control handshake is
+//! the whole gate: `Hello` must carry a credential proving the peer holds
+//! this node's long-lived token (or a live one-time enrollment token), and
+//! is checked **before** any TOFU pin is written or a Challenge is spent.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -32,13 +37,13 @@ use futures_util::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::net::TcpStream;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
 use acowork_core::node_tunnel::proto::{
-    ControlFrame, PROTO_VERSION, REASON_BAD_PROOF, REASON_UNSUPPORTED_PROTO, decode_pubkey,
-    generate_nonce, proto_is_supported, read_control_frame_known, verify_nonce_sig,
-    write_control_frame,
+    ControlFrame, PROTO_VERSION, REASON_BAD_PROOF, REASON_CREDENTIAL_REQUIRED,
+    REASON_INVALID_CREDENTIAL, REASON_UNSUPPORTED_PROTO, decode_pubkey, generate_nonce,
+    proto_is_supported, read_control_frame_known, verify_nonce_sig, write_control_frame,
 };
 use acowork_core::node_tunnel::tuning::yamux_config;
 use acowork_core::relay::driver::{copy_bidirectional, spawn_driver};
@@ -65,6 +70,13 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// cheap memory-exhaustion target on a publicly reachable listener.
 pub const MAX_TUNNELS: usize = 64;
 
+/// Cap on handshakes in flight (upgraded WS whose tunnel is not yet in the
+/// registry). The permit is taken at upgrade and released when [`run_accept`]
+/// resolves — accepted sessions then count against [`MAX_TUNNELS`]. Without
+/// it an unauthenticated peer could park unbounded yamux drivers outside
+/// the tunnel table just by staying silent within the handshake deadline.
+pub const MAX_HANDSHAKE_SLOTS: usize = 64;
+
 /// How many MQTT bridges one node may hold open at a time. A well-behaved
 /// Node has one MQTT client; the headroom covers a reconnect that overlaps
 /// its predecessor without letting a buggy Node open streams without bound.
@@ -83,6 +95,15 @@ pub struct NodeTunnelAcceptState {
     /// Node-opened `STREAM_TAG_MQTT` stream here, so the Node's MQTT client
     /// reaches the **main** broker (not the remote strict listener).
     pub mqtt_broker: SocketAddr,
+    /// ADR-055 Phase 5a long-lived per-node tokens. `None` fails every
+    /// handshake closed (no credential source → nobody is admitted).
+    pub node_tokens: Option<crate::mqtt::SharedNodeTokenStore>,
+    /// One-time enrollment tokens — a first-boot Node presents its
+    /// enrollment token in `Hello` until the enroll reply swaps in the node
+    /// token. Validated here, never consumed (consumption is enroll's job).
+    pub enrollment_tokens: Option<crate::mqtt::SharedEnrollmentTokenStore>,
+    /// Shared handshake-slot pool (see [`MAX_HANDSHAKE_SLOTS`]).
+    pub handshake_slots: Arc<Semaphore>,
 }
 
 /// Attach `/node-tunnel` onto an already-built router (AFTER `build_router`).
@@ -125,14 +146,26 @@ async fn node_tunnel_upgrade(
         );
         return StatusCode::FORBIDDEN.into_response();
     }
-    ws.on_upgrade(move |socket| run_accept(socket, state))
+    let Ok(handshake_permit) = state.handshake_slots.clone().try_acquire_owned() else {
+        tracing::warn!(
+            peer = %peer.ip(),
+            "node-tunnel: refusing handshake; all handshake slots busy"
+        );
+        state.registry.counters().rejected();
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    ws.on_upgrade(move |socket| run_accept(socket, state, handshake_permit))
 }
 
 fn lan_bridge_allowed(allowlist: &crate::service::security::IpAllowlist, peer: SocketAddr) -> bool {
     allowlist.is_empty() || allowlist.allows_socket(peer)
 }
 
-async fn run_accept(ws: WebSocket, state: NodeTunnelAcceptState) {
+async fn run_accept(
+    ws: WebSocket,
+    state: NodeTunnelAcceptState,
+    _handshake_permit: OwnedSemaphorePermit,
+) {
     let io = axum_ws_byte_stream(ws);
     let (handle, mut inbound, driver_task) =
         spawn_driver(io, yamux_config(), yamux::Mode::Server, 64);
@@ -162,6 +195,7 @@ async fn run_accept(ws: WebSocket, state: NodeTunnelAcceptState) {
                 pubkey,
                 proto,
                 caps: _,
+                credential,
             })) => {
                 if !proto_is_supported(proto) {
                     reject(&mut control, REASON_UNSUPPORTED_PROTO).await;
@@ -169,7 +203,7 @@ async fn run_accept(ws: WebSocket, state: NodeTunnelAcceptState) {
                     driver_task.abort();
                     return;
                 }
-                (node_id, pubkey)
+                (node_id, pubkey, credential)
             }
             Ok(Ok(other)) => {
                 tracing::warn!(?other, "node-tunnel: expected Hello");
@@ -191,7 +225,29 @@ async fn run_accept(ws: WebSocket, state: NodeTunnelAcceptState) {
             }
         };
 
-    let (node_id, pubkey_b64) = hello;
+    let (node_id, pubkey_b64, credential) = hello;
+    // The credential gate runs before any TOFU pin write, pubkey decode or
+    // Challenge: an unauthenticated caller must neither squat a `node_id`'s
+    // pin nor make the Gateway spend Ed25519 work / a tunnel slot on it.
+    let Some(credential) = credential.filter(|c| !c.is_empty()) else {
+        tracing::warn!(%node_id, "node-tunnel: Hello carried no credential");
+        reject(&mut control, REASON_CREDENTIAL_REQUIRED).await;
+        state.registry.counters().rejected();
+        driver_task.abort();
+        return;
+    };
+    if !credential_admits(
+        state.node_tokens.as_ref(),
+        state.enrollment_tokens.as_ref(),
+        &node_id,
+        &credential,
+    ) {
+        tracing::warn!(%node_id, "node-tunnel: Hello credential rejected");
+        reject(&mut control, REASON_INVALID_CREDENTIAL).await;
+        state.registry.counters().rejected();
+        driver_task.abort();
+        return;
+    }
     let vk = match decode_pubkey(&pubkey_b64) {
         Ok(k) => k,
         Err(e) => {
@@ -327,6 +383,37 @@ async fn reject(control: &mut yamux::Stream, reason: &str) {
     )
     .await;
     tokio::time::sleep(TEARDOWN_GRACE).await;
+}
+
+/// Whether `credential` authenticates `node_id` for the tunnel: its
+/// long-lived node token, or an enrollment token that is live (not expired,
+/// not consumed, bound to this node when bound at all). An enrollment token
+/// is only *validated* here — consuming it is the enroll handshake's job, so
+/// a bogus tunnel attempt cannot burn an operator's one-time token.
+fn credential_admits(
+    node_tokens: Option<&crate::mqtt::SharedNodeTokenStore>,
+    enrollment_tokens: Option<&crate::mqtt::SharedEnrollmentTokenStore>,
+    node_id: &str,
+    credential: &str,
+) -> bool {
+    if let Some(store) = node_tokens
+        && store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .node_token_matches(node_id, credential)
+    {
+        return true;
+    }
+    if let Some(store) = enrollment_tokens
+        && store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .validate_token_for(credential, node_id)
+            == crate::mqtt::TokenValidation::Valid
+    {
+        return true;
+    }
+    false
 }
 
 /// Route every stream the Node opens by its first byte (the tag).

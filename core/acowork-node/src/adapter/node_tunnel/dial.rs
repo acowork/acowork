@@ -8,7 +8,7 @@ use ed25519_dalek::SigningKey;
 use futures_util::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use parking_lot::Mutex;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinHandle;
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
@@ -46,11 +46,17 @@ impl NodeTunnelHandle {
 }
 
 /// Spawn the reconnecting tunnel supervisor.
+///
+/// `credentials` is the Node's live CONNECT-credential slot (same Arc the
+/// MQTT client uses): `Hello.credential` is read from it on every dial, so
+/// the Gateway admits the one-time enrollment token on first boot and the
+/// node token after the enroll reply swaps the slot.
 pub fn spawn_node_tunnel(
     tunnel_url: String,
     node_id: String,
     signing_key: SigningKey,
     proxy_port: u16,
+    credentials: Arc<AsyncMutex<Option<String>>>,
 ) -> NodeTunnelHandle {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mqtt_bridge_port = Arc::new(Mutex::new(None));
@@ -62,6 +68,7 @@ pub fn spawn_node_tunnel(
             signing_key,
             proxy_port,
             mqtt_port_cell,
+            credentials,
             shutdown_rx,
         )
         .await;
@@ -79,6 +86,7 @@ async fn supervise(
     signing_key: SigningKey,
     proxy_port: u16,
     mqtt_bridge_port: Arc<Mutex<Option<u16>>>,
+    credentials: Arc<AsyncMutex<Option<String>>>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     // Stable MQTT bridge listener for the whole supervisor life — port
@@ -112,6 +120,7 @@ async fn supervise(
             &signing_key,
             proxy_port,
             mqtt_listener.clone(),
+            &credentials,
             shutdown_rx.clone(),
         )
         .await
@@ -144,6 +153,7 @@ async fn run_once(
     signing_key: &SigningKey,
     proxy_port: u16,
     mqtt_listener: Arc<TcpListener>,
+    credentials: &AsyncMutex<Option<String>>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<(), String> {
     let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(tunnel_url))
@@ -162,6 +172,9 @@ async fn run_once(
         .map_err(|e| format!("open control: {e}"))?;
 
     let pubkey = encode_pubkey(&signing_key.verifying_key());
+    // ADR-134 credential gate: the Gateway admits only a Hello carrying this
+    // node's long-lived token or a live enrollment token (first boot).
+    let credential = credentials.lock().await.clone();
     write_control_frame(
         &mut control,
         &ControlFrame::Hello {
@@ -169,6 +182,7 @@ async fn run_once(
             pubkey,
             proto: PROTO_VERSION,
             caps: vec!["http".into(), "mqtt".into()],
+            credential,
         },
     )
     .await?;

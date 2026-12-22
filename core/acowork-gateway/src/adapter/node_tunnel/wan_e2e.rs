@@ -34,8 +34,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::compat::{FuturesAsyncReadCompatExt as _, TokioAsyncReadCompatExt as _};
 
 use acowork_core::node_tunnel::proto::{
-    ControlFrame, PROTO_VERSION, REASON_BAD_PROOF, REASON_PUBKEY_MISMATCH, encode_pubkey,
-    generate_device_seed, read_control_frame_known, sign_nonce, write_control_frame,
+    ControlFrame, PROTO_VERSION, REASON_BAD_PROOF, REASON_CREDENTIAL_REQUIRED,
+    REASON_INVALID_CREDENTIAL, REASON_PUBKEY_MISMATCH, encode_pubkey, generate_device_seed,
+    read_control_frame_known, sign_nonce, write_control_frame,
 };
 use acowork_core::relay::driver::{copy_bidirectional, spawn_driver};
 use acowork_core::relay::ws_stream::WsByteStream;
@@ -50,6 +51,10 @@ use super::stats::{TunnelCounters, TunnelStats};
 use crate::adapter::node_tunnel::NodeTunnelPinStore;
 
 const NODE_ID: &str = "0f1e2d3c-4b5a-4678-9abc-def012345678";
+
+/// Long-lived node token seeded into every test Gateway's `node_tokens.json`
+/// for [`NODE_ID`]; every happy-path Hello presents it as its credential.
+const TEST_NODE_TOKEN: &str = "test-node-token-0123456789abcdef";
 
 fn duplex_pair() -> (
     tokio_util::compat::Compat<tokio::io::DuplexStream>,
@@ -450,6 +455,7 @@ async fn node_tunnel_ws_rejects_pin_mismatch() {
             pubkey: encode_pubkey(&sk_b.verifying_key()),
             proto: PROTO_VERSION,
             caps: vec![],
+            credential: Some(TEST_NODE_TOKEN.into()),
         },
     )
     .await
@@ -466,6 +472,141 @@ async fn node_tunnel_ws_rejects_pin_mismatch() {
         ControlFrame::Rejected { reason } => assert_eq!(reason, REASON_PUBKEY_MISMATCH),
         other => panic!("expected Rejected, got {other:?}"),
     }
+}
+
+/// Real `/node-tunnel` WS mount: a Hello without a credential is rejected
+/// before any TOFU pin is written — an unauthenticated caller cannot squat
+/// a `node_id`'s pin or hold a tunnel slot.
+#[tokio::test]
+async fn node_tunnel_ws_rejects_missing_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let pins = Arc::new(NodeTunnelPinStore::load_or_empty(dir.path().join("pins.json")).unwrap());
+    let (addr, registry, _mqtt) = spawn_accept_node(pins.clone(), None).await;
+
+    let seed = generate_device_seed();
+    let sk = SigningKey::from_bytes(&seed);
+    let url = format!("ws://{addr}{NODE_TUNNEL_PATH}");
+    let (ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let io = WsByteStream::tungstenite(ws);
+    let (handle, _inbound, _task) =
+        spawn_driver(io, yamux::Config::default(), yamux::Mode::Client, 8);
+    let mut control = handle.open_stream(None).await.unwrap();
+    write_control_frame(
+        &mut control,
+        &ControlFrame::Hello {
+            node_id: NODE_ID.into(),
+            pubkey: encode_pubkey(&sk.verifying_key()),
+            proto: PROTO_VERSION,
+            caps: vec![],
+            credential: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let frame = tokio::time::timeout(
+        Duration::from_secs(5),
+        read_control_frame_known(&mut control),
+    )
+    .await
+    .expect("Rejected within 5s")
+    .expect("frame ok");
+    match frame {
+        ControlFrame::Rejected { reason } => assert_eq!(reason, REASON_CREDENTIAL_REQUIRED),
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    assert!(
+        pins.get(NODE_ID).is_none(),
+        "no TOFU pin may be written for an unauthenticated Hello"
+    );
+    assert!(registry.is_empty(), "no tunnel session may be created");
+}
+
+/// Real `/node-tunnel` WS mount: a Hello carrying the wrong credential is
+/// rejected before any TOFU pin is written.
+#[tokio::test]
+async fn node_tunnel_ws_rejects_wrong_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let pins = Arc::new(NodeTunnelPinStore::load_or_empty(dir.path().join("pins.json")).unwrap());
+    let (addr, registry, _mqtt) = spawn_accept_node(pins.clone(), None).await;
+
+    let seed = generate_device_seed();
+    let sk = SigningKey::from_bytes(&seed);
+    let url = format!("ws://{addr}{NODE_TUNNEL_PATH}");
+    let (ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let io = WsByteStream::tungstenite(ws);
+    let (handle, _inbound, _task) =
+        spawn_driver(io, yamux::Config::default(), yamux::Mode::Client, 8);
+    let mut control = handle.open_stream(None).await.unwrap();
+    write_control_frame(
+        &mut control,
+        &ControlFrame::Hello {
+            node_id: NODE_ID.into(),
+            pubkey: encode_pubkey(&sk.verifying_key()),
+            proto: PROTO_VERSION,
+            caps: vec![],
+            credential: Some("not-this-nodes-token".into()),
+        },
+    )
+    .await
+    .unwrap();
+
+    let frame = tokio::time::timeout(
+        Duration::from_secs(5),
+        read_control_frame_known(&mut control),
+    )
+    .await
+    .expect("Rejected within 5s")
+    .expect("frame ok");
+    match frame {
+        ControlFrame::Rejected { reason } => assert_eq!(reason, REASON_INVALID_CREDENTIAL),
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    assert!(pins.get(NODE_ID).is_none());
+    assert!(registry.is_empty());
+}
+
+/// First boot: the Node has no node token yet and presents its one-time
+/// enrollment token; the handshake admits it and does NOT consume the token
+/// (consumption is the enroll handshake's job).
+#[tokio::test]
+async fn node_tunnel_ws_admits_enrollment_token_without_consuming_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let pins = Arc::new(NodeTunnelPinStore::load_or_empty(dir.path().join("pins.json")).unwrap());
+    let node_tokens = Arc::new(std::sync::Mutex::new(
+        crate::mqtt::NodeTokenStore::load(dir.path()),
+    ));
+    let enrollment_tokens = Arc::new(std::sync::Mutex::new(
+        crate::mqtt::EnrollmentTokenStore::load(dir.path()),
+    ));
+    let enroll_token = enrollment_tokens
+        .lock()
+        .unwrap()
+        .create_token(Duration::from_secs(3600), None);
+    let (addr, registry, _mqtt) =
+        spawn_accept_node_with_stores(pins.clone(), node_tokens, enrollment_tokens.clone()).await;
+
+    let sk = SigningKey::from_bytes(&generate_device_seed());
+    let node =
+        handshake_over_ws_with_credential(addr, NODE_ID, &sk, None, Some(&enroll_token)).await;
+    wait_for("tunnel online", 5, || registry.is_online(NODE_ID)).await;
+
+    let pubkey = encode_pubkey(&sk.verifying_key());
+    assert_eq!(
+        pins.get(NODE_ID).as_deref(),
+        Some(pubkey.as_str()),
+        "the admitted Hello pins the device key"
+    );
+    assert_eq!(
+        enrollment_tokens
+            .lock()
+            .unwrap()
+            .validate_token_for(&enroll_token, NODE_ID),
+        crate::mqtt::TokenValidation::Valid,
+        "the tunnel handshake must not consume the enrollment token"
+    );
+    node.kill();
+    registry.remove(NODE_ID);
 }
 
 /// Real `/node-tunnel` WS mount: a bad signature is rejected even when the
@@ -494,6 +635,7 @@ async fn node_tunnel_ws_rejects_bad_proof() {
             pubkey: encode_pubkey(&sk.verifying_key()),
             proto: PROTO_VERSION,
             caps: vec![],
+            credential: Some(TEST_NODE_TOKEN.into()),
         },
     )
     .await
@@ -558,6 +700,7 @@ async fn node_tunnel_ws_accept_then_proxy_agents() {
             pubkey: encode_pubkey(&sk.verifying_key()),
             proto: PROTO_VERSION,
             caps: vec!["http".into()],
+            credential: Some(TEST_NODE_TOKEN.into()),
         },
     )
     .await
@@ -886,13 +1029,26 @@ async fn a_full_tunnel_table_refuses_new_handshakes() {
     drop(keep_alive);
 }
 
-/// Dial `/node-tunnel` as a Node, run the handshake, return the live driver
-/// handle so the caller keeps the session open.
+/// Dial `/node-tunnel` as a Node with the default test credential, run the
+/// handshake, return the live driver handle so the caller keeps the session
+/// open.
 async fn handshake_over_ws(
     addr: SocketAddr,
     node_id: &str,
     sk: &SigningKey,
     node_addr: Option<SocketAddr>,
+) -> NodeSide {
+    handshake_over_ws_with_credential(addr, node_id, sk, node_addr, Some(TEST_NODE_TOKEN)).await
+}
+
+/// Same as [`handshake_over_ws`] with an explicit Hello credential (`None`
+/// sends no credential at all).
+async fn handshake_over_ws_with_credential(
+    addr: SocketAddr,
+    node_id: &str,
+    sk: &SigningKey,
+    node_addr: Option<SocketAddr>,
+    credential: Option<&str>,
 ) -> NodeSide {
     let url = format!("ws://{addr}{NODE_TUNNEL_PATH}");
     let (ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
@@ -933,6 +1089,7 @@ async fn handshake_over_ws(
             pubkey: encode_pubkey(&sk.verifying_key()),
             proto: PROTO_VERSION,
             caps: vec![],
+            credential: credential.map(str::to_string),
         },
     )
     .await
@@ -1005,10 +1162,54 @@ impl NodeSide {
     }
 }
 
-/// Mount the real `/node-tunnel` router on a loopback listener.
+/// Credential stores backed by a fresh tempdir: `node_tokens.json` carries
+/// [`TEST_NODE_TOKEN`] for [`NODE_ID`], the enrollment store starts empty.
+fn test_credential_stores() -> (
+    crate::mqtt::SharedNodeTokenStore,
+    crate::mqtt::SharedEnrollmentTokenStore,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let node_tokens_json = serde_json::json!({
+        NODE_ID: {
+            "node_id": NODE_ID,
+            "token": TEST_NODE_TOKEN,
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+    });
+    std::fs::write(
+        dir.path().join("node_tokens.json"),
+        node_tokens_json.to_string(),
+    )
+    .unwrap();
+    let node_tokens = Arc::new(std::sync::Mutex::new(
+        crate::mqtt::NodeTokenStore::load(dir.path()),
+    ));
+    let enrollment_tokens = Arc::new(std::sync::Mutex::new(
+        crate::mqtt::EnrollmentTokenStore::load(dir.path()),
+    ));
+    (node_tokens, enrollment_tokens)
+}
+
+/// Mount the real `/node-tunnel` router on a loopback listener with the
+/// default test credential stores.
 async fn spawn_accept_node(
     pins: Arc<NodeTunnelPinStore>,
     _node_addr: Option<SocketAddr>,
+) -> (
+    SocketAddr,
+    Arc<NodeTunnelRegistry>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (node_tokens, enrollment_tokens) = test_credential_stores();
+    spawn_accept_node_with_stores(pins, node_tokens, enrollment_tokens).await
+}
+
+/// Mount the real `/node-tunnel` router with explicit credential stores (for
+/// tests that seed their own tokens, e.g. the enrollment-token path).
+async fn spawn_accept_node_with_stores(
+    pins: Arc<NodeTunnelPinStore>,
+    node_tokens: crate::mqtt::SharedNodeTokenStore,
+    enrollment_tokens: crate::mqtt::SharedEnrollmentTokenStore,
 ) -> (
     SocketAddr,
     Arc<NodeTunnelRegistry>,
@@ -1027,6 +1228,11 @@ async fn spawn_accept_node(
         enabled: true,
         ip_allowlist: crate::service::security::IpAllowlist::new(vec![]),
         mqtt_broker: mqtt_addr,
+        node_tokens: Some(node_tokens),
+        enrollment_tokens: Some(enrollment_tokens),
+        handshake_slots: Arc::new(tokio::sync::Semaphore::new(
+            super::accept::MAX_HANDSHAKE_SLOTS,
+        )),
     };
     let app = mount_node_tunnel_route(Router::new(), accept_state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
