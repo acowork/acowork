@@ -47,6 +47,9 @@ zip = { workspace = true }
 # WebSocket upgrades terminate at the relay.
 axum = { workspace = true }
 reqwest = { workspace = true }
+# Local data plane: the Desktop's same-machine calls to `:19900` are
+# cross-origin from the webview, and the ticket header triggers a preflight.
+tower-http = { workspace = true }
 # ADR-089 D2: the `/relay/*` route bridges the Gateway's WebSocket
 # connection to the loopback relay (the relay's WS handler used to be
 # the upgrade's only terminator; the reverse proxy inserts a hop).

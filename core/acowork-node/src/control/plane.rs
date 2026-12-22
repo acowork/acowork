@@ -661,7 +661,16 @@ impl NodeControlPlane {
                 // *user*-level gate lives in the Gateway.
                 .merge(crate::shell::router(node_http_state.clone()))
                 // ADR-091 §5.5: the eight `/lsp/...` registry routes.
-                .merge(crate::adapter::http::lsp::router(node_http_state));
+                .merge(crate::adapter::http::lsp::router(node_http_state))
+                // The Desktop's same-machine (loopback) calls are cross-origin
+                // from the webview's point of view, and the ticket they carry
+                // is a custom header — without this the preflight is answered
+                // by the auth gate and the request never happens. Permissive
+                // for the same reason the Gateway is (`build_router`): the gate
+                // is the token/ticket, never the origin, and this layer is
+                // outermost so a preflight (which carries no credential) is
+                // answered here instead of by `auth::guard`.
+                .layer(tower_http::cors::CorsLayer::permissive());
             let listener = match tokio::net::TcpListener::bind(&proxy_bind).await {
                 Ok(l) => l,
                 Err(e) => {
