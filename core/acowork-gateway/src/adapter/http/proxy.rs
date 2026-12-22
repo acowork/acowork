@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
+use futures_util::TryStreamExt;
 use axum::{
     Json, Router,
     extract::{OriginalUri, Path, Query, State},
@@ -1350,6 +1351,24 @@ pub(crate) async fn node_http_endpoint(
         })
 }
 
+/// The node that hosts an agent instance.
+async fn agent_node_id(state: &AppState, id: &str) -> Option<String> {
+    state
+        .gateway_state
+        .read()
+        .await
+        .installed(id)
+        .map(|a| a.node_id.clone())
+}
+
+/// Whether `node_id` is the node anchored on this Gateway machine.
+async fn node_is_local(state: &AppState, node_id: &str) -> bool {
+    match state.node_topology.as_ref() {
+        Some(topo) => topo.is_local_node(node_id).await,
+        None => false,
+    }
+}
+
 /// Reverse-proxy `{method} /agents/{id}{sub_path}` to the **node** hosting
 /// the instance, passing the response through verbatim (status, headers,
 /// bytes) so an image read keeps its `Content-Type` / `Cache-Control` and
@@ -1367,11 +1386,7 @@ async fn proxy_to_node(
     body: Option<Vec<u8>>,
     headers: &HeaderMap,
 ) -> Response {
-    let node_id = {
-        let gw = state.gateway_state.read().await;
-        gw.installed(id).map(|a| a.node_id.clone())
-    };
-    let Some(node_id) = node_id else {
+    let Some(node_id) = agent_node_id(state, id).await else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Agent not found", "id": id })),
@@ -1388,10 +1403,7 @@ async fn proxy_to_node(
 
     // ADR-134 §4 / OQ1: tunnel when online; never fall through to a
     // loopback advertise on a non-local node (would hit the Gateway host).
-    let is_local = match state.node_topology.as_ref() {
-        Some(topo) => topo.is_local_node(&node_id).await,
-        None => false,
-    };
+    let is_local = node_is_local(state, &node_id).await;
     let advertise = match state.node_topology.as_ref() {
         Some(topo) => topo
             .get(&node_id)
@@ -2914,6 +2926,26 @@ pub(crate) async fn proxy_to_runtime_with_method(
     body: Option<Vec<u8>>,
     headers: &HeaderMap,
 ) -> Response {
+    // ADR-134 §4 / OQ1: a remote node's Runtime HTTP is reachable **only**
+    // through its node tunnel. The address its Runtime advertises is a LAN IP
+    // the Gateway cannot route to, so dialling it just burns the 5s connect
+    // timeout. Same URL shape either way — the tunnel bridges to the node's
+    // own :19900 listener. Only the `Tunnel` arm is taken over here; a direct
+    // node keeps using the endpoint registry below, unchanged.
+    if let Some(node_id) = agent_node_id(state, id).await
+        && matches!(
+            crate::adapter::node_tunnel::resolve_data_plane(
+                &state.node_tunnel_registry,
+                &node_id,
+                node_is_local(state, &node_id).await,
+                None,
+            ),
+            crate::adapter::node_tunnel::NodeDataPlane::Tunnel
+        )
+    {
+        return proxy_to_node(state, id, path, query, method, body, headers).await;
+    }
+
     // Look up the Runtime's HTTP port from the endpoint service.
     let endpoints = match &state.runtime_endpoints {
         Some(svc) => svc.clone(),
@@ -3005,13 +3037,21 @@ pub(crate) async fn proxy_to_runtime_with_method(
         Ok(response) => {
             let status = StatusCode::from_u16(response.status().as_u16())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let resp_headers = response.headers().clone();
-            let body = response.bytes().await.unwrap_or_default();
-
+            // Stream the body through instead of buffering it (ADR-127 D7, same
+            // rule as `app/proxy.rs`): the Runtime streams workspace file reads,
+            // and waiting for the entire payload is what makes a big read feel
+            // slow. Hop-by-hop headers plus `Content-Length` describe the
+            // upstream hop, and a streamed body has no known length here — skip
+            // them and let hyper re-frame.
             let mut response_builder = Response::builder().status(status);
-            *response_builder.headers_mut().unwrap() = resp_headers;
+            for (name, value) in response.headers() {
+                if !is_hop_by_hop_header(name) {
+                    response_builder = response_builder.header(name, value);
+                }
+            }
+            let stream = response.bytes_stream().map_err(std::io::Error::other);
             response_builder
-                .body(axum::body::Body::from(body))
+                .body(axum::body::Body::from_stream(stream))
                 .unwrap_or_else(|_| {
                     (
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -3618,6 +3658,104 @@ mod tests {
         .await
         .expect_err("unknown agent never reaches a Runtime");
         assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Runtime proxy must stream the response body, not buffer it: the
+    /// first chunk has to reach the caller while the upstream body is still
+    /// open. A buffering proxy (`response.bytes().await`) deadlocks here —
+    /// the upstream will not end its body until the caller has read a chunk —
+    /// and the timeout fails the test.
+    #[tokio::test]
+    async fn runtime_proxy_streams_the_response_body() {
+        use futures_util::StreamExt as _;
+        use std::sync::Arc;
+        use tokio::sync::RwLock;
+
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let upstream = axum::Router::new().route(
+            "/sessions/stream",
+            axum::routing::get({
+                let gate = gate.clone();
+                move || {
+                    let gate = gate.clone();
+                    async move {
+                        let (tx, rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(2);
+                        tokio::spawn(async move {
+                            tx.send(axum::body::Bytes::from_static(b"first")).await.unwrap();
+                            // Hold the body open until the caller has seen chunk 1.
+                            gate.notified().await;
+                            tx.send(axum::body::Bytes::from_static(b"second")).await.unwrap();
+                        });
+                        axum::body::Body::from_stream(futures_util::stream::unfold(
+                            rx,
+                            |mut rx| async move { rx.recv().await.map(|c| (Ok::<_, std::io::Error>(c), rx)) },
+                        ))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, upstream).await.unwrap();
+        });
+
+        let dir = crate::test_support::unique_temp_dir(format!(
+            "acowork-test-stream-proxy-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
+        let mut state = crate::http::routes::AppState::new(
+            Arc::new(RwLock::new(gw_state)),
+            Arc::new(crate::http::auth::HttpAuth::new(false)),
+        );
+        let registry = crate::http::proxy::new_shared_registry();
+        registry
+            .write()
+            .await
+            .register("agent-stream", &format!("http://127.0.0.1:{port}"));
+        state.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry));
+
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            super::proxy_to_runtime_with_method(
+                &state,
+                "agent-stream",
+                "/sessions/stream",
+                "",
+                reqwest::Method::GET,
+                None,
+                &axum::http::HeaderMap::new(),
+            ),
+        )
+        .await
+        .expect("the proxy answers without waiting for the whole upstream body");
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+
+        let mut body = response.into_body().into_data_stream();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(2), body.next())
+            .await
+            .expect("first chunk must arrive before the upstream body ends")
+            .expect("body yields a frame")
+            .expect("frame is ok");
+        assert_eq!(&first[..], b"first");
+
+        // Let the upstream finish and make sure the tail still flows through.
+        gate.notify_one();
+        let mut rest = Vec::new();
+        while let Some(chunk) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), body.next())
+                .await
+                .expect("the tail of the body flows through")
+        {
+            rest.extend_from_slice(&chunk.expect("tail frame is ok"));
+        }
+        assert_eq!(rest, b"second");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
