@@ -152,8 +152,8 @@ Do **not** overload `--gateway` with `wss://` — that would fork the existing `
   `ws://` / `wss://` only — anything else is a startup error); Desktop derives it from the Gateway URL when spawning
   the local Node: a non-loopback (remote / relay) Gateway gets `--gateway-tunnel wss|ws://<host>[:port]/node-tunnel`
   (`https→wss`, `http→ws`, explicit port kept), a loopback Gateway stays on the direct `--gateway` dial.
-- **Handshake hardening**: the control stream, `Hello` and `Proof` each carry a 10s deadline; at most 64 tunnels
-  are accepted concurrently and 64 handshakes may be in flight (503 beyond either); a `Hello` without a valid
+- **Handshake hardening**: the control stream, `Hello` and `Proof` each carry a 10s deadline; at most 512 tunnels
+  are accepted concurrently and 512 handshakes may be in flight (503 beyond either); a `Hello` without a valid
   credential is `Rejected` — the route is outside the bearer gate, so an unauthenticated peer must neither hold a
   yamux driver and its tasks open by never sending a frame nor squat a `node_id`'s TOFU pin.
 - **Session epochs**: `NodeTunnelRegistry` hands out a monotonic epoch per tunnel; `touch` / `remove_if_current`

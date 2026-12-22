@@ -68,14 +68,14 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Hard cap on concurrently accepted tunnels. The accept side allocates a
 /// yamux driver and several tasks per tunnel, so an unbounded table is a
 /// cheap memory-exhaustion target on a publicly reachable listener.
-pub const MAX_TUNNELS: usize = 64;
+pub const MAX_TUNNELS: usize = 512;
 
 /// Cap on handshakes in flight (upgraded WS whose tunnel is not yet in the
 /// registry). The permit is taken at upgrade and released when [`run_accept`]
 /// resolves — accepted sessions then count against [`MAX_TUNNELS`]. Without
 /// it an unauthenticated peer could park unbounded yamux drivers outside
 /// the tunnel table just by staying silent within the handshake deadline.
-pub const MAX_HANDSHAKE_SLOTS: usize = 64;
+pub const MAX_HANDSHAKE_SLOTS: usize = 512;
 
 /// How many MQTT bridges one node may hold open at a time. A well-behaved
 /// Node has one MQTT client; the headroom covers a reconnect that overlaps
