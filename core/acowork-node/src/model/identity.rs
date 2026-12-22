@@ -4,7 +4,8 @@
 //! enrollment state and the transitions on them. Persistence
 //! (`identity.json` read/write) lives in
 //! [`crate::middleware::common::store::identity`], which adds the
-//! inherent `path` / `load` / `load_or_create` / `save` methods.
+//! inherent `path` / `load_for` / `load_all` / `load_or_create` / `save`
+//! methods.
 //!
 //! ADR-113: identity carries NO "who started me" marker. Old
 //! identity.json files may still contain such a field — serde ignores
@@ -170,7 +171,7 @@ mod tests {
     fn mark_enrolled_is_idempotent_but_stamps_first_time() {
         let tmp = tempfile::tempdir().unwrap();
         let mut identity =
-            NodeIdentity::load_or_create(tmp.path(), Some("gpu-server"), None).unwrap();
+            NodeIdentity::load_or_create(tmp.path(), Some("gpu-server"), "10.0.0.1:19875").unwrap();
         assert!(identity.enrolled_at.is_none());
 
         identity.mark_enrolled("10.0.0.1:19875");

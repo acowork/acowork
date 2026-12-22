@@ -2,6 +2,8 @@
 
 > **⚠ Superseded in part by ADR-113 (2026-11-12)**: the launcher-identity clauses in D5 / D9 and the implementation checklist no longer describe the code. `gateway_managed` is removed from `NodeIdentity` (`identity.json`), `NodeConfig`, `NodeInfo` (proto field 12 is `reserved`) and `NodeInfoState`; `--gateway-managed` became `--spawn-marker`, a launcher-local process-table hint consumed and discarded by the CLI; `local_node_id()` no longer queries a launcher marker, is decided from `online` + `hostname` only, and is not an install default; Q1 ("NodeInfo or enroll for `gateway_managed`") is void now that the field is gone. The UUID v4 `node_id`, display-only `node_name`, idempotent enrollment and rename-only-`node_name` decisions remain in force. See [ADR-113](./ADR-113-protocol-self-consistency-explicit-node-target.md).
 
+> **🔄 Revised 2026-12-22: `identity.json` is bucketed per Gateway address (v2)**: one machine may connect to several Gateways whose reachability is not guaranteed; their `node_id` / `node_token` / `device_seed` must not overwrite each other. The file is no longer one flat object but `{"version":2,"identities":{"<canonical Gateway address>": NodeIdentity, ...}}`; the key is `acowork_core::addr::normalize_gateway_key(host, mqtt_port)` (host trimmed/unbracketed/lowercased; `localhost` and every loopback spelling collapse to `127.0.0.1`; port is the Gateway MQTT port). Reads stay compatible with the legacy flat layout (top-level `node_id`): an entry with `gateway_addr` maps to its canonical bucket, one without is claimed by the first requested key; every save rewrites the file as v2. Node reads/writes the bucket selected by `--gateway host:port`; Gateway local-`node_id` reads and Desktop local-node status/ownership probing (Node `GET /node/info`) select the bucket for the active Gateway's canonical address.
+
 > **Chinese source of truth**: [ADR-075](../zh/ADR-075-node-identity-uuid-and-node-name.md)
 > **Terminology**: see [GLOSSARY.md](./GLOSSARY.md)
 
@@ -113,19 +115,36 @@ content changes from `gpu-server` to `f47ac10b-58cc-4372-a567-0e02b2c3d479`.
 ```
 {node_data_dir}/identity.json
 {
-  "node_id":       "f47ac10b-58cc-4372-a567-0e02b2c3d479",  // UUID v4, routing key, unchanged until reinstall
-  "node_name":     "gpu-server",                             // slug, display, renameable
-  "node_token":    "...",                                    // unchanged
-  "gateway_addr":  "...",                                    // unchanged
-  "enrollment":    "enrolled",                               // unchanged
-  "created_at":    "...",
-  "enrolled_at":   "..."
+  "version": 2,
+  "identities": {
+    "127.0.0.1:19875": {
+      "node_id":       "f47ac10b-58cc-4372-a567-0e02b2c3d479",  // UUID v4, routing key, unchanged until reinstall
+      "node_name":     "gpu-server",                             // slug, display, renameable
+      "node_token":    "...",                                    // unchanged
+      "gateway_addr":  "127.0.0.1:19875",                        // canonical Gateway address (matches bucket key)
+      "enrollment":    "enrolled",                               // unchanged
+      "created_at":    "...",
+      "enrolled_at":   "..."
+    }
+  }
 }
 ```
 
 The `machine_uid` field is deleted. On first start: `Uuid::new_v4()` → `node_id`; hostname
 normalization → `node_name`. `load()` validates that `node_id` parses as a UUID and
 `node_name` is a valid slug.
+
+**Bucketed per Gateway address (2026-12-22 revision)**: `identity.json` is a v2 container
+(`{"version":2,"identities":{...}}`) keyed by the canonical Gateway address `host:mqtt_port`
+(`acowork_core::addr::normalize_gateway_key`: host trimmed/unbracketed/lowercased; `localhost`
+and every loopback spelling collapse to `127.0.0.1`). Each Gateway has its own bucket: local,
+LAN and relay Gateways keep separate `node_id` / `node_token` / `device_seed` entries, so
+switching Gateway never overwrites another Gateway's identity. Reads stay compatible with the
+legacy flat layout (top-level `node_id`): an entry with `gateway_addr` maps to its canonical
+bucket, one without is claimed by the first requested key; every save rewrites the file as v2.
+Node reads/writes and announces from the bucket selected by `--gateway host:port`; Gateway
+local-`node_id` reads and Desktop local-node status/ownership probing (Node `GET /node/info`)
+select the bucket for the active Gateway's canonical address.
 
 ### 3.2 Every routing key uses `node_id` (the UUID)
 

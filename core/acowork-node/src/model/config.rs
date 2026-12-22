@@ -115,9 +115,12 @@ impl Default for NodeConfig {
 }
 
 impl NodeConfig {
-    /// Gateway address as `host:port` (the MQTT broker endpoint).
+    /// Gateway address as a normalized `host:port` key (the MQTT broker
+    /// endpoint). Loopback spellings (`localhost`, `::1`, `127.x.x.x`)
+    /// collapse to `127.0.0.1`, so the identity bucket follows the same
+    /// gateway regardless of how the operator spelled it.
     pub fn gateway_addr(&self) -> String {
-        format!("{}:{}", self.gateway_host, self.gateway_mqtt_port)
+        acowork_core::addr::normalize_gateway_key(&self.gateway_host, self.gateway_mqtt_port)
     }
 
     /// Gateway HTTP base URL (no trailing slash).
@@ -128,9 +131,16 @@ impl NodeConfig {
     pub fn gateway_http_base(&self) -> String {
         self.gateway_http.clone().unwrap_or_else(|| {
             format!(
-                "http://{}:{}",
-                self.gateway_host,
-                self.gateway_mqtt_port + 1
+                "http://{}",
+                acowork_core::addr::HostPort {
+                    host: self
+                        .gateway_host
+                        .trim()
+                        .trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .to_string(),
+                    port: self.gateway_mqtt_port + 1,
+                }
             )
         })
     }
@@ -194,6 +204,24 @@ mod tests {
             ..NodeConfig::default()
         };
         assert_eq!(cfg.gateway_addr(), "192.168.1.10:19875");
+    }
+
+    #[test]
+    fn gateway_addr_normalizes_loopback_and_ipv6() {
+        let localhost = NodeConfig {
+            gateway_host: "localhost".to_string(),
+            gateway_mqtt_port: 19875,
+            ..NodeConfig::default()
+        };
+        assert_eq!(localhost.gateway_addr(), "127.0.0.1:19875");
+
+        let ipv6 = NodeConfig {
+            gateway_host: "fd00::1".to_string(),
+            gateway_mqtt_port: 19875,
+            ..NodeConfig::default()
+        };
+        assert_eq!(ipv6.gateway_addr(), "[fd00::1]:19875");
+        assert_eq!(ipv6.gateway_http_base(), "http://[fd00::1]:19876");
     }
 
     /// The HTTP base is derived from the MQTT endpoint unless it was given,

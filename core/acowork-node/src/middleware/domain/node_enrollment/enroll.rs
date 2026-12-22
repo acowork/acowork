@@ -172,7 +172,7 @@ mod tests {
             node_id: "0f0e0d0c-0b0a-4009-8007-060504030201".to_string(),
             node_name: "gpu-1".to_string(),
             node_token: None,
-            gateway_addr: None,
+            gateway_addr: Some("127.0.0.1:19875".to_string()),
             enrollment: EnrollmentState::Created,
             created_at: chrono::Utc::now(),
             enrolled_at: None,
@@ -265,7 +265,9 @@ mod tests {
             Some("tok-node-0001")
         );
         // Persisted to disk.
-        let loaded = NodeIdentity::load(home).unwrap().unwrap();
+        let loaded = NodeIdentity::load_for(home, "127.0.0.1:19875")
+            .unwrap()
+            .unwrap();
         assert_eq!(loaded.node_token.as_deref(), Some("tok-node-0001"));
 
         // Idempotent: a same-token reply is a no-op (no overwrite churn).
@@ -285,7 +287,9 @@ mod tests {
             Some("tok-node-0002"),
             "status=ok reply with a new token must re-sync the identity"
         );
-        let loaded = NodeIdentity::load(home).unwrap().unwrap();
+        let loaded = NodeIdentity::load_for(home, "127.0.0.1:19875")
+            .unwrap()
+            .unwrap();
         assert_eq!(loaded.node_token.as_deref(), Some("tok-node-0002"));
     }
 

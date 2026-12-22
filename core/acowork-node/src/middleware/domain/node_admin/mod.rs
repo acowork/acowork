@@ -67,9 +67,12 @@ mod tests {
     #[tokio::test]
     async fn rename_rejects_an_invalid_target_before_connecting() {
         let tmp = tempfile::tempdir().unwrap();
-        let identity = NodeIdentity::load_or_create(tmp.path(), Some("old-name"), None).unwrap();
+        let previous = config(tmp.path());
+        let identity =
+            NodeIdentity::load_or_create(tmp.path(), Some("old-name"), &previous.gateway_addr())
+                .unwrap();
         let err = DaemonNodeAdmin
-            .rename(config(tmp.path()), &identity.node_name)
+            .rename(previous, &identity.node_name)
             .await
             .expect_err("renaming to the current name is a no-op, not a rename");
         assert!(matches!(err, NodeError::Identity(_)), "{err:?}");

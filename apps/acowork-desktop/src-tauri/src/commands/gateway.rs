@@ -98,6 +98,11 @@ pub type SharedBootInflight =
 /// orphan on the shared port. The reverse (remote/relay→local) does NOT
 /// auto-spawn; the frontend must call [`init_local_gateway`] to start a
 /// new local instance.
+///
+/// Switching to a different Gateway URL also stops this machine's local
+/// node: it is bound to the previous Gateway's identity bucket and holds
+/// the shared proxy port. The first sync after launch only records the
+/// persisted URL — it is not a switch.
 #[tauri::command]
 pub async fn set_gateway_config(
     state: tauri::State<'_, AppState>,
@@ -136,10 +141,10 @@ pub async fn set_gateway_config(
     // relay mode ever uses the child, and an orphan on the shared port
     // would shadow a user-configured remote/relay Gateway.
     //
-    // Use the pid-only stop (no sidecar name sweep): switching modes must
-    // not kill a Desktop-created ADR-087 node that may be repointing at the
-    // new remote/relay Gateway. In remote/relay mode there is no child, so
-    // this block never runs and nothing local is touched.
+    // Use the pid-only stop (no sidecar name sweep): local-node ownership is
+    // keyed by Gateway URL and handled by the URL-change block below, which
+    // runs only when the Gateway address actually changed. In remote/relay
+    // mode there is no child, so this block never runs.
     if mode != GatewayMode::Local {
         let mut proc = state.gateway_process.lock().await;
         if let Some(child) = proc.take() {
@@ -155,10 +160,56 @@ pub async fn set_gateway_config(
         }
     }
 
+    // Switching to a different Gateway: the running local node belongs to
+    // the previous Gateway's identity bucket and holds the shared proxy
+    // port, so stop it before anything can spawn a node for the new one.
+    // The first push after launch is only the persisted-config sync (Rust
+    // starts at the default URL), so it records the URL without stopping.
+    let previous_url = {
+        let mut last = state.configured_gateway_url.lock().await;
+        last.replace(base_url.clone())
+    };
+    if previous_url.as_deref().is_some_and(|previous| {
+        gateway_url_identity(previous) != gateway_url_identity(&base_url)
+    }) {
+        match terminate_local_node_pids() {
+            Ok(pids) if !pids.is_empty() => tracing::info!(
+                "[CFG] Gateway URL changed ({:?} -> {:?}): stopped local node (pids: {:?})",
+                previous_url, base_url, pids
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                "[CFG] Gateway URL changed ({:?} -> {:?}): could not stop local node: {e}",
+                previous_url, base_url
+            ),
+        }
+    }
+
     Ok(GatewayConfigOutput {
         mode: mode.as_str().to_string(),
         base_url,
     })
+}
+
+/// Address identity used to tell whether `set_gateway_config` really
+/// switched Gateways. Two spellings of the same endpoint — loopback aliases
+/// (`localhost`, `[::1]`, `127.x.x.x`), host case, an explicit default port —
+/// compare equal. Node identity buckets fold the same aliases, so treating
+/// them as a switch would kill the current bucket's healthy local node.
+fn gateway_url_identity(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    match reqwest::Url::parse(trimmed) {
+        Ok(parsed) => {
+            let host = parsed.host_str().unwrap_or_default();
+            let port = parsed.port_or_known_default().unwrap_or(0);
+            format!(
+                "{}://{}",
+                parsed.scheme().to_ascii_lowercase(),
+                acowork_core::addr::normalize_gateway_key(host, port)
+            )
+        }
+        Err(_) => trimmed.to_ascii_lowercase(),
+    }
 }
 
 /// Read back the current configuration from Rust. Used by the frontend to
@@ -323,6 +374,10 @@ async fn adopt_spawned_base_url(
             "[BOOT] spawned Gateway listens on {canonical}; re-pointing base_url from {base_url}"
         );
         state.gateway.write().await.set_base_url(canonical.clone());
+        // Keep the last-configured address in step with the re-pointed client:
+        // the frontend adopts the canonical URL, and its next config push
+        // must not read that as a Gateway switch.
+        *state.configured_gateway_url.lock().await = Some(canonical.clone());
         base_url = canonical;
     }
     base_url
@@ -951,51 +1006,240 @@ pub fn find_bundled_binary(
     ))
 }
 
-/// Read this machine's node identity (`{home}/identity.json`).
+/// This machine's node identity for one Gateway bucket.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LocalNodeIdentity {
+    /// Stable routing key of the bucket, `None` when this Gateway has no
+    /// identity yet.
+    node_id: Option<String>,
+    /// The bucket carries a Gateway-issued `node_token` (the machine has
+    /// been bound to an account at this Gateway).
+    enrolled: bool,
+    /// Gateway-issued credential of the bucket. Sent only to the loopback
+    /// node proxy (`GET /node/info`) to prove which node owns the port; never
+    /// logged or persisted anywhere else.
+    node_token: Option<String>,
+}
+
+/// Pick the identity bucket for `gateway_key` out of a parsed
+/// `identity.json`. v2 files key identities by normalized Gateway address;
+/// legacy flat files carry one identity and are accepted only when their
+/// `gateway_addr` is absent or matches `gateway_key`.
+fn identity_bucket<'a>(
+    value: &'a serde_json::Value,
+    gateway_key: &str,
+) -> Option<&'a serde_json::Value> {
+    let key = acowork_core::addr::canonical_gateway_key(
+        gateway_key,
+        acowork_core::defaults::GATEWAY_MQTT_PORT,
+    );
+    if value.get("node_id").is_none()
+        && let Some(identities) = value.get("identities").and_then(|v| v.as_object())
+    {
+        return identities.get(&key).or_else(|| {
+            identities.iter().find_map(|(raw_key, bucket)| {
+                acowork_core::addr::canonical_gateway_key(
+                    raw_key,
+                    acowork_core::defaults::GATEWAY_MQTT_PORT,
+                )
+                .eq(&key)
+                .then_some(bucket)
+            })
+        });
+    }
+    if let Some(addr) = value.get("gateway_addr").and_then(|v| v.as_str())
+        && acowork_core::addr::canonical_gateway_key(
+            addr,
+            acowork_core::defaults::GATEWAY_MQTT_PORT,
+        ) != key
+    {
+        return None;
+    }
+    Some(value)
+}
+
+/// Read this machine's node identity for `gateway_key` (the normalized
+/// `host:mqtt_port` of the active Gateway).
 ///
-/// Returns `(node_id, enrolled)`: `node_id` is the stable routing key
-/// (None when the file does not exist yet — the machine has never run a
-/// node), `enrolled` is true when the identity carries a Gateway-issued
-/// `node_token` (the machine has been bound to an account).
-fn read_local_node_identity(home: &Path) -> (Option<String>, bool) {
-    let Some(v) = std::fs::read(home.join("identity.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-    else {
-        return (None, false);
+/// A missing file means a fresh machine (`Ok(default)`); an unreadable or
+/// unparsable one is an error and must not be mistaken for absence.
+fn read_local_node_identity(
+    home: &Path,
+    gateway_key: &str,
+) -> Result<LocalNodeIdentity, String> {
+    let path = home.join("identity.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LocalNodeIdentity::default());
+        }
+        Err(e) => return Err(format!("failed to read '{}': {e}", path.display())),
     };
-    let node_id = v
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("failed to parse '{}': {e}", path.display()))?;
+    let Some(bucket) = identity_bucket(&value, gateway_key) else {
+        return Ok(LocalNodeIdentity::default());
+    };
+    let node_id = bucket
         .get("node_id")
         .and_then(|t| t.as_str())
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    let enrolled = v
+    let node_token = bucket
         .get("node_token")
         .and_then(|t| t.as_str())
-        .is_some_and(|s| !s.is_empty());
-    (node_id, enrolled)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    Ok(LocalNodeIdentity {
+        enrolled: node_token.is_some(),
+        node_token,
+        node_id,
+    })
 }
 
-/// Is a local node on THIS machine already running?
+/// Normalized Gateway key for `base_url` when the MQTT port is known.
+fn gateway_key_from_base_url(base_url: &str, mqtt_port: u16) -> Result<String, String> {
+    let parsed = reqwest::Url::parse(base_url)
+        .map_err(|e| format!("bad gateway base_url {base_url}: {e}"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "gateway base_url has no host".to_string())?;
+    Ok(acowork_core::addr::normalize_gateway_key(host, mqtt_port))
+}
+
+/// Normalized Gateway key (`host:mqtt_port`) of the active configuration.
 ///
-/// Fast path: a running node answers `/health` on the local proxy port.
-/// Fallback (fixes the old `ponytail` gap): a node whose proxy failed to
-/// bind (port taken by another process) is invisible to the probe but is
-/// still registered online with the Gateway — reconcile the local
-/// `identity.json` node_id against `GET /api/nodes` before declaring it
-/// dead, so we never spawn a second process fighting over the same
-/// identity (two processes re-registering the same node_id kick each
-/// other off MQTT).
+/// The port comes from the Gateway's own `/api/status` so the key matches
+/// the bucket the Node writes for `--gateway host:port` (relay Gateways and
+/// custom installs do not necessarily use `19875`).
+async fn current_gateway_key(
+    client: &crate::gateway_client::GatewayClient,
+    base_url: &str,
+) -> Result<String, String> {
+    let status = client
+        .system_status()
+        .await
+        .map_err(|e| format!("GET /api/status failed: {e}"))?;
+    gateway_key_from_base_url(base_url, status.mqtt_port)
+}
+
+/// What is listening on this machine's Node proxy port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalNodeProbe {
+    /// A node for the current Gateway bucket owns the port.
+    Current,
+    /// The listener positively belongs to another identity or Gateway.
+    Foreign,
+    /// Something may occupy the port, but the probe could not prove who owns
+    /// it (a pre-`/node/info` node binary, an unenrolled node while our own
+    /// bucket is still pending enrollment, a malformed reply). Never a
+    /// reason to kill a process.
+    Unknown,
+    /// Nothing answers on the port.
+    Absent,
+}
+
+/// Decide what a `GET /node/info` exchange says about the port owner.
+fn classify_node_info(
+    status: reqwest::StatusCode,
+    identity: &LocalNodeIdentity,
+    gateway_key: &str,
+    body: Option<&serde_json::Value>,
+) -> LocalNodeProbe {
+    if status == reqwest::StatusCode::FORBIDDEN {
+        // 403 while we presented our own token: the listener rejected a
+        // credential this bucket holds, so it belongs to another identity.
+        // Without a token only a machine with no bucket at all can blame
+        // the listener; an existing but not-yet-enrolled bucket may be our
+        // own node mid-enrollment and must not be killed.
+        return if identity.node_token.is_some() || identity.node_id.is_none() {
+            LocalNodeProbe::Foreign
+        } else {
+            LocalNodeProbe::Unknown
+        };
+    }
+    if !status.is_success() {
+        // 404 from a pre-`/node/info` node binary, or any other non-2xx: not
+        // proof of a foreign identity.
+        return LocalNodeProbe::Unknown;
+    }
+    let Some(body) = body else {
+        return LocalNodeProbe::Unknown;
+    };
+    let same_node = identity.node_id.is_some()
+        && body.get("node_id").and_then(|v| v.as_str()) == identity.node_id.as_deref();
+    let same_gateway = body
+        .get("gateway_addr")
+        .and_then(|v| v.as_str())
+        .is_none_or(|addr| {
+            acowork_core::addr::canonical_gateway_key(
+                addr,
+                acowork_core::defaults::GATEWAY_MQTT_PORT,
+            ) == gateway_key
+        });
+    if same_node && same_gateway {
+        LocalNodeProbe::Current
+    } else {
+        LocalNodeProbe::Foreign
+    }
+}
+
+/// Ask the local Node proxy who it is: `GET /node/info` with the bucket's
+/// `node_token`. The node compares the token and reports its live identity,
+/// so a node bound to a DIFFERENT Gateway answers `403` (→ `Foreign`)
+/// instead of being mistaken for this bucket's node.
+async fn probe_local_node_proxy(
+    gateway_key: &str,
+    identity: &LocalNodeIdentity,
+) -> LocalNodeProbe {
+    let probe_url = format!(
+        "http://127.0.0.1:{}/node/info",
+        acowork_core::node::NODE_PROXY_PORT
+    );
+    let Ok(probe) = reqwest::Client::builder()
+        .timeout(Duration::from_millis(500))
+        .build()
+    else {
+        return LocalNodeProbe::Absent;
+    };
+    let mut request = probe.get(&probe_url);
+    if let Some(token) = identity.node_token.as_deref() {
+        request = request.header("X-ACowork-Node-Token", token);
+    }
+    let resp = match request.send().await {
+        Ok(resp) => resp,
+        Err(_) => return LocalNodeProbe::Absent,
+    };
+    let status = resp.status();
+    let body = if status.is_success() {
+        resp.json::<serde_json::Value>().await.ok()
+    } else {
+        None
+    };
+    classify_node_info(status, identity, gateway_key, body.as_ref())
+}
+
+/// Is a local node for THIS Gateway bucket already running?
+///
+/// Fast path: the process on the loopback proxy port identifies itself via
+/// `GET /node/info` against the bucket's `node_token`; only a matching
+/// `node_id` (and bucket) counts — a node serving another Gateway is not
+/// this bucket's node. Fallback (fixes the old `ponytail` gap): a node whose
+/// proxy failed to bind (port taken by another process) is invisible to the
+/// probe but is still registered online with the Gateway — reconcile the
+/// bucket's `node_id` against `GET /api/nodes` before declaring it dead, so
+/// we never spawn a second process fighting over the same identity (two
+/// processes re-registering the same node_id kick each other off MQTT).
 async fn local_node_running(
     client: &crate::gateway_client::GatewayClient,
     base_url: &str,
-    local_node_id: Option<&str>,
+    gateway_key: &str,
+    identity: &LocalNodeIdentity,
 ) -> bool {
-    let local_node_probe = format!("http://127.0.0.1:{}", acowork_core::node::NODE_PROXY_PORT);
-    if is_gateway_reachable(&local_node_probe).await {
+    if probe_local_node_proxy(gateway_key, identity).await == LocalNodeProbe::Current {
         return true;
     }
-    let Some(id) = local_node_id else {
+    let Some(id) = identity.node_id.as_deref() else {
         return false;
     };
     let url = format!("{}/api/nodes", base_url.trim_end_matches('/'));
@@ -1109,6 +1353,10 @@ pub async fn build_remote_node_command(
 /// is already enrolled (`identity.json` carries a `node_token`) skips the
 /// token step; the spawn just reconnects.
 ///
+/// Identity is bucketed per Gateway: `enrolled` / `node_id` come from the
+/// bucket of the *current* Gateway only, so a token issued by another
+/// Gateway never suppresses enrollment here.
+///
 /// `silent` marks the Desktop's auto-start path (remote mode, resume an
 /// existing enrollment after launch). A silent call on a NOT-yet-enrolled
 /// machine returns `skipped_not_enrolled` instead of minting a token:
@@ -1123,10 +1371,33 @@ pub async fn create_local_node(
 ) -> Result<serde_json::Value, String> {
     let node_bin = find_bundled_binary(&app_handle, "acowork-node")?;
     let home = acowork_core::node::default_node_home();
-    let (local_node_id, enrolled) = read_local_node_identity(&home);
 
     let client = state.gateway.read().await;
     let base_url = client.base_url().to_string();
+
+    let parsed = reqwest::Url::parse(&base_url)
+        .map_err(|e| format!("bad gateway base_url {base_url}: {e}"))?;
+    let mqtt_host = parsed
+        .host_str()
+        .ok_or_else(|| "gateway base_url has no host".to_string())?
+        .to_string();
+    // ADR-134: a remote / relay Gateway cannot be dialled on :19875 directly
+    // (the relay only publishes HTTPS 443), so the node rides the outbound
+    // `/node-tunnel` WSS reverse tunnel instead of raw MQTT to the Gateway.
+    let tunnel_url = tunnel_url_for(&parsed);
+    let status = client
+        .system_status()
+        .await
+        .map_err(|e| format!("GET /api/status failed: {e}"))?;
+    // Identity is keyed per Gateway: only the bucket of the Gateway the node
+    // is about to dial may decide enrollment / dedup.
+    let gateway_key = acowork_core::addr::normalize_gateway_key(&mqtt_host, status.mqtt_port);
+    // An unreadable identity is an error, not a fresh machine: treating it
+    // as absent would fall through to spawning and could kill the healthy
+    // node that owns the bucket.
+    let identity = read_local_node_identity(&home, &gateway_key)
+        .map_err(|e| format!("cannot read node identity for {gateway_key}: {e}"))?;
+    let enrolled = identity.enrolled;
 
     // Dedup: never spawn a second node for the same identity.
     //
@@ -1140,14 +1411,14 @@ pub async fn create_local_node(
     // already known, give the protocol view a short convergence window
     // before deciding. A truly absent node still starts without delay —
     // a fresh machine has no `identity.json`, hence no window.
-    let dedup_window = if local_node_id.is_some() {
+    let dedup_window = if identity.node_id.is_some() {
         LOCAL_NODE_DEDUP_WINDOW
     } else {
         std::time::Duration::ZERO
     };
     let deadline = std::time::Instant::now() + dedup_window;
     loop {
-        if local_node_running(&client, &base_url, local_node_id.as_deref()).await {
+        if local_node_running(&client, &base_url, &gateway_key, &identity).await {
             tracing::info!(
                 "ADR-087: create_local_node — a local node is already running, skipping spawn"
             );
@@ -1164,20 +1435,23 @@ pub async fn create_local_node(
         return Ok(serde_json::json!({ "skipped_not_enrolled": true }));
     }
 
-    let parsed = reqwest::Url::parse(&base_url)
-        .map_err(|e| format!("bad gateway base_url {base_url}: {e}"))?;
-    let mqtt_host = parsed
-        .host_str()
-        .ok_or_else(|| "gateway base_url has no host".to_string())?
-        .to_string();
-    // ADR-134: a remote / relay Gateway cannot be dialled on :19875 directly
-    // (the relay only publishes HTTPS 443), so the node rides the outbound
-    // `/node-tunnel` WSS reverse tunnel instead of raw MQTT to the Gateway.
-    let tunnel_url = tunnel_url_for(&parsed);
-    let status = client
-        .system_status()
-        .await
-        .map_err(|e| format!("GET /api/status failed: {e}"))?;
+    // A local node serving a DIFFERENT Gateway may still own the shared
+    // proxy port; stop it before spawning this bucket's node.
+    if probe_local_node_proxy(&gateway_key, &identity).await == LocalNodeProbe::Foreign {
+        match terminate_local_node_pids() {
+            Ok(pids) if !pids.is_empty() => tracing::info!(
+                pids = ?pids,
+                gateway_key = %gateway_key,
+                "ADR-087: stopped a local node that belongs to another Gateway"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                gateway_key = %gateway_key,
+                error = %e,
+                "ADR-087: could not stop the other-Gateway local node before spawning"
+            ),
+        }
+    }
 
     let token = if enrolled {
         None
@@ -1266,26 +1540,53 @@ fn is_loopback_host(host: &str) -> bool {
 /// ADR-087 follow-up: read-only local-node state for the Desktop launch
 /// prompt (`LocalNodeLaunchPrompt`) and the session bootstrap.
 ///
-/// `enrolled` — this machine has an identity bound to an account
-/// (`identity.json` carries a `node_token`). `running` — a node process
-/// for this machine's identity is alive (proxy `/health` or Gateway
-/// node-list reconciliation). `node_id` — this machine's routing key, the
-/// id the session bootstrap claims (ADR-087 D7). Deliberately does NOT
-/// touch the bundled binary: the banner needs the state before any spawn
-/// decision.
+/// Every field describes THIS machine's identity bucket for the *current*
+/// Gateway (identity.json is keyed by Gateway address). `enrolled` — the
+/// bucket carries a Gateway-issued `node_token` (bound to an account).
+/// `running` — a node for this bucket is alive (proxy `/node/info` or
+/// Gateway node-list reconciliation). `node_id` — this bucket's routing
+/// key, the id the session bootstrap claims (ADR-087 D7). Deliberately
+/// does NOT touch the bundled binary: the banner needs the state before
+/// any spawn decision.
 #[tauri::command]
 pub async fn local_node_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
     let home = acowork_core::node::default_node_home();
-    let (local_node_id, enrolled) = read_local_node_identity(&home);
     let client = state.gateway.read().await;
     let base_url = client.base_url().to_string();
-    let running = local_node_running(&client, &base_url, local_node_id.as_deref()).await;
+    // `/api/status` is advisory here: when the Gateway is briefly unreachable
+    // the default MQTT port still resolves the local/LAN bucket, so callers
+    // (session claim, node self-update) keep seeing the persisted identity
+    // instead of a transient failure reading as "fresh machine".
+    let gateway_key = match current_gateway_key(&client, &base_url).await {
+        Ok(key) => Some(key),
+        Err(e) => {
+            tracing::debug!(
+                "local_node_status: /api/status unavailable ({e}); using default MQTT port"
+            );
+            gateway_key_from_base_url(&base_url, defaults::GATEWAY_MQTT_PORT).ok()
+        }
+    };
+    let (identity, running) = match gateway_key {
+        Some(gateway_key) => {
+            let identity = read_local_node_identity(&home, &gateway_key).unwrap_or_else(|e| {
+                tracing::debug!("local_node_status: {e}");
+                LocalNodeIdentity::default()
+            });
+            let running = local_node_running(&client, &base_url, &gateway_key, &identity).await;
+            (identity, running)
+        }
+        None => (LocalNodeIdentity::default(), false),
+    };
     // `node_id` is what the session bootstrap claims (ADR-087 D7): the
     // Gateway spawns this node before anyone signs in, so it enrolls
     // ownerless and stays admin-only until an account takes it.
-    Ok(serde_json::json!({ "enrolled": enrolled, "running": running, "node_id": local_node_id }))
+    Ok(serde_json::json!({
+        "enrolled": identity.enrolled,
+        "running": running,
+        "node_id": identity.node_id
+    }))
 }
 
 /// One-shot health probe used inside `spawn_gateway` to detect a Gateway
@@ -1330,6 +1631,12 @@ pub fn inspect_local_node_process() -> Result<Vec<u32>, String> {
 /// immediately before termination so a changed port owner is not killed.
 #[tauri::command]
 pub fn stop_local_node_process() -> Result<Vec<u32>, String> {
+    terminate_local_node_pids()
+}
+
+/// Kill the verified `acowork-node` PIDs listening on the Node proxy port.
+/// Returns the killed PIDs; never touches another executable's process.
+fn terminate_local_node_pids() -> Result<Vec<u32>, String> {
     let pids = inspect_local_node_process()?;
     for pid in &pids {
         #[cfg(target_os = "windows")]
@@ -1624,8 +1931,13 @@ pub async fn debug_mqtt_start(
 
 #[cfg(test)]
 mod local_node_identity_tests {
-    use super::{parse_netstat_listeners, read_local_node_identity};
+    use super::{
+        classify_node_info, gateway_url_identity, parse_netstat_listeners,
+        read_local_node_identity, LocalNodeIdentity, LocalNodeProbe,
+    };
     use std::path::PathBuf;
+
+    const KEY: &str = "127.0.0.1:19875";
 
     /// Create an isolated temp dir for one case; the dir name doubles as
     /// the uniqueness guard (no tempfile dev-dependency in this crate).
@@ -1649,19 +1961,21 @@ mod local_node_identity_tests {
     #[test]
     fn missing_identity_is_unenrolled_without_id() {
         let dir = scratch_dir("missing");
-        let (node_id, enrolled) = read_local_node_identity(&dir);
-        assert_eq!(node_id, None);
-        assert!(!enrolled);
+        assert_eq!(
+            read_local_node_identity(&dir, KEY).unwrap(),
+            LocalNodeIdentity::default()
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn unparsable_identity_degrades_to_missing() {
+    fn unparsable_identity_is_an_error_not_absence() {
         let dir = scratch_dir("garbage");
         std::fs::write(dir.join("identity.json"), b"not json").unwrap();
-        let (node_id, enrolled) = read_local_node_identity(&dir);
-        assert_eq!(node_id, None);
-        assert!(!enrolled);
+        assert!(
+            read_local_node_identity(&dir, KEY).is_err(),
+            "an unreadable identity must not read as a fresh machine"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1673,9 +1987,10 @@ mod local_node_identity_tests {
             br#"{"node_id":"abc-123","node_name":"box","created_at":"2026-01-01T00:00:00Z","enrollment":"created"}"#,
         )
         .unwrap();
-        let (node_id, enrolled) = read_local_node_identity(&dir);
-        assert_eq!(node_id.as_deref(), Some("abc-123"));
-        assert!(!enrolled);
+        let identity = read_local_node_identity(&dir, KEY).unwrap();
+        assert_eq!(identity.node_id.as_deref(), Some("abc-123"));
+        assert!(!identity.enrolled);
+        assert_eq!(identity.node_token, None);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1687,9 +2002,10 @@ mod local_node_identity_tests {
             br#"{"node_id":"abc-123","node_name":"box","node_token":"tok","created_at":"2026-01-01T00:00:00Z","enrollment":"enrolled"}"#,
         )
         .unwrap();
-        let (node_id, enrolled) = read_local_node_identity(&dir);
-        assert_eq!(node_id.as_deref(), Some("abc-123"));
-        assert!(enrolled);
+        let identity = read_local_node_identity(&dir, KEY).unwrap();
+        assert_eq!(identity.node_id.as_deref(), Some("abc-123"));
+        assert!(identity.enrolled);
+        assert_eq!(identity.node_token.as_deref(), Some("tok"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1701,9 +2017,184 @@ mod local_node_identity_tests {
             br#"{"node_id":"abc-123","node_name":"box","node_token":"","created_at":"2026-01-01T00:00:00Z"}"#,
         )
         .unwrap();
-        let (_, enrolled) = read_local_node_identity(&dir);
-        assert!(!enrolled);
+        let identity = read_local_node_identity(&dir, KEY).unwrap();
+        assert!(!identity.enrolled);
+        assert_eq!(identity.node_token, None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn v2_identity_buckets_are_selected_by_gateway_key() {
+        let dir = scratch_dir("v2buckets");
+        std::fs::write(
+            dir.join("identity.json"),
+            br#"{
+                "version": 2,
+                "identities": {
+                    "127.0.0.1:19875": {
+                        "node_id": "local-id", "node_name": "box", "node_token": "local-tok",
+                        "gateway_addr": "127.0.0.1:19875"
+                    },
+                    "relay.example.com:19875": {
+                        "node_id": "relay-id", "node_name": "box",
+                        "gateway_addr": "relay.example.com:19875"
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let local = read_local_node_identity(&dir, "127.0.0.1:19875").unwrap();
+        assert_eq!(local.node_id.as_deref(), Some("local-id"));
+        assert_eq!(local.node_token.as_deref(), Some("local-tok"));
+        assert!(local.enrolled);
+
+        let relay = read_local_node_identity(&dir, "relay.example.com:19875").unwrap();
+        assert_eq!(relay.node_id.as_deref(), Some("relay-id"));
+        assert!(!relay.enrolled);
+        assert_eq!(relay.node_token, None);
+
+        // A Gateway with no bucket yet reads as a fresh machine.
+        assert_eq!(
+            read_local_node_identity(&dir, "10.0.0.9:19875").unwrap(),
+            LocalNodeIdentity::default()
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn v2_bucket_keys_match_after_canonicalization() {
+        let dir = scratch_dir("v2canon");
+        std::fs::write(
+            dir.join("identity.json"),
+            br#"{"version":2,"identities":{"LocalHost:19875":{"node_id":"canon-id","node_name":"box","gateway_addr":"localhost:19875"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_local_node_identity(&dir, KEY).unwrap().node_id.as_deref(),
+            Some("canon-id")
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn legacy_flat_identity_belongs_to_its_gateway_only() {
+        let dir = scratch_dir("legacygw");
+        std::fs::write(
+            dir.join("identity.json"),
+            br#"{"node_id":"relay-id","node_token":"relay-tok","gateway_addr":"relay.example.com:19875"}"#,
+        )
+        .unwrap();
+        // The flat file names a different Gateway → not this bucket.
+        assert_eq!(
+            read_local_node_identity(&dir, KEY).unwrap(),
+            LocalNodeIdentity::default()
+        );
+        let relay = read_local_node_identity(&dir, "relay.example.com:19875").unwrap();
+        assert_eq!(relay.node_id.as_deref(), Some("relay-id"));
+        assert!(relay.enrolled);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn gateway_url_identity_folds_loopback_and_case_spellings() {
+        assert_eq!(
+            gateway_url_identity("http://localhost:19876"),
+            gateway_url_identity("http://127.0.0.1:19876")
+        );
+        assert_eq!(
+            gateway_url_identity("http://[::1]:19876/"),
+            gateway_url_identity("http://127.0.0.1:19876")
+        );
+        assert_eq!(
+            gateway_url_identity("https://GW.Example.COM"),
+            gateway_url_identity("https://gw.example.com:443")
+        );
+        assert_ne!(
+            gateway_url_identity("http://127.0.0.1:19876"),
+            gateway_url_identity("http://192.168.1.5:19876")
+        );
+        assert_ne!(
+            gateway_url_identity("http://127.0.0.1:19876"),
+            gateway_url_identity("http://127.0.0.1:19976")
+        );
+    }
+
+    fn enrolled_identity() -> LocalNodeIdentity {
+        LocalNodeIdentity {
+            node_id: Some("abc-123".to_string()),
+            enrolled: true,
+            node_token: Some("tok".to_string()),
+        }
+    }
+
+    #[test]
+    fn probe_classification_is_conservative_when_identity_is_unproven() {
+        use reqwest::StatusCode;
+        let enrolled = enrolled_identity();
+        let pending = LocalNodeIdentity {
+            node_id: Some("abc-123".to_string()),
+            enrolled: false,
+            node_token: None,
+        };
+        let empty = LocalNodeIdentity::default();
+        // Rejected credential → another identity owns the port.
+        assert_eq!(
+            classify_node_info(StatusCode::FORBIDDEN, &enrolled, KEY, None),
+            LocalNodeProbe::Foreign
+        );
+        // Anonymous probe while our own bucket may be mid-enrollment → unknown.
+        assert_eq!(
+            classify_node_info(StatusCode::FORBIDDEN, &pending, KEY, None),
+            LocalNodeProbe::Unknown
+        );
+        // No bucket at all → whatever listens on the port is foreign.
+        assert_eq!(
+            classify_node_info(StatusCode::FORBIDDEN, &empty, KEY, None),
+            LocalNodeProbe::Foreign
+        );
+        // A pre-/node/info node binary answers 404; never kill on that.
+        assert_eq!(
+            classify_node_info(StatusCode::NOT_FOUND, &enrolled, KEY, None),
+            LocalNodeProbe::Unknown
+        );
+        // 200 without a readable body is not proof of anything.
+        assert_eq!(
+            classify_node_info(StatusCode::OK, &enrolled, KEY, None),
+            LocalNodeProbe::Unknown
+        );
+    }
+
+    #[test]
+    fn probe_classification_matches_live_identity_and_gateway() {
+        use reqwest::StatusCode;
+        let enrolled = enrolled_identity();
+        let matching = serde_json::json!({
+            "node_id": "abc-123",
+            "node_name": "box",
+            "gateway_addr": "127.0.0.1:19875"
+        });
+        assert_eq!(
+            classify_node_info(StatusCode::OK, &enrolled, KEY, Some(&matching)),
+            LocalNodeProbe::Current
+        );
+        let other_gateway = serde_json::json!({
+            "node_id": "abc-123",
+            "node_name": "box",
+            "gateway_addr": "relay.example.com:19875"
+        });
+        assert_eq!(
+            classify_node_info(StatusCode::OK, &enrolled, KEY, Some(&other_gateway)),
+            LocalNodeProbe::Foreign
+        );
+        let other_node = serde_json::json!({
+            "node_id": "other-id",
+            "node_name": "box",
+            "gateway_addr": "127.0.0.1:19875"
+        });
+        assert_eq!(
+            classify_node_info(StatusCode::OK, &enrolled, KEY, Some(&other_node)),
+            LocalNodeProbe::Foreign
+        );
     }
 }
 

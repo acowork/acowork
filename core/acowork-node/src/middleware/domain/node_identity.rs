@@ -108,7 +108,7 @@ mod tests {
             node_id: "0f0e0d0c-0b0a-4009-8007-060504030201".to_string(),
             node_name: "node-1".to_string(),
             node_token: Some("test-token".to_string()),
-            gateway_addr: None,
+            gateway_addr: Some("127.0.0.1:19875".to_string()),
             enrollment: EnrollmentState::Enrolled,
             created_at: chrono::Utc::now(),
             enrolled_at: None,
@@ -138,7 +138,9 @@ mod tests {
         assert_eq!(outcome, RenameOutcome { node_name: "gpu-2".into(), changed: true });
         assert_eq!(identity.read().await.node_name, "gpu-2");
 
-        let disk = NodeIdentity::load(tmp.path()).unwrap().unwrap();
+        let disk = NodeIdentity::load_for(tmp.path(), "127.0.0.1:19875")
+            .unwrap()
+            .unwrap();
         assert_eq!(disk.node_name, "gpu-2");
         assert_eq!(disk.node_id, identity.read().await.node_id);
     }

@@ -221,10 +221,14 @@ async fn node_binary_speaks_the_control_plane_contract() {
     // ADR-075 D1: the node_id is a UUID v4 minted at first start —
     // read it back from identity.json (the `--name` value is now the
     // display-only node_name).
-    let node_id =
-        wait_for_identity_node_id(&node_home.join("identity.json"), Duration::from_secs(10))
-            .await
-            .expect("node_id persisted to identity.json");
+    let gateway_addr = format!("127.0.0.1:{TEST_PORT}");
+    let node_id = wait_for_identity_node_id(
+        &node_home.join("identity.json"),
+        &gateway_addr,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("node_id persisted to identity.json");
     assert_ne!(node_id, NODE_ID, "node_id is a UUID, not the --name slug");
 
     // 1) status = online (retained).
@@ -336,14 +340,57 @@ fn decode_enroll(bytes: &[u8]) -> NodeEnroll {
     }
 }
 
+/// Select the identity bucket for `gateway_addr` out of the parsed
+/// `identity.json` value. v2 files key identities by normalized Gateway
+/// address (one bucket per Gateway); legacy flat files carry a single
+/// identity, accepted only when its `gateway_addr` is absent or matches.
+fn identity_bucket<'a>(
+    json: &'a serde_json::Value,
+    gateway_addr: &str,
+) -> Option<&'a serde_json::Value> {
+    let key = acowork_core::addr::canonical_gateway_key(
+        gateway_addr,
+        acowork_core::defaults::GATEWAY_MQTT_PORT,
+    );
+    if json.get("node_id").is_none()
+        && let Some(identities) = json.get("identities").and_then(|v| v.as_object())
+    {
+        return identities.get(&key).or_else(|| {
+            identities.iter().find_map(|(raw_key, bucket)| {
+                (acowork_core::addr::canonical_gateway_key(
+                    raw_key,
+                    acowork_core::defaults::GATEWAY_MQTT_PORT,
+                ) == key)
+                    .then_some(bucket)
+            })
+        });
+    }
+    if let Some(addr) = json.get("gateway_addr").and_then(|v| v.as_str())
+        && acowork_core::addr::canonical_gateway_key(
+            addr,
+            acowork_core::defaults::GATEWAY_MQTT_PORT,
+        ) != key
+    {
+        return None;
+    }
+    Some(json)
+}
+
 /// Poll `identity.json` until the Gateway-issued `node_token` appears
-/// (written by the node's enroll_result handler).
-async fn wait_for_identity_token(path: &std::path::Path, timeout: Duration) -> Option<String> {
+/// for `gateway_addr`'s bucket (written by the node's enroll_result
+/// handler).
+async fn wait_for_identity_token(
+    path: &std::path::Path,
+    gateway_addr: &str,
+    timeout: Duration,
+) -> Option<String> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(content) = std::fs::read_to_string(path)
             && let Ok(json) = serde_json::from_str::<serde_json::Value>(&content)
-            && let Some(token) = json.get("node_token").and_then(|v| v.as_str())
+            && let Some(token) = identity_bucket(&json, gateway_addr)
+                .and_then(|bucket| bucket.get("node_token"))
+                .and_then(|v| v.as_str())
         {
             return Some(token.to_string());
         }
@@ -352,15 +399,22 @@ async fn wait_for_identity_token(path: &std::path::Path, timeout: Duration) -> O
     None
 }
 
-/// Poll `identity.json` until the `node_id` appears (written on first
-/// start — ADR-075 D1: node_id is a UUID v4, NOT derivable from
-/// `--name`, so tests must read it back to build the node topics).
-async fn wait_for_identity_node_id(path: &std::path::Path, timeout: Duration) -> Option<String> {
+/// Poll `identity.json` until the `node_id` appears for `gateway_addr`'s
+/// bucket (written on first start — ADR-075 D1: node_id is a UUID v4,
+/// NOT derivable from `--name`, so tests must read it back to build the
+/// node topics).
+async fn wait_for_identity_node_id(
+    path: &std::path::Path,
+    gateway_addr: &str,
+    timeout: Duration,
+) -> Option<String> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(content) = std::fs::read_to_string(path)
             && let Ok(json) = serde_json::from_str::<serde_json::Value>(&content)
-            && let Some(id) = json.get("node_id").and_then(|v| v.as_str())
+            && let Some(id) = identity_bucket(&json, gateway_addr)
+                .and_then(|bucket| bucket.get("node_id"))
+                .and_then(|v| v.as_str())
         {
             return Some(id.to_string());
         }
@@ -465,9 +519,14 @@ async fn node_enrolls_and_reconnects_with_node_token_under_auth() {
     // read it back from identity.json and key the whole handshake on it
     // (the --name value is the display-only node_name).
     let identity_path = node_home.join("identity.json");
-    let node_id = wait_for_identity_node_id(&identity_path, Duration::from_secs(10))
-        .await
-        .expect("node_id persisted to identity.json");
+    let gateway_addr = format!("127.0.0.1:{AUTH_TEST_PORT}");
+    let node_id = wait_for_identity_node_id(
+        &identity_path,
+        &gateway_addr,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("node_id persisted to identity.json");
     assert_ne!(
         node_id, AUTH_NODE_ID,
         "node_id is a UUID, not the --name slug"
@@ -516,7 +575,7 @@ async fn node_enrolls_and_reconnects_with_node_token_under_auth() {
         .await
         .expect("publish enroll_result");
     // ── 3) Node persists the token and reconnects with it ──────────────
-    let persisted = wait_for_identity_token(&identity_path, Duration::from_secs(10))
+    let persisted = wait_for_identity_token(&identity_path, &gateway_addr, Duration::from_secs(10))
         .await
         .expect("node_token persisted to identity.json");
     assert_eq!(
@@ -771,10 +830,14 @@ async fn node_control_rejects_invalid_instance_id_before_spawn() {
 
     // ADR-075 D1: resolve the UUID node_id from identity.json (the
     // `--name` value is the display-only node_name).
-    let node_id =
-        wait_for_identity_node_id(&node_home.join("identity.json"), Duration::from_secs(10))
-            .await
-            .expect("node_id persisted to identity.json");
+    let gateway_addr = format!("127.0.0.1:{GATE_TEST_PORT}");
+    let node_id = wait_for_identity_node_id(
+        &node_home.join("identity.json"),
+        &gateway_addr,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("node_id persisted to identity.json");
 
     // Hard timeout around the whole body so a hang cannot leak the
     // node past the test harness. Drop guard still fires on unwind.
@@ -1012,9 +1075,14 @@ async fn node_rename_updates_display_name_without_touching_uuid() {
 
     // ADR-075 D1: node_id is a UUID, read back from identity.json.
     let identity_path = node_home.join("identity.json");
-    let node_id = wait_for_identity_node_id(&identity_path, Duration::from_secs(10))
-        .await
-        .expect("node_id persisted to identity.json");
+    let gateway_addr = format!("127.0.0.1:{RENAME_TEST_PORT}");
+    let node_id = wait_for_identity_node_id(
+        &identity_path,
+        &gateway_addr,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("node_id persisted to identity.json");
     assert_ne!(
         node_id, RENAME_NODE_ID,
         "node_id is a UUID, not the --name slug"
@@ -1061,13 +1129,14 @@ async fn node_rename_updates_display_name_without_touching_uuid() {
     // identity.json: node_id UNCHANGED, node_name updated (ADR-075 D4).
     let identity = std::fs::read_to_string(&identity_path).expect("identity re-read");
     let identity: serde_json::Value = serde_json::from_str(&identity).expect("identity parses");
+    let bucket = identity_bucket(&identity, &gateway_addr).expect("bucket for test gateway");
     assert_eq!(
-        identity["node_id"].as_str().unwrap(),
+        bucket["node_id"].as_str().unwrap(),
         node_id,
         "rename must NOT change node_id (the UUID routing key)"
     );
     assert_eq!(
-        identity["node_name"].as_str().unwrap(),
+        bucket["node_name"].as_str().unwrap(),
         new_name,
         "rename must update node_name"
     );
@@ -1159,9 +1228,14 @@ async fn spawn_marker_does_not_change_node_protocol_behaviour() {
     let mut collector = Collector::connect(SPAWN_MARKER_TEST_PORT, "test:spawn-marker-e2e", None);
 
     let identity_path = node_home.join("identity.json");
-    let node_id = wait_for_identity_node_id(&identity_path, Duration::from_secs(10))
-        .await
-        .expect("node_id persisted to identity.json");
+    let gateway_addr = format!("127.0.0.1:{SPAWN_MARKER_TEST_PORT}");
+    let node_id = wait_for_identity_node_id(
+        &identity_path,
+        &gateway_addr,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("node_id persisted to identity.json");
 
     // The marker is consumed by the CLI — it is a process-table hint for
     // the launcher, never persisted node state.
@@ -1171,7 +1245,8 @@ async fn spawn_marker_does_not_change_node_protocol_behaviour() {
         "identity.json must not record its launcher: {raw_identity}"
     );
     let identity: serde_json::Value = serde_json::from_str(&raw_identity).expect("identity parses");
-    assert_eq!(identity["node_id"].as_str(), Some(node_id.as_str()));
+    let bucket = identity_bucket(&identity, &gateway_addr).expect("bucket for test gateway");
+    assert_eq!(bucket["node_id"].as_str(), Some(node_id.as_str()));
 
     let status = collector
         .wait_for_topic(&format!("/nodes/{node_id}/status"), Duration::from_secs(10))

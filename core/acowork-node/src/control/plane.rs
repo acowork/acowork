@@ -45,7 +45,7 @@ impl NodeControlPlane {
         let mut identity = NodeIdentity::load_or_create(
             &config.home,
             config.name.as_deref(),
-            Some(&gateway_addr),
+            &gateway_addr,
         )?;
         // ADR-134: mint/persist the tunnel device key before dialling.
         if identity.ensure_device_seed() {

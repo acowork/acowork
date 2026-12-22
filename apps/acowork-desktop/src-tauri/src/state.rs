@@ -138,6 +138,12 @@ pub struct AppState {
     pub upload_cancels: Arc<crate::upload_cancel::UploadCancels>,
     /// Active deployment mode. Set by `set_gateway_config` (called from frontend).
     pub gateway_mode: Arc<tokio::sync::RwLock<GatewayMode>>,
+    /// Gateway base URL most recently applied through `set_gateway_config`,
+    /// or `None` before the frontend's first sync. Rust starts at the default
+    /// local URL, so only a change away from a previously applied URL counts
+    /// as a user switch (and may stop the local node); the first push only
+    /// records the persisted configuration.
+    pub configured_gateway_url: Arc<tokio::sync::Mutex<Option<String>>>,
     /// Handle to the locally spawned Gateway process (None in remote mode,
     /// when the configured Gateway is foreign/adopted, or before
     /// `init_local_gateway` is called). `Some(child)` ⇔ Gateway is
@@ -219,6 +225,7 @@ impl AppState {
             gateway_auth,
             upload_cancels,
             gateway_mode: Arc::new(tokio::sync::RwLock::new(GatewayMode::Local)),
+            configured_gateway_url: Arc::new(tokio::sync::Mutex::new(None)),
             gateway_process: Arc::new(Mutex::new(None)),
             gateway_keep_running_on_exit: Arc::new(AtomicBool::new(false)),
             gateway_boot_inflight: Arc::new(tokio::sync::Mutex::new(None)),

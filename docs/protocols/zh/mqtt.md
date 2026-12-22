@@ -437,7 +437,7 @@ acowork/nodes/{node_id}/
 
 **Enrollment 语义（Phase 5a）**：
 
-- 首次启动（identity.json 缺失）时 Node 在 bootstrap 里 PUBLISH `enroll`；Gateway 校验 enrollment token（开启鉴权时）→ 按 node_id（UUID）查 `node_tokens.json`：未注册 → 签发新 node_token；已注册 → 复用既有 token（UUID 全局唯一，无重名冲突检测）→ 持久化到 `{data_dir}/node_tokens.json` → 回执 `enroll_result`；Node 将 node_token 持久化进 identity.json。
+- 首次启动（identity.json 缺失）时 Node 在 bootstrap 里 PUBLISH `enroll`；Gateway 校验 enrollment token（开启鉴权时）→ 按 node_id（UUID）查 `node_tokens.json`：未注册 → 签发新 node_token；已注册 → 复用既有 token（UUID 全局唯一，无重名冲突检测）→ 持久化到 `{data_dir}/node_tokens.json` → 回执 `enroll_result`；Node 将 node_token 持久化进 `identity.json` 中当前 Gateway 对应的桶（ADR-075 §3.1）。
 - **幂等**：同 node_id 重新 enroll 复用既有 node_token；Node 已持有 token 时不回写、不覆盖。
 - `enroll_result` 不 retained——回执是 per-request 应答，重连后由 CONNECT 凭据（node_token）维持身份。
 
@@ -1063,7 +1063,7 @@ acowork-gateway nodes token create [--ttl 2h]
 # 2) 目标机器首启 Node（携带 token；identity.json 生成后不再需要）
 acowork-node start --gateway <gw:port> --name <node-id> --token <token>
 
-# 3) enroll 成功后 node_token 持久化进 identity.json，重启自动用 node_token 重连
+# 3) enroll 成功后 node_token 持久化进 identity.json 的当前 Gateway 桶（ADR-075 §3.1），重启自动用 node_token 重连
 ```
 
 local node（Gateway 本机）由 Gateway 预签发 node_token 注入 spawn 参数，走同一 enroll 协议（幂等复用，ADR-055 §6.11）。

@@ -417,7 +417,7 @@ acowork/nodes/{node_id}/
 
 **Enrollment Semantics (Phase 5a)**:
 
-- On first start (identity.json missing), Node PUBLISHes `enroll` in bootstrap; Gateway validates enrollment token (when auth enabled) → looks up `node_tokens.json` by node_id (UUID): not registered → issues new node_token; registered → reuses existing token (UUID is globally unique, no name-conflict detection) → persists to `{data_dir}/node_tokens.json` → replies with `enroll_result`; Node persists node_token into identity.json.
+- On first start (identity.json missing), Node PUBLISHes `enroll` in bootstrap; Gateway validates enrollment token (when auth enabled) → looks up `node_tokens.json` by node_id (UUID): not registered → issues new node_token; registered → reuses existing token (UUID is globally unique, no name-conflict detection) → persists to `{data_dir}/node_tokens.json` → replies with `enroll_result`; Node persists node_token into the bucket for the current Gateway in `identity.json` (ADR-075 §3.1).
 - **Idempotent**: Same node_id re-enroll reuses existing node_token; Node already holding token does not overwrite.
 - `enroll_result` is not retained—the response is per-request; reconnects rely on CONNECT credentials (node_token) to maintain identity.
 
@@ -1023,7 +1023,7 @@ acowork-gateway nodes token create [--ttl 2h]
 # 2) Target machine starts Node for the first time (carries token; no longer needed after identity.json generated)
 acowork-node start --gateway <gw:port> --name <node-id> --token <token>
 
-# 3) After enroll succeeds, node_token is persisted in identity.json; restart auto-reconnects with node_token
+# 3) After enroll succeeds, node_token is persisted in the current Gateway's bucket in identity.json (ADR-075 §3.1); restart auto-reconnects with node_token
 ```
 
 Local node (Gateway's own machine) is pre-issued a node_token by Gateway and injected into spawn parameters, following the same enroll protocol (idempotent reuse, ADR-055 §6.11).

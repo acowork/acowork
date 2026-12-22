@@ -314,10 +314,49 @@ pub(crate) fn persist_local_node_id(data_dir: &str, node_id: &str) {
 /// (`{node_home}/identity.json`). Only the id is extracted — the file
 /// also carries the node's long-lived credential, which stays on the
 /// node side.
-fn read_node_identity_id(identity_path: &std::path::Path) -> Option<String> {
+///
+/// Identity files are keyed by Gateway address (v2 container): one bucket
+/// per Gateway, because each Gateway issues its own `node_id` / token.
+/// `gateway_key` is the canonical key of the Gateway this launcher spawned
+/// the child against and selects the bucket. Legacy flat files are
+/// accepted when they belong to the same Gateway, or when they predate
+/// the `gateway_addr` field (the node adopts them on first use).
+fn read_node_identity_id(
+    identity_path: &std::path::Path,
+    gateway_key: &str,
+) -> Option<String> {
     let content = std::fs::read_to_string(identity_path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&content).ok()?;
-    value
+
+    let identity = if value.get("node_id").is_none()
+        && let Some(identities) = value.get("identities").and_then(|v| v.as_object())
+    {
+        match identities.get(gateway_key) {
+            Some(bucket) => bucket,
+            // Defensive sweep: a bucket key written before normalization
+            // still matches once canonicalized.
+            None => identities.iter().find_map(|(raw_key, bucket)| {
+                (acowork_core::addr::canonical_gateway_key(
+                    raw_key,
+                    acowork_core::defaults::GATEWAY_MQTT_PORT,
+                ) == gateway_key)
+                    .then_some(bucket)
+            })?,
+        }
+    } else {
+        // Legacy flat file: only this Gateway's identity counts.
+        if let Some(addr) = value.get("gateway_addr").and_then(|v| v.as_str())
+            && acowork_core::addr::canonical_gateway_key(
+                addr,
+                acowork_core::defaults::GATEWAY_MQTT_PORT,
+            ) != gateway_key
+        {
+            return None;
+        }
+        &value
+    };
+
+    identity
         .get("node_id")?
         .as_str()
         .filter(|id| !id.is_empty())
@@ -327,14 +366,19 @@ fn read_node_identity_id(identity_path: &std::path::Path) -> Option<String> {
 /// Learn the spawned child's node_id from its identity file (written
 /// at startup, before the MQTT connect) and record it as the anchor:
 /// in-memory on the registry + persisted to `{data_dir}/local_node.json`.
-async fn learn_and_persist_local_node_id(node_registry: SharedNodeRegistry, data_dir: String) {
+async fn learn_and_persist_local_node_id(
+    node_registry: SharedNodeRegistry,
+    data_dir: String,
+    mqtt_port: u16,
+) {
     // The child writes identity.json — possibly reusing the existing
     // file — within milliseconds of spawn; poll briefly to cover a
     // cold first boot and torn writes.
     let identity_path = acowork_core::node::default_node_home().join("identity.json");
+    let gateway_key = acowork_core::addr::normalize_gateway_key(LOCAL_GATEWAY_HOST, mqtt_port);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some(node_id) = read_node_identity_id(&identity_path) {
+        if let Some(node_id) = read_node_identity_id(&identity_path, &gateway_key) {
             node_registry.write().await.set_local_node_anchor(&node_id);
             persist_local_node_id(&data_dir, &node_id);
             tracing::info!(node_id = %node_id, "Recorded local node identity anchor");
@@ -434,6 +478,7 @@ pub async fn ensure_local_node(
         tokio::spawn(learn_and_persist_local_node_id(
             node_registry,
             data_dir.to_string(),
+            mqtt_port,
         ));
     }
     Ok(supervisor)
@@ -1418,20 +1463,63 @@ mod tests {
     fn read_node_identity_id_extracts_only_the_id() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("identity.json");
+        let key = "127.0.0.1:19875";
         std::fs::write(
             &path,
             r#"{"node_id":"id-1","node_name":"mac","node_token":"secret"}"#,
         )
         .unwrap();
-        assert_eq!(read_node_identity_id(&path).as_deref(), Some("id-1"));
+        assert_eq!(read_node_identity_id(&path, key).as_deref(), Some("id-1"));
 
         // Missing / malformed / empty id → None (anchor degrades to
         // the hostname fallback, never a bogus id).
         std::fs::write(&path, r#"{"node_name":"mac"}"#).unwrap();
-        assert_eq!(read_node_identity_id(&path), None);
+        assert_eq!(read_node_identity_id(&path, key), None);
         std::fs::write(&path, "not json").unwrap();
-        assert_eq!(read_node_identity_id(&path), None);
-        assert_eq!(read_node_identity_id(&dir.path().join("absent.json")), None);
+        assert_eq!(read_node_identity_id(&path, key), None);
+        assert_eq!(
+            read_node_identity_id(&dir.path().join("absent.json"), key),
+            None
+        );
+    }
+
+    #[test]
+    fn read_node_identity_id_selects_the_gateway_bucket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "version": 2,
+                "identities": {
+                    "127.0.0.1:19875": {"node_id": "local-id", "node_name": "mac"},
+                    "relay.example.com:19875": {"node_id": "relay-id", "node_name": "mac"}
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_node_identity_id(&path, "127.0.0.1:19875").as_deref(),
+            Some("local-id")
+        );
+        assert_eq!(
+            read_node_identity_id(&path, "relay.example.com:19875").as_deref(),
+            Some("relay-id")
+        );
+        // A Gateway with no bucket in the container → None.
+        assert_eq!(read_node_identity_id(&path, "10.0.0.9:19875"), None);
+
+        // A legacy flat file belongs to exactly one Gateway.
+        std::fs::write(
+            &path,
+            r#"{"node_id":"relay-id","gateway_addr":"relay.example.com:19875"}"#,
+        )
+        .unwrap();
+        assert_eq!(read_node_identity_id(&path, "127.0.0.1:19875"), None);
+        assert_eq!(
+            read_node_identity_id(&path, "relay.example.com:19875").as_deref(),
+            Some("relay-id")
+        );
     }
 
     #[test]

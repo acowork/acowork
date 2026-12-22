@@ -423,7 +423,7 @@ impl CronScheduler {
                     enabled: entry.enabled,
                     last_run_at: entry
                         .last_run_at
-                        .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms)),
+                        .and_then(chrono::DateTime::from_timestamp_millis),
                     parsed,
                 };
                 self.entries.insert(entry.id.clone(), cron_entry);
