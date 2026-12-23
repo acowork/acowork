@@ -585,6 +585,12 @@ fn ensure_overlay(app: &AppHandle, show: bool) -> Result<(), String> {
         .build()
         .map_err(|e| format!("Failed to open screenshot overlay: {e}"))?;
 
+    // Geometry while the window is still invisible. The builder's default
+    // position is on-screen and its default size is not ours, and `set_*` is
+    // queued while `show()` is synchronous on macOS — so a window shown before
+    // its geometry lands flashes at the builder default for a frame. Placing
+    // it here makes the later `show()` a pure visibility flip.
+    place_overlay(app, rect);
     // Build hidden, park off-screen, *then* show: a shown window keeps a painted
     // surface (that is the whole point of parking), but it must never be shown
     // on a monitor first — the builder position gets clamped onto one. Off
