@@ -15,6 +15,8 @@
 - [ADR-044](./ADR-044-cancellation-token.md) (request-scoped `CancelHandle`; Stop cancels the current turn only)
 - Design 27 (Intent is a messaging mechanism, **not** a task state machine)
 
+> **Revision (2026-12-23 · chat / execute normalisation)**: new **§9** — the bot's chat / execute surfaces become two agent definitions in the package (`role = chat | execute | worker`, D17–D21); the chat agent is **stateful**, stored per counterparty under `{parent work_dir}/subagents/chat/workspace/conversations/` (D22); the group log vs chat session boundary (D23); context **never compacted, only window-slid** (D24); the parent/child relation becomes one **delegation**, blocks retire, four isomorphic layers (D25/D26); **"`@` an execution session" retires** (D27); old data migrated by script (D28). **Retires** `chat_router/`'s stateless turn and ADR-106's round projection / blocks / doorbell / waiting rows; **amends** this ADR's D8 / D13 / D15 and §3's #5 / #16. **D30 is a boundary**: task dispatch in a project group is **out of scope** for this normalisation (task dispatch is not chat; the `PmTask` channel and the group notice row stay).
+
 ## 1. Problem
 
 A Bot that wants several specialisms has two options today, and neither is good:
@@ -226,3 +228,144 @@ flowchart LR
 - **Resident memory**: mechanism is D13; P0 only calibrates the default numbers (R7), it does not change the shape.
 - **Parent interrupt ↔ child turn**: settled as the D14 cascade contract.
 - **Dual-source definitions / unified work_dir / instance overrides package**: settled as D2/D9/D15/D16.
+
+---
+
+## 9. Revision (2026-12-23 · chat / execute normalisation)
+
+> **Superseding revision**: the bot's chat and execute surfaces move from "two session types hard-coded in Rust" to "two agent definitions inside the package" (chat = `subagents/chat/`, execute = the package-root primary), and the chat session moves back into Runtime conversation storage. **D1–D16 all remain in force** except the ones named here (D15); external ADR clauses superseded are listed in §9.10.
+
+### 9.1 Why
+
+Chat and execute are two parallel systems today; normalising them **deletes** rather than adds:
+
+| Surface | chat today | execute today | After |
+|---|---|---|---|
+| Implementation | `chat_router/` (prompt / context / tool / decision / runner — **7718 lines** of dedicated code) | `AgentCore` + session loop | two agent definitions + **one loop**; the prompt leaves Rust for a `.md` in the package (D18) |
+| State | **stateless**: every turn rebuilds a projection from the shared log (Block A/B/C + `anchor_seq`) | has a session | **chat agent has a session too**, stored per counterparty (D22) |
+| Tools | `exec_session_create` / `exec_session_route_confirm` / `exec_session_read_round` — three private acts | generic tool table | dispatching = a plain `intent_send`; only read-only queries remain (D19/D27) |
+| Model config | `chat_router_config` (a dedicated router model) | `default_model` | the chat agent's own `agent_config.json` (same read/write path) |
+| Projection | ADR-106: `round_id` + round side table + `rounds_cache.rs` (543 lines, in `acowork-user`) + `GET /api/chat-blocks` + waiting rows + the `round_state` doorbell + pending re-reads | delegation bubble | **one delegation edge, four isomorphic layers** (D25/D26) |
+| Presentation | `ChatExecutionBlock.tsx` (1244 lines: folding / action row / answer bubble under the block / in-block follow-up) | bubble + read-only view | the same pair of components (D25) |
+
+In one sentence: **"chat is a stateless projection" is the single root cause** of the whole apparatus (blocks, doorbell, waiting rows, round side table). Make the chat session an ordinary stateful session that exists per counterparty and that apparatus loses its reason to exist.
+
+### 9.2 Decisions (D17–D29)
+
+| # | Decision point | Outcome |
+|---|---|---|
+| D17 | Three roles | Every agent definition carries a `role`: `chat` \| `execute` \| `worker` (default **worker**). `execute` is unique = the package-root primary (today's primary agent, unchanged); at most one `chat`; the rest are workers. The role is data, not a code branch |
+| D18 | Where chat lives, and its default | The chat agent is the **reserved subagent name** `subagents/chat/` (`role = "chat"`; no ordinary subagent may take the name). When a package does **not** declare it, the platform default definition stands in → existing packages behave identically. D2's dual source / instance-overrides-package / verified upgrade all apply — no new container format |
+| D19 | The chat agent's tool surface | **Forbidden set** (grantable by no source): builtin write & execute tools (`shell` / `file_write` / `file_edit` / `apply_patch` / `self_evolve` / `install_subagent` / schedule and task writes). **Fixed set** (role-given, not removable): `intent_send` (target whitelist = **this bot's execute only**, D21 R4), `chat_history_read` (two scopes, D23), memory recall (**read-only**, through the bot's single memory service), GET-only `http_request` (with a switch). **Editable set**: prompt / skills / **a read-only MCP server list** (declared by the package, **not inherited** from execute's MCP list) / model / the switches above. Tool-iteration budget per turn **≤ 2**: the chat agent MUST NOT become a long runner. MCP's `annotations.readOnlyHint` is **not passed through** today (no such field anywhere in `acowork-mcp`) → "read-only MCP" is a **trusted declaration**, not a proven property; enforcing it stays a debt |
+| D20 | Edge synchrony (amends D8) | Three `delivery` values: `in-process/sync` (execute → worker, D8 unchanged, tool result = the child's reply), `in-process/async` (chat → execute, tool result = a **receipt** `{session_id, round_id}`, not the answer), `gateway/async` (other instances, delivery ≠ reply). **Synchrony is a property of the edge, decided by the callee's role; the caller may not choose** |
+| D21 | Four topology rules | **R1** human messages (private chat / group @) MUST enter the chat agent only; **R2** bot ↔ bot (addressed by `instance_id`) MUST enter the execute agent only; **R3** **downward = intent (a message), upward = read-only projection**: execute MUST NOT send a reverse intent to the chat agent (the graph is a one-way downward DAG — acyclic by construction, and intent never becomes a task state machine); **R4** the chat agent's intent whitelist = **this bot's execute, exactly one target** (no cross-bot intent — that is execute's job) |
+| D22 | The chat session is stateful and stored per counterparty | The chat agent is an ordinary agent; its session is its conversational memory, stored under `{parent work_dir}/subagents/chat/workspace/conversations/` (D9's layout — plural `conversations`, see `conversation/mod.rs`). **Session key = `(bot, private\|group, counterparty id)`**: private = user id, group = the group chat session id; **find-or-create by key, no mapping table** (the key *is* the 1:N mapping). Inbound records only messages addressed to this bot / private messages; **the idempotency key is the group-log message id** (a Gateway redelivery MUST NOT produce a second row). Outbound: the chat agent's **final answer** lands in the group log as one bot row (text + reference `(chat_session_id, seq)`); intermediate work (thinking / tool calls / delegations) stays in the chat session only |
+| D23 | Group log vs chat session boundary | The user service keeps only the **shared timeline** (human↔human + human→bot + one final-answer row per bot); the bot's memory belongs to the bot (D22). **Read the whole group, write only your own**: the chat agent pages through the whole group log with `chat_history_read` (an existing builtin, via the Gateway, hard cap 50) — **a group member's basic operation, not a privilege escalation, no switch**. Reading its **own** session before the window uses the same tool's other scope (`source=self`, in-process RoundReadService, no Gateway): **one read entry, two scopes** |
+| D24 | Context window: no compaction, only window sliding | A chat session MUST NOT be summarised or rewritten (memory continuity is this role's product value, and an append-only prefix is what prefix caching wants). **Reuse the existing thresholds — no new numbers, no new config**: `CONTEXT_COMPACT_PERCENT` (90% trigger) / `MIN_COMPRESSION_RATIO` (keep ≤ 10%). On the threshold the window **slides** to keep only the newest 10%; dropped rows **stay on disk**, they merely leave the model window, and are read back on demand via D23's `source=self`. "Forgetting" MUST NOT be caused by compaction |
+| D25 | One delegation view | A parent session holds exactly **one** kind of reference to a child session: a **delegation** = `(parent session, child session, callee name, session_state, latest answer)`. Both edges (chat → execute, execute → worker) produce **the same object**. **N1** one `(parent session, child session)` gets **one bubble** (a follow-up updates the same bubble); **"block" retires as a standalone concept** (folding / `hasFollowUp` / the answer bubble under the block / the action row are all carried by the bubble + the read-only view). **N2** one projection contract: the parent row stores only a reference (child session id + round id + callee), the state is `session_state` (the ADR-049 vocabulary), content is read from the child session itself — "reference, not copy" is promoted to a general rule. **N3** two components reused across surfaces: `DelegationBubble` + `ChildSessionView` (read-only transcript); the write entry always lives on the parent surface. **Reverse discipline**: unifying MUST move chat toward the bubble; MUST NOT add folding / follow-up / deliverables rows to a subagent bubble (D12 U1's rejection stands) |
+| D26 | Four isomorphic layers | Group / private log → (reference) → chat session → (delegation) → execute session → (delegation) → worker session. **Every layer is the same kind of node (a transcript); every edge is the same delegation**; components, state vocabulary and card-projection rules are shared across all four |
+| D27 | "`@` an execution session" retires | Humans no longer `@` an execution session. ADR-106 D6's addressing ladder levels 1–2, the `exec_session_route_confirm` card, and the three private acts `exec_session_create` / `exec_session_read_round` **all retire**: the previous execution's result is already memory inside the chat session's window, and "continue what we were doing" is expressed naturally by the chat agent dispatching another `intent_send` to that delegated child session. "Force a new session" no longer has a dedicated control; plain language expresses it |
+| D28 | Old data migration | **Write a script** moving the old data into the chat agent's workspace, with cleaning (the content format changed): old chat rows → new session rows. Cleaning rule: per counterparty keep only "human → bot" and "bot's final answer" rows; **drop** reference rows / notice rows / act rows / deliverables rows / round headers / waiting rows; bucket into D22's session key. Requirements: `--dry-run`, idempotent (a rerun adds nothing), count reconciliation (source rows → target rows, drops counted by class). **Old data is kept read-only, never deleted**; with the switch off, behaviour equals today |
+| D29 | Host and reclamation (amends D13) | The chat host is **exempt from reclamation** (always online); `max_live_hosts` counts workers only. There is exactly one chat host (many counterparties = many sessions, not many hosts); R1 lazy creation still holds for it (first private message / first mention) |
+| D30 | **Boundary: the task-dispatch line is not touched** | **Task dispatch is not chat.** Task dispatch in a project group keeps today's channel: PM → an `action: "task"` intent (`TurnPolicy::PmTask.router_eligible = false`, `core/acowork-core/src/intent.rs`) → the **task execution session** at `conv:task:{project}:{task}`; the row `chat_turn::open` writes into the group log is a **task-system notice**, and the one row written back to the group when the task ends is unchanged; the `task-close` / `task-review` / `doc-review` receipts are unchanged. **The task line does not go through the chat agent and does not enter the chat session**; the chat session records only "what the group said to this bot + the bot's final answer". When the chat agent reads group history through `chat_history_read`, a row carrying `task_id` is a **task-system notice, not an instruction addressed to it** (one line in the chat agent's prompt, **no runtime mechanism**; the worst case is one extra dispatch, never a lost task). **Rejected**: normalising task dispatch into "an `@` in the group" — that costs a runtime `dispatch` policy column + a delegation-ticket table + late-written dispatch rows + a group-log filter + crash reconciliation, all to push "a task" onto the "conversation" track |
+
+### 9.3 Division of labour (written into the chat agent's prompt; also an acceptance-checkable behaviour)
+
+**The chat agent answers directly** (no dispatch): pure queries (memory / history / group context / what this bot can do), clarification and confirmation (`ask_user_question`), small talk, and anything **whose answer follows from the context already read and which has no side effect**.
+
+**The chat agent MUST dispatch to execute**: any action with a side effect (writing files, running commands, calling write APIs, creating tasks, notifying another bot); work needing a tool chain / many steps / long duration; reading data outside the chat agent's own permissions.
+
+**The rule of thumb**: when unsure, dispatch (with `background` written clearly) — one extra dispatch beats the chat agent acting on its own or guessing.
+
+### 9.4 Topology
+
+```mermaid
+flowchart TB
+  L["Group / private chat log (user service, shared, written by humans)"]
+  L -->|"the @botB row + reference"| CB["botB chat session<br/>subagents/chat/workspace/conversations/"]
+  L -.->|"chat_history_read (whole group)"| CB
+  L -->|"reference (botA final answer + reference)"| CA["botA chat session"]
+  CA -->|"delegation intent_send(in-process/async)<br/>receipt session_id + round_id"| EA["execute session"]
+  EA -->|"delegation intent_send(in-process/sync)"| WA["worker subagent session"]
+  EA -.->|"upward is read-only projection only, no reverse intent"| CA
+  O["Other bot instances (addressed by instance_id)"] -->|"direct, never enters the chat agent"| EA
+```
+
+### 9.5 Deletion list (what this revision pays out)
+
+| Object | Location | Disposition |
+|---|---|---|
+| `chat_router/` stateless turn (Block A/B/C, `anchor_seq`, `ChatSessionManager` slots, decision log, three private acts) | `core/acowork-runtime/src/middleware/domain/agent/chat_router/` (7718 lines) | **retires**; Block A's prompt text becomes the chat agent definition |
+| Round side-table cache | `core/acowork-user/src/rounds_cache.rs` (543 lines) | retires (bot-private data no longer cached in the user service; back on `proxy.rs`'s existing read path, per ADR-009) |
+| Round projection read API | `core/acowork-gateway/src/adapter/http/chat_blocks.rs` | retires |
+| The block folding layer | `apps/acowork-desktop/src/components/chat/ChatExecutionBlock.tsx` (1244 lines) | folding / action row / answer bubble under the block retire; replaced by `DelegationBubble` + `ChildSessionView` |
+| Waiting rows / `round_state` doorbell / claim window / pending re-reads | ADR-106 revisions | retire (**"who will answer" stops being an open question**: a dispatch returns a receipt) |
+| Addressing ladder levels 1–2, two-level `@`, `exec_session_route_confirm` | ADR-106 D6 | retire (D27) |
+
+### 9.6 Rejected (new in this section)
+
+| Option | Why not |
+|---|---|
+| A stateless chat agent rebuilding a projection from the shared log every turn | That is the single root cause of today's complexity (blocks, doorbell, waiting rows, side table); once the chat session is back home it *is* the history |
+| The chat session and the group log are the same object | The group log is a **shared timeline** (every member sees it); the chat session is the bot's **private memory**. Conflating them makes "one group, N bots" inexpressible |
+| Summarising (compacting) the chat session | Memory continuity is the role's product value, and rewriting breaks the prefix cache. Window sliding + read-back (D24) is enough |
+| Making "read the whole group log" a switch or a permission | A group member's basic operation, not a privilege escalation |
+| Keeping the "`@` an execution session" addressing ladder | The execution result is already in the chat session window; the human's mental model is "talking to a bot" |
+| Granting builtin write / execute tools to the chat agent | chat is the only surface in the system driven by **arbitrary group-member input**; letting group text reach shell is prompt injection straight into the execution surface. **That prohibition has nothing to do with whether MCP may be configured** |
+| Bundling "delete `rounds_cache`" with "swap the rendering model" in one change | Two independent rollback surfaces (P4a / P4c) |
+| Normalising task dispatch into "an `@` message in the group" | Pushing "a task" onto the "conversation" track costs a runtime `dispatch` policy column + a delegation-ticket table + late-written dispatch rows + a group-log filter + crash reconciliation; **task dispatch is not chat** and has its own channel. Keeping today's `PmTask` policy and the group notice row is enough (D30) |
+
+### 9.7 Amendments to earlier decisions / ADRs
+
+**Amending ADR-135 itself**:
+
+- **D15**: "children hide memory / permission / schedule / chatRouter" → for `role=chat` the **MCP page is visible and switchable** (read-only whitelist); memory management / permission / schedule / chatRouter stay hidden.
+- **§3 invariant #5** (a child host MUST NOT register `intent_send`) → holds for workers; **chat is the exception** (it may `intent_send`, whitelist = this bot's execute, D19/D21 R4).
+- **§3 invariant #16** (a child host MUST NOT register memory tools) → holds for workers; **chat is the exception** (read-only recall, D19).
+- **D8** (`delivery: in-process | gateway`) → three values (D20).
+- **D13** (host reclamation) → the chat host is exempt, `max_live_hosts` counts workers only (D29).
+
+**Superseding ADR-106 (chat / execute boundary)** — kept: reference-not-copy (promoted to D25 N2's general rule), the live delivery-failure alert (D5), the ADR-107 reference part; **retired**: D6's addressing ladder and two-level `@`, the 2026-11-03 claim window and `round_state` doorbell, the 2026-11-08 round header, the 2026-11-10 block folding and answer bubble under the block, the action row (in-block follow-up / `@` reference / copy whole block); **kept but moved up a layer**: the reference row goes from (chat row → round) to (group-log row → chat-session message seq).
+
+**Superseding ADR-099** (a chat router turn is a stateless LLM turn) → the chat agent is an ordinary agent session (D22).
+
+**Amending ADR-110** (the chat router's model / provider) → simply the chat agent's own `agent_config.json`.
+
+**Unchanged**: ADR-049 (`session_state` vocabulary), ADR-044 (Stop cancels only the current turn; D14's cascade stands), ADR-101 (memory belongs to the service, one per bot), ADR-105 (group default responder — routing stays on the user-service side), ADR-109 (session-level tool narrowing, deny-list semantics), ADR-107 (reference part), ADR-009 (Gateway boundary).
+
+### 9.8 Staging and rollback
+
+> Scheduling, landing sites (file:line) and the deletion list live in the implementation plan: [chat-execute-normalization-plan.md](../../plan/zh/chat-execute-normalization-plan.md). This section fixes only the stages and the rollback surfaces.
+
+- **P4a (rendering unification, execute surface only)**: `DelegationBubble` + `ChildSessionView` (D25) — the short version, do it first.
+- **P4b (chat surface adopts the same components)**: the block folding layer retires; old blocks sit behind a switch.
+- **P4c (chat session comes home)**: D22 + D24 + D19's role tool surface + D23's read scopes; `chat_router/` retires.
+- **P5 (retirement and migration)**: `rounds_cache.rs` + `chat_blocks.rs` + doorbell / waiting rows retire (D24's read-back is the precondition); run the D28 migration script (`--dry-run` first).
+- **Switch**: `chat_agent.enabled` (default **false**). Off = today's chat-router path, identical behaviour. The rollback surfaces are independent: rendering (P4a/b) and storage (P4c) roll back separately.
+
+**Falsifiable acceptance (new in this revision, continuing §7's 14 items)**:
+
+15. A bot that does not declare `subagents/chat/` gets the platform default chat agent and shows zero change across the full regression suite (D18).
+16. The `role=chat` tool table has no `shell` / `file_write` / `file_edit` / `apply_patch` / `self_evolve` / `install_subagent`; configuring anything carrying a write tool shows a visible warning in Setup (D19).
+17. With one read-only query MCP configured for the chat agent, a question is answered **without creating an execution session** (D19).
+18. An `intent_send` from the chat agent to this bot's execute returns the receipt `{session_id, round_id}` rather than an answer; one addressed at another bot instance is refused (D20 / D21 R4).
+19. A group with N bots → one group log, N chat sessions; botA's chat session has no `@botB` row, yet botA can read it from the group log (D22 / D23).
+20. The same `message_id` delivered twice → the chat session holds exactly one inbound row (D22 idempotency).
+21. A bot row in the group log = one final answer + a reference `(chat_session_id, seq)`; the chat session's intermediate rows are not in the group log (D22).
+22. At 90% context the window slides to keep the newest 10% while the on-disk row count does not shrink; `chat_history_read(source=self)` reads the dropped rows back (D24).
+23. The chat session's on-disk bytes are unchanged by a window slide (no summarising, no rewriting) (D24).
+24. One dispatch from the chat surface → **one** bubble; a follow-up updates **the same** bubble; no second block appears; opening it from the execute surface shows **the same** `ChildSessionView` component (D25).
+25. A subagent bubble has no folding / follow-up / deliverables rows (D25 reverse discipline).
+26. The migration script's `--dry-run` prints per-counterparty source/target row counts and drops by class; a rerun is idempotent (D28).
+27. After P5, ADR-106's `GET /api/chat-blocks` and `rounds_cache.rs` no longer exist and the chat surface renders without regression (§9.5).
+28. **The task-dispatch line shows zero change**: `TurnPolicy::PmTask.router_eligible == false`, the `action:"task"` intent, the group log's task notice row and the end-of-task row written back to the group, and the `task-close` / `task-review` / `doc-review` receipts all stay as they are; a task execution session **never appears** in any chat session transcript (D30).
+
+### 9.9 Closed open items
+
+- **Where chat history lives**: settled as D22 — the bot's own, in Runtime conversation storage; only the group / private chat log is shared. (The earlier idea that the chat agent is stateless and chat history lives in the user service is **void**.)
+- **May the chat agent configure read-only MCP**: yes (D19, the editable set); `readOnlyHint` is not passed through → a trusted declaration, hard enforcement stays a debt.
+- **Context policy**: no compaction, window sliding only, reusing the existing 90% / 10% thresholds (D24).
+- **`@` an execution session**: retired (D27).
+- **Reading the whole group log**: a group member's basic operation, no switch (D23).
+- **Old data**: scripted migration with cleaning (D28).
+- **Task dispatch in a project group**: **unchanged**, the task line stays; the chat agent treats a `task_id` row in the group log as a historical fact only (D30).

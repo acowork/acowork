@@ -6,6 +6,8 @@
 - **决策者**：ACowork 架构组
 - **关联**：ADR-100（本 ADR 废止其 D2/D8/D9/D10/D11/D12，重述 D1/D3 的边界）、ADR-099（收缩其 `dispatch` 权力）、ADR-105（废止其 D4/D5 的镜像判据）、ADR-097（可弃侧表模式的直接先例）、ADR-096（写时派生 / 禁止全量读）、ADR-092（per-session 单写者与有界读取）、ADR-084（chat 存储归属 acowork-user）、ADR-055（跨机可达性是本设计的支柱）、ADR-076（单发起人）、ADR-046（附件判别联合；§2.1 与 ADR-107 共同判废了"拼接进投递文本"的物化路径）、ADR-102（TurnOrigin 策略表仍生效）、ADR-107（参照 part：引用重划的交付物化走它的 `context_refs` 通道）
 
+> **部分取代（2026-12-23）**：[ADR-135](./ADR-135-subagent-in-package-orchestration.md) §9 把 chat session 归位到 chat agent 自己的会话存储，并把父子关系归一为一种「委托」。本 ADR **保留**：引用而非副本（升格为通用规则）、D5 的投递失败实时告警、ADR-107 的引用部件。**退役**：D6 的寻址阶梯与两级 `@`、claim 窗口与 `round_state` 门铃、轮次头、块折叠与块底答案气泡、动作行；轮次投影（`rounds_cache.rs` / `GET /api/chat-blocks`）随 chat session 归位退役。逐条清单见 ADR-135 §9.7。
+
 ## 摘要
 
 现状把 execute session 的消息**拷贝**进 chat session（终态 echo、路由反应行、交互卡片、失败回执），于是 chat 变成了两个会话的共同转录本：六个写入站点、八套幂等键前缀约定、best-effort 写失败即"永久说谎"、前端用"缺行即进行中"反推状态。ADR-100 从 Rev.2 打到 Rev.8 全在给这套镜像打补丁。

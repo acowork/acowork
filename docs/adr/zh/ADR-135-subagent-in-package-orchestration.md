@@ -15,6 +15,8 @@
 - [ADR-044](./ADR-044-cancellation-token.md)（请求级 `CancelHandle`；Stop 只取消当前 turn）
 - 设计 27（Intent = 消息机制，**不是**任务状态机）
 
+> **修订（2026-12-23 · chat / execute 归一化）**：新增 **§9** —— bot 的 chat / execute 归一为包内两个 agent 定义（`role = chat | execute | worker`，D17–D21）；chat agent **有状态**、按对话方存储、落在 `{父 work_dir}/subagents/chat/workspace/conversations/`（D22）；群日志与 chat session 的分界（D23）；上下文**不压缩、只移窗**（D24）；父子关系归一为一种**委托**、块退役、四层同构（D25/D26）；**@ 执行会话退役**（D27）；老数据脚本迁移（D28）。**退役** `chat_router/` 无状态 turn 与 ADR-106 的轮次投影 / 块 / 门铃 / 等待行整套；**修订**本 ADR 的 D8 / D13 / D15 与 §3 的 #5 / #16。**D30 是边界**：项目群聊里的任务派发**不在本次归一范围内**（任务派发不是聊天，保留 `PmTask` 通道与群通知行）。
+
 ## 1. 问题
 
 一个 Bot 想拥有多种专长，今天只有两条路，都不好用：
@@ -226,3 +228,144 @@ flowchart LR
 - **常驻内存**：机制定为 D13；P0 只校准默认数字（R7），不改形状。
 - **父 interrupt ↔ 子轮次**：定为 D14 级联契约。
 - **定义双源 / work_dir 统一 / 实例覆盖包**：定为 D2/D9/D15/D16。
+
+---
+
+## 9. 修订（2026-12-23 · chat / execute 归一化）
+
+> **替代性修订**：把 bot 的 chat / execute 两个面，从「代码里的两种会话类型」归一为「包内的两个 agent 定义」（chat = `subagents/chat/`，execute = 包根主 agent），并把 chat session 归位到 Runtime 的 conversation 存储。**D1–D16 除本节点名修订者（D15）外全部继续生效**；被取代的对外 ADR 条款见 §9.10。
+
+### 9.1 为什么改
+
+今天 chat 与 execute 是两套平行体系；归一的净效果是**删除**，不是新增：
+
+| 面 | 今天 chat | 今天 execute | 归一后 |
+|---|---|---|---|
+| 实现 | `chat_router/`（prompt / context / tool / decision / runner，**7718 行**专用代码） | `AgentCore` + session loop | 两个 agent 定义 + **同一个 loop**；prompt 从 Rust 挪进包里的 `.md`（D18） |
+| 状态 | **无状态**：每 turn 从共享日志重建投影（Block A/B/C + `anchor_seq`） | 有 session | **chat agent 也有 session**，按对话方存（D22） |
+| 工具 | `exec_session_create` / `exec_session_route_confirm` / `exec_session_read_round` 三个私有 act | 通用工具表 | 派活 = 普通 `intent_send`；只剩只读查询（D19/D27） |
+| 模型配置 | `chat_router_config`（独立 router 模型） | `default_model` | chat agent 自己的 `agent_config.json`（同一套读写） |
+| 投影 | ADR-106：`round_id` + 轮次侧表 + `rounds_cache.rs`（543 行，在 `acowork-user`）+ `GET /api/chat-blocks` + 等待行 + `round_state` 门铃 + pending 重读 | 委托气泡 | **一种委托边，四层同构**（D25/D26） |
+| 呈现 | `ChatExecutionBlock.tsx`（1244 行：折叠 / 动作行 / 块底答案气泡 / 块内续投） | 气泡 + 只读视图 | 同一对组件（D25） |
+
+一句话：**「chat 是无状态投影」是整套复杂度（块 / 门铃 / 等待行 / 轮次侧表）的唯一根因**。把 chat session 变成一个普通的、有状态的、按对话方存在的 session，这套机器就不再有存在的理由。
+
+### 9.2 决策（D17–D29）
+
+| # | 决策点 | 结论 |
+|---|---|---|
+| D17 | 角色三态 | 每个 agent 定义带 `role`：`chat` \| `execute` \| `worker`（缺省 **worker**）。`execute` 唯一 = 包根主 agent（今天的主 agent，零改动）；`chat` 至多一个；其余为 worker。role 是数据，不是代码分支 |
+| D18 | chat 的位置与默认定义 | chat agent = **保留子名** `subagents/chat/`（`role = "chat"`，该名不可被普通子 agent 占用）。包**不声明**时，平台默认定义顶上 → 老包行为不变。D2 的双源 / 实例覆盖包 / 验签升级全部照用，不引入新容器格式 |
+| D19 | chat agent 的工具面 | **禁止面**（任何来源不可授予）：内置写与执行类（`shell` / `file_write` / `file_edit` / `apply_patch` / `self_evolve` / `install_subagent` / schedule 与 task 写）。**固定面**（role 给定，不可删）：`intent_send`（目标白名单**只有本 bot 的 execute**，见 D21 R4）、`chat_history_read`（两个作用域，D23）、memory recall（**只读**，走 bot 唯一的 memory 服务）、GET-only `http_request`（带开关）。**可编辑面**：prompt / skills / **只读 MCP server 列表**（包显式声明，**不继承** execute 的 MCP 清单）/ 模型 / 上述开关。每 turn 工具迭代预算 **≤ 2**：chat agent MUST NOT 成为长跑。MCP 的 `annotations.readOnlyHint` 今天**未透传**（`acowork-mcp` 全库无此字段）→ 「只读 MCP」是**受信托的声明**，不是被证明的只读；强判留作债务 |
+| D20 | 边的同步性（修订 D8） | 三值 `delivery`：`in-process/sync`（execute → worker，D8 不变，tool result = 子答复）、`in-process/async`（chat → execute，tool result = **回执** `{session_id, round_id}`，不是答案）、`gateway/async`（跨实例，投递确认 ≠ 回复）。**同步性是边的属性，由被调方 role 决定，调用方无权选** |
+| D21 | 拓扑四规则 | **R1** 人的消息（私聊 / 群 @）MUST 只进 chat agent；**R2** bot ↔ bot（`instance_id` 寻址）MUST 只进 execute agent；**R3** **向下 = intent（消息），向上 = 只读投影**：execute **MUST NOT** 反向向 chat agent 发 intent（图是单向下行 DAG，天然无环，也不把 intent 变成任务状态机）；**R4** chat agent 的 intent 目标白名单 = **本 bot 的 execute，仅此一个**（不得发跨 bot intent —— 那是 execute 的活） |
+| D22 | chat session 有状态、按对话方存储 | chat agent 是普通 agent，其 session 就是它的对话记忆，落在 `{父 work_dir}/subagents/chat/workspace/conversations/`（D9 的布局，目录名复数，见 `conversation/mod.rs`）。**会话键 = `(bot, private\|group, 对话方 id)`**：private = user id，group = 群 chat session id；**find-or-create by key，不建映射表**（键本身就是 1:N 映射）。入站只记 @我 / 私聊的消息，**幂等键 = 群日志 message id**（Gateway 重投 MUST NOT 产生第二份）。出站：chat agent 的**最终答复**以一行 bot 行写进群日志（文本 + 引用 `(chat_session_id, seq)`），中间过程（思考 / 工具调用 / 委托）只在 chat session 里 |
+| D23 | 群日志 vs chat session 的分界 | user 服务只剩**共享时间线**（人对人 + 人对 bot + 每个 bot 的最终答复一行）；bot 的记忆归 bot 自己（D22）。**可读全群，只写自己**：chat agent 用 `chat_history_read` 分页读整个群日志窗口（今天已有的 builtin，经 Gateway，硬上限 50 条）—— 这是**群成员的基本操作，不是扩权，不设开关**。读**自己** session 窗口外更早的记录用同一工具的另一作用域（`source=self`，走进程内 RoundReadService，不经 Gateway）：**一个只读入口，两个作用域** |
+| D24 | 上下文窗口：不压缩，只移窗 | chat session **MUST NOT** 被摘要 / 重写（记忆连续性是本角色的产品价值，append-only 前缀对 prefix cache 也最友好）。**复用既有阈值，不改数值、不新增配置**：`CONTEXT_COMPACT_PERCENT`（90% 触发）/ `MIN_COMPRESSION_RATIO`（保留 ≤ 10%）。达阈值 → 窗口**前移**到只保留最新 10%，被移出的段落**仍在落盘**、只是不进模型窗口；需要时用 D23 的 `source=self` 读回。「忘了」MUST NOT 由压缩造成 |
+| D25 | 委托视图归一 | 父会话里只有**一种**对子会话的引用：**委托（delegation）** = `(父会话, 子会话, callee 名, session_state, 最新答复)`。两条边（chat → execute、execute → worker）产出**同一个对象**。**N1** 一个 (父会话, 子会话) **只有一个气泡**（续投 = 更新同一气泡）；**「块」作为独立概念退役**（折叠 / `hasFollowUp` / 块底答案气泡 / 动作行全部由气泡 + 只读视图承担）。**N2** 一条投影契约：父行只存引用（child session id + round id + callee），状态取 `session_state`（ADR-049 同一套词），内容从子会话本身读 —— 「引用而非副本」升格为通用规则。**N3** 两个组件跨面复用：`DelegationBubble` + `ChildSessionView`（只读转录），Write 入口永远在父面。**反向纪律**：统一 MUST 是 chat 向气泡靠，MUST NOT 给子 agent 气泡加折叠 / 续投 / 交付物行（D12 U1 的否决条款保留） |
+| D26 | 四层同构拓扑 | 群 / 私聊日志 →（引用）→ chat session →（委托）→ execute session →（委托）→ worker session。**每一层是同一种节点（一份转录），每一条边是同一种委托**；渲染组件、状态词汇、卡片投影规则四层共用 |
+| D27 | 退役「@ 执行会话」 | 人**不再** @ 某个执行会话。ADR-106 D6 的寻址阶梯 1–2、`exec_session_route_confirm` 卡、`exec_session_create` / `exec_session_read_round` 三个私有 act **全部退役**：上一次执行的结果已经在 chat session 的窗口里成为记忆；「继续上次那件事」由 chat agent 对委托子会话再派一次 `intent_send` 自然表达。「强制新开」不再有专门控件，由自然语言表达 |
+| D28 | 老数据迁移 | **写脚本**把旧数据搬进 chat agent 的 workspace，并清洗（内容格式有变）：旧 chat 行 → 新 session 行。清洗规则：每个对话方只保留「人对 bot 说」与「bot 的最终答复」两类行，**丢弃**引用行 / 通知行 / act 行 / 交付物行 / 轮次头 / 等待行；按对话方分桶到 D22 的会话键。要求：`--dry-run`、幂等（重跑不重复）、计数核对（源行数 → 目标行数，丢弃按类计数）。**旧数据只读保留、不删**；迁移开关关闭时行为等于今天 |
+| D29 | 宿主与回收（修订 D13） | chat 宿主 **豁免回收**（必须永远在线），`max_live_hosts` 只数 worker。chat 宿主只有一个（多对话方 = 多 session，不是多宿主），R1 懒建对它同样成立（首条私聊 / 首次被 @ 时建） |
+| D30 | **边界：任务派发线不改** | **任务派发不是聊天。** 项目群聊里的任务派发保持今天那条通道：PM → `action: "task"` intent（`TurnPolicy::PmTask.router_eligible = false`，`core/acowork-core/src/intent.rs`）→ `conv:task:{project}:{task}` 的**任务执行 session**；`chat_turn::open` 写进群日志的那一行是**任务系统通知**，执行结束回群的一行不变；`task-close` / `task-review` / `doc-review` 回执不变。**任务线不经过 chat agent、不进 chat session**；chat session 只记「群里对 bot 说的话 + bot 的最终答复」。chat agent 用 `chat_history_read` 读群历史时看到的带 `task_id` 行是**任务系统通知，不是派给它的指令**（写进 chat agent 的提示一句话，**不设运行时机制**；最坏情况是多派一次活，不会丢单）。**否决**把它归一为「群里的 @」——那需要 runtime 策略表 `dispatch` 列 + 委托票据表 + 迟写派发行 + 群日志过滤 + 崩溃 reconcile 一整串，只为了把「任务」塞进「对话」的轨道 |
+
+### 9.3 分工规则（写进 chat agent 的 prompt，也是可验收的行为）
+
+**chat agent 直接回答**（不派活）：纯查询（记忆 / 历史 / 群聊上下文 / 这个 bot 能做什么）、澄清与确认（`ask_user_question`）、寒暄、**答案能从已读到的上下文得出且无副作用**的一切。
+
+**chat agent MUST 派给 execute**：任何有副作用的动作（写文件、跑命令、写接口、建任务、通知别的 bot）；需要工具链 / 多步 / 长耗时的工作；需要读 chat agent 权限外的数据。
+
+**判据**：不确定就派（把 `background` 写清楚）—— 宁可多派一次，也不要 chat 自己动手或猜。
+
+### 9.4 拓扑
+
+```mermaid
+flowchart TB
+  L["群 / 私聊日志（user 服务，共享，人写）"]
+  L -->|"@botB 一行 + 引用"| CB["botB chat session<br/>subagents/chat/workspace/conversations/"]
+  L -.->|"chat_history_read（读全群）"| CB
+  L -->|"引用（botA 最终答复 + 引用）"| CA["botA chat session"]
+  CA -->|"委托 intent_send(in-process/async)<br/>回执 session_id + round_id"| EA["execute session"]
+  EA -->|"委托 intent_send(in-process/sync)"| WA["worker subagent session"]
+  EA -.->|"向上只有只读投影，无反向 intent"| CA
+  O["其他 bot 实例（instance_id 寻址）"] -->|"直达，不进 chat agent"| EA
+```
+
+### 9.5 删减清单（本轮兑现）
+
+| 对象 | 位置 | 处置 |
+|---|---|---|
+| `chat_router/` 无状态 turn（Block A/B/C、`anchor_seq`、`ChatSessionManager` slot、决策日志、三个私有 act） | `core/acowork-runtime/src/middleware/domain/agent/chat_router/`（7718 行） | **退役**；Block A 的 prompt 文本成为 chat agent 定义 |
+| 轮次侧表缓存 | `core/acowork-user/src/rounds_cache.rs`（543 行） | 退役（bot 私有数据不再寄存在 user 服务，回到 `proxy.rs` 既有读路径，合 ADR-009） |
+| 轮次投影读接口 | `core/acowork-gateway/src/adapter/http/chat_blocks.rs` | 退役 |
+| 块折叠层 | `apps/acowork-desktop/src/components/chat/ChatExecutionBlock.tsx`（1244 行） | 折叠 / 动作行 / 块底答案气泡退役，换 `DelegationBubble` + `ChildSessionView` |
+| 等待行 / `round_state` 门铃 / claim 窗口 / pending 重读 | ADR-106 各修订 | 退役（**「谁是响应者」不再是待定项**：派发即得回执） |
+| 寻址阶梯 1–2、两级 `@`、`exec_session_route_confirm` | ADR-106 D6 | 退役（D27） |
+
+### 9.6 被否决（本节新增）
+
+| 方案 | 否决理由 |
+|---|---|
+| chat agent 无状态、每 turn 从共享日志重建投影 | 这是今天整套复杂度（块 / 门铃 / 等待行 / 侧表）的根因；chat session 归位后它自己就是历史 |
+| chat session 与群日志是同一个对象 | 群日志是**共享时间线**（所有成员可见）；chat session 是 bot 的**私有记忆**。混同会让「一个群 N 个 bot」无法表达 |
+| chat session 被摘要压缩 | 记忆连续性是该角色的产品价值；且改写会破 prefix cache。窗口前移 + 可读回（D24）已足够 |
+| 把「读全群日志」做成开关或权限项 | 群成员的基本操作，不是扩权 |
+| 保留 `@ 执行会话` 的寻址阶梯 | 执行结果已在 chat session 窗口里；人的心智是「和一个 bot 说话」 |
+| 给 chat agent 授予内置写 / 执行类工具 | chat 是系统里唯一被**任意群成员输入**驱动的面；群聊文本能触达 shell = prompt injection 直达执行面。**禁止面与「能不能配 MCP」无关** |
+| 把「砍掉 `rounds_cache`」与「换渲染模型」捆在一个改动里 | 两条独立的回滚面（P4a / P4c） |
+| 把任务派发归一为「群里的 @ 消息」 | 为了把「任务」塞进「对话」轨道，要付出 runtime `dispatch` 策略列 + 委托票据表 + 迟写派发行 + 群日志过滤 + 崩溃 reconcile 一整套；而**任务派发本来就不是聊天**，它有独立通道。保留今天的 `PmTask` 策略与群通知行即可（D30） |
+
+### 9.7 对既有决策 / ADR 的修订与退役
+
+**修订 ADR-135 自身**：
+
+- **D15**：「子隐藏 memory / permission / schedule / chatRouter」→ 对 `role=chat` **MCP 页可见可关**（只读白名单），仍隐藏 memory 管理 / permission / schedule / chatRouter。
+- **§3 不变量 #5**（子宿主 MUST NOT 注册 `intent_send`）→ 保留于 worker；**chat 例外**（可 `intent_send`，白名单只有本 bot execute，D19/D21 R4）。
+- **§3 不变量 #16**（子宿主 MUST NOT 注册 memory 工具）→ 保留于 worker；**chat 例外**（只读 recall，D19）。
+- **D8**（`delivery: in-process | gateway`）→ 三值（D20）。
+- **D13**（宿主回收）→ chat 宿主豁免、`max_live_hosts` 只数 worker（D29）。
+
+**取代 ADR-106（chat / execute 的边界重划）** —— 保留：引用而非副本（升格为 D25 N2 的通用规则）、投递失败的实时告警（D5）、ADR-107 引用部件；**退役**：D6 寻址阶梯与两级 `@`、2026-11-03 的 claim 窗口与 `round_state` 门铃、2026-11-08 的轮次头、2026-11-10 的块折叠与块底答案气泡、动作行（块内续投 / `@` 引用 / 复制整块）；**换层保留**：引用行从（chat 行 → 轮次）改为（群日志行 → chat session 消息 seq）。
+
+**取代 ADR-099**（chat router 是一次无状态 LLM turn）→ chat agent 是一个普通 agent 会话（D22）。
+
+**修订 ADR-110**（chat router 模型 / 供应商）→ 就是 chat agent 自己的 `agent_config.json`。
+
+**保留不动**：ADR-049（`session_state` 词汇）、ADR-044（Stop 只取消当前 turn，D14 级联照旧）、ADR-101（memory 归服务、每 bot 一个）、ADR-105（群级默认接收方，路由在 user 服务侧）、ADR-109（会话层工具收窄，拒绝列表语义）、ADR-107（引用部件）、ADR-009（Gateway 边界）。
+
+### 9.8 分期与回滚
+
+> 排期、落点（file:line）与删除清单见实施计划：[chat-execute-normalization-plan.md](../../plan/zh/chat-execute-normalization-plan.md)。本节只定阶段与回滚面。
+
+- **P4a（渲染统一，只做 execute 面）**：`DelegationBubble` + `ChildSessionView`（D25）；这是简版，先做。
+- **P4b（chat 面换用同一组件）**：块折叠层退役，旧块留在开关后。
+- **P4c（chat session 归位）**：D22 + D24 + D19 角色工具面 + D23 读作用域；`chat_router/` 退役。
+- **P5（退役与迁移）**：`rounds_cache.rs` + `chat_blocks.rs` + 门铃 / 等待行退役（D24 的可读回是前提）；跑 D28 迁移脚本（先 `--dry-run`）。
+- **开关**：`chat_agent.enabled`（默认 **false**）。关掉 = 走今天的 chat router 路径，行为等于今天。回滚面独立：渲染（P4a/b）与存储（P4c）可分别回退。
+
+**验收（本轮新增，接 §7 的 14 条）**：
+
+15. 一个 bot 不声明 `subagents/chat/` → 平台默认 chat agent 顶上，全量回归零变化（D18）。
+16. `role=chat` 的工具表里没有 `shell` / `file_write` / `file_edit` / `apply_patch` / `self_evolve` / `install_subagent`；给它配一个含写工具的东西时 Setup 有可见告警（D19）。
+17. chat agent 配一个只读查询 MCP，一次提问在**不产生执行会话**的前提下答出（D19）。
+18. `intent_send` 从 chat agent 发往本 bot 的 execute 返回回执 `{session_id, round_id}` 而不是答复；发往别的 bot 实例被拒（D20 / D21 R4）。
+19. 群里有 N 个 bot → 群日志 1 份，N 个 chat session；botA 的 chat session 里没有 `@botB` 那行，但 botA 能读群日志看到它（D22 / D23）。
+20. 同一 `message_id` 重投两次 → chat session 只有一份入站行（D22 幂等）。
+21. 群日志里 bot 的行 = 最终答复一行 + 引用 `(chat_session_id, seq)`；chat session 的中间过程行不在群日志里（D22）。
+22. 上下文达 90% → 窗口前移到保留最新 10%，落盘行数不减少；`chat_history_read(source=self)` 能读回被移出的行（D24）。
+23. chat session 落盘内容在窗口前移前后**字节不变**（无摘要、无改写）（D24）。
+24. chat 面一次派发 → **一个**气泡；续投更新**同一**气泡；不出现第二个块；execute 面点开是**同一个** `ChildSessionView` 组件（D25）。
+25. 子 agent 气泡没有折叠 / 续投 / 交付物行（D25 反向纪律）。
+26. 迁移脚本 `--dry-run` 输出每对话方的源/目标行数与按类丢弃计数；重跑幂等（D28）。
+27. ADR-106 的 `GET /api/chat-blocks` 与 `rounds_cache.rs` 在 P5 后不存在，且 chat 面渲染无回归（§9.5）。
+28. **任务派发链路零变化**：`TurnPolicy::PmTask.router_eligible == false`、`action:"task"` 的 intent、群日志的任务通知行与执行结束回群的一行、`task-close` / `task-review` / `doc-review` 回执全部不变；任务执行 session **不出现**在任何 chat session 的 transcript 里（D30）。
+
+### 9.9 已关闭的未定项
+
+- **chat session 历史归属**：定为 D22 —— 归 bot 自己，Runtime conversation 存储；共享的只有群 / 私聊日志。（前几版讨论中「chat agent 无状态、chat 日志归 user 服务」的设定**作废**。）
+- **chat agent 能否配只读 MCP**：能（D19，可编辑面）；`readOnlyHint` 未透传 → 受信托的声明，强判留作债务。
+- **上下文策略**：不压缩、只移窗，复用既有 90% / 10% 阈值（D24）。
+- **@ 执行会话**：退役（D27）。
+- **读全群日志**：群成员的基本操作，不设开关（D23）。
+- **老数据**：脚本迁移 + 清洗（D28）。
+- **项目群聊里的任务派发**：**不改**，保留任务线；chat agent 只把群日志里的 `task_id` 行当作历史事实（D30）。

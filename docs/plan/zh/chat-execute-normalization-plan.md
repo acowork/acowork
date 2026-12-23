@@ -1,0 +1,192 @@
+# chat / execute 归一化实施计划
+
+> 版本：v1.0 | 日期：2026-12-23 | 分支：`feat/adr-135`
+>
+> **设计依据（唯一真源）**：[ADR-135](../../adr/zh/ADR-135-subagent-in-package-orchestration.md) **§9 修订（2026-12-23）**，决策 **D17–D30**。本文件只排实施顺序、落点与验收，不新增设计；任何冲突以 ADR-135 §9 为准。
+> 已被取代的对外条款：ADR-106（§9.7）、ADR-099（§9.7）——两者的头部取代说明已同步。
+>
+> **一句话**：把 chat / execute 从「代码里的两种会话类型」变成「包内两个 agent 定义」，chat session 归位到 chat agent 自己的会话存储，父子关系归一为一种「委托」——**净效果是删除**（`chat_router/` 7718 行、轮次投影 2202 行、块折叠层 1244 行）。
+
+---
+
+## 1. D → 阶段映射（ADR-135 §9.2）
+
+| 决策 | 内容 | 落在 |
+|---|---|---|
+| D25 / D26 | 委托视图归一、四层同构；块退役 | **P4a**（execute 面先做）→ **P4b**（chat 面） |
+| D17 / D18 | 角色三态；chat = 保留子名 `subagents/chat/` + 平台默认定义 | **P4c** |
+| D19 | chat agent 工具面（禁止面 / 固定面 / 可编辑面；只读 MCP 由包声明；+`budget ≤ 2`） | **P4c** |
+| D20 / D21 | 三值 `delivery`；拓扑四规则 R1–R4 | **P4c** |
+| D22 / D23 | chat session 有状态、按对话方存储；群日志 vs chat session 分界；读作用域 `group` / `self` | **P4c** |
+| D24 | 上下文不压缩、只移窗（复用 90% / 10%，窗口外可用工具读回） | **P4c** |
+| D27 | `@ 执行会话` 退役（寻址阶梯 / route_confirm / 三个私有 act） | **P4c** |
+| D29 | chat 宿主豁免回收，`max_live_hosts` 只数 worker | **P4c** |
+| D28 | 老数据脚本迁移 + 清洗 | **P5**（前置：备份） |
+| — | `rounds_cache.rs` / `chat_blocks.rs` / 门铃 / 等待行退役 | **P5**（前置：D24 可读回） |
+| **D30** | **任务派发线不改** | **不在本次范围**（见 §2） |
+
+---
+
+## 2. 范围
+
+**做**：§1 表中 P4a / P4b / P4c / P5。
+
+**不做（明确边界，ADR-135 D30）**：
+- 项目群聊里的任务派发保持今天的通道：PM → `action: "task"` intent（`TurnPolicy::PmTask.router_eligible = false`，[intent.rs:110](../../../core/acowork-core/src/intent.rs)）→ `conv:task:{project}:{task}` 的任务执行 session；`chat_turn::open` 写进群日志的通知行、执行结束回群的一行、`task-close` / `task-review` / `doc-review` 回执**一律不改**。
+- 任务线不进 chat session，**不出现**在任何 chat session 的 transcript 里（回归检查项，见 §6）。
+- 唯一新增的是一句提示词：chat agent 读群历史时看到的 `task_id` 行是**任务系统通知，不是派给它的指令**。
+
+**在线改动零**：P4a/P4b 是前端渲染；P4c 起在开关 `chat_agent.enabled`（默认 **false**）后面；关掉即今天行为。
+
+---
+
+## 3. 阶段与落点
+
+### P4a —— 委托视图统一（execute 面，先行；短版）
+
+**为什么先做这半边**：`SubagentJobCard` + `SubagentReadonlyView` + `SubagentCapsuleBar` 已经是 D25 的雏形（188 + 247 + 180 行），先把它做成通用件，chat 面照抄它，而不是反过来。
+
+| 项 | 落点 |
+|---|---|
+| 气泡组件通用化 | `apps/acowork-desktop/src/components/chat/SubagentJobCard.tsx` → `DelegationBubble`（入参：callee 名 / `session_state` / 最新答复） |
+| 只读转录通用化 | `SubagentReadonlyView.tsx` → `ChildSessionView`（读 `GET /agents/{id}/subagents/{name}/sessions/{sid}/messages`，[server.rs:1112](../../../core/acowork-runtime/src/adapter/http/server.rs)） |
+| 胶囊条 | `SubagentCapsuleBar.tsx` 跟随改名，行为不变（D12 U6 绑定当前父执行 session） |
+| 契约 | 一个 `(父会话, 子会话)` 一个气泡；续投更新同一气泡（D25 N1）；状态取 ADR-049 词表（D25 N2） |
+
+**验收**：ADR-135 §9.8 **#24、#25**（气泡唯一性 / 组件复用尚未含 chat 面；反向纪律：子 agent 气泡没有折叠 / 续投 / 交付物行）。
+**回滚**：纯组件重命名 + 抽 props，无开关。
+
+### P4b —— chat 面换用同一对组件，块退役
+
+| 项 | 落点 |
+|---|---|
+| 块折叠层退役 | `apps/acowork-desktop/src/components/chat/ChatExecutionBlock.tsx`（**1244 行**）：折叠 / 动作行 / 块底答案气泡 / 块内续投 → 换成 `DelegationBubble` + `ChildSessionView` |
+| 父面容器 | `GroupChatPanel.tsx`（2316 行）、`AgentChatView.tsx`（1816 行）里块的挂载点换成气泡 |
+| 引用行形状 | **换层不改形**：群日志行 → chat session 消息 seq 的引用（ADR-135 §9.7「换层保留」） |
+| 旧块 | 留在一个本地 flag 后面，P4b 合并后至少保留一个迭代 |
+
+**验收**：ADR-135 §9.8 **#24**（chat 面一次派发 → 一个气泡；execute 面点开是同一个 `ChildSessionView`）。
+**回滚**：flag 关掉回到今天的块。
+
+### P4c —— chat session 归位（开关 `chat_agent.enabled` 后面）
+
+**C1 角色与定义（D17 / D18 / D19）**
+
+| 项 | 落点 |
+|---|---|
+| `role` 枚举 + 保留名 `chat` | manifest 解析（`core/acowork-core/src/manifest.rs`）+ 子目录扫描（`subagents.rs` / `agent_init.rs`） |
+| 平台默认 chat 定义 | 未声明 `subagents/chat/` 时顶上；内容 = 今天 Block A 的 prompt（`chat_router/prompt.rs`）+ D19 的固定工具面 |
+| chat 工具面 | 禁止面（内置写/执行）在工具装配处按 role 过滤；固定面 = `intent_send`（白名单仅本 bot 的 execute）、`chat_history_read`（两个作用域）、memory recall（只读）、GET-only `http_request`；可编辑面 = prompt / skills / **只读 MCP 清单（不继承 execute）** / 模型 |
+| 预算 | chat 每 turn 工具迭代 ≤ 2 |
+
+**C2 通信与同步性（D20 / D21 / D27）**
+
+| 项 | 落点 |
+|---|---|
+| 三值 `delivery` | `intent_send.rs`（`in-process/sync` / `in-process/async` + 回执 `{session_id, round_id}` / `gateway/async`） |
+| chat → execute = 进程内派发 | 复用 `deliver_intent_turn`（`dispatch/inbound_dispatch.rs:1200`） |
+| 反向禁止（R3） | execute 侧不装配向 chat 的 intent 通路（装配级，不是检查级） |
+| 退役 | `exec_session_create` / `exec_session_route_confirm` / `exec_session_read_round`；寻址阶梯 1–2；`TARGET_SESSION_PARAM` 的会话寻址分支 |
+
+**C3 会话存储与作用域（D22 / D23）**
+
+| 项 | 落点 |
+|---|---|
+| chat session 存储 | `{work_dir}/subagents/chat/workspace/conversations/`（沿用 runtime 会话布局：`<sid>.jsonl` + `meta/<sid>.json`） |
+| 会话键 | `(bot, private|group, 对话方 id)`，find-or-create by key（无映射表） |
+| 入站幂等键 | 群日志 `message_id`（重投不产生第二行） |
+| 出站 | final answer → 群日志一行（文本 + 引用 `(chat_session_id, seq)`） |
+| `chat_history_read` 双作用域 | `source=group`（经 Gateway，硬上限 50）/ `source=self`（进程内 `RuntimeRoundReadService`，`conversation/round_read_impl.rs`） |
+| 宿主 | chat 宿主豁免 D13 回收（`subagent_host.rs` 的回收判定排除 `role=chat`）；`max_live_hosts` 只数 worker |
+
+**C4 上下文窗口（D24）**
+
+| 项 | 落点 |
+|---|---|
+| 阈值复用 | `compression_constants.rs`（`CONTEXT_COMPACT_PERCENT` 90% / `MIN_COMPRESSION_RATIO` 0.90）——**不新增配置、不改数值** |
+| 动作换成移窗 | chat session 达阈值只**前移窗口**（保留最新 10%），**不摘要、不改写**；落盘行不减少 |
+| 读回 | `chat_history_read(source=self)` |
+
+**C5 删除**
+
+`core/acowork-runtime/src/middleware/domain/agent/chat_router/` 整目录退役（**7718 行**：`context.rs` 1414 / `decision.rs` 261 / `mod.rs` 628 / `prompt.rs` 668 / `runner.rs` 3903 / `tool.rs` 844）；`is_chat_turn`（`runner.rs:225`）、`router_tools`（`tool.rs:295`）、`ChatSessionManager` slot 随之消失。prompt 文本进包定义。
+
+**验收**：ADR-135 §9.8 **#15–#20、#22–#23**（默认定义 / 禁止面 / 只读 MCP 不产生执行会话 / 回执形状 / N 个 chat session / 幂等 / 移窗 / 字节不变）。
+**回滚**：`chat_agent.enabled = false` → 回到今天的 `chat_router` 路径。
+
+### P5 —— 退役与迁移
+
+**前置**：P4c 的 `source=self` 读回（D24）可用 —— 它是删侧表的前提。
+
+| 项 | 落点 | 行数 |
+|---|---|---|
+| 轮次侧表缓存 | `core/acowork-user/src/rounds_cache.rs` | 543 |
+| 轮次投影读接口 | `core/acowork-gateway/src/adapter/http/chat_blocks.rs` | 1659 |
+| 等待行 / `round_state` 门铃 / claim 窗口 / pending 重读 | ADR-106 各修订落点（Desktop + Gateway + user 服务） | — |
+| D28 迁移脚本 | **临时目录，不入库**；见 §5 | — |
+
+**验收**：ADR-135 §9.8 **#21、#26、#27**。
+**回滚**：P4b/P4c 的 flag **不能**回滚这一阶段（侧表删了）—— 所以 P5 必须排在 P4c 验证通过之后，单独一次发布。
+
+---
+
+## 4. 删除清单（汇总，ADR-135 §9.5）
+
+| 对象 | 行数 | 阶段 |
+|---|---|---|
+| `chat_router/`（6 个文件） | 7718 | P4c |
+| `ChatExecutionBlock.tsx` 的块折叠层 | 1244 | P4b |
+| `rounds_cache.rs` | 543 | P5 |
+| `chat_blocks.rs` | 1659 | P5 |
+
+**只删不加**：本计划不新增运行时机制；新增的只有 3 个前端通用件（`DelegationBubble` / `ChildSessionView` / 胶囊条改名）与 1 个 `role` 枚举。
+
+---
+
+## 5. 迁移（D28）
+
+**顺序（不可颠倒）**：
+
+1. **备份**：源 = 网关机 `~/.acowork/acowork-user/chat-sessions/`（`<sid>/session.json` + `messages.jsonl` + `lines.index`）。先整目录快照到 `<备份根>/chat-sessions-<ts>/`，只读保留，**不删源**。
+2. **`--dry-run`**：输出每对话方的源行数 / 目标行数 / 按类丢弃计数。
+3. **迁移**：清洗后写入 `{bot work_dir}/subagents/chat/workspace/conversations/`。
+4. **复核**：重跑幂等（不产生第二份）；`chat_agent.enabled = false` 时行为等于今天。
+
+**清洗规则**：每个对话方只保留「人对 bot 说」（`user_message`）与「bot 最终答复」（`agent_message`）两类行；**丢弃** `execution_round` / `system_notice` / `interaction_request`（引用行 / 通知行 / act 行 / 交付物行 / 等待行 / 轮次头）。按 D22 的会话键分桶。
+
+**脚本**：一次性，**放临时目录，不提交**（用户 2026-12-23 决定）。
+
+**已知阻塞**：chat 数据在**网关机 `192.168.3.67`** 的 `~/.acowork/acowork-user/chat-sessions/`；本机（node，192.168.3.55/61）没有该目录，Gateway API（`/api/chat-sessions*`）要 bearer token。**需在网关机上执行，或提供可用凭据。**
+
+---
+
+## 6. 回归与不变量检查
+
+- **任务派发链路零变化**（ADR-135 §9.8 #28）：`TurnPolicy::PmTask.router_eligible == false`、`action:"task"` intent、群通知行、完成回行、`task-close` / `task-review` / `doc-review` 回执；**任务执行 session 不出现在任何 chat session transcript 里**。
+- **不变量**（ADR-135 §3 + §9.7）：子 agent 无 `instance_id` / 无 MQTT 身份（#1）；深度固定 1（#4）；权限 = 父 ∩ 子（#3）；`delivery` 三值（D20）；chat agent 不得产出内置写/执行工具（D19）。
+- **已有验收**：ADR-135 §7 的 1–14 条在 P4a/P4b 后必须仍然全绿（P1–P3 已落地，改动不得回退）。
+
+---
+
+## 7. 待定与债务
+
+| 项 | 状态 |
+|---|---|
+| MCP `annotations.readOnlyHint` 未透传（`acowork-mcp` 全库无此字段） | **债务**：D19 的「只读 MCP」是**受信托的声明**，不是被证明的只读；将来在 `acowork-mcp/src/wrapper.rs` 透传后再由 chat host 过滤 |
+| chat agent 的「任务行是通知」规则 | 只写进提示词（D30），**不设运行时机制**；最坏是多派一次活 |
+| 迁移脚本的执行方 | 待定：网关机上跑 / 给凭据（见 §5） |
+| chat 面块退役的 flag 保留时长 | 建议 ≥ 1 个迭代，再删 `ChatExecutionBlock` 残余 |
+
+---
+
+## 8. 顺序总表
+
+```
+P4a 委托件通用化（execute 面）        ← 无开关，可独立发
+   ↓
+P4b chat 面换组件（块退役，flag）     ← 可独立回滚
+   ↓
+P4c chat session 归位（chat_agent.enabled） ← 开关 false 默认
+   ↓
+P5  退役侧表/门铃/等待行 + 迁移脚本   ← 需网关机备份在先
+```

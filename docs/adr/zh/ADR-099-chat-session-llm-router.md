@@ -7,6 +7,7 @@
 - **关联**：设计 27（Intent 消息与群聊）、设计 29（Chat Session 上下文编排）、ADR-060（Prompt Cache 友好的上下文块重排）、ADR-063（包级 Prompt 覆盖）、ADR-066（Provider Cache Tokens）、ADR-076（多用户账号体系）、ADR-085（Agent 生命周期状态机）、ADR-092（用户消息身份与有界读取）、ADR-096（请求路径禁止全量读会话）、ADR-098（统一标准群组模型）
 
 > **取代说明（2026-11-03）**：[ADR-106](./ADR-106-chat-execution-reference-projection.md) D6 / D14 收缩了本 ADR 的 **D3**：模型不再有 `dispatch(target = <已存在候选>)` 的静默投递权——两个 act 变成 `exec_session_create(brief)`（原 `new_task`；唯一允许的投递，新建会话不污染任何既有上下文）与 `exec_session_propose_continue(alias, why)`（原 `propose_existing`；**不投递**，只递一张确认卡，由发起这句话的人拍板）。只读信息工具（`memory_recall`、GET-only `http_request`，及 2026-11-04 增设的 `exec_session_read_round`）同样不含投递权。D3 内"`turn_started` 指针在送达时写入 chat"与下文流程图里的 `resolve_card_answer` / `dispatch 已有` 分支也随 ADR-106 D8 / D10 / D12 退役（轮次在轮次边界开一条 `execution_round` 引用行）。**D1 / D2 / D4 / D5 / D6 / D8 仍完全生效**：无状态重建、受限工具集、降级不丢消息、按 token 预算裁剪的 Block B 窗口、路由时锚定的执行侧 pending 队列都仍是现行设计；本文余下内容为设计历史。
+> **部分取代（2026-12-23）**：[ADR-135](./ADR-135-subagent-in-package-orchestration.md) §9 把 chat session 归位到 chat agent 自己的会话存储（chat agent 变成一个有状态的普通 agent）。本 ADR 的 **D1（无状态重建）与整条 Block A/B/C 投影、`anchor_seq`、`ChatSessionManager` slot 退役**；受限工具集与降级语义由 ADR-135 D19 / §9.3 重述。本文余下内容为设计历史。
 
 ## 摘要
 
