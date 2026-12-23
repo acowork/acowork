@@ -16,7 +16,7 @@
 //!   verdict of that provider, because a verdict is a statement about a
 //!   `(base_url, key)` pairing that no longer holds.
 
-use acowork_core::protocol::{ProtocolProbe, ProtocolType, ProviderListItem, ProbeState};
+use acowork_core::protocol::{ProbeState, ProtocolProbe, ProtocolType, ProviderListItem};
 
 use crate::probe::runner::{ProbeOutcome, ProbeProtocol, ProbeTier};
 
@@ -208,7 +208,11 @@ mod tests {
 
     const ACME_BASE: &str = "https://api.acme.test/v1";
 
-    fn model(id: &str, protocol: Option<ProtocolType>, base_url: Option<&str>) -> ProviderModelEntry {
+    fn model(
+        id: &str,
+        protocol: Option<ProtocolType>,
+        base_url: Option<&str>,
+    ) -> ProviderModelEntry {
         ProviderModelEntry {
             base_url: base_url.map(str::to_string),
             ..test_support::model(id, protocol)
@@ -229,7 +233,10 @@ mod tests {
         let plan = plan_probes(&p, None, false);
         assert_eq!(plan.len(), 2);
         assert_eq!(plan[0].model, "m-resp");
-        assert_eq!(plan[0].base_url.as_deref(), Some("https://api.acme.test/v1"));
+        assert_eq!(
+            plan[0].base_url.as_deref(),
+            Some("https://api.acme.test/v1")
+        );
     }
 
     #[test]
@@ -237,7 +244,11 @@ mod tests {
         let mut p = provider(vec![model("m1", None, None), model("m2", None, None)]);
         p.protocol_type = ProtocolType::Responses;
         let plan = plan_probes(&p, None, false);
-        assert_eq!(plan.len(), 2, "provider-level Responses is inherited intent");
+        assert_eq!(
+            plan.len(),
+            2,
+            "provider-level Responses is inherited intent"
+        );
     }
 
     #[test]
@@ -281,7 +292,10 @@ mod tests {
         )]);
         let plan = plan_probes(&current, Some(&previous), false);
         assert_eq!(plan.len(), 1);
-        assert_eq!(plan[0].base_url.as_deref(), Some("https://alt.acme.test/v1"));
+        assert_eq!(
+            plan[0].base_url.as_deref(),
+            Some("https://alt.acme.test/v1")
+        );
     }
 
     #[test]
@@ -330,7 +344,10 @@ mod tests {
         p.base_url = String::new();
         let plan = plan_probes(&p, None, false);
         assert_eq!(plan.len(), 1);
-        assert_eq!(plan[0].base_url, None, "no base URL is a request-time default");
+        assert_eq!(
+            plan[0].base_url, None,
+            "no base URL is a request-time default"
+        );
     }
 
     #[test]
@@ -362,7 +379,11 @@ mod tests {
             p.models[0].protocol_probe.as_ref().unwrap().tier_passed,
             vec!["L1"]
         );
-        assert_eq!(mark_probes_stale(&mut p), 0, "already-stale rows are not recounted");
+        assert_eq!(
+            mark_probes_stale(&mut p),
+            0,
+            "already-stale rows are not recounted"
+        );
     }
 
     #[test]
@@ -469,9 +490,15 @@ mod tests {
         apply_probe_outcome(&mut p, "a", &outcome, "t".into(), ProtocolType::Responses);
         let probe = p.models[0].protocol_probe.as_ref().unwrap();
         assert_eq!(probe.state, ProbeState::Degraded);
-        assert!(probe.state.gates_responses(), "D10.3: degraded is still usable");
+        assert!(
+            probe.state.gates_responses(),
+            "D10.3: degraded is still usable"
+        );
         assert_eq!(probe.stripped_fields, vec!["reasoning".to_string()]);
-        assert!(probe.reason.is_none(), "a degraded run has no failure reason");
+        assert!(
+            probe.reason.is_none(),
+            "a degraded run has no failure reason"
+        );
     }
 
     #[test]

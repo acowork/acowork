@@ -24,7 +24,8 @@ impl FileWriteTool {
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "File path (workspace-relative or absolute)" },
+                    "path": { "type": "string", "description": "File path — absolute, or relative to the workspace named by work_dir_name (defaults to the current workspace)." },
+                    "work_dir_name": { "type": "string", "description": "Workspace a relative path resolves against, by name as listed in Available Workspaces. Defaults to the current workspace." },
                     "content": { "type": "string", "description": "Content to write" },
                     "mode": {
                         "type": "string",

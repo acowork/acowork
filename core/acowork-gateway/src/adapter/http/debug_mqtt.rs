@@ -17,7 +17,7 @@
 //! `mqtt/broker.rs`. The broker itself stays a simple
 //! "start-once, run-until-process-exits" component.
 
-use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::post};
 use serde::Serialize;
 use std::time::Duration;
 

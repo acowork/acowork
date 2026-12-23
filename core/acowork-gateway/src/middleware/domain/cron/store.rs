@@ -114,14 +114,16 @@ impl CronStore {
     pub fn open(path: &Path) -> Result<Self, CronStoreError> {
         let db_path = path.with_extension("db");
         let json_path = path.with_extension("json");
-        if db_path.exists() && !json_path.exists()
-            && let Err(e) = Self::migrate_from_sqlite(&db_path, &json_path) {
-                tracing::warn!(
-                    "Failed to migrate cron store from {}: {}. Starting fresh.",
-                    db_path.display(),
-                    e
-                );
-            }
+        if db_path.exists()
+            && !json_path.exists()
+            && let Err(e) = Self::migrate_from_sqlite(&db_path, &json_path)
+        {
+            tracing::warn!(
+                "Failed to migrate cron store from {}: {}. Starting fresh.",
+                db_path.display(),
+                e
+            );
+        }
 
         let entries = if json_path.exists() {
             let data = std::fs::read_to_string(&json_path).map_err(CronStoreError::Io)?;
@@ -152,9 +154,10 @@ impl CronStore {
     pub fn health_check(&self) -> Result<(), CronStoreError> {
         let inner = self.inner.lock().unwrap();
         if let Some(ref path) = inner.path
-            && path.exists() {
-                let _ = std::fs::read_to_string(path).map_err(CronStoreError::Io)?;
-            }
+            && path.exists()
+        {
+            let _ = std::fs::read_to_string(path).map_err(CronStoreError::Io)?;
+        }
         Ok(())
     }
 

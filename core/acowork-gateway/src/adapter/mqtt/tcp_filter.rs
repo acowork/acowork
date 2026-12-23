@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use tokio::io::{copy_bidirectional, AsyncWriteExt};
+use tokio::io::{AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::service::security::IpAllowlist;
@@ -174,10 +174,9 @@ mod tests {
     /// Decide logic: loopback bind never needs a filter (already local).
     #[tokio::test]
     async fn needs_filter_loopback_bind_is_false_even_with_allowlist() {
-        let l = IpAllowlist::new(vec![crate::service::security::AllowlistEntry::parse(
-            "10.0.0.0/8",
-        )
-        .unwrap()]);
+        let l = IpAllowlist::new(vec![
+            crate::service::security::AllowlistEntry::parse("10.0.0.0/8").unwrap(),
+        ]);
         assert!(!needs_mqtt_tcp_filter("127.0.0.1", &l));
         assert!(!needs_mqtt_tcp_filter("::1", &l));
     }
@@ -186,14 +185,16 @@ mod tests {
     /// even when the pre-filter never started (fail closed, not open).
     #[tokio::test]
     async fn broker_bind_host_fails_closed_without_filter() {
-        let l = IpAllowlist::new(vec![crate::service::security::AllowlistEntry::parse(
-            "10.0.0.0/8",
-        )
-        .unwrap()]);
+        let l = IpAllowlist::new(vec![
+            crate::service::security::AllowlistEntry::parse("10.0.0.0/8").unwrap(),
+        ]);
         assert_eq!(broker_bind_host("0.0.0.0", &l), "127.0.0.1");
         assert_eq!(broker_bind_host("192.168.1.20", &l), "127.0.0.1");
         // No allowlist → the configured host stands.
-        assert_eq!(broker_bind_host("0.0.0.0", &IpAllowlist::default()), "0.0.0.0");
+        assert_eq!(
+            broker_bind_host("0.0.0.0", &IpAllowlist::default()),
+            "0.0.0.0"
+        );
         // Loopback stays loopback either way.
         assert_eq!(broker_bind_host("127.0.0.1", &l), "127.0.0.1");
     }
@@ -201,10 +202,9 @@ mod tests {
     /// Decide logic: non-loopback bind + allowlist → filter needed.
     #[tokio::test]
     async fn needs_filter_non_loopback_with_allowlist_is_true() {
-        let l = IpAllowlist::new(vec![crate::service::security::AllowlistEntry::parse(
-            "10.0.0.0/8",
-        )
-        .unwrap()]);
+        let l = IpAllowlist::new(vec![
+            crate::service::security::AllowlistEntry::parse("10.0.0.0/8").unwrap(),
+        ]);
         assert!(needs_mqtt_tcp_filter("0.0.0.0", &l));
         assert!(needs_mqtt_tcp_filter("192.168.1.20", &l));
         // Hostname → conservative true.
@@ -219,9 +219,7 @@ mod tests {
         // Fake broker: echo every received byte back.
         let broker_port = free_port();
         let broker = tokio::spawn(async move {
-            let listener = TcpListener::bind(("127.0.0.1", broker_port))
-                .await
-                .unwrap();
+            let listener = TcpListener::bind(("127.0.0.1", broker_port)).await.unwrap();
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 32];
             let n = sock.read(&mut buf).await.unwrap();
@@ -230,19 +228,12 @@ mod tests {
 
         // Filter binds loopback on another free port, forwards to broker.
         let filter_port = free_port();
-        let l = IpAllowlist::new(vec![crate::service::security::AllowlistEntry::parse(
-            "10.0.0.0/8",
-        )
-        .unwrap()]); // loopback is always allowed regardless
-        let handle = start_mqtt_tcp_filter(
-            "127.0.0.1",
-            filter_port,
-            "127.0.0.1",
-            broker_port,
-            l,
-        )
-        .await
-        .expect("filter starts");
+        let l = IpAllowlist::new(vec![
+            crate::service::security::AllowlistEntry::parse("10.0.0.0/8").unwrap(),
+        ]); // loopback is always allowed regardless
+        let handle = start_mqtt_tcp_filter("127.0.0.1", filter_port, "127.0.0.1", broker_port, l)
+            .await
+            .expect("filter starts");
 
         // Client connects to the filter and sends a payload.
         let mut client = TcpStream::connect(("127.0.0.1", filter_port))
@@ -266,10 +257,9 @@ mod tests {
         // A non-loopback peer address is required for the block path; the
         // allowlist itself never matches it (unit-tested in security.rs).
         // Here we assert the allowlist decision used by the filter.
-        let l = IpAllowlist::new(vec![crate::service::security::AllowlistEntry::parse(
-            "10.0.0.0/8",
-        )
-        .unwrap()]);
+        let l = IpAllowlist::new(vec![
+            crate::service::security::AllowlistEntry::parse("10.0.0.0/8").unwrap(),
+        ]);
         let blocked: SocketAddr = "203.0.113.7:5555".parse().unwrap();
         assert!(!l.allows_socket(blocked), "allowlist must reject the peer");
     }

@@ -66,7 +66,10 @@ interface UserChatStore {
   /** Open the thread with `peerId`; label falls back to the chat summary. */
   openChat(peerId: string, peerName?: string): Promise<void>
   closeChat(): void
-  send(text: string): Promise<boolean>
+  /** Send into the thread. `attachmentIds` are files already uploaded to it
+   *  (`uploadUserChatAttachment`); a message may carry files and no text, the
+   *  same content rule the service applies. */
+  send(text: string, attachmentIds?: string[]): Promise<boolean>
   /** Reload the open thread's window under the `planPage` rule. */
   refreshMessages(): Promise<void>
   /** One wake-up signal (or one fallback tick): re-read what it can mean. */
@@ -243,14 +246,15 @@ export const useUserChatStore = create<UserChatStore>((set, get) => ({
       sending: false,
     }),
 
-  send: async (text) => {
+  send: async (text, attachmentIds) => {
     const me = meId()
     const peer = get().activePeerId
     const body = text.trim()
-    if (!me || !peer || !body) return false
+    const files = attachmentIds ?? []
+    if (!me || !peer || (!body && files.length === 0)) return false
     set({ sending: true, error: null })
     try {
-      const sent = await sendUserMessage(me, userChatId(me, peer), body)
+      const sent = await sendUserMessage(me, userChatId(me, peer), body, files)
       // Only append if the user has not switched threads mid-round-trip.
       if (get().activePeerId === peer) {
         set((s) => ({

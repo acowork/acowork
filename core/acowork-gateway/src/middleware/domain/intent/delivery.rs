@@ -25,8 +25,8 @@ use acowork_core::mqtt_proto::{self, control_command::Command};
 
 use crate::gateway::state::{GatewayState, SharedState};
 use crate::intent::mailbox::{AcceptanceReceipt, IntentMailbox, MailboxEntry};
-use crate::mqtt::agent_registry::SharedAgentRegistry;
 use crate::mqtt::GatewayMqttClient;
+use crate::mqtt::agent_registry::SharedAgentRegistry;
 use crate::mqtt::node_control::NodeControlClient;
 
 /// Poll interval while waiting for the target's retained `AgentStatus`
@@ -52,7 +52,10 @@ pub enum DeliveryError {
     /// The Runtime process was started but its retained AgentStatus did
     /// not flip online within the deadline — delivering now would be a
     /// silent drop (D2).
-    WakeTimeout { instance_id: String, timeout: Duration },
+    WakeTimeout {
+        instance_id: String,
+        timeout: Duration,
+    },
     /// The MQTT publish itself failed.
     PublishFailed(String),
     /// The Gateway MQTT publisher is not connected — nothing to
@@ -67,14 +70,37 @@ pub enum DeliveryError {
 impl std::fmt::Display for DeliveryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DeliveryError::TargetNotInstalled(t) => write!(f, "target_not_found: no install record for instance '{t}'"),
-            DeliveryError::NoHostingNode(t) => write!(f, "delivery_unavailable: instance '{t}' is offline and its hosting node is unknown"),
-            DeliveryError::NoControlPlane => write!(f, "delivery_unavailable: node control plane not connected"),
-            DeliveryError::SpawnFailed(e) => write!(f, "delivery_unavailable: target start failed: {e}"),
-            DeliveryError::WakeTimeout { instance_id, timeout } => write!(f, "delivery_unavailable: instance '{instance_id}' did not come online within {}s", timeout.as_secs()),
-            DeliveryError::PublishFailed(e) => write!(f, "delivery_unavailable: MQTT publish failed: {e}"),
-            DeliveryError::NoPublisher => write!(f, "delivery_unavailable: Gateway MQTT publisher not connected"),
-            DeliveryError::MailboxFailed(e) => write!(f, "delivery_unavailable: mailbox write failed: {e}"),
+            DeliveryError::TargetNotInstalled(t) => {
+                write!(f, "target_not_found: no install record for instance '{t}'")
+            }
+            DeliveryError::NoHostingNode(t) => write!(
+                f,
+                "delivery_unavailable: instance '{t}' is offline and its hosting node is unknown"
+            ),
+            DeliveryError::NoControlPlane => {
+                write!(f, "delivery_unavailable: node control plane not connected")
+            }
+            DeliveryError::SpawnFailed(e) => {
+                write!(f, "delivery_unavailable: target start failed: {e}")
+            }
+            DeliveryError::WakeTimeout {
+                instance_id,
+                timeout,
+            } => write!(
+                f,
+                "delivery_unavailable: instance '{instance_id}' did not come online within {}s",
+                timeout.as_secs()
+            ),
+            DeliveryError::PublishFailed(e) => {
+                write!(f, "delivery_unavailable: MQTT publish failed: {e}")
+            }
+            DeliveryError::NoPublisher => write!(
+                f,
+                "delivery_unavailable: Gateway MQTT publisher not connected"
+            ),
+            DeliveryError::MailboxFailed(e) => {
+                write!(f, "delivery_unavailable: mailbox write failed: {e}")
+            }
         }
     }
 }
@@ -140,10 +166,7 @@ impl GatewayIntentDelivery {
 #[async_trait::async_trait]
 impl crate::service::IntentDeliveryService for GatewayIntentDelivery {
     fn attach_plane(&self, plane: IntentDeliveryPlane) {
-        *self
-            .plane
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(plane);
+        *self.plane.lock().unwrap_or_else(|e| e.into_inner()) = Some(plane);
     }
 
     async fn wake_and_deliver(
@@ -473,10 +496,10 @@ async fn wait_online(
 mod tests {
     use super::*;
     use crate::gateway::state::{AgentInfo, GatewayState};
-    use std::sync::Arc;
     use crate::mqtt::agent_registry::AgentRegistry;
-    use acowork_core::mqtt_proto::{data_envelope, AgentStatus, DataEnvelope};
+    use acowork_core::mqtt_proto::{AgentStatus, DataEnvelope, data_envelope};
     use prost::Message as _;
+    use std::sync::Arc;
 
     const INST: &str = "22222222-2222-4222-8222-222222222222";
 
@@ -614,7 +637,10 @@ mod tests {
     fn a_withheld_surface_reaches_the_receiver_as_no_chat_at_all() {
         let mut r = req(INST);
         r.source_chat_session_id = "chat-nicholas-sse".into();
-        r.chat_grant = ChatGrant { surface: None, has_human: Some(false) };
+        r.chat_grant = ChatGrant {
+            surface: None,
+            has_human: Some(false),
+        };
         let env = intent_payload(&r);
         assert_eq!(
             env.source_chat_session_id, "",
@@ -637,7 +663,10 @@ mod tests {
         let mut r = req(INST);
         r.source_chat_session_id = "chat-project-group".into();
         r.has_human = Some(true);
-        r.chat_grant = ChatGrant { surface: Some("chat-project-group".into()), has_human: Some(true) };
+        r.chat_grant = ChatGrant {
+            surface: Some("chat-project-group".into()),
+            has_human: Some(true),
+        };
         let env = intent_payload(&r);
         assert_eq!(env.source_chat_session_id, "chat-project-group");
         assert_eq!(env.has_human_participant, Some(true));
@@ -673,7 +702,10 @@ mod tests {
         let mut r = req(INST);
         r.source_chat_session_id = "chat-nicholas-sse".into();
         r.has_human = Some(true);
-        r.chat_grant = ChatGrant { surface: None, has_human: Some(false) };
+        r.chat_grant = ChatGrant {
+            surface: None,
+            has_human: Some(false),
+        };
         let err = wake_and_deliver(&ctx, &r, Duration::from_millis(50))
             .await
             .unwrap_err();
@@ -692,5 +724,3 @@ mod tests {
         );
     }
 }
-
-

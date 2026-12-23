@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use acowork_core::app::MAX_APP_PACKAGE_BYTES;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -14,7 +15,6 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use acowork_core::app::MAX_APP_PACKAGE_BYTES;
 use serde::{Deserialize, Serialize};
 
 use crate::app::install::InstallOptions;
@@ -106,12 +106,9 @@ fn to_dto(
         acowork_core::app::AppUiMode::Native => "native",
     };
     let port = resolve_app_port(gw, manifest);
-    let install = gw
-        .config
-        .as_ref()
-        .and_then(|c| {
-            acowork_core::app::AppRegistry::read_install_state(&c.apps_root(), &manifest.id)
-        });
+    let install = gw.config.as_ref().and_then(|c| {
+        acowork_core::app::AppRegistry::read_install_state(&c.apps_root(), &manifest.id)
+    });
     AppDto {
         id: manifest.id.clone(),
         name: manifest.name.clone(),
@@ -178,12 +175,13 @@ async fn list_apps(State(state): State<AppState>) -> impl IntoResponse {
     Json(serde_json::json!({ "apps": dtos }))
 }
 
-async fn get_app(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> impl IntoResponse {
+async fn get_app(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
     let gw = state.gateway_state.read().await;
-    let manifest = gw.app_registry.read().ok().and_then(|r| r.get(&id).cloned());
+    let manifest = gw
+        .app_registry
+        .read()
+        .ok()
+        .and_then(|r| r.get(&id).cloned());
     match manifest {
         Some(m) => Json(serde_json::to_value(to_dto(&m, &gw)).unwrap()).into_response(),
         None => (
@@ -219,10 +217,7 @@ async fn reload_and_maybe_start(state: &AppState, app_id: &str) {
             .read()
             .ok()
             .and_then(|r| r.get(app_id).cloned());
-        (
-            manifest,
-            (gw.internal_service_token.clone(), gw.http_port),
-        )
+        (manifest, (gw.internal_service_token.clone(), gw.http_port))
     };
     let Some(manifest) = manifest else {
         return;
@@ -246,11 +241,7 @@ async fn reload_and_maybe_start(state: &AppState, app_id: &str) {
     republish_catalog(state);
 }
 
-async fn set_enabled(
-    state: AppState,
-    id: String,
-    enabled: bool,
-) -> impl IntoResponse {
+async fn set_enabled(state: AppState, id: String, enabled: bool) -> impl IntoResponse {
     let changed = {
         let gw = state.gateway_state.read().await;
         let mut registry = match gw.app_registry.write() {
@@ -305,10 +296,7 @@ async fn enable_app(State(state): State<AppState>, Path(id): Path<String>) -> im
     set_enabled(state, id, true).await
 }
 
-async fn disable_app(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> impl IntoResponse {
+async fn disable_app(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
     set_enabled(state, id, false).await
 }
 
@@ -376,7 +364,10 @@ async fn install_upload(
     if let Some(job_id) = existing_job(&state, &query.hint_id) {
         return job_accepted(&state, &job_id);
     }
-    let staging = match state.app_framework.write_upload_with_limit(&dir, body.as_ref()) {
+    let staging = match state
+        .app_framework
+        .write_upload_with_limit(&dir, body.as_ref())
+    {
         Ok(p) => p,
         Err(e) => return install_err_response(e),
     };
@@ -414,11 +405,7 @@ async fn install_upload(
                 jobs.finish_ok(&spawned, &o.app_id, &o.installed_version);
             }
             Ok(Err(e)) => jobs.finish_err(&spawned, e.code, &e.message),
-            Err(e) => jobs.finish_err(
-                &spawned,
-                "package_malformed",
-                &format!("install task: {e}"),
-            ),
+            Err(e) => jobs.finish_err(&spawned, "package_malformed", &format!("install task: {e}")),
         }
     });
     job_accepted(&state, &job_id)
@@ -568,9 +555,11 @@ async fn download_and_install(
     });
     let mut received: u64 = 0;
     let mut body = Vec::with_capacity(total.min(MAX_APP_PACKAGE_BYTES) as usize);
-    while let Some(chunk) = resp.chunk().await.map_err(|e| {
-        InstallError::new("package_malformed", 400, format!("download body: {e}"))
-    })? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| InstallError::new("package_malformed", 400, format!("download body: {e}")))?
+    {
         received += chunk.len() as u64;
         if received > MAX_APP_PACKAGE_BYTES {
             return Err(InstallError::new(
@@ -611,9 +600,7 @@ async fn download_and_install(
         outcome
     })
     .await
-    .map_err(|e| {
-        InstallError::new("package_malformed", 500, format!("install task: {e}"))
-    })??;
+    .map_err(|e| InstallError::new("package_malformed", 500, format!("install task: {e}")))??;
 
     jobs.update(job_id, |j| {
         j.phase = InstallPhase::Start;
@@ -623,10 +610,7 @@ async fn download_and_install(
     Ok((outcome.app_id, outcome.installed_version))
 }
 
-async fn get_versions(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> impl IntoResponse {
+async fn get_versions(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
     let Some(dir) = apps_root_async(&state).await else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,

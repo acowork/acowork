@@ -147,12 +147,8 @@ mod tests {
     #[tokio::test]
     async fn live_tunnel_wins_over_loopback_but_not_over_local() {
         let (a, _b) = tokio::io::duplex(1024);
-        let (handle, _inbound, task) = spawn_driver(
-            a.compat(),
-            yamux::Config::default(),
-            yamux::Mode::Server,
-            4,
-        );
+        let (handle, _inbound, task) =
+            spawn_driver(a.compat(), yamux::Config::default(), yamux::Mode::Server, 4);
         let reg = Arc::new(NodeTunnelRegistry::new());
         let epoch = reg.next_epoch();
         reg.insert("n1".to_string(), epoch, handle, vec![task]);
@@ -172,14 +168,20 @@ mod tests {
     /// `/api/nodes` and the dial decision agree, in every branch.
     #[tokio::test]
     async fn link_mode_matches_the_dial_decision() {
-        let local = resolve_link_mode_strings(&None, true, "n1", true, Some("http://127.0.0.1:19900"));
+        let local =
+            resolve_link_mode_strings(&None, true, "n1", true, Some("http://127.0.0.1:19900"));
         assert_eq!(local, (LinkMode::Local, None));
 
-        let lan = resolve_link_mode_strings(&None, true, "n1", false, Some("http://192.168.1.5:19900"));
+        let lan =
+            resolve_link_mode_strings(&None, true, "n1", false, Some("http://192.168.1.5:19900"));
         assert_eq!(lan, (LinkMode::Direct, None));
 
-        let dark = resolve_link_mode_strings(&None, true, "n1", false, Some("http://127.0.0.1:19900"));
-        assert_eq!(dark, (LinkMode::Unavailable, Some(REASON_TUNNEL_NOT_ESTABLISHED)));
+        let dark =
+            resolve_link_mode_strings(&None, true, "n1", false, Some("http://127.0.0.1:19900"));
+        assert_eq!(
+            dark,
+            (LinkMode::Unavailable, Some(REASON_TUNNEL_NOT_ESTABLISHED))
+        );
 
         let off = resolve_link_mode_strings(&None, false, "n1", false, None);
         assert_eq!(off, (LinkMode::Unavailable, Some(REASON_TUNNEL_DISABLED)));

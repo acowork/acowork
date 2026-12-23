@@ -286,7 +286,11 @@ impl IntentMailbox {
     /// Stamp the delivery fact after a successful publish.
     pub fn mark_delivered(&self, message_id: &str) -> Result<(), MailboxError> {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(e) = inner.entries.iter_mut().find(|e| e.message_id == message_id) {
+        if let Some(e) = inner
+            .entries
+            .iter_mut()
+            .find(|e| e.message_id == message_id)
+        {
             e.delivered_at = chrono::Utc::now().to_rfc3339();
             self.save_locked(&inner)?;
         }
@@ -329,7 +333,11 @@ impl IntentMailbox {
     /// has been emitted. Idempotent — a second mark is a no-op refresh.
     pub fn mark_answered(&self, message_id: &str) -> Result<(), MailboxError> {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(e) = inner.entries.iter_mut().find(|e| e.message_id == message_id) {
+        if let Some(e) = inner
+            .entries
+            .iter_mut()
+            .find(|e| e.message_id == message_id)
+        {
             e.answered_at = chrono::Utc::now().to_rfc3339();
             self.save_locked(&inner)?;
         }
@@ -412,7 +420,11 @@ impl IntentMailbox {
     /// Look up one delivery fact by `message_id`.
     pub fn get(&self, message_id: &str) -> Option<MailboxEntry> {
         let inner = self.inner.lock().unwrap();
-        inner.entries.iter().find(|e| e.message_id == message_id).cloned()
+        inner
+            .entries
+            .iter()
+            .find(|e| e.message_id == message_id)
+            .cloned()
     }
 
     /// Requests already accepted for a conversation (§6.5 R4 gate).
@@ -427,8 +439,11 @@ impl IntentMailbox {
     }
 
     fn save_locked(&self, data: &MailboxData) -> Result<(), MailboxError> {
-        let Some(path) = &self.path else { return Ok(()); };
-        let json = serde_json::to_string(data).map_err(|e| MailboxError::Serialize(e.to_string()))?;
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let json =
+            serde_json::to_string(data).map_err(|e| MailboxError::Serialize(e.to_string()))?;
         // Atomic rewrite: temp file + rename, same contract as the cron
         // store — a crash mid-write never truncates the mailbox.
         let tmp = path.with_extension("json.tmp");
@@ -494,16 +509,23 @@ mod tests {
 
         mb.record(entry("m-acc", "c1")).unwrap();
         let after = mb.get("m-acc").unwrap();
-        assert!(after.acceptance.is_empty(), "a fresh attempt has no verdict yet");
+        assert!(
+            after.acceptance.is_empty(),
+            "a fresh attempt has no verdict yet"
+        );
         assert!(after.delivered(), "the earlier publish is still a fact");
     }
 
     #[test]
     fn an_acceptance_for_an_unknown_id_is_not_an_error() {
         let mb = IntentMailbox::in_memory();
-        assert!(mb
-            .record_acceptance("never-recorded", &crate::intent::accept::Acceptance::accepted())
-            .is_ok());
+        assert!(
+            mb.record_acceptance(
+                "never-recorded",
+                &crate::intent::accept::Acceptance::accepted()
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -670,7 +692,10 @@ mod tests {
         stale_retry.delivered_at = stamped.clone();
         stale_retry.last_activity_at =
             (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
-        assert!(stale_retry.last_activity_at < stamped, "test premise: older");
+        assert!(
+            stale_retry.last_activity_at < stamped,
+            "test premise: older"
+        );
         mb.record(stale_retry).unwrap();
         assert_eq!(
             mb.get("m-retry").unwrap().last_activity_at,
@@ -773,7 +798,11 @@ mod tests {
             mb.record(entry("m3", "c2")).unwrap();
         }
         let mb = IntentMailbox::open(&path);
-        assert_eq!(mb.conversation_request_count("c1"), 2, "§13-13: count must survive restart");
+        assert_eq!(
+            mb.conversation_request_count("c1"),
+            2,
+            "§13-13: count must survive restart"
+        );
         assert_eq!(mb.conversation_request_count("c2"), 1);
         assert_eq!(mb.conversation_request_count("nope"), 0);
         let _ = std::fs::remove_dir_all(&dir);
@@ -795,7 +824,11 @@ mod tests {
             mb.mark_delivered("m1").unwrap();
             // Retry of the same generation: refreshes, never re-counts.
             mb.record(entry("m1", "c1")).unwrap();
-            assert_eq!(mb.conversation_request_count("c1"), 1, "a retry must not re-count");
+            assert_eq!(
+                mb.conversation_request_count("c1"),
+                1,
+                "a retry must not re-count"
+            );
             assert!(
                 mb.get("m1").unwrap().delivered(),
                 "a re-record must not undo the delivered fact (monotonic)"
@@ -805,7 +838,11 @@ mod tests {
             assert_eq!(mb.conversation_request_count("c1"), 2);
         }
         let mb = IntentMailbox::open(&path);
-        assert_eq!(mb.conversation_request_count("c1"), 2, "dedup count survives reload");
+        assert_eq!(
+            mb.conversation_request_count("c1"),
+            2,
+            "dedup count survives reload"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

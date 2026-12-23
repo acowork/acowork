@@ -22,7 +22,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 
 const h = vi.hoisted(() => ({
   viewerProps: [] as Array<{ testid: string; props: Record<string, unknown> }>,
@@ -312,6 +312,16 @@ describe("FileEditorPanel document preview branch", () => {
     renderWith(docFile("report.pdf", "docs/report.pdf", { mimeType: "application/pdf" }));
     expect(await screen.findByTestId("pdf-viewer")).toBeTruthy();
     expect(screen.queryByTestId("craft-install-panel")).toBeNull();
+  });
+
+  it("opens the tab's own context menu on a right-click anywhere in the preview", async () => {
+    renderWith(docFile("report.pdf", "docs/report.pdf", { mimeType: "application/pdf" }));
+    fireEvent.contextMenu(await screen.findByTestId("pdf-viewer"), { clientX: 10, clientY: 20 });
+    // Labels are the tab menu's, not a new preview-only list.
+    expect(await screen.findByText("workspace.contextMenu.addToChat")).toBeTruthy();
+    expect(screen.getByText("fileEditor.refresh")).toBeTruthy();
+    expect(screen.getByText("fileEditor.close")).toBeTruthy();
+    expect(screen.getByText("fileEditor.closeAll")).toBeTruthy();
   });
 });
 

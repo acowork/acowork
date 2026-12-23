@@ -8,12 +8,12 @@
 pub mod accept;
 pub mod chat_client;
 pub mod chat_turn;
-pub mod gate;
 pub mod delivery;
+pub mod gate;
 pub mod mailbox;
 pub mod policy;
-pub mod sweeper;
 pub mod privacy;
+pub mod sweeper;
 
 pub use delivery::{
     DeliveryContext, DeliveryError, DeliveryRequest, GatewayIntentDelivery, IntentDeliveryPlane,

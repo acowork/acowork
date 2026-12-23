@@ -98,7 +98,10 @@ async fn user_proxy_handler(
     let (port, trusted_headers) = {
         let gw = state.gateway_state.read().await;
         let port = gw.user_process.as_ref().map(|p| p.port);
-        (port, build_trusted_headers(&headers, auth.as_ref().map(|Extension(c)| c)))
+        (
+            port,
+            build_trusted_headers(&headers, auth.as_ref().map(|Extension(c)| c)),
+        )
     };
 
     let Some(port) = port else {
@@ -125,7 +128,10 @@ async fn user_proxy_handler(
     // performed the delete; a stale ledger row is repaired by the next
     // attempt and `rebuild_token_stats`.
     let forget = match chat_session_delete_id(&method, uri.path()) {
-        Some(session_id) => Some((session_id.to_string(), agent_participants(port, session_id).await)),
+        Some(session_id) => Some((
+            session_id.to_string(),
+            agent_participants(port, session_id).await,
+        )),
         None => None,
     };
 
@@ -299,8 +305,7 @@ fn spawn_chat_usage_forget(state: AppState, agents: Vec<String>, chat_id: String
                 );
                 continue;
             };
-            let mut req =
-                runtime_http_client().delete(format!("{endpoint}/chat-usage/{chat_id}"));
+            let mut req = runtime_http_client().delete(format!("{endpoint}/chat-usage/{chat_id}"));
             // Same node-token path the reverse proxy and the card-answer
             // forward use (ADR-055): with no token store (local mode) this
             // resolves to `None` and the loopback call stands.
@@ -371,14 +376,14 @@ mod tests {
 
     use acowork_core::account::Role;
 
-    use crate::startup::state::GatewayState;
-    use crate::http::auth::HttpAuth;
     use super::{
-        build_trusted_headers, chat_session_delete_id, forwardable_response_headers, AuthContext,
+        AuthContext, build_trusted_headers, chat_session_delete_id, forwardable_response_headers,
     };
+    use crate::http::auth::HttpAuth;
     use crate::http::auth_middleware::{AUTH_AS_USER_HEADER, AUTH_ROLE_HEADER, AUTH_USER_HEADER};
     use crate::http::routes::{AppState, build_router};
     use crate::service::lifecycle::user_supervisor::UserProcessState;
+    use crate::startup::state::GatewayState;
 
     fn temp_dir() -> std::path::PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -419,24 +424,22 @@ mod tests {
     /// A stand-in for `acowork-user`: echoes the identity headers it received
     /// so a test can assert on what the proxy injected.
     async fn fake_user_service() -> (u16, tokio::task::JoinHandle<()>) {
-        let app = Router::new()
-            .route(
-                "/api/users",
-                get(|headers: HeaderMap| async move {
-                    let get =
-                        |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).unwrap_or("");
-                    axum::Json(serde_json::json!({
-                        "user": get(AUTH_USER_HEADER),
-                        "role": get(AUTH_ROLE_HEADER),
-                        "as_user": get(AUTH_AS_USER_HEADER),
-                        "authorization": headers.contains_key(axum::http::header::AUTHORIZATION),
-                        "echo": headers
-                            .get("x-echo")
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or(""),
-                    }))
-                }),
-            );
+        let app = Router::new().route(
+            "/api/users",
+            get(|headers: HeaderMap| async move {
+                let get = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).unwrap_or("");
+                axum::Json(serde_json::json!({
+                    "user": get(AUTH_USER_HEADER),
+                    "role": get(AUTH_ROLE_HEADER),
+                    "as_user": get(AUTH_AS_USER_HEADER),
+                    "authorization": headers.contains_key(axum::http::header::AUTHORIZATION),
+                    "echo": headers
+                        .get("x-echo")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or(""),
+                }))
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = tokio::spawn(async move {
@@ -590,12 +593,27 @@ mod tests {
     fn only_the_bare_session_delete_matches() {
         use axum::http::Method;
         let get = Method::GET;
-        assert_eq!(chat_session_delete_id(&Method::DELETE, "/api/chat-sessions/c-1"), Some("c-1"));
+        assert_eq!(
+            chat_session_delete_id(&Method::DELETE, "/api/chat-sessions/c-1"),
+            Some("c-1")
+        );
         assert_eq!(chat_session_delete_id(&get, "/api/chat-sessions/c-1"), None);
-        assert_eq!(chat_session_delete_id(&Method::DELETE, "/api/chat-sessions/c-1/participants/u-1"), None);
-        assert_eq!(chat_session_delete_id(&Method::DELETE, "/api/chat-sessions/c-1/chat-md"), None);
-        assert_eq!(chat_session_delete_id(&Method::DELETE, "/api/chat-sessions/"), None);
-        assert_eq!(chat_session_delete_id(&Method::DELETE, "/api/users/u-1"), None);
+        assert_eq!(
+            chat_session_delete_id(&Method::DELETE, "/api/chat-sessions/c-1/participants/u-1"),
+            None
+        );
+        assert_eq!(
+            chat_session_delete_id(&Method::DELETE, "/api/chat-sessions/c-1/chat-md"),
+            None
+        );
+        assert_eq!(
+            chat_session_delete_id(&Method::DELETE, "/api/chat-sessions/"),
+            None
+        );
+        assert_eq!(
+            chat_session_delete_id(&Method::DELETE, "/api/users/u-1"),
+            None
+        );
     }
 
     /// Design 27 §4.4 delete-side ledger symmetry, end to end through the
@@ -612,13 +630,15 @@ mod tests {
         let seen_route = seen.clone();
         let runtime_app = Router::new().route(
             "/chat-usage/{chat_id}",
-            delete(move |axum::extract::Path(chat_id): axum::extract::Path<String>| {
-                let seen = seen_route.clone();
-                async move {
-                    seen.lock().unwrap().push(chat_id);
-                    StatusCode::NO_CONTENT
-                }
-            }),
+            delete(
+                move |axum::extract::Path(chat_id): axum::extract::Path<String>| {
+                    let seen = seen_route.clone();
+                    async move {
+                        seen.lock().unwrap().push(chat_id);
+                        StatusCode::NO_CONTENT
+                    }
+                },
+            ),
         );
         let rt_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let rt_port = rt_listener.local_addr().unwrap().port();
@@ -653,9 +673,8 @@ mod tests {
             .write()
             .await
             .register("com.test.agent", &format!("http://127.0.0.1:{rt_port}"));
-        st.runtime_endpoints = Some(
-            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
-        );
+        st.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry));
         let router = build_router(st);
 
         let resp = router
@@ -669,7 +688,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::NO_CONTENT, "the proxied delete answer stands");
+        assert_eq!(
+            resp.status(),
+            StatusCode::NO_CONTENT,
+            "the proxied delete answer stands"
+        );
 
         // The fan-out is spawned fire-and-forget — poll for its arrival.
         let mut arrived = Vec::new();
@@ -680,7 +703,11 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        assert_eq!(arrived, vec!["c-1".to_string()], "the agent participant's Runtime is told to forget");
+        assert_eq!(
+            arrived,
+            vec!["c-1".to_string()],
+            "the agent participant's Runtime is told to forget"
+        );
     }
 
     #[test]

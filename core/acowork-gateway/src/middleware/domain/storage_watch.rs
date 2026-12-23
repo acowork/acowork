@@ -128,7 +128,12 @@ pub fn spawn_watcher(
                 match serde_json::to_vec(&event) {
                     Ok(payload) => {
                         match client
-                            .publish_raw(TOPIC_STORAGE_WATERMARK, payload, MqttQoS::AtLeastOnce, true)
+                            .publish_raw(
+                                TOPIC_STORAGE_WATERMARK,
+                                payload,
+                                MqttQoS::AtLeastOnce,
+                                true,
+                            )
                             .await
                         {
                             Ok(()) => {
@@ -139,7 +144,11 @@ pub fn spawn_watcher(
                                         available_bytes = watermark.available_bytes,
                                         threshold = threshold,
                                         "disk watermark {}",
-                                        if watermark.alarm { "tripped" } else { "cleared" }
+                                        if watermark.alarm {
+                                            "tripped"
+                                        } else {
+                                            "cleared"
+                                        }
                                     );
                                 }
                                 alarming = watermark.alarm;

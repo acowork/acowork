@@ -189,7 +189,22 @@ WantedBy=default.target
 /// `acowork-node service install` — write the supervisor unit for the
 /// current identity and print the enable/start commands.
 pub fn install_service(config: &NodeConfig) -> Result<()> {
-    let identity = NodeIdentity::load(&config.home)?;
+    // `service install` has no `--gateway` flag: prefer the bucket of the
+    // gateway the daemon last ran against (state.json), else the only
+    // persisted bucket, else the default gateway.
+    let snapshot_addr = crate::state::NodeState::load_snapshot(&config.home)
+        .and_then(|s| s.gateway_addr);
+    let identity = match snapshot_addr {
+        Some(addr) => NodeIdentity::load_for(&config.home, &addr)?,
+        None => {
+            let all = NodeIdentity::load_all(&config.home)?;
+            if all.len() == 1 {
+                all.into_values().next()
+            } else {
+                NodeIdentity::load_for(&config.home, &config.gateway_addr())?
+            }
+        }
+    };
     let node_id = identity
         .as_ref()
         .map(|i| i.node_id.clone())
@@ -301,7 +316,7 @@ mod tests {
         let mut identity = NodeIdentity::load_or_create(
             tempfile::tempdir().unwrap().path(),
             Some("gpu-server"),
-            Some("192.168.1.10:19876"),
+            "192.168.1.10:19876",
         )
         .unwrap();
         identity.gateway_addr = Some("192.168.1.10:19876".to_string());

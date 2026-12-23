@@ -86,7 +86,34 @@ export async function updateSelfProfile(
       (err as { error?: string }).error ?? `Failed to update profile: ${resp.status}`,
     );
   }
-  return accountToProfile((await resp.json()) as UserAccount);
+  const updated = (await resp.json()) as UserAccount;
+  syncSessionAccount(updated);
+  return accountToProfile(updated);
+}
+
+/**
+ * Mirror a successful self-write into the session record.
+ *
+ * `useAuthStore.account` is the `/api/auth/me` snapshot the app boots with, and
+ * it is what the identity surfaces read FIRST — the sidebar's account row is
+ * `account?.display_name ?? profile.displayName`. Until now a rename only
+ * reached `useUserProfileStore` (the local copy) and the settings page's own
+ * state, so the account row kept showing the old name until the next boot
+ * re-fetched `/me`: the write had succeeded, the record of who you are had not.
+ *
+ * The fix belongs here rather than in the settings page because this is the one
+ * choke point every self-write goes through — profile fields and the onboarding
+ * wizard (`saveOnboardedIdentity`) both land here, so both now refresh the
+ * session in the same step, with no extra round-trip: the PUT already returned
+ * the fresh `AccountView`.
+ *
+ * Guarded on `user_id`: the token's account is normally the one being written,
+ * but a mismatch must never overwrite the session with someone else's record.
+ */
+function syncSessionAccount(updated: UserAccount): void {
+  const current = useAuthStore.getState().account;
+  if (!current || current.user_id !== updated.user_id) return;
+  useAuthStore.setState({ account: updated });
 }
 
 /** The identity the onboarding wizard collects in its last-but-one step. */

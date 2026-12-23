@@ -115,7 +115,9 @@ mod tests {
         assert!(is_loopback_peer(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 5))));
         assert!(is_loopback_peer(IpAddr::V6(Ipv6Addr::LOCALHOST)));
 
-        assert!(!is_loopback_peer(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))));
+        assert!(!is_loopback_peer(IpAddr::V4(Ipv4Addr::new(
+            192, 168, 1, 20
+        ))));
         assert!(!is_loopback_peer(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
         assert!(!is_loopback_peer(IpAddr::V6(Ipv6Addr::UNSPECIFIED)));
         // IPv4-mapped loopback: `::ffff:127.0.0.1` is still this machine,

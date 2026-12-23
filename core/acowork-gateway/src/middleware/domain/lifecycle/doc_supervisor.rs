@@ -270,9 +270,12 @@ async fn spawn_doc(cfg: &DocSupervisorConfig) -> Result<(tokio::process::Child, 
         cmd.process_group(0);
     }
 
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn acowork-doc (binary: {:?}): {}", cfg.doc_bin, e))?;
+    let child = cmd.spawn().map_err(|e| {
+        format!(
+            "Failed to spawn acowork-doc (binary: {:?}): {}",
+            cfg.doc_bin, e
+        )
+    })?;
     let pid = child.id().unwrap_or(0);
     tracing::info!(pid, port = cfg.port, "doc process spawned");
     Ok((child, pid))

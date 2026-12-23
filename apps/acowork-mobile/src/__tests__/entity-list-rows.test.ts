@@ -41,7 +41,10 @@ const read = (rel: string) => readFileSync(resolve(__dirname, '..', rel), 'utf8'
 const TOKENS = read('styles/tokens.css')
 const APP_CSS = read('styles/app.css')
 const PROJECTS = read('screens/projects/ProjectListScreen.tsx')
-const DOCS = read('screens/docs/DocListScreen.tsx')
+// The doc tree's rows moved into `components/DocTreeRows.tsx` when the group
+// chat's Docs panel started sharing them — the contract is about the ROWS, so
+// it reads the file that owns them.
+const DOCS = read('components/DocTreeRows.tsx')
 
 function rule(css: string, selector: string): string {
   const m = css.match(new RegExp(`\\${selector}\\s*\\{[^}]*\\}`))

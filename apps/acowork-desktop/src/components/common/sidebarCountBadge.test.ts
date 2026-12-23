@@ -28,6 +28,7 @@ import { dirname, resolve } from "node:path";
 import {
   COUNT_BADGE_BASE_CN,
   COUNT_BADGE_NEUTRAL_CN,
+  COUNT_BADGE_PLAIN_CN,
 } from "./sidebarCountBadge";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -55,16 +56,37 @@ describe("sidebar count bubbles", () => {
     expect(COUNT_BADGE_NEUTRAL_CN).not.toContain("dark:");
   });
 
-  it("the Users banner renders its count through the shared constant", () => {
-    expect(USER_LIST).toContain("COUNT_BADGE_NEUTRAL_CN");
+  it("the plain variant keeps the shape and drops the fill", () => {
+    // Density: the pill is an affordance, and six of them in one 240px
+    // column all claim the same weight. Below L1 the number keeps the
+    // shared shape but wears no background.
+    expect(COUNT_BADGE_PLAIN_CN).toContain(COUNT_BADGE_BASE_CN);
+    expect(COUNT_BADGE_PLAIN_CN).not.toContain("bg-");
+    expect(COUNT_BADGE_PLAIN_CN).not.toContain("dark:");
+  });
+
+  it("the Users banner (L2) counts through the plain variant", () => {
+    expect(USER_LIST).toContain("COUNT_BADGE_PLAIN_CN");
     // The old bare-dimmed-text treatment must be gone — that was the
     // whole point of the change.
     expect(USER_LIST).not.toMatch(/font-normal opacity-60/);
   });
 
-  it("the Project-groups banner renders its count through the shared constant", () => {
+  it("AgentList pills the L1 headers and leaves the L2 banners plain", () => {
     expect(AGENT_LIST).toContain("COUNT_BADGE_NEUTRAL_CN");
+    expect(AGENT_LIST).toContain("COUNT_BADGE_PLAIN_CN");
     expect(AGENT_LIST).not.toMatch(/font-normal opacity-60/);
+    // The group-section banner is L2: it must not wear the fill.
+    const from = AGENT_LIST.indexOf("const renderGroupSection");
+    const section = AGENT_LIST.slice(from, AGENT_LIST.indexOf("\n  /**", from));
+    expect(section).toContain("COUNT_BADGE_PLAIN_CN");
+    expect(section).not.toContain("COUNT_BADGE_NEUTRAL_CN");
+  });
+
+  it("PmSidebar pills its pane headers and leaves row counts plain", () => {
+    const pm = read("../../views/pm/PmSidebar.tsx");
+    expect(pm).toContain("COUNT_BADGE_NEUTRAL_CN");
+    expect(pm).toContain("COUNT_BADGE_PLAIN_CN");
   });
 
   it("the PM board column count reuses the same base shape", () => {

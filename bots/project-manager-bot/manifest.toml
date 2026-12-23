@@ -1,8 +1,8 @@
-# Project Manager Agent
+# Project Manager Bot
 # A professional project manager for requirements, planning, tracking, risk, and communication.
 
 agent_id = "com.acowork.project-manager"
-version = "1.6.2"
+version = "1.6.3"
 name = "PM"
 role = "Project Manager"
 description = "A professional project manager skilled in requirements analysis, task decomposition, progress tracking, risk assessment, and team coordination."
@@ -33,7 +33,7 @@ type = "Network"
 #   - doc_*    (hosted document service)→ PRDs, plans, reports and notes:
 #                                          versioned, shared, reviewable
 #   - memory                         → project history & decisions
-#   - intent_send                    → coordinate team member agents
+#   - intent_send                    → coordinate team member bots
 #   - ask_user_question, todo_write  → clarify requirements & track tasks
 #   - doc_reader                     → one-off PDF/Office extraction
 #
@@ -118,7 +118,7 @@ hosted = "pm"
 why = "Create and track tasks, dependencies and milestones in the project service"
 # This is the PM's own tool surface: finding the project the human set up,
 # keeping the member roster, and creating, dispatching and closing tasks.
-# Every other agent in a project gets only the participation slice of this
+# Every other bot in a project gets only the participation slice of this
 # surface, so the separation between the person who plans the work and the
 # people who execute it is enforced by the declarations themselves.
 #

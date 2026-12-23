@@ -43,7 +43,7 @@ impl NodeControlPlane {
         let identity = NodeIdentity::load_or_create(
             &config.home,
             config.name.as_deref(),
-            Some(&gateway_addr),
+            &gateway_addr,
         )?;
         let node_id = identity.node_id.clone();
 

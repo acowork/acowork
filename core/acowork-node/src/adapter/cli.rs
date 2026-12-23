@@ -488,7 +488,7 @@ impl Cli {
                     // owner binding happens at the interaction layer, the
                     // token never surfaces in argv / config / logs.
                     if config.token.is_none() {
-                        let enrolled = NodeIdentity::load(&config.home)?
+                        let enrolled = NodeIdentity::load_for(&config.home, &config.gateway_addr())?
                             .is_some_and(|i| i.node_token.is_some());
                         if !enrolled {
                             let http = config.gateway_http_base();
@@ -526,8 +526,21 @@ impl Cli {
             }
             Some(Command::Status { home, json }) => {
                 let home = resolve_home(home.as_deref());
-                let identity = NodeIdentity::load(&home)?;
                 let snapshot = NodeState::load_snapshot(&home);
+                // Identities are bucketed per Gateway: follow the Gateway the
+                // daemon last reported in state.json, or show the bucket when
+                // only one exists.
+                let identity = match snapshot.as_ref().and_then(|s| s.gateway_addr.as_deref()) {
+                    Some(addr) => NodeIdentity::load_for(&home, addr)?,
+                    None => {
+                        let all = NodeIdentity::load_all(&home)?;
+                        if all.len() == 1 {
+                            all.into_values().next()
+                        } else {
+                            None
+                        }
+                    }
+                };
                 if json {
                     let doc = serde_json::json!({
                         "identity": identity,
@@ -733,7 +746,7 @@ async fn migrate_memory(
     use std::time::Duration;
     use tokio::sync::RwLock;
 
-    let identity = NodeIdentity::load(&config.home)?.ok_or_else(|| {
+    let identity = NodeIdentity::load_for(&config.home, &config.gateway_addr())?.ok_or_else(|| {
         NodeError::Identity("No identity.json — run `acowork-node start` first".to_string())
     })?;
 

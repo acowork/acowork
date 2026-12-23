@@ -24,7 +24,6 @@ pub(super) const MAX_CHAT_REFS: usize = 5;
 /// the Runtime would answer, before any row is written.
 pub(super) const MAX_REF_SESSION_ID_BYTES: usize = 128;
 
-
 /// Is `id` acceptable as a client-supplied Chat row id (ADR-100)?
 /// Bounded and restricted to id characters: the value becomes the store's
 /// idempotency key and the mailbox key, so a hostile one must not be able to
@@ -37,6 +36,43 @@ pub(super) fn is_valid_row_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Normalize a chat turn's `attached_items` (ADR-046) before anything is
+/// written: count ceiling, payload ceiling, then one parse per entry against
+/// the Runtime's own union.
+///
+/// Both chat surfaces (`chat-message` and the mention fan-out) answer the same
+/// question — "will the Agent be able to read this?" — so they must not hold
+/// two copies of the answer: a rule that exists twice drifts, and the drift
+/// shows up as one surface accepting a reference the other refuses. An entry
+/// the Runtime would silently drop is refused here with a readable 400, so a
+/// label never reaches the transcript as evidence of something that was never
+/// delivered.
+pub(super) fn normalize_attached_items(
+    items: &[serde_json::Value],
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    if items.len() > MAX_CHAT_ATTACHMENTS {
+        return Err(ApiError::bad_request(&format!(
+            "attached_items accepts at most {MAX_CHAT_ATTACHMENTS} entries"
+        )));
+    }
+    let attached_json = serde_json::to_string(items).unwrap_or_default();
+    if attached_json.len() > MAX_CHAT_ATTACHMENTS_JSON_LEN {
+        return Err(ApiError::bad_request(
+            "attached_items payload is too large — attach files to the chat session instead",
+        ));
+    }
+    for item in items {
+        serde_json::from_value::<acowork_core::protocol::AttachedItem>(item.clone()).map_err(
+            |e| {
+                ApiError::bad_request(&format!(
+                    "attached_items contains an entry the Runtime could not read: {e}"
+                ))
+            },
+        )?;
+    }
+    Ok(items.to_vec())
+}
+
 /// Project the ADR-046 `AttachedItem` union of a chat turn onto the labels
 /// the Chat row may carry. See
 /// [`acowork_core::protocol::AttachmentLabel`] for what that projection is and
@@ -44,7 +80,9 @@ pub(super) fn is_valid_row_id(id: &str) -> bool {
 ///
 /// An item with no displayable name is dropped rather than rendered as a
 /// blank chip: an unlabelled "attachment" is noise the reader cannot act on.
-pub(super) fn exec_attachment_labels(items: &[serde_json::Value]) -> Vec<acowork_core::protocol::AttachmentLabel> {
+pub(super) fn exec_attachment_labels(
+    items: &[serde_json::Value],
+) -> Vec<acowork_core::protocol::AttachmentLabel> {
     items
         .iter()
         .filter_map(acowork_core::protocol::AttachmentLabel::from_value)
@@ -143,8 +181,7 @@ pub(crate) async fn verify_sender_identity(
         None => None,
     };
 
-    attribute_sender(caller_node, status.as_ref())
-        .map_err(|reason| ApiError::unauthorized(&reason))
+    attribute_sender(caller_node, status.as_ref()).map_err(|reason| ApiError::unauthorized(&reason))
 }
 
 pub(super) async fn intent_enforce_permissions(state: &AppState) -> bool {
@@ -154,7 +191,6 @@ pub(super) async fn intent_enforce_permissions(state: &AppState) -> bool {
         .map(|c| c.intent.enforce_permissions)
         .unwrap_or(false)
 }
-
 
 #[cfg(test)]
 mod common_helper_tests {
@@ -166,7 +202,10 @@ mod common_helper_tests {
         // execution session and the optimistic bubble reconcile on. Anything
         // outside the id charset is rejected rather than stored.
         assert!(is_valid_row_id("0f3a-1_b"));
-        assert!(!is_valid_row_id(""), "empty means the Gateway generates one");
+        assert!(
+            !is_valid_row_id(""),
+            "empty means the Gateway generates one"
+        );
         assert!(!is_valid_row_id("row/../../etc"));
         assert!(!is_valid_row_id(&"x".repeat(65)));
     }
@@ -204,8 +243,15 @@ mod common_helper_tests {
         // field of exactly one arm.
         let rendered = serde_json::to_string(&labels).unwrap();
         assert!(!rendered.contains("ab12cd34ef56-1"));
-        assert_eq!(rendered.matches("work").count(), 1, "the path rides only in absPath: {rendered}");
-        assert!(!labels[1].filename.contains("work"), "the name is still a name");
+        assert_eq!(
+            rendered.matches("work").count(),
+            1,
+            "the path rides only in absPath: {rendered}"
+        );
+        assert!(
+            !labels[1].filename.contains("work"),
+            "the name is still a name"
+        );
     }
 
     #[test]
@@ -253,7 +299,8 @@ mod common_helper_tests {
     }
 
     #[test]
-    fn agent_supplied_brief_is_stripped_at_the_edge() {        // Mixed-version defense: an older Runtime on the receiving side
+    fn agent_supplied_brief_is_stripped_at_the_edge() {
+        // Mixed-version defense: an older Runtime on the receiving side
         // extracts `assignment_brief` unconditionally, so the Gateway must
         // not let a peer's params carry the key at all. Everything else in
         // the caller's JSON passes through untouched.
@@ -266,5 +313,53 @@ mod common_helper_tests {
         assert_eq!(stripped["message"], "hello");
         assert_eq!(stripped["nested"]["a"], 1);
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shape a composer sends for "Add to Chat" on a doc-library entry:
+    /// the ADR-046 arm is snake_case, its fields are camelCase.
+    fn doc_ref(name: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "attached_file",
+            "absPath": format!("Projects/p-1/{name}"),
+            "name": name,
+        })
+    }
+
+    #[test]
+    fn normalize_accepts_a_reference_the_runtime_can_read() {
+        let out = normalize_attached_items(&[doc_ref("设计.md")]).expect("accepted");
+        assert_eq!(out.len(), 1);
+        // The list is passed through, not rewritten: the Runtime parses the
+        // same bytes the client sent.
+        assert_eq!(out[0]["absPath"], "Projects/p-1/设计.md");
+    }
+
+    #[test]
+    fn normalize_refuses_a_reference_the_runtime_would_drop_silently() {
+        // Snake_case inner fields do not deserialize (`abs_path` is `absPath`
+        // on the wire) — and an item the Runtime cannot read must not be
+        // recorded in the transcript as something that was delivered.
+        let bad =
+            serde_json::json!({ "type": "attached_file", "abs_path": "a.md", "name": "a.md" });
+        let err = normalize_attached_items(&[bad]).unwrap_err();
+        assert!(
+            format!("{err:?}").contains("could not read"),
+            "unexpected message: {err:?}"
+        );
+    }
+
+    #[test]
+    fn normalize_caps_the_list_at_the_envelope_ceiling() {
+        let many = vec![doc_ref("x.md"); MAX_CHAT_ATTACHMENTS + 1];
+        assert!(normalize_attached_items(&many).is_err());
+        assert!(
+            normalize_attached_items(&[])
+                .expect("empty is a plain turn")
+                .is_empty()
+        );
+    }
 }

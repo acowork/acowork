@@ -20,9 +20,7 @@ use crate::startup::state::GatewayState;
 pub fn new_gateway_intent_delivery(
     state: Arc<RwLock<GatewayState>>,
 ) -> Arc<dyn IntentDeliveryService> {
-    Arc::new(
-        crate::middleware::domain::intent::delivery::GatewayIntentDelivery::new(state),
-    )
+    Arc::new(crate::middleware::domain::intent::delivery::GatewayIntentDelivery::new(state))
 }
 
 /// Wake-then-deliver used by HTTP adapters.

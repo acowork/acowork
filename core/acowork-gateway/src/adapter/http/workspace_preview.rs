@@ -212,7 +212,10 @@ pub fn mint_ticket(
     expires_at: u64,
 ) -> String {
     let mac = ticket_mac(secret, expires_at, agent_id, workspace_id);
-    format!("{TICKET_VERSION}.{expires_at}.{}", to_hex(&mac[..MAC_BYTES]))
+    format!(
+        "{TICKET_VERSION}.{expires_at}.{}",
+        to_hex(&mac[..MAC_BYTES])
+    )
 }
 
 /// Verify `ticket` against the `(agent_id, workspace_id)` it is being used
@@ -438,7 +441,9 @@ mod tests {
         );
         // A query on a sub-resource survives the redaction.
         let with_query: axum::http::Uri =
-            "/workspace-preview/v1.1000.deadbeef/agent-1/ws-1/app.js?v=2".parse().unwrap();
+            "/workspace-preview/v1.1000.deadbeef/agent-1/ws-1/app.js?v=2"
+                .parse()
+                .unwrap();
         assert_eq!(
             redact_preview_ticket(with_query).to_string(),
             "/workspace-preview/***/agent-1/ws-1/app.js?v=2"
@@ -848,7 +853,11 @@ mod tests {
             .await
             .expect("body");
         let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
-        assert!(json["ticket"].as_str().is_some_and(|t| t.starts_with("v1.")));
+        assert!(
+            json["ticket"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("v1."))
+        );
         assert!(json["expires_at"].as_u64().is_some());
     }
 }

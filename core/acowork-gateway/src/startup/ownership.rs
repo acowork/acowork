@@ -377,7 +377,12 @@ impl OwnershipStore {
     /// auto-deletes a permission row (dangling revocation is worse than a
     /// stale audit line). `known` returns whether the live topology still
     /// contains the id.
-    pub fn audit_orphans(&self, kind: &str, known: impl Fn(&str) -> bool, max_age: chrono::Duration) {
+    pub fn audit_orphans(
+        &self,
+        kind: &str,
+        known: impl Fn(&str) -> bool,
+        max_age: chrono::Duration,
+    ) {
         for (id, rec) in self.iter() {
             if known(id) {
                 continue;
@@ -435,11 +440,7 @@ pub fn new_shared_pending_installs() -> SharedPendingInstalls {
 }
 
 /// Register (or replace) a pending install, sweeping expired entries.
-pub fn register_pending(
-    store: &SharedPendingInstalls,
-    instance_id: &str,
-    record: OwnerRecord,
-) {
+pub fn register_pending(store: &SharedPendingInstalls, instance_id: &str, record: OwnerRecord) {
     let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_, p| p.dispatched_at.elapsed() < PENDING_INSTALL_TTL);
     guard.insert(
@@ -477,7 +478,10 @@ pub fn drop_pending(store: &SharedPendingInstalls, instance_id: &str) {
 }
 
 pub fn new_shared_node_owners(data_dir: &Path) -> SharedOwnershipStore {
-    Arc::new(Mutex::new(OwnershipStore::load(data_dir, "node_owners.json")))
+    Arc::new(Mutex::new(OwnershipStore::load(
+        data_dir,
+        "node_owners.json",
+    )))
 }
 
 pub fn new_shared_agent_owners(data_dir: &Path) -> SharedOwnershipStore {
@@ -516,7 +520,9 @@ pub fn adopt_ownerless(
             .map(|(id, _)| id.clone())
             .collect();
         for id in ownerless {
-            if guard.update(&id, |rec| rec.owner_user_id = Some(admin_user_id.to_string())) {
+            if guard.update(&id, |rec| {
+                rec.owner_user_id = Some(admin_user_id.to_string())
+            }) {
                 adopted += 1;
             }
         }
@@ -619,7 +625,11 @@ mod tests {
         assert!(!can_use(Some(&private), "carol", false));
         // an explicit guest gets use, private or shared alike
         assert!(can_use(Some(&with_guest), "bob", false));
-        assert!(can_use(Some(&rec(Some("alice"), &["bob"], Visibility::Shared)), "bob", false));
+        assert!(can_use(
+            Some(&rec(Some("alice"), &["bob"], Visibility::Shared)),
+            "bob",
+            false
+        ));
         // admin → use
         assert!(can_use(Some(&shared), "admin", true));
         // ownerless shared: no owner, no guest → not usable by a non-admin,
@@ -703,8 +713,14 @@ mod tests {
         // put_if_absent must not overwrite (re-enroll keeps owner)
         store.put_if_absent("n1", rec(Some("mallory"), &[], Visibility::Private));
         store.put_if_absent("n2", rec(Some("carol"), &[], Visibility::Private));
-        assert_eq!(store.get("n1").unwrap().owner_user_id.as_deref(), Some("alice"));
-        assert_eq!(store.get("n2").unwrap().owner_user_id.as_deref(), Some("carol"));
+        assert_eq!(
+            store.get("n1").unwrap().owner_user_id.as_deref(),
+            Some("alice")
+        );
+        assert_eq!(
+            store.get("n2").unwrap().owner_user_id.as_deref(),
+            Some("carol")
+        );
         // update persists and reload sees it
         assert!(store.update("n1", |r| r.guests.push("bob".to_string())));
         assert!(!store.update("nope", |_| {}));
@@ -739,7 +755,11 @@ mod tests {
         let adopted = adopt_ownerless(&nodes, &agents, "admin-1");
         assert_eq!(adopted, 2);
         assert_eq!(
-            lock(&nodes).get("n-owned").unwrap().owner_user_id.as_deref(),
+            lock(&nodes)
+                .get("n-owned")
+                .unwrap()
+                .owner_user_id
+                .as_deref(),
             Some("alice"),
             "an owned row is never re-bound"
         );
@@ -748,7 +768,11 @@ mod tests {
             Some("admin-1")
         );
         assert_eq!(
-            lock(&agents).get("a-free").unwrap().owner_user_id.as_deref(),
+            lock(&agents)
+                .get("a-free")
+                .unwrap()
+                .owner_user_id
+                .as_deref(),
             Some("admin-1")
         );
         let (n, a) = count_ownerless(&nodes, &agents);

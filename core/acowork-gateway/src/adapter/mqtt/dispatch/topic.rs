@@ -78,11 +78,7 @@ pub(super) fn extract_enroll_topic_node_id(topic: &str) -> Option<String> {
 /// Extract `node_id` from `acowork/nodes/{node_id}/status`.
 pub(super) fn extract_node_id_from_status_topic(topic: &str) -> Option<String> {
     let parts: Vec<&str> = topic.split('/').collect();
-    if parts.len() == 4
-        && parts[0] == "acowork"
-        && parts[1] == "nodes"
-        && parts[3] == "status"
-    {
+    if parts.len() == 4 && parts[0] == "acowork" && parts[1] == "nodes" && parts[3] == "status" {
         let node_id = parts[2];
         if !node_id.is_empty() {
             return Some(node_id.to_string());
@@ -94,11 +90,7 @@ pub(super) fn extract_node_id_from_status_topic(topic: &str) -> Option<String> {
 /// Extract `node_id` from `acowork/nodes/{node_id}/ready` (ADR-059 §7.2).
 pub(super) fn extract_node_id_from_ready_topic(topic: &str) -> Option<String> {
     let parts: Vec<&str> = topic.split('/').collect();
-    if parts.len() == 4
-        && parts[0] == "acowork"
-        && parts[1] == "nodes"
-        && parts[3] == "ready"
-    {
+    if parts.len() == 4 && parts[0] == "acowork" && parts[1] == "nodes" && parts[3] == "ready" {
         let node_id = parts[2];
         if !node_id.is_empty() {
             return Some(node_id.to_string());
@@ -133,27 +125,63 @@ mod tests {
             Some("gpu-1".to_string())
         );
         assert_eq!(extract_enroll_topic_node_id("acowork/nodes//enroll"), None);
-        assert_eq!(extract_enroll_topic_node_id("acowork/nodes/gpu-1/info"), None);
-        assert_eq!(extract_enroll_topic_node_id("acowork/nodes/gpu-1/enroll/x"), None);
+        assert_eq!(
+            extract_enroll_topic_node_id("acowork/nodes/gpu-1/info"),
+            None
+        );
+        assert_eq!(
+            extract_enroll_topic_node_id("acowork/nodes/gpu-1/enroll/x"),
+            None
+        );
     }
     #[test]
     fn test_topic_matches_exact() {
-        assert!(topic_matches("acowork/global/providers", "acowork/global/providers"));
-        assert!(!topic_matches("acowork/global/providers", "acowork/global/mcps"));
+        assert!(topic_matches(
+            "acowork/global/providers",
+            "acowork/global/providers"
+        ));
+        assert!(!topic_matches(
+            "acowork/global/providers",
+            "acowork/global/mcps"
+        ));
     }
     #[test]
     fn test_topic_matches_single_wildcard() {
-        assert!(topic_matches("acowork/agents/+/status", "acowork/agents/com.example/status"));
-        assert!(topic_matches("acowork/agents/+/status", "acowork/agents/foo/status"));
-        assert!(!topic_matches("acowork/agents/+/status", "acowork/agents/foo/meta"));
-        assert!(!topic_matches("acowork/agents/+/status", "acowork/agents/foo/sessions/s1/config"));
+        assert!(topic_matches(
+            "acowork/agents/+/status",
+            "acowork/agents/com.example/status"
+        ));
+        assert!(topic_matches(
+            "acowork/agents/+/status",
+            "acowork/agents/foo/status"
+        ));
+        assert!(!topic_matches(
+            "acowork/agents/+/status",
+            "acowork/agents/foo/meta"
+        ));
+        assert!(!topic_matches(
+            "acowork/agents/+/status",
+            "acowork/agents/foo/sessions/s1/config"
+        ));
     }
     #[test]
     fn test_topic_matches_multi_wildcard() {
-        assert!(topic_matches("acowork/agents/+/sessions/+/messages/#", "acowork/agents/foo/sessions/s1/messages/chunk"));
-        assert!(topic_matches("acowork/global/#", "acowork/global/providers"));
-        assert!(topic_matches("acowork/global/#", "acowork/global/anything/deep"));
-        assert!(!topic_matches("acowork/global/#", "acowork/agents/foo/status"));
+        assert!(topic_matches(
+            "acowork/agents/+/sessions/+/messages/#",
+            "acowork/agents/foo/sessions/s1/messages/chunk"
+        ));
+        assert!(topic_matches(
+            "acowork/global/#",
+            "acowork/global/providers"
+        ));
+        assert!(topic_matches(
+            "acowork/global/#",
+            "acowork/global/anything/deep"
+        ));
+        assert!(!topic_matches(
+            "acowork/global/#",
+            "acowork/agents/foo/status"
+        ));
     }
     #[test]
     fn test_topic_matches_edge_cases() {
@@ -184,7 +212,13 @@ mod tests {
     }
     #[test]
     fn extract_agent_id_from_status_topic_rejects_wrong_topic() {
-        assert_eq!(extract_agent_id_from_status_topic("acowork/global/providers"), None);
-        assert_eq!(extract_agent_id_from_status_topic("acowork/agents//status"), None);
+        assert_eq!(
+            extract_agent_id_from_status_topic("acowork/global/providers"),
+            None
+        );
+        assert_eq!(
+            extract_agent_id_from_status_topic("acowork/agents//status"),
+            None
+        );
     }
 }

@@ -1,6 +1,6 @@
 # ADR-134: A Reverse Tunnel for the External Node's Data Plane
 
-**Status**: Accepted (2026-12-18; Proposed 2026-12-16; 2026-12-17 review revision + compliance boundary; 2026-12-18 settled first-connect trust / control protocol / mounting / CLI)
+**Status**: Accepted (2026-12-18; Proposed 2026-12-16; 2026-12-17 review revision + compliance boundary; 2026-12-18 settled first-connect trust / control protocol / mounting / CLI; 2026-12-22 Gateway HTTP callback bridge (0x03) + yamux capacity)
 **Date**: 2026-12-16
 **Decider**: admin (task `t-9f821074`)
 **Prerequisites**:
@@ -22,8 +22,9 @@ accepts only `user:{name}:desktop|mobile:{id}` on its strict MQTT auth (`broker.
 **The data plane rides a reverse tunnel**: the Node dials outbound WS (WSS through the relay, TLS terminated at the relay
 edge; plain `ws://` to the main listener when co-located / on the LAN) — **no new port**. It runs yamux over that tunnel;
 stream direction is decided by the **first-byte stream tag** (§5.1): the Gateway opens streams for HTTP, the Node opens
-streams for MQTT, and each side `copy_bidirectional`s the stream to its own endpoint (HTTP → Node `127.0.0.1:19900`;
-MQTT → the Gateway's main broker). MQTT control traffic rides the same tunnel.
+streams for MQTT and for Gateway HTTP callbacks, and each side `copy_bidirectional`s the stream to its own endpoint
+(HTTP → Node `127.0.0.1:19900`; MQTT → the Gateway's main broker; Gateway HTTP → the Gateway's main HTTP listener).
+MQTT control traffic rides the same tunnel.
 
 | Point | Decision | Rationale |
 |---|---|---|
@@ -43,6 +44,7 @@ flowchart LR
   G -->|"local: reqwest"| N1["Node :19900 (same host / LAN)"]
   G -->|"tunnel: yamux stream"| N2["Node (external)"]
   N2 -->|"loopback"| R2["Runtime"]
+  R2 -->|"Gateway HTTP callbacks -> local HTTP bridge"| N2
   N2 -.->|"outbound WSS /node-tunnel"| RL["relay device domain"]
   RL -.->|"byte pipe -> :19877"| G
 ```
@@ -66,9 +68,9 @@ Gateway calls `:19900` on its own machine (hitting the local node). `/api/nodes`
 ### 5.1 Control protocol (**new module; MUST NOT be stuffed into relay `ControlFrame`**)
 
 - Lives in `acowork-core::node_tunnel` (sibling of `relay`). **Reuse only**
-  `relay::{driver, ws_stream, PIPE_IDLE_TIMEOUT, TEARDOWN_GRACE, STREAM_TAG_HTTP, STREAM_TAG_MQTT}`;
+  `relay::{driver, ws_stream, PIPE_IDLE_TIMEOUT, TEARDOWN_GRACE, STREAM_TAG_HTTP, STREAM_TAG_MQTT, STREAM_TAG_GATEWAY_HTTP}`;
   **MUST NOT** reuse `relay::proto::ControlFrame` / `PROOF_PREFIX`.
-- Stream 0 is the control stream (ndjson): `Hello{node_id,pubkey,proto_version,caps}` → `Challenge{nonce}` →
+- Stream 0 is the control stream (ndjson): `Hello{node_id,pubkey,proto_version,caps,credential?}` → `Challenge{nonce}` →
   `Proof{sig}` → `Ok|Rejected`; then `Ping`/`Pong` **MUST be < 60s** (`PIPE_IDLE_TIMEOUT`).
 - Domain-separation prefix: `acowork-node-tunnel-proof:` (**not** `acowork-relay-proof:`), so a signature cannot
   be replayed across protocols.
@@ -82,8 +84,19 @@ Gateway calls `:19900` on its own machine (hitting the local node). `/api/nodes`
   - `STREAM_TAG_MQTT 0x02`: **Node-opened** → the Gateway bridges it to the main broker
     (`127.0.0.1:{mqtt_port}`, **not** the remote strict listener). The Node opens one stream per local MQTT TCP
     connection, including reconnects, so the Gateway never has to guess whether another stream is needed.
-  - A Node-opened `STREAM_TAG_HTTP` stream is refused and closed immediately (that direction allows MQTT only);
-    at most 8 concurrent MQTT bridges per tunnel.
+  - `STREAM_TAG_GATEWAY_HTTP 0x03`: **Node-opened** → the Gateway bridges it to the main HTTP listener
+    (`127.0.0.1:{http_port}`, **outside `build_router`, through the normal bearer / permission auth**). A Runtime's
+    Gateway HTTP callbacks (intent write-back, chat history, uploads, Gateway endpoints in the MCP catalog, …) dial the
+    Gateway's host:port directly, which is unreachable across the network; in tunnel mode the Node provides a local
+    loopback HTTP bridge and opens one `STREAM_TAG_GATEWAY_HTTP` stream per accepted local TCP connection, and the
+    Runtime points `--gateway-http-base` at that bridge (§5.4). The bridge dials the main listener from `127.0.0.1`, so
+    the outermost peer-IP allowlist treats these requests as loopback — they still go through bearer / permission auth;
+    the gate is the tunnel handshake credential plus application auth, not the source IP.
+  - Direction whitelist: the Gateway refuses a Node-opened `STREAM_TAG_HTTP`; the Node refuses a Gateway-opened
+    `STREAM_TAG_MQTT` / `STREAM_TAG_GATEWAY_HTTP` (protocol error, closed immediately). Per-tunnel concurrent bridge
+    caps: 64 MQTT, 128 Gateway HTTP (each long-poll / event-stream callback holds one), refused beyond the cap and
+    counted in the stats (§5.5 observability). `0x03` requires the Gateway to upgrade before the Node: an older Gateway does not
+    recognise the tag and refuses the stream as a protocol error.
 - Tunnel lifecycle: at most one tunnel per node (newest wins, old closes immediately); "online" = a Pong within 60s;
   reconnect backs off exponentially (60s cap); `link_mode` and node-online share one source.
 
@@ -92,13 +105,24 @@ Gateway calls `:19900` on its own machine (hitting the local node). `/api/nodes`
 An external Node **MAY enroll outbound-only**. Order is fixed:
 
 1. Node generates and persists a device key (`identity.json` gains fields; the private key never leaves the machine).
-2. Node dials `/node-tunnel` and sends `Hello{node_id,pubkey,…}`.
-3. Gateway: **if that `node_id` is already pinned → pubkey MUST match, else `Rejected`**; **if unpinned → TOFU-write
+2. Node dials `/node-tunnel` and sends `Hello{node_id,pubkey,…,credential}`; `credential` is the Node's current MQTT
+   credential — its long-lived `node_token` once enrolled, or its one-time enrollment token on first boot (swapped to
+   the `node_token` once the enroll reply lands).
+3. Gateway **checks the credential first** (before writing any pin or sending `Challenge`):
+   `node_token_matches(node_id, credential)` or `validate_token_for(credential, node_id) == Valid`; missing or
+   mismatching → `Rejected` (`credential required` / `invalid credential`), **no pin written, no slot taken**.
+   The check only validates an enrollment token, never consumes it (consumption is the enroll handshake's job).
+   Once admitted: **if that `node_id` is already pinned → pubkey MUST match, else `Rejected`**; **if unpinned → TOFU-write
    the pin table** (same TOFU shape as design 24 for Gateway↔relay), then send `Challenge`.
 4. Valid `Proof` → `Ok`; Gateway marks the node tunnel-online.
-5. Node starts a loopback MQTT bridge; the MQTT client dials that bridge; enroll rides
-   `STREAM_TAG_MQTT` into the **main** broker (not the remote strict listener — `check_remote_connect_auth` needs
-   no loosening).
+5. Node starts two loopback bridges: the MQTT bridge and the Gateway HTTP bridge (port persistence in §5.5). The MQTT
+   client dials the local MQTT bridge; enroll rides `STREAM_TAG_MQTT` into the **main** broker (not the remote strict
+   listener — `check_remote_connect_auth` needs no loosening). The Node then spawns Runtimes with
+   `--gateway-host 127.0.0.1 --mqtt-port <mqtt_bridge_port> --gateway-http-base http://127.0.0.1:<http_bridge_port>`
+   (§5.4), so their HTTP callbacks ride the local Gateway HTTP bridge and `STREAM_TAG_GATEWAY_HTTP` into the Gateway's
+   main HTTP listener. On a first boot (no `node_token` yet) bootstrap SUBSCRIBEs `enroll_result` before PUBLISHing
+   enroll and waits (bounded, 5s) for the reply before announcing NodeReady, so the Gateway does not route work to a
+   node that has no credential to hand out yet (§5.5).
 6. `NodeEnroll` gains optional `device_pubkey`; the pin table is the single source of truth: **already pinned →
    must match** (mismatch, or a missing pubkey, fails the enroll — stops a post-TOFU key swap); **not pinned → the
    presented `device_pubkey` is written into the pin table**, so a LAN enrollment pins the key before any tunnel
@@ -114,7 +138,8 @@ P1 does **TOFU binding only**; key rotation (mirror relay `RotateKey` semantics 
 
 - **One route, two mounts**: main listener `:19876` and remote listener `127.0.0.1:{relay.remote_http_port}`.
 - **Mounted after `build_router`** (identical to `/mqtt` — see `server.rs` LAN MQTT bridge / `remote_listener.rs`):
-  **outside** the HTTP bearer / permission / admin layers. Device auth completes only on the control-stream handshake.
+  **outside** the HTTP bearer / permission / admin layers. Device auth completes only on the control-stream handshake
+  (credential + Ed25519 challenge-response, §5.2).
 - **No** user JWT, **no** `X-ACowork-Node-Token` (the remote surface already rejects that header). No other remote-listener
   path is opened to `node:*`.
 - When the main listener's outermost peer-IP allowlist would be skipped because the route sits outside the layer stack,
@@ -126,25 +151,36 @@ P1 does **TOFU binding only**; key rotation (mirror relay `RotateKey` semantics 
 |---|---|
 | `--gateway host:port` | **Unchanged**: MQTT broker address (LAN / direct). Still parsed by `split_gateway` (`adapter/cli.rs`). |
 | `--gateway-tunnel <ws\|wss URL>` | **Sole tunnel opt-in**. When set: MQTT dials **only** the Node-local bridge; `--gateway`'s host:port is **not** used for dialling (may remain for display/logs, or be omitted with the tunnel URL host used as the display name). |
+| `--gateway-http-base <http URL>` (Runtime) | **Gateway HTTP callback base** (env `ACOWORK_GATEWAY_HTTP_BASE`). Tunnel mode injects `http://127.0.0.1:<http_bridge_port>` from the Node; when absent (direct) no flag is appended and the Runtime derives `http://{--gateway-host}:{gateway_http_port}` exactly as before (byte-identical fallback). When set: every Gateway HTTP callback URL uses that base as its origin, and HTTP(S) URLs in `acowork/global/mcps` MCP catalog entries get their origin rewritten to that base (path/query preserved); on a direct connection the catalog URLs stay verbatim. |
 
 Do **not** overload `--gateway` with `wss://` — that would fork the existing `host:port` contract. In tunnel mode
-`--gateway-http` does not participate in data-plane reachability (the Gateway hits `:19900` through the tunnel).
+`--gateway-http` does not participate in data-plane reachability (the Gateway hits `:19900` through the tunnel); a
+Runtime's callback egress is pointed at the Node-local HTTP bridge via `--gateway-http-base`, and the Node's own Gateway
+HTTP calls (memory migration, …) override `config.gateway_http` with that bridge address too.
 
 ### 5.5 Other touch points
 
 - **Prerequisites (inside P1)**: `NodeIdentity` gains a persisted device-key field; `NodeEnroll` (`mqtt_payload.proto`)
   gains optional `device_pubkey`.
 - **Change surface**: Gateway `proxy.rs` / `shell_proxy.rs` (tunnel over yamux) / `lsp_proxy.rs` (tunnel → 503; optional defence in depth:
-  the Node tunnel endpoint also rejects `/lsp/*`, `/relay/*`). **Runtime and the Node reverse-proxy router do not change**;
-  Desktop sees no breaking change: `link_mode` gains `unavailable` and `LspTab` filters both `tunnel` and
-  `unavailable`.
+  the Node tunnel endpoint also rejects `/lsp/*`, `/relay/*`). **The Node reverse-proxy router does not change**;
+  Runtime changes in two places only: Gateway HTTP callback URLs go through
+  `model::config::{gateway_http_origin, gateway_http_url}` (explicit `--gateway-http-base` first, fallback
+  `http://{gateway_host or 127.0.0.1}:{defaults::gateway_http_port()}` byte-identical to the old formula);
+  `acowork/global/mcps` rewrites HTTP(S) origins with `rewrite_http_origin` before persisting the MCP catalog (only
+  with an explicit base; path/query kept). Desktop sees no breaking change: `link_mode` gains `unavailable` and
+  `LspTab` filters both `tunnel` and `unavailable`.
 - Config on both sides: `node_tunnel.enabled` (Gateway refuses the handshake / Node does not dial).
-  Gateway defaults to **false** — `/node-tunnel` sits outside the bearer gate, so enabling it must be a deliberate
-  decision; turning it off is the rollback. Node still dials only when `--gateway-tunnel` is set (which accepts
-  `ws://` / `wss://` only — anything else is a startup error).
-- **Handshake hardening**: the control stream, `Hello` and `Proof` each carry a 10s deadline, and at most 64
-  tunnels are accepted concurrently (503 beyond that) — the route is outside the bearer gate, so an unauthenticated
-  peer must not be able to hold a yamux driver and its tasks open by never sending a frame.
+  Gateway defaults to **true** — relay mode works out of the box with no server config edit; the gate is the handshake
+  credential plus the Ed25519 device-key challenge-response (§5.2), and `enabled = false` answers 503 on the route
+  (the rollback switch for the whole feature). Node still dials only when `--gateway-tunnel` is set (which accepts
+  `ws://` / `wss://` only — anything else is a startup error); Desktop derives it from the Gateway URL when spawning
+  the local Node: a non-loopback (remote / relay) Gateway gets `--gateway-tunnel wss|ws://<host>[:port]/node-tunnel`
+  (`https→wss`, `http→ws`, explicit port kept), a loopback Gateway stays on the direct `--gateway` dial.
+- **Handshake hardening**: the control stream, `Hello` and `Proof` each carry a 10s deadline; at most 512 tunnels
+  are accepted concurrently and 512 handshakes may be in flight (503 beyond either); a `Hello` without a valid
+  credential is `Rejected` — the route is outside the bearer gate, so an unauthenticated peer must neither hold a
+  yamux driver and its tasks open by never sending a frame nor squat a `node_id`'s TOFU pin.
 - **Session epochs**: `NodeTunnelRegistry` hands out a monotonic epoch per tunnel; `touch` / `remove_if_current`
   must match it, so a stale control loop cannot tear down a newer session.
 - **HTTP over the tunnel**: request bodies stay fully buffered (callers hand us `&[u8]`), response bodies **stream**;
@@ -152,16 +188,32 @@ Do **not** overload `--gateway` with `wss://` — that would fork the existing `
   idle connections dropped after 30s.
 - **The pin table lives in the model layer** (`model/node_tunnel_pins.rs`): check + persist + in-memory publish
   happen under one lock, persist first, publish second.
+- **Bridge port persistence and endpoint stability**: the Node persists the two loopback bridge ports (MQTT / Gateway
+  HTTP) in `{home}/tunnel_bridge_ports.json` and prefers them on restart (falling back to an ephemeral port and
+  rewriting the file only if taken; the file is replaced atomically via a same-directory temp file + rename so a torn
+  write cannot fall back to ephemeral ports); the bridge listeners are bound once for the supervisor lifetime and do
+  not change across tunnel reconnects. Running Runtimes and orphan Runtimes re-adopted by `--mqtt-port` after a Node
+  restart (ADR-055 §6.19) therefore keep dialling the same endpoints. In tunnel mode the Node's own `config.gateway_http` is
+  also overridden with that local HTTP bridge address.
+- **First-boot credential ordering**: bootstrap SUBSCRIBEs (including `acowork/nodes/{id}/enroll_result`) before it
+  PUBLISHes enroll (with clean session the reverse order drops the reply); a tokenless first boot waits (bounded, 5s,
+  with a watch generation counter so a previous session's stale reply cannot satisfy it) for `enroll_result` before
+  announcing NodeReady; control-command handling prefers the live identity's `node_token` over the MQTT edge snapshot
+  that may lag one enrollment behind.
 - **Both sides share one yamux configuration** (`acowork-core::node_tunnel::tuning::yamux_config`): `max_num_streams`
-  128 (real concurrency is 32 in-flight HTTP + 8 MQTT + the control stream; the default 512 buys nothing), a 64 MiB
-  connection receive window (yamux asserts `window ≥ 256 KiB × streams`; 128 × 256 KiB = 32 MiB), and
-  `split_send_size` 32 KiB (default 16 KiB — it can go no higher: with a single-task driver, one frame is the
-  head-of-line delay every other stream pays).
+  256 (real concurrency ceiling is 32 Gateway-opened in-flight HTTP + 8 pooled idle HTTP + 64 MQTT bridges + 128
+  Gateway HTTP callback bridges + 1 control stream = 233; the caps share `tuning.rs` constants and a compile-time
+  assert keeps the sum ≤ 256; still below yamux's 512 default), a 128 MiB connection receive window (yamux asserts
+  `window ≥ 256 KiB × streams`; 256 × 256 KiB = 64 MiB; 128 MiB leaves autotuning room and makes the per-tunnel
+  buffered-byte ceiling something an operator can multiply), and `split_send_size` 32 KiB (default 16 KiB — it can go
+  no higher: with a single-task driver, one frame is the head-of-line delay every other stream pays).
 - **Observability adds no HTTP route**: the Gateway has no `metrics` registry, and `/api/*` is bound by the ADR-087
   permission-route red line — touching the permission table for one debug route does not pay off. The surface is
   **atomic counters** (`adapter/node_tunnel/stats.rs`): every bump lands in the session *and* in the Gateway totals (a
   superseded session's numbers must not vanish), readable two ways — one structured log line with the counts when a
   session closes, and an in-process `NodeTunnelRegistry::totals()` snapshot left for a future exposure point.
+  `CountersSnapshot` accounts per tag: `http_*`, `mqtt_bridges_{opened,refused}`,
+  `gateway_http_bridges_{opened,refused}`, `inbound_streams_refused`.
 
 ## 6. Rejected
 
@@ -186,7 +238,7 @@ Do **not** overload `--gateway` with `wss://` — that would fork the existing `
 - **P3 acceptance** (`adapter/node_tunnel/wan_e2e.rs`): 50 requests share one pooled stream and reach the totals; a
   session torn down while a request is in flight fails that request fast (not at the 30s header timeout); a silently
   dead transport reaps its session on its own; a full table refuses the upgrade with 503 and counts `rejected`.
-- Mixed versions are safe: an old Node has no tunnel → today's behaviour; a new Node meeting an old Gateway → handshake
+- Mixed versions are safe: an old Node has no tunnel → today's behaviour; an old Node dialling manually without `credential` is `Rejected` (`credential required`) by a new Gateway; a new Node meeting an old Gateway → handshake
   404 → backoff reconnect, harmless.
 
 ## 8. Risks and open questions
@@ -195,7 +247,7 @@ Do **not** overload `--gateway` with `wss://` — that would fork the existing `
   be confirmed not to trip it (hit a BYO relay with a long-lived connection during P1 acceptance).
 - **R2** One TCP, one yamux: a large file transfer blocks the same node's shell keystrokes (head-of-line), accepted for
   v1, measured in P2.
-- **R3** Full buffering + 64 MiB: WAN latency is visible.
+- **R3** Full buffering + 128 MiB connection window: WAN latency is visible.
 - **OQ1** Whether to fall back to `direct` when the tunnel is down (decided in P2; P1 = no fallback, the request fails
   and `/api/nodes` states the reason).
 

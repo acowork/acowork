@@ -60,15 +60,15 @@
 
 use std::sync::Arc;
 
-use serde_json::json;
 use axum::{
     http::StatusCode,
     response::{IntoResponse, Json, Response},
 };
+use serde_json::json;
 
-use crate::startup::ownership::{self, OwnerRecord};
 use crate::http::auth_middleware::AuthContext;
 use crate::http::routes::AppState;
+use crate::startup::ownership::{self, OwnerRecord};
 
 /// Capability tier a route requires. Ordered: `View < Use < Manage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -142,9 +142,7 @@ impl Resource {
     fn parent<'a>(&'a self, state: &'a AppState) -> Option<Resource> {
         match self {
             Resource::Node(_) => None,
-            Resource::Agent(id) => {
-                agent_node_id(state, id).map(|n| Resource::Node(Some(n)))
-            }
+            Resource::Agent(id) => agent_node_id(state, id).map(|n| Resource::Node(Some(n))),
             Resource::Session(agent_id) => Some(Resource::Agent(agent_id.clone())),
         }
     }
@@ -226,12 +224,7 @@ pub struct Deny {
 /// Walks `Resource` → parent → …, threading the requested capability
 /// down and taking `min` at each level. Returns the first denial, or
 /// `None` when the whole chain allows it.
-pub fn evaluate(
-    state: &AppState,
-    ctx: &AuthContext,
-    op: Op,
-    resource: &Resource,
-) -> Option<Deny> {
+pub fn evaluate(state: &AppState, ctx: &AuthContext, op: Op, resource: &Resource) -> Option<Deny> {
     // Cascade from the root down so a denial is reported at the tier
     // that actually refused. Walking bottom-up would report the leaf
     // every time, naming the wrong blocker whenever an ancestor also
@@ -299,11 +292,7 @@ pub fn decide(
 /// tier that actually refused.
 pub fn render(deny: Deny) -> Response {
     if deny.hide {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "not found" })),
-        )
-            .into_response();
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
     }
     (
         StatusCode::FORBIDDEN,
@@ -358,10 +347,7 @@ mod tests {
     /// State carrying only what the cascade reads. Everything else
     /// stays `None` — a test that needed more would be exercising a
     /// different module.
-    fn state_with(
-        nodes: &[(&str, OwnerRecord)],
-        agents: &[(&str, OwnerRecord)],
-    ) -> AppState {
+    fn state_with(nodes: &[(&str, OwnerRecord)], agents: &[(&str, OwnerRecord)]) -> AppState {
         let dir = crate::test_support::unique_temp_dir("acl");
         std::fs::create_dir_all(&dir).expect("temp dir");
         let gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
@@ -394,7 +380,10 @@ mod tests {
         let bob = user("bob", false);
 
         // Visible in the sidebar — `shared` publishes the row for view.
-        assert_eq!(evaluate(&st, &bob, Op::View, &Resource::Agent("a-1".into())), None);
+        assert_eq!(
+            evaluate(&st, &bob, Op::View, &Resource::Agent("a-1".into())),
+            None
+        );
         // But a non-guest may NOT open a session on it: `shared` widens
         // view only, never use (ADR-087 D6). Denied at the agent tier.
         let d = evaluate(&st, &bob, Op::Use, &Resource::Session("a-1".into())).unwrap();
@@ -403,7 +392,10 @@ mod tests {
         // Session *list* reads stay allowed (a `View` read) — the Runtime
         // scopes them to the caller's own sessions, so a non-guest sees an
         // empty list and cannot create one anyway (the `use` denial above).
-        assert_eq!(evaluate(&st, &bob, Op::View, &Resource::Session("a-1".into())), None);
+        assert_eq!(
+            evaluate(&st, &bob, Op::View, &Resource::Session("a-1".into())),
+            None
+        );
     }
 
     #[test]
@@ -455,7 +447,10 @@ mod tests {
         );
         let bob = user("bob", false);
 
-        assert_eq!(evaluate(&st, &bob, Op::View, &Resource::Agent("a-1".into())), None);
+        assert_eq!(
+            evaluate(&st, &bob, Op::View, &Resource::Agent("a-1".into())),
+            None
+        );
         assert!(
             evaluate(&st, &bob, Op::Manage, &Resource::Agent("a-1".into())).is_some(),
             "a public node must not confer manage over its agents"
@@ -466,11 +461,17 @@ mod tests {
     fn a_manage_node_does_not_promote_a_private_agent() {
         let mut agent = rec(Some("owner"), &[], Visibility::Private);
         agent.node_id = Some("n-1".into());
-        let st = state_with(&[("n-1", rec(Some("owner"), &[], Visibility::Public))], &[("a-1", agent)]);
+        let st = state_with(
+            &[("n-1", rec(Some("owner"), &[], Visibility::Public))],
+            &[("a-1", agent)],
+        );
         let bob = user("bob", false);
 
         // Node is fully open, agent is not even visible.
-        assert_eq!(evaluate(&st, &bob, Op::View, &Resource::Node(Some("n-1".into()))), None);
+        assert_eq!(
+            evaluate(&st, &bob, Op::View, &Resource::Node(Some("n-1".into()))),
+            None
+        );
         let d = evaluate(&st, &bob, Op::View, &Resource::Agent("a-1".into())).unwrap();
         assert!(d.hide, "a private agent is 404, not 403");
     }
@@ -482,7 +483,10 @@ mod tests {
         // dialog.
         let mut agent = rec(Some("owner"), &[], Visibility::Private);
         agent.node_id = Some("n-1".into());
-        let st = state_with(&[("n-1", rec(None, &[], Visibility::Private))], &[("a-1", agent)]);
+        let st = state_with(
+            &[("n-1", rec(None, &[], Visibility::Private))],
+            &[("a-1", agent)],
+        );
         let bob = user("bob", false);
 
         let d = evaluate(&st, &bob, Op::Manage, &Resource::Session("a-1".into())).unwrap();
@@ -499,7 +503,10 @@ mod tests {
         );
         let bob = user("bob", false);
         // A guest holds the use tier...
-        assert_eq!(evaluate(&st, &bob, Op::Use, &Resource::Agent("a-1".into())), None);
+        assert_eq!(
+            evaluate(&st, &bob, Op::Use, &Resource::Agent("a-1".into())),
+            None
+        );
         // ...but NOT manage (ADR-087 D9: guest is use authorization).
         let d = evaluate(&st, &bob, Op::Manage, &Resource::Agent("a-1".into())).unwrap();
         assert_eq!(d.required, "manage");
@@ -511,7 +518,10 @@ mod tests {
         // unclaimed resource gets found and claimed (ADR-087 D7).
         let st = state_with(&[], &[("a-1", rec(None, &[], Visibility::Private))]);
         let root = user("root", true);
-        assert_eq!(evaluate(&st, &root, Op::Manage, &Resource::Agent("a-1".into())), None);
+        assert_eq!(
+            evaluate(&st, &root, Op::Manage, &Resource::Agent("a-1".into())),
+            None
+        );
     }
 
     #[test]
@@ -532,9 +542,15 @@ mod tests {
         // no guest would deny BOTH to a stranger — visibility is view
         // only.) If these ever merge, "granted to chat" silently becomes
         // "granted to reconfigure".
-        let st = state_with(&[], &[("a-1", rec(Some("owner"), &["bob"], Visibility::Private))]);
+        let st = state_with(
+            &[],
+            &[("a-1", rec(Some("owner"), &["bob"], Visibility::Private))],
+        );
         let bob = user("bob", false);
-        assert_eq!(evaluate(&st, &bob, Op::Use, &Resource::Agent("a-1".into())), None);
+        assert_eq!(
+            evaluate(&st, &bob, Op::Use, &Resource::Agent("a-1".into())),
+            None
+        );
         assert!(evaluate(&st, &bob, Op::Manage, &Resource::Agent("a-1".into())).is_some());
     }
 

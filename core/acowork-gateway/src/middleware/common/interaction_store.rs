@@ -80,7 +80,10 @@ impl InteractionStore {
     }
 
     /// Persist the entire map atomically (write-to-tmp + rename).
-    pub fn save(&self, entries: &HashMap<String, DateTime<Utc>>) -> Result<(), InteractionStoreError> {
+    pub fn save(
+        &self,
+        entries: &HashMap<String, DateTime<Utc>>,
+    ) -> Result<(), InteractionStoreError> {
         let payload = OnDisk {
             entries: entries.clone(),
         };

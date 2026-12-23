@@ -35,11 +35,11 @@
 //! single-build model cannot honour.
 
 use axum::{
+    Json, Router,
     extract::{Extension, State},
     http::StatusCode,
     response::IntoResponse,
     routing::get,
-    Json, Router,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -153,9 +153,7 @@ pub async fn get_updates(State(state): State<AppState>) -> Json<UpdatesResponse>
                     .map(|i| i.node_version.clone())
                     .filter(|v| !v.is_empty());
                 NodeUpdate {
-                    update_available: version
-                        .as_deref()
-                        .is_some_and(|v| outdated(v, &target)),
+                    update_available: version.as_deref().is_some_and(|v| outdated(v, &target)),
                     node_id: n.node_id,
                     node_name: n.node_name,
                     hostname: info.as_ref().map(|i| i.hostname.clone()),
@@ -187,9 +185,14 @@ pub async fn get_updates(State(state): State<AppState>) -> Json<UpdatesResponse>
 /// plain account may ask for. The bundle's signature is still the thing that
 /// decides whether anything is unpacked.
 ///
-/// Nothing restarts: the response says `restart_required`, and the caller (the
-/// Desktop settings panel, or the operator) restarts the process. On a host
-/// with no supervisor an exit here would be an outage, not an upgrade.
+/// It only ACCEPTS the work: download, verify and unpack run as a job the
+/// caller follows with `GET /api/updates/apply-job`. Doing all of that inside
+/// the request is what left the Desktop able to say nothing but "Updating…"
+/// for the whole 80 MB — and unable to tell a slow download from a dead one.
+///
+/// Nothing restarts here: the caller (the Desktop settings panel, or the
+/// operator) restarts the process once the job says `done`. On a host with no
+/// supervisor an exit would be an outage, not an upgrade.
 pub async fn apply_update(State(state): State<AppState>) -> axum::response::Response {
     let target = target_version(&state).await;
     let current = env!("CARGO_PKG_VERSION").to_string();
@@ -203,23 +206,24 @@ pub async fn apply_update(State(state): State<AppState>) -> axum::response::Resp
             .into_response();
     }
 
-    match crate::startup::self_update::apply_core_update(&target, None).await {
-        Ok(outcome) => (
-            StatusCode::OK,
-            Json(json!({
-                "status": "applied",
-                "version": outcome.version,
-                "replaced": outcome.replaced,
-                "restart_required": true,
-            })),
-        )
-            .into_response(),
-        Err(message) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "status": "failed", "error": message })),
-        )
-            .into_response(),
-    }
+    // One apply at a time: `spawn_apply` hands back the job already in flight
+    // instead of starting a second 80 MB download.
+    let job = crate::startup::self_update::spawn_apply(&target, None);
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "status": "applying", "job": job })),
+    )
+        .into_response()
+}
+
+/// `GET /api/updates/apply-job` — the host apply this Gateway is running, or
+/// the last one it ran. `{ "job": null }` before any attempt.
+///
+/// Polled (about once a second) while a row is applying; the record is
+/// process-global in `startup::self_update`, so a panel that closes and
+/// reopens picks the same job back up instead of losing it.
+pub async fn get_apply_job() -> Json<serde_json::Value> {
+    Json(json!({ "job": crate::startup::self_update::current_job() }))
 }
 
 /// `POST /api/updates/nodes/{node_id}/apply` — upgrade one Node Agent to the
@@ -240,11 +244,9 @@ pub async fn apply_node_update(
     axum::extract::Path(node_id): axum::extract::Path<String>,
     auth: Option<Extension<AuthContext>>,
 ) -> axum::response::Response {
-    if let Err(deny) = crate::http::permission::check_node_manage(
-        &state,
-        auth.as_ref().map(|e| &e.0),
-        &node_id,
-    ) {
+    if let Err(deny) =
+        crate::http::permission::check_node_manage(&state, auth.as_ref().map(|e| &e.0), &node_id)
+    {
         return deny.into_response();
     }
     let target = target_version(&state).await;
@@ -302,6 +304,7 @@ pub fn update_routes() -> Router<AppState> {
     Router::new()
         .route("/api/updates", get(get_updates))
         .route("/api/updates/apply", axum::routing::post(apply_update))
+        .route("/api/updates/apply-job", get(get_apply_job))
         .route(
             "/api/updates/nodes/{node_id}/apply",
             axum::routing::post(apply_node_update),

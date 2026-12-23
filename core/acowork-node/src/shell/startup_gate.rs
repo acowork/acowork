@@ -88,9 +88,16 @@ async fn a_shell_starts_even_though_nobody_answers_the_terminal() {
     // And the bytes it produced while starting are not lost: they are handed to
     // the session as its first frame, which is what makes the terminal show a
     // prompt instead of an empty screen.
+    // A prompt looks different per platform and per shell — PowerShell and cmd
+    // put `>`, a POSIX shell `$` (or `#` for root). The node does not own the
+    // prompt, so the test only asks "has one been drawn"; trailing escapes mean
+    // it is not necessarily the last byte.
+    fn drew_a_prompt(text: &str) -> bool {
+        text.contains(['>', '$', '#'])
+    }
     let mut seen = std::mem::take(&mut started.pending);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !String::from_utf8_lossy(&seen).contains('>') && std::time::Instant::now() < deadline {
+    while !drew_a_prompt(&String::from_utf8_lossy(&seen)) && std::time::Instant::now() < deadline {
         match tokio::time::timeout(std::time::Duration::from_millis(200), started.reader.recv()).await
         {
             Ok(Some(chunk)) => seen.extend_from_slice(&chunk),
@@ -100,7 +107,7 @@ async fn a_shell_starts_even_though_nobody_answers_the_terminal() {
     }
     let text = String::from_utf8_lossy(&seen);
     assert!(
-        text.contains('>'),
+        drew_a_prompt(&text),
         "the shell never drew a prompt; got {text:?}"
     );
     assert!(

@@ -99,7 +99,6 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use tracing::{debug, error, info, warn};
 
-use acowork_core::defaults::gateway_http_port;
 use acowork_core::mqtt_proto::DataEnvelope;
 
 use crate::model::config::RuntimeConfig;
@@ -181,8 +180,11 @@ pub(crate) async fn pull_global_resources_from_gateway(
     config: &RuntimeConfig,
     cache: &SharedAvailableCache,
 ) -> bool {
-    let host = config.gateway_host.as_deref().unwrap_or("127.0.0.1");
-    let url = format!("http://{}:{}/api/global-resources", host, gateway_http_port());
+    let url = crate::model::config::gateway_http_url(
+        config.gateway_host.as_deref(),
+        config.gateway_http_base.as_deref(),
+        "/api/global-resources",
+    );
 
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(10))

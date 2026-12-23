@@ -195,40 +195,49 @@ message AvailableMcps {
   repeated McpRef servers = 2;
 }
 
-/// Available embedding models — loaded into ONNX runtime.
+/// The embedding backend in force.
 /// Topic: acowork/global/embedding_models (Retained, QoS 1)
+///
+/// The Gateway arbitrates between the local ONNX sidecar and a selected
+/// cloud provider; consumers read `effective` and nothing else. Fields 2–8
+/// were the two parallel selectors (`models` catalog + local
+/// `active_model_id`/`endpoint` + cloud `active_provider_id`/`active_api_key`
+/// /`active_base_url`) that every consumer had to arbitrate itself — removed
+/// so that "which backend is in force" has exactly one answer.
 message AvailableEmbeddingModels {
   uint64 version = 1;
-  repeated EmbeddingModelRef models = 2;
-  /// Active model ID (the one currently loaded), if any.
-  string active_model_id = 3;
-  /// Active embedding vector dimension, if a model is loaded.
-  uint32 active_dimension = 4;
-  /// Local embedding HTTP endpoint (e.g. "http://127.0.0.1:18080/v1").
-  /// Always populated as long as the ONNX sidecar is running — used as
-  /// Tier-1 fallback when the active cloud provider is unavailable or
-  /// rate-limited.
-  string endpoint = 5;
+  reserved 2, 3, 4, 5, 6, 7, 8;
+  /// The one backend serving embeddings, or absent when none is in force.
+  EffectiveEmbedding effective = 9;
+  /// Why `effective` is absent (diagnostics / UI). Empty when in force.
+  string unavailable_reason = 10;
+}
 
-  // ── Cloud Embedding Provider (ADR-s1: 云端 provider 与本地 ONNX 并存) ──
-  /// Active cloud embedding provider ID (e.g. "volcengine",
-  /// "dashscope", "siliconflow"), or empty string when the user has
-  /// not selected a cloud provider. When set, Runtime should prefer
-  /// the cloud provider over the local ONNX endpoint above.
-  string active_provider_id = 6;
-  /// Decrypted API key for `active_provider_id`. NEVER persisted to
-  /// workspace disk by Runtime — same security contract as the
+/// One resolved embedding backend — everything a consumer needs to POST
+/// `/embeddings`, resolved once by the Gateway.
+message EffectiveEmbedding {
+  EmbeddingSource source = 1;
+  /// OpenAI-compatible base URL without the `/embeddings` suffix.
+  string base_url = 2;
+  /// Model id to send in the request body (`""` means "the endpoint's
+  /// default", which is what the local ONNX sidecar expects).
+  string model_id = 3;
+  /// Vector width the backend emits (0 = unknown).
+  uint32 dimension = 4;
+  /// Decrypted API key; empty for the local ONNX sidecar. NEVER persisted
+  /// to workspace disk by consumers — same security contract as the
   /// provider / search keys on the other global topics.
-  ///
-  /// Empty when no key is configured or no cloud provider is selected.
-  string active_api_key = 7;
-  /// Base URL of the active cloud provider (e.g.
-  /// "https://ark.cn-beijing.volces.com/api/v3"). Copied from the
-  /// provider catalog at selection time so the Runtime can construct
-  /// a RemoteEmbeddingProvider without re-fetching the catalog.
-  ///
-  /// Empty when no cloud provider is selected.
-  string active_base_url = 8;
+  string api_key = 5;
+  /// Cloud provider id (e.g. "volcengine"); empty for the local sidecar.
+  /// Identity only — which provider the key belongs to, for logs and UI.
+  string provider_id = 6;
+}
+
+/// Which side of the embedding selection produced `EffectiveEmbedding`.
+enum EmbeddingSource {
+  EMBEDDING_SOURCE_UNSPECIFIED = 0;
+  EMBEDDING_SOURCE_LOCAL = 1;
+  EMBEDDING_SOURCE_CLOUD = 2;
 }
 
 /// Available LSP relays — single sidecar process.
@@ -414,24 +423,6 @@ enum McpTransport {
   MCP_TRANSPORT_STDIO = 1;
   MCP_TRANSPORT_HTTP = 2;
   MCP_TRANSPORT_SSE = 3;
-}
-
-// ── Embedding model reference (mirrors EmbeddingModelEntry) ────────────
-
-/// Lightweight embedding model reference for the available-state topic.
-message EmbeddingModelRef {
-  string id = 1;
-  string name = 2;
-  string description = 3;
-  uint32 dimension = 4;
-  uint32 max_tokens = 5;
-  uint64 size_mb = 6;
-  repeated string languages = 7;
-  string hf_repo = 8;
-  string onnx_file = 9;
-  string tokenizer_file = 10;
-  bool bundled = 11;
-  bool recommended = 12;
 }
 
 // ── Agent lifecycle (§3.2) — Phase 2/3 stubs ──────────────────────────

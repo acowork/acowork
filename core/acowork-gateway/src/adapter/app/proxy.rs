@@ -7,6 +7,7 @@
 //! |---|---|---|
 //! | `/api/apps/{id}/ui/*` | `/ui/*` (app's own bundle) | public static bytes |
 //! | `/api/apps/{id}/fonts/*` | `/fonts/*` (machine fonts it serves) | public static bytes |
+//! | `/api/apps/{id}/live` | `/live` (SSE doc snapshots, design doc 39) | public (path-scoped) |
 //! | `/api/apps/{id}/api/*` | `/*` (app's own REST) | app session ticket |
 //! | `/api/apps/{id}/session` | — | one-time ticket → cookie exchange |
 //!
@@ -33,8 +34,7 @@ use tower_http::compression::CompressionLayer;
 
 use crate::app::registry::resolve_app_port;
 use crate::app::ticket::{
-    SESSION_HEADER, SESSION_TTL_SECS, read_session_cookie, session_cookie,
-    verify_session_ticket,
+    SESSION_HEADER, SESSION_TTL_SECS, read_session_cookie, session_cookie, verify_session_ticket,
 };
 use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
 use crate::http::routes::AppState;
@@ -42,11 +42,29 @@ use crate::http::workspace_preview::now_unix;
 
 /// ADR-127: the `ui` channel is cacheable static bytes. Brotli is applied by
 /// `CompressionLayer` from `Accept-Encoding` (streaming — never re-buffers).
+///
+/// `/live` (design doc 39 SSE) is registered **without** compression: brotli
+/// would buffer the event stream and destroy near-real-time fan-out.
 pub fn app_proxy_routes() -> Router<AppState> {
-    Router::new()
+    let compressed = Router::new()
         .route("/api/apps/{id}/{*rest}", any(app_proxy_handler))
         // Feature `compression-br` only — brotli alone, no gzip/deflate.
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new());
+    Router::new()
+        .route("/api/apps/{id}/live", any(app_live_proxy_handler))
+        .merge(compressed)
+}
+
+/// Exact `/live` path — Path only captures `{id}` (no `{*rest}`).
+async fn app_live_proxy_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    method: Method,
+    body: Bytes,
+) -> Response {
+    proxy_app_request(state, id, "live".into(), query, headers, method, body).await
 }
 
 /// Headers a client must never be allowed to assert into an app process.
@@ -71,11 +89,28 @@ async fn app_proxy_handler(
     method: Method,
     body: Bytes,
 ) -> Response {
+    proxy_app_request(state, id, rest, query, headers, method, body).await
+}
+
+async fn proxy_app_request(
+    state: AppState,
+    id: String,
+    rest: String,
+    query: Option<String>,
+    headers: HeaderMap,
+    method: Method,
+    body: Bytes,
+) -> Response {
     // ADR-127 D6: host `disabled` no longer gates the proxy. Availability is
     // "is the process ready" (`resolve_app_port`), not a per-user hide flag.
     let manifest = {
         let gw = state.gateway_state.read().await;
-        match gw.app_registry.read().ok().and_then(|r| r.get(&id).cloned()) {
+        match gw
+            .app_registry
+            .read()
+            .ok()
+            .and_then(|r| r.get(&id).cloned())
+        {
             Some(m) => m,
             None => {
                 return (
@@ -148,7 +183,13 @@ async fn app_proxy_handler(
     };
 
     let forwarded = build_forwarded_headers(&headers, &id, user_id.as_deref(), &platform_url);
-    let mut request = runtime_http_client().request(method, &target_url);
+    // SSE `/live` must not inherit the 30s Runtime client timeout.
+    let client = if rest == "live" || rest.starts_with("live/") {
+        crate::http::proxy::runtime_stream_http_client()
+    } else {
+        runtime_http_client()
+    };
+    let mut request = client.request(method, &target_url);
     for (name, value) in forwarded.iter() {
         request = request.header(name, value);
     }
@@ -183,9 +224,7 @@ async fn app_proxy_handler(
                 builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
             }
             // ADR-127 D7: never buffer the upstream body — stream it through.
-            let stream = upstream
-                .bytes_stream()
-                .map_err(std::io::Error::other);
+            let stream = upstream.bytes_stream().map_err(std::io::Error::other);
             builder.body(Body::from_stream(stream)).unwrap_or_else(|_| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -238,7 +277,14 @@ pub(crate) fn channel_for(rest: &str, declared_ui_path: &str) -> Option<(&'stati
     if rest == "fonts" || rest.starts_with("fonts/") {
         return Some(("ui", rest.to_string()));
     }
-    rest.strip_prefix("api/").map(|tail| ("api", tail.to_string()))
+    // Design doc 39: live document snapshots (SSE). Public like `/ui` for M1 so
+    // EventSource from the iframe can connect without custom headers; the app
+    // scopes by workspace-relative `path` query. Ticket auth is a follow-up.
+    if rest == "live" || rest.starts_with("live/") {
+        return Some(("ui", rest.to_string()));
+    }
+    rest.strip_prefix("api/")
+        .map(|tail| ("api", tail.to_string()))
 }
 
 /// `/ui/` → the app's declared ui path; `/ui/foo.css` keeps its tail.
@@ -275,12 +321,7 @@ fn authenticated_user(
                 .into_response(),
         ));
     };
-    match verify_session_ticket(
-        &state.app_session_secret,
-        &ticket,
-        app_id,
-        now_unix(),
-    ) {
+    match verify_session_ticket(&state.app_session_secret, &ticket, app_id, now_unix()) {
         Ok((_, user)) => Ok(user),
         Err(e) => Err(Box::new(
             (
@@ -295,12 +336,7 @@ fn authenticated_user(
     }
 }
 
-fn exchange_session(
-    state: &AppState,
-    app_id: &str,
-    headers: &HeaderMap,
-    body: &Bytes,
-) -> Response {
+fn exchange_session(state: &AppState, app_id: &str, headers: &HeaderMap, body: &Bytes) -> Response {
     let payload: serde_json::Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => {
@@ -322,24 +358,20 @@ fn exchange_session(
         )
             .into_response();
     };
-    let (expires_at, user) = match verify_session_ticket(
-        &state.app_session_secret,
-        ticket,
-        app_id,
-        now_unix(),
-    ) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(serde_json::json!({
-                    "error": "invalid app session",
-                    "reason": format!("{e:?}"),
-                })),
-            )
-                .into_response();
-        }
-    };
+    let (expires_at, user) =
+        match verify_session_ticket(&state.app_session_secret, ticket, app_id, now_unix()) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(serde_json::json!({
+                        "error": "invalid app session",
+                        "reason": format!("{e:?}"),
+                    })),
+                )
+                    .into_response();
+            }
+        };
     let max_age = expires_at.saturating_sub(now_unix()).min(SESSION_TTL_SECS);
     let cookie = session_cookie(app_id, ticket, max_age);
     let Ok(cookie_value) = HeaderValue::from_str(&cookie) else {
@@ -349,8 +381,8 @@ fn exchange_session(
         )
             .into_response();
     };
-    let mut response = axum::Json(serde_json::json!({ "app_id": app_id, "user": user }))
-        .into_response();
+    let mut response =
+        axum::Json(serde_json::json!({ "app_id": app_id, "user": user })).into_response();
     response
         .headers_mut()
         .insert(header::SET_COOKIE, cookie_value);
@@ -421,7 +453,20 @@ mod tests {
         assert_eq!(normalize_ui_path("ui/", "/ui/"), "/ui/");
         assert_eq!(normalize_ui_path("ui", "/ui/"), "/ui/");
         assert_eq!(normalize_ui_path("ui/app.css", "/ui/"), "/ui/app.css");
-        assert_eq!(normalize_ui_path("ui/index.html", "/panel/"), "/panel/index.html");
+        assert_eq!(
+            normalize_ui_path("ui/index.html", "/panel/"),
+            "/panel/index.html"
+        );
+    }
+
+    #[test]
+    fn live_channel_is_public_like_ui() {
+        let (ch, up) = channel_for("live", "/ui/").expect("live");
+        assert_eq!(ch, "ui");
+        assert_eq!(up, "live");
+        let (ch2, up2) = channel_for("live/", "/ui/").expect("live/");
+        assert_eq!(ch2, "ui");
+        assert_eq!(up2, "live/");
     }
 
     #[test]
@@ -447,12 +492,8 @@ mod tests {
         headers.insert("x-actor-admin", HeaderValue::from_static("true"));
         headers.insert("authorization", HeaderValue::from_static("Bearer leaked"));
         headers.insert("x-app-session", HeaderValue::from_static("ticket"));
-        let out = build_forwarded_headers(
-            &headers,
-            "pm",
-            Some("u-alice"),
-            "http://127.0.0.1:19876",
-        );
+        let out =
+            build_forwarded_headers(&headers, "pm", Some("u-alice"), "http://127.0.0.1:19876");
         assert_eq!(out.get("x-actor").unwrap(), "u-alice");
         assert_eq!(out.get("x-app-id").unwrap(), "pm");
         assert_eq!(out.get("x-actor-admin").unwrap(), "false");

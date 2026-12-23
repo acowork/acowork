@@ -12,13 +12,13 @@
 //!   phase transitions BOOTING → READY / DEGRADED / FAILED and the
 //!   client waits for READY before submitting dependent work.
 
-use axum::{extract::State, routing::get, Json, Router};
 #[cfg(test)]
 use axum::http::StatusCode;
+use axum::{Json, Router, extract::State, routing::get};
 use serde::Serialize;
 
-use crate::service::bootstrap::orchestrator::BootstrapPhase;
 use crate::http::routes::{ApiError, AppState};
+use crate::service::bootstrap::orchestrator::BootstrapPhase;
 
 /// Proto-name of a phase, e.g. `BOOTING`, `SHUTTING_DOWN`.
 ///
@@ -90,10 +90,10 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::RwLock;
 
-    use crate::service::bootstrap::{ReadinessKind, SubsystemReadinessRegistry};
-    use crate::service::bootstrap::orchestrator::BootstrapSnapshot;
-    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
+    use crate::service::bootstrap::orchestrator::BootstrapSnapshot;
+    use crate::service::bootstrap::{ReadinessKind, SubsystemReadinessRegistry};
+    use crate::startup::state::GatewayState;
 
     /// Unique temp dir per test — the shared helper's sequence number keeps
     /// parallel tests from sharing a path (a shared path means one test's
@@ -142,7 +142,9 @@ mod tests {
         // local node subsumes the old `node.local` role via its
         // machine-slug entry, e.g. `node.nytb`).
         for id in ["vault", "mqtt", "publisher", "node.nytb"] {
-            registry.register(id, ReadinessKind::Required).mark_ready(None);
+            registry
+                .register(id, ReadinessKind::Required)
+                .mark_ready(None);
         }
         // The orchestrator's background listener recomputes
         // asynchronously; poll the projection briefly.
@@ -161,7 +163,9 @@ mod tests {
     async fn optional_failure_yields_degraded() {
         let (state, registry) = test_state().await;
         for id in ["vault", "mqtt", "publisher", "node.nytb"] {
-            registry.register(id, ReadinessKind::Required).mark_ready(None);
+            registry
+                .register(id, ReadinessKind::Required)
+                .mark_ready(None);
         }
         registry
             .register("embedding", ReadinessKind::Optional)

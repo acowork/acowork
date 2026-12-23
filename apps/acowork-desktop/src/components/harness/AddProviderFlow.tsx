@@ -13,6 +13,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { ChevronLeft, Minus, Plus, Plug } from "lucide-react";
 import { ErrorBox } from "../common/ErrorBox";
 import { useToast } from "../common/ToastProvider";
+import { useAuthStore } from "../../stores/authStore";
 import {
   summarizeSaveProbes,
   type ProviderSaveResultLike,
@@ -99,6 +100,10 @@ export function AddProviderFlow({
   const [newExpandedModels, setNewExpandedModels] = useState<Set<string>>(new Set());
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  // Only an administrator may publish a provider for every account; everyone
+  // else always gets a row owned by themselves.
+  const isAdmin = useAuthStore((s) => s.account?.role === "admin");
+  const [shared, setShared] = useState(false);
 
   /** Upper bound on the number of key entries the dialog will accept.
    *  `ponytail: ceiling for UX, not enforced on the backend. Lift if
@@ -332,6 +337,9 @@ export function AddProviderFlow({
         keys: [{ alias: validEntries[0].alias, key: firstKey }],
         baseUrl: newBaseUrl || undefined,
         custom: selectedProviderIsCustom || undefined,
+        // The probe creates the provider row, and a row keeps the owner it was
+        // created with — so the publish flag has to ride along here too.
+        shared: shared || undefined,
       });
       await fetchProviderModels(selectedProvider);
       setTestResult({ success: true, message: t("harness.apiKeyValid") });
@@ -354,6 +362,7 @@ export function AddProviderFlow({
         defaultModel: undefined,
         models: newModels.length > 0 ? newModels : undefined,
         custom: selectedProviderIsCustom || undefined,
+        shared: shared || undefined,
         ...protocolPayload(newProtocols, availableModels),
       });
       window.dispatchEvent(new CustomEvent('models-added'));
@@ -434,6 +443,7 @@ export function AddProviderFlow({
         models: customModels.length > 0 ? customModels : undefined,
         modelCapabilities: customModels.length > 0 ? customModelCaps : undefined,
         custom: true,
+        shared: shared || undefined,
         ...protocolPayload(customProtocols, customAvailableModels),
       });
       window.dispatchEvent(new CustomEvent('models-added'));
@@ -827,7 +837,21 @@ export function AddProviderFlow({
           </div>
 
           {/* Buttons on the right */}
-          <div className="flex gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {isAdmin && (step === "add" || step === "custom") && (
+              <label
+                className="flex cursor-pointer items-center gap-1.5 text-xs text-text-secondary"
+                title={t("harness.shareWithEveryoneHint")}
+              >
+                <input
+                  type="checkbox"
+                  checked={shared}
+                  onChange={(e) => setShared(e.target.checked)}
+                  className="accent-[var(--color-accent)]"
+                />
+                {t("harness.shareWithEveryone")}
+              </label>
+            )}
             <button
               onClick={onClose}
               className="rounded-md px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"

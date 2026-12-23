@@ -18,14 +18,14 @@
 
 use std::time::Duration;
 
+use axum::Router;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::routing::get;
-use axum::Router;
 use futures_util::{SinkExt, StreamExt};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-use super::{bridge_shell_ws, MAX_FRAME_BYTES};
+use super::{MAX_FRAME_BYTES, bridge_shell_ws};
 
 /// An upstream node: echoes everything, so a returned byte proves both hops.
 async fn echo_node(ws: WebSocketUpgrade) -> axum::response::Response {
@@ -56,8 +56,14 @@ async fn gateway(upstream_url: String) -> String {
             let upstream_url = upstream_url.clone();
             async move {
                 ws.on_upgrade(move |socket| async move {
-                    bridge_shell_ws(socket, upstream_url, "node-token".into(), Some("alice".into()), "n-1".into())
-                        .await
+                    bridge_shell_ws(
+                        socket,
+                        upstream_url,
+                        "node-token".into(),
+                        Some("alice".into()),
+                        "n-1".into(),
+                    )
+                    .await
                 })
             }
         }),
@@ -67,9 +73,7 @@ async fn gateway(upstream_url: String) -> String {
 
 async fn client(
     base: &str,
-) -> tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-> {
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
     let url = format!("ws://{base}/api/nodes/n-1/shell?cols=80&rows=24");
     let (ws, _) = tokio_tungstenite::connect_async(url.into_client_request().unwrap())
         .await
@@ -83,7 +87,9 @@ async fn bytes_and_text_frames_cross_both_hops() {
     let gw = gateway(format!("ws://{node}/shell")).await;
     let mut ws = client(&gw).await;
 
-    ws.send(Message::Binary(vec![0x61, 0x62, 0x63].into())).await.unwrap();
+    ws.send(Message::Binary(vec![0x61, 0x62, 0x63].into()))
+        .await
+        .unwrap();
     let echoed = tokio::time::timeout(Duration::from_secs(10), ws.next())
         .await
         .expect("no echo within 10s")
@@ -168,11 +174,11 @@ async fn a_silent_upstream_ends_in_1011_within_the_handshake_ceiling() {
 /// `GET /shell/sessions` on a node that answers with more than the Gateway
 /// will hold, and on one that accepts the connection and then says nothing.
 mod forward {
-    use super::super::{forward_to_node_with, ForwardLimits, ShellTarget};
+    use super::super::{ForwardLimits, ShellTarget, forward_to_node_with};
     use super::serve;
+    use axum::Router;
     use axum::http::{Method, StatusCode};
     use axum::routing::get;
-    use axum::Router;
     use std::time::Duration;
 
     fn target(base: String) -> ShellTarget {

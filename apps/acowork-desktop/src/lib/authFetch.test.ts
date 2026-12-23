@@ -5,13 +5,23 @@
  * bearer token and its 401→refresh→replay ladder, so a regression here
  * silently breaks the whole Desktop. Pin the four
  * behaviours: skip non-Gateway origins, skip `/api/auth/*`, attach the
- * token, and replay once after a successful refresh.
+ * token, and replay once after a successful refresh — plus the loopback
+ * rule: only a successful local answer ends the request there.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("./config", () => ({ getGatewayUrl: () => "http://gw.test" }));
 vi.mock("./logger", () => ({
   log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+}));
+
+// The local data plane is driven per-case: by default this machine has no
+// node, so every request stays on the Gateway exactly as before.
+const loopbackForRequest = vi.fn();
+const forgetLocalTicket = vi.fn();
+vi.mock("./localDataPlane", () => ({
+  loopbackForRequest: (...args: unknown[]) => loopbackForRequest(...args),
+  forgetLocalTicket: (...args: unknown[]) => forgetLocalTicket(...args),
 }));
 
 import { installAuthFetchInterceptor } from "./authFetch";
@@ -31,6 +41,9 @@ let original: typeof fetch;
 let uninstall: () => void;
 
 beforeEach(() => {
+  loopbackForRequest.mockReset();
+  loopbackForRequest.mockResolvedValue(null);
+  forgetLocalTicket.mockReset();
   original = globalThis.fetch;
   // The 401→refresh→replay case drives a real rotation, which needs the
   // module's transport. It is wired explicitly now (not as an authStore
@@ -117,6 +130,51 @@ describe("installAuthFetchInterceptor", () => {
     // The replay carries the rotated token.
     const replayInit = spy.mock.calls.at(-1)?.[1] as RequestInit;
     expect(authHeaderOf(replayInit)).toBe("Bearer at-new");
+  });
+
+  it("falls back to the Gateway when the Node does not answer the route", async () => {
+    // The Node answers 404 for a route its proxy does not map (a tail the
+    // Runtime keeps under /agents/{id}/...): the Gateway is the authority and
+    // only it can answer, so the loopback response must not stand.
+    loopbackForRequest.mockResolvedValue({
+      url: "http://127.0.0.1:19900/agents/a1/config",
+      ticket: "v1.sig",
+    });
+    const spy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      return url.startsWith("http://127.0.0.1:19900") ? response(404) : response(200);
+    });
+    globalThis.fetch = spy as unknown as typeof fetch;
+    uninstall = installAuthFetchInterceptor();
+
+    const res = await window.fetch("http://gw.test/api/agents/a1/config");
+
+    expect(res.status).toBe(200);
+    expect(spy.mock.calls.map((c) => String(c[0]))).toEqual([
+      "http://127.0.0.1:19900/agents/a1/config",
+      "http://gw.test/api/agents/a1/config",
+    ]);
+    expect(authHeaderOf(spy.mock.calls[1][1] as RequestInit)).toBe("Bearer at");
+    // A 404 is not a ticket problem — the cache survives it.
+    expect(forgetLocalTicket).not.toHaveBeenCalled();
+  });
+
+  it("drops the cached ticket when the Node refuses it", async () => {
+    loopbackForRequest.mockResolvedValue({
+      url: "http://127.0.0.1:19900/agents/a1/sessions",
+      ticket: "v1.expired",
+    });
+    const spy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      return url.startsWith("http://127.0.0.1:19900") ? response(403) : response(200);
+    });
+    globalThis.fetch = spy as unknown as typeof fetch;
+    uninstall = installAuthFetchInterceptor();
+
+    const res = await window.fetch("http://gw.test/api/agents/a1/sessions");
+
+    expect(res.status).toBe(200);
+    expect(forgetLocalTicket).toHaveBeenCalled();
   });
 
   it("does not attach a token when there is none", async () => {

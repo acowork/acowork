@@ -51,7 +51,14 @@ import {
   sidebarRowSelectedCn,
   sidebarRowTitleCn,
 } from "../../lib/ui-styles";
-import { COUNT_BADGE_NEUTRAL_CN } from "../common/sidebarCountBadge";
+import { COUNT_BADGE_PLAIN_CN } from "../common/sidebarCountBadge";
+import {
+  SIDE_GUIDE_BANNER,
+  SIDE_GUIDE_ROW_SUB,
+  SIDE_GUIDE_ROW_SUB_PAD_CN,
+  TREE_GUIDE_NEST_SUB_CN,
+  TreeGuideBranch,
+} from "../common/treeGuide";
 import {
   SIDEBAR_GROUP_BANNER_CN,
   SIDEBAR_GROUP_HEADER_BTN_CN,
@@ -310,7 +317,8 @@ export const UserList = forwardRef<UserListHandle>(function UserList(_props, ref
   return (
     <div data-testid="user-list">
       {/* L2 header — transparent, same geometry as Chat node / group bands. */}
-      <div className={SIDEBAR_GROUP_BANNER_CN}>
+      <div className={cn("relative", SIDEBAR_GROUP_BANNER_CN)}>
+        <TreeGuideBranch {...SIDE_GUIDE_BANNER} />
         <button
           type="button"
           onClick={() => setCollapsed((c) => !c)}
@@ -329,12 +337,12 @@ export const UserList = forwardRef<UserListHandle>(function UserList(_props, ref
               !collapsed && "rotate-90",
             )}
           />
-          <span className={cn("ml-auto leading-none", COUNT_BADGE_NEUTRAL_CN)}>{rows.length}</span>
+          <span className={cn("ml-auto leading-none", COUNT_BADGE_PLAIN_CN)}>{rows.length}</span>
         </button>
       </div>
 
       {!collapsed && (
-        <div className={TREE_NEST_CN}>
+        <div className={cn(TREE_NEST_CN, TREE_GUIDE_NEST_SUB_CN)}>
           {viewingName && (
             <div className="flex items-center gap-1 px-2 py-1 text-10 text-text-tertiary">
               <span className="truncate">{t("userList.viewingAs", { name: viewingName })}</span>
@@ -505,10 +513,12 @@ function UserRow({
         // Same entity-row geometry as the agent rows beside it — one list
         // language, pinned by `sidebarRowDensity.test.ts`.
         sidebarRowCn,
+        SIDE_GUIDE_ROW_SUB_PAD_CN,
         !isSelf && `cursor-pointer ${listRowHover}`,
         active && sidebarRowSelectedCn,
       )}
     >
+      <TreeGuideBranch {...SIDE_GUIDE_ROW_SUB} />
       {/* Unread lives on the avatar's top-right corner, in red — the position
           every IM trains people to look at, and the same corner the agent rows
           use for their working dot ([AgentList.tsx](../agent-list/AgentList.tsx)),

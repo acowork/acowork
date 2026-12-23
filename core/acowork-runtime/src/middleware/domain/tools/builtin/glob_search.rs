@@ -31,7 +31,11 @@ impl GlobSearchTool {
                     "pattern": { "type": "string", "description": "Glob pattern, e.g. **/*.rs or src/**/*.ts" },
                     "path": {
                         "type": "string",
-                        "description": "Optional directory to search in (relative to workspace). Defaults to workspace root."
+                        "description": "Optional directory to search in — absolute, or relative to the workspace named by work_dir_name. Defaults to the current workspace root."
+                    },
+                    "work_dir_name": {
+                        "type": "string",
+                        "description": "Workspace a relative path resolves against, by name as listed in Available Workspaces. Defaults to the current workspace."
                     }
                 },
                 "required": ["pattern"]

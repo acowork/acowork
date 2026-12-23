@@ -234,8 +234,10 @@ pub struct GatewayConfig {
     pub relay: RelayClientConfig,
 
     /// Node data-plane reverse tunnel (ADR-134): accept outbound WS from
-    /// external Nodes at `/node-tunnel`. Disabled by default until ops
-    /// opt in; when off the route answers 503.
+    /// external Nodes at `/node-tunnel`. Enabled by default so a remote /
+    /// relay Gateway works out of the box; the handshake itself is gated by
+    /// the Node's credential, and `enabled = false` makes the route answer
+    /// 503.
     #[serde(default)]
     pub node_tunnel: NodeTunnelConfig,
 
@@ -394,15 +396,23 @@ impl Default for RelayClientConfig {
 
 /// Accept side of the Node reverse tunnel (ADR-134).
 ///
-/// Default **off**: `/node-tunnel` is an unauthenticated upgrade handler
-/// (device auth happens inside its own control handshake), so it stays
-/// closed until an operator opts in — and "turn the switch off" is the
-/// documented rollback for the whole feature.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Default **on**: relay mode must work out of the box — a remote Gateway
+/// serves `/node-tunnel` without a config edit. The route is not
+/// unauthenticated: the handshake requires the Node's credential (node token
+/// or a live enrollment token) plus an Ed25519 device-key proof before any
+/// TOFU pin is written. Setting `enabled = false` answers 503 on the route
+/// (the rollback switch for the whole feature).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeTunnelConfig {
     /// When false, `/node-tunnel` answers 503 and no handshake runs.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enabled: bool,
+}
+
+impl Default for NodeTunnelConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Local Node Agent configuration (ADR-055 §6.11 / §6.13).
@@ -855,7 +865,9 @@ impl Default for MqttConfig {
     }
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 /// Intent delivery tuning (intent-delivery-tech-debt-plan D8).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -898,11 +910,15 @@ impl Default for IntentConfig {
         }
     }
 }
-fn default_mqtt_host() -> String { "127.0.0.1".to_string() }
+fn default_mqtt_host() -> String {
+    "127.0.0.1".to_string()
+}
 /// Exposed as `pub(crate)` so the HTTP `/api/status` handler can report
 /// the broker port to the Desktop without duplicating the constant
 /// (ADR-055 D3 §6.3, L3-6).
-pub(crate) fn default_mqtt_port() -> u16 { 19875 }
+pub(crate) fn default_mqtt_port() -> u16 {
+    19875
+}
 
 /// Data flow tuning configuration (ADR-020).
 ///
@@ -1607,7 +1623,8 @@ data_dir = "/tmp/test-data"
         );
         assert_eq!(
             config.apps_root(),
-            tmp.join("acowork").join(acowork_core::app::APPS_ROOT_DIR_NAME)
+            tmp.join("acowork")
+                .join(acowork_core::app::APPS_ROOT_DIR_NAME)
         );
 
         // An explicit `apps_dir` wins over the default.
@@ -1661,11 +1678,7 @@ data_dir = "/tmp/test-data"
 
     #[test]
     fn test_config_from_cli_overrides() {
-        let cli = Cli::parse_from([
-            "acowork-gateway",
-            "--log-level",
-            "debug",
-        ]);
+        let cli = Cli::parse_from(["acowork-gateway", "--log-level", "debug"]);
         let config = GatewayConfig::from_cli(&cli).unwrap();
         assert_eq!(config.log_level, "debug");
     }
@@ -2054,9 +2067,12 @@ request_ttl_hours = 24
         let config = GatewayConfig::default();
         assert!(config.security.allowed_node_ips.is_empty());
         assert!(config.security.to_allowlist().is_empty());
-        assert!(config.security.to_allowlist().allows(
-            "10.1.2.3".parse::<std::net::IpAddr>().unwrap()
-        ));
+        assert!(
+            config
+                .security
+                .to_allowlist()
+                .allows("10.1.2.3".parse::<std::net::IpAddr>().unwrap())
+        );
     }
 
     #[test]
@@ -2119,4 +2135,3 @@ allowed_node_ips = ["192.168.1.20", "10.0.0.0/24", "fd00::1"]
         assert_eq!(sec.allowed_node_ips.len(), 1);
     }
 }
-

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use crate::config::DocConfig;
 use crate::error::Result;
 use crate::service::{
-    AclService, DirectoryService, DocumentService, FavoritesService, LibraryDirectoryService,
-    LibraryDocumentService,
+    AclService, DirectoryService, DocumentService, EmbedTargetResolver, FavoritesService,
+    LibraryDirectoryService, LibraryDocumentService,
     LibraryRequestService, LibrarySearchService, LibraryTrashService,
     ProjectDocsService, TrashService, UserDocsService, VectorIndex, WorkflowDocsService,
 };
@@ -80,7 +80,26 @@ impl DocState {
     pub async fn new(config: DocConfig) -> Result<Self> {
         let store = LibraryStore::new(config.data_dir.clone());
         store.ensure_root().await?;
-        let vectors = VectorIndex::open(store.root(), None);
+        // The embedding backend is the Gateway's call: doc resolves it from
+        // the published effective target instead of assuming the local sidecar.
+        // Gateway HTTP endpoint for the review receipt push (plan §7 G5).
+        // The token arrives via env `ACOWORK_DOC_GATEWAY_TOKEN` (never
+        // argv), same channel as PM's `ACOWORK_PM_GATEWAY_TOKEN`.
+        let gateway = config.gateway_url.as_ref().map(|url| GatewayEndpoint {
+            url: url.trim_end_matches('/').to_string(),
+            token: std::env::var("ACOWORK_DOC_GATEWAY_TOKEN")
+                .ok()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .or_else(|| config.gateway_token.clone()),
+            client: reqwest::Client::new(),
+        });
+        let vectors = VectorIndex::open(
+            store.root(),
+            gateway
+                .clone()
+                .map(|gw| Arc::new(EmbedTargetResolver::new(gw))),
+        );
         // Background single-flight indexer (write hooks + startup catch-up).
         // Search never awaits this — it only reads what is already indexed.
         vectors.start_background(store.clone());
@@ -136,18 +155,6 @@ impl DocState {
             store.clone(),
         ));
         trash.purge_expired().await?;
-        // Gateway HTTP endpoint for the review receipt push (plan §7 G5).
-        // The token arrives via env `ACOWORK_DOC_GATEWAY_TOKEN` (never
-        // argv), same channel as PM's `ACOWORK_PM_GATEWAY_TOKEN`.
-        let gateway = config.gateway_url.as_ref().map(|url| GatewayEndpoint {
-            url: url.trim_end_matches('/').to_string(),
-            token: std::env::var("ACOWORK_DOC_GATEWAY_TOKEN")
-                .ok()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .or_else(|| config.gateway_token.clone()),
-            client: reqwest::Client::new(),
-        });
         Ok(Self {
             config: Arc::new(config),
             actor: None,

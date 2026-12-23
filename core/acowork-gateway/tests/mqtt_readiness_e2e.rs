@@ -130,11 +130,7 @@ impl Drop for Proxy {
     }
 }
 
-async fn wait_phase(
-    orch: &BootstrapOrchestrator,
-    want: BootstrapPhase,
-    budget: Duration,
-) {
+async fn wait_phase(orch: &BootstrapOrchestrator, want: BootstrapPhase, budget: Duration) {
     let deadline = tokio::time::Instant::now() + budget;
     while orch.snapshot().phase != want {
         assert!(

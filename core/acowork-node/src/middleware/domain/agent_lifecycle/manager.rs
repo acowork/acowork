@@ -42,9 +42,14 @@ pub struct ProcessManager {
     /// spawned Runtimes (`--mqtt-username agent:{id}` /
     /// `--mqtt-password {token}`).
     node_token: Option<String>,
+    /// ADR-134: tunnel-mode Gateway HTTP base URL (`--gateway-http-base`),
+    /// pointing at the node-local HTTP bridge. `None` for a direct node —
+    /// the Runtime then derives the Gateway URL from `--gateway-host`.
+    gateway_http_base: Option<String>,
 }
 
 impl ProcessManager {
+    #[allow(clippy::too_many_arguments)] // spawn-time endpoint wiring; a config struct here is boilerplate
     pub fn new(
         log_file_size_mb: u64,
         log_file_count: u64,
@@ -53,6 +58,7 @@ impl ProcessManager {
         node_id: String,
         http_advertise_endpoint: Option<String>,
         node_token: Option<String>,
+        gateway_http_base: Option<String>,
     ) -> Self {
         Self {
             log_file_size_mb,
@@ -62,6 +68,7 @@ impl ProcessManager {
             node_id,
             http_advertise_endpoint,
             node_token,
+            gateway_http_base,
         }
     }
 
@@ -169,6 +176,7 @@ impl ProcessManager {
             http_port,
             self.http_advertise_endpoint.as_deref(),
             self.node_token.as_deref(),
+            self.gateway_http_base.as_deref(),
             reaper_state,
             Some(grant.generation),
         )
@@ -391,6 +399,7 @@ mod tests {
             "test-node".to_string(),
             None,
             None,
+            None,
         );
         assert_eq!(mgr.log_file_size_mb, 10);
         assert_eq!(mgr.log_file_count, 20);
@@ -404,6 +413,7 @@ mod tests {
             None,
             "127.0.0.1".to_string(),
             "test-node".to_string(),
+            None,
             None,
             None,
         );
@@ -422,6 +432,7 @@ mod tests {
             None,
             "127.0.0.1".to_string(),
             "test-node".to_string(),
+            None,
             None,
             None,
         );

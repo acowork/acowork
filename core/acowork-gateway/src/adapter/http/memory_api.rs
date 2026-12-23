@@ -224,4 +224,3 @@ mod tests {
         assert!(json.contains("\"schema_version\":7"));
     }
 }
-

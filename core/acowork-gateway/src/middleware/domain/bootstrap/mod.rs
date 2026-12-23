@@ -26,8 +26,8 @@ pub mod registry;
 
 pub use orchestrator::{BootstrapOrchestrator, BootstrapSnapshot};
 pub use registry::{
-    ReadinessKind, ReadinessUpdate, SharedSubsystemReadinessRegistry, SubsystemHandle,
-    SubsystemId, SubsystemReadinessRegistry, SubsystemState,
+    ReadinessKind, ReadinessUpdate, SharedSubsystemReadinessRegistry, SubsystemHandle, SubsystemId,
+    SubsystemReadinessRegistry, SubsystemState,
 };
 
 /// Protocol version of the BootstrapState wire format.
@@ -57,10 +57,7 @@ impl GatewayBootstrapReadiness {
 #[async_trait::async_trait]
 impl crate::service::BootstrapReadinessService for GatewayBootstrapReadiness {
     fn attach_registry(&self, registry: SharedSubsystemReadinessRegistry) {
-        *self
-            .registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(registry);
+        *self.registry.lock().unwrap_or_else(|e| e.into_inner()) = Some(registry);
     }
 
     fn registry(&self) -> Option<SharedSubsystemReadinessRegistry> {
@@ -76,9 +73,6 @@ impl crate::service::BootstrapReadinessService for GatewayBootstrapReadiness {
 
     async fn snapshot(&self) -> Option<BootstrapSnapshot> {
         let gw = self.state.read().await;
-        gw.bootstrap
-            .orchestrator
-            .as_ref()
-            .map(|o| o.snapshot())
+        gw.bootstrap.orchestrator.as_ref().map(|o| o.snapshot())
     }
 }

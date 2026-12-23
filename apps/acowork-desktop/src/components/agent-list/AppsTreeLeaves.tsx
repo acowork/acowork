@@ -30,7 +30,13 @@ import {
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { AVATAR_CSS } from "../../lib/ui-styles";
+import { cn } from "../../lib/utils";
 import { TREE_NEST_CN } from "../common/sidebarGroupBanner";
+import {
+  SIDE_GUIDE_ROW,
+  SIDE_GUIDE_ROW_PAD_CN,
+  TREE_GUIDE_NEST_CN,
+} from "../common/treeGuide";
 import { SidebarEntityRow } from "../common/SidebarEntityRow";
 import { RemoteArtwork } from "../common/RemoteArtwork";
 
@@ -122,13 +128,19 @@ export function AppsTreeLeaves({
   }, [leafIdsKey]);
 
   return (
-    <div className={TREE_NEST_CN} data-testid="tree-apps-leaves">
+    <div
+      className={cn(TREE_NEST_CN, TREE_GUIDE_NEST_CN)}
+      data-testid="tree-apps-leaves"
+    >
       {leaves.map((app) => {
         const iconSrc = hostedAppIconSrc(app, galleryIcons, localIcons);
         const label = app.nav_label || app.name || app.id;
         return (
           <SidebarEntityRow
             key={app.id}
+            /** Under the L1 `Apps` rail; `pl-4` so the turn clears the avatar. */
+            guide={SIDE_GUIDE_ROW}
+            className={SIDE_GUIDE_ROW_PAD_CN}
             testId={`tree-app-leaf-${app.id}`}
             selected={hostedAppId === app.id}
             title={label}
@@ -165,6 +177,8 @@ export function AppsTreeLeaves({
       )}
 
       <SidebarEntityRow
+        guide={SIDE_GUIDE_ROW}
+        className={SIDE_GUIDE_ROW_PAD_CN}
         testId="tree-apps-browse-gallery"
         avatar={
           <span

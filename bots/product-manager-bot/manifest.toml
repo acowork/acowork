@@ -1,11 +1,11 @@
-# Product Manager Agent
-# A product manager agent for strategy, discovery, PRD, roadmap, Figma design review, feature acceptance, and launch planning.
+# Product Manager Bot
+# A product manager bot for strategy, discovery, PRD, roadmap, Figma design review, feature acceptance, and launch planning.
 
 agent_id = "com.acowork.product-manager"
-version = "1.3.8"
+version = "1.3.9"
 name = "Product"
 role = "Product Manager"
-description = "A product manager agent skilled in product strategy, user research, PRD writing, roadmap prioritization, Figma design review, feature acceptance, and launch planning."
+description = "A product manager bot skilled in product strategy, user research, PRD writing, roadmap prioritization, Figma design review, feature acceptance, and launch planning."
 author = "ACowork Team"
 runtime_version = "0.1.0"
 dev = false
@@ -29,7 +29,7 @@ type = "Network"
 #   - file_read/file_edit/doc_reader → PRDs, specs and references
 #   - http_request/web_fetch         → market & competitor research
 #   - memory                         → long-term project context
-#   - intent_send                    → coordinate with engineering agents
+#   - intent_send                    → coordinate with engineering bots
 #   - ask_user_question/todo_write   → gather requirements & track plans
 # No shell tools — PM does not hold a Shell permission.
 
@@ -125,11 +125,11 @@ why = "Remember product context, stakeholders and past decisions across sessions
 [[mcp_servers]]
 hosted = "pm"
 why = "Claim, work and submit project tasks — the participation surface, not the management one"
-# The task tools this agent needs to take part in a project: see the queue it
+# The task tools this bot needs to take part in a project: see the queue it
 # was given, read the task and its acceptance criteria, claim it, report
 # progress and blockers, and submit the result. The management-plane tools
 # (creating projects, changing tasks, managing the roster) stay with the PM
-# agent, so the boundary is enforced by the declaration itself rather than by
+# bot, so the boundary is enforced by the declaration itself rather than by
 # prose the model might ignore.
 tools = [
   "pm_list_tasks", "pm_get_task", "pm_get_project", "pm_claim_task",
@@ -139,10 +139,10 @@ tools = [
 [[mcp_servers]]
 hosted = "doc"
 why = "Deliverables go into the shared project document tree instead of local files"
-# The same reasoning as `pm` above: this agent reads and writes the shared
+# The same reasoning as `pm` above: this bot reads and writes the shared
 # document tree, and moves a finished document to its final name. Deleting is
 # left out because removal is the owner's decision, and creating directories
-# is left out because the project tree has one owner — the PM agent builds it
+# is left out because the project tree has one owner — the PM bot builds it
 # once, so a participant never ends up in charge of a directory it created.
 tools = [
   "doc_list", "doc_search", "doc_grep", "doc_read", "doc_stat", "doc_write", "doc_edit", "doc_move",

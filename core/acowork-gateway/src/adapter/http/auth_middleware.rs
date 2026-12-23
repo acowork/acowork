@@ -27,8 +27,8 @@ use acowork_core::auth::TokenKind;
 
 use serde_json::json;
 
-use crate::service::auth::token::now_unix;
 use crate::http::routes::AppState;
+use crate::service::auth::token::now_unix;
 
 /// The authenticated identity of a request (ADR-076 §决策 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,18 +109,13 @@ pub const ADMIN_SCOPE_HEADER: &str = "x-acowork-scope-admin";
 /// deliberately does **not** list this function's callers: this file is the one
 /// place the constants may appear, and a proxy that merely asks "is this an
 /// identity header?" is not a writer.
+///
+/// The list itself moved to [`acowork_core::local_plane`]: the Node now
+/// installs the same family on the loopback data plane (a ticket carries the
+/// assertion the Gateway would have injected), and two copies of the list
+/// would drift.
 pub fn is_identity_assertion_header(name: &str) -> bool {
-    // `HeaderName::as_str()` is lowercase-normalised, and every constant here
-    // is lowercase, so exact matching is also the case-insensitive answer.
-    matches!(
-        name,
-        USER_SCOPE_HEADER
-            | ADMIN_SCOPE_HEADER
-            | CHAT_SCOPE_HEADER
-            | acowork_core::auth::AUTH_USER_HEADER
-            | acowork_core::auth::AUTH_ROLE_HEADER
-            | acowork_core::auth::AUTH_AS_USER_HEADER
-    )
+    acowork_core::local_plane::is_identity_assertion_header(name)
 }
 
 /// Scope value meaning "no filtering" — the administrator view.
@@ -145,7 +140,7 @@ pub fn trusted_rest_actor(auth: Option<&AuthContext>) -> String {
 ///
 /// A plain user is always themselves; `as_user` applies only to an
 /// administrator (already enforced at `AuthContext` construction).
-fn scope_value(ctx: &AuthContext) -> String {
+pub(crate) fn scope_value(ctx: &AuthContext) -> String {
     match (ctx.as_user.as_deref(), ctx.is_admin()) {
         (Some(u), true) => u.to_string(),
         (_, true) => SCOPE_ALL.to_string(),
@@ -366,10 +361,7 @@ pub async fn auth_middleware(
             .internal_service_token
             .clone();
         if let Some(expected) = expected
-            && crate::mqtt::enrollment::constant_time_eq(
-                expected.as_bytes(),
-                token.as_bytes(),
-            )
+            && crate::mqtt::enrollment::constant_time_eq(expected.as_bytes(), token.as_bytes())
         {
             return next.run(req).await;
         }
@@ -496,7 +488,8 @@ pub async fn auth_middleware(
         && ctx.as_user.is_none()
         && let Ok(v) = HeaderValue::from_str(&ctx.user_id)
     {
-        req.headers_mut().insert(HeaderName::from_static(ADMIN_SCOPE_HEADER), v);
+        req.headers_mut()
+            .insert(HeaderName::from_static(ADMIN_SCOPE_HEADER), v);
     }
 
     // Design 27 §8.2: `Members`-visible execution sessions resolve against
@@ -511,7 +504,8 @@ pub async fn auth_middleware(
     // (the Gateway is already the only writer of those).
     let membership_uid = ctx.effective_user_id();
     if req.uri().path().starts_with("/api/agents/")
-        && let Some(port) = crate::service::intent::chat_client::service_port(&state.gateway_state).await
+        && let Some(port) =
+            crate::service::intent::chat_client::service_port(&state.gateway_state).await
     {
         match crate::service::intent::chat_client::list_session_ids(port, membership_uid).await {
             Ok(ids) => {
@@ -687,10 +681,18 @@ mod tests {
             acowork_core::auth::AUTH_ROLE_HEADER,
             acowork_core::auth::AUTH_AS_USER_HEADER,
         ] {
-            assert!(is_identity_assertion_header(name), "{name} must be stripped");
+            assert!(
+                is_identity_assertion_header(name),
+                "{name} must be stripped"
+            );
         }
         // Peers, not identity: these are ordinary forwarded headers.
-        for name in ["x-mcp-actor", "authorization", "content-type", "x-acowork-node-token"] {
+        for name in [
+            "x-mcp-actor",
+            "authorization",
+            "content-type",
+            "x-acowork-node-token",
+        ] {
             assert!(
                 !is_identity_assertion_header(name),
                 "{name} is not an identity claim and must not be dropped by the family rule"
@@ -837,7 +839,10 @@ mod tests {
                 .route("/api/agents", get(echo_scope))
                 // Write endpoint, for the read-only guard on `as_user`.
                 .route("/api/agents/{sid}", axum::routing::delete(echo_scope))
-                .layer(axum::middleware::from_fn_with_state(state(), auth_middleware))
+                .layer(axum::middleware::from_fn_with_state(
+                    state(),
+                    auth_middleware,
+                ))
         };
         let call = |uri: &str, token: Option<&str>| {
             let mut b = Request::builder()
@@ -968,7 +973,9 @@ mod tests {
         let resp = app.oneshot(call(Some(&user_token))).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
-            &axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap()[..],
+            &axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap()[..],
             b"<none>",
             "forged chat scope must not survive to the Runtime"
         );
@@ -986,11 +993,21 @@ mod tests {
             "/api/apps/deckcraft/fonts/宋体",
             "/api/apps/deckcraft/session",
         ] {
-            assert!(super::is_public_path(path), "{path} must be reachable without a token");
+            assert!(
+                super::is_public_path(path),
+                "{path} must be reachable without a token"
+            );
         }
         // Control plane and anything unrecognised stay behind the gate.
-        for path in ["/api/apps", "/api/apps/deckcraft/enable", "/api/apps/deckcraft/secret"] {
-            assert!(!super::is_public_path(path), "{path} must stay bearer-gated");
+        for path in [
+            "/api/apps",
+            "/api/apps/deckcraft/enable",
+            "/api/apps/deckcraft/secret",
+        ] {
+            assert!(
+                !super::is_public_path(path),
+                "{path} must stay bearer-gated"
+            );
         }
     }
 }

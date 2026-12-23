@@ -87,7 +87,6 @@ impl Drop for Gateway {
     }
 }
 
-
 fn temp_home(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -160,17 +159,20 @@ fn http_request(
         .set_read_timeout(Some(Duration::from_secs(15)))
         .expect("set read timeout");
     let len = body.map(|b| b.len()).unwrap_or(0);
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
-    );
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if body.is_some() {
-        req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {len}\r\n"));
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {len}\r\n"
+        ));
     }
     for (k, v) in extra_headers {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str("\r\n");
-    stream.write_all(req.as_bytes()).expect("write request head");
+    stream
+        .write_all(req.as_bytes())
+        .expect("write request head");
     if let Some(b) = body {
         stream.write_all(b).expect("write body");
     }
@@ -278,7 +280,9 @@ fn wait_until_user_proxy_serves(port: u16, path: &str) {
     }
     panic!(
         "user proxy did not start serving within {timeout:?}; last probe {}: {} body={}",
-        last.0, path, last.1,
+        last.0,
+        path,
+        last.1,
         timeout = BOOT_TIMEOUT
     );
 }
@@ -386,7 +390,10 @@ display_name = "Root"
     }))
     .expect("serialize login");
     let (code, body, _) = http_post_json(http, "/api/auth/login", &body);
-    assert_eq!(code, 200, "bootstrap admin login must succeed; body:\n{body}");
+    assert_eq!(
+        code, 200,
+        "bootstrap admin login must succeed; body:\n{body}"
+    );
     let access = json_string_field(&body, "access_token")
         .expect("login response must carry access_token; body:\n{body}")
         .to_string();
@@ -448,8 +455,14 @@ fn fresh_install_gates_the_proxy_until_setup_then_serves_users() {
     }
 
     let (code, body, _) = http_get(http, "/api/users");
-    assert_eq!(code, 403, "GET /api/users before setup must be gated; body:/n{body}");
-    assert!(body.contains("setup_required"), "the 403 must name the reason; body:/n{body}");
+    assert_eq!(
+        code, 403,
+        "GET /api/users before setup must be gated; body:/n{body}"
+    );
+    assert!(
+        body.contains("setup_required"),
+        "the 403 must name the reason; body:/n{body}"
+    );
 
     let login_body = serde_json::to_vec(&serde_json::json!({
         "username": "root",
@@ -461,7 +474,10 @@ fn fresh_install_gates_the_proxy_until_setup_then_serves_users() {
         code, 403,
         "the auth routes exist but are gated on a fresh install (not 404); body:/n{body}"
     );
-    assert!(body.contains("setup_required"), "the 403 must name the reason; body:/n{body}");
+    assert!(
+        body.contains("setup_required"),
+        "the 403 must name the reason; body:/n{body}"
+    );
 
     // Loopback setup activates the seeded admin and mints a token pair.
     // Retry 503: /api/status may report the first-boot state before the
@@ -476,7 +492,11 @@ fn fresh_install_gates_the_proxy_until_setup_then_serves_users() {
         if code != 503 {
             break (code, body);
         }
-        assert!(Instant::now() < deadline, "setup stayed 503; stderr:/n{}", gw.stderr());
+        assert!(
+            Instant::now() < deadline,
+            "setup stayed 503; stderr:/n{}",
+            gw.stderr()
+        );
         sleep(Duration::from_millis(100));
     };
     assert_eq!(code, 200, "loopback setup; body:/n{body}");

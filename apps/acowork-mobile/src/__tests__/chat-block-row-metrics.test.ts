@@ -48,8 +48,8 @@ describe('the execution card rows keep one line', () => {
   it('the reply box and its button are the same height', () => {
     const input = rule(appCss, '.chat-block-reply-input')
     const send = rule(appCss, '.chat-block-reply-send')
-    const inputH = input.match(/min-height:\s*(\d+)px/)
-    const sendH = send.match(/min-height:\s*(\d+)px/)
+    const inputH = input.match(/min-height:\s*(\d+px|var\([^)]+\))/)
+    const sendH = send.match(/min-height:\s*(\d+px|var\([^)]+\))/)
     expect(inputH, 'the reply box declares a height').not.toBeNull()
     expect(sendH, 'the reply button declares a height').not.toBeNull()
     expect(inputH![1]).toBe(sendH![1])

@@ -96,6 +96,12 @@ pub struct GlobalResources {
     /// for "run something of mine" work.
     pub default_fallback_models: Vec<FallbackModelRef>,
     pub embedding: Option<EmbeddingSnapshot>,
+    /// The Gateway answered "no embedding backend is in force" (it published
+    /// the topic with an `unavailable_reason`). Distinct from
+    /// `embedding == None` with this flag clear, which is a Gateway that
+    /// publishes no embedding topic at all — there, `[embedding]` in
+    /// config.toml stays the fallback.
+    pub embedding_unavailable: bool,
     /// Gateway generation id the snapshot came from — a change means the
     /// Gateway restarted and every cached credential belongs to the previous
     /// generation.
@@ -350,25 +356,25 @@ pub fn decode_snapshot(body: &serde_json::Value) -> std::result::Result<GlobalRe
     if let Some(envelope) = topic_envelope(topics, TOPIC_EMBEDDING_MODELS)?
         && let Some(Payload::AvailableEmbeddingModels(models)) = envelope.payload
     {
-        // A selected cloud provider beats the local ONNX sidecar; the
-        // sidecar endpoint stays as the fallback the payload always
-        // carries.
-        let cloud = !models.active_provider_id.is_empty() && !models.active_base_url.is_empty();
-        let base_url = if cloud {
-            Some(models.active_base_url)
-        } else if !models.endpoint.is_empty() {
-            Some(models.endpoint)
-        } else {
-            None
-        };
-        if base_url.is_some() {
+        // The Gateway arbitrates local vs cloud and publishes the winner —
+        // there is nothing to prefer here. `effective` absent means the
+        // Gateway says no backend is in force (see `unavailable_reason`).
+        if let Some(e) = models.effective
+            && !e.base_url.is_empty()
+        {
             out.embedding = Some(EmbeddingSnapshot {
-                base_url,
-                model: (!models.active_model_id.is_empty()).then_some(models.active_model_id),
-                api_key: (!models.active_api_key.is_empty()).then_some(models.active_api_key),
-                dimension: models.active_dimension as usize,
-                cloud,
+                base_url: Some(e.base_url),
+                model: (!e.model_id.is_empty()).then_some(e.model_id),
+                api_key: (!e.api_key.is_empty()).then_some(e.api_key),
+                dimension: e.dimension as usize,
+                cloud: e.source == acowork_core::mqtt_proto::EmbeddingSource::Cloud as i32,
             });
+        } else {
+            // Explicit "nothing in force": do NOT fall back to config.toml.
+            // (A Gateway that publishes no embedding topic at all leaves
+            // `embedding_unavailable` false, which keeps the config fallback
+            // for that case.)
+            out.embedding_unavailable = true;
         }
     }
 
@@ -456,20 +462,46 @@ mod tests {
         })
     }
 
-    fn embedding_topic(endpoint: &str, cloud_base: &str, cloud_key: &str) -> Payload {
+    /// Local sidecar in force — what the Gateway publishes when no cloud
+    /// provider is selected.
+    fn local_embedding_topic(endpoint: &str) -> Payload {
         Payload::AvailableEmbeddingModels(AvailableEmbeddingModels {
             version: 1,
-            models: vec![],
-            active_model_id: "bge-small-zh-v1.5".into(),
-            active_dimension: 512,
-            endpoint: endpoint.into(),
-            active_provider_id: if cloud_base.is_empty() {
-                String::new()
-            } else {
-                "volc".into()
-            },
-            active_api_key: cloud_key.into(),
-            active_base_url: cloud_base.into(),
+            effective: Some(acowork_core::mqtt_proto::EffectiveEmbedding {
+                source: acowork_core::mqtt_proto::EmbeddingSource::Local as i32,
+                base_url: endpoint.into(),
+                model_id: "bge-small-zh-v1.5".into(),
+                dimension: 512,
+                api_key: String::new(),
+                provider_id: String::new(),
+            }),
+            unavailable_reason: String::new(),
+        })
+    }
+
+    /// Cloud provider in force — the Gateway already picked it over the
+    /// local sidecar, so the payload carries only the winner.
+    fn cloud_embedding_topic(base_url: &str, api_key: &str) -> Payload {
+        Payload::AvailableEmbeddingModels(AvailableEmbeddingModels {
+            version: 1,
+            effective: Some(acowork_core::mqtt_proto::EffectiveEmbedding {
+                source: acowork_core::mqtt_proto::EmbeddingSource::Cloud as i32,
+                base_url: base_url.into(),
+                model_id: "text-embedding-v4".into(),
+                dimension: 1024,
+                api_key: api_key.into(),
+                provider_id: "volc".into(),
+            }),
+            unavailable_reason: String::new(),
+        })
+    }
+
+    /// The Gateway's explicit "nothing is in force" verdict.
+    fn unavailable_embedding_topic() -> Payload {
+        Payload::AvailableEmbeddingModels(AvailableEmbeddingModels {
+            version: 1,
+            effective: None,
+            unavailable_reason: "No API key stored for cloud embedding provider 'volc'".into(),
         })
     }
 
@@ -479,7 +511,7 @@ mod tests {
             "instance_id": "gen-A",
             "topics": {
                 TOPIC_PROVIDERS: envelope(providers_topic()),
-                TOPIC_EMBEDDING_MODELS: envelope(embedding_topic("http://127.0.0.1:18080/v1", "", "")),
+                TOPIC_EMBEDDING_MODELS: envelope(local_embedding_topic("http://127.0.0.1:18080/v1")),
             }
         });
         let got = decode_snapshot(&body).unwrap();
@@ -510,12 +542,14 @@ mod tests {
     }
 
     #[test]
-    fn cloud_embedding_beats_the_local_sidecar() {
+    fn cloud_embedding_maps_straight_onto_the_snapshot() {
+        // The Gateway already arbitrated; memory reads the winner verbatim.
+        // Regression: the old payload carried both selectors and memory sent
+        // the LOCAL model name to the cloud base URL.
         let body = json!({
             "instance_id": "gen-A",
             "topics": {
-                TOPIC_EMBEDDING_MODELS: envelope(embedding_topic(
-                    "http://127.0.0.1:18080/v1",
+                TOPIC_EMBEDDING_MODELS: envelope(cloud_embedding_topic(
                     "https://ark.example.com/api/v3",
                     "sk-embed",
                 )),
@@ -527,7 +561,23 @@ mod tests {
             emb.base_url.as_deref(),
             Some("https://ark.example.com/api/v3")
         );
+        assert_eq!(emb.model.as_deref(), Some("text-embedding-v4"));
         assert_eq!(emb.api_key.as_deref(), Some("sk-embed"));
+        assert_eq!(emb.dimension, 1024);
+    }
+
+    #[test]
+    fn an_explicit_no_backend_verdict_is_not_a_missing_topic() {
+        let body = json!({
+            "instance_id": "gen-A",
+            "topics": { TOPIC_EMBEDDING_MODELS: envelope(unavailable_embedding_topic()) },
+        });
+        let got = decode_snapshot(&body).unwrap();
+        assert!(got.embedding.is_none());
+        assert!(
+            got.embedding_unavailable,
+            "a verdict of 'nothing in force' must be distinguishable from a silent Gateway"
+        );
     }
 
     #[test]
@@ -566,7 +616,7 @@ mod tests {
             "instance_id": "gen-A",
             "topics": {
                 TOPIC_PROVIDERS: BASE64.encode(b"x"),
-                TOPIC_EMBEDDING_MODELS: envelope(embedding_topic("http://h/v1", "", "")),
+                TOPIC_EMBEDDING_MODELS: envelope(local_embedding_topic("http://h/v1")),
             }
         });
         let got = decode_snapshot(&body).unwrap();

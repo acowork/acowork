@@ -235,5 +235,4 @@ mod tests {
     // Cross-agent storage isolation (ADR-009 S2.11.2 / S2.11.3) is asserted in
     // `acowork-sqlite/tests/store_isolation.rs`: it is an invariant of the
     // storage backend, so it lives with the backend instead of here.
-
 }

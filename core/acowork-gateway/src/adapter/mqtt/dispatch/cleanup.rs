@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use crate::startup::state::SharedState;
-use crate::service::bootstrap::{SharedSubsystemReadinessRegistry, SubsystemId};
 use crate::mqtt::agent_registry::SharedAgentRegistry;
 use crate::mqtt::client::{GatewayMqttClient, MqttQoS};
 use crate::mqtt::node_registry::SharedNodeRegistry;
+use crate::service::bootstrap::{SharedSubsystemReadinessRegistry, SubsystemId};
+use crate::startup::state::SharedState;
 
 use super::ledger::NodeReplayGuard;
 

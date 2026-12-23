@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   fetchSubagentMessages,
   useSubagentCapsuleStore,
+  NO_CAPSULES_BY_PARENT,
   type SubagentCapsule,
 } from "../../stores/subagentCapsuleStore";
 import { useChatStore, convertConversationEntry } from "../../stores/chatStore";
@@ -132,7 +133,9 @@ export function SubagentReadonlyView({ agentId }: Props) {
   const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
-  const byParent = useSubagentCapsuleStore((s) => s.agents[agentId]?.byParent ?? {});
+  const byParent = useSubagentCapsuleStore(
+    (s) => s.agents[agentId]?.byParent ?? NO_CAPSULES_BY_PARENT,
+  );
   const setActive = useSubagentCapsuleStore((s) => s.setActive);
   const agentName = useAgentStore((s) => s.agents[agentId]?.meta?.name) ?? "subagent";
 
@@ -199,7 +202,11 @@ export function SubagentReadonlyView({ agentId }: Props) {
           {t("subagent.backToParent")}
         </button>
       </div>
-      <OverlayScrollbar className="px-4 py-3 space-y-3">
+      <OverlayScrollbar
+        fill="flex"
+        containerClassName="min-h-0 flex-1"
+        className="px-4 py-3 space-y-3"
+      >
         {loading && <p className="text-sm text-fg-quiet">{t("subagent.loading")}</p>}
         {error && (
           <div className="rounded border border-border bg-surface-muted p-3 text-sm text-fg-quiet">

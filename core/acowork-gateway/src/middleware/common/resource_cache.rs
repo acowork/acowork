@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use acowork_core::protocol::{
-    FallbackModelRef, EmbeddingModelsFile, McpKeyEntry, McpListItem, ProviderListItem,
+    EmbeddingModelsFile, FallbackModelRef, McpKeyEntry, McpListItem, ProviderListItem,
     ProviderModelEntry, UserProfileListFile,
 };
 
@@ -42,8 +42,7 @@ pub struct ResourceCache {
 /// ADR-056 (repurposed): also carries `default_fallback_models` — the user's
 /// ordered cross-provider fallback chain. Lives at the top level (not inside
 /// any `providers[]` entry) so its entries can name any provider by id.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[derive(Default)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct ProviderListFile {
     pub version: u64,
     pub providers: Vec<ProviderListItem>,
@@ -60,9 +59,38 @@ pub struct ProviderListFile {
     /// Read-on-migrate only — see `migrate_legacy_defaults`.
     #[serde(default, skip_serializing, alias = "default_compact_model")]
     pub default_fallback_model_legacy: Option<FallbackModelRef>,
+    /// Private provider rows: `provider id → owning account`.
+    ///
+    /// Absent = the row is the deployment-wide (公共) definition every account
+    /// sees. The provider id stays globally unique (the write path rejects a
+    /// collision), so this map is a visibility tag, not part of any key —
+    /// keeping it here instead of on [`ProviderListItem`] means the shared
+    /// runtime protocol type carries no ownership field at all.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub provider_owners: std::collections::HashMap<String, String>,
 }
 
 impl ProviderListFile {
+    /// Owning account of a provider row, `None` = 公共 (deployment-wide).
+    pub fn owner_of(&self, id: &str) -> Option<&str> {
+        self.provider_owners.get(id).map(String::as_str)
+    }
+
+    /// Tag a row as owned by an account, or clear the tag (`None` = 公共).
+    /// The only write path for `provider_owners` — callers go through here
+    /// rather than poking the map, so the invariant "an owned id has an
+    /// owner and an ownerless id has none" lives in one place.
+    pub fn set_owner(&mut self, id: &str, owner: Option<&str>) {
+        match owner {
+            Some(uid) => {
+                self.provider_owners.insert(id.to_string(), uid.to_string());
+            }
+            None => {
+                self.provider_owners.remove(id);
+            }
+        }
+    }
+
     /// Fold the legacy single default model into the ordered list.
     /// Idempotent; called once after loading from disk.
     pub fn migrate_legacy_defaults(&mut self) {
@@ -78,8 +106,7 @@ impl ProviderListFile {
 }
 
 /// Versioned MCP server list persisted to disk.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[derive(Default)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct McpListFile {
     pub version: u64,
     pub servers: Vec<McpListItem>,
@@ -94,7 +121,6 @@ fn provider_list_path(data_dir: &Path) -> std::path::PathBuf {
 fn mcp_list_path(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join("mcp_list.json")
 }
-
 
 fn embedding_models_path(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join("embedding_models.json")
@@ -195,8 +221,6 @@ fn load_mcp_list(data_dir: &Path) -> McpListFile {
     }
 }
 
-
-
 /// Read the embedding model catalog from `{data_dir}/embedding_models.json`.
 ///
 /// `pub(crate)` because adding a model must edit the file, not the startup
@@ -228,42 +252,43 @@ pub(crate) fn load_embedding_models(data_dir: &Path) -> EmbeddingModelsFile {
     //    Tauri bundler) is responsible for placing it there.
     let bundled = bundled_embedding_models_path();
     if let Some(ref bundled_path) = bundled
-        && let Ok(raw) = std::fs::read_to_string(bundled_path) {
-            match serde_json::from_str::<EmbeddingModelsFile>(&raw) {
-                Ok(list) => {
-                    tracing::info!(
-                        source = %bundled_path.display(),
-                        count = list.models.len(),
-                        "Loaded embedding_models.json from bundled location"
-                    );
-                    // Auto-seed to data_dir so the user gets a writable copy.
-                    if let Err(e) = std::fs::write(&path, &raw) {
-                        tracing::warn!(
-                            dest = %path.display(),
-                            error = %e,
-                            "Failed to seed embedding_models.json into data_dir"
-                        );
-                    } else {
-                        tracing::info!(
-                            dest = %path.display(),
-                            "Auto-seeded embedding_models.json into data_dir (editable)"
-                        );
-                    }
-                    return list;
-                }
-                Err(e) => {
+        && let Ok(raw) = std::fs::read_to_string(bundled_path)
+    {
+        match serde_json::from_str::<EmbeddingModelsFile>(&raw) {
+            Ok(list) => {
+                tracing::info!(
+                    source = %bundled_path.display(),
+                    count = list.models.len(),
+                    "Loaded embedding_models.json from bundled location"
+                );
+                // Auto-seed to data_dir so the user gets a writable copy.
+                if let Err(e) = std::fs::write(&path, &raw) {
                     tracing::warn!(
-                        path = %bundled_path.display(),
+                        dest = %path.display(),
                         error = %e,
-                        "Failed to parse bundled embedding_models.json, using empty list"
+                        "Failed to seed embedding_models.json into data_dir"
                     );
-                    return EmbeddingModelsFile {
-                        version: 0,
-                        models: Vec::new(),
-                    };
+                } else {
+                    tracing::info!(
+                        dest = %path.display(),
+                        "Auto-seeded embedding_models.json into data_dir (editable)"
+                    );
                 }
+                return list;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    path = %bundled_path.display(),
+                    error = %e,
+                    "Failed to parse bundled embedding_models.json, using empty list"
+                );
+                return EmbeddingModelsFile {
+                    version: 0,
+                    models: Vec::new(),
+                };
             }
         }
+    }
 
     tracing::error!(
         data_dir = %path.display(),
@@ -373,7 +398,6 @@ pub fn save_mcp_list(data_dir: &Path, list: &McpListFile) -> Result<(), String> 
     Ok(())
 }
 
-
 /// Save the embedding models list to disk.
 pub fn save_embedding_models(data_dir: &Path, list: &EmbeddingModelsFile) -> Result<(), String> {
     let json = serde_json::to_string_pretty(list)
@@ -450,8 +474,8 @@ pub(crate) fn build_provider_list_item(
                     reasoning_efforts: None,
                 }
             } else {
-                crate::http::models_api::lookup_model_capabilities(name, model_id)
-                    .unwrap_or(acowork_core::protocol::ModelCapabilitiesInfo {
+                crate::http::models_api::lookup_model_capabilities(name, model_id).unwrap_or(
+                    acowork_core::protocol::ModelCapabilitiesInfo {
                         context_window: 128_000,
                         max_output_tokens: 16_384,
                         max_input_tokens: None,
@@ -467,7 +491,8 @@ pub(crate) fn build_provider_list_item(
                         default_reasoning_effort: None,
                         thinking_mode: None,
                         reasoning_efforts: None,
-                    })
+                    },
+                )
             };
             ProviderModelEntry {
                 id: model_id.clone(),
@@ -605,9 +630,6 @@ pub fn extract_api_key_from_mcp_config(
 
 // ── Defaults ───────────────────────────────────────────────────────────
 
-
-
-
 impl Default for ResourceCache {
     fn default() -> Self {
         Self {
@@ -650,7 +672,9 @@ mod tests {
         let dir = temp_dir("save-provider");
         let list = ProviderListFile {
             version: 1,
-            default_fallback_models: Vec::new(), default_fallback_model_legacy: None,
+            default_fallback_models: Vec::new(),
+            default_fallback_model_legacy: None,
+            provider_owners: std::collections::HashMap::new(),
             providers: vec![ProviderListItem {
                 id: "openai".to_string(),
                 base_url: "https://api.openai.com/v1".to_string(),
@@ -789,7 +813,9 @@ mod tests {
     fn fixture_provider_list() -> ProviderListFile {
         ProviderListFile {
             version: 7,
-            default_fallback_models: Vec::new(), default_fallback_model_legacy: None,
+            default_fallback_models: Vec::new(),
+            default_fallback_model_legacy: None,
+            provider_owners: std::collections::HashMap::new(),
             providers: vec![
                 ProviderListItem {
                     id: "ollama".to_string(),
@@ -949,7 +975,10 @@ mod tests {
         let prev_version = list.version;
         let prev = set_default_fallback_models(
             &mut list,
-            vec![cm("ollama", "qwen2.5:0.5b"), cm("deepseek", "deepseek-v4-flash")],
+            vec![
+                cm("ollama", "qwen2.5:0.5b"),
+                cm("deepseek", "deepseek-v4-flash"),
+            ],
         )
         .expect("both refs are valid");
 
@@ -958,7 +987,10 @@ mod tests {
         assert_eq!(list.default_fallback_models[0].provider_id, "ollama");
         // Order preserved — the list IS the priority order.
         assert_eq!(list.default_fallback_models[1].provider_id, "deepseek");
-        assert!(list.version > prev_version, "version must monotonically increase");
+        assert!(
+            list.version > prev_version,
+            "version must monotonically increase"
+        );
     }
 
     #[test]
@@ -984,7 +1016,10 @@ mod tests {
         let mut list = fixture_provider_list();
         set_default_fallback_models(
             &mut list,
-            vec![cm("deepseek", "deepseek-v4-flash"), cm("ollama", "llama3:8b")],
+            vec![
+                cm("deepseek", "deepseek-v4-flash"),
+                cm("ollama", "llama3:8b"),
+            ],
         )
         .unwrap();
         save_provider_list(&dir, &list).unwrap();
@@ -992,7 +1027,10 @@ mod tests {
         let loaded = load_provider_list(&dir);
         assert_eq!(
             loaded.default_fallback_models,
-            vec![cm("deepseek", "deepseek-v4-flash"), cm("ollama", "llama3:8b")]
+            vec![
+                cm("deepseek", "deepseek-v4-flash"),
+                cm("ollama", "llama3:8b")
+            ]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1002,9 +1040,15 @@ mod tests {
         let mut list = fixture_provider_list();
         let result = set_default_fallback_models(
             &mut list,
-            vec![cm("ollama", "qwen2.5:0.5b"), cm("anthropic", "claude-3-5-sonnet")],
+            vec![
+                cm("ollama", "qwen2.5:0.5b"),
+                cm("anthropic", "claude-3-5-sonnet"),
+            ],
         );
-        assert!(result.is_err(), "unknown provider_id must reject the whole list");
+        assert!(
+            result.is_err(),
+            "unknown provider_id must reject the whole list"
+        );
         // State must NOT be mutated on error.
         assert!(list.default_fallback_models.is_empty());
         assert_eq!(list.version, fixture_provider_list().version);
@@ -1015,7 +1059,10 @@ mod tests {
         // Cross-provider sanity: `qwen2.5:0.5b` belongs to ollama, not deepseek.
         let mut list = fixture_provider_list();
         let result = set_default_fallback_models(&mut list, vec![cm("deepseek", "qwen2.5:0.5b")]);
-        assert!(result.is_err(), "model from another provider must be rejected");
+        assert!(
+            result.is_err(),
+            "model from another provider must be rejected"
+        );
         assert!(list.default_fallback_models.is_empty());
     }
 

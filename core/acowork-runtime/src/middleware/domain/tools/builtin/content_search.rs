@@ -37,7 +37,11 @@ impl ContentSearchTool {
                     },
                     "path": {
                         "type": "string",
-                        "description": "Optional directory to search (relative to workspace)"
+                        "description": "Optional directory to search — absolute, or relative to the workspace named by work_dir_name. Defaults to the current workspace root."
+                    },
+                    "work_dir_name": {
+                        "type": "string",
+                        "description": "Workspace a relative path resolves against, by name as listed in Available Workspaces. Defaults to the current workspace."
                     },
                     "output_mode": {
                         "type": "string",

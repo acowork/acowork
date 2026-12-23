@@ -42,7 +42,8 @@
 
 import { t as tr } from '../../i18n'
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AtSign, ChevronDown, ChevronLeft, Quote, Send } from 'lucide-react'
+import { AtSign, ChevronDown, History, Quote, Send } from 'lucide-react'
+import { NavBar } from '../../components/NavBar'
 import { useNavStore } from '../../stores/navStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useAgentStore } from '../../stores/agentStore'
@@ -55,7 +56,7 @@ import { useStickToBottom } from '../../lib/stickToBottom'
 import { Banner } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
 import { AttachmentViewer } from '../../components/AttachmentViewer'
-import { ChatAttachmentCapsule } from '../../components/ChatAttachmentCapsule'
+import { MessageAttachments } from '../../components/MessageAttachments'
 import { ChatExecutionBlock } from '../../components/ChatExecutionBlock'
 import { ChatNoticeRow } from '../../components/ChatNoticeRow'
 import { DeliveryAlertLine } from '../../components/DeliveryAlertLine'
@@ -65,7 +66,7 @@ import { fetchCardAnswer } from '../../lib/api'
 import { turnInflight, resolveExpectedResponders } from '../../lib/chatTurnInflight'
 import { buildTranscriptItems, type TranscriptItem } from '../../lib/chatTranscriptGroups'
 import { renderMarkdown } from '../../lib/markdown'
-import type { ChatAttachment } from '../../lib/chatAttachment'
+import { chatSessionSource, type ChatAttachment } from '../../lib/chatAttachment'
 import type { ChatMessageRow } from '../../lib/types'
 
 function pickIconId(seed: string): string | null {
@@ -339,11 +340,7 @@ export function AgentChatScreen() {
     return (
       <EdgeSwipe onBack={() => pop()}>
         <div className="screen">
-          <header className="navbar">
-            <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}><ChevronLeft size={22} aria-hidden />{tr('返回')}</button>
-            <span className="navbar-title">{tr('会话')}</span>
-            <span className="navbar-trail" />
-          </header>
+          <NavBar onBack={() => pop()} title={tr('会话')} />
           <div className="empty-state">{tr('未选择 Bot，请返回重试')}</div>
         </div>
       </EdgeSwipe>
@@ -355,15 +352,15 @@ export function AgentChatScreen() {
   return (
     <EdgeSwipe onBack={() => pop()}>
       <div className="screen">
-        <header className="navbar">
-          <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}><ChevronLeft size={22} aria-hidden />{tr('返回')}</button>
-          <span className="navbar-title">{agent?.name ?? agentId}</span>
-          <span className="navbar-trail">
-            <button type="button" className="navbar-action" onClick={() => void openHistory()} aria-label={tr('历史会话')}>
-              {tr('历史')}
-            </button>
-          </span>
-        </header>
+        <NavBar
+          onBack={() => pop()}
+          title={agent?.name ?? agentId}
+          action={{
+            icon: <History size={22} aria-hidden />,
+            label: tr('历史会话'),
+            onClick: () => void openHistory(),
+          }}
+        />
 
         {failed ? <Banner tone="error">{tr('无法打开与该 Bot 的会话，请返回重试')}</Banner> : null}
 
@@ -587,7 +584,7 @@ export function AgentChatScreen() {
             className="composer-send"
             aria-label={tr('发送')}
             title={turnLive ? tr('上一条消息正在处理中') : tr('发送')}
-            disabled={!draft.trim() || composerLocked || !sessionId}
+            disabled={composerLocked || !sessionId}
             onClick={send}
           >
             <Send className="composer-send-icon" aria-hidden />
@@ -613,7 +610,7 @@ export function AgentChatScreen() {
             (a group chat has no single account to scope them by). */}
         {viewing && sessionId ? (
           <AttachmentViewer
-            chatSessionId={sessionId}
+            source={chatSessionSource(sessionId)}
             attachment={viewing}
             onClose={() => setViewing(null)}
           />
@@ -685,6 +682,7 @@ export function RowView(props: RowProps) {
     onChooseCard,
     onOpenAttachment,
     onLocateRef,
+    chatSessionId,
   } = props
 
   if (row.kind === 'execution_round') {
@@ -732,31 +730,38 @@ export function RowView(props: RowProps) {
           </div>
         ) : null}
         <div className="msg-stack">
+          {/* Desktop's grammar: the attachments are a ROW above the bubble, not
+              content inside it. Images paint as a thumbnail tile (the `?thumb=1`
+              sidecar), everything else keeps the name+size capsule. */}
+          <MessageAttachments
+            attachments={row.attachments ?? []}
+            source={chatSessionSource(chatSessionId)}
+            onOpen={onOpenAttachment}
+            side={isSelf ? 'own' : 'peer'}
+          />
+          {row.body ||
+          row.meta?.exec_attachments?.length ||
+          (isSelf && row.meta?.refs?.length) ||
+          row.delivery?.alert ||
+          // A bodyless row with no files of its own still says so (ADR-106 D12);
+          // a bodyless row that IS a file says nothing — the tile is the message.
+          !(row.attachments?.length ?? 0) ? (
           <div className={`bubble${isSelf ? ' bubble-self' : ' bubble-peer'}`}>
             {/* Only the Chat Router's own answer is written as `agent_message`
                 now (ADR-106 D12) — a plain-text reply to something that opened
-                no run. A bodyless row with no attachments has nothing to say;
-                the placeholder keeps it from collapsing into an empty bubble. */}
-            {row.body || !row.attachments?.length ? (
+                no run. A bodyless row with nothing else has nothing to say; the
+                placeholder keeps it from collapsing into an empty bubble. */}
+            {row.body ? (
               <div className={`bubble-text${row.kind === 'user_message' ? ' bubble-raw' : ''}`}>
-                {row.body ? (
-                  row.kind === 'user_message' ? (
-                    row.body
-                  ) : (
-                    renderMarkdown(row.body)
-                  )
+                {row.kind === 'user_message' ? (
+                  row.body
                 ) : (
-                  <span className="bubble-empty">{tr('（无内容）')}</span>
+                  renderMarkdown(row.body)
                 )}
               </div>
-            ) : null}
-            {row.attachments && row.attachments.length > 0 ? (
-              <div className="chat-attachments">
-                {row.attachments.map((a) => (
-                  <ChatAttachmentCapsule key={a.id} attachment={a} onOpen={onOpenAttachment} />
-                ))}
-              </div>
-            ) : null}
+            ) : (
+              <span className="bubble-empty">{tr('（无内容）')}</span>
+            )}
             {/* ADR-100 D12: a turn sent from an execution view carries that run's
                 attached items as labels only — the file belongs to the execution
                 session, not to this chat, so there is nothing to open. They still
@@ -799,6 +804,7 @@ export function RowView(props: RowProps) {
               <DeliveryAlertLine alert={row.delivery.alert} align={isSelf ? 'end' : 'start'} />
             ) : null}
           </div>
+          ) : null}
         </div>
       </div>
     )

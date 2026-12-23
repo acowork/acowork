@@ -44,17 +44,17 @@
 //! (wake-then-deliver waits for the target's AgentStatus flip up to the
 //! intent timeout). The mailbox records the fact either way.
 
-mod common;
-mod project;
-mod deliver;
 mod chat;
+mod common;
+mod deliver;
+mod project;
 
+pub use chat::{ChatMessageRequest, MentionRequest};
 pub(crate) use common::verify_sender_identity;
 pub use deliver::{IntentAttachmentRef, IntentDeliveryResponse, IntentRequest};
-pub use chat::{ChatMessageRequest, MentionRequest};
 
-use axum::Router;
 use crate::http::routes::AppState;
+use axum::Router;
 
 pub fn intent_routes() -> Router<AppState> {
     // Static path segments (mentions, chat-*, project-*, task-*, doc-*) must

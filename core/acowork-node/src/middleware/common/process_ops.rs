@@ -14,6 +14,18 @@ use crate::model::error::{NodeError, Result};
 /// On Windows: uses `taskkill /F /T /PID` to forcefully terminate the
 /// process tree.
 pub async fn kill_agent_process(pid: u32) -> Result<()> {
+    // A pid arrives from a persisted process table, so it is untrusted input
+    // rather than a pid the kernel just handed us. `kill` takes a *signed*
+    // pid: a u32 above `i32::MAX` reaches it as a negative number, and the
+    // most negative reading is "signal every process this user owns" — on a
+    // CI runner `kill 4294967295` SIGTERMed the runner itself and cancelled
+    // the whole job. Refuse the wrap instead of forwarding it.
+    if cfg!(unix) && (pid == 0 || pid > i32::MAX as u32) {
+        return Err(NodeError::Lifecycle(format!(
+            "refusing to kill invalid PID {}",
+            pid
+        )));
+    }
     if cfg!(unix) {
         let output = tokio::process::Command::new("kill")
             .arg(pid.to_string())

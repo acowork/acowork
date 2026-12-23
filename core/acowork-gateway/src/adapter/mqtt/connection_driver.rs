@@ -210,7 +210,9 @@ mod tests {
         let driver = driver_from(&tx);
         let wait = tokio::spawn(async move { driver.next_connected().await });
         tokio::task::yield_now().await;
-        tx.set(SessionState::Closed { reason: "shutdown".into() });
+        tx.set(SessionState::Closed {
+            reason: "shutdown".into(),
+        });
         assert!(matches!(wait.await.unwrap(), Drive::Terminal(_)));
 
         let (tx2, _rx2) = SessionStateTx::new(SessionState::Connecting);

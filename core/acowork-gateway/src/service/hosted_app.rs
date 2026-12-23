@@ -15,9 +15,7 @@ pub use crate::middleware::domain::hosted_app::*;
 use crate::startup::state::GatewayState;
 
 /// Build the production hosted-app service bound to shared gateway state.
-pub fn new_gateway_app_framework(
-    state: Arc<RwLock<GatewayState>>,
-) -> Arc<dyn AppFrameworkService> {
+pub fn new_gateway_app_framework(state: Arc<RwLock<GatewayState>>) -> Arc<dyn AppFrameworkService> {
     Arc::new(crate::middleware::domain::hosted_app::GatewayAppFrameworkService::new(state))
 }
 

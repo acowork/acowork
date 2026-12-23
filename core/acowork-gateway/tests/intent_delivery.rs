@@ -11,23 +11,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use acowork_core::mqtt_proto::{
-    data_envelope, AgentStatus, ControlCommand, DataEnvelope, NodeEvent,
-};
 use acowork_core::AgentManifest;
+use acowork_core::mqtt_proto::{
+    AgentStatus, ControlCommand, DataEnvelope, NodeEvent, data_envelope,
+};
 use prost::Message as _;
 use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use acowork_gateway::gateway::state::{AgentInfo, GatewayState};
-use acowork_gateway::startup::state::SharedState;
-use acowork_gateway::intent::gate::{attribute_sender, permission_denial};
 use acowork_gateway::intent::delivery::{self, DeliveryContext, DeliveryRequest};
+use acowork_gateway::intent::gate::{attribute_sender, permission_denial};
 use acowork_gateway::intent::mailbox::{IntentMailbox, MailboxEntry};
-use acowork_gateway::mqtt::agent_registry::{new_shared_registry, AgentOnlineState};
+use acowork_gateway::mqtt::agent_registry::{AgentOnlineState, new_shared_registry};
 use acowork_gateway::mqtt::client::{GatewayMqttClient, MqttQoS};
 use acowork_gateway::mqtt::node_control::NodeControlClient;
-use acowork_gateway::mqtt::{start_broker, MqttBrokerHandle};
+use acowork_gateway::mqtt::{MqttBrokerHandle, start_broker};
+use acowork_gateway::startup::state::SharedState;
 
 const SENDER: &str = "11111111-1111-4111-8111-111111111111";
 const TARGET: &str = "22222222-2222-4222-8222-222222222222";
@@ -282,25 +282,20 @@ async fn wake_then_deliver_end_to_end() {
     let registry = new_shared_registry();
     // The callback is sync (runs on the eventloop task) — hand the raw
     // frames to a processing task instead of blocking the loop.
-    let (frame_tx, mut frame_rx) =
-        tokio::sync::mpsc::unbounded_channel::<(String, Vec<u8>)>();
+    let (frame_tx, mut frame_rx) = tokio::sync::mpsc::unbounded_channel::<(String, Vec<u8>)>();
     let cb: acowork_gateway::mqtt::client::MqttMessageCallback =
         std::sync::Arc::new(move |topic: String, payload: Vec<u8>| {
             let _ = frame_tx.send((topic, payload));
         });
-    let mqtt = GatewayMqttClient::new_publisher_with_callback(
-        "127.0.0.1",
-        port,
-        cb,
-    )
-    .await
-    .expect("gateway publisher");
+    let mqtt = GatewayMqttClient::new_publisher_with_callback("127.0.0.1", port, cb)
+        .await
+        .expect("gateway publisher");
     mqtt.subscribe(
         &format!("acowork/nodes/{NODE}/agents/{TARGET}/events"),
         MqttQoS::AtLeastOnce,
     )
-        .await
-        .expect("subscribe events");
+    .await
+    .expect("subscribe events");
     mqtt.subscribe("acowork/agents/+/status", MqttQoS::AtLeastOnce)
         .await
         .expect("subscribe status");
@@ -324,8 +319,6 @@ async fn wake_then_deliver_end_to_end() {
             }
         });
     }
-
-
 
     let mut gw = GatewayState::new("/tmp/acowork-intent-e2e");
     gw.add_installed(agent_info(
@@ -501,71 +494,101 @@ fn permission_denial_matrix() {
     let target = |perms: &str| agent_info(TARGET, "com.test.target", NODE, perms);
 
     // bare send + bare receive → allowed
-    assert!(permission_denial(
-        &sender(r#"[[permissions]]
+    assert!(
+        permission_denial(
+            &sender(
+                r#"[[permissions]]
 type = "IntentSend"
-"#),
-        &target(r#"[[permissions]]
+"#
+            ),
+            &target(
+                r#"[[permissions]]
 type = "IntentReceive"
-"#)
-    )
-    .is_none());
+"#
+            )
+        )
+        .is_none()
+    );
 
     // scoped send to the target package → allowed
-    assert!(permission_denial(
-        &sender(r#"[[permissions]]
+    assert!(
+        permission_denial(
+            &sender(
+                r#"[[permissions]]
 type = "IntentSend"
 value = "com.test.target"
-"#),
-        &target(r#"[[permissions]]
+"#
+            ),
+            &target(
+                r#"[[permissions]]
 type = "IntentReceive"
-"#)
-    )
-    .is_none());
+"#
+            )
+        )
+        .is_none()
+    );
 
     // scoped send to a different package → denied on the sender side
-    assert!(permission_denial(
-        &sender(r#"[[permissions]]
+    assert!(
+        permission_denial(
+            &sender(
+                r#"[[permissions]]
 type = "IntentSend"
 value = "com.other"
-"#),
-        &target(r#"[[permissions]]
+"#
+            ),
+            &target(
+                r#"[[permissions]]
 type = "IntentReceive"
-"#)
-    )
-    .is_some());
+"#
+            )
+        )
+        .is_some()
+    );
 
     // sender declares nothing → denied
-    assert!(permission_denial(
-        &sender(""),
-        &target(r#"[[permissions]]
+    assert!(
+        permission_denial(
+            &sender(""),
+            &target(
+                r#"[[permissions]]
 type = "IntentReceive"
-"#)
-    )
-    .is_some());
+"#
+            )
+        )
+        .is_some()
+    );
 
     // receiver declares nothing → denied on the receiver side
     assert!(
         permission_denial(
-            &sender(r#"[[permissions]]
+            &sender(
+                r#"[[permissions]]
 type = "IntentSend"
-"#),
+"#
+            ),
             &target("")
         )
         .is_some()
     );
 
     // receive scoped to the sender package → allowed
-    assert!(permission_denial(
-        &sender(r#"[[permissions]]
+    assert!(
+        permission_denial(
+            &sender(
+                r#"[[permissions]]
 type = "IntentSend"
-"#),
-        &target(r#"[[permissions]]
+"#
+            ),
+            &target(
+                r#"[[permissions]]
 type = "IntentReceive"
 value = "com.test.sender"
-"#)
-    )
-    .is_none());
+"#
+            )
+        )
+        .is_none()
+    );
 }
 
 /// D4 pure logic: sender attribution — hosted-node match vs mismatch.
@@ -636,10 +659,10 @@ async fn cron_trigger_uses_the_same_delivery_entry() {
 
     // Case 2: online target (retained status arrives exactly like a
     // Runtime's) → delivered via the same entry.
-    registry
-        .write()
-        .await
-        .update_from_mqtt(&format!("acowork/agents/{TARGET}/status"), &status_bytes(TARGET, NODE));
+    registry.write().await.update_from_mqtt(
+        &format!("acowork/agents/{TARGET}/status"),
+        &status_bytes(TARGET, NODE),
+    );
     let r2 = req(TARGET);
     delivery::wake_and_deliver(&ctx, &r2, Duration::from_secs(5))
         .await
@@ -690,8 +713,7 @@ fn intent_wire_fields_roundtrip() {
         other => panic!("expected ControlCommand, got {other:?}"),
     };
     let acowork_core::mqtt_proto::control_command::Command::Intent(back) =
-        control.command.expect("intent command")
-    ;
+        control.command.expect("intent command");
     assert_eq!(back.message_id, "m-7");
     assert_eq!(back.conversation_id, "c-1");
     assert_eq!(back.source_agent_session_id, "s-1");

@@ -51,7 +51,17 @@ impl_versioned!(
 /// Updated atomically when new Retained messages arrive on `acowork/global/#`.
 #[derive(Debug, Clone, Default)]
 pub struct AvailableResourceCache {
+    /// The provider set consumers read: the per-instance snapshot when the
+    /// Gateway published one for this Runtime
+    /// (`acowork/agents/{instance_id}/providers` — 公共 ∪ this agent owner's
+    /// private rows/keys), otherwise the 公共 snapshot. Kept as one field so
+    /// every existing reader stays correct.
     pub providers: Option<AvailableProviders>,
+    /// Last `acowork/global/providers` (公共) snapshot. Read only to rebuild
+    /// `providers` when the per-instance publication is absent or cleared.
+    pub global_providers: Option<AvailableProviders>,
+    /// Last per-instance snapshot. A complete set, not a delta.
+    pub agent_providers: Option<AvailableProviders>,
     pub mcps: Option<AvailableMcps>,
     pub embedding_models: Option<AvailableEmbeddingModels>,
     pub lsps: Option<AvailableLsps>,
@@ -116,10 +126,11 @@ impl AvailableResourceCache {
             acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(p) => {
                 // ADR-059 §5.3: reject stale retained re-delivery (see
                 // `is_newer_or_first`).
-                if !self.is_newer_or_first(&self.providers, &p) {
+                if !self.is_newer_or_first(&self.global_providers, &p) {
                     tracing::warn!(
                         stale_version = p.version,
-                        current_version = self.providers.as_ref().map(|c| c.version).unwrap_or(0),
+                        current_version =
+                            self.global_providers.as_ref().map(|c| c.version).unwrap_or(0),
                         "Rejected stale AvailableProviders retained re-delivery"
                     );
                     return;
@@ -129,7 +140,8 @@ impl AvailableResourceCache {
                     count = p.providers.len(),
                     "Cached AvailableProviders"
                 );
-                self.providers = Some(p);
+                self.global_providers = Some(p);
+                self.recompute_effective_providers();
             }
             acowork_core::mqtt_proto::data_envelope::Payload::AvailableMcps(p) => {
                 // ADR-059 §5.3: reject stale retained re-delivery (see
@@ -166,8 +178,11 @@ impl AvailableResourceCache {
                 }
                 tracing::debug!(
                     version = p.version,
-                    count = p.models.len(),
-                    active_model = %p.active_model_id,
+                    effective = ?p
+                        .effective
+                        .as_ref()
+                        .map(|e| (e.source, e.base_url.as_str(), e.model_id.as_str())),
+                    unavailable_reason = %p.unavailable_reason,
                     "Cached AvailableEmbeddingModels"
                 );
                 self.embedding_models = Some(p);
@@ -254,6 +269,8 @@ impl AvailableResourceCache {
                             "BootstrapState generation switch - cleared old-generation resource snapshots"
                         );
                         self.providers = None;
+                        self.global_providers = None;
+                        self.agent_providers = None;
                         self.mcps = None;
                         self.embedding_models = None;
                         self.lsps = None;
@@ -272,6 +289,54 @@ impl AvailableResourceCache {
                 // Not a global resource payload — ignore
             }
         }
+    }
+
+    /// Fold the per-instance provider snapshot
+    /// (`acowork/agents/{instance_id}/providers`, a COMPLETE set: 公共 +
+    /// this agent owner's private rows/keys) into the cache.
+    ///
+    /// The payload uses the same `AvailableProviders` shape as the 公共 topic,
+    /// so it lands in its own slot and `providers` — the field every consumer
+    /// already reads — is recomputed from it.
+    pub fn update_agent_providers(&mut self, payload: &[u8]) {
+        let envelope: DataEnvelope = match prost::Message::decode(payload) {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "Failed to decode DataEnvelope from the per-instance providers topic"
+                );
+                return;
+            }
+        };
+        let Some(acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(p)) =
+            envelope.payload
+        else {
+            return;
+        };
+        if !self.is_newer_or_first(&self.agent_providers, &p) {
+            tracing::warn!(
+                stale_version = p.version,
+                "Rejected stale per-instance AvailableProviders retained re-delivery"
+            );
+            return;
+        }
+        tracing::debug!(
+            version = p.version,
+            count = p.providers.len(),
+            "Cached per-instance AvailableProviders"
+        );
+        self.agent_providers = Some(p);
+        self.recompute_effective_providers();
+    }
+
+    /// `providers` is the per-instance snapshot when one arrived (it is a
+    /// complete set), else the 公共 snapshot.
+    fn recompute_effective_providers(&mut self) {
+        self.providers = self
+            .agent_providers
+            .clone()
+            .or_else(|| self.global_providers.clone());
     }
 
     /// Check if a provider is in the available list AND callable.
@@ -304,28 +369,24 @@ impl AvailableResourceCache {
             .unwrap_or(false)
     }
 
-    /// Get the embedding endpoint if an embedding model is loaded.
+    /// Get the embedding endpoint in force, if the Gateway published one.
     pub fn embed_endpoint(&self) -> Option<String> {
         self.embedding_models
             .as_ref()
-            .filter(|e| !e.endpoint.is_empty() && !e.active_model_id.is_empty())
-            .map(|e| e.endpoint.clone())
+            .and_then(|m| m.effective.as_ref())
+            .filter(|e| !e.base_url.is_empty())
+            .map(|e| e.base_url.clone())
     }
 
-    /// Get the full active embedding config (endpoint, model id, dimension)
-    /// if an embedding model is loaded. Used by agent boot to recover the
-    /// config that the Gateway forgot to inject as env vars (Bug1).
+    /// Get the full embedding config in force (endpoint, model id, dimension).
+    /// Used by agent boot to recover the config that the Gateway forgot to
+    /// inject as env vars (Bug1).
     pub fn embedding_config(&self) -> Option<(String, String, usize)> {
         self.embedding_models
             .as_ref()
-            .filter(|e| !e.endpoint.is_empty() && !e.active_model_id.is_empty())
-            .map(|e| {
-                (
-                    e.endpoint.clone(),
-                    e.active_model_id.clone(),
-                    e.active_dimension as usize,
-                )
-            })
+            .and_then(|m| m.effective.as_ref())
+            .filter(|e| !e.base_url.is_empty())
+            .map(|e| (e.base_url.clone(), e.model_id.clone(), e.dimension as usize))
     }
 
     /// Get the LSP relay endpoint if it's ready.
@@ -569,13 +630,15 @@ mod tests {
         // With active model
         cache.embedding_models = Some(AvailableEmbeddingModels {
             version: 1,
-            models: vec![],
-            active_model_id: "bge-small".to_string(),
-            active_dimension: 512,
-            endpoint: "http://127.0.0.1:18080/v1".to_string(),
-            active_provider_id: String::new(),
-            active_api_key: String::new(),
-            active_base_url: String::new(),
+            effective: Some(acowork_core::mqtt_proto::EffectiveEmbedding {
+                source: acowork_core::mqtt_proto::EmbeddingSource::Local as i32,
+                base_url: "http://127.0.0.1:18080/v1".to_string(),
+                model_id: "bge-small".to_string(),
+                dimension: 512,
+                api_key: String::new(),
+                provider_id: String::new(),
+            }),
+            unavailable_reason: String::new(),
         });
         assert_eq!(
             cache.embed_endpoint().as_deref(),

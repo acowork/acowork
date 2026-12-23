@@ -114,6 +114,7 @@ Pushing the tag starts
 |---|---|
 | `verify` | Tag matches `VERSION`, declarations agree, 14 architecture red lines. |
 | `build` | Windows / macOS / Ubuntu: nine core binaries → `tauri build` → signed installers (renamed `acowork-desktop-<version>-<os>-<arch><kind>`) + `acowork-core-<os>-<arch>.tar.gz`. |
+| `build-android` | Ubuntu + JDK 17 + NDK: `dev/android/build_mobile.sh --release-apk` → `acowork-mobile-<version>-android-arm64.apk`, signature verified with `apksigner` before it is uploaded. |
 | `publish` | `latest.json` (updater manifest), `SHA256SUMS.txt`, Conventional-Commit release notes, **draft** Release. |
 
 Every artifact name carries the platform, because Tauri's own names do not:
@@ -139,7 +140,22 @@ PR merged if agents changed.
 
 - Never delete or move a published tag. Fix on `master`, bump the patch, cut a
   new tag. A broken draft can be discarded and rebuilt on the same tag.
-- Gitee sync, hub mirror merge, Android APK and iOS submission are manual.
+- Gitee sync, hub mirror merge and the iOS submission are manual.
+- **Android ships as a release asset**, built by `build-android`; iOS has no
+  equivalent and only reaches a device through the App Store. The APK is signed
+  with the maintainer's keystore, which lives in four secrets (an unsigned
+  release APK is refused by every phone, so the job fails fast without them):
+
+  ```bash
+  # values come from dev/android/sign_release.ps1's output on the maintainer
+  # machine: $HOME/acowork-mobile.keystore + $HOME/.gradle/gradle.properties
+  base64 -i acowork-mobile.keystore | tr -d '\n'   # → ANDROID_KEYSTORE_BASE64
+  # → ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+  ```
+
+  Same keystore forever: a re-signed APK with a different key is refused as an
+  upgrade, so the phone has to be uninstalled first. It is independent of the
+  desktop installer signing and of `.bot` package signing.
 - **App updates are wired** (`createUpdaterArtifacts` + `latest.json`), and that
   makes one key unrecoverable-by-design: the updater's Ed25519 private key.
   Generate it once, offline, and keep it two places:

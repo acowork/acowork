@@ -1,11 +1,11 @@
-# Document Manager Agent
-# A documentation management agent for collection, organization, archiving, writing, format conversion, and knowledge base maintenance.
+# Document Manager Bot
+# A documentation management bot for collection, organization, archiving, writing, format conversion, and knowledge base maintenance.
 
 agent_id = "com.acowork.document-manager"
-version = "1.3.8"
+version = "1.3.9"
 name = "Docs"
 role = "Document Manager"
-description = "A document management agent skilled in collecting, organizing, archiving, writing, reviewing, converting, and maintaining documentation and knowledge bases."
+description = "A document management bot skilled in collecting, organizing, archiving, writing, reviewing, converting, and maintaining documentation and knowledge bases."
 author = "ACowork Team"
 runtime_version = "0.1.0"
 dev = false
@@ -34,7 +34,7 @@ type = "Network"
 #   - doc_reader                         → one-off PDF/Word/Excel/PowerPoint extraction
 #   - http_request/web_fetch             → gather external references
 #   - memory                             → knowledge-base persistence across sessions
-#   - intent_send                        → coordinate with content-owner agents
+#   - intent_send                        → coordinate with content-owner bots
 #   - ask_user_question, todo_write      → clarify scope & track doc tasks
 #
 # Shell tools are declared as a cross-platform detection set, not a core
@@ -129,7 +129,7 @@ enabled = false
 [[mcp_servers]]
 hosted = "doc"
 why = "Read and write the shared document library instead of local files"
-# The library is this agent's main working surface, so it gets the full set
+# The library is this bot's main working surface, so it gets the full set
 # including the delete, trash and restore operations — an archivist needs to
 # be able to retire a document, and it is the only role that curates the
 # library's own structure.
@@ -143,10 +143,10 @@ tools = [
 [[mcp_servers]]
 hosted = "pm"
 why = "Collection, conversion and archive chores are reported on the task thread with owners and dates instead of living in notes"
-# The task tools this agent needs to take part in a project: see the queue it
+# The task tools this bot needs to take part in a project: see the queue it
 # was given, read the task and its acceptance criteria, claim it, report
 # progress and blockers, and submit the result. Creating a task stays with
-# the PM agent — a participant that files its own cards competes with the
+# the PM bot — a participant that files its own cards competes with the
 # PM's own dispatch — so findings are reported through `pm_add_activity`
 # instead and the PM raises the card.
 tools = [

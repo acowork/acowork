@@ -103,6 +103,21 @@ fn mcp_transport_to_def(t: i32) -> McpTransportDef {
     }
 }
 
+/// ADR-134: adapt a Gateway-published MCP catalog URL to the Runtime's path to
+/// the Gateway.
+///
+/// When `gateway_http_base` is set (the Node injected `--gateway-http-base`
+/// because this Runtime reaches the Gateway through the relay tunnel), the
+/// URL's scheme + authority are rewritten to that local bridge origin while
+/// the path and query are preserved. When `None` (direct / standalone), the
+/// URL is returned byte-for-byte.
+pub(crate) fn rewrite_catalog_url(url: &str, gateway_http_base: Option<&str>) -> String {
+    match gateway_http_base {
+        Some(base) => crate::model::config::rewrite_http_origin(url, base),
+        None => url.to_string(),
+    }
+}
+
 /// Error type for Runtime MQTT client operations.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeMqttClientError {
@@ -456,6 +471,13 @@ pub struct MqttConnectConfig<'a> {
     /// Used to build the standalone `http://127.0.0.1:{port}`
     /// fallback endpoint on (re)connect when no node base is set.
     pub http_port: Option<u16>,
+    /// ADR-134: local loopback bridge base (`--gateway-http-base`) when this
+    /// Runtime reaches the Gateway through the relay tunnel. When set, HTTP
+    /// URLs in the Gateway-published MCP catalog (`acowork/global/mcps`) are
+    /// rewritten to this origin before persistence so pm/doc/memory MCP
+    /// traffic rides the bridge too; `None` (direct/standalone) keeps the
+    /// catalog URLs verbatim.
+    pub gateway_http_base: Option<&'a str>,
 }
 
 /// Event payload for `publish_tool_approval_needed`.
@@ -545,6 +567,10 @@ struct BootstrapData {
     /// Prefix used to route incoming `control/#` publishes to
     /// `control_tx` (ends with `/`, **no** `#`).
     control_filter_prefix: String,
+    /// This Runtime's own provider snapshot (`acowork/agents/{instance_id}/providers`,
+    /// Retained): 公共 ∪ the agent owner's private provider rows/keys. Only
+    /// this instance's topic is read; every other instance's is ignored.
+    providers_topic: String,
     /// ADR-055 §6.7 (Phase 4): the node's LSP relay topic
     /// (`acowork/nodes/{node_id}/lsps`). `None` when the Runtime runs
     /// without `--node-id` (standalone / Gateway-spawned).
@@ -631,11 +657,22 @@ struct RuntimeHandler {
     /// reconnect). A fact consumers can wait on, not a gate the
     /// constructor imposes.
     bootstrap_tx: tokio::sync::watch::Sender<u64>,
+    /// ADR-134: local Gateway HTTP bridge base; rewrites Gateway-published
+    /// MCP catalog origins when set (`None` keeps them verbatim).
+    gateway_http_base: Option<String>,
 }
 
 #[async_trait::async_trait]
 impl MqttClientHandler for RuntimeHandler {
     async fn on_publish(&self, topic: &str, payload: &[u8]) {
+        // This instance's own provider snapshot (公共 ∪ owner's private
+        // providers). Only our own topic is read — another instance's is
+        // somebody else's key material and is dropped on the floor.
+        if topic == self.bootstrap_data.providers_topic {
+            let mut cache_write = self.available_cache.write().await;
+            cache_write.update_agent_providers(payload);
+            return;
+        }
         if topic.starts_with("acowork/global/") {
             let mut cache_write = self.available_cache.write().await;
             cache_write.update_from_mqtt(topic, payload);
@@ -702,7 +739,14 @@ impl MqttClientHandler for RuntimeHandler {
                         url: if s.url.is_empty() {
                             None
                         } else {
-                            Some(s.url.clone())
+                            // ADR-134: when the Runtime reaches the Gateway
+                            // through the tunnel bridge, rewrite the catalog
+                            // origin so pm/doc/memory MCP ride the bridge too.
+                            // Direct topologies keep the URL byte-for-byte.
+                            Some(rewrite_catalog_url(
+                                &s.url,
+                                self.gateway_http_base.as_deref(),
+                            ))
                         },
                         command: s.command.clone(),
                         args: s.args.clone(),
@@ -851,32 +895,27 @@ impl MqttClientHandler for RuntimeHandler {
                 }
             } else if topic == "acowork/global/embedding_models" {
                 // ADR-033 MQTT replacement for the removed gRPC
-                // SidecarEndpointUpdate: forward the active embedding
-                // endpoint/model/dim to SessionManager so every session
-                // rebuilds its embedding provider in-place. This covers
-                // both the boot-time race (the Runtime starts before the
-                // embed sidecar is ready) and hot model switches.
+                // SidecarEndpointUpdate: forward the embedding backend in
+                // force to SessionManager so every session rebuilds its
+                // embedding provider in-place. The Gateway already chose
+                // between the local sidecar and a cloud provider — this
+                // reads the winner, it does not pick one.
                 let update = {
                     let models = cache_write.embedding_models.as_ref();
                     match models {
-                        Some(m) if !m.endpoint.is_empty() && !m.active_model_id.is_empty() => {
-                            Some(EmbeddingUpdate {
-                                endpoint: m.endpoint.clone(),
-                                model_id: m.active_model_id.clone(),
-                                dimension: m.active_dimension as usize,
-                                provider_id: if m.active_provider_id.is_empty() {
-                                    None
-                                } else {
-                                    Some(m.active_provider_id.clone())
-                                },
-                                api_key: if m.active_api_key.is_empty() {
-                                    None
-                                } else {
-                                    Some(m.active_api_key.clone())
-                                },
-                            })
-                        }
-                        _ => None,
+                        Some(m) => m
+                            .effective
+                            .as_ref()
+                            .filter(|e| !e.base_url.is_empty())
+                            .map(|e| EmbeddingUpdate {
+                                endpoint: e.base_url.clone(),
+                                model_id: e.model_id.clone(),
+                                dimension: e.dimension as usize,
+                                provider_id: (!e.provider_id.is_empty())
+                                    .then(|| e.provider_id.clone()),
+                                api_key: (!e.api_key.is_empty()).then(|| e.api_key.clone()),
+                            }),
+                        None => None,
                     }
                 };
                 drop(cache_write);
@@ -1016,6 +1055,7 @@ impl RuntimeMqttClient {
             config_topic: format!("acowork/agents/{}/config", instance_id),
             control_filter: format!("acowork/agents/{}/sessions/control/#", instance_id),
             control_filter_prefix: format!("acowork/agents/{}/sessions/control/", instance_id),
+            providers_topic: format!("acowork/agents/{}/providers", instance_id),
             node_lsps_topic: cfg.node_id.map(acowork_core::node::node_lsps_topic),
             node_info_topic: cfg.node_id.map(acowork_core::node::node_info_topic),
             current_lifecycle: std::sync::atomic::AtomicU8::new(0),
@@ -1089,6 +1129,7 @@ impl RuntimeMqttClient {
             node_proxy_update_tx: cfg.node_proxy_update_tx.clone(),
             last_node_proxy_base: std::sync::Arc::new(std::sync::Mutex::new(None)),
             bootstrap_tx,
+            gateway_http_base: cfg.gateway_http_base.map(str::to_string),
             // The lifecycle stamp (current_lifecycle / lifecycle_detail)
             // is not cloned into the handler struct — it lives on
             // `bootstrap_data` (an `Arc<BootstrapData>` clone is held by
@@ -1294,6 +1335,14 @@ impl RuntimeMqttClient {
             .subscribe("acowork/global/#", QoS::AtLeastOnce)
             .await
             .map_err(|e| RuntimeMqttClientError::Subscribe(format!("global: {}", e)))?;
+
+        // Step 4b: SUBSCRIBE this instance's own provider snapshot. The
+        // Gateway publishes 公共 ∪ this agent owner's private providers here;
+        // absent (no private providers) the 公共 snapshot is the whole set.
+        client
+            .subscribe(&data.providers_topic, QoS::AtLeastOnce)
+            .await
+            .map_err(|e| RuntimeMqttClientError::Subscribe(format!("providers: {}", e)))?;
 
         // Step 5: SUBSCRIBE agents/{id}/sessions/control/#.
         client
@@ -2595,6 +2644,33 @@ mod tests {
     use rumqttc::Event;
     use std::time::Duration;
 
+    #[test]
+    fn catalog_urls_keep_the_gateway_origin_without_a_bridge() {
+        let source = "http://192.168.1.5:19876/api/pm/mcp";
+        assert_eq!(rewrite_catalog_url(source, None), source);
+        assert_eq!(rewrite_catalog_url("", None), "");
+    }
+
+    #[test]
+    fn catalog_urls_follow_the_tunnel_http_bridge_when_injected() {
+        assert_eq!(
+            rewrite_catalog_url(
+                "http://192.168.1.5:19876/api/pm/mcp",
+                Some("http://127.0.0.1:61234/")
+            ),
+            "http://127.0.0.1:61234/api/pm/mcp"
+        );
+        assert_eq!(
+            rewrite_catalog_url(
+                "http://gw.example:19876/api/memory/mcp?x=1",
+                Some("http://127.0.0.1:61234")
+            ),
+            "http://127.0.0.1:61234/api/memory/mcp?x=1"
+        );
+        // stdio entries (empty URL) stay empty; the caller maps that to None.
+        assert_eq!(rewrite_catalog_url("", Some("http://127.0.0.1:61234")), "");
+    }
+
     /// Regression: constructing a session must not wait for the broker.
     ///
     /// A Runtime is spawned by its Node, which can happen before the
@@ -2638,6 +2714,7 @@ mod tests {
             password: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
         };
 
         let client = tokio::time::timeout(Duration::from_secs(3), RuntimeMqttClient::spawn(cfg))
@@ -2929,6 +3006,7 @@ mod tests {
             password: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
         })
         .await
         .expect("Runtime MQTT session should be constructed");
@@ -3032,6 +3110,7 @@ mod tests {
             password: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
         })
         .await
         .expect("Runtime MQTT session should be constructed");
@@ -3149,6 +3228,7 @@ mod tests {
             password: None,
             http_advertise_endpoint: None,
             http_port: None,
+            gateway_http_base: None,
         })
         .await
         .expect("Runtime MQTT session should be constructed");

@@ -31,14 +31,24 @@ impl DaemonAgentLifecycle {
     }
 
     fn manager(&self, ctx: &LaunchContext) -> ProcessManager {
+        let endpoints = &ctx.runtime_endpoints;
         ProcessManager::new(
             self.config.log_file_size_mb,
             self.config.log_file_count,
-            Some(self.config.gateway_mqtt_port),
-            self.config.gateway_host.clone(),
+            // ADR-134: the tunnel bridge endpoints override the Gateway
+            // address for spawned Runtimes only — node configuration keeps
+            // the real Gateway endpoint (identity bucket, control plane).
+            endpoints
+                .mqtt_port
+                .or(Some(self.config.gateway_mqtt_port)),
+            endpoints
+                .mqtt_host
+                .clone()
+                .unwrap_or_else(|| self.config.gateway_host.clone()),
             ctx.node_id.clone(),
             ctx.http_advertise_endpoint.clone(),
             ctx.node_token.clone(),
+            endpoints.gateway_http_base.clone(),
         )
     }
 

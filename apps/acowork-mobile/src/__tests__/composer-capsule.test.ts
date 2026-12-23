@@ -99,4 +99,32 @@ describe('composer capsule', () => {
     expect(secondary).toContain('#78788033')
     expect(secondary).not.toContain('1px solid')
   })
+
+  it('dims the ink circle when it is disabled — never repaints it grey', () => {
+    // Desktop parity: `composerSendButton` keeps `bg-text text-bg` and only the
+    // toolbar's `disabled:opacity-50` changes. The grey fill mobile used to
+    // paint here was a third tone the composer has no place for, and it made
+    // the button read as inert in light mode and as a bright blob in dark.
+    const disabled = rule('.composer-send:disabled')
+    expect(disabled).toContain('opacity: 0.5')
+    expect(disabled).not.toMatch(/background|(^|;)\s*color/)
+  })
+
+  it('leaves send enabled while the composer is empty', () => {
+    // `composerButtonState`: an empty click is a silent no-op, so the draft
+    // length must not be one of the button's gates on any chat surface — that
+    // is what kept the circle grey (and now dimmed) in the common case.
+    for (const screen of [
+      'GroupChatScreen',
+      'AgentChatScreen',
+      'UserChatScreen',
+      'ChatDetailScreen',
+    ]) {
+      const src = readFileSync(resolve(__dirname, '..', 'screens', 'chat', `${screen}.tsx`), 'utf8')
+      const at = src.indexOf('className="composer-send"')
+      expect(at, `${screen} renders the send circle`).toBeGreaterThan(-1)
+      const block = src.slice(at, at + 400)
+      expect(block, `${screen} gates send on the draft`).not.toMatch(/draft\.trim\(\)|!canSend/)
+    }
+  })
 })

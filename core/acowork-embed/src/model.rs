@@ -14,8 +14,9 @@
 //! requests while inference runs on dedicated blocking threads.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
 use tokenizers::Tokenizer;
@@ -76,6 +77,22 @@ pub struct EmbeddingModel {
 }
 
 impl EmbeddingModel {
+    /// The process-wide ONNX Runtime environment.
+    ///
+    /// ONNX Runtime permits exactly one environment per process: a second
+    /// `ort::init().build()` fails with "only one environment is allowed per
+    /// process". Building it inside the load path therefore made every load
+    /// after the first impossible without restarting the sidecar — which is
+    /// what "switch to another local model" hit. Built once here and shared
+    /// by every load (and by the retry loop, which used to fail the same way
+    /// on its own second attempt).
+    pub fn ort_env() -> Result<&'static Environment, ModelError> {
+        static ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
+        ENV.get_or_init(|| ort::init().build().map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(|e| ModelError::Session(format!("Failed to build ort Environment: {e}")))
+    }
+
     /// Load an ONNX model from disk.
     ///
     /// # Arguments
@@ -118,23 +135,15 @@ impl EmbeddingModel {
         const ONNX_LOAD_MAX_RETRIES: u32 = 3;
         const ONNX_LOAD_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
+        let env = Self::ort_env()?;
         let mut last_err = None;
         for attempt in 1..=ONNX_LOAD_MAX_RETRIES {
             tracing::info!(
                 attempt,
                 path = %onnx_path.display(),
-                "Creating ONNX environment..."
-            );
-            let env = ort::init().build().map_err(|e| {
-                ModelError::Session(format!("Failed to build ort Environment: {e}"))
-            })?;
-
-            tracing::info!(
-                attempt,
-                path = %onnx_path.display(),
                 "Creating ONNX session builder..."
             );
-            let mut builder = Session::builder(&env).map_err(|e| {
+            let mut builder = Session::builder(env).map_err(|e| {
                 ModelError::Session(format!("Failed to create session builder: {e}"))
             })?;
 

@@ -16,6 +16,10 @@ const STORAGE_KEY = "i18nextLng";
 
 const SUPPORTED_LANGS = ["en", "zh-CN", "zh-TW", "ja", "ko"];
 
+/** The signed-in account's language, or `null` while nobody is. See
+ *  `adoptAccountLanguage`. */
+let accountLanguage: string | null = null;
+
 const resources = {
     en: { translation: en },
     "zh-CN": { translation: zhCN },
@@ -120,8 +124,13 @@ export function applyDocumentLanguage(lng: string): void {
     root.setAttribute("lang", lng);
 }
 
-// Detect initial language: localStorage > navigator > fallback
+// Detect initial language: account > localStorage > navigator > fallback
 function detectLanguage(): string {
+    // The signed-in account's own language is the authority — it is the copy
+    // that survives a new origin, and the profile row the user reads shows this
+    // same value. The stored preference covers the login screen, which is all
+    // an anonymous window can ever be.
+    if (accountLanguage) return accountLanguage;
     const stored = readPref(STORAGE_KEY);
     if (stored && SUPPORTED_LANGS.includes(stored)) return stored;
     const navLang = navigator.language;
@@ -171,5 +180,30 @@ onScopeChange(() => {
     const next = detectLanguage();
     if (next !== i18n.language) void i18n.changeLanguage(next);
 });
+
+/**
+ * Adopt the signed-in account's language.
+ *
+ * The language dropdown writes two copies of one preference: the account record
+ * and `i18nextLng:<user_id>` in this origin's localStorage. Only the first
+ * survives a new origin — a reinstalled shell, or the release build's
+ * `tauri.localhost` after a dev session on `localhost:5173` — so a machine that
+ * kept only the second came up in `navigator.language` while the profile row
+ * still said English.
+ *
+ * Called at session bootstrap (`authStore.app`), once per sign-in, never from a
+ * profile fetch: re-applying a server copy on every mount is what used to flip
+ * the interface back mid-session when the record lagged behind the dropdown.
+ *
+ * `null` (signed out) drops the account's claim and re-detects, so the login
+ * screen falls back to what this machine last showed.
+ */
+export function adoptAccountLanguage(lang: string | null | undefined): void {
+    const next = lang && SUPPORTED_LANGS.includes(lang) ? lang : null;
+    if (next === accountLanguage) return;
+    accountLanguage = next;
+    const detected = detectLanguage();
+    if (detected !== i18n.language) void i18n.changeLanguage(detected);
+}
 
 export default i18n;

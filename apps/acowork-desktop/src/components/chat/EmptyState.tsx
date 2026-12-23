@@ -1,4 +1,5 @@
 import brandMarkGray from "../../../../../assets/brand-mark-gray.svg";
+import { useTranslation } from "../../i18n/useTranslation";
 
 /**
  * EmptyState — placeholder shown inside the chat surface when the current
@@ -24,6 +25,7 @@ import brandMarkGray from "../../../../../assets/brand-mark-gray.svg";
  * modes.
  */
 export function EmptyState(): React.ReactElement {
+  const { t } = useTranslation();
   return (
     <div
       className="absolute inset-0 flex flex-col items-center justify-center gap-3"
@@ -50,6 +52,29 @@ export function EmptyState(): React.ReactElement {
       <p className="text-10 font-bold uppercase tracking-[0.25em] text-text-tertiary/40 ">
         Talk with your AI colleague
       </p>
+      {/* The two palette shortcuts (`paletteModeForShortcut` in layoutStore
+          owns the keys). One step brighter and larger than the tagline: the
+          tagline is decoration, these are instructions someone has to read. */}
+      <ul className="mt-1 flex flex-col items-center gap-1 text-xs text-text-tertiary/70">
+        <ShortcutHint letter="F" text={t("chatView.shortcutSearchHint")} />
+        <ShortcutHint letter="N" text={t("chatView.shortcutCreateHint")} />
+      </ul>
     </div>
+  );
+}
+
+/** One `Alt+X` hint row — keycaps drawn like the debug banner's `<kbd>`. */
+function ShortcutHint({ letter, text }: { letter: string; text: string }): React.ReactElement {
+  return (
+    <li className="flex items-center gap-1">
+      <kbd className="rounded bg-black/10 px-1 py-px font-mono text-11 font-semibold leading-none dark:bg-white/15">
+        Alt
+      </kbd>
+      <span aria-hidden="true">+</span>
+      <kbd className="rounded bg-black/10 px-1 py-px font-mono text-11 font-semibold leading-none dark:bg-white/15">
+        {letter}
+      </kbd>
+      <span className="ml-1">{text}</span>
+    </li>
   );
 }

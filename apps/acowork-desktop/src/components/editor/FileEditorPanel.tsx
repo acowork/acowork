@@ -2085,7 +2085,22 @@ export function FileEditorPanel({ width, rightGutter = 0 }: { width: number; rig
                 panel-border` is the panel's silhouette, and the tab bar's
                 own `border-b` is the divider between the tab strip and the
                 Monaco surface below. */}
-            <div className="relative flex flex-1 flex-col overflow-hidden">
+            <div
+                className="relative flex flex-1 flex-col overflow-hidden"
+                // Preview mode: a right-click anywhere in the rendered file
+                // opens the same menu as the tab's own right-click. Viewers
+                // that own a richer menu (image point/region, PDF framing)
+                // stopPropagation, so theirs still wins.
+                // ponytail: a hosted preview (WorkspaceHtmlPreview / visual
+                // app) runs in its own webview — its right-clicks never reach
+                // this DOM handler. Upgrade path: a native menu in the webview
+                // host if that surface ever needs it.
+                onContextMenu={
+                    activeFile?.mode === "preview"
+                        ? (e) => handleTabContextMenu(e, activeFile)
+                        : undefined
+                }
+            >
                 {/* ADR-130 §7.3: every open shell tab keeps its terminal
                     mounted, only the focused one visible. Unmounting on tab
                     switch would throw away the scrollback — and the alt-screen

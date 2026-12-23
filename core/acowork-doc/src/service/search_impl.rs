@@ -9,7 +9,7 @@ use tokio::fs;
 use crate::error::Result;
 use crate::service::grep::{grep, GrepQuery};
 use crate::service::search::{SearchMode, SearchQuery, SearchService};
-use crate::service::vector_index::VectorIndex;
+use crate::service::vector_index::{scope_tags, VectorIndex};
 use crate::store::library::LibraryStore;
 use crate::types::{DocMeta, LibraryIndex, SearchHit, ROOT_DIR_ID};
 
@@ -457,13 +457,11 @@ impl LibrarySearchService {
             return self.search_keyword_as_content(query).await;
         };
         // Read-only: indexing is background-only. Empty corpus → content.
-        if vectors.chunk_count(query.library_id.as_deref()) == 0 {
+        let tags = scope_tags(&self.store, query.library_id.as_deref()).await?;
+        if vectors.chunk_count(&tags) == 0 {
             return self.search_keyword_as_content(query).await;
         }
-        let ranked = match vectors
-            .search(keyword, query.library_id.as_deref(), query.limit)
-            .await
-        {
+        let ranked = match vectors.search(keyword, &tags, query.limit).await {
             Ok(r) if !r.is_empty() => r,
             Ok(_) => return self.search_keyword_as_content(query).await,
             Err(e) => {
@@ -884,7 +882,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(vectors.chunk_count(Some(&lib.dir_id)), 0);
+        assert_eq!(vectors.chunk_count(std::slice::from_ref(&lib.dir_id)), 0);
 
         let q = SearchQuery {
             keyword: "unique-vector-degrade-token".into(),
@@ -898,8 +896,8 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].match_kind.as_deref(), Some("content"));
         // Search must not have triggered catch-up / indexing.
-        assert_eq!(vectors.chunk_count(Some(&lib.dir_id)), 0);
-        assert_eq!(vectors.chunk_count(None), 0);
+        assert_eq!(vectors.chunk_count(std::slice::from_ref(&lib.dir_id)), 0);
+        assert_eq!(vectors.chunk_count(&[]), 0);
     }
 
     #[tokio::test]
@@ -924,7 +922,7 @@ mod tests {
                 &[vec![1.0f32, 0.0, 0.0]],
             )
             .unwrap();
-        assert!(vectors.chunk_count(Some("lib-seed")) > 0);
+        assert!(vectors.chunk_count(&["lib-seed".to_string()]) > 0);
 
         let docs = Arc::new(LibraryDocumentService::new(store.clone()));
         let dirs = Arc::new(LibraryDirectoryService::new(store.clone()));
@@ -951,7 +949,7 @@ mod tests {
         .await
         .unwrap();
 
-        let before = vectors.chunk_count(None);
+        let before = vectors.chunk_count(&[]);
         let q = SearchQuery {
             keyword: "degrade-when-embed-down".into(),
             limit: 10,
@@ -964,7 +962,7 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].match_kind.as_deref(), Some("content"));
         assert_eq!(
-            vectors.chunk_count(None),
+            vectors.chunk_count(&[]),
             before,
             "search must not mutate the vector index"
         );

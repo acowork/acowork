@@ -234,6 +234,24 @@ pub struct McpServerDecl {
     /// "required", and a missing secret is named on the card.
     #[serde(default)]
     pub required: bool,
+    /// Activate this server for the agent as soon as it exists in the
+    /// agent's catalog, instead of waiting for the user to tick the
+    /// recommendation card.
+    ///
+    /// Legal on the `hosted` form only: the Gateway-hosted servers are the
+    /// platform's own (and the hosted app MCPs published by the app
+    /// registry, ADR-116), so the platform knows exactly what is being
+    /// switched on. A preset or inline remote server carries third-party
+    /// executables or endpoints — those stay behind the user's activation
+    /// choice (ADR-090 D5 is untouched for them).
+    ///
+    /// The activation is one-shot and reversible: the Runtime records it
+    /// in `agent_mcp.json`'s `auto_activated` list, so a user who later
+    /// unticks the server is never silently re-enabled by a catalog push.
+    /// While the owning app is not installed the server is absent from the
+    /// catalog and the row simply remains a recommendation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_activate: bool,
     /// Author's reason, shown verbatim in the Tools panel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
@@ -280,6 +298,13 @@ impl McpServerDecl {
                         "mcp_servers `{label}`: `preset` cannot be combined with `hosted` / inline fields"
                     ));
                 }
+                if self.auto_activate {
+                    return Err(format!(
+                        "mcp_servers `{label}`: `auto_activate` is only legal on the `hosted` form \
+                         — a preset ships third-party executables and must stay behind the user's \
+                         activation choice"
+                    ));
+                }
             }
             McpSourceKind::Hosted => {
                 if self.url.is_some() || self.transport.is_some() {
@@ -292,6 +317,12 @@ impl McpServerDecl {
                 if self.preset.is_some() || self.hosted.is_some() {
                     return Err(format!(
                         "mcp_servers `{label}`: inline form cannot be combined with `preset` / `hosted`"
+                    ));
+                }
+                if self.auto_activate {
+                    return Err(format!(
+                        "mcp_servers `{label}`: `auto_activate` is only legal on the `hosted` form \
+                         — an inline remote endpoint must stay behind the user's activation choice"
                     ));
                 }
                 match self.transport {
@@ -441,6 +472,15 @@ pub struct ManifestDraft {
     pub author: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    /// Packaged avatar image path inside the `.bot` (`"assets/avatar.png"`).
+    /// Mutually exclusive with `builtin_avatar` on the read side — see
+    /// [`AgentManifest::avatar`]'s precedence note.
+    #[serde(default)]
+    pub avatar: Option<String>,
+    /// Bundled builtin icon id (`"icon-05"`), used at first install when the
+    /// package ships no `avatar` image.
+    #[serde(default)]
+    pub builtin_avatar: Option<String>,
     /// Search/attribute tags (ADR-104).
     #[serde(default)]
     pub labels: Vec<String>,
@@ -541,8 +581,18 @@ impl ManifestDraft {
             version,
             name,
             role: self.role.clone().filter(|s| !s.trim().is_empty()),
-            avatar: None,
-            builtin_avatar: None,
+            avatar: self
+                .avatar
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            builtin_avatar: self
+                .builtin_avatar
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             description,
             author,
             runtime_version: DEFAULT_DRAFT_RUNTIME_VERSION.to_string(),
@@ -1494,6 +1544,27 @@ mod tests {
         assert_eq!(m.config, ManifestConfigDefaults::default());
         assert!(m.tools.is_empty());
         assert!(m.capabilities.is_empty());
+    }
+
+    #[test]
+    fn draft_build_carries_the_avatar_fields() {
+        let mut d = draft();
+        // Blank is "not declared", not an empty path in the manifest.
+        d.builtin_avatar = Some("  ".to_string());
+        let m = d.build(&[]).expect("blank avatar builds");
+        assert!(m.builtin_avatar.is_none());
+        assert!(m.avatar.is_none());
+
+        let mut d = draft();
+        d.builtin_avatar = Some("icon-07".to_string());
+        assert_eq!(d.build(&[]).unwrap().builtin_avatar.as_deref(), Some("icon-07"));
+
+        let mut d = draft();
+        d.avatar = Some("assets/avatar.png".to_string());
+        assert_eq!(
+            d.build(&[]).unwrap().avatar.as_deref(),
+            Some("assets/avatar.png")
+        );
     }
 
     #[test]

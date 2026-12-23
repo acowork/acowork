@@ -16,11 +16,14 @@ import type { ChatMessageRow } from '../lib/types'
 import type { ChatAttachment } from '../lib/chatAttachment'
 import {
   attachmentKind,
+  attachmentObjectUrl,
   humanSize,
   isTextual,
   resetAttachmentObjectUrls,
+  chatSessionSource,
 } from '../lib/chatAttachment'
 import { ChatAttachmentCapsule } from '../components/ChatAttachmentCapsule'
+import { MessageAttachments } from '../components/MessageAttachments'
 import { AttachmentViewer } from '../components/AttachmentViewer'
 import { RowView, type RowProps } from '../screens/chat/AgentChatScreen'
 
@@ -98,6 +101,16 @@ describe('chat row wiring', () => {
   let root: Root
 
   beforeEach(() => {
+    resetAttachmentObjectUrls()
+    // A row now paints a thumbnail tile for an image, and a tile needs bytes:
+    // without these two stubs the image branch is the failure branch, which is
+    // not what these cases are about.
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: () => 'blob:test-url',
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: () => {} })
+    vi.mocked(api.fetchChatAttachmentBlob).mockResolvedValue(new Blob(['png']))
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -192,7 +205,7 @@ describe('attachment viewer', () => {
 
   it('renders nothing when closed', () => {
     act(() => {
-      root.render(<AttachmentViewer chatSessionId="cs-1" attachment={null} onClose={() => {}} />)
+      root.render(<AttachmentViewer source={chatSessionSource('cs-1')} attachment={null} onClose={() => {}} />)
     })
     expect(container.innerHTML).toBe('')
   })
@@ -202,7 +215,7 @@ describe('attachment viewer', () => {
     let closed = 0
     await act(async () => {
       root.render(
-        <AttachmentViewer chatSessionId="cs-1" attachment={PNG} onClose={() => (closed += 1)} />,
+        <AttachmentViewer source={chatSessionSource('cs-1')} attachment={PNG} onClose={() => (closed += 1)} />,
       )
     })
 
@@ -220,7 +233,7 @@ describe('attachment viewer', () => {
     const { GatewayError } = await import('../lib/api')
     vi.mocked(api.fetchChatAttachmentBlob).mockRejectedValue(new GatewayError(404, 'gone'))
     await act(async () => {
-      root.render(<AttachmentViewer chatSessionId="cs-1" attachment={PNG} onClose={() => {}} />)
+      root.render(<AttachmentViewer source={chatSessionSource('cs-1')} attachment={PNG} onClose={() => {}} />)
     })
     expect(container.querySelector('.attachment-lightbox-img')).toBeNull()
     expect(container.textContent).toContain('图片已不可用')
@@ -234,7 +247,7 @@ describe('attachment viewer', () => {
       text: async () => 'line one\nline two',
     } as unknown as Blob)
     await act(async () => {
-      root.render(<AttachmentViewer chatSessionId="cs-1" attachment={LOG} onClose={() => {}} />)
+      root.render(<AttachmentViewer source={chatSessionSource('cs-1')} attachment={LOG} onClose={() => {}} />)
     })
     // One extra microtask turn: the sheet starts in `loading` and settles on
     // the promise chain of the fetch, which act() alone does not drain.
@@ -249,11 +262,162 @@ describe('attachment viewer', () => {
 
   it('tells the truth about a type this build cannot paint', async () => {
     await act(async () => {
-      root.render(<AttachmentViewer chatSessionId="cs-1" attachment={PDF} onClose={() => {}} />)
+      root.render(<AttachmentViewer source={chatSessionSource('cs-1')} attachment={PDF} onClose={() => {}} />)
     })
     expect(container.querySelector('.attachment-text')).toBeNull()
     expect(container.textContent).toContain('无法在应用内预览')
     // A binary never triggers a download of bytes it cannot show.
     expect(api.fetchChatAttachmentBlob).not.toHaveBeenCalled()
+  })
+})
+describe('the attachment row above a bubble', () => {
+  let container: HTMLDivElement
+  let root: Root
+  const PNG = { id: 'att-1', filename: 'shot.png', mime: 'image/png', size: 4 * 1024 * 1024 }
+  const LOG = { id: 'att-2', filename: 'run.log', mime: 'text/plain', size: 900 }
+
+  beforeEach(() => {
+    resetAttachmentObjectUrls()
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: () => 'blob:test-url',
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: () => {} })
+    vi.mocked(api.fetchChatAttachmentBlob).mockResolvedValue(new Blob(['png']))
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    container.remove()
+    vi.clearAllMocks()
+  })
+
+  it('paints nothing for a turn with no files', () => {
+    act(() => {
+      root.render(
+        <MessageAttachments attachments={[]} source={chatSessionSource('cs-1')} onOpen={() => {}} side="own" />,
+      )
+    })
+    expect(container.innerHTML).toBe('')
+  })
+
+  it('paints an image as a thumbnail tile, fetched at thumbnail size', async () => {
+    act(() => {
+      root.render(
+        <MessageAttachments
+          attachments={[PNG]}
+          source={chatSessionSource('cs-1')}
+          onOpen={() => {}}
+          side="own"
+        />,
+      )
+    })
+    // While the bytes are still coming, the capsule describes the file; the
+    // tile replaces it once there is something to draw.
+    expect(container.querySelector('.chat-attachment-tappable')).not.toBeNull()
+    await act(async () => {})
+    // The tile is the row's own shape, and the request is the sidecar — a
+    // thread of screenshots must not download every original to draw 56px.
+    expect(container.querySelector('.attachment-thumb')).not.toBeNull()
+    expect(container.querySelector('img.attachment-thumb-img')?.getAttribute('src')).toBe(
+      'blob:test-url',
+    )
+    expect(api.fetchChatAttachmentBlob).toHaveBeenCalledWith('cs-1', 'att-1', { thumb: true })
+  })
+
+  it('keeps a name+size capsule for a non-image, and aligns the row to the turn', () => {
+    act(() => {
+      root.render(
+        <MessageAttachments
+          attachments={[LOG]}
+          source={chatSessionSource('cs-1')}
+          onOpen={() => {}}
+          side="peer"
+        />,
+      )
+    })
+    expect(container.querySelector('.msg-attachments-peer')).not.toBeNull()
+    expect(container.querySelector('.chat-attachment-tappable')).not.toBeNull()
+    expect(container.querySelector('.attachment-thumb')).toBeNull()
+    expect(container.textContent).toContain('run.log')
+  })
+})
+
+describe('attachmentObjectUrl cache', () => {
+  // A thread is scrolled for an hour at a time, so the blob cache is the one
+  // place in the app where "the page will clean it up" is not true: every URL
+  // kept is pixels the WebView cannot free.
+  let created: string[] = []
+  let revoked: string[] = []
+
+  beforeEach(async () => {
+    created = []
+    revoked = []
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: () => {
+        const u = `blob:${created.length}`
+        created.push(u)
+        return u
+      },
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: (u: string) => revoked.push(u),
+    })
+    resetAttachmentObjectUrls()
+    // The reset above revokes the *previous* test's cache through `.then`, so
+    // those revocations would otherwise land in this test's `revoked`.
+    await new Promise((r) => setTimeout(r, 0))
+    revoked = []
+  })
+
+  it('bounds itself and revokes what it drops', async () => {
+    let fetched = 0
+    const source = {
+      scope: 'thread',
+      blob: async () => {
+        fetched += 1
+        return new Blob([String(fetched)])
+      },
+    }
+    for (let i = 0; i < 49; i += 1) await attachmentObjectUrl(source, `a${i}`)
+    expect(created).toHaveLength(49)
+    // One over the bound: the least recently used URL is gone and revoked.
+    expect(revoked).toEqual(['blob:0'])
+
+    // A hit renews the entry instead of re-downloading it…
+    const before = fetched
+    await attachmentObjectUrl(source, 'a48')
+    expect(fetched).toBe(before)
+    // …and that renewal is what keeps it alive while older ones are dropped:
+    // the two new entries take `a1` and `a2` as victims, not `a48`.
+    for (let i = 49; i < 51; i += 1) await attachmentObjectUrl(source, `a${i}`)
+    expect(revoked).toEqual(['blob:0', 'blob:1', 'blob:2'])
+  })
+
+  it('never revokes a URL that is still downloading', async () => {
+    // A thread whose images are all in flight is exactly when the bound is
+    // crossed hardest, and exactly when evicting a pending entry would paint a
+    // broken tile: the caller is still awaiting that very promise.
+    const release: ((blob: Blob) => void)[] = []
+    const source = {
+      scope: 'thread',
+      blob: () => new Promise<Blob>((resolve) => release.push(resolve)),
+    }
+    const pending = Array.from({ length: 49 }, (_, i) => attachmentObjectUrl(source, `a${i}`))
+    await Promise.resolve()
+    expect(revoked).toEqual([])
+
+    release.forEach((resolve, i) => resolve(new Blob([String(i)])))
+    const urls = await Promise.all(pending)
+    await new Promise((r) => setTimeout(r, 0))
+    // One over the bound, so exactly one settled victim goes — and it is the
+    // least recently used, never the entry the caller is about to paint.
+    expect(urls).toHaveLength(49)
+    expect(revoked).toEqual(['blob:0'])
   })
 })

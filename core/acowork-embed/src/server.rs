@@ -541,6 +541,18 @@ pub async fn load_model(
     .into_response()
 }
 
+/// POST /models/unload — drop the loaded model and free its memory.
+///
+/// The process keeps serving `/health`, `/models` and downloads; only the
+/// ONNX session goes. An inference already in flight holds its own `Arc` and
+/// finishes normally — the memory is freed when the last one drops.
+/// Idempotent: unloading an empty sidecar succeeds.
+pub async fn unload_model(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let unloaded = state.model.write().await.take().is_some();
+    tracing::info!(unloaded, "Unloaded embedding model");
+    Json(serde_json::json!({ "unloaded": unloaded }))
+}
+
 /// POST /models/{id}/download — Trigger model download (fire-and-forget).
 ///
 /// Spawns the download in a background task and returns 202 Accepted
@@ -1062,6 +1074,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Management endpoints
         .route("/models", get(list_models_detail))
         .route("/models/reload", post(reload_registry))
+        .route("/models/unload", post(unload_model))
         .route("/models/{id}/load", post(load_model))
         .route("/models/{id}/download", post(download_model))
         .route("/models/{id}/cancel-download", post(cancel_download))

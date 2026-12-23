@@ -9,12 +9,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use acowork_core::app::{
-    APPS_DIR_NAME, AppInstallState, AppManifest, AppRuntime, APP_STATE_FILE, default_package_entry,
+    APP_STATE_FILE, APPS_DIR_NAME, AppInstallState, AppManifest, AppRuntime, default_package_entry,
 };
 use serde::Serialize;
 
-use crate::startup::state::GatewayState;
 use crate::service::lifecycle::process::sibling_binary;
+use crate::startup::state::GatewayState;
 
 /// Runtime state of one supervised app process (generic runtime only).
 #[derive(Debug, Clone)]
@@ -213,10 +213,11 @@ fn is_executable_file(path: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
-            || path.is_file()
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            e.eq_ignore_ascii_case("exe")
+                || e.eq_ignore_ascii_case("bat")
+                || e.eq_ignore_ascii_case("cmd")
+        }) || path.is_file()
     }
 }
 
@@ -267,10 +268,7 @@ mod binary_tests {
             std::fs::set_permissions(&bin_path, perms).unwrap();
         }
         let resolved = resolve_app_binary(&dir, &manifest).unwrap();
-        assert_eq!(
-            std::fs::canonicalize(&bin_path).unwrap(),
-            resolved
-        );
+        assert_eq!(std::fs::canonicalize(&bin_path).unwrap(), resolved);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

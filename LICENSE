@@ -189,3 +189,30 @@
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+   TRADEMARKS
+
+   The license above covers the source code, documentation and the object form
+   of this project. It grants copyright and patent rights only: as Section 6
+   says, it does not grant any right to use the trade names, trademarks,
+   service marks or product names of the copyright owner.
+
+   "ACowork", the ACowork wordmark and the ACowork logo — in every form shipped
+   in this repository (assets/, apps/*/icons/, assets/icon.svg, the installed
+   application icon and the name shown by the builds) — are trademarks of
+   TRANXON. All rights reserved. They are NOT
+   licensed under the Apache License.
+
+   What that means in practice:
+
+   - You may copy, modify and redistribute the code, and pass on the built
+     artifacts the release pipeline produces, without asking anyone.
+   - You may not use the ACowork name, wordmark or logo for your own product,
+     fork, service or app icon, or in any way that suggests TRANXON endorses
+     or is affiliated with it, without written permission from TRANXON.
+   - A fork keeps the copyright and license notices (Section 4) but must carry
+     its own name and logo.
+   - Descriptive references ("a fork of ACowork", "works with ACowork") are
+     fine.
+
+   Ask before using the marks: open an issue in this repository.

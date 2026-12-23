@@ -318,10 +318,20 @@ fn map_one(file: &ProducedFile, roots: &[&(String, PathBuf)]) -> Option<Delivera
         _ => mime_for_path(abs)?.to_string(),
     };
     // Longest-first root list: the first match is the innermost workspace.
+    //
+    // Compare on the wire shape rather than with `Path::strip_prefix`: on Unix
+    // `Path` does not treat `\` as a separator, so a Windows absolute path never
+    // matched its (equally Windows) root there.
+    let abs_wire = to_wire_path(abs);
     let (workspace_id, rel_path) = roots.iter().find_map(|(id, root)| {
-        abs.strip_prefix(root)
-            .ok()
-            .map(|rel| (id.clone(), to_wire_path(rel)))
+        let root_wire = to_wire_path(root);
+        let rest = abs_wire.strip_prefix(&root_wire)?;
+        // A shared prefix that stops mid-component (`/agent` vs `/agent2`) is
+        // not a match: only the root itself or a child under it is.
+        if !rest.is_empty() && !rest.starts_with('/') {
+            return None;
+        }
+        Some((id.clone(), rest.trim_start_matches('/').to_string()))
     })?;
     if rel_path.is_empty() || is_excluded(&workspace_id, &rel_path) {
         return None;

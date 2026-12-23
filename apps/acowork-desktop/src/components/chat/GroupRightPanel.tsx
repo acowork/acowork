@@ -85,8 +85,11 @@ export function GroupRightPanel({ width, onResizeStart }: GroupRightPanelProps) 
       )}
 
       <div className={cn(CAPSULE_PANE_CN, "flex-1 bg-right-panel")}>
+        {/* `@container`: same squeeze as the workspace source strip — the pane
+            floors at `MIN_RIGHT_WIDTH` (200px) but three pills need ~300px.
+            Below 320px the labels drop to icons (title on hover). */}
         {tabs.length > 1 && (
-          <div className="flex shrink-0 justify-center px-1.5 pt-1.5">
+          <div className="flex shrink-0 justify-center px-1.5 pt-1.5 @container">
             <CapsuleSegmented
               items={[
                 { id: "setup" as const, label: t("rightPanel.setup"), Icon: OutlineSettingsIcon },
@@ -97,9 +100,10 @@ export function GroupRightPanel({ width, onResizeStart }: GroupRightPanelProps) 
                 .filter((item) => tabs.includes(item.id))
                 .map(({ id, label, Icon }) => ({
                   key: id,
+                  title: label,
                   label: (
                     <span className="inline-flex min-w-0 items-center gap-1">
-                      <span className="truncate">{label}</span>
+                      <span className="hidden truncate @min-[320px]:inline-block">{label}</span>
                       {id === "tasks" && tab !== "tasks" && pendingReview > 0 && (
                         <span
                           aria-hidden

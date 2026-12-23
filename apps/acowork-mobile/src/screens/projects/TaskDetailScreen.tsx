@@ -20,6 +20,7 @@ import { usePmStore } from '../../stores/pmStore'
 import { useForegroundRefresh } from '../../lib/foreground'
 import { Banner, ListRow } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
+import { NavBar } from '../../components/NavBar'
 import { renderMarkdown } from '../../lib/markdown'
 import { formatScheduleTime } from '../../lib/time'
 
@@ -73,11 +74,7 @@ export function TaskDetailScreen() {
     return (
       <EdgeSwipe onBack={() => pop()}>
         <div className="screen">
-          <header className="navbar">
-            <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}>{tr('返回')}</button>
-            <span className="navbar-title">{tr('任务')}</span>
-            <span className="navbar-trail" />
-          </header>
+          <NavBar title={tr('任务')} onBack={() => pop()} />
           <div className="empty-state">{tr('任务不存在或已被删除')}</div>
         </div>
       </EdgeSwipe>
@@ -91,11 +88,7 @@ export function TaskDetailScreen() {
   return (
     <EdgeSwipe onBack={() => pop()}>
       <div className="screen">
-        <header className="navbar">
-          <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}>{tr('返回')}</button>
-          <span className="navbar-title">{task.id}</span>
-          <span className="navbar-trail" />
-        </header>
+        <NavBar title={task.title} onBack={() => pop()} />
 
         <div className="scroll">
           <div className="list-section" role="group" aria-label={tr('任务')}>
@@ -132,51 +125,61 @@ export function TaskDetailScreen() {
           {canClaim || canSubmit || canReview ? (
             <div className="list-section" role="group" aria-label={tr('流转')}>
               <div className="list-section-title">{tr('流转')}</div>
-              {canClaim ? (
-                <ListRow
-                  disabled={acting}
-                  label={<span className="row-title tint">{tr('认领此任务')}</span>}
-                  onClick={() => void run(() => claim(task.id))}
-                />
-              ) : null}
-              {canSubmit ? (
-                <>
-                  <ListRow
-                    disabled={acting}
-                    label={<span className="row-title tint">{tr('提交结果')}</span>}
-                    onClick={() => setSubmitOpen((v) => !v)}
-                  />
-                  {submitOpen ? (
-                    <div style={{ padding: 'var(--space-2) var(--space-4)' }}>
-                      <textarea
-                        className="composer-input"
-                        rows={3}
-                        placeholder={tr('结果说明')}
-                        aria-label={tr('结果说明')}
-                        value={submitText}
-                        onChange={(e) => setSubmitText(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="retry-link"
-                        style={{ color: 'var(--color-tint)' }}
-                        disabled={!submitText.trim() || acting}
-                        onClick={() => {
-                          void run(async () => {
-                            const err = await submit(task.id, submitText.trim())
-                            if (!err) {
-                              setSubmitOpen(false)
-                              setSubmitText('')
-                            }
-                            return err
-                          })
-                        }}
-                      >
-                        {tr('提交')}
-                      </button>
-                    </div>
+              {/* The transitions are ACTIONS, so they wear the pill family — a
+                  tinted list row reads as a link to another screen, and this one
+                  changes server state with no navigation. */}
+              {canClaim || canSubmit ? (
+                <div className="task-actions">
+                  {canClaim ? (
+                    <button
+                      type="button"
+                      className="btn btn-solid"
+                      disabled={acting}
+                      onClick={() => void run(() => claim(task.id))}
+                    >
+                      {tr('认领此任务')}
+                    </button>
                   ) : null}
-                </>
+                  {canSubmit ? (
+                    <button
+                      type="button"
+                      className="btn btn-accent"
+                      disabled={acting}
+                      onClick={() => setSubmitOpen((v) => !v)}
+                    >
+                      {tr('提交结果')}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              {canSubmit && submitOpen ? (
+                <div className="task-submit">
+                  <textarea
+                    className="composer-input"
+                    rows={3}
+                    placeholder={tr('结果说明')}
+                    aria-label={tr('结果说明')}
+                    value={submitText}
+                    onChange={(e) => setSubmitText(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-accent task-submit-send"
+                    disabled={!submitText.trim() || acting}
+                    onClick={() => {
+                      void run(async () => {
+                        const err = await submit(task.id, submitText.trim())
+                        if (!err) {
+                          setSubmitOpen(false)
+                          setSubmitText('')
+                        }
+                        return err
+                      })
+                    }}
+                  >
+                    {tr('提交')}
+                  </button>
+                </div>
               ) : null}
               {canReview ? (
                 <div className="review-actions">

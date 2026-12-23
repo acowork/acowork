@@ -736,6 +736,11 @@ pub async fn upgrade_local_agent(
 ///    Gateway's own `alive` (a fresh read), never from a UI snapshot.
 /// 2. **Dispatch the upgrade** with the whole package; the Gateway spools it,
 ///    checks the manifest's `agent_id` against the target and tells the node.
+///    A current Gateway's 202 ack carries an `operation_id` — the node's reply
+///    transitions that operation, so a node-side failure surfaces its error
+///    message immediately instead of hanging until the version-wait timeout.
+///    An older Gateway answers without one; the wait then degrades to the
+///    inventory version check alone.
 /// 3. **Wait for the inventory to report a different version**, then start it
 ///    again when it was running. Upgrading replaces package content and keeps
 ///    `workspace/` — sessions and settings survive, but a stopped instance
@@ -780,7 +785,7 @@ pub(crate) async fn upgrade_instance(
     let bytes_owned = bytes.to_vec();
     let instance_for_op = instance_id.to_string();
     let node_for_op = node_id.clone();
-    submit_with_retry(state, label, move || {
+    let ack = submit_with_retry(state, label, move || {
         let state = state_for_op;
         let bytes = bytes_owned.clone();
         let instance_id = instance_for_op.clone();
@@ -793,18 +798,24 @@ pub(crate) async fn upgrade_instance(
     .await
     .map_err(|e| format!("[{label}] upgrade dispatch failed: {e}"))?;
 
+    let operation_id = ack.as_ref().map(|a| a.operation_id.as_str());
+    let operation_suffix = ack
+        .as_ref()
+        .map(|a| format!(" (operation {})", a.operation_id))
+        .unwrap_or_default();
     let after = {
         let client = state.gateway.read().await;
         client
             .wait_for_agent_version_change(
                 instance_id,
                 &before.version,
+                operation_id,
                 std::time::Duration::from_secs(INSTALL_WAIT_SECS),
             )
             .await
             .map_err(|e| {
                 format!(
-                    "[{label}] upgrade dispatched but instance {instance_id} did not settle: {e}"
+                    "[{label}] upgrade of instance {instance_id}{operation_suffix} did not complete: {e}"
                 )
             })?
     };

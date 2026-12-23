@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use acowork_core::mqtt_proto::{data_envelope, DataEnvelope, NodeEnrollResult};
+use acowork_core::mqtt_proto::{DataEnvelope, NodeEnrollResult, data_envelope};
 use prost::Message as _;
 
 use crate::mqtt::client::{GatewayMqttClient, MqttQoS};
@@ -55,7 +55,10 @@ pub(super) fn decide_enroll(
                 reason: "enrollment token required (mqtt.auth_enabled)".to_string(),
             };
         };
-        let valid_enrollment = enrollment_store.map(|s| s.validate_token(token))
+        // The token is checked *for this node*: one minted by the pairing
+        // flow is bound to the node_id the phone scanned and must not
+        // enroll anything else.
+        let valid_enrollment = enrollment_store.map(|s| s.validate_token_for(token, node_id))
             == Some(TokenValidation::Valid);
         let valid_node_token = node_store
             .map(|s| s.node_token_matches(node_id, token))
@@ -63,9 +66,10 @@ pub(super) fn decide_enroll(
         if valid_enrollment {
             consume_enrollment_token = true;
         } else if !valid_node_token {
-            let reason = match enrollment_store.map(|s| s.validate_token(token)) {
+            let reason = match enrollment_store.map(|s| s.validate_token_for(token, node_id)) {
                 Some(TokenValidation::Expired) => "enrollment token expired",
                 Some(TokenValidation::Consumed) => "enrollment token already used",
+                Some(TokenValidation::WrongNode) => "enrollment token was issued for another node",
                 Some(TokenValidation::Unknown) | None => "unknown enrollment token",
                 Some(TokenValidation::Valid) => unreachable!(),
             };
@@ -295,9 +299,7 @@ pub(super) async fn process_enroll_message(
             // is a product decision, so it runs whenever an enroll was
             // accepted.
             if let Some(owners) = node_owners.as_ref() {
-                let presented = enrollment_token
-                    .as_deref()
-                    .filter(|t| !t.is_empty());
+                let presented = enrollment_token.as_deref().filter(|t| !t.is_empty());
                 let owner = presented
                     .and_then(|token| {
                         enrollment_tokens.as_ref().and_then(|store| {
@@ -400,8 +402,8 @@ pub(super) async fn publish_enroll_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acowork_core::mqtt_proto::{data_envelope, DataEnvelope};
     use crate::mqtt::enrollment::{EnrollmentTokenStore, NodeTokenStore};
+    use acowork_core::mqtt_proto::{DataEnvelope, data_envelope};
 
     fn temp_test_dir(name: &str) -> std::path::PathBuf {
         let dir = crate::test_support::unique_temp_dir(format!("dispatch-{name}"));
@@ -462,9 +464,7 @@ mod tests {
             version: 1,
             payload: Some(data_envelope::Payload::NodeInfo(info)),
         };
-        assert!(
-            parse_enroll_payload(&prost::Message::encode_to_vec(&envelope), "gpu-1").is_err()
-        );
+        assert!(parse_enroll_payload(&prost::Message::encode_to_vec(&envelope), "gpu-1").is_err());
     }
 
     #[test]
@@ -602,6 +602,46 @@ mod tests {
             EnrollDecision::Reject { reason } if reason.contains("expired")
         ));
     }
+
+    /// The pairing flow mints for one node: the token it hands the node
+    /// must enroll that node and be refused for any other.
+    #[test]
+    fn decide_enroll_enforces_the_token_node_binding() {
+        let dir = temp_test_dir("decide-bound");
+        let mut enrollment = EnrollmentTokenStore::load(&dir);
+        let node_store = NodeTokenStore::load(&dir);
+        let bound =
+            enrollment.create_bound_token(std::time::Duration::from_secs(3600), None, "gpu-1");
+
+        let decision = decide_enroll(
+            "gpu-2",
+            Some(&bound),
+            true,
+            Some(&enrollment),
+            Some(&node_store),
+        );
+        assert!(
+            matches!(&decision, EnrollDecision::Reject { reason } if reason.contains("another node")),
+            "a token minted for gpu-1 must not enroll gpu-2, got {decision:?}"
+        );
+
+        let decision = decide_enroll(
+            "gpu-1",
+            Some(&bound),
+            true,
+            Some(&enrollment),
+            Some(&node_store),
+        );
+        assert_eq!(
+            decision,
+            EnrollDecision::Accept {
+                reuse: false,
+                consume_enrollment_token: true,
+            },
+            "the named node still redeems it"
+        );
+    }
+
     #[test]
     fn decide_enroll_reuses_token_for_re_enrolled_node() {
         // ADR-075 D7: no conflict detection — a node_id that already

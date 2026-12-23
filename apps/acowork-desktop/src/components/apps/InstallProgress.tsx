@@ -18,7 +18,17 @@ import {
     type InstallJobDto,
 } from "../../lib/apps-api";
 
-export function InstallProgress({ job }: { job: InstallJobDto }) {
+/**
+ * The fields the bar reads — an app install and a Gateway update both carry
+ * them (`updatesApi.CoreApplyJob`), which is the point: one component, one
+ * meaning of "Downloading 42 %".
+ */
+export type ProgressJob = Pick<
+    InstallJobDto,
+    "phase" | "received_bytes" | "total_bytes" | "error_code" | "error"
+>;
+
+export function InstallProgress({ job }: { job: ProgressJob }) {
     const { t } = useTranslation();
     // A settled job has no progress left to draw. A failed one states its reason —
     // the spinner used to keep turning at 100 % after a package was rejected — and

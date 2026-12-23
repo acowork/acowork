@@ -21,6 +21,8 @@ import {
   desktopVersion,
   fetchUpdates,
   installDesktopUpdate,
+  waitForApplyJob,
+  type CoreApplyJob,
   type DesktopUpdate,
   type UpdatesSnapshot,
 } from "../lib/updatesApi";
@@ -45,6 +47,9 @@ const RETRY_MS = 15 * 1000;
 export interface ApplyState {
   phase: "applying" | "done" | "error";
   error?: string;
+  /** The host apply as the Gateway reported it — what the progress bar draws.
+   *  Absent for a node, which answers in one piece with no progress channel. */
+  job?: CoreApplyJob;
 }
 
 /** `"gateway"` for this host, `"desktop"` for the shell, else the node id. */
@@ -105,11 +110,11 @@ export const useUpdatesStore = create<UpdatesState>((set, get) => ({
     setKey({ phase: "applying" });
     try {
       const gatewayUrl = useSettingsStore.getState().gatewayUrl;
-      const result = nodeId
-        ? await applyNodeUpdate(gatewayUrl, nodeId)
-        : await applyGatewayUpdate(gatewayUrl);
-      if (result.status === "failed" || result.status === "unknown_target") {
-        setKey({ phase: "error", error: result.error ?? result.status });
+      const failure = await runApply(gatewayUrl, nodeId, (job) =>
+        setKey({ phase: "applying", job }),
+      );
+      if (failure) {
+        setKey({ phase: "error", error: failure });
         return;
       }
       // The replaced binaries only take effect on the next process start, and
@@ -152,6 +157,36 @@ export const useUpdatesStore = create<UpdatesState>((set, get) => ({
     }
   },
 }));
+
+/**
+ * Ask for the upgrade and wait for the binaries to land. Returns the failure
+ * text, or `null` when the bundle is on disk.
+ *
+ * The two rows answer differently on purpose: the Gateway host accepts the
+ * work and reports it as a job (`POST /api/updates/apply` → poll), a node
+ * answers in one piece over the control plane. Both are "nothing restarts
+ * here" — the caller restarts.
+ */
+async function runApply(
+  gatewayUrl: string,
+  nodeId: string | undefined,
+  onJob: (job: CoreApplyJob) => void,
+): Promise<string | null> {
+  if (nodeId) {
+    const result = await applyNodeUpdate(gatewayUrl, nodeId);
+    const failed = result.status === "failed" || result.status === "unknown_target";
+    return failed ? (result.error ?? result.status) : null;
+  }
+  const ack = await applyGatewayUpdate(gatewayUrl);
+  if (ack.status === "failed" || ack.status === "unknown_target") {
+    return ack.error ?? ack.status;
+  }
+  // `current` means the Gateway found nothing to install — already done.
+  if (ack.status !== "applying") return null;
+  if (ack.job) onJob(ack.job);
+  const job = await waitForApplyJob(gatewayUrl, onJob);
+  return job.phase === "failed" ? (job.error ?? "failed") : null;
+}
 
 /**
  * Restart the Gateway this Desktop spawned, so the freshly unpacked binaries

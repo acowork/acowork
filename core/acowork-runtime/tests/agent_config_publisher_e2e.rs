@@ -81,7 +81,6 @@ async fn connect_runtime(port: u16, agent_id: &str) -> (RuntimeMqttClient, Strin
         // topic are keyed on the instance id — the package `agent_id` is
         // display/payload only.
         instance_id: &instance_id,
-        agent_name: "Test Agent",
         agent_version: "1.0.0",
         config_json: "{}",
         available_cache: cache,
@@ -95,6 +94,7 @@ async fn connect_runtime(port: u16, agent_id: &str) -> (RuntimeMqttClient, Strin
         node_proxy_update_tx: None,
         http_advertise_endpoint: None,
         http_port: None,
+        gateway_http_base: None,
         work_dir: std::env::temp_dir().join(format!("acowork-test-{}", uuid::Uuid::new_v4())),
         username: None,
         password: None,

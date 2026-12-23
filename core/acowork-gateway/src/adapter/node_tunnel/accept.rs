@@ -6,48 +6,61 @@
 //! Stream direction is decided by the **stream tag**, not by a "only the
 //! Gateway opens" rule (ADR-134 §5.1):
 //!
-//! | stream            | opener  | acceptor | handler                       |
-//! |-------------------|---------|----------|-------------------------------|
-//! | control (no tag)  | Node    | Gateway  | Hello/Challenge/Proof + Ping  |
-//! | `STREAM_TAG_HTTP` | Gateway | Node     | Node dials `127.0.0.1:19900`  |
-//! | `STREAM_TAG_MQTT` | **Node**| Gateway  | bridges to the main broker    |
+//! | stream                       | opener  | acceptor | handler                       |
+//! |------------------------------|---------|----------|-------------------------------|
+//! | control (no tag)             | Node    | Gateway  | Hello/Challenge/Proof + Ping  |
+//! | `STREAM_TAG_HTTP`            | Gateway | Node     | Node dials `127.0.0.1:19900`  |
+//! | `STREAM_TAG_MQTT`            | **Node**| Gateway  | bridges to the main broker    |
+//! | `STREAM_TAG_GATEWAY_HTTP`    | **Node**| Gateway  | bridges to the main HTTP port |
 //!
-//! MQTT is Node-opened because the Node's MQTT client — not the Gateway —
-//! owns when a connection exists and when it reconnects. With the direction
-//! rule replaced by a tag whitelist, a reconnect is just "accept a local TCP
-//! socket, open one stream", and the Gateway never has to guess.
+//! MQTT and Gateway-HTTP are Node-opened because the Node's clients — not the
+//! Gateway — own when a connection exists and when it reconnects. With the
+//! direction rule replaced by a tag whitelist, a reconnect is just "accept a
+//! local TCP socket, open one stream", and the Gateway never has to guess.
+//! `STREAM_TAG_GATEWAY_HTTP` is what a tunnel-mode Runtime's HTTP callbacks
+//! ride: the Node accepts the Runtime's loopback HTTP connection on its local
+//! bridge and opens one stream here per connection.
+//!
+//! The route sits outside the HTTP bearer gate, so the control handshake is
+//! the whole gate: `Hello` must carry a credential proving the peer holds
+//! this node's long-lived token (or a live one-time enrollment token), and
+//! is checked **before** any TOFU pin is written or a Challenge is spent.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use axum::extract::ws::{Message as AxumMessage, WebSocket, WebSocketUpgrade};
+use axum::Router;
 use axum::extract::ConnectInfo;
+use axum::extract::ws::{Message as AxumMessage, WebSocket, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Router;
 use futures_util::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
-use acowork_core::node_tunnel::tuning::yamux_config;
 use acowork_core::node_tunnel::proto::{
-    ControlFrame, PROTO_VERSION, REASON_BAD_PROOF, REASON_UNSUPPORTED_PROTO, decode_pubkey,
-    generate_nonce, proto_is_supported, read_control_frame_known, verify_nonce_sig,
-    write_control_frame,
+    ControlFrame, PROTO_VERSION, REASON_BAD_PROOF, REASON_CREDENTIAL_REQUIRED,
+    REASON_INVALID_CREDENTIAL, REASON_UNSUPPORTED_PROTO, decode_pubkey, generate_nonce,
+    proto_is_supported, read_control_frame_known, verify_nonce_sig, write_control_frame,
+};
+use acowork_core::node_tunnel::tuning::{
+    MAX_GATEWAY_HTTP_BRIDGES_PER_TUNNEL, MAX_MQTT_BRIDGES_PER_TUNNEL, yamux_config,
 };
 use acowork_core::relay::driver::{copy_bidirectional, spawn_driver};
 use acowork_core::relay::ws_stream::{WsByteStream, WsReader, WsWriter};
-use acowork_core::relay::{PIPE_IDLE_TIMEOUT, STREAM_TAG_MQTT, TEARDOWN_GRACE};
+use acowork_core::relay::{
+    PIPE_IDLE_TIMEOUT, STREAM_TAG_GATEWAY_HTTP, STREAM_TAG_MQTT, TEARDOWN_GRACE,
+};
 
-use crate::model::node_tunnel_pins::NodeTunnelPinStore;
 use super::registry::SharedNodeTunnelRegistry;
 use super::stats::TunnelStats;
+use crate::model::node_tunnel_pins::NodeTunnelPinStore;
 
 /// HTTP path for the reverse tunnel upgrade.
 pub const NODE_TUNNEL_PATH: &str = "/node-tunnel";
@@ -63,12 +76,14 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Hard cap on concurrently accepted tunnels. The accept side allocates a
 /// yamux driver and several tasks per tunnel, so an unbounded table is a
 /// cheap memory-exhaustion target on a publicly reachable listener.
-pub const MAX_TUNNELS: usize = 64;
+pub const MAX_TUNNELS: usize = 512;
 
-/// How many MQTT bridges one node may hold open at a time. A well-behaved
-/// Node has one MQTT client; the headroom covers a reconnect that overlaps
-/// its predecessor without letting a buggy Node open streams without bound.
-const MAX_MQTT_BRIDGES_PER_TUNNEL: usize = 8;
+/// Cap on handshakes in flight (upgraded WS whose tunnel is not yet in the
+/// registry). The permit is taken at upgrade and released when [`run_accept`]
+/// resolves — accepted sessions then count against [`MAX_TUNNELS`]. Without
+/// it an unauthenticated peer could park unbounded yamux drivers outside
+/// the tunnel table just by staying silent within the handshake deadline.
+pub const MAX_HANDSHAKE_SLOTS: usize = 512;
 
 /// Dependencies injected into the `/node-tunnel` handler.
 #[derive(Clone)]
@@ -83,6 +98,19 @@ pub struct NodeTunnelAcceptState {
     /// Node-opened `STREAM_TAG_MQTT` stream here, so the Node's MQTT client
     /// reaches the **main** broker (not the remote strict listener).
     pub mqtt_broker: SocketAddr,
+    /// Main Gateway HTTP listener (`127.0.0.1:{port}`) — the Gateway bridges
+    /// each Node-opened `STREAM_TAG_GATEWAY_HTTP` stream here, so a
+    /// tunnel-mode Runtime's HTTP callbacks reach the **main** HTTP surface.
+    pub gateway_http: SocketAddr,
+    /// ADR-055 Phase 5a long-lived per-node tokens. `None` fails every
+    /// handshake closed (no credential source → nobody is admitted).
+    pub node_tokens: Option<crate::mqtt::SharedNodeTokenStore>,
+    /// One-time enrollment tokens — a first-boot Node presents its
+    /// enrollment token in `Hello` until the enroll reply swaps in the node
+    /// token. Validated here, never consumed (consumption is enroll's job).
+    pub enrollment_tokens: Option<crate::mqtt::SharedEnrollmentTokenStore>,
+    /// Shared handshake-slot pool (see [`MAX_HANDSHAKE_SLOTS`]).
+    pub handshake_slots: Arc<Semaphore>,
 }
 
 /// Attach `/node-tunnel` onto an already-built router (AFTER `build_router`).
@@ -125,14 +153,26 @@ async fn node_tunnel_upgrade(
         );
         return StatusCode::FORBIDDEN.into_response();
     }
-    ws.on_upgrade(move |socket| run_accept(socket, state))
+    let Ok(handshake_permit) = state.handshake_slots.clone().try_acquire_owned() else {
+        tracing::warn!(
+            peer = %peer.ip(),
+            "node-tunnel: refusing handshake; all handshake slots busy"
+        );
+        state.registry.counters().rejected();
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    ws.on_upgrade(move |socket| run_accept(socket, state, handshake_permit))
 }
 
 fn lan_bridge_allowed(allowlist: &crate::service::security::IpAllowlist, peer: SocketAddr) -> bool {
     allowlist.is_empty() || allowlist.allows_socket(peer)
 }
 
-async fn run_accept(ws: WebSocket, state: NodeTunnelAcceptState) {
+async fn run_accept(
+    ws: WebSocket,
+    state: NodeTunnelAcceptState,
+    _handshake_permit: OwnedSemaphorePermit,
+) {
     let io = axum_ws_byte_stream(ws);
     let (handle, mut inbound, driver_task) =
         spawn_driver(io, yamux_config(), yamux::Mode::Server, 64);
@@ -154,47 +194,67 @@ async fn run_accept(ws: WebSocket, state: NodeTunnelAcceptState) {
         }
     };
 
-    let hello = match tokio::time::timeout(
-        HANDSHAKE_TIMEOUT,
-        read_control_frame_known(&mut control),
-    )
-    .await
-    {
-        Ok(Ok(ControlFrame::Hello {
-            node_id,
-            pubkey,
-            proto,
-            caps: _,
-        })) => {
-            if !proto_is_supported(proto) {
-                reject(&mut control, REASON_UNSUPPORTED_PROTO).await;
+    let hello =
+        match tokio::time::timeout(HANDSHAKE_TIMEOUT, read_control_frame_known(&mut control)).await
+        {
+            Ok(Ok(ControlFrame::Hello {
+                node_id,
+                pubkey,
+                proto,
+                caps: _,
+                credential,
+            })) => {
+                if !proto_is_supported(proto) {
+                    reject(&mut control, REASON_UNSUPPORTED_PROTO).await;
+                    state.registry.counters().rejected();
+                    driver_task.abort();
+                    return;
+                }
+                (node_id, pubkey, credential)
+            }
+            Ok(Ok(other)) => {
+                tracing::warn!(?other, "node-tunnel: expected Hello");
                 state.registry.counters().rejected();
                 driver_task.abort();
                 return;
             }
-            (node_id, pubkey)
-        }
-        Ok(Ok(other)) => {
-            tracing::warn!(?other, "node-tunnel: expected Hello");
-            state.registry.counters().rejected();
-            driver_task.abort();
-            return;
-        }
-        Ok(Err(e)) => {
-            tracing::warn!(error = %e, "node-tunnel: hello read failed");
-            state.registry.counters().rejected();
-            driver_task.abort();
-            return;
-        }
-        Err(_) => {
-            tracing::warn!("node-tunnel: hello not received within handshake timeout");
-            state.registry.counters().rejected();
-            driver_task.abort();
-            return;
-        }
-    };
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "node-tunnel: hello read failed");
+                state.registry.counters().rejected();
+                driver_task.abort();
+                return;
+            }
+            Err(_) => {
+                tracing::warn!("node-tunnel: hello not received within handshake timeout");
+                state.registry.counters().rejected();
+                driver_task.abort();
+                return;
+            }
+        };
 
-    let (node_id, pubkey_b64) = hello;
+    let (node_id, pubkey_b64, credential) = hello;
+    // The credential gate runs before any TOFU pin write, pubkey decode or
+    // Challenge: an unauthenticated caller must neither squat a `node_id`'s
+    // pin nor make the Gateway spend Ed25519 work / a tunnel slot on it.
+    let Some(credential) = credential.filter(|c| !c.is_empty()) else {
+        tracing::warn!(%node_id, "node-tunnel: Hello carried no credential");
+        reject(&mut control, REASON_CREDENTIAL_REQUIRED).await;
+        state.registry.counters().rejected();
+        driver_task.abort();
+        return;
+    };
+    if !credential_admits(
+        state.node_tokens.as_ref(),
+        state.enrollment_tokens.as_ref(),
+        &node_id,
+        &credential,
+    ) {
+        tracing::warn!(%node_id, "node-tunnel: Hello credential rejected");
+        reject(&mut control, REASON_INVALID_CREDENTIAL).await;
+        state.registry.counters().rejected();
+        driver_task.abort();
+        return;
+    }
     let vk = match decode_pubkey(&pubkey_b64) {
         Ok(k) => k,
         Err(e) => {
@@ -304,6 +364,7 @@ async fn run_accept(ws: WebSocket, state: NodeTunnelAcceptState) {
                 http_failures = c.http_failures,
                 http_replays = c.http_replays,
                 mqtt_bridges = c.mqtt_bridges_opened,
+                gateway_http_bridges = c.gateway_http_bridges_opened,
                 "node-tunnel: session closed"
             );
         }
@@ -313,6 +374,7 @@ async fn run_accept(ws: WebSocket, state: NodeTunnelAcceptState) {
     let inbound_task = tokio::spawn(dispatch_inbound(
         inbound,
         state.mqtt_broker,
+        state.gateway_http,
         node_id.clone(),
         stats,
     ));
@@ -332,18 +394,53 @@ async fn reject(control: &mut yamux::Stream, reason: &str) {
     tokio::time::sleep(TEARDOWN_GRACE).await;
 }
 
+/// Whether `credential` authenticates `node_id` for the tunnel: its
+/// long-lived node token, or an enrollment token that is live (not expired,
+/// not consumed, bound to this node when bound at all). An enrollment token
+/// is only *validated* here — consuming it is the enroll handshake's job, so
+/// a bogus tunnel attempt cannot burn an operator's one-time token.
+fn credential_admits(
+    node_tokens: Option<&crate::mqtt::SharedNodeTokenStore>,
+    enrollment_tokens: Option<&crate::mqtt::SharedEnrollmentTokenStore>,
+    node_id: &str,
+    credential: &str,
+) -> bool {
+    if let Some(store) = node_tokens
+        && store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .node_token_matches(node_id, credential)
+    {
+        return true;
+    }
+    if let Some(store) = enrollment_tokens
+        && store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .validate_token_for(credential, node_id)
+            == crate::mqtt::TokenValidation::Valid
+    {
+        return true;
+    }
+    false
+}
+
 /// Route every stream the Node opens by its first byte (the tag).
 ///
-/// Only `STREAM_TAG_MQTT` is a Node-opened direction. `STREAM_TAG_HTTP` is
-/// Gateway-opened, so a Node presenting it is either a bug or an attempt to
-/// reach the Gateway's own HTTP surface — close it and say so.
+/// Only the Node-opened directions — `STREAM_TAG_MQTT` (to the main broker)
+/// and `STREAM_TAG_GATEWAY_HTTP` (to the main HTTP listener) — are accepted.
+/// `STREAM_TAG_HTTP` is Gateway-opened, so a Node presenting it is either a
+/// bug or an attempt to reach the Gateway's own HTTP surface without going
+/// through the main listener — close it and say so.
 pub(super) async fn dispatch_inbound(
     mut inbound: mpsc::Receiver<yamux::Stream>,
     mqtt_broker: SocketAddr,
+    gateway_http: SocketAddr,
     node_id: String,
     stats: TunnelStats,
 ) {
     let bridges = Arc::new(Semaphore::new(MAX_MQTT_BRIDGES_PER_TUNNEL));
+    let http_bridges = Arc::new(Semaphore::new(MAX_GATEWAY_HTTP_BRIDGES_PER_TUNNEL));
     while let Some(mut stream) = inbound.recv().await {
         let mut tag = [0u8; 1];
         if stream.read_exact(&mut tag).await.is_err() {
@@ -368,14 +465,48 @@ pub(super) async fn dispatch_inbound(
                         Ok(tcp) => {
                             let mut tcp = tcp.compat();
                             tracing::debug!(%node_id, %mqtt_broker, "node-tunnel: MQTT bridge up");
-                            let _ = copy_bidirectional(&mut stream, &mut tcp, PIPE_IDLE_TIMEOUT)
-                                .await;
+                            let _ =
+                                copy_bidirectional(&mut stream, &mut tcp, PIPE_IDLE_TIMEOUT).await;
                         }
                         Err(e) => tracing::warn!(
                             %node_id,
                             error = %e,
                             %mqtt_broker,
                             "node-tunnel: cannot reach main MQTT broker"
+                        ),
+                    }
+                });
+            }
+            STREAM_TAG_GATEWAY_HTTP => {
+                let Ok(permit) = http_bridges.clone().try_acquire_owned() else {
+                    stats.gateway_http_bridge_refused();
+                    tracing::warn!(
+                        %node_id,
+                        "node-tunnel: Gateway HTTP bridge limit reached; refusing a node-opened stream"
+                    );
+                    let _ = stream.close().await;
+                    continue;
+                };
+                stats.gateway_http_bridge_opened();
+                let node_id = node_id.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    match TcpStream::connect(gateway_http).await {
+                        Ok(tcp) => {
+                            let mut tcp = tcp.compat();
+                            tracing::debug!(
+                                %node_id,
+                                %gateway_http,
+                                "node-tunnel: Gateway HTTP bridge up"
+                            );
+                            let _ =
+                                copy_bidirectional(&mut stream, &mut tcp, PIPE_IDLE_TIMEOUT).await;
+                        }
+                        Err(e) => tracing::warn!(
+                            %node_id,
+                            error = %e,
+                            %gateway_http,
+                            "node-tunnel: cannot reach main Gateway HTTP listener"
                         ),
                     }
                 });
@@ -472,7 +603,7 @@ impl WsReader for AxumWsReader {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => return Poll::Ready(Ok(None)),
                 Poll::Ready(Some(Err(e))) => {
-                    return Poll::Ready(Err(std::io::Error::other(e.to_string())))
+                    return Poll::Ready(Err(std::io::Error::other(e.to_string())));
                 }
                 Poll::Ready(Some(Ok(msg))) => match msg {
                     AxumMessage::Binary(data) => return Poll::Ready(Ok(Some(data.to_vec()))),
@@ -480,7 +611,7 @@ impl WsReader for AxumWsReader {
                         return Poll::Ready(Err(std::io::Error::new(
                             std::io::ErrorKind::InvalidData,
                             "unexpected text WS frame",
-                        )))
+                        )));
                     }
                     AxumMessage::Ping(_) | AxumMessage::Pong(_) => continue,
                     AxumMessage::Close(_) => return Poll::Ready(Ok(None)),

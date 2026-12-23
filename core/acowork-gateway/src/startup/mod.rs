@@ -639,7 +639,11 @@ impl Gateway {
                 // ADR-084 §决策 4b: with broker auth on, the service
                 // authenticates as `doc:service` with the shared
                 // internal publisher token.
-                mqtt_password: self.config.mqtt.auth_enabled.then(|| publisher_token.clone()),
+                mqtt_password: self
+                    .config
+                    .mqtt
+                    .auth_enabled
+                    .then(|| publisher_token.clone()),
                 // Plan §7 G5: the review receipt push needs the Gateway
                 // HTTP address + the internal-service Bearer token (env,
                 // never argv — same channel as PM's token above).
@@ -682,7 +686,11 @@ impl Gateway {
                 // ADR-084 §决策 4b: with broker auth on, the service
                 // authenticates as `user:service` with the shared
                 // internal publisher token.
-                mqtt_password: self.config.mqtt.auth_enabled.then(|| publisher_token.clone()),
+                mqtt_password: self
+                    .config
+                    .mqtt
+                    .auth_enabled
+                    .then(|| publisher_token.clone()),
                 max_upload_bytes: self.config.max_upload_bytes,
             };
             crate::lifecycle::user_supervisor::start_user_supervisor(
@@ -757,7 +765,8 @@ impl Gateway {
         // the service is enabled *and* injection is on.
         {
             let mut gw = shared_state.write().await;
-            gw.memory_mcp_url = if self.config.memory.enabled && self.config.memory.auto_inject_mcp {
+            gw.memory_mcp_url = if self.config.memory.enabled && self.config.memory.auto_inject_mcp
+            {
                 Some(format!(
                     "http://{}:{}{}",
                     gw.advertise_host.clone(),
@@ -782,9 +791,7 @@ impl Gateway {
                     // ADR-127: start every registered generic app. Host
                     // `disabled` no longer means "don't run the process".
                     r.all()
-                        .filter(|m| {
-                            m.process.runtime == acowork_core::app::AppRuntime::Generic
-                        })
+                        .filter(|m| m.process.runtime == acowork_core::app::AppRuntime::Generic)
                         .cloned()
                         .collect()
                 })
@@ -916,6 +923,10 @@ impl Gateway {
         // retained-inventory clear prunes agent rows).
         let node_owners = crate::gateway::ownership::new_shared_node_owners(&data_dir_path);
         let agent_owners = crate::gateway::ownership::new_shared_agent_owners(&data_dir_path);
+        // The MQTT publisher needs instance → owner to build each Runtime's
+        // per-instance provider snapshot (private rows/keys). Same Arc as the
+        // dispatch context and AppState — a second store would drift.
+        shared_state.write().await.agent_owners = Some(agent_owners.clone());
         // ADR-133 / G-001: construct once before MQTT callback registration;
         // attach ownership + node-control when those handles exist, then
         // share the same Arc with DispatchContext and AppState.
@@ -1120,7 +1131,11 @@ impl Gateway {
                 {
                     let gw = shared_state.read().await;
                     let store = ownership::lock(&agent_owners);
-                    store.audit_orphans("agent", |id| gw.installed_agents.contains_key(id), max_age);
+                    store.audit_orphans(
+                        "agent",
+                        |id| gw.installed_agents.contains_key(id),
+                        max_age,
+                    );
                 }
                 {
                     let reg = node_registry.read().await;
@@ -1225,9 +1240,8 @@ impl Gateway {
             // `node_replay_guard`). Building it inline made every NodeReady
             // heartbeat (5 s) look like a fresh node boot, so the autostart
             // pass re-fired and re-sent `ensure_agents` forever.
-            let node_boot_ledger_for_cb = std::sync::Arc::new(
-                crate::mqtt::dispatch::NodeBootLedger::default(),
-            );
+            let node_boot_ledger_for_cb =
+                std::sync::Arc::new(crate::mqtt::dispatch::NodeBootLedger::default());
             let inventory_trigger_for_cb = inventory_trigger_slot.clone();
             let agent_autostart_for_dispatch = agent_autostart.clone();
             let callback: crate::mqtt::MqttMessageCallback = Arc::new(move |topic, payload| {
@@ -1344,8 +1358,7 @@ impl Gateway {
                     *dispatch_client_slot.lock().await = Some(client.clone());
                     // Backfill the node control client so dispatch can
                     // correlate NodeEvent results (ADR-055 §6.2).
-                    let control =
-                        crate::mqtt::node_control::NodeControlClient::new(client.clone());
+                    let control = crate::mqtt::node_control::NodeControlClient::new(client.clone());
                     *node_control_slot.lock().await = Some(control.clone());
                     // Autostart must be ready before the first NodeReady —
                     // that can arrive before the HTTP server starts.
@@ -1368,8 +1381,7 @@ impl Gateway {
                     // of leaving a required subsystem in Booting.
                     tracing::error!(%e, "MQTT Gateway session could not be constructed");
                     mqtt_handle.mark_failed(Some(format!("mqtt session construction failed: {e}")));
-                    publisher_handle
-                        .mark_failed(Some("mqtt session unavailable".to_string()));
+                    publisher_handle.mark_failed(Some("mqtt session unavailable".to_string()));
                     None
                 }
             }
@@ -2065,4 +2077,3 @@ mod tests {
         assert!(display.contains("running"));
     }
 }
-

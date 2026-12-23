@@ -8,23 +8,31 @@ clipped by the launcher, the mark looks oversized, and (with the default white
 background) the cropped corners show white. This post-processor:
 
   1. scales each mipmap-*/ic_launcher_foreground.png down into the safe zone,
-  2. sets values/ic_launcher_background.xml to the brand color so the masked
-     ring is brand-colored instead of the scaffold default white.
+  2. rewrites mipmap-anydpi-v26/ic_launcher.xml so its background stays
+     TRANSPARENT. `tauri icon` writes @color/ic_launcher_background there, and
+     the foreground already carries the whole artwork (the yellow tile with the
+     A knocked out of it) - a second yellow behind it fills the A back in and
+     the launcher shows a flat square. check_android_icon.py fails the build on
+     exactly this, so the step that regenerates icons must undo it too.
 
 It is invoked by dev/common/gen_icons.(ps1|sh) right after `tauri icon` and
 before the icons are synced into the checked-out gen res. Requires Pillow.
 """
 import os
-import re
 import sys
 
 from PIL import Image
 
 # 0.70 brings the mark's bounding half-diagonal (43.9% of canvas) inside the
-# 66dp adaptive safe circle (30.6% of canvas). #F3B93B == rgb(243,185,59), the
-# brand yellow sampled from the source chip.
+# 66dp adaptive safe circle (30.6% of canvas).
 FG_SCALE = 0.70
-BG_COLOR = "#F3B93B"
+
+ADAPTIVE_XML = """<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+  <background android:drawable="@android:color/transparent"/>
+</adaptive-icon>
+"""
 
 
 def fix(android_dir: str) -> int:
@@ -44,19 +52,13 @@ def fix(android_dir: str) -> int:
         canvas.save(fg)
         scaled += 1
 
-    bg = os.path.join(android_dir, "values", "ic_launcher_background.xml")
-    if os.path.isfile(bg):
-        with open(bg, encoding="utf-8") as fh:
-            txt = fh.read()
-        txt = re.sub(
-            r'(<color name="ic_launcher_background">)[^<]*(</color>)',
-            r"\g<1>%s\g<2>" % BG_COLOR,
-            txt,
-        )
-        with open(bg, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(txt)
+    wrapper_dir = os.path.join(android_dir, "mipmap-anydpi-v26")
+    if os.path.isdir(wrapper_dir):
+        with open(os.path.join(wrapper_dir, "ic_launcher.xml"), "w",
+                  encoding="utf-8", newline="\n") as fh:
+            fh.write(ADAPTIVE_XML)
 
-    print(f"  [android] {scaled} foreground(s) scaled to {FG_SCALE}; background -> {BG_COLOR}")
+    print(f"  [android] {scaled} foreground(s) scaled to {FG_SCALE}; background kept transparent")
     return scaled
 
 

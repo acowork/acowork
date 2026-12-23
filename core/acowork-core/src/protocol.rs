@@ -1117,13 +1117,14 @@ pub struct UserEmbeddingProviderList {
 /// The user's currently-active cloud embedding selection.
 ///
 /// Persisted to `data_dir/active_embedding_provider.json` (user-writable).
-/// `None` (file missing) means the user has not selected a cloud
-/// embedding provider — Runtime continues to use the local ONNX service.
+/// A missing file means no cloud provider is selected, so the local ONNX
+/// sidecar is the embedding backend in force.
 ///
-/// When set, the Gateway publishes this selection via `AgentHello`
-/// (see [`crate::protocol::HelloPayload::embed_provider_id`] and
-/// [`crate::protocol::HelloPayload::embed_api_key`]) so Runtime can
-/// construct a `RemoteEmbeddingProvider` against the cloud endpoint.
+/// This record is the ONLY cloud-side selector. It used to also carry copies
+/// of `dimension` / `base_url` / `has_api_key`, hand-maintained by three
+/// write paths — three derived duplicates of catalog and Vault state that
+/// could disagree with their source. They are resolved at read time now
+/// (extra keys in an older file are simply ignored).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ActiveEmbeddingProvider {
     /// Provider id (e.g. "volcengine"). Must match a key in the catalog.
@@ -1131,19 +1132,6 @@ pub struct ActiveEmbeddingProvider {
     /// Model id within the provider (e.g. "doubao-embedding"). Must
     /// match a model id under that provider in the catalog.
     pub model_id: String,
-    /// Embedding dimension of the selected model. Copied from the
-    /// catalog at selection time so Runtime doesn't need the catalog
-    /// to construct the provider.
-    pub dimension: u32,
-    /// Base URL copied from the catalog at selection time. Frozen so
-    /// a later catalog change cannot silently redirect Runtime's
-    /// outbound traffic.
-    pub base_url: String,
-    /// Whether an API key is currently stored in Vault for this
-    /// provider. `false` means Runtime should treat the provider as
-    /// unavailable (the key is never sent over the wire in this case).
-    #[serde(default)]
-    pub has_api_key: bool,
     /// When this selection was made (ISO 8601, UTC)
     #[serde(default)]
     pub selected_at: String,

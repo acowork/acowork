@@ -21,4 +21,6 @@
 pub mod mode;
 pub mod token;
 
-pub use mode::{AccountSystemState, is_externally_reachable_host, is_loopback_host, is_loopback_peer};
+pub use mode::{
+    AccountSystemState, is_externally_reachable_host, is_loopback_host, is_loopback_peer,
+};

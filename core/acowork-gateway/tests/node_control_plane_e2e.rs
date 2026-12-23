@@ -30,8 +30,8 @@ use rumqttc::{AsyncClient, ConnectReturnCode, Event, Incoming, MqttOptions, QoS}
 use tokio::sync::mpsc;
 
 use acowork_core::mqtt_proto::{
-    data_envelope, node_control_command, DataEnvelope, NodeControlCommand, NodeEnroll,
-    NodeEnrollResult, NodeEvent, NodeInfo,
+    DataEnvelope, NodeControlCommand, NodeEnroll, NodeEnrollResult, NodeEvent, NodeInfo,
+    data_envelope, node_control_command,
 };
 use acowork_core::node::{node_enroll_result_topic, node_info_topic, node_status_topic};
 use acowork_gateway::mqtt::enrollment::{
@@ -39,12 +39,28 @@ use acowork_gateway::mqtt::enrollment::{
     TokenValidation,
 };
 use acowork_gateway::mqtt::node_registry::{local_node_id, new_shared_registry};
-use acowork_gateway::mqtt::{start_broker_with_auth, BrokerAuth};
+use acowork_gateway::mqtt::{BrokerAuth, MqttBrokerHandle, start_broker_with_auth};
 
 #[path = "support/proc.rs"]
 mod proc;
 
 use proc::Grouped;
+
+/// Start a broker and return it only once it actually answers an MQTT CONNECT.
+///
+/// `start_broker` returns as soon as its supervisor thread is spawned; rumqttd
+/// binds the listening socket a moment later. A client that connects inside
+/// that window dies on `Connection refused` — which `wait_for_topic` reports
+/// as "the event never arrived" and the auth positive control reports as "a
+/// valid enrollment token was rejected". A developer machine wins that race
+/// almost always; on a loaded CI runner this file lost it in four of six tests.
+async fn broker_ready(handle: MqttBrokerHandle) -> MqttBrokerHandle {
+    assert!(
+        handle.wait_listening(Duration::from_secs(30)).await,
+        "broker did not start listening"
+    );
+    handle
+}
 
 const NODE_ID: &str = "verify-node";
 const TEST_PORT: u16 = 18990;
@@ -166,8 +182,10 @@ async fn node_binary_speaks_the_control_plane_contract() {
     };
 
     // Broker on an isolated port (the real Gateway owns 19875).
-    let broker_handle =
-        acowork_gateway::mqtt::start_broker("127.0.0.1", TEST_PORT).expect("broker starts");
+    let broker_handle = broker_ready(
+        acowork_gateway::mqtt::start_broker("127.0.0.1", TEST_PORT).expect("broker starts"),
+    )
+    .await;
 
     // Fresh node home so identity is minted for this run.
     let home = tempfile::tempdir().unwrap();
@@ -194,7 +212,8 @@ async fn node_binary_speaks_the_control_plane_contract() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .grouped().spawn()
+        .grouped()
+        .spawn()
         .expect("spawn node");
 
     let mut collector = Collector::connect(TEST_PORT, "test:node-e2e", None);
@@ -202,9 +221,14 @@ async fn node_binary_speaks_the_control_plane_contract() {
     // ADR-075 D1: the node_id is a UUID v4 minted at first start —
     // read it back from identity.json (the `--name` value is now the
     // display-only node_name).
-    let node_id = wait_for_identity_node_id(&node_home.join("identity.json"), Duration::from_secs(10))
-        .await
-        .expect("node_id persisted to identity.json");
+    let gateway_addr = format!("127.0.0.1:{TEST_PORT}");
+    let node_id = wait_for_identity_node_id(
+        &node_home.join("identity.json"),
+        &gateway_addr,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("node_id persisted to identity.json");
     assert_ne!(node_id, NODE_ID, "node_id is a UUID, not the --name slug");
 
     // 1) status = online (retained).
@@ -227,8 +251,14 @@ async fn node_binary_speaks_the_control_plane_contract() {
         panic!("expected NodeInfo");
     };
     assert_eq!(info.node_id, node_id);
-    assert_eq!(info.node_name, NODE_ID, "--name becomes node_name (ADR-075 D2)");
-    assert_eq!(info.protocol_version, acowork_core::node::NODE_PROTOCOL_VERSION);
+    assert_eq!(
+        info.node_name, NODE_ID,
+        "--name becomes node_name (ADR-075 D2)"
+    );
+    assert_eq!(
+        info.protocol_version,
+        acowork_core::node::NODE_PROTOCOL_VERSION
+    );
 
     // 3) ping → pong.
     send_ping(&node_id, "req-e2e-1").await;
@@ -310,14 +340,57 @@ fn decode_enroll(bytes: &[u8]) -> NodeEnroll {
     }
 }
 
+/// Select the identity bucket for `gateway_addr` out of the parsed
+/// `identity.json` value. v2 files key identities by normalized Gateway
+/// address (one bucket per Gateway); legacy flat files carry a single
+/// identity, accepted only when its `gateway_addr` is absent or matches.
+fn identity_bucket<'a>(
+    json: &'a serde_json::Value,
+    gateway_addr: &str,
+) -> Option<&'a serde_json::Value> {
+    let key = acowork_core::addr::canonical_gateway_key(
+        gateway_addr,
+        acowork_core::defaults::GATEWAY_MQTT_PORT,
+    );
+    if json.get("node_id").is_none()
+        && let Some(identities) = json.get("identities").and_then(|v| v.as_object())
+    {
+        return identities.get(&key).or_else(|| {
+            identities.iter().find_map(|(raw_key, bucket)| {
+                (acowork_core::addr::canonical_gateway_key(
+                    raw_key,
+                    acowork_core::defaults::GATEWAY_MQTT_PORT,
+                ) == key)
+                    .then_some(bucket)
+            })
+        });
+    }
+    if let Some(addr) = json.get("gateway_addr").and_then(|v| v.as_str())
+        && acowork_core::addr::canonical_gateway_key(
+            addr,
+            acowork_core::defaults::GATEWAY_MQTT_PORT,
+        ) != key
+    {
+        return None;
+    }
+    Some(json)
+}
+
 /// Poll `identity.json` until the Gateway-issued `node_token` appears
-/// (written by the node's enroll_result handler).
-async fn wait_for_identity_token(path: &std::path::Path, timeout: Duration) -> Option<String> {
+/// for `gateway_addr`'s bucket (written by the node's enroll_result
+/// handler).
+async fn wait_for_identity_token(
+    path: &std::path::Path,
+    gateway_addr: &str,
+    timeout: Duration,
+) -> Option<String> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(content) = std::fs::read_to_string(path)
             && let Ok(json) = serde_json::from_str::<serde_json::Value>(&content)
-            && let Some(token) = json.get("node_token").and_then(|v| v.as_str())
+            && let Some(token) = identity_bucket(&json, gateway_addr)
+                .and_then(|bucket| bucket.get("node_token"))
+                .and_then(|v| v.as_str())
         {
             return Some(token.to_string());
         }
@@ -326,15 +399,22 @@ async fn wait_for_identity_token(path: &std::path::Path, timeout: Duration) -> O
     None
 }
 
-/// Poll `identity.json` until the `node_id` appears (written on first
-/// start — ADR-075 D1: node_id is a UUID v4, NOT derivable from
-/// `--name`, so tests must read it back to build the node topics).
-async fn wait_for_identity_node_id(path: &std::path::Path, timeout: Duration) -> Option<String> {
+/// Poll `identity.json` until the `node_id` appears for `gateway_addr`'s
+/// bucket (written on first start — ADR-075 D1: node_id is a UUID v4,
+/// NOT derivable from `--name`, so tests must read it back to build the
+/// node topics).
+async fn wait_for_identity_node_id(
+    path: &std::path::Path,
+    gateway_addr: &str,
+    timeout: Duration,
+) -> Option<String> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(content) = std::fs::read_to_string(path)
             && let Ok(json) = serde_json::from_str::<serde_json::Value>(&content)
-            && let Some(id) = json.get("node_id").and_then(|v| v.as_str())
+            && let Some(id) = identity_bucket(&json, gateway_addr)
+                .and_then(|bucket| bucket.get("node_id"))
+                .and_then(|v| v.as_str())
         {
             return Some(id.to_string());
         }
@@ -386,7 +466,8 @@ async fn node_enrolls_and_reconnects_with_node_token_under_auth() {
     let mut enrollment_store = EnrollmentTokenStore::load(gw_home.path());
     let enrollment_token = enrollment_store.create_token(Duration::from_secs(3600), None);
     let enrollment_tokens: SharedEnrollmentTokenStore = Arc::new(Mutex::new(enrollment_store));
-    let node_tokens: SharedNodeTokenStore = Arc::new(Mutex::new(NodeTokenStore::load(gw_home.path())));
+    let node_tokens: SharedNodeTokenStore =
+        Arc::new(Mutex::new(NodeTokenStore::load(gw_home.path())));
 
     let auth = BrokerAuth {
         auth_enabled: true,
@@ -395,8 +476,11 @@ async fn node_enrolls_and_reconnects_with_node_token_under_auth() {
         publisher_token: PUBLISHER_TOKEN.to_string(),
         http_token: Some("e2e-http-token".to_string()),
     };
-    let broker_handle = start_broker_with_auth("127.0.0.1", AUTH_TEST_PORT, Some(auth), None)
-        .expect("auth broker starts");
+    let broker_handle = broker_ready(
+        start_broker_with_auth("127.0.0.1", AUTH_TEST_PORT, Some(auth), None)
+            .expect("auth broker starts"),
+    )
+    .await;
 
     // The collector impersonates the Gateway publisher — the only
     // credential an observer can use on an auth-enabled broker.
@@ -426,7 +510,8 @@ async fn node_enrolls_and_reconnects_with_node_token_under_auth() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .grouped().spawn()
+        .grouped()
+        .spawn()
         .expect("spawn node");
 
     // ── 2) Enroll request arrives; act as the Gateway ──────────────────
@@ -434,10 +519,18 @@ async fn node_enrolls_and_reconnects_with_node_token_under_auth() {
     // read it back from identity.json and key the whole handshake on it
     // (the --name value is the display-only node_name).
     let identity_path = node_home.join("identity.json");
-    let node_id = wait_for_identity_node_id(&identity_path, Duration::from_secs(10))
-        .await
-        .expect("node_id persisted to identity.json");
-    assert_ne!(node_id, AUTH_NODE_ID, "node_id is a UUID, not the --name slug");
+    let gateway_addr = format!("127.0.0.1:{AUTH_TEST_PORT}");
+    let node_id = wait_for_identity_node_id(
+        &identity_path,
+        &gateway_addr,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("node_id persisted to identity.json");
+    assert_ne!(
+        node_id, AUTH_NODE_ID,
+        "node_id is a UUID, not the --name slug"
+    );
 
     let enroll_bytes = collector
         .wait_for_topic(&format!("/nodes/{node_id}/enroll"), Duration::from_secs(10))
@@ -482,10 +575,13 @@ async fn node_enrolls_and_reconnects_with_node_token_under_auth() {
         .await
         .expect("publish enroll_result");
     // ── 3) Node persists the token and reconnects with it ──────────────
-    let persisted = wait_for_identity_token(&identity_path, Duration::from_secs(10))
+    let persisted = wait_for_identity_token(&identity_path, &gateway_addr, Duration::from_secs(10))
         .await
         .expect("node_token persisted to identity.json");
-    assert_eq!(persisted, node_token, "identity.json carries the minted token");
+    assert_eq!(
+        persisted, node_token,
+        "identity.json carries the minted token"
+    );
 
     // Hard-kill, then restart WITHOUT the enrollment token — the node
     // must reconnect using the persisted node_token (broker-side
@@ -560,12 +656,7 @@ async fn node_enrolls_and_reconnects_with_node_token_under_auth() {
 /// this file). The Collector-based path is unsuitable here because
 /// Collector relies on a background eventloop task that silently
 /// exits on error — if it dies, the queued publish never flushes.
-async fn send_start_command(
-    port: u16,
-    node_id: String,
-    instance_id: &str,
-    request_id: &str,
-) {
+async fn send_start_command(port: u16, node_id: String, instance_id: &str, request_id: &str) {
     let cmd = NodeControlCommand {
         node_id: node_id.to_string(),
         request_id: request_id.to_string(),
@@ -618,11 +709,7 @@ async fn wait_for_agent_event(
     request_id: &str,
     timeout: Duration,
 ) -> Option<NodeEvent> {
-    let mut opts = MqttOptions::new(
-        format!("e2e:gate-listener:{request_id}"),
-        "127.0.0.1",
-        port,
-    );
+    let mut opts = MqttOptions::new(format!("e2e:gate-listener:{request_id}"), "127.0.0.1", port);
     opts.set_clean_session(true);
     let (client, mut eventloop) = AsyncClient::new(opts, 16);
 
@@ -657,11 +744,7 @@ async fn wait_for_agent_event(
 /// Did the broker ever publish a retained status for `instance_id`?
 /// A "yes" means the gate let the start command through and a Runtime
 /// process came up; a "no" means the gate blocked before spawn.
-async fn retained_status_exists(
-    port: u16,
-    instance_id: &str,
-    timeout: Duration,
-) -> bool {
+async fn retained_status_exists(port: u16, instance_id: &str, timeout: Duration) -> bool {
     let mut opts = MqttOptions::new(
         format!("e2e:gate-retained-check:{instance_id}"),
         "127.0.0.1",
@@ -710,8 +793,6 @@ impl Drop for ChildGuard {
     }
 }
 
-
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn node_control_rejects_invalid_instance_id_before_spawn() {
     let Some(bin) = node_binary() else {
@@ -719,8 +800,10 @@ async fn node_control_rejects_invalid_instance_id_before_spawn() {
         return;
     };
 
-    let broker_handle =
-        acowork_gateway::mqtt::start_broker("127.0.0.1", GATE_TEST_PORT).expect("broker starts");
+    let broker_handle = broker_ready(
+        acowork_gateway::mqtt::start_broker("127.0.0.1", GATE_TEST_PORT).expect("broker starts"),
+    )
+    .await;
 
     let home = tempfile::tempdir().unwrap();
     let node_home = home.path().join("node-home");
@@ -740,15 +823,21 @@ async fn node_control_rejects_invalid_instance_id_before_spawn() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .grouped().spawn()
+        .grouped()
+        .spawn()
         .expect("spawn node");
     let child_guard = ChildGuard(child);
 
     // ADR-075 D1: resolve the UUID node_id from identity.json (the
     // `--name` value is the display-only node_name).
-    let node_id = wait_for_identity_node_id(&node_home.join("identity.json"), Duration::from_secs(10))
-        .await
-        .expect("node_id persisted to identity.json");
+    let gateway_addr = format!("127.0.0.1:{GATE_TEST_PORT}");
+    let node_id = wait_for_identity_node_id(
+        &node_home.join("identity.json"),
+        &gateway_addr,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("node_id persisted to identity.json");
 
     // Hard timeout around the whole body so a hang cannot leak the
     // node past the test harness. Drop guard still fires on unwind.
@@ -805,8 +894,7 @@ async fn node_control_rejects_invalid_instance_id_before_spawn() {
             reply
         );
         assert!(
-            reply.message.contains("invalid instance_id")
-                && reply.message.contains("UUID"),
+            reply.message.contains("invalid instance_id") && reply.message.contains("UUID"),
             "error message must name the gate reason; got: {:?}",
             reply.message
         );
@@ -843,9 +931,7 @@ async fn node_control_rejects_invalid_instance_id_before_spawn() {
         ));
         tokio::time::sleep(Duration::from_millis(500)).await;
         send_start_command(GATE_TEST_PORT, node_id.clone(), "", "req-bad-2").await;
-        let empty_result = empty_listener
-            .await
-            .expect("subscriber task panicked");
+        let empty_result = empty_listener.await.expect("subscriber task panicked");
         if let Some(reply) = empty_result {
             // Layer (b): gate rejected — must be the gate error, not
             // anything else (e.g. an "Agent not found" from a
@@ -895,7 +981,8 @@ async fn auth_broker_rejects_uncredentialed_node_connects() {
     let mut enrollment_store = EnrollmentTokenStore::load(gw_home.path());
     let enrollment_token = enrollment_store.create_token(Duration::from_secs(3600), None);
     let enrollment_tokens: SharedEnrollmentTokenStore = Arc::new(Mutex::new(enrollment_store));
-    let node_tokens: SharedNodeTokenStore = Arc::new(Mutex::new(NodeTokenStore::load(gw_home.path())));
+    let node_tokens: SharedNodeTokenStore =
+        Arc::new(Mutex::new(NodeTokenStore::load(gw_home.path())));
 
     let auth = BrokerAuth {
         auth_enabled: true,
@@ -904,8 +991,11 @@ async fn auth_broker_rejects_uncredentialed_node_connects() {
         publisher_token: PUBLISHER_TOKEN.to_string(),
         http_token: Some("e2e-http-token".to_string()),
     };
-    let broker_handle = start_broker_with_auth("127.0.0.1", AUTH_REJECT_PORT, Some(auth), None)
-        .expect("auth broker starts");
+    let broker_handle = broker_ready(
+        start_broker_with_auth("127.0.0.1", AUTH_REJECT_PORT, Some(auth), None)
+            .expect("auth broker starts"),
+    )
+    .await;
 
     // Missing credential.
     assert!(
@@ -924,12 +1014,8 @@ async fn auth_broker_rejects_uncredentialed_node_connects() {
     );
     // Positive control: a valid, unconsumed enrollment token passes.
     assert!(
-        !expect_connect_rejected(
-            AUTH_REJECT_PORT,
-            "node:good-node",
-            Some(&enrollment_token),
-        )
-        .await,
+        !expect_connect_rejected(AUTH_REJECT_PORT, "node:good-node", Some(&enrollment_token),)
+            .await,
         "valid enrollment token must be accepted"
     );
 
@@ -960,8 +1046,10 @@ async fn node_rename_updates_display_name_without_touching_uuid() {
         return;
     };
 
-    let broker_handle =
-        acowork_gateway::mqtt::start_broker("127.0.0.1", RENAME_TEST_PORT).expect("broker starts");
+    let broker_handle = broker_ready(
+        acowork_gateway::mqtt::start_broker("127.0.0.1", RENAME_TEST_PORT).expect("broker starts"),
+    )
+    .await;
 
     let home = tempfile::tempdir().unwrap();
     let node_home = home.path().join("node-home");
@@ -979,17 +1067,26 @@ async fn node_rename_updates_display_name_without_touching_uuid() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .grouped().spawn()
+        .grouped()
+        .spawn()
         .expect("spawn node");
 
     let mut collector = Collector::connect(RENAME_TEST_PORT, "test:rename-e2e", None);
 
     // ADR-075 D1: node_id is a UUID, read back from identity.json.
     let identity_path = node_home.join("identity.json");
-    let node_id = wait_for_identity_node_id(&identity_path, Duration::from_secs(10))
-        .await
-        .expect("node_id persisted to identity.json");
-    assert_ne!(node_id, RENAME_NODE_ID, "node_id is a UUID, not the --name slug");
+    let gateway_addr = format!("127.0.0.1:{RENAME_TEST_PORT}");
+    let node_id = wait_for_identity_node_id(
+        &identity_path,
+        &gateway_addr,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("node_id persisted to identity.json");
+    assert_ne!(
+        node_id, RENAME_NODE_ID,
+        "node_id is a UUID, not the --name slug"
+    );
 
     // Boot state: online + info with the original node_name.
     let status = collector
@@ -1004,7 +1101,10 @@ async fn node_rename_updates_display_name_without_touching_uuid() {
         .expect("boot info topic");
     let boot_info = decode_info(&boot_info);
     assert_eq!(boot_info.node_id, node_id);
-    assert_eq!(boot_info.node_name, RENAME_NODE_ID, "boot name is the --name slug");
+    assert_eq!(
+        boot_info.node_name, RENAME_NODE_ID,
+        "boot name is the --name slug"
+    );
 
     // Run the rename against the live broker (separate process, like the
     // real CLI). auth_enabled=false → no credential needed.
@@ -1028,15 +1128,15 @@ async fn node_rename_updates_display_name_without_touching_uuid() {
 
     // identity.json: node_id UNCHANGED, node_name updated (ADR-075 D4).
     let identity = std::fs::read_to_string(&identity_path).expect("identity re-read");
-    let identity: serde_json::Value =
-        serde_json::from_str(&identity).expect("identity parses");
+    let identity: serde_json::Value = serde_json::from_str(&identity).expect("identity parses");
+    let bucket = identity_bucket(&identity, &gateway_addr).expect("bucket for test gateway");
     assert_eq!(
-        identity["node_id"].as_str().unwrap(),
+        bucket["node_id"].as_str().unwrap(),
         node_id,
         "rename must NOT change node_id (the UUID routing key)"
     );
     assert_eq!(
-        identity["node_name"].as_str().unwrap(),
+        bucket["node_name"].as_str().unwrap(),
         new_name,
         "rename must update node_name"
     );
@@ -1054,14 +1154,18 @@ async fn node_rename_updates_display_name_without_touching_uuid() {
             break info;
         }
     };
-    assert_eq!(renamed_info.node_id, node_id, "info node_id unchanged after rename");
+    assert_eq!(
+        renamed_info.node_id, node_id,
+        "info node_id unchanged after rename"
+    );
 
     // Status must still be online — the rename used a temp connection with
     // no LWT, so the daemon's retained status is untouched. The rename does
     // NOT republish status (only info), so open a fresh subscription: MQTT
     // replays the retained snapshot on subscribe, which is exactly what a
     // Gateway would observe after the rename.
-    let retained = expect_retained_status(RENAME_TEST_PORT, &node_id, Duration::from_secs(10)).await;
+    let retained =
+        expect_retained_status(RENAME_TEST_PORT, &node_id, Duration::from_secs(10)).await;
     assert_eq!(
         retained.as_deref(),
         Some("online"),
@@ -1094,8 +1198,11 @@ async fn spawn_marker_does_not_change_node_protocol_behaviour() {
         return;
     };
 
-    let broker_handle = acowork_gateway::mqtt::start_broker("127.0.0.1", SPAWN_MARKER_TEST_PORT)
-        .expect("broker starts");
+    let broker_handle = broker_ready(
+        acowork_gateway::mqtt::start_broker("127.0.0.1", SPAWN_MARKER_TEST_PORT)
+            .expect("broker starts"),
+    )
+    .await;
 
     let home = tempfile::tempdir().unwrap();
     let node_home = home.path().join("node-home");
@@ -1114,15 +1221,21 @@ async fn spawn_marker_does_not_change_node_protocol_behaviour() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .grouped().spawn()
+        .grouped()
+        .spawn()
         .expect("spawn node");
 
     let mut collector = Collector::connect(SPAWN_MARKER_TEST_PORT, "test:spawn-marker-e2e", None);
 
     let identity_path = node_home.join("identity.json");
-    let node_id = wait_for_identity_node_id(&identity_path, Duration::from_secs(10))
-        .await
-        .expect("node_id persisted to identity.json");
+    let gateway_addr = format!("127.0.0.1:{SPAWN_MARKER_TEST_PORT}");
+    let node_id = wait_for_identity_node_id(
+        &identity_path,
+        &gateway_addr,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("node_id persisted to identity.json");
 
     // The marker is consumed by the CLI — it is a process-table hint for
     // the launcher, never persisted node state.
@@ -1131,9 +1244,9 @@ async fn spawn_marker_does_not_change_node_protocol_behaviour() {
         !raw_identity.contains("gateway_managed") && !raw_identity.contains("spawn_marker"),
         "identity.json must not record its launcher: {raw_identity}"
     );
-    let identity: serde_json::Value =
-        serde_json::from_str(&raw_identity).expect("identity parses");
-    assert_eq!(identity["node_id"].as_str(), Some(node_id.as_str()));
+    let identity: serde_json::Value = serde_json::from_str(&raw_identity).expect("identity parses");
+    let bucket = identity_bucket(&identity, &gateway_addr).expect("bucket for test gateway");
+    assert_eq!(bucket["node_id"].as_str(), Some(node_id.as_str()));
 
     let status = collector
         .wait_for_topic(&format!("/nodes/{node_id}/status"), Duration::from_secs(10))
@@ -1195,17 +1308,12 @@ async fn expect_retained_status(port: u16, node_id: &str, timeout: Duration) -> 
     opts.set_keep_alive(Duration::from_secs(5));
     let (client, mut eventloop) = AsyncClient::new(opts, 16);
     let topic = node_status_topic(node_id);
-    client
-        .subscribe(&topic, QoS::AtLeastOnce)
-        .await
-        .ok()?;
+    client.subscribe(&topic, QoS::AtLeastOnce).await.ok()?;
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(remaining, eventloop.poll()).await {
-            Ok(Ok(rumqttc::Event::Incoming(rumqttc::Incoming::Publish(p))))
-                if p.topic == topic =>
-            {
+            Ok(Ok(rumqttc::Event::Incoming(rumqttc::Incoming::Publish(p)))) if p.topic == topic => {
                 return Some(String::from_utf8_lossy(&p.payload).trim().to_string());
             }
             Ok(Ok(_)) | Ok(Err(_)) => {}

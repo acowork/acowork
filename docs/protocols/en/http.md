@@ -195,6 +195,20 @@ Gateway caches avatar resources (readable even when Bot is stopped); synchronize
 
 Global LLM resources. API keys are encrypted and stored in Gateway Vault; configuration (base_url / models / model_capabilities) stored in `provider_list.json`.
 
+**Ownership (public / private)**: every provider row and every API key may carry an owning
+account; no owner = public, visible to all accounts and managed by an administrator. **A new
+row is private by default** and its owner is whoever created it — an administrator included:
+sharing is an explicit choice, not a privilege of the role. Only an administrator may pass
+`shared: true` to put a new row in the public space (a plain account passing it → 403; an
+existing row keeps its owner, a rewrite can never hand one over). A plain account may only
+define its own (private) providers and may attach its own key to a public provider (`POST`),
+but cannot rewrite a public row (`PUT` / `DELETE` → 403). A new private row's key belongs to
+the same owner as the row — otherwise the public key space leaks the private row's id. Provider
+ids are globally unique — a collision returns 409 and the UI asks for another id.
+`GET /api/providers` and `GET /api/models` filter by caller; the `owner_user_id` in the
+response drives the Public / Mine cards in Settings. Private keys reach only that account's own
+agents, through `acowork/agents/{instance_id}/providers` (see the MQTT protocol).
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/providers` | List Providers (API key masked) |

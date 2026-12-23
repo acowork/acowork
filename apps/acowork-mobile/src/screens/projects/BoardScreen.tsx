@@ -4,8 +4,8 @@
  *
  * This is the design's explicit v1 call, not an omission — a drag-and-drop
  * column board is unusable at 390pt, and a horizontally scrolling set of
- * vertical columns is worse. The chips keep the same information (status and
- * how many) with a tap target that actually works on a thumb.
+ * vertical columns is worse. The status tab bar keeps the same information
+ * (status and how many) with a tap target that actually works on a thumb.
  *
  * Tasks are one flat list from `GET /projects/{pid}/tasks`, which already
  * carries `depth` / `parent_id`, so a subtask is indented from the same
@@ -18,28 +18,20 @@ import { useNavStore } from '../../stores/navStore'
 import { usePmStore } from '../../stores/pmStore'
 import { ListRow, Banner } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
+import { NavBar } from '../../components/NavBar'
+import { Segmented } from '../../components/Segmented'
 import { formatListTime } from '../../lib/time'
+import { priorityLabel, PM_STATUS_LABEL, statusLabel } from '../../lib/pmLabels'
 import type { PmTask } from '../../lib/api'
 
-const STATUS_LABEL: Record<string, string> = {
-  pending: '待处理',
-  in_progress: '进行中',
-  submitted: '待审核',
-  done: '已完成',
-  rejected: '已拒绝',
-  cancelled: '已取消',
-}
-
-const PRIORITY_LABEL: Record<string, string> = { low: '低', normal: '普通', high: '高', urgent: '紧急' }
-
-/** The chip order the Desktop board uses, so the two ends read alike. */
+/** The chip order the Desktop board uses, so the two ends read alike. The
+ *  labels come from the shared status vocabulary — only the ORDER (and the
+ *  deliberate omission of 已取消) is the board's own. */
 const CHIPS: { id: 'all' | PmTask['status']; label: string }[] = [
   { id: 'all', label: '全部' },
-  { id: 'pending', label: '待处理' },
-  { id: 'in_progress', label: '进行中' },
-  { id: 'submitted', label: '待审核' },
-  { id: 'done', label: '已完成' },
-  { id: 'rejected', label: '已拒绝' },
+  ...((['pending', 'in_progress', 'submitted', 'done', 'rejected'] as const).map(
+    (id) => ({ id, label: PM_STATUS_LABEL[id] }),
+  )),
 ]
 
 export function BoardScreen() {
@@ -70,27 +62,19 @@ export function BoardScreen() {
   return (
     <EdgeSwipe onBack={() => pop()}>
       <div className="screen">
-        <header className="navbar">
-          <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}>
-            {tr('返回')}
-          </button>
-          <span className="navbar-title">{project?.title ?? tr('看板')}</span>
-          <span className="navbar-trail" />
-        </header>
+        <NavBar title={project?.title ?? tr('看板')} onBack={() => pop()} />
 
-        <div className="board-nav" role="tablist" aria-label={tr('状态筛选')}>
-          {CHIPS.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              role="tab"
-              aria-selected={chip === c.id}
-              className={`board-chip${chip === c.id ? ' is-active' : ''}`}
-              onClick={() => setChip(c.id)}
-            >
-              {tr(c.label)} <span className="board-chip-n">{counts[c.id] ?? 0}</span>
-            </button>
-          ))}
+        <div className="tabs-bar">
+          <Segmented<'all' | PmTask['status']>
+            ariaLabel={tr('状态筛选')}
+            value={chip}
+            onChange={setChip}
+            options={CHIPS.map((c) => ({
+              value: c.id,
+              label: tr(c.label),
+              count: counts[c.id] ?? 0,
+            }))}
+          />
         </div>
 
         {error ? (
@@ -114,7 +98,7 @@ export function BoardScreen() {
                   {t.review_status === 'pending' ? <span className="badge">{tr('需审核')}</span> : null}
                 </span>
               }
-              hint={`${tr(STATUS_LABEL[t.status] ?? t.status)} · ${tr(PRIORITY_LABEL[t.priority] ?? t.priority)}${
+              hint={`${statusLabel(t.status)} · ${priorityLabel(t.priority)}${
                 t.assignee ? ` · ${assigneeLabel(t.assignee)}` : ''
               }`}
               value={formatListTime(Date.parse(t.due_at ?? t.updated_at))}

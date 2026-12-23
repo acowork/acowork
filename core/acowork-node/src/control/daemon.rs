@@ -78,7 +78,8 @@ impl NodeControlPlane {
                     // ADR-075 D4: converge a display-name rename performed
                     // while the daemon keeps running — identity.json is
                     // the source of truth; `node_id` never changes.
-                    if let Ok(Some(disk)) = NodeIdentity::load(&self.config.home)
+                    if let Ok(Some(disk)) =
+                        NodeIdentity::load_for(&self.config.home, &self.config.gateway_addr())
                         && disk.node_name != self.identity.node_name
                     {
                         tracing::info!(
@@ -214,7 +215,9 @@ impl NodeControlPlane {
             // ADR-075 D4: a rename may have landed since the last heartbeat
             // (identity.json is the source of truth) — re-read the display
             // name so shutdown cannot clobber it.
-            if let Ok(Some(disk)) = NodeIdentity::load(&self.config.home) {
+            if let Ok(Some(disk)) =
+                NodeIdentity::load_for(&self.config.home, &self.config.gateway_addr())
+            {
                 self.identity.node_name = disk.node_name;
             }
             let _ = self.identity.save(&self.config.home);

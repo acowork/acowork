@@ -575,6 +575,8 @@ export interface VaultKeyEntry {
   local?: boolean;
   /** Whether this is a user-defined custom provider (not listed in models.dev) */
   custom?: boolean;
+  /** Owning account of this row's key. Absent = 公共 (shared, admin-managed). */
+  owner_user_id?: string;
 }
 
 /**
@@ -1463,6 +1465,9 @@ export interface ProviderListEntry {
   local?: boolean;
   /** Whether this is a user-defined custom provider (not listed in models.dev) */
   custom?: boolean;
+  /** Owning account of this key. Absent = 公共 (shared, admin-managed);
+   *  present = private to that account. Drives the 公共 / 我的 split. */
+  owner_user_id?: string;
 }
 
 // ── ADR-056: Global fallback model chain (cross-provider, ordered) ────
@@ -3149,10 +3154,30 @@ export interface EmbeddingModelWithStatus {
 }
 
 /** Response for GET /api/embedding-models */
+/**
+ * The embedding backend the Gateway arbitrates — the single answer to "what is
+ * indexing with right now", whether that is the local ONNX sidecar or a cloud
+ * provider. `model_id` names a model of `source`; nothing here needs to be
+ * cross-referenced against `active_model_id` (the sidecar's own loaded model,
+ * which is merely the candidate when `source === "local"`).
+ */
+export interface EffectiveEmbedding {
+  source: "local" | "cloud";
+  provider_id?: string;
+  model_id: string;
+  dimension: number;
+  base_url: string;
+}
+
 export interface EmbeddingModelsResponse {
   models: EmbeddingModelWithStatus[];
+  /** Local sidecar's loaded model — input to the Gateway's choice, not the answer. */
   active_model_id: string | null;
   service_running: boolean;
+  /** The backend actually in force; absent when none is. */
+  effective?: EffectiveEmbedding | null;
+  /** Why `effective` is absent (empty / missing when one is in force). */
+  unavailable_reason?: string;
 }
 
 /** Response for download/select actions */

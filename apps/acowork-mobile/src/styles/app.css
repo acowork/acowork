@@ -170,14 +170,19 @@
 }
 
 /* Chat-detail bar: the title is a plain label sized to the chat text (not the
- * bold 17px default), and the right slot is a history button mirroring the
- * left back button's 44px footprint — equal side columns keep the centred
- * title optically centred, so the bar reads as three clear zones. */
+ * bold 17px default), and the right slot is an icon button mirroring the left
+ * back button's 44px footprint — equal side columns keep the centred title
+ * optically centred, so the bar reads as three clear zones. */
 .navbar--chat .navbar-title {
   font-size: 16px;
   font-weight: 400;
 }
-.navbar-history {
+/* The trailing slot (`NavBar`'s action) is a 44px column. Anything wider than
+ * an icon — a text label with its own padding — spills past the 12px page
+ * padding and clips at the screen edge, which is what the chat screen's
+ * "历史" button did. The button is therefore icon-only, flush to the padding
+ * like the back chevron on the other side. */
+.navbar-icon {
   color: var(--color-label);
   display: flex;
   align-items: center;
@@ -185,6 +190,11 @@
   min-height: 44px;
   min-width: 44px;
   justify-self: end;
+}
+/* Touch feedback for both nav slots: at rest neither has a background. */
+.navbar-back:active,
+.navbar-icon:active {
+  background: var(--color-composer-bg);
 }
 
 .chevron,
@@ -244,9 +254,9 @@
   align-self: center;
   flex: none;
   z-index: 2;
-  padding: 7px 14px;
+  padding: 0 14px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--color-destructive);
   color: #fff;
   font-size: var(--font-sm);
@@ -383,6 +393,43 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A row with one inline action (a document's 「加入对话」). The row IS a
+ * button, so the action cannot sit inside it — the pair is two siblings in a
+ * flex row. 44px matches the nav slots: the same tap minimum, and the icon
+ * reads as part of the row because it shares its background. */
+.row-with-action {
+  display: flex;
+  align-items: stretch;
+}
+.row-with-action > .list-row {
+  flex: 1;
+  min-width: 0;
+}
+/* The row's trailing icon button: the round icon shape (same as the run
+ * header's), never a square patch of fill. */
+.row-action {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--color-bg-elevated);
+  color: var(--color-label-secondary);
+}
+.row-action:active {
+  background: var(--color-composer-bg);
+}
+/* The glyph inside a reference chip: the chip already reads as a document,
+ * this only keeps the name from touching the icon. */
+.chat-ref-icon {
+  flex: none;
+  opacity: 0.65;
+}
+
 .list-row-trail {
   display: flex;
   /* Row, not column: a `value` and its trailing `arrow` sit side-by-side and
@@ -795,6 +842,10 @@
   inset: -3px;
   border-radius: 50%;
 }
+/* Send: ink fill, white glyph — desktop's `bg-text text-bg` in both themes.
+ * Per `composerButtonState`, an empty composer does NOT disable send (the click
+ * is a silent no-op), so the circle stays ink while you type; only the real
+ * gates — read-only, uploading, no connection — dim it. */
 .composer-send {
   background: var(--color-label);
   color: var(--color-bg);
@@ -803,8 +854,11 @@
   transform: scale(0.94);
 }
 .composer-send:disabled {
-  background: #78788033;
-  color: var(--color-label-secondary);
+  /* Desktop parity (`composerSendButton` + `toolbarIconButton`): the circle
+   * keeps its INK fill and only dims (`disabled:opacity-50`). The old grey
+   * paint made mobile's send look inert in light mode and blown-out in dark,
+   * and it invented a third tone the composer has no place for. */
+  opacity: 0.5;
   cursor: not-allowed;
 }
 .composer-send-icon {
@@ -846,6 +900,7 @@
   background: var(--color-bg);
 }
 .composer-chip {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -863,12 +918,33 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Upload progress: a hairline along the chip's bottom edge, so the bar reads
+   without reflowing the name/size text it is measuring. `right` stops short of
+   the × button; the width transition is what makes byte ticks look like motion
+   instead of a stutter. */
+.chip-progress {
+  position: absolute;
+  left: 10px;
+  right: 30px;
+  bottom: 3px;
+  height: 2px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(120, 120, 128, 0.25);
+}
+.chip-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--color-accent, #0ea5e9);
+  transition: width 120ms linear;
+}
 .composer-chip-clear {
   flex: none;
   width: 20px;
   height: 20px;
   border: none;
-  border-radius: 6px;
+  border-radius: 50%;
   background: transparent;
   color: inherit;
   font-size: 14px;
@@ -886,21 +962,28 @@
  * The closed vocabulary (no third tone may creep in at a call site):
  *   .btn-solid  — neutral fill, secondary actions
  *   .btn-accent — accent fill, the one primary/confirm action
+ *   .btn-danger / .btn-success — neutral fill, the ink says which way it goes
  * The sheet's decisions (`.chat-sheet-option`), the parked-round actions
- * (`.chat-block-*`), the board filters (`.board-chip`), the review pair
+ * (`.chat-block-*`), the tab bars (`.segmented-item`), the review pair
  * (`.review-btn`), the stepper and the chips all wear the same shape; their
  * rules below only pick a tone. `button-vocabulary.test.ts` fails the build
  * when one of them grows a border or a small radius back — the shape is a
  * contract, not a per-call-site judgement.
  *
+ * There is deliberately NO text-only button class. A bare word with no fill
+ * (`retry-link`, the old `drawer-close`) reads as body copy on a phone and is
+ * the first thing a new screen copies, so the family that had them was deleted
+ * rather than restyled: 重试 / 提交 / 允许 are `.btn .btn-sm` + a tone.
+ *
  * Desktop reached the same place from the other side (`btn-outline` was
  * deleted with zero callers; pinned in its buttonVariants.test.ts). */
 .btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: var(--touch-min);
+  min-height: var(--pill-h);
   padding: 0 16px;
   border: none;
   border-radius: var(--radius-pill);
@@ -929,10 +1012,68 @@
 .btn-accent:active:not(:disabled) {
   filter: brightness(0.9);
 }
+/* Ink tones on the neutral fill. A confirm that is not the surface's one
+ * primary action — 拒绝 / 允许 / 重试 — still wears the pill and still gets its
+ * fill; only the INK says what it does. Call sites must not paint a tone with
+ * an inline `style`: that is how a second vocabulary grows back one screen at a
+ * time (`button-vocabulary.test.ts` fails on it). */
+.btn-danger {
+  background: rgba(120, 120, 128, 0.16);
+  color: var(--color-danger);
+}
+.btn-danger:active:not(:disabled) {
+  background: rgba(120, 120, 128, 0.26);
+}
+.btn-success {
+  background: rgba(120, 120, 128, 0.16);
+  color: var(--color-success);
+}
+.btn-success:active:not(:disabled) {
+  background: rgba(120, 120, 128, 0.26);
+}
 .btn-sm {
-  min-height: 32px;
+  min-height: var(--pill-h-sm);
   padding: 0 12px;
   font-size: var(--font-sm);
+}
+
+/* The finger's floor, paid for invisibly. A pill is as tall as its label
+ * (`--pill-h` / `--pill-h-sm`); the expander extends its hit box back to 44 so
+ * the shorter paint never costs reachability. Rows are NOT in this group —
+ * `.list-row`, `.menu-row`, `.chat-sheet-option`, `.chat-block-card-btn` and the
+ * full-width CTAs are a line tall by design and keep `--touch-min`. */
+.review-btn,
+.chat-newpill,
+.chat-sheet-send,
+.chat-block-continue,
+.chat-block-hole-action {
+  position: relative;
+  min-height: var(--pill-h);
+}
+.question-option,
+.chat-ref-chip,
+.chat-attachment-chip {
+  position: relative;
+  min-height: var(--pill-h-sm);
+}
+.btn::after,
+.review-btn::after,
+.chat-newpill::after,
+.chat-sheet-send::after,
+.chat-block-continue::after,
+.chat-block-hole-action::after {
+  content: '';
+  position: absolute;
+  inset: -5px;
+}
+/* 28 + 2×8 = 44 for the compact sizes (`.btn-sm` after `.btn` so it wins). */
+.btn-sm::after,
+.question-option::after,
+.chat-ref-chip::after,
+.chat-attachment-chip::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
 }
 
 /* --- TabBar --- */
@@ -1222,26 +1363,114 @@
   transform: translateX(20px);
 }
 
+/* The app's one tab primitive (components/Segmented.tsx). A recessed track,
+ * ONE measured thumb that carries the selection, and labels that change ink and
+ * weight only — the thumb is what makes it read as a control instead of a row
+ * of buttons. */
 .segmented {
-  display: flex;
-  background: var(--color-composer-bg);
-  border-radius: var(--radius-pill);
+  position: relative;
   padding: 2px;
-  gap: 2px;
+  background: rgba(120, 120, 128, 0.16);
+  border-radius: var(--radius-pill);
+  /* The capsule clips its own contents: a label that runs out of the row is cut
+   * by the curve, never by a hard rectangle. */
+  overflow: hidden;
+  flex: none;
 }
+/* Six status labels do not fit at 390pt, so the row scrolls inside the capsule
+ * and the selected tab is scrolled back into view by the component. */
+.segmented-scroll {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* NO inline padding, deliberately: the thumb must be able to sit flush with
+     the capsule's inner edge, and any inset here leaves a crescent of track
+     between the selected tab and the curve. Keeping the ink off that edge is
+     the mask's job (is-fade-*), and a label's own 12px padding is what keeps
+     its glyphs away from it when the row is at rest. */
+}
+.segmented-scroll::-webkit-scrollbar { display: none; }
+.segmented-scroll.is-fade-start {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 18px);
+  mask-image: linear-gradient(to right, transparent, #000 18px);
+}
+.segmented-scroll.is-fade-end {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+}
+.segmented-scroll.is-fade-start.is-fade-end {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 18px,
+    #000 calc(100% - 18px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 18px,
+    #000 calc(100% - 18px),
+    transparent
+  );
+}
+.segmented-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-control);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  /* Hidden until measured: a thumb at x=0/w=0 sliding in from nowhere is the
+     flicker this avoids. */
+  opacity: 0;
+  transition:
+    transform 0.22s cubic-bezier(0.32, 0.72, 0, 1),
+    width 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.segmented-thumb.is-ready { opacity: 1; }
 .segmented-item {
-  flex: 1;
+  /* `1 0 auto`: share the row when the labels fit, keep their own width and let
+     the row scroll when they do not. */
+  flex: 1 0 auto;
+  position: relative;
+  z-index: 1;
   min-height: 32px;
+  padding: 0 var(--space-3);
   border: none;
+  background: none;
   border-radius: var(--radius-pill);
   font-size: 13px;
-  color: var(--color-label);
+  color: var(--color-label-secondary);
+  white-space: nowrap;
 }
 .segmented-item.is-active {
-  background: var(--color-raised);
+  color: var(--color-label);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
+/* A count is set in type, never in a badge: the thumb stays the only painted
+ * object on the control. */
+.segmented-count {
+  margin-left: 4px;
+  font-size: 11px;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The strip a tab bar sits in, under a navbar: page padding, hairline, and it
+ * never scrolls with the list below it. */
+.tabs-bar {
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 0.5px solid var(--color-separator);
+}
+
+/* A pill that takes the row — the one action at the foot of a screen. */
+.btn-block { width: 100%; }
 
 .stepper {
   display: flex;
@@ -1256,7 +1485,7 @@
   width: 44px;
   min-height: 32px;
   font-size: 20px;
-  background: var(--color-raised);
+  background: var(--color-control);
 }
 .stepper button:disabled {
   opacity: 0.3;
@@ -1309,7 +1538,7 @@
   height: 46px;
   border-radius: var(--radius-pill);
   border: none;
-  background: var(--color-raised);
+  background: var(--color-field);
   color: var(--color-label);
   font-size: 16px;
   padding: 0 var(--space-4);
@@ -1346,8 +1575,10 @@
   height: 44px;
   border-radius: var(--radius-pill);
   border: none;
-  background: var(--color-raised);
-  color: var(--color-tint);
+  /* The neutral pill fill, not `--color-raised`: on the boot page (the page's
+   * own colour) a raised-white button painted nothing but its label. */
+  background: rgba(120, 120, 128, 0.16);
+  color: var(--color-label);
   font-size: 15px;
 }
 .boot-hint {
@@ -1406,15 +1637,6 @@
   color: var(--color-destructive) !important;
   border: 1px solid rgba(255, 59, 48, 0.4);
 }
-.retry-link {
-  color: var(--color-destructive);
-  font-weight: 600;
-  border: 0;
-  background: none;
-  font-size: 13px;
-  padding: 0;
-}
-
 /* AskQuestion card (v1.2 §8.3 — WS channel only) */
 .question-card {
   padding: var(--space-3);
@@ -2029,21 +2251,18 @@
 }
 /* A lazy explore stub (t-01412679) whose rows are still being read, or whose
  * read failed and a tap retries. The header already said what the run is, so
- * this is one quiet line, not a spinner. */
-.explore-pending,
-.explore-retry {
+ * the waiting line is one quiet sentence, not a spinner. */
+.explore-pending {
   display: block;
   padding: 4px 0;
-  background: none;
-  border: 0;
   font: inherit;
   font-size: 12px;
-  text-align: left;
   color: var(--color-label-secondary);
 }
+/* The FAILED read is an action, not a caption: it wears the pill like every
+ * other button and this rule only places it inside the stub. */
 .explore-retry {
-  cursor: pointer;
-  text-decoration: underline;
+  margin: 4px 0;
 }
 
 /* --- agent settings drawer (§4.2) ----------------------------------- */
@@ -2088,15 +2307,6 @@
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
-.drawer-close {
-  border: none;
-  background: none;
-  color: var(--color-tint);
-  font: inherit;
-  font-size: 15px;
-  padding: var(--space-2);
-  cursor: pointer;
-}
 .drawer-stat {
   display: flex;
   justify-content: space-between;
@@ -2116,34 +2326,9 @@
 
 /* Drawer section tabs: a scrollable segmented row, not iOS's fixed-width
  * one — six labels cannot share 320pt at equal width and stay legible. */
-.drawer-tabs {
-  display: flex;
-  gap: var(--space-1);
-  padding: var(--space-2) var(--space-3);
-  overflow-x: auto;
-  scrollbar-width: none;
-  border-bottom: 0.5px solid var(--color-separator);
-  flex: none;
-}
-.drawer-tabs::-webkit-scrollbar {
-  display: none;
-}
-.drawer-tab {
-  flex: 0 0 auto;
-  border: none;
-  border-radius: var(--radius-pill);
-  background: none;
-  color: var(--color-label-secondary);
-  font: inherit;
-  font-size: 13px;
-  padding: 6px 10px;
-  cursor: pointer;
-}
-.drawer-tab.is-active {
-  background: var(--color-bubble-peer);
-  color: var(--color-label);
-  font-weight: 600;
-}
+/* The drawer's section switcher is the shared `Segmented` primitive in a
+ * `.tabs-bar` strip — the same control the board and Settings › Appearance use. */
+
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
@@ -2264,16 +2449,9 @@
   outline-offset: 2px;
 }
 
-.logout-btn {
-  width: 100%;
-  min-height: var(--touch-min);
-  border: none;
-  border-radius: var(--radius-pill);
-  background: var(--color-raised);
-  color: var(--color-destructive);
-  font-size: var(--font-md);
-  text-align: center;
-}
+/* There is no `logout-btn` any more: a destructive action at the foot of a
+ * screen wears the shared vocabulary (`btn btn-danger btn-block`). A pill
+ * painted `--color-raised` was invisible on the white settings page in light. */
 
 /* ── Agent Chat session (design 27 §6.5, plan Wave 5.5) ─────────────── */
 
@@ -2282,6 +2460,59 @@
   flex-wrap: wrap;
   gap: 4px;
   margin-top: 6px;
+}
+/* The turn's attachments, OUTSIDE the bubble (desktop's layout): a wrapping row
+   that hugs the same edge the bubble's squared corner points at, so the tiles
+   and the words read as one utterance instead of a caption. */
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.msg-attachments-own {
+  justify-content: flex-end;
+}
+.msg-attachments-peer {
+  justify-content: flex-start;
+}
+/* 56px square, the size desktop's tile uses: big enough to recognize a photo,
+   small enough that three of them fit one line on a 360pt phone. The size badge
+   rides the bottom edge because a thumbnail cannot say what it weighs. */
+.attachment-thumb {
+  position: relative;
+  flex: none;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: rgba(120, 120, 128, 0.12);
+  /* The ring is `--color-separator`, not a fixed alpha, so it survives dark
+     mode — the same hairline `.project-icon` / `.library-icon` use. */
+  box-shadow: 0 0 0 1px var(--color-separator);
+  overflow: hidden;
+  cursor: pointer;
+}
+.attachment-thumb:active {
+  opacity: 0.75;
+}
+.attachment-thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.attachment-thumb-size {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 9px;
+  line-height: 14px;
 }
 .chat-attachment-chip {
   display: inline-flex;
@@ -2777,7 +3008,7 @@
    of this round (D6 level 1) — so this addresses the composer, it sends nothing. */
 .chat-block-continue {
   align-self: flex-start;
-  padding: 8px 16px;
+  padding: 0 16px;
   border: none;
   border-radius: var(--radius-pill);
   background: var(--color-tint-strong);
@@ -3094,6 +3325,144 @@
   font-size: 12px;
   color: var(--color-danger, #ef4444);
 }
+/* ── The group's Tasks panel: four status cards ─────────────────────────
+   Desktop's board columns stacked for a phone: a header row (chevron, label,
+   the amber dot that means "a human is being asked", count) and, when open,
+   one card per root task. Nothing here is decoration — the dot and the count
+   are how a collapsed column still answers "do I owe anyone a decision". */
+.task-column {
+  margin-top: 8px;
+  border: 1px solid var(--color-separator);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-elevated);
+  overflow: hidden;
+}
+.task-column-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 0;
+  background: none;
+  color: var(--color-label);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+}
+.task-column-label {
+  flex: 1;
+}
+.task-column-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-warning);
+}
+.task-column-count {
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-label-secondary) 14%, transparent);
+  color: var(--color-label-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+.task-column-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 10px 10px;
+}
+/* The task detail's transition row: the same two-pill strip the review pair
+ * uses, because 认领 / 提交 are the same kind of thing a decision is. */
+.task-actions {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+}
+.task-actions .btn {
+  flex: 1;
+}
+/* The submit body opens under its button: a field, then the confirm aligned to
+ * the writing it validates. */
+.task-submit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 var(--space-4) var(--space-3);
+}
+.task-submit-send {
+  align-self: flex-end;
+}
+.pm-card {
+  padding: 10px 12px;
+  border: 1px solid var(--color-separator);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+}
+.pm-card-title {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-label);
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: left;
+}
+.pm-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--color-label-secondary);
+}
+.pm-card-flag {
+  color: var(--color-danger);
+}
+/* Placement only — the button itself is `.btn .btn-sm .btn-solid`, so the card's
+ * action row is the same pill the rest of the app uses. */
+.pm-card-exec {
+  margin-left: auto;
+}
+/* The human gate: a divided strip, so the decision reads as part of the card
+   it belongs to and not as a control of the panel. */
+.pm-card-review {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-separator);
+}
+.pm-card-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-warning-quiet);
+}
+/* The card's decision row is the app's review pair (`mobile.css`): two pills
+   that split the width, 通过 filled with the accent, 驳回 neutral with danger
+   ink — identical to the task detail screen, because it is the same decision. */
+.pm-card-actions {
+  display: flex;
+  gap: var(--space-3);
+}
+.pm-card-reason {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--color-separator);
+  border-radius: 8px;
+  background: var(--color-bg-elevated);
+  color: var(--color-label);
+  font-size: 13px;
+  font-family: inherit;
+  resize: vertical;
+}
 .chat-sheet-free {
   display: flex;
   gap: 8px;
@@ -3104,13 +3473,13 @@
   padding: 10px 16px;
   border: none;
   border-radius: var(--radius-pill);
-  background: var(--color-raised);
+  background: var(--color-field);
   color: inherit;
   font-size: 15px;
 }
 .chat-sheet-send {
   flex: none;
-  padding: 10px 18px;
+  padding: 0 18px;
   border: none;
   border-radius: var(--radius-pill);
   background: var(--color-tint-strong);
@@ -3119,20 +3488,6 @@
 }
 .chat-sheet-send:disabled {
   opacity: 0.5;
-}
-
-.navbar-action {
-  border: none;
-  background: transparent;
-  /* `--color-tint`, the family the bubbles and the drill already speak —
-   * a second accent (`--color-accent`) on the same bar read as a clash. */
-  color: var(--color-tint);
-  font-size: 14px;
-  padding: 6px 10px;
-  border-radius: var(--radius-pill);
-}
-.navbar-action:active {
-  background: var(--color-composer-bg);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3213,7 +3568,7 @@
   max-width: 14em;
   padding: 3px 8px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   background: rgba(120, 120, 128, 0.16);
   color: var(--color-label-secondary);
   font-size: 11px;
@@ -3246,12 +3601,15 @@
 }
 .chat-block-reply-input {
   flex: 1;
-  min-height: 36px;
+  min-height: var(--pill-h);
   resize: none;
-  padding: 7px 10px;
-  border: 1px solid var(--color-separator);
+  padding: 7px 12px;
+  /* A multi-line field takes the composer textarea's shape (fill, `--radius-md`
+   * — a stadium around three lines reads as a mistake), never a 1px frame:
+   * that was the last bordered control left in the app. */
+  border: none;
   border-radius: var(--radius-md);
-  background: var(--color-surface, rgba(128, 128, 128, 0.06));
+  background: var(--color-field);
   color: inherit;
   font-size: 14px;
   font-family: inherit;
@@ -3260,9 +3618,8 @@
   /* Filled variant of the unified family; the old rule carried an orange
    * `#f59e0b` fallback that no other control in the app speaks. */
   flex: none;
-  /* Same height as the box beside it (`.btn-sm` gave 32px against the
-   * input's 34px) — two halves of one control, one line. */
-  min-height: 36px;
+  /* Same height as the box beside it — two halves of one control, one line. */
+  min-height: var(--pill-h);
 }
 
 /* A locate that found no block says so once, briefly, above the composer. */

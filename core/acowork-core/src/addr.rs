@@ -152,6 +152,52 @@ pub fn connect_host(host: &str) -> &str {
     }
 }
 
+/// Normalize a gateway MQTT `host` + `port` into a stable bucket key.
+///
+/// Node identities are bucketed by the gateway they are enrolled with, so
+/// the same gateway written in different spellings (`localhost` vs
+/// `127.0.0.1`, `[::1]` vs `::1`, uppercase hostnames) must produce the
+/// same key: the host is trimmed, unbracketed and lowercased, every
+/// loopback spelling collapses to `127.0.0.1`, and the result is rendered
+/// as `host:port` (IPv6 literals bracketed).
+pub fn normalize_gateway_key(host: &str, port: u16) -> String {
+    let trimmed = host.trim();
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let mut normalized = unbracketed.to_ascii_lowercase();
+
+    let is_loopback = normalized == "localhost"
+        || normalized.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        });
+    if is_loopback {
+        normalized = "127.0.0.1".to_string();
+    }
+
+    HostPort {
+        host: normalized,
+        port,
+    }
+    .to_string()
+}
+
+/// Parse a `HOST[:PORT]` gateway address and return its bucket key.
+///
+/// Used when reading persisted files whose stored key may be any
+/// historical spelling. Unparsable input falls back to a trimmed
+/// lowercase string so lookups stay total instead of erroring.
+pub fn canonical_gateway_key(raw: &str, default_port: u16) -> String {
+    match parse_host_port(raw, default_port) {
+        Ok(hp) => normalize_gateway_key(&hp.host, hp.port),
+        Err(_) => raw.trim().to_ascii_lowercase(),
+    }
+}
+
 /// Detect the first non-loopback IPv4 address of this host (best effort).
 ///
 /// Uses the UDP "connect" trick: `connect` on a datagram socket does not
@@ -251,6 +297,44 @@ mod tests {
     fn display_round_trips_ipv6() {
         let hp = parse_host_port("[fd00::1]:20000", 19876).unwrap();
         assert_eq!(hp.to_string(), "[fd00::1]:20000");
+    }
+
+    #[test]
+    fn gateway_key_collapses_loopback_spellings() {
+        assert_eq!(normalize_gateway_key("localhost", 19875), "127.0.0.1:19875");
+        assert_eq!(normalize_gateway_key(" LOCALHOST ", 19875), "127.0.0.1:19875");
+        assert_eq!(normalize_gateway_key("127.0.0.1", 19875), "127.0.0.1:19875");
+        assert_eq!(normalize_gateway_key("127.0.0.2", 19875), "127.0.0.1:19875");
+        assert_eq!(normalize_gateway_key("::1", 19875), "127.0.0.1:19875");
+        assert_eq!(normalize_gateway_key("[::1]", 19875), "127.0.0.1:19875");
+        assert_eq!(
+            normalize_gateway_key("::ffff:127.0.0.1", 19875),
+            "127.0.0.1:19875"
+        );
+    }
+
+    #[test]
+    fn gateway_key_keeps_distinct_gateways_distinct() {
+        assert_ne!(
+            normalize_gateway_key("127.0.0.1", 19875),
+            normalize_gateway_key("127.0.0.1", 29875)
+        );
+        assert_eq!(
+            normalize_gateway_key("GW.Example.COM", 19875),
+            "gw.example.com:19875"
+        );
+        assert_eq!(normalize_gateway_key("fd00::1", 20000), "[fd00::1]:20000");
+    }
+
+    #[test]
+    fn canonical_gateway_key_parses_and_applies_default_port() {
+        assert_eq!(canonical_gateway_key("LocalHost:19875", 19876), "127.0.0.1:19875");
+        assert_eq!(canonical_gateway_key("localhost", 19875), "127.0.0.1:19875");
+        assert_eq!(canonical_gateway_key("[::1]:19875", 19876), "127.0.0.1:19875");
+        assert_eq!(canonical_gateway_key("10.0.0.2:19875", 19876), "10.0.0.2:19875");
+        assert_eq!(canonical_gateway_key("  Not A Host  ", 19875), "not a host:19875");
+        // Unparseable input falls back to a trimmed lowercase key verbatim.
+        assert_eq!(canonical_gateway_key("Host:notaport", 19875), "host:notaport");
     }
 
     #[test]

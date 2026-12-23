@@ -3,6 +3,8 @@
 
 > **⚠ ADR-113 已取代本文 D5 / D9 及实现清单中的启动者身份条款（2026-11-12）**：`gateway_managed` 已从 `NodeIdentity`（`identity.json`）、`NodeConfig`、`NodeInfo`（proto field 12，已 `reserved`）、`NodeInfoState` 中删除；`--gateway-managed` 改名为 `--spawn-marker`，仅作 launcher 本机进程表标记、由 CLI 消费即丢弃；`local_node_id()` 不再查询启动者标记，只按 `online` + `hostname` 判定，且不再作为 install 默认落点；Q1（"`gateway_managed` 放 NodeInfo 还是 enroll"）随字段删除而作废。`node_id` = UUID v4、`node_name` 纯展示、enrollment 幂等、rename 只改 `node_name` 等决策继续有效。详见 [ADR-113](./ADR-113-protocol-self-consistency-explicit-node-target.md)。
 
+> **🔄 2026-12-22 修订：`identity.json` 按 Gateway 地址分桶（v2）**：同一台机器可能连接多个互通性并不保证的 Gateway，各 Gateway 的 `node_id` / `node_token` / `device_seed` 不得互相覆盖。文件不再是单份扁平对象，而是 `{"version":2,"identities":{"<规范化 Gateway 地址>": NodeIdentity, ...}}`；键由 `acowork_core::addr::normalize_gateway_key(host, mqtt_port)` 生成（host 去空格/括号、小写，`localhost` 与各类 loopback 写法统一为 `127.0.0.1`，端口为 Gateway MQTT 端口）。读路径兼容旧扁平格式（顶层 `node_id`）：带 `gateway_addr` 的归入其规范化桶，缺失的由首次请求的 key 认领；每次写盘都重写为 v2。Node 按 `--gateway host:port` 选桶读写，Gateway 读取本机节点 id、Desktop 读写本地节点状态/归属探测（Node `GET /node/info`）均按当前 Gateway 的规范化地址取桶。
+
 **状态**：草案
 **日期**：2026-09-13
 **决策者**：大鱼
@@ -94,17 +96,24 @@ B 方案下 `acowork/nodes/{node_id}/#` topic 形状不变，只是 `{node_id}` 
 ```
 {node_data_dir}/identity.json
 {
-  "node_id":       "f47ac10b-58cc-4372-a567-0e02b2c3d479",  // UUID v4，路由键，重装前不变
-  "node_name":     "gpu-server",                             // slug，display，可 rename
-  "node_token":    "...",                                    // 不变
-  "gateway_addr":  "...",                                    // 不变
-  "enrollment":    "enrolled",                               // 不变
-  "created_at":    "...",
-  "enrolled_at":   "..."
+  "version": 2,
+  "identities": {
+    "127.0.0.1:19875": {
+      "node_id":       "f47ac10b-58cc-4372-a567-0e02b2c3d479",  // UUID v4，路由键，重装前不变
+      "node_name":     "gpu-server",                             // slug，display，可 rename
+      "node_token":    "...",                                    // 不变
+      "gateway_addr":  "127.0.0.1:19875",                        // 规范化 Gateway 地址（与桶键一致）
+      "enrollment":    "enrolled",                               // 不变
+      "created_at":    "...",
+      "enrolled_at":   "..."
+    }
+  }
 }
 ```
 
 `machine_uid` 字段删除。首次启动：`Uuid::new_v4()` → `node_id`；hostname 规整 → `node_name`。`load()` 校验：`node_id` 必须可解析为 UUID，`node_name` 必须为合法 slug。
+
+**按 Gateway 地址分桶（2026-12-22 修订）**：`identity.json` 是 v2 容器（`{"version":2,"identities":{...}}`），键为规范化 Gateway 地址 `host:mqtt_port`（`acowork_core::addr::normalize_gateway_key`：host 去空格/括号、小写，`localhost` 与所有 loopback 写法统一为 `127.0.0.1`）。每个 Gateway 一个桶：本机、局域网、relay 等不同 Gateway 各自维护 `node_id` / `node_token` / `device_seed`，切换 Gateway 不会覆盖其他 Gateway 的身份。读取兼容旧扁平格式（顶层 `node_id`）：带 `gateway_addr` 的归入其规范化桶，缺失的由首次请求的 key 认领；每次写盘都重写为 v2。Node 按 `--gateway host:port` 对应的桶读写并发布，Gateway 读取本机 `node_id` 与 Desktop 读写本地节点状态/归属探测（Node `GET /node/info`）都按当前 Gateway 的规范化地址选桶。
 
 ### 3.2 路由键全部使用 `node_id`（UUID）
 

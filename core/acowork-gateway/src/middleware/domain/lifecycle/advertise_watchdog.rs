@@ -198,8 +198,8 @@ async fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use if_watch::IfEvent;
     use crate::gateway::state::GatewayState;
+    use if_watch::IfEvent;
     use std::sync::Arc;
     use tokio::sync::RwLock;
 
@@ -246,4 +246,3 @@ mod tests {
         let _ = state.read().await.advertise_host.clone(); // baseline readable
     }
 }
-

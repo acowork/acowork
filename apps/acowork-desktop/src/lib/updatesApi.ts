@@ -118,7 +118,7 @@ export async function installDesktopUpdate(): Promise<void> {
   await invoke("install_update");
 }
 
-/** What the Gateway answered to an apply request for its own host or a node. */
+/** What the Gateway answered to an apply request for one of its node agents. */
 export interface CoreUpdateResult {
   /** `applied` (bundle on disk), `current` (nothing to do), `failed`. */
   status: "applied" | "current" | "failed" | "unknown_target";
@@ -130,30 +130,108 @@ export interface CoreUpdateResult {
 }
 
 /**
+ * One host apply running (or just finished) on the Gateway — the same shape as
+ * an app-install job, because it is the same kind of work and the Desktop
+ * draws the same bar for it (`components/apps/InstallProgress.tsx`).
+ */
+export interface CoreApplyJob {
+  phase: "download" | "install" | "done" | "failed";
+  version: string;
+  received_bytes: number;
+  /** 0 when the server sent no `Content-Length`. */
+  total_bytes: number;
+  started_at: number;
+  finished_at?: number | null;
+  error?: string | null;
+}
+
+/** What `POST /api/updates/apply` accepted (host only — a node answers inline). */
+export interface CoreApplyAck {
+  status: "applying" | "current" | "failed" | "unknown_target";
+  version?: string;
+  job?: CoreApplyJob;
+  error?: string;
+}
+
+/**
  * Ask the Gateway to upgrade its own host's core binaries (RELEASING.md §4).
  *
- * The admin-only write gate covers this route, so a non-administrator gets a
- * 403 whose `error` is rendered as-is — the panel does not decide who may
- * replace a deployment's binaries.
+ * The answer is an acceptance, not a result: the download and unpack run as a
+ * job this module then polls (`waitForApplyJob`). The admin-only write gate
+ * covers this route, so a non-administrator gets a 403 whose `error` is
+ * rendered as-is — the panel does not decide who may replace a deployment's
+ * binaries.
  */
-export function applyGatewayUpdate(gatewayUrl: string): Promise<CoreUpdateResult> {
-  return postApply(gatewayUrl, "/api/updates/apply");
+export function applyGatewayUpdate(gatewayUrl: string): Promise<CoreApplyAck> {
+  return postApply<CoreApplyAck>(gatewayUrl, "/api/updates/apply");
+}
+
+/** The host apply in flight, or the last one that ran; `null` when none. */
+export async function fetchApplyJob(gatewayUrl: string): Promise<CoreApplyJob | null> {
+  const resp = await fetch(`${gatewayUrl}/api/updates/apply-job`, {
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const body = (await resp.json()) as { job?: CoreApplyJob | null };
+  return body?.job ?? null;
+}
+
+/** How often a running apply is read back: the same cadence as an install. */
+const APPLY_POLL_MS = 1000;
+
+/**
+ * Consecutive polls that saw no job before giving up. The record lives in the
+ * Gateway's memory, so it disappears only when the process does — and a row
+ * that waits for ever is the very bug this job exists to fix.
+ */
+const APPLY_MISS_LIMIT = 15;
+
+/**
+ * Follow the host apply to its end, handing every snapshot to `onTick` (the
+ * progress bar). Resolves with the terminal job — `done` or `failed`.
+ */
+export async function waitForApplyJob(
+  gatewayUrl: string,
+  onTick: (job: CoreApplyJob) => void,
+): Promise<CoreApplyJob> {
+  let misses = 0;
+  for (;;) {
+    // A failed poll is a miss, not the end: the Gateway is busy downloading,
+    // and one dropped request must not report an upgrade that is still
+    // running as broken.
+    const job = await fetchApplyJob(gatewayUrl).catch(() => null);
+    if (job) {
+      misses = 0;
+      onTick(job);
+      if (job.phase === "done" || job.phase === "failed") return job;
+    } else if (++misses >= APPLY_MISS_LIMIT) {
+      throw new Error("the Gateway stopped reporting the update");
+    }
+    await new Promise((resolve) => setTimeout(resolve, APPLY_POLL_MS));
+  }
 }
 
 /** Ask the Gateway to upgrade one Node Agent over the control plane. */
 export function applyNodeUpdate(gatewayUrl: string, nodeId: string): Promise<CoreUpdateResult> {
-  return postApply(gatewayUrl, `/api/updates/nodes/${encodeURIComponent(nodeId)}/apply`);
+  return postApply<CoreUpdateResult>(
+    gatewayUrl,
+    `/api/updates/nodes/${encodeURIComponent(nodeId)}/apply`,
+  );
 }
 
-/** An apply downloads ~80 MB on the far side before it answers. */
+/**
+ * A node apply still downloads ~80 MB on the far side before it answers: it
+ * crosses the control plane as one command and has no progress channel (the
+ * host's own apply reports through `/api/updates/apply-job`).
+ */
 const APPLY_TIMEOUT_MS = 15 * 60 * 1000;
 
-async function postApply(gatewayUrl: string, path: string): Promise<CoreUpdateResult> {
+async function postApply<T>(gatewayUrl: string, path: string): Promise<T> {
   const resp = await fetch(`${gatewayUrl}${path}`, {
     method: "POST",
     signal: AbortSignal.timeout(APPLY_TIMEOUT_MS),
   });
-  const body = (await resp.json().catch(() => null)) as CoreUpdateResult | null;
+  const body = (await resp.json().catch(() => null)) as (T & { error?: string }) | null;
   if (!resp.ok || !body) {
     throw new Error(body?.error ?? `HTTP ${resp.status}`);
   }

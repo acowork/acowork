@@ -57,6 +57,20 @@ type SubagentCapsuleStore = {
 
 const EMPTY: AgentCapsuleState = { byParent: {}, activeKey: null };
 
+/**
+ * Stable empties for subscribers.
+ *
+ * A zustand selector that returns a fresh literal is a new snapshot on every
+ * check: `useSyncExternalStore` re-renders, re-checks, sees a different
+ * snapshot again, and React aborts the component with "Maximum update depth
+ * exceeded". So a component that reads a not-yet-existing agent's capsules
+ * (the normal state on a cold start, before any `intent_send` has run) must
+ * fall back to these, never to `?? {}` / `?? []`.
+ */
+export const NO_CAPSULES_BY_PARENT: Record<string, SubagentCapsule[]> = EMPTY.byParent;
+
+export const NO_CAPSULES: SubagentCapsule[] = [];
+
 function capsuleKey(parentSessionId: string, name: string): string {
   return `${parentSessionId}::${name}`;
 }

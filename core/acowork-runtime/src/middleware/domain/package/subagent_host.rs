@@ -1231,6 +1231,7 @@ impl SubagentHostManager {
                 .gateway_host
                 .clone()
                 .unwrap_or_else(|| "127.0.0.1".into()),
+            gateway_http_base: config.gateway_http_base.clone(),
             node_token: config.mqtt_password.clone().unwrap_or_default(),
             subagents_catalog: None,
             subagent_host: None,
@@ -1482,6 +1483,7 @@ fn seed_child_workspace_configs(
                 active_names: None,
                 recommended: recommended.to_vec(),
                 dismissed: Vec::new(),
+                auto_activated: Vec::new(),
             };
             let _ = save_agent_mcp_config(work_dir, &seeded);
         }
@@ -1508,6 +1510,7 @@ fn seed_child_workspace_configs(
                 active_names: None,
                 recommended: recommended.to_vec(),
                 dismissed: Vec::new(),
+                auto_activated: Vec::new(),
             };
             let _ = save_agent_mcp_config(work_dir, &seeded);
         }
@@ -2830,6 +2833,7 @@ type = "Shell"
             active_names: Some(vec!["pm".into()]),
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         save_agent_mcp_config(parent.path(), &parent_mcp).unwrap();
 

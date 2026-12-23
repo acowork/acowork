@@ -21,10 +21,10 @@
 //! Agent at first enable (see `acowork-runtime/src/mcp_ensure.rs`).
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::{delete, get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -92,15 +92,9 @@ pub fn save_mcp_catalog(
 /// token header is treated as sensitive the same way an `*_API_KEY` env is.
 fn is_sensitive_key(name: &str) -> bool {
     let lower = name.to_lowercase();
-    [
-        "key",
-        "token",
-        "secret",
-        "password",
-        "authorization",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
+    ["key", "token", "secret", "password", "authorization"]
+        .iter()
+        .any(|kw| lower.contains(kw))
 }
 
 /// Replace sensitive values in a key/value map with "••••" (see is_sensitive_key).
@@ -700,8 +694,10 @@ mod tests {
 
     #[test]
     fn test_catalog_save_load_roundtrip() {
-        let dir =
-            crate::test_support::unique_temp_dir(format!("acowork-test-mcp-catalog-{}", std::process::id()));
+        let dir = crate::test_support::unique_temp_dir(format!(
+            "acowork-test-mcp-catalog-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -725,7 +721,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-// ADR-104: materializing a declaration into the catalog.
+    // ADR-104: materializing a declaration into the catalog.
 
     fn state_with_data_dir(dir: &std::path::Path) -> AppState {
         let gw = Arc::new(tokio::sync::RwLock::new(
@@ -799,9 +795,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = state_with_data_dir(dir.path());
 
-        let _ = materialize_declaration(State(state.clone()), Json(preset_decl("brave-search", None)))
-            .await
-            .unwrap();
+        let _ = materialize_declaration(
+            State(state.clone()),
+            Json(preset_decl("brave-search", None)),
+        )
+        .await
+        .unwrap();
 
         // Simulate the user typing their key afterwards.
         let mut catalog = load_mcp_catalog(dir.path()).unwrap();
@@ -837,7 +836,9 @@ mod tests {
         let mut body = preset_decl("brave-search", None);
         body.env
             .insert("BRAVE_API_KEY".to_string(), "sk-typed-up-front".to_string());
-        let _ = materialize_declaration(State(state), Json(body)).await.unwrap();
+        let _ = materialize_declaration(State(state), Json(body))
+            .await
+            .unwrap();
 
         let catalog = load_mcp_catalog(dir.path()).unwrap();
         assert_eq!(

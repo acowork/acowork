@@ -43,7 +43,9 @@ async fn relay_client_end_to_end() {
     let listener_addr = echo.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = echo.accept().await else { break };
+            let Ok((mut sock, _)) = echo.accept().await else {
+                break;
+            };
             tokio::spawn(async move {
                 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
                 let mut head = Vec::new();
@@ -143,8 +145,16 @@ async fn relay_client_end_to_end() {
 #[tokio::test]
 async fn bad_urls_are_rejected_without_side_effects() {
     let dir = tempfile::tempdir().unwrap().keep();
-    let client = RelayClient::new(dir.join("relay_identity.json"), "127.0.0.1:1".parse().unwrap());
-    assert!(client.enable("https://relay.example.com".into()).await.is_err());
+    let client = RelayClient::new(
+        dir.join("relay_identity.json"),
+        "127.0.0.1:1".parse().unwrap(),
+    );
+    assert!(
+        client
+            .enable("https://relay.example.com".into())
+            .await
+            .is_err()
+    );
     assert!(client.enable("not-a-url".into()).await.is_err());
     // No identity file is minted for rejected enables.
     assert!(!dir.join("relay_identity.json").exists());

@@ -1,10 +1,10 @@
 //! Core intent deliver / response / accept / status routes.
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::HeaderMap,
     routing::{get, post},
-    Json, Router,
 };
 use serde::{Deserialize, Serialize};
 
@@ -12,9 +12,7 @@ use crate::http::routes::{ApiError, AppState};
 use crate::service::intent::accept;
 use crate::service::intent::chat_client;
 use crate::service::intent::delivery;
-use crate::service::intent::gate::{
-    permission_denial, validate_repo, validate_session_config,
-};
+use crate::service::intent::gate::{permission_denial, validate_repo, validate_session_config};
 use crate::service::intent::policy::{aware_users_seed, chat_grant};
 
 use super::common::{
@@ -152,7 +150,9 @@ async fn deliver_intent(
         let gw = state.gateway_state.read().await;
         let sender = gw
             .installed(&req.sender)
-            .ok_or_else(|| ApiError::unauthorized("intent sender is not an installed agent instance"))?
+            .ok_or_else(|| {
+                ApiError::unauthorized("intent sender is not an installed agent instance")
+            })?
             .clone();
         let target = gw
             .resolve_installed_key(&req.target)
@@ -189,9 +189,8 @@ async fn deliver_intent(
 
     // --- design 27 §4.5: session_config shape check (only when declared) --
     if let Some(sc) = req.session_config.as_ref() {
-        validate_session_config(sc).map_err(|e| {
-            ApiError::unprocessable_entity(&format!("session_config_invalid: {e}"))
-        })?;
+        validate_session_config(sc)
+            .map_err(|e| ApiError::unprocessable_entity(&format!("session_config_invalid: {e}")))?;
     }
 
     // --- §6.5 R4: conversation is created here if absent, then gated ----
@@ -281,10 +280,8 @@ async fn deliver_intent(
                             "intent sender is not a participant of the source chat session",
                         ));
                     }
-                    receiver_is_participant = session
-                        .participants
-                        .iter()
-                        .any(|p| p.id() == req.target);
+                    receiver_is_participant =
+                        session.participants.iter().any(|p| p.id() == req.target);
                     has_human = session.has_human_participant();
                     if let Some(r) = session.repo.filter(|r| !r.is_empty()) {
                         repo = r;
@@ -346,13 +343,12 @@ async fn deliver_intent(
         }
         _ => None,
     };
-    let aware_users =
-        aware_users_seed(
-            |id| state.ownership.as_ref().and_then(|p| p.get_agent(id)),
-            &req.sender,
-            &req.target,
-            originator.as_deref(),
-        );
+    let aware_users = aware_users_seed(
+        |id| state.ownership.as_ref().and_then(|p| p.get_agent(id)),
+        &req.sender,
+        &req.target,
+        originator.as_deref(),
+    );
 
     // --- ADR-122 §4.3: attachment references -----------------------------
     // Resolved here, before delivery, for two reasons: the receiver's pull has
@@ -367,13 +363,8 @@ async fn deliver_intent(
                 "attachment delivery requires the user service",
             ));
         };
-        let resolved = resolve_intent_attachments(
-            port,
-            &req.sender,
-            &req.target,
-            &req.attachments,
-        )
-        .await?;
+        let resolved =
+            resolve_intent_attachments(port, &req.sender, &req.target, &req.attachments).await?;
         params.insert(
             acowork_core::protocol::INTENT_ATTACHMENTS_PARAM.to_string(),
             serde_json::to_value(&resolved).unwrap_or_default(),
@@ -420,7 +411,11 @@ async fn deliver_intent(
 
     let (status, error_code, error) = match outcome {
         Ok(()) => ("delivered".to_string(), None, None),
-        Err(e) => ("failed".to_string(), Some(e.code().to_string()), Some(e.to_string())),
+        Err(e) => (
+            "failed".to_string(),
+            Some(e.code().to_string()),
+            Some(e.to_string()),
+        ),
     };
     Ok(Json(IntentDeliveryResponse {
         message_id,
@@ -474,7 +469,8 @@ async fn write_limit_receipt(
             attachment_ids: Vec::new(),
         },
     )
-    .await {
+    .await
+    {
         tracing::warn!(error = %e, "conversation-limit receipt append failed");
     }
 }
@@ -515,7 +511,10 @@ async fn deliver_response(
 
     let gw = state.gateway_state.read().await;
     let mailbox = gw.intent_mailbox.clone();
-    let (mqtt, registry) = (state.mqtt_gateway_client.clone(), state.agent_registry.clone());
+    let (mqtt, registry) = (
+        state.mqtt_gateway_client.clone(),
+        state.agent_registry.clone(),
+    );
     drop(gw);
 
     let entry = mailbox
@@ -533,7 +532,11 @@ async fn deliver_response(
     }
 
     let response_id = format!("resp-{request_id}");
-    let status = req.status.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "completed".to_string());
+    let status = req
+        .status
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "completed".to_string());
 
     // §7.1/§13-12: close the request against the fallback sweeper. Nothing
     // here waits on a chat row any more — the responder's own reference row
@@ -601,7 +604,7 @@ async fn deliver_response(
         params_json: serde_json::to_string(&serde_json::Value::Object(strip_untrusted_brief(
             req.params,
         )))
-            .unwrap_or_default(),
+        .unwrap_or_default(),
         source_chat_session_id: entry.source_chat_session_id.clone(),
         // The response re-enters the INITIATOR's conversation, and the
         // initiator's membership in that Chat is not re-guessed here: it was
@@ -610,11 +613,7 @@ async fn deliver_response(
         // — and granting it is what lets the initiator report the receipt in
         // its own Chat, in its own voice, which is the whole human-visible half
         // of an agent-to-agent exchange.
-        chat_grant: chat_grant(
-            &entry.source_chat_session_id,
-            true,
-            entry.has_human,
-        ),
+        chat_grant: chat_grant(&entry.source_chat_session_id, true, entry.has_human),
         repo: String::new(),
         session_config_json: String::new(),
         kind: "response".to_string(),
@@ -638,7 +637,11 @@ async fn deliver_response(
         .await;
     let (out_status, error_code, error) = match outcome {
         Ok(()) => ("delivered".to_string(), None, None),
-        Err(e) => ("failed".to_string(), Some(e.code().to_string()), Some(e.to_string())),
+        Err(e) => (
+            "failed".to_string(),
+            Some(e.code().to_string()),
+            Some(e.to_string()),
+        ),
     };
     Ok(Json(IntentDeliveryResponse {
         message_id: response_id,
@@ -883,14 +886,13 @@ async fn resolve_intent_attachments(
     Ok(out)
 }
 
-
 #[cfg(test)]
 mod accept_route_tests {
     use super::*;
-    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use crate::service::intent::accept::AcceptanceWaiter;
     use crate::service::intent::mailbox::IntentMailbox;
+    use crate::startup::state::GatewayState;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use std::sync::Arc;
@@ -937,16 +939,19 @@ mod accept_route_tests {
         for instance in [TARGET, OTHER] {
             let envelope = acowork_core::mqtt_proto::DataEnvelope {
                 version: 1,
-                payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(
-                    acowork_core::mqtt_proto::AgentStatus {
-                        agent_id: "com.test.target".to_string(),
-                        online: true,
-                        instance_id: instance.to_string(),
-                        node_id: "local".to_string(),
-                        state: acowork_core::mqtt_proto::AgentLifecycleState::SessionsReady as i32,
-                        detail: String::new(),
-                    },
-                )),
+                payload: Some(
+                    acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(
+                        acowork_core::mqtt_proto::AgentStatus {
+                            agent_id: "com.test.target".to_string(),
+                            online: true,
+                            instance_id: instance.to_string(),
+                            node_id: "local".to_string(),
+                            state: acowork_core::mqtt_proto::AgentLifecycleState::SessionsReady
+                                as i32,
+                            detail: String::new(),
+                        },
+                    ),
+                ),
             };
             reg.write().await.update_from_mqtt(
                 &format!("acowork/agents/{instance}/status"),
@@ -1095,4 +1100,3 @@ mod accept_route_tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }
-

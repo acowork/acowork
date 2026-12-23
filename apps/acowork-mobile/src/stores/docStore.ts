@@ -33,6 +33,12 @@ import type {
 } from '../lib/api'
 import { useAuthStore } from './authStore'
 
+/** Join a tree segment: the path is built from the walk, so a root-level entry
+ *  has no leading slash (Desktop's `docPathOf`, same rule). */
+function docPathOf(parentPath: string, name: string): string {
+  return parentPath ? `${parentPath}/${name}` : name
+}
+
 /** What one directory contains — the part of `DocTreeNode` we cache. */
 export interface DirLevel {
   files: DocMeta[]
@@ -40,8 +46,35 @@ export interface DirLevel {
 }
 
 export type FlatRow =
-  | { kind: 'dir'; key: string; dir_id: string; name: string; depth: number; open: boolean; loading: boolean; count: number | null; icon: string | null }
-  | { kind: 'doc'; key: string; doc_id: string; name: string; depth: number; updated_at: string }
+  | {
+      kind: 'dir'
+      key: string
+      dir_id: string
+      name: string
+      depth: number
+      open: boolean
+      loading: boolean
+      count: number | null
+      icon: string | null
+      /** `DirMeta.kind` / `display_name`, carried so the row can render a NAME
+       *  where the path holds an id. `dir_kind` — the row's own `kind` is the
+       *  dir/doc discriminator. */
+      dir_kind: string | null
+      display_name: string | null
+    }
+  | {
+      kind: 'doc'
+      key: string
+      doc_id: string
+      name: string
+      depth: number
+      updated_at: string
+      /** The library path (`Projects/p-1/设计.md`) — what `doc_read` takes and
+       *  what an "Add to Chat" reference points the agent at. Built from the
+       *  tree walk, never from a display name: the path is data, the label is
+       *  not (`lib/docLabels.ts`). */
+      path: string
+    }
 
 /** Root dir id is the empty string, which means "no dir_id parameter". */
 export const ROOT_ID = ''
@@ -62,7 +95,7 @@ export function flatten(
   loading: ReadonlySet<string> = new Set(),
 ): FlatRow[] {
   const out: FlatRow[] = []
-  const walk = (dirId: string, depth: number) => {
+  const walk = (dirId: string, depth: number, path = '') => {
     const level = levels[levelKey(dirId)]
     if (!level) return
     for (const d of level.dirs) {
@@ -80,11 +113,21 @@ export function flatten(
         // sends it only for top-level dirs). Carried through the flatten so
         // the row can render the same face Desktop does.
         icon: d.icon ?? null,
+        dir_kind: d.kind ?? null,
+        display_name: d.display_name ?? null,
       })
-      if (isOpen) walk(d.dir_id, depth + 1)
+      if (isOpen) walk(d.dir_id, depth + 1, docPathOf(path, d.name))
     }
     for (const f of level.files) {
-      out.push({ kind: 'doc', key: `f:${f.doc_id}`, doc_id: f.doc_id, name: f.name, depth, updated_at: f.updated_at })
+      out.push({
+        kind: 'doc',
+        key: `f:${f.doc_id}`,
+        doc_id: f.doc_id,
+        name: f.name,
+        depth,
+        updated_at: f.updated_at,
+        path: docPathOf(path, f.name),
+      })
     }
   }
   walk(ROOT_ID, 0)

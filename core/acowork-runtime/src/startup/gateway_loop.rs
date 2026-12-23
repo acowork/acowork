@@ -145,6 +145,7 @@ pub(crate) async fn phase_d_run(
     let acceptance_reporter = crate::middleware::domain::agent::intent_accept::AcceptanceReporter::new(
         config.agent_instance_id.clone(),
         config.gateway_host.as_deref().unwrap_or("127.0.0.1"),
+        config.gateway_http_base.as_deref(),
         config.mqtt_password.clone().unwrap_or_default(),
     );
 

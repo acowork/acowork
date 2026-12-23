@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use tokio::sync::{watch, Notify};
+use tokio::sync::{Notify, watch};
 
 use acowork_core::mqtt_proto::{
     self, AvailableEmbeddingModels, AvailableMcps, AvailableProviders, AvailableUsers, DataEnvelope,
@@ -29,8 +29,33 @@ use crate::mqtt::client::{GatewayMqttClient, MqttQoS};
 use crate::mqtt::connection_driver::{ConnectionDriver, Drive};
 use crate::mqtt::global_resources_builders::{
     build_available_embedding_models, build_available_mcps, build_available_providers,
-    build_available_users,
+    build_available_providers_for, build_available_users,
 };
+
+/// One complete provider set per agent instance: `instance_id` → payload.
+///
+/// Every owned instance gets one, even when that owner currently has nothing
+/// private: the topic is Retained, so skipping it would leave the previous
+/// snapshot — a just-deleted private key included — pinned in the broker.
+/// The owner comes from the ADR-087 ownership row (`instance_id` is the key
+/// on both sides — `installed_agents` and `agent_owners` agree on it).
+fn agent_provider_sets(
+    gw: &crate::startup::state::GatewayState,
+) -> Vec<(String, AvailableProviders)> {
+    let Some(owners) = crate::startup::ownership::lock_shared(&gw.agent_owners) else {
+        return Vec::new();
+    };
+    gw.installed_agents
+        .keys()
+        .filter_map(|instance_id| {
+            let uid = owners.get(instance_id)?.owner_user_id.clone()?;
+            Some((
+                instance_id.clone(),
+                build_available_providers_for(gw, Some(&uid)),
+            ))
+        })
+        .collect()
+}
 
 /// MQTT topic constants for global resources (§3.1.1).
 mod topics {
@@ -284,6 +309,10 @@ impl LoopHelper {
 
         // Build all payloads from the snapshot.
         let providers_payload = build_available_providers(&gw);
+        // Per-instance complete provider sets: 公共 ∪ that instance owner's
+        // private rows/keys, addressed by instance id so another account's
+        // Runtime never reads it as its own.
+        let per_instance_providers = agent_provider_sets(&gw);
         let mcps_payload = build_available_mcps(&gw);
         let embedding_payload = build_available_embedding_models(&gw);
         let user_profile_payload = build_available_users(&gw);
@@ -303,17 +332,43 @@ impl LoopHelper {
 
         // Publish each topic. Errors are logged but don't abort the batch.
         self.publish_providers(providers_payload).await;
+        for (instance_id, payload) in per_instance_providers {
+            self.publish_agent_providers(&instance_id, payload).await;
+        }
         self.publish_mcps(mcps_payload).await;
         self.publish_embedding_models(embedding_payload).await;
         self.publish_user_profiles(user_profile_payload).await;
     }
 
+    /// Publish one Runtime's complete provider set to
+    /// `acowork/agents/{instance_id}/providers` (Retained).
+    ///
+    /// ponytail: the embedded broker has no per-topic ACL, so every Runtime
+    /// on this machine's loopback broker can still *see* this message on the
+    /// wire — the isolation is per-instance addressing plus the Runtime only
+    /// reading its own topic. Upgrade path: per-client MQTT ACL (or
+    /// pull-on-demand over HTTP with the node token) when the broker grows
+    /// one.
+    async fn publish_agent_providers(&self, instance_id: &str, payload: AvailableProviders) {
+        let envelope = DataEnvelope {
+            version: 1,
+            payload: Some(mqtt_proto::data_envelope::Payload::AvailableProviders(
+                payload,
+            )),
+        };
+        let topic = format!("acowork/agents/{instance_id}/providers");
+        self.publish_envelope_raw(&topic, &envelope).await;
+    }
+
     async fn publish_providers(&self, payload: AvailableProviders) {
         let envelope = DataEnvelope {
             version: 1,
-            payload: Some(mqtt_proto::data_envelope::Payload::AvailableProviders(payload)),
+            payload: Some(mqtt_proto::data_envelope::Payload::AvailableProviders(
+                payload,
+            )),
         };
-        self.publish_envelope_raw(topics::PROVIDERS, &envelope).await;
+        self.publish_envelope_raw(topics::PROVIDERS, &envelope)
+            .await;
     }
 
     async fn publish_mcps(&self, payload: AvailableMcps) {
@@ -329,7 +384,8 @@ impl LoopHelper {
             version: 1,
             payload: Some(mqtt_proto::data_envelope::Payload::AvailableEmbeddingModels(payload)),
         };
-        self.publish_envelope_raw(topics::EMBEDDING_MODELS, &envelope).await;
+        self.publish_envelope_raw(topics::EMBEDDING_MODELS, &envelope)
+            .await;
     }
 
     /// ADR-042: publish the active user profile snapshot.
@@ -342,7 +398,8 @@ impl LoopHelper {
             version: 1,
             payload: Some(mqtt_proto::data_envelope::Payload::AvailableUsers(payload)),
         };
-        self.publish_envelope_raw(topics::USER_PROFILE, &envelope).await;
+        self.publish_envelope_raw(topics::USER_PROFILE, &envelope)
+            .await;
     }
 
     /// Helper: publish a DataEnvelope with Retained=true.
@@ -371,8 +428,8 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn test_publisher_publishes_retained_snapshot() {
-        use crate::startup::state::GatewayState;
         use crate::http::routes::SharedHttpState;
+        use crate::startup::state::GatewayState;
         use std::sync::Arc;
         use tokio::sync::RwLock;
 
@@ -380,8 +437,8 @@ mod tests {
         // Threaded mode: `start_broker` blocks forever on rumqttd's
         // `Broker::start()` (it joins the server threads), so calling it
         // from the test thread would hang whenever the port is free.
-        let broker = crate::mqtt::broker::start_broker("127.0.0.1", port)
-            .expect("broker should start");
+        let broker =
+            crate::mqtt::broker::start_broker("127.0.0.1", port).expect("broker should start");
 
         let client = GatewayMqttClient::new_publisher("127.0.0.1", port)
             .await

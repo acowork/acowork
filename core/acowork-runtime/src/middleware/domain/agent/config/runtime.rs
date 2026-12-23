@@ -532,73 +532,6 @@ impl AgentSessionDefaults {
     }
 }
 
-#[cfg(test)]
-mod agent_session_defaults_tests {
-    use super::*;
-
-    #[test]
-    fn projects_the_three_fields_and_normalises_empties() {
-        let cfg = AgentConfig {
-            default_model: Some("claude-sonnet-4".into()),
-            default_provider: Some("anthropic".into()),
-            default_reasoning_effort: Some("high".into()),
-            temperature: Some(0.5),
-            ..Default::default()
-        };
-        let d = AgentSessionDefaults::from_agent_config(&cfg);
-        assert_eq!(d.model.as_deref(), Some("claude-sonnet-4"));
-        assert_eq!(d.provider.as_deref(), Some("anthropic"));
-        assert_eq!(d.reasoning_effort.as_deref(), Some("high"));
-        assert!(d.model.is_some());
-    }
-
-    #[test]
-    fn empty_strings_are_no_opinion() {
-        let cfg = AgentConfig {
-            default_model: Some("   ".into()),
-            default_provider: Some(String::new()),
-            default_reasoning_effort: Some(String::new()),
-            ..Default::default()
-        };
-        assert_eq!(AgentSessionDefaults::from_agent_config(&cfg), AgentSessionDefaults::default());
-    }
-
-    #[test]
-    fn load_is_total_for_missing_file_and_empty_work_dir() {
-        // Empty work dir (standalone/tests) short-circuits before any fs call.
-        assert_eq!(
-            AgentSessionDefaults::load(Path::new("")),
-            AgentSessionDefaults::default()
-        );
-        // A directory with no config/agent_config.json is "no opinion".
-        let dir = std::env::temp_dir().join(format!("acw-defaults-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(AgentSessionDefaults::load(&dir), AgentSessionDefaults::default());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn load_reads_persisted_config_and_survives_a_corrupt_file() {
-        let dir = std::env::temp_dir().join(format!("acw-defaults-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("config")).unwrap();
-        let cfg = AgentConfig {
-            default_model: Some("model-x".into()),
-            default_provider: Some("provider-y".into()),
-            default_reasoning_effort: Some("low".into()),
-            ..Default::default()
-        };
-        save_agent_config(&dir, &cfg).unwrap();
-        let loaded = AgentSessionDefaults::load(&dir);
-        assert_eq!(loaded.model.as_deref(), Some("model-x"));
-        assert_eq!(loaded.provider.as_deref(), Some("provider-y"));
-        assert_eq!(loaded.reasoning_effort.as_deref(), Some("low"));
-
-        std::fs::write(dir.join("config").join(AGENT_CONFIG_FILE), "{not json").unwrap();
-        assert_eq!(AgentSessionDefaults::load(&dir), AgentSessionDefaults::default());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 // ── Manifest → agent_config.json seeding (ADR-104) ─────────────────────
 
 impl AgentConfig {
@@ -675,4 +608,70 @@ pub fn seed_agent_config_from_manifest(
         "Seeded agent_config.json from manifest [config]"
     );
     Ok(true)
+}
+#[cfg(test)]
+mod agent_session_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn projects_the_three_fields_and_normalises_empties() {
+        let cfg = AgentConfig {
+            default_model: Some("claude-sonnet-4".into()),
+            default_provider: Some("anthropic".into()),
+            default_reasoning_effort: Some("high".into()),
+            temperature: Some(0.5),
+            ..Default::default()
+        };
+        let d = AgentSessionDefaults::from_agent_config(&cfg);
+        assert_eq!(d.model.as_deref(), Some("claude-sonnet-4"));
+        assert_eq!(d.provider.as_deref(), Some("anthropic"));
+        assert_eq!(d.reasoning_effort.as_deref(), Some("high"));
+        assert!(d.model.is_some());
+    }
+
+    #[test]
+    fn empty_strings_are_no_opinion() {
+        let cfg = AgentConfig {
+            default_model: Some("   ".into()),
+            default_provider: Some(String::new()),
+            default_reasoning_effort: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(AgentSessionDefaults::from_agent_config(&cfg), AgentSessionDefaults::default());
+    }
+
+    #[test]
+    fn load_is_total_for_missing_file_and_empty_work_dir() {
+        // Empty work dir (standalone/tests) short-circuits before any fs call.
+        assert_eq!(
+            AgentSessionDefaults::load(Path::new("")),
+            AgentSessionDefaults::default()
+        );
+        // A directory with no config/agent_config.json is "no opinion".
+        let dir = std::env::temp_dir().join(format!("acw-defaults-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(AgentSessionDefaults::load(&dir), AgentSessionDefaults::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_reads_persisted_config_and_survives_a_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("acw-defaults-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        let cfg = AgentConfig {
+            default_model: Some("model-x".into()),
+            default_provider: Some("provider-y".into()),
+            default_reasoning_effort: Some("low".into()),
+            ..Default::default()
+        };
+        save_agent_config(&dir, &cfg).unwrap();
+        let loaded = AgentSessionDefaults::load(&dir);
+        assert_eq!(loaded.model.as_deref(), Some("model-x"));
+        assert_eq!(loaded.provider.as_deref(), Some("provider-y"));
+        assert_eq!(loaded.reasoning_effort.as_deref(), Some("low"));
+
+        std::fs::write(dir.join("config").join(AGENT_CONFIG_FILE), "{not json").unwrap();
+        assert_eq!(AgentSessionDefaults::load(&dir), AgentSessionDefaults::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -86,9 +86,7 @@ fn is_hop_by_hop(name: &axum::http::HeaderName) -> bool {
 
 /// Convenience: is the node's tunnel currently live?
 pub fn tunnel_online(registry: &Option<SharedNodeTunnelRegistry>, node_id: &str) -> bool {
-    registry
-        .as_ref()
-        .is_some_and(|r| r.is_online(node_id))
+    registry.as_ref().is_some_and(|r| r.is_online(node_id))
 }
 
 /// Build an error response for a tunnel proxy failure.

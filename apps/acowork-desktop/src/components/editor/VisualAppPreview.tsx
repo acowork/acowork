@@ -52,6 +52,9 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
     // seeing the array.
     const bytesRef = useRef<Uint8Array | null>(null);
     const [bytesVersion, setBytesVersion] = useState(0);
+    const fileKeyForBytesRef = useRef(
+        `${file.agentId}:${file.workspaceId}:${file.relPath}`,
+    );
 
     const blobState = useWorkspaceFileBlob(
         {
@@ -156,7 +159,22 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
     }, [app?.id, hostedAppsEpoch]);
 
     useEffect(() => {
+        const key = `${file.agentId}:${file.workspaceId}:${file.relPath}`;
+        if (fileKeyForBytesRef.current !== key) {
+            fileKeyForBytesRef.current = key;
+            bytesRef.current = null;
+            setBytesVersion((v) => v + 1);
+        }
+    }, [file.agentId, file.workspaceId, file.relPath]);
+
+    useEffect(() => {
         if (!blobState.blob) {
+            // fs-watch invalidation clears the LRU before the refetch lands.
+            // Keep the last hand-off so AppFrame stays mounted (persist is fine;
+            // tearing down the iframe is not).
+            if (blobState.loading || bytesRef.current) {
+                return;
+            }
             bytesRef.current = null;
             setBytesVersion((v) => v + 1);
             return;
@@ -164,13 +182,17 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
         let cancelled = false;
         void blobState.blob.arrayBuffer().then((buf) => {
             if (cancelled) return;
-            bytesRef.current = new Uint8Array(buf);
+            const next = new Uint8Array(buf);
+            // New disk bytes → AppFrame re-opens the document inside the same
+            // iframe (canvas refresh). Do not unmount AppFrame for this.
+            // AppFrame's sameBytes guard skips a no-op reopen when content matches.
+            bytesRef.current = next;
             setBytesVersion((v) => v + 1);
         });
         return () => {
             cancelled = true;
         };
-    }, [blobState.blob]);
+    }, [blobState.blob, blobState.loading]);
 
     /**
      * Stable identity: `AppFrame` re-sends the document whenever this prop
@@ -181,8 +203,16 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
      */
     const openFile = useMemo(() => {
         const bytes = bytesRef.current;
-        return bytes ? { name: file.fileName, getBytes: () => bytes } : null;
-    }, [file.fileName, bytesVersion]);
+        return bytes
+            ? {
+                  name: file.fileName,
+                  // Design doc 39: bridge subscribes to live with the workspace
+                  // rel path (not just the basename).
+                  path: file.relPath.replace(/\\/g, "/"),
+                  getBytes: () => bytes,
+              }
+            : null;
+    }, [file.fileName, file.relPath, bytesVersion]);
 
     if (appError) {
         return (
@@ -192,7 +222,7 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
             </div>
         );
     }
-    if (blobState.error) {
+    if (blobState.error && !bytesRef.current) {
         return (
             <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-xs text-text-tertiary">
                 <AlertCircle className="h-4 w-4" />
@@ -207,7 +237,9 @@ export function VisualAppPreview({ file }: { file: VisualPreviewFile }) {
             </div>
         );
     }
-    if (!app || blobState.loading || uiReady === null) {
+    // First open only: once bytes are in hand, keep AppFrame mounted across
+    // fs-watch blob reloads (design doc 39 live path).
+    if (!app || uiReady === null || (!bytesRef.current && (blobState.loading || !blobState.blob))) {
         return (
             <div className="flex h-full items-center justify-center gap-2 text-xs text-text-tertiary">
                 <Loader2 className="h-4 w-4 animate-spin" />

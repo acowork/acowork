@@ -558,10 +558,7 @@ async fn spawn_user(cfg: &UserSupervisorConfig) -> Result<(tokio::process::Child
     // so there is exactly one source and no `--max-upload-bytes` flag to parse.
     // Ceiling: the value is fixed for the life of this process — a `PUT
     // /api/config` change lands here on the next restart, not mid-flight.
-    cmd.env(
-        "ACOWORK_MAX_UPLOAD_BYTES",
-        cfg.max_upload_bytes.to_string(),
-    );
+    cmd.env("ACOWORK_MAX_UPLOAD_BYTES", cfg.max_upload_bytes.to_string());
 
     let child = cmd.spawn().map_err(|e| {
         format!(
@@ -596,7 +593,12 @@ mod tests {
     /// missing values must close the gate instead.
     #[test]
     fn a_missing_or_unknown_health_state_fails_closed() {
-        for raw in [None, Some(json!("multi_user")), Some(json!(7)), Some(json!(null))] {
+        for raw in [
+            None,
+            Some(json!("multi_user")),
+            Some(json!(7)),
+            Some(json!(null)),
+        ] {
             let state = parse_account_state(raw.as_ref());
             assert_eq!(state, AccountSystemState::NeedsSetup, "raw = {raw:?}");
             assert!(state.requires_setup());

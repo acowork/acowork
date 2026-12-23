@@ -22,10 +22,12 @@ use tokio::sync::RwLock;
 
 use crate::config::GatewayConfig;
 use crate::http::auth::HttpAuth;
+use crate::http::auth_middleware::AuthContext;
 use crate::http::provider_api::{
-    AddProviderRequest, ProbeProviderRequest, ProbeQuery, UpdateProviderRequest, add_provider,
-    probe_provider, update_provider,
+    AddProviderRequest, ProbeProviderRequest, ProbeQuery, ProviderEntryResponse,
+    UpdateProviderRequest, add_provider, list_providers, probe_provider, update_provider,
 };
+use axum::Extension;
 use crate::http::routes::AppState;
 use crate::service::probe::ProbeTier;
 use acowork_core::protocol::{ProbeState, ProtocolType};
@@ -49,7 +51,9 @@ fn temp_dir(tag: &str) -> PathBuf {
 async fn state_with(dir: &std::path::Path) -> AppState {
     let mut gw = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
     // Provider writes store API keys, which needs an unlocked vault.
-    gw.vault.unlock("probe-test-password").expect("vault unlock");
+    gw.vault
+        .unlock("probe-test-password")
+        .expect("vault unlock");
     let state = AppState::new(Arc::new(RwLock::new(gw)), Arc::new(HttpAuth::new(false)));
     {
         let mut guard = state.gateway_state.write().await;
@@ -169,6 +173,7 @@ async fn save_probes_changed_responses_rows_and_persists_the_verdict() {
 
     let (status, Json(response)) = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -185,7 +190,11 @@ async fn save_probes_changed_responses_rows_and_persists_the_verdict() {
 
     // Persisted: intent + verdict both on the model row.
     let row = persisted_provider(&dir);
-    let model = row.models.iter().find(|m| m.id == MODEL).expect("model row");
+    let model = row
+        .models
+        .iter()
+        .find(|m| m.id == MODEL)
+        .expect("model row");
     assert_eq!(model.protocol_type, Some(ProtocolType::Responses));
     let probe = model.protocol_probe.as_ref().expect("verdict persisted");
     assert_eq!(probe.state, ProbeState::Verified);
@@ -207,6 +216,7 @@ async fn failed_probe_does_not_block_the_save() {
 
     let (status, Json(response)) = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -224,8 +234,15 @@ async fn failed_probe_does_not_block_the_save() {
     // The provider itself is committed, and the verdict records the failure, so
     // the D1 gate keeps `Responses` inert.
     let row = persisted_provider(&dir);
-    let model = row.models.iter().find(|m| m.id == MODEL).expect("model row");
-    let probe = model.protocol_probe.as_ref().expect("failed verdict persisted");
+    let model = row
+        .models
+        .iter()
+        .find(|m| m.id == MODEL)
+        .expect("model row");
+    let probe = model
+        .protocol_probe
+        .as_ref()
+        .expect("failed verdict persisted");
     assert_eq!(probe.state, ProbeState::Failed);
     assert!(probe.reason.is_some());
     assert!(!probe.state.gates_responses());
@@ -240,6 +257,7 @@ async fn l3_without_a_tool_call_is_failed_not_verified() {
 
     let (_, Json(response)) = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -269,6 +287,7 @@ async fn a_selected_responses_row_is_probed_on_save() {
 
     let (status, Json(response)) = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -280,7 +299,11 @@ async fn a_selected_responses_row_is_probed_on_save() {
 
     // The verdict is persisted, so the D1 gate can enable `Responses`.
     let row = persisted_provider(&dir);
-    let model = row.models.iter().find(|m| m.id == MODEL).expect("model row");
+    let model = row
+        .models
+        .iter()
+        .find(|m| m.id == MODEL)
+        .expect("model row");
     assert_eq!(model.protocol_type, Some(ProtocolType::Responses));
     let probe = model.protocol_probe.as_ref().expect("verdict");
     assert_eq!(probe.state, ProbeState::Verified);
@@ -296,6 +319,7 @@ async fn a_moved_probe_target_is_reprobed_and_the_old_verdict_dies() {
 
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server1.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -318,6 +342,7 @@ async fn a_moved_probe_target_is_reprobed_and_the_old_verdict_dies() {
         serde_json::from_value(json!({ "base_url": server2.url() })).expect("valid update");
     let Json(response) = update_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Path(PROVIDER.to_string()),
         Json(update),
     )
@@ -348,6 +373,7 @@ async fn a_no_op_save_does_not_reprobe_anything() {
 
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -365,6 +391,7 @@ async fn a_no_op_save_does_not_reprobe_anything() {
     .expect("valid update request");
     let Json(response) = update_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Path(PROVIDER.to_string()),
         Json(update),
     )
@@ -392,6 +419,7 @@ async fn model_list_change_reprobes_the_responses_rows() {
 
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -407,6 +435,7 @@ async fn model_list_change_reprobes_the_responses_rows() {
     .expect("valid update request");
     let Json(response) = update_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Path(PROVIDER.to_string()),
         Json(update),
     )
@@ -436,6 +465,7 @@ async fn base_url_change_marks_existing_verdicts_stale() {
 
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -449,6 +479,7 @@ async fn base_url_change_marks_existing_verdicts_stale() {
     .expect("valid update request");
     let Json(response) = update_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Path(PROVIDER.to_string()),
         Json(update),
     )
@@ -501,6 +532,7 @@ async fn explicit_probe_endpoint_reuses_the_cached_verdict_unless_forced() {
     // must still be served from that cache).
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -512,6 +544,7 @@ async fn explicit_probe_endpoint_reuses_the_cached_verdict_unless_forced() {
 
     let Json(first) = probe_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Path(PROVIDER.to_string()),
         Query(ProbeQuery { force: None }),
         Json(request),
@@ -531,6 +564,7 @@ async fn explicit_probe_endpoint_reuses_the_cached_verdict_unless_forced() {
             .expect("valid probe request");
     let Json(second) = probe_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Path(PROVIDER.to_string()),
         Query(ProbeQuery { force: None }),
         Json(request),
@@ -548,6 +582,7 @@ async fn explicit_probe_rejects_a_protocol_without_an_implementation() {
     let server = mockito::Server::new_async().await;
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -561,6 +596,7 @@ async fn explicit_probe_rejects_a_protocol_without_an_implementation() {
             .expect("valid probe request");
     let err = probe_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Path(PROVIDER.to_string()),
         Query(ProbeQuery { force: None }),
         Json(request),
@@ -578,6 +614,7 @@ async fn explicit_probe_reports_unknown_models_as_not_found() {
     let server = mockito::Server::new_async().await;
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -587,6 +624,7 @@ async fn explicit_probe_reports_unknown_models_as_not_found() {
         serde_json::from_value(json!({"model": "not-configured"})).expect("valid request");
     let err = probe_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Path(PROVIDER.to_string()),
         Query(ProbeQuery { force: None }),
         Json(request),
@@ -607,6 +645,7 @@ async fn clearing_the_selection_drops_the_verdict_without_probing() {
 
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -628,6 +667,7 @@ async fn clearing_the_selection_drops_the_verdict_without_probing() {
     .expect("a null selection must deserialize (clear request)");
     let Json(response) = update_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Path(PROVIDER.to_string()),
         Json(update),
     )
@@ -658,6 +698,7 @@ async fn model_list_projects_selection_verdict_and_active_protocol() {
 
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
@@ -763,9 +804,7 @@ fn mount_anthropic_only(server: &mut mockito::ServerGuard) {
 
 /// The provider row for the regression: an Anthropic provider whose model
 /// row selects Chat Completions.
-fn anthropic_provider_with_openai_override(
-    base_url: &str,
-) -> AddProviderRequest {
+fn anthropic_provider_with_openai_override(base_url: &str) -> AddProviderRequest {
     serde_json::from_value(json!({
         "provider": PROVIDER,
         "key": "sk-test",
@@ -792,16 +831,16 @@ async fn an_unprobed_protocol_override_does_not_take_effect() {
 
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(anthropic_provider_with_openai_override(&server.url())),
     )
     .await
     .expect("save");
 
-    let mut models =
-        crate::http::models_api::resolve_provider_models(&state, PROVIDER)
-            .await
-            .expect("model list resolves")
-            .models;
+    let mut models = crate::http::models_api::resolve_provider_models(&state, PROVIDER)
+        .await
+        .expect("model list resolves")
+        .models;
     crate::http::models_api::annotate_protocol_fields(&state, PROVIDER, &mut models).await;
 
     let row = models.iter().find(|m| m.id == MODEL).expect("model row");
@@ -832,6 +871,7 @@ async fn a_protocol_override_is_probed_with_its_own_wire_shape() {
 
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(anthropic_provider_with_openai_override(&server.url())),
     )
     .await
@@ -867,12 +907,16 @@ async fn a_verdict_about_another_protocol_does_not_enable_the_selection() {
     // Save with a Responses selection → a real, passing Responses verdict.
     let _ = add_provider(
         State(state.clone()),
+        None::<axum::Extension<crate::http::auth_middleware::AuthContext>>,
         Json(add_body(&server.url(), &[MODEL], &[MODEL])),
     )
     .await
     .expect("save");
     let row = persisted_provider(&dir);
-    let saved = row.models[0].protocol_probe.as_ref().expect("responses verdict");
+    let saved = row.models[0]
+        .protocol_probe
+        .as_ref()
+        .expect("responses verdict");
     assert_eq!(saved.state, ProbeState::Verified);
     assert_eq!(saved.protocol, Some(ProtocolType::Responses));
 
@@ -896,11 +940,10 @@ async fn a_verdict_about_another_protocol_does_not_enable_the_selection() {
             .protocol_type = Some(ProtocolType::Anthropic);
     }
 
-    let mut models =
-        crate::http::models_api::resolve_provider_models(&state, PROVIDER)
-            .await
-            .expect("model list resolves")
-            .models;
+    let mut models = crate::http::models_api::resolve_provider_models(&state, PROVIDER)
+        .await
+        .expect("model list resolves")
+        .models;
     crate::http::models_api::annotate_protocol_fields(&state, PROVIDER, &mut models).await;
     let row = models.iter().find(|m| m.id == MODEL).expect("model row");
     assert_eq!(
@@ -909,5 +952,270 @@ async fn a_verdict_about_another_protocol_does_not_enable_the_selection() {
         "the Responses verdict cannot vouch for the `/messages` route, so the \
          Anthropic selection stays gated off and the provider-level protocol \
          remains in effect"
+    );
+}
+
+// ── Per-user provider privacy ───────────────────────────────────────
+//
+// The row an account defines is its own; only an administrator's row is the
+// deployment-wide (公共) one. Ids stay globally unique, so a collision is a
+// rename prompt rather than a takeover.
+
+fn as_user(uid: &str) -> Option<Extension<AuthContext>> {
+    Some(Extension(AuthContext {
+        user_id: uid.to_string(),
+        role: acowork_core::account::Role::User,
+        as_user: None,
+    }))
+}
+
+fn as_admin(uid: &str) -> Option<Extension<AuthContext>> {
+    Some(Extension(AuthContext {
+        user_id: uid.to_string(),
+        role: acowork_core::account::Role::Admin,
+        as_user: None,
+    }))
+}
+
+fn custom_add(provider: &str) -> AddProviderRequest {
+    serde_json::from_value(json!({
+        "provider": provider,
+        "key": "sk-test",
+        "custom": true,
+        "base_url": "http://127.0.0.1:9/v1",
+        "models": ["m1"],
+    }))
+    .expect("valid add request")
+}
+
+fn custom_add_shared(provider: &str) -> AddProviderRequest {
+    serde_json::from_value(json!({
+        "provider": provider,
+        "key": "sk-test",
+        "custom": true,
+        "shared": true,
+        "base_url": "http://127.0.0.1:9/v1",
+        "models": ["m1"],
+    }))
+    .expect("valid add request")
+}
+
+async fn row_ids(state: &AppState, auth: Option<Extension<AuthContext>>) -> Vec<String> {
+    list_providers(State(state.clone()), auth)
+        .await
+        .expect("list")
+        .0
+        .iter()
+        .map(|e: &ProviderEntryResponse| e.provider.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_private_provider_is_visible_only_to_its_owner() {
+    let dir = temp_dir("owner-private");
+    let state = state_with(&dir).await;
+
+    let _ = add_provider(State(state.clone()), as_user("u1"), Json(custom_add("u1-priv")))
+        .await
+        .expect("an account may define its own provider");
+
+    let mine = row_ids(&state, as_user("u1")).await;
+    let theirs = row_ids(&state, as_user("u2")).await;
+    assert!(mine.iter().any(|p| p == "u1-priv"), "{mine:?}");
+    assert!(
+        !theirs.iter().any(|p| p == "u1-priv"),
+        "another account must not see it: {theirs:?}"
+    );
+
+    let err = add_provider(State(state.clone()), as_user("u2"), Json(custom_add("u1-priv")))
+        .await
+        .err()
+        .expect("a taken id is rejected, not overwritten");
+    assert_eq!(err.code, 409);
+    assert!(err.error.contains("already in use"), "{}", err.error);
+}
+
+#[tokio::test]
+async fn a_public_row_is_readable_by_all_and_writable_only_by_admin() {
+    let dir = temp_dir("owner-public");
+    let state = state_with(&dir).await;
+
+    // No identity = the machine/admin actor: the row lands in the shared space.
+    let _ = add_provider(
+        State(state.clone()),
+        None::<axum::Extension<AuthContext>>,
+        Json(custom_add("pub-row")),
+    )
+    .await
+    .expect("an administrator defines a public row");
+
+    let seen = row_ids(&state, as_user("u1")).await;
+    assert!(seen.iter().any(|p| p == "pub-row"), "{seen:?}");
+
+    let err = update_provider(
+        State(state.clone()),
+        as_user("u1"),
+        Path("pub-row".to_string()),
+        Json(
+            serde_json::from_value(json!({ "base_url": "http://127.0.0.1:9/v1" }))
+                .expect("valid update request"),
+        ),
+    )
+    .await
+    .err()
+    .expect("a plain account may not rewrite a public row");
+    assert_eq!(err.code, 403);
+}
+
+#[tokio::test]
+async fn an_administrators_provider_is_private_unless_published() {
+    let dir = temp_dir("owner-admin-default");
+    let state = state_with(&dir).await;
+
+    // Being an administrator is not a reason to publish: an unmarked row is
+    // its creator's own, exactly like anybody else's.
+    let _ = add_provider(State(state.clone()), as_admin("boss"), Json(custom_add("boss-priv")))
+        .await
+        .expect("an administrator may define a private provider");
+    let seen = row_ids(&state, as_user("u1")).await;
+    assert!(!seen.iter().any(|p| p == "boss-priv"), "{seen:?}");
+
+    // Opting in is what puts it in the shared space.
+    let _ = add_provider(
+        State(state.clone()),
+        as_admin("boss"),
+        Json(custom_add_shared("boss-pub")),
+    )
+    .await
+    .expect("an administrator may publish a provider");
+    assert!(row_ids(&state, as_user("u1")).await.iter().any(|p| p == "boss-pub"));
+
+    // Only an administrator may publish — a plain account asking for it is
+    // refused outright rather than silently getting a private row.
+    let err = add_provider(
+        State(state.clone()),
+        as_user("u1"),
+        Json(custom_add_shared("u1-pub")),
+    )
+    .await
+    .err()
+    .expect("a plain account may not publish a provider");
+    assert_eq!(err.code, 403);
+}
+
+#[tokio::test]
+async fn a_private_providers_model_list_is_empty_for_everyone_else() {
+    use axum::response::IntoResponse;
+
+    let dir = temp_dir("owner-models");
+    let state = state_with(&dir).await;
+    let mut server = mockito::Server::new_async().await;
+    // Exactly one discovery call reaches upstream — the owner's. A leak would
+    // show up as a second call (and as a non-empty list for the stranger).
+    let models_mock = server
+        .mock("GET", "/models")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json!({"data": [{"id": "m1"}]}).to_string())
+        .expect(1)
+        .create();
+
+    let add: AddProviderRequest = serde_json::from_value(json!({
+        "provider": "u1-models",
+        "key": "sk-test",
+        "custom": true,
+        "base_url": server.url(),
+        "models": ["m1"],
+    }))
+    .expect("valid add request");
+    let _ = add_provider(State(state.clone()), as_user("u1"), Json(add))
+        .await
+        .expect("save");
+
+    async fn models_for(
+        state: &AppState,
+        auth: Option<Extension<AuthContext>>,
+    ) -> serde_json::Value {
+        let resp = crate::http::models_api::get_provider_models(
+            State(state.clone()),
+            auth,
+            Path("u1-models".to_string()),
+        )
+        .await
+        .expect("model list answers");
+        let bytes = axum::body::to_bytes(resp.into_response().into_body(), usize::MAX)
+            .await
+            .expect("body");
+        serde_json::from_slice(&bytes).expect("json")
+    }
+
+    let stranger = models_for(&state, as_user("u2")).await;
+    assert!(
+        stranger["models"].as_array().is_some_and(|m| m.is_empty()),
+        "a stranger must get the same empty answer as an unknown id: {stranger}"
+    );
+
+    let owner = models_for(&state, as_user("u1")).await;
+    assert_eq!(
+        owner["models"][0]["id"], "m1",
+        "the owner still discovers its own models: {owner}"
+    );
+    models_mock.assert();
+}
+
+#[tokio::test]
+async fn the_model_catalog_carries_the_owner_of_a_private_row() {
+    use axum::response::IntoResponse;
+
+    let dir = temp_dir("catalog-owner");
+    let state = state_with(&dir).await;
+
+    // `openai` is in the shipped catalog, so this row takes the catalog path
+    // rather than the custom one — and it is an administrator's, unmarked, so
+    // it is theirs alone.
+    let add: AddProviderRequest = serde_json::from_value(json!({
+        "provider": "openai",
+        "key": "sk-test",
+        "base_url": "http://127.0.0.1:9/v1",
+        "models": ["m1"],
+    }))
+    .expect("valid add request");
+    let _ = add_provider(State(state.clone()), as_admin("boss"), Json(add))
+        .await
+        .expect("save");
+
+    async fn catalog_for(
+        state: &AppState,
+        auth: Option<Extension<AuthContext>>,
+    ) -> serde_json::Value {
+        let resp = crate::http::models_api::list_all_providers(State(state.clone()), auth)
+            .await
+            .expect("catalog answers");
+        let bytes = axum::body::to_bytes(resp.into_response().into_body(), usize::MAX)
+            .await
+            .expect("body");
+        serde_json::from_slice(&bytes).expect("json")
+    }
+
+    let stranger = catalog_for(&state, as_user("u1")).await;
+    assert!(
+        !stranger["providers"]
+            .as_array()
+            .expect("providers array")
+            .iter()
+            .any(|p| p["id"] == "openai"),
+        "a private catalog row must be hidden from everyone else: {stranger}"
+    );
+
+    let owner = catalog_for(&state, as_admin("boss")).await;
+    let row = owner["providers"]
+        .as_array()
+        .expect("providers array")
+        .iter()
+        .find(|p| p["id"] == "openai")
+        .expect("the owner still sees the catalog entry");
+    assert_eq!(
+        row["owner_user_id"], "boss",
+        "the catalog entry must carry the row's owner or Settings files it under 公共: {row}"
     );
 }

@@ -380,10 +380,14 @@ pub fn handshake_bound_for(command: &str) -> std::time::Duration {
 /// server may point straight at `npx` with no install spec at all (ADR-090
 /// §5.4), and it downloads exactly the same way.
 pub fn resolves_lazily(command: &str) -> bool {
-    let program = std::path::Path::new(command)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(command)
+    // Split on both separators: on Unix `Path` does not treat `\` as one, so a
+    // Windows command (`C:\Program Files\nodejs\npx.cmd`) never matched and the
+    // classification differed per platform.
+    let file = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    let program = file
+        .split('.')
+        .next()
+        .unwrap_or(file)
         .to_ascii_lowercase();
     matches!(program.as_str(), "npx" | "pnpx" | "bunx" | "uvx")
 }

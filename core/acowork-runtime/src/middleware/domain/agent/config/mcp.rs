@@ -30,10 +30,10 @@ pub struct AgentMcpConfig {
     /// *nothing* is active** — exactly like `Some(vec![])`. It is not a
     /// legacy spelling of "everything active": [`Self::active_server_names`]
     /// is the single definition of this field's meaning and it returns an
-    /// empty list for `None`. The only code that gives a `None` file a
-    /// non-empty active set is `save_agent_mcp_config_catalog`'s one-time
-    /// `pm` default-on (a deliberate product default, materialized as
-    /// `Some(_)` so the user's later choice is never clobbered).
+    /// empty list for `None`. The only code that gives a fresh file a
+    /// non-empty active set is the one-shot `auto_activate` application
+    /// (see [`AgentMcpConfig::auto_activated`]), which materializes the
+    /// result as `Some(_)` so the user's later choice is never clobbered.
     ///
     /// Anything that needs "everything active" must build that list
     /// explicitly from `merged()` rather than reading `None` as a synonym
@@ -63,6 +63,18 @@ pub struct AgentMcpConfig {
     /// dismissal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dismissed: Vec<String>,
+    /// Server names the Runtime already consumed a package's
+    /// `auto_activate = true` for (manifest field, ADR-104 surface).
+    ///
+    /// This is the one-shot marker that keeps auto-activation honest:
+    /// the server is added to `active_names` the first time it is both
+    /// declared and present in the catalog, and it is recorded here.
+    /// A user who later unticks it stays unticked — no catalog push or
+    /// restart re-adds it, because the name is no longer eligible.
+    /// Reinstalling the package (a new projection of the same key) also
+    /// does not re-activate: the user's removal is the more recent intent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_activated: Vec<String>,
 }
 
 /// Result of splitting `active_names` by current availability.
@@ -448,11 +460,19 @@ pub fn project_recommended_mcp_servers(
         .collect();
 
     if cfg.recommended == declared && cfg.dismissed == dismissed {
-        return Ok(false);
+        // The projection is unchanged, but the *catalog* may have arrived
+        // since the last attempt (fresh install order: push before
+        // projection, or projection before the app was ever installed).
+        // Re-running the application is cheap and idempotent —
+        // `auto_activated` is the once-only gate.
+        if !apply_auto_activations(&mut cfg) {
+            return Ok(false);
+        }
+    } else {
+        cfg.recommended = declared;
+        cfg.dismissed = dismissed;
+        apply_auto_activations(&mut cfg);
     }
-
-    cfg.recommended = declared;
-    cfg.dismissed = dismissed;
     save_agent_mcp_config(work_dir, &cfg)?;
     tracing::info!(
         work_dir = %work_dir.display(),
@@ -510,6 +530,7 @@ pub fn load_agent_mcp_config(work_dir: &Path) -> Result<Option<AgentMcpConfig>, 
             active_names: None,
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         // Auto-save in the new format so we don't need to migrate again
         let _ = save_agent_mcp_config(work_dir, &migrated);
@@ -577,15 +598,44 @@ pub fn activate_mcp_name(active_names: &mut Option<Vec<String>>, name: &str) {
     }
 }
 
-/// System-injected MCP server names that are **active by default**.
+/// Apply the packages' `auto_activate` recommendations, once per server.
 ///
-/// `pm` is injected by the Gateway into every agent's catalog
-/// (`auto_inject_mcp = true`, design §6.1 / T3-4) so agents get `pm_*`
-/// tools out of the box. The user can still toggle it off in the Tools
-/// panel — the choice is persisted in `active_names` and never clobbered
-/// by subsequent catalog pushes.
-fn is_system_injected_mcp_name(name: &str) -> bool {
-    name == "pm"
+/// A declared server is activated when all three hold:
+///   1. the manifest recommended it with `auto_activate = true`
+///      (hosted form only — enforced at package validation);
+///   2. it exists in this agent's `catalog` ∪ `local` right now — an app
+///      that is not installed has no catalog entry, so its row simply
+///      stays a recommendation until the app arrives;
+///   3. it has never been auto-activated before (`auto_activated` marker).
+///
+/// Condition 3 is what makes this reversible: a user who unticks the
+/// server in the Tools panel stays unticked across catalog pushes,
+/// restarts and package re-projections. Returns `true` when `active_names`
+/// changed.
+fn apply_auto_activations(cfg: &mut AgentMcpConfig) -> bool {
+    let eligible: Vec<String> = cfg
+        .recommended
+        .iter()
+        .filter(|d| d.auto_activate)
+        .filter_map(|d| d.key().map(str::to_string))
+        .filter(|key| {
+            !cfg.auto_activated.iter().any(|n| n == key)
+                && (cfg.catalog.iter().any(|s| &s.name == key)
+                    || cfg.local.iter().any(|s| &s.name == key))
+        })
+        .collect();
+    if eligible.is_empty() {
+        return false;
+    }
+    for key in eligible {
+        activate_mcp_name(&mut cfg.active_names, &key);
+        cfg.auto_activated.push(key.clone());
+        tracing::info!(
+            server = %key,
+            "Auto-activating package-declared hosted MCP (user can still turn it off)"
+        );
+    }
+    true
 }
 
 /// Save only the catalog portion of agent MCP config.
@@ -600,12 +650,11 @@ fn is_system_injected_mcp_name(name: &str) -> bool {
 /// every Gateway restart). That reset is now gone — the catalog update is
 /// orthogonal to the activation toggle.
 ///
-/// Default-on (T3-4): when the user has **never expressed an activation
-/// choice** (`active_names` is `None`) and the pushed catalog contains a
-/// system-injected MCP (e.g. `pm`), we materialize it as active **once**.
-/// After that `active_names` is `Some(_)` and every later push preserves
-/// the user's selection verbatim — so a user who toggles `pm` off is not
-/// re-activated by the next Gateway restart.
+/// Auto-activation: after the catalog lands, [`apply_auto_activations`]
+/// gets its chance to switch on package-declared hosted servers (the
+/// craft-app MCPs) **once**. There is no platform default-on any more —
+/// `pm` is a recommendation like any other and the user's first tick is
+/// genuinely the user's.
 pub fn save_agent_mcp_config_catalog(
     work_dir: &Path,
     catalog_servers: &[McpServerConfigDef],
@@ -618,31 +667,21 @@ pub fn save_agent_mcp_config_catalog(
         })
         .unwrap_or_default();
 
-    let mut active_names = current.active_names;
-    if active_names.is_none() {
-        let system: Vec<String> = catalog_servers
-            .iter()
-            .filter(|s| is_system_injected_mcp_name(&s.name))
-            .map(|s| s.name.clone())
-            .collect();
-        if !system.is_empty() {
-            tracing::info!(
-                system_mcps = ?system,
-                "Default-activating system-injected MCPs (active_names was unset)"
-            );
-            active_names = Some(system);
-        }
-    }
-
-    let updated = AgentMcpConfig {
+    let mut updated = AgentMcpConfig {
         catalog: catalog_servers.to_vec(),
         local: current.local,
-        active_names,
+        active_names: current.active_names,
         // Manifest-derived projection: owned by
         // `project_recommended_mcp_servers`, never by the catalog push.
         recommended: current.recommended,
         dismissed: current.dismissed,
+        auto_activated: current.auto_activated,
     };
+    // The catalog is what makes a declared app MCP *reachable*; this is one
+    // of the two moments it can become reachable (the other is the
+    // projection at startup, which runs when the catalog was already
+    // pushed). Apply once — `auto_activated` keeps it once.
+    apply_auto_activations(&mut updated);
 
     save_agent_mcp_config(work_dir, &updated)
 }

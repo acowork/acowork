@@ -17,6 +17,7 @@ import { useDocStore } from '../../stores/docStore'
 import { useForegroundRefresh } from '../../lib/foreground'
 import { Banner } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
+import { NavBar } from '../../components/NavBar'
 import { renderMarkdown } from '../../lib/markdown'
 import { formatListTime } from '../../lib/time'
 
@@ -35,11 +36,7 @@ export function DocReadScreen() {
   return (
     <EdgeSwipe onBack={() => pop()}>
       <div className="screen">
-        <header className="navbar">
-          <button type="button" className="navbar-back" onClick={() => pop()} aria-label={tr('返回')}>{tr('返回')}</button>
-          <span className="navbar-title">{doc?.meta.name ?? tr('文档')}</span>
-          <span className="navbar-trail" />
-        </header>
+        <NavBar title={doc?.meta.name ?? tr('文档')} onBack={() => pop()} />
 
         {error ? (
           <div style={{ padding: 'var(--space-2) var(--space-4)' }}>

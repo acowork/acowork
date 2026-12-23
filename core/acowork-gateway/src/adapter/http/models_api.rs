@@ -7,11 +7,19 @@
 //!
 //! Data source: offline_providers.json loaded at startup into a static cache.
 
-use axum::{Json, Router, extract::{Path, State}, http::StatusCode, response::{IntoResponse, Response}, routing::{get, post}};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    Extension,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
-use parking_lot::RwLock;
 
+use crate::http::auth_middleware::AuthContext;
 use crate::http::routes::AppState;
 
 // ── Local provider registry ───────────────────────────────────────────
@@ -126,7 +134,6 @@ pub struct ModelInfo {
     // [`project_model_protocol`] — the single boundary between the Gateway's
     // protocol decision and the frontend. The frontend MUST NOT derive any of
     // them from offline data itself (D11 red line).
-
     /// Offline declaration for this (provider, model): `"responses"` /
     /// `"completions"` / `None` (not tagged). A pure UI hint — it never
     /// participates in the D1 gate.
@@ -390,11 +397,7 @@ fn wants_sse(headers: &axum::http::HeaderMap) -> bool {
 }
 
 fn error_response(code: StatusCode, message: impl Into<String>) -> Response {
-    (
-        code,
-        Json(serde_json::json!({ "error": message.into() })),
-    )
-        .into_response()
+    (code, Json(serde_json::json!({ "error": message.into() }))).into_response()
 }
 
 /// Attempts per refresh (first try + retries) before the refresh is failed.
@@ -686,8 +689,12 @@ async fn finalize_refresh(
     let models_count = models_val.map(|m| m.len()).unwrap_or(0);
 
     let target_dir = refresh_target_dir();
-    std::fs::create_dir_all(&target_dir)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("create data dir: {e}")))?;
+    std::fs::create_dir_all(&target_dir).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("create data dir: {e}"),
+        )
+    })?;
     let target = target_dir.join("offline_providers.json");
     let tmp = target.with_extension("json.tmp");
     std::fs::write(&tmp, &bytes)
@@ -852,7 +859,9 @@ fn refresh_target_dir() -> std::path::PathBuf {
 /// installer/tauri bundling, but its content follows the catalog schema.
 /// Downstream code consumes a flat `{ provider_id: provider_obj }` map, so the
 /// loader unwraps `.providers` here — one boundary, no caller changes.
-fn load_offline_providers_from_file(data_dir: Option<&std::path::Path>) -> Option<serde_json::Value> {
+fn load_offline_providers_from_file(
+    data_dir: Option<&std::path::Path>,
+) -> Option<serde_json::Value> {
     let candidates = build_offline_file_candidates(data_dir);
 
     for path in &candidates {
@@ -1146,8 +1155,9 @@ fn resolve_provider(
 /// Returns offline provider data from the static in-memory cache, plus
 /// custom providers from resource_cache (user-defined OpenAI-compatible
 /// endpoints) so the frontend can display them in the providers list.
-async fn list_all_providers(
+pub(crate) async fn list_all_providers(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
     let data = offline_providers().clone();
 
@@ -1211,13 +1221,41 @@ async fn list_all_providers(
         }
     }
 
+    // Stamp row ownership onto the catalog/local entries. A configured
+    // provider's id is in the static catalog whether or not its row is
+    // private, so without this pass a private row looks ownerless here and the
+    // Settings page files it under 公共 — and the catalog would hand another
+    // account the id of a row it may not see.
+    {
+        let gw = state.gateway_state.read().await;
+        let caller = crate::http::permission::Caller::of(&auth);
+        let list = &gw.resource_cache.provider_list;
+        result.retain_mut(|entry| {
+            let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+            match list.owner_of(id) {
+                Some(owner) if !caller.can_see(Some(owner)) => false,
+                Some(owner) => {
+                    entry["owner_user_id"] = serde_json::json!(owner);
+                    true
+                }
+                None => true,
+            }
+        });
+    }
+
     // Append custom providers from resource_cache (user-defined OpenAI-compatible
     // endpoints). These are NOT in offline_providers.json, so without this they
     // would be invisible in the provider list on the frontend.
     {
         let gw = state.gateway_state.read().await;
+        let caller = crate::http::permission::Caller::of(&auth);
         for cfg in &gw.resource_cache.provider_list.providers {
             if cfg.custom {
+                // Per-user privacy: a custom row belongs to whoever defined it;
+                // anyone else only sees the public ones.
+                if !caller.can_see(gw.resource_cache.provider_list.owner_of(&cfg.id)) {
+                    continue;
+                }
                 // Skip if already present (shouldn't happen, but defensive)
                 if result
                     .iter()
@@ -1225,14 +1263,18 @@ async fn list_all_providers(
                 {
                     continue;
                 }
-                result.push(serde_json::json!({
+                let mut entry = serde_json::json!({
                     "id": cfg.id,
                     "name": cfg.id,
                     "model_count": cfg.models.len(),
                     "local": false,
                     "custom": true,
                     "api": cfg.base_url,
-                }));
+                });
+                if let Some(owner) = gw.resource_cache.provider_list.owner_of(&cfg.id) {
+                    entry["owner_user_id"] = serde_json::json!(owner);
+                }
+                result.push(entry);
             }
         }
     }
@@ -1271,10 +1313,27 @@ async fn list_all_providers(
 /// The ADR-103 D11 protocol fields (`shape` / `protocol_selected` /
 /// `protocol_active` / `protocol_probe`) are projected onto every row here —
 /// after resolution, before responding — so no resolution path can forget them.
-async fn get_provider_models(
+pub(crate) async fn get_provider_models(
     State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
     Path(provider_id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    // A private row is invisible to every account but its owner. Discovery
+    // below would spend the row's stored API key and echo its model list, so
+    // the gate sits here — and answers exactly like an unknown id (empty
+    // list), leaving no oracle for probing which ids exist.
+    {
+        let gw = state.gateway_state.read().await;
+        let caller = crate::http::permission::Caller::of(&auth);
+        if !caller.can_see(gw.resource_cache.provider_list.owner_of(&provider_id)) {
+            return Ok(Json(ProviderModels {
+                id: provider_id.clone(),
+                name: provider_id,
+                models: vec![],
+            }));
+        }
+    }
+
     let mut resp = resolve_provider_models(&state, &provider_id).await?;
     annotate_protocol_fields(&state, &provider_id, &mut resp.models).await;
     Ok(Json(resp))
@@ -1345,10 +1404,15 @@ pub(crate) async fn resolve_provider_models(
             //
             // We clone the capabilities (not hold references) so the read
             // lock can be safely dropped before the outbound HTTP call.
-            let stored_caps: std::collections::HashMap<String, acowork_core::protocol::ModelCapabilitiesInfo> =
-                cfg.models.iter().map(|m| (m.id.clone(), m.capabilities.clone())).collect();
-            let stored_model_ids: Vec<String> =
-                cfg.models.iter().map(|m| m.id.clone()).collect();
+            let stored_caps: std::collections::HashMap<
+                String,
+                acowork_core::protocol::ModelCapabilitiesInfo,
+            > = cfg
+                .models
+                .iter()
+                .map(|m| (m.id.clone(), m.capabilities.clone()))
+                .collect();
+            let stored_model_ids: Vec<String> = cfg.models.iter().map(|m| m.id.clone()).collect();
 
             // Retrieve the decrypted API key from Vault.
             let api_key = gw.vault.get_key(provider_id).ok();
@@ -1394,10 +1458,12 @@ pub(crate) async fn resolve_provider_models(
                                 model.attachment = caps.supports_attachment;
                             }
                             if model.input_modalities.is_none() {
-                                model.input_modalities = caps.modalities.as_ref().map(|m| m.input.clone());
+                                model.input_modalities =
+                                    caps.modalities.as_ref().map(|m| m.input.clone());
                             }
                             if model.output_modalities.is_none() {
-                                model.output_modalities = caps.modalities.as_ref().map(|m| m.output.clone());
+                                model.output_modalities =
+                                    caps.modalities.as_ref().map(|m| m.output.clone());
                             }
                         }
                     }
@@ -1436,8 +1502,12 @@ pub(crate) async fn resolve_provider_models(
                                 knowledge: None,
                                 input_cost: None,
                                 output_cost: None,
-                                input_modalities: caps.and_then(|c| c.modalities.as_ref()).map(|m| m.input.clone()),
-                                output_modalities: caps.and_then(|c| c.modalities.as_ref()).map(|m| m.output.clone()),
+                                input_modalities: caps
+                                    .and_then(|c| c.modalities.as_ref())
+                                    .map(|m| m.input.clone()),
+                                output_modalities: caps
+                                    .and_then(|c| c.modalities.as_ref())
+                                    .map(|m| m.output.clone()),
                                 reasoning_efforts: caps.and_then(|c| c.reasoning_efforts.clone()),
                                 ..Default::default()
                             }
@@ -2006,10 +2076,7 @@ pub fn resolve_effective_protocol(
 pub fn resolve_protocol(
     provider: &acowork_core::protocol::ProviderListItem,
     model_id: &str,
-) -> (
-    acowork_core::protocol::ProtocolType,
-    Option<String>,
-) {
+) -> (acowork_core::protocol::ProtocolType, Option<String>) {
     let npm_default = provider.protocol_type.clone();
     let Some(model) = provider.models.iter().find(|m| m.id == model_id) else {
         // Model entry not found: fall back to provider level, never guess (D2).
@@ -2628,7 +2695,10 @@ mod tests {
         assert!(!wants_sse(&h));
         // Explicit JSON Accept → JSON.
         let mut h = axum::http::HeaderMap::new();
-        h.insert(axum::http::header::ACCEPT, "application/json".parse().unwrap());
+        h.insert(
+            axum::http::header::ACCEPT,
+            "application/json".parse().unwrap(),
+        );
         assert!(!wants_sse(&h));
         // SSE Accept → SSE.
         let mut h = axum::http::HeaderMap::new();
@@ -2761,7 +2831,12 @@ mod adr103_resolve_tests {
         // ADR-103 D14: a selection that agrees with the provider-level
         // protocol is the status quo — no gate applies, whatever the probe
         // says.
-        for p in [ProtocolType::Anthropic, ProtocolType::Google, ProtocolType::Ollama, ProtocolType::OpenAI] {
+        for p in [
+            ProtocolType::Anthropic,
+            ProtocolType::Google,
+            ProtocolType::Ollama,
+            ProtocolType::OpenAI,
+        ] {
             assert_eq!(
                 resolve_effective_protocol(Some(&p), None, p.clone()),
                 p.clone(),
@@ -2852,7 +2927,11 @@ mod adr103_resolve_tests {
         let url = "https://api.minimax.io/v1";
         // Effective Responses + non-empty override → Some.
         let p = cached(
-            entry(Some(ProtocolType::Responses), Some(probe(ProbeState::Verified)), Some(url)),
+            entry(
+                Some(ProtocolType::Responses),
+                Some(probe(ProbeState::Verified)),
+                Some(url),
+            ),
             ProtocolType::Anthropic,
         );
         let (proto, base) = resolve_protocol(&p, "gpt-5");
@@ -2861,7 +2940,11 @@ mod adr103_resolve_tests {
         // A failed probe → the default protocol → override is NOT carried:
         // the URL belongs to the rejected selection.
         let failed = cached(
-            entry(Some(ProtocolType::Responses), Some(probe(ProbeState::Failed)), Some(url)),
+            entry(
+                Some(ProtocolType::Responses),
+                Some(probe(ProbeState::Failed)),
+                Some(url),
+            ),
             ProtocolType::Anthropic,
         );
         let (proto, base) = resolve_protocol(&failed, "gpt-5");
@@ -2869,7 +2952,11 @@ mod adr103_resolve_tests {
         assert_eq!(base, None);
         // Empty-string override → None (inherit provider base).
         let p2 = cached(
-            entry(Some(ProtocolType::Responses), Some(probe(ProbeState::Degraded)), Some("")),
+            entry(
+                Some(ProtocolType::Responses),
+                Some(probe(ProbeState::Degraded)),
+                Some(""),
+            ),
             ProtocolType::OpenAI,
         );
         let (proto, base) = resolve_protocol(&p2, "gpt-5");
@@ -2923,8 +3010,8 @@ mod adr103_resolve_tests {
 
 #[cfg(test)]
 mod adr103_projection_tests {
-    use super::project_model_protocol;
     use super::ModelInfo;
+    use super::project_model_protocol;
     use acowork_core::protocol::{
         ProbeState, ProtocolProbe, ProtocolType, ProviderListItem, ProviderModelEntry,
     };
@@ -2941,10 +3028,7 @@ mod adr103_projection_tests {
         }
     }
 
-    fn entry(
-        choice: Option<ProtocolType>,
-        pr: Option<ProtocolProbe>,
-    ) -> ProviderModelEntry {
+    fn entry(choice: Option<ProtocolType>, pr: Option<ProtocolProbe>) -> ProviderModelEntry {
         serde_json::from_value::<ProviderModelEntry>(serde_json::json!({
             "id": "gpt-5",
             "capabilities": { "context_window": 1000u64, "max_output_tokens": 100u64 },
@@ -3072,9 +3156,7 @@ mod adr103_projection_tests {
 
 #[cfg(test)]
 mod catalog_resolution_tests {
-    use super::{
-        enrich_model_from_catalog, lookup_model_capabilities_from_data, ModelInfo,
-    };
+    use super::{ModelInfo, enrich_model_from_catalog, lookup_model_capabilities_from_data};
 
     // ── Catalog resolution (ADR-103 D13) ─────────────────────────────────
 
@@ -3182,12 +3264,24 @@ mod catalog_resolution_tests {
     #[test]
     fn the_last_resort_tier_is_ordered_by_provider_id() {
         let ab = cat_catalog(&[
-            ("zeta", serde_json::json!({ "m1": cat_entry(10, None, None) })),
-            ("alpha", serde_json::json!({ "m1": cat_entry(20, None, None) })),
+            (
+                "zeta",
+                serde_json::json!({ "m1": cat_entry(10, None, None) }),
+            ),
+            (
+                "alpha",
+                serde_json::json!({ "m1": cat_entry(20, None, None) }),
+            ),
         ]);
         let ba = cat_catalog(&[
-            ("alpha", serde_json::json!({ "m1": cat_entry(20, None, None) })),
-            ("zeta", serde_json::json!({ "m1": cat_entry(10, None, None) })),
+            (
+                "alpha",
+                serde_json::json!({ "m1": cat_entry(20, None, None) }),
+            ),
+            (
+                "zeta",
+                serde_json::json!({ "m1": cat_entry(10, None, None) }),
+            ),
         ]);
         for cat in [&ab, &ba] {
             let mut m = cat_unenriched("m1");
@@ -3210,8 +3304,12 @@ mod catalog_resolution_tests {
             Some(vec!["low".into(), "medium".into(), "xhigh".into()])
         );
 
-        let proxied = lookup_model_capabilities_from_data(&cat, "custom-qwen", "qwen3.8-max").unwrap();
-        assert_eq!(proxied.context_window, 1_000_000, "model facts still travel");
+        let proxied =
+            lookup_model_capabilities_from_data(&cat, "custom-qwen", "qwen3.8-max").unwrap();
+        assert_eq!(
+            proxied.context_window, 1_000_000,
+            "model facts still travel"
+        );
         assert_eq!(proxied.reasoning_efforts, None);
     }
 
@@ -3273,10 +3371,10 @@ mod catalog_resolution_tests {
                                 "connection reset",
                             ))
                         });
-                        let mut resp = Response::new(axum::body::Body::from_stream(
-                            head.chain(tail),
-                        ));
-                        resp.headers_mut().insert("content-encoding", "gzip".parse().unwrap());
+                        let mut resp =
+                            Response::new(axum::body::Body::from_stream(head.chain(tail)));
+                        resp.headers_mut()
+                            .insert("content-encoding", "gzip".parse().unwrap());
                         resp
                     }
                 }

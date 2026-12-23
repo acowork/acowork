@@ -16,12 +16,12 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use acowork_core::mqtt_proto::{
-    self, data_envelope, BootstrapState as BootstrapStateProto, DataEnvelope,
+    self, BootstrapState as BootstrapStateProto, DataEnvelope, data_envelope,
 };
 
-use crate::service::bootstrap::{BootstrapOrchestrator, BootstrapSnapshot};
 use crate::mqtt::client::{GatewayMqttClient, MqttQoS};
 use crate::mqtt::connection_driver::{ConnectionDriver, Drive};
+use crate::service::bootstrap::{BootstrapOrchestrator, BootstrapSnapshot};
 
 /// MQTT topic for the bootstrap snapshot (ADR-059 §5.1).
 ///

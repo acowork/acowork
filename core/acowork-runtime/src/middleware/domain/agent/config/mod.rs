@@ -244,6 +244,7 @@ mod tests {
             active_names: None,
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
 
         let merged = cfg.merged();
@@ -288,6 +289,7 @@ mod tests {
             active_names: None,
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
 
         let merged = cfg.merged();
@@ -331,6 +333,7 @@ mod tests {
             active_names: None,
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
 
         assert!(cfg.contains_name("cat"));
@@ -373,6 +376,7 @@ mod tests {
             active_names: None,
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
 
         assert!(cfg.is_catalog("cat"));
@@ -434,6 +438,7 @@ mod tests {
             active_names: None,
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
 
         let json = serde_json::to_string(&cfg).unwrap();
@@ -515,6 +520,7 @@ mod tests {
             active_names: None,
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         save_agent_mcp_config(dir.path(), &initial).unwrap();
 
@@ -577,6 +583,7 @@ mod tests {
             active_names: Some(vec!["context7".into()]),
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         save_agent_mcp_config(dir.path(), &initial).unwrap();
 
@@ -632,36 +639,131 @@ mod tests {
         assert!(merged.is_empty());
     }
 
-    // ── Default-on for system-injected MCPs (pm, design §6.1 / T3-4) ──
+    // ── Activation policy: no platform default-on; package-declared
+    // hosted servers auto-activate once (manifest `auto_activate`).
     //
-    // The Gateway injects `pm` into every agent's catalog. It must be
-    // **active by default** (agents get pm_* tools out of the box) yet
-    // still toggleable — the user can turn it off and the next catalog
-    // push must not re-activate it. This is materialized by writing
-    // `active_names` ONCE, only when the user has never expressed a
-    // choice (`active_names` is None).
+    // `pm` used to be default-active for every fresh agent (design §6.1 /
+    // T3-4). That platform default is gone: activation intent now comes
+    // from the package declaration (`[[mcp_servers]] hosted = "x",
+    // auto_activate = true`) and is applied exactly once per server, so a
+    // user who unticks it is never re-enabled by a later catalog push.
 
     #[test]
-    fn save_catalog_default_activates_pm_once() {
+    fn save_catalog_does_not_default_activate_pm() {
         let dir = tempfile::tempdir().unwrap();
         let config_dir = dir.path().join("config");
         std::fs::create_dir_all(&config_dir).unwrap();
 
-        // Fresh agent: pm injected, active_names never set.
+        // Fresh agent: pm injected, nothing declared, active_names unset.
         let catalog = vec![mcp_def("playwright"), mcp_def("pm")];
         save_agent_mcp_config_catalog(dir.path(), &catalog).unwrap();
 
         let reloaded = load_agent_mcp_config(dir.path()).unwrap().unwrap();
         assert_eq!(
-            reloaded.active_names,
-            Some(vec!["pm".to_string()]),
-            "pm must be default-active; playwright stays opt-in"
+            reloaded.active_names, None,
+            "no platform default-on any more — pm is a recommendation like any other"
         );
+    }
 
-        // Second push (e.g. Gateway restart) must preserve the choice.
-        save_agent_mcp_config_catalog(dir.path(), &catalog).unwrap();
+    #[test]
+    fn save_catalog_auto_activates_declared_hosted_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+
+        // Package declares the deckcraft app MCP with auto_activate.
+        let initial = AgentMcpConfig {
+            catalog: Vec::new(),
+            local: vec![],
+            active_names: None,
+            recommended: vec![acowork_core::manifest::McpServerDecl {
+                hosted: Some("deckcraft".to_string()),
+                auto_activate: true,
+                ..Default::default()
+            }],
+            dismissed: Vec::new(),
+            auto_activated: Vec::new(),
+        };
+        save_agent_mcp_config(dir.path(), &initial).unwrap();
+
+        // App installed → catalog push carries the server → activated once.
+        save_agent_mcp_config_catalog(dir.path(), &[mcp_def("deckcraft"), mcp_def("pm")]).unwrap();
         let reloaded = load_agent_mcp_config(dir.path()).unwrap().unwrap();
-        assert_eq!(reloaded.active_names, Some(vec!["pm".to_string()]));
+        assert_eq!(reloaded.active_names, Some(vec!["deckcraft".to_string()]));
+        assert_eq!(reloaded.auto_activated, vec!["deckcraft".to_string()]);
+
+        // User unticks it in the Tools panel.
+        let mut off = reloaded.clone();
+        off.active_names = Some(vec![]);
+        save_agent_mcp_config(dir.path(), &off).unwrap();
+
+        // A later push (Gateway restart, app reinstall) must NOT re-enable.
+        save_agent_mcp_config_catalog(dir.path(), &[mcp_def("deckcraft"), mcp_def("pm")]).unwrap();
+        let reloaded = load_agent_mcp_config(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            reloaded.active_names,
+            Some(vec![]),
+            "the user's removal is the more recent intent; auto-activation is one-shot"
+        );
+    }
+
+    #[test]
+    fn auto_activate_skips_server_absent_from_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+
+        // Declared but the app is not installed: stays a recommendation.
+        let manifest = acowork_core::manifest::AgentManifest::from_toml(
+            r#"
+agent_id = "com.acowork.deckcraft"
+version = "1.0.0"
+name = "DeckCraft"
+description = "d"
+author = "a"
+runtime_version = "0.1.0"
+
+[[mcp_servers]]
+hosted = "deckcraft"
+auto_activate = true
+"#,
+        )
+        .unwrap();
+        let empty_catalog_dir = dir.path();
+        project_recommended_mcp_servers(empty_catalog_dir, &manifest).unwrap();
+        let reloaded = load_agent_mcp_config(empty_catalog_dir).unwrap().unwrap();
+        assert_eq!(reloaded.active_names, None);
+        assert!(reloaded.auto_activated.is_empty());
+        assert_eq!(reloaded.recommended.len(), 1);
+    }
+
+    #[test]
+    fn projection_applies_auto_activation_when_catalog_preexists() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+
+        // Order flipped: catalog already pushed (app installed first),
+        // then the package projects its declaration at startup.
+        save_agent_mcp_config_catalog(dir.path(), &[mcp_def("deckcraft")]).unwrap();
+        let manifest = acowork_core::manifest::AgentManifest::from_toml(
+            r#"
+agent_id = "com.acowork.deckcraft"
+version = "1.0.0"
+name = "DeckCraft"
+description = "d"
+author = "a"
+runtime_version = "0.1.0"
+
+[[mcp_servers]]
+hosted = "deckcraft"
+auto_activate = true
+"#,
+        )
+        .unwrap();
+        assert!(project_recommended_mcp_servers(dir.path(), &manifest).unwrap());
+        let reloaded = load_agent_mcp_config(dir.path()).unwrap().unwrap();
+        assert_eq!(reloaded.active_names, Some(vec!["deckcraft".to_string()]));
+        assert_eq!(reloaded.auto_activated, vec!["deckcraft".to_string()]);
     }
 
     #[test]
@@ -677,6 +779,7 @@ mod tests {
             active_names: Some(vec![]),
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         save_agent_mcp_config(dir.path(), &initial).unwrap();
 
@@ -759,6 +862,7 @@ mod tests {
             active_names: Some(vec!["context7".into()]),
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         let active = cfg.active_merged();
         assert_eq!(active.len(), 1, "only context7 should be active");
@@ -776,6 +880,7 @@ mod tests {
             active_names: Some(vec![]),
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         assert!(cfg.active_merged().is_empty());
     }
@@ -791,6 +896,7 @@ mod tests {
             active_names: None,
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         assert!(
             cfg.active_merged().is_empty(),
@@ -813,6 +919,7 @@ mod tests {
             active_names: Some(vec!["context7".into()]),
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         let active = cfg.active_merged();
         assert_eq!(active.len(), 1);
@@ -833,6 +940,7 @@ mod tests {
             active_names: Some(vec!["context7".into(), "ghost_mcp".into()]),
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         let active = cfg.active_merged();
         assert_eq!(active.len(), 1);
@@ -852,6 +960,7 @@ mod tests {
             active_names: Some(vec![]), // user unchecked all
             recommended: Vec::new(),
             dismissed: Vec::new(), // user unchecked all
+            auto_activated: Vec::new(),
         };
         save_agent_mcp_config(dir.path(), &cfg).unwrap();
 
@@ -1754,6 +1863,7 @@ temperature = 0.9"#,
             active_names: Some(vec!["context7".into()]),
             recommended: Vec::new(),
             dismissed: Vec::new(),
+            auto_activated: Vec::new(),
         };
         save_agent_mcp_config(dir.path(), &initial).unwrap();
 

@@ -5,7 +5,9 @@
 >
 > **⚠️ 先确认 ECS 地域**：本文假设 ECS 在**境外**或不涉及 ICP 备案。若 ECS 在**中国大陆**且域名未完成
 > ICP 备案，云厂商的周期性扫描会在部署数日后开始拦截 80/443（表现为「先能用、过几天挂掉」）。
-> 境内场景请改用 [relay-selfhost-cn-deploy.md](./relay-selfhost-cn-deploy.md)。
+> 境内场景请改用 [relay-selfhost-cn-deploy.md](./relay-selfhost-cn-deploy.md)；
+> 域名 DNS 托管在阿里云 ESA（NS 为 `*.ns.atrustdns.com`）时看
+> [relay-esa-dns-deploy.md](./relay-esa-dns-deploy.md)（云解析与 Cloudflare 两套签发步骤都不适用）。
 >
 > **本文按顺序执行，每步自带验证命令。验证不通过就别往下走** —— 后面的步骤都建立在前一步已通过的前提上。
 
@@ -30,7 +32,7 @@ Cloudflare → `acowork.ai` → **DNS** → **Add record**，加两条：
 | Type | Name | Content | Proxy status |
 |------|------|---------|--------------|
 | `A` | `relay` | `<ECS 公网 IP>` | **DNS only（灰云）** |
-| `A` | `*` | `<ECS 公网 IP>` | **DNS only（灰云）** |
+| `A` | `*.relay` | `<ECS 公网 IP>` | **DNS only（灰云）** |
 
 - `relay` → 服务域（控制面）
 - `*` → 泛解析，覆盖所有 `<gw-id>.relay.acowork.ai`

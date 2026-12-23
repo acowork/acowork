@@ -88,4 +88,14 @@ describe("CapsuleSegmented", () => {
     );
     expect((screen.getByRole("radio", { name: "Private" }).className || "").includes("flex-1")).toBe(true);
   });
+
+  it("never breaks an option label onto a second line", () => {
+    // A squeezed third (中文 "自定义" in a narrow settings panel) used to wrap
+    // inside the h-6 pill; nowrap keeps the label whole and lets the item keep
+    // its min-content width.
+    render(<CapsuleSegmented items={ITEMS} value="inherit" onChange={() => {}} ariaLabel="mode" grow />);
+    for (const label of ["Inherit", "Private", "Custom"]) {
+      expect(screen.getByRole("tab", { name: label }).className).toMatch(/whitespace-nowrap/);
+    }
+  });
 });

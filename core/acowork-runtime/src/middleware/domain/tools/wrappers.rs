@@ -546,17 +546,40 @@ impl Tool for PathGuardedTool {
         .await
     }
 
-    /// Path guard, then forward the [`ToolContext`] untouched. The guard
-    /// itself only reads `ctx.work_dir` (same as the old `work_dir`
-    /// argument), so session-aware inner tools keep every other field.
+    /// Path guard, then forward the [`ToolContext`]. The guard reads
+    /// `ctx.work_dir` (same as the old `work_dir` argument) and may replace it
+    /// when the call names a workspace through `work_dir_name`; every other
+    /// field reaches session-aware inner tools untouched.
     async fn execute_with_context(
         &self,
         params: Value,
         ctx: &ToolContext,
     ) -> acowork_core::error::Result<ToolResult> {
-        let work_dir = ctx.work_dir.as_deref();
         let mut params = params;
+        let mut ctx = ctx.clone();
         if self.is_filesystem_tool() {
+            // `work_dir_name` picks the mounted workspace that a relative path
+            // — and every implicit base, e.g. a search with no `path` —
+            // resolves against. Absent, the session's active workspace stays
+            // the base, exactly as before the argument existed. A name that
+            // does not resolve is refused here, never silently fallen back to
+            // the active workspace: the fallback would edit the wrong
+            // workspace's file and report success.
+            if let Some(name) = params["work_dir_name"].as_str().map(str::to_string) {
+                match self.resolver.read().unwrap().find_by_name(&name) {
+                    Ok(dir) => ctx.work_dir = Some(dir.path.clone()),
+                    Err(e) => {
+                        return Ok(ToolResult {
+                            content_parts: None,
+                            ok: false,
+                            content: String::new(),
+                            error: Some(format!("work_dir_name '{}': {}", name, e)),
+                            token_usage: None,
+                        });
+                    }
+                }
+            }
+            let work_dir = ctx.work_dir.as_deref();
             // Check path parameter
             if let Some(path) = params["path"].as_str().map(|s| s.to_string()) {
                 match self.validate_path(&path) {
@@ -624,7 +647,7 @@ impl Tool for PathGuardedTool {
                 }
             }
         }
-        self.inner.execute_with_context(params, ctx).await
+        self.inner.execute_with_context(params, &ctx).await
     }
 
     /// Forward the tool's own recovery sentence — same reason as
@@ -644,6 +667,53 @@ mod tests {
     /// Helper: build a SharedResolver from a Vec of WorkspaceDir for testing.
     fn test_resolver(dirs: Vec<WorkspaceDir>) -> SharedResolver {
         Arc::new(RwLock::new(WorkspaceResolver::new_for_test(dirs)))
+    }
+
+    /// Two mounted workspaces, named by their directory tail (`ws-a`, `ws-b`).
+    fn two_workspace_resolver() -> SharedResolver {
+        test_resolver(vec![
+            WorkspaceDir {
+                id: "ws-a".to_string(),
+                path: "/tmp/ws-a".to_string(),
+                access: WorkspaceAccess::ReadWrite,
+                last_active: true,
+                prompt_file: None,
+            },
+            WorkspaceDir {
+                id: "ws-b".to_string(),
+                path: "/tmp/ws-b".to_string(),
+                access: WorkspaceAccess::ReadWrite,
+                last_active: false,
+                prompt_file: None,
+            },
+        ])
+    }
+
+    /// Echoes the `work_dir` its caller resolved — a stand-in for the search
+    /// tools, which search `ctx.work_dir` when the call carries no `path`.
+    struct WorkDirEchoTool;
+    #[async_trait]
+    impl Tool for WorkDirEchoTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "glob_search".to_string(),
+                description: "Work dir echo".to_string(),
+                input_schema: serde_json::json!({"type": "object"}),
+            }
+        }
+        async fn execute(
+            &self,
+            _params: Value,
+            work_dir: Option<&str>,
+        ) -> acowork_core::error::Result<ToolResult> {
+            Ok(ToolResult {
+                content_parts: None,
+                ok: true,
+                content: format!("dir: {}", work_dir.unwrap_or("")),
+                error: None,
+                token_usage: None,
+            })
+        }
     }
 
     /// A simple test tool for testing wrappers
@@ -822,6 +892,81 @@ mod tests {
             .await
             .unwrap();
         assert!(result.ok); // relative path resolved within allowed dir
+    }
+
+    /// `work_dir_name` re-bases a relative path onto the named workspace:
+    /// with several workspaces mounted, "src/lib.rs" alone is ambiguous and
+    /// the wrapper is the one place that decides what it means.
+    #[tokio::test]
+    async fn work_dir_name_rebases_a_relative_path_onto_the_named_workspace() {
+        let tool = PathGuardedTool::new(Arc::new(FileEchoTool), two_workspace_resolver());
+        let ctx = ToolContext {
+            work_dir: Some("/tmp/ws-a".to_string()),
+            ..Default::default()
+        };
+
+        let result = tool
+            .execute_with_context(
+                serde_json::json!({ "path": "src/lib.rs", "work_dir_name": "ws-b" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+
+        assert!(result.ok, "{:?}", result.error);
+        assert!(result.content.contains("ws-b"), "{}", result.content);
+        assert!(result.content.contains("lib.rs"), "{}", result.content);
+    }
+
+    /// The re-based workspace reaches the inner tool as `ctx.work_dir`, so a
+    /// call with no `path` of its own (a bare search) searches the workspace
+    /// the caller named rather than the active one.
+    #[tokio::test]
+    async fn work_dir_name_reaches_a_tool_with_no_path_argument() {
+        let tool = PathGuardedTool::new(Arc::new(WorkDirEchoTool), two_workspace_resolver());
+        let ctx = ToolContext {
+            work_dir: Some("/tmp/ws-a".to_string()),
+            ..Default::default()
+        };
+
+        let named = tool
+            .execute_with_context(serde_json::json!({ "work_dir_name": "ws-b" }), &ctx)
+            .await
+            .unwrap();
+        assert!(named.ok, "{:?}", named.error);
+        assert!(named.content.contains("ws-b"), "{}", named.content);
+
+        // Omitted → the session's active workspace, unchanged behaviour.
+        let defaulted = tool
+            .execute_with_context(serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        assert!(defaulted.content.contains("ws-a"), "{}", defaulted.content);
+    }
+
+    /// A name that does not resolve is refused with the names that would have
+    /// worked — never silently re-based onto the active workspace, which would
+    /// edit the wrong file and still return ok.
+    #[tokio::test]
+    async fn work_dir_name_unknown_is_refused_not_fallen_back() {
+        let tool = PathGuardedTool::new(Arc::new(FileEchoTool), two_workspace_resolver());
+        let ctx = ToolContext {
+            work_dir: Some("/tmp/ws-a".to_string()),
+            ..Default::default()
+        };
+
+        let result = tool
+            .execute_with_context(
+                serde_json::json!({ "path": "src/lib.rs", "work_dir_name": "nope" }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+
+        assert!(!result.ok);
+        let err = result.error.unwrap_or_default();
+        assert!(err.contains("work_dir_name 'nope'"), "{err}");
+        assert!(err.contains("ws-a") && err.contains("ws-b"), "{err}");
     }
 
     #[tokio::test]

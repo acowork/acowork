@@ -9,26 +9,24 @@ import { cn } from "../../lib/utils";
 import {
   useSubagentCapsuleStore,
   parseSubagentTargetFromCall,
+  NO_CAPSULES,
+  NO_CAPSULES_BY_PARENT,
   type SubagentCapsule,
   type SubagentLiveStatus,
 } from "../../stores/subagentCapsuleStore";
 import { useChatStore } from "../../stores/chatStore";
-import { getProcessingPhase, type ToolApprovalNeededEvent } from "../../lib/types";
+import {
+  getProcessingPhase,
+  type ChatMessage,
+  type ToolApprovalNeededEvent,
+} from "../../lib/types";
 import { useTranslation } from "../../i18n/useTranslation";
 
 type Props = {
   agentId: string;
 };
 
-/** Stable empties — Zustand `?? []` / `?? {}` would re-render forever. */
-const EMPTY_MESSAGES: {
-  type?: string;
-  toolName?: string;
-  toolCallId?: string;
-  content?: string;
-}[] = [];
-const EMPTY_BY_PARENT: Record<string, SubagentCapsule[]> = {};
-const EMPTY_CAPSULES: SubagentCapsule[] = [];
+/** Stable fallback for the approval selector — a fresh `{}` re-renders forever. */
 const EMPTY_APPROVALS: Record<string, ToolApprovalNeededEvent> = {};
 
 function approvalMatchesSession(
@@ -57,14 +55,18 @@ function inFlightSubagentName(
   return null;
 }
 
+/**
+ * Stable fallback for the message selector, for the same reason as
+ * `NO_CAPSULES_BY_PARENT` — a fresh `[]` is a fresh snapshot every check.
+ */
+const NO_MESSAGES: ChatMessage[] = [];
+
 export function SubagentCapsuleBar({ agentId }: Props) {
   const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const messages = useChatStore((s) => {
-    if (!parentSessionId) return EMPTY_MESSAGES;
-    return (
-      s.agentStates[agentId]?.sessionStates[parentSessionId]?.messages ?? EMPTY_MESSAGES
-    );
+    if (!parentSessionId) return NO_MESSAGES;
+    return s.agentStates[agentId]?.sessionStates[parentSessionId]?.messages ?? NO_MESSAGES;
   });
   const sessionStatus = useChatStore((s) => {
     if (!parentSessionId) return null;
@@ -78,15 +80,15 @@ export function SubagentCapsuleBar({ agentId }: Props) {
     );
   });
   const byParent = useSubagentCapsuleStore(
-    (s) => s.agents[agentId]?.byParent ?? EMPTY_BY_PARENT,
+    (s) => s.agents[agentId]?.byParent ?? NO_CAPSULES_BY_PARENT,
   );
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
   const setActive = useSubagentCapsuleStore((s) => s.setActive);
   const closeCapsule = useSubagentCapsuleStore((s) => s.closeCapsule);
 
   const capsules: SubagentCapsule[] = parentSessionId
-    ? (byParent[parentSessionId] ?? EMPTY_CAPSULES)
-    : EMPTY_CAPSULES;
+    ? (byParent[parentSessionId] ?? NO_CAPSULES)
+    : NO_CAPSULES;
 
   const phase = getProcessingPhase(sessionStatus);
   const flightName = inFlightSubagentName(messages);

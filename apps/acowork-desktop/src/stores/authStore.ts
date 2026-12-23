@@ -47,6 +47,7 @@ import { HttpApiError } from "../lib/api-error";
 import { fetchLocalNodeStatus } from "../lib/local-node";
 import { useUserProfileStore } from "./userProfileStore";
 import { setPrefScope } from "../lib/prefsScope";
+import { adoptAccountLanguage } from "../i18n";
 import { RECOVERY_RELOAD_FLAG } from "../lib/recoveryReload";
 
 /** How long the boot probe waits for the Gateway's user service to report,
@@ -218,6 +219,9 @@ function app(account: UserAccount | null): void {
   // Move the preference scope onto this account before mirroring, so the
   // user-level prefs (theme / accent / font size / width / opacity / language)
   // that `settingsStore` re-reads are the ones belonging to *this* user.
+  // The account's language is the UI language's authority; set it before the
+  // scope change below, whose listener re-detects the language.
+  adoptAccountLanguage(account?.language);
   setPrefScope(account?.user_id ?? null);
   if (!account) return;
   useUserProfileStore.getState().setProfile({

@@ -24,6 +24,7 @@ impl RuntimeConfig {
             http_port: cli.http_port,
             gateway_host: cli.gateway_host.clone(),
             gateway_http_port: cli.gateway_http_port,
+            gateway_http_base: cli.gateway_http_base.clone(),
             http_advertise_endpoint: cli.http_advertise_endpoint.clone(),
             node_id: cli.node_id.clone(),
             mqtt_username: cli.mqtt_username.clone(),
@@ -138,6 +139,17 @@ pub struct Cli {
     #[arg(long, env = "ACOWORK_GATEWAY_HTTP_PORT")]
     pub gateway_http_port: Option<u16>,
 
+    /// ADR-134: HTTP base URL (`http://127.0.0.1:<port>`) of the Node's local
+    /// loopback bridge that forwards to the Gateway's main HTTP listener.
+    /// Injected by the Node at spawn time when this Runtime reaches the
+    /// Gateway through the relay tunnel. When set, every Gateway HTTP
+    /// callback (intents, chat history, global-resources pull, MCP catalog
+    /// URLs) targets this base instead of
+    /// `http://{gateway_host}:{gateway_http_port}`; standalone and direct
+    /// modes omit it and keep the existing URLs byte-for-byte.
+    #[arg(long, env = "ACOWORK_GATEWAY_HTTP_BASE")]
+    pub gateway_http_base: Option<String>,
+
     /// ADR-055 D3/§6.4: base URL of the Node reverse proxy that fronts
     /// this Runtime's loopback HTTP server (e.g.
     /// `http://{node_advertise}:19900`). When set, the Runtime publishes
@@ -197,6 +209,12 @@ impl Cli {
         // Install global panic hook AFTER tracing is initialized so panic
         // messages are captured in both stderr and the rolling log file.
         acowork_core::logging::install_panic_hook();
+
+        // Windows: contain this Runtime and every descendant (shell jobs, MCP
+        // sidecars, ...) in a kill-on-close job object, so stopping or crashing
+        // never leaves an orphan holding the workspace directory handle that
+        // blocks the next upgrade. No-op on Unix.
+        acowork_core::process::contain_self_in_lifetime_job();
 
         // Build runtime config from CLI args
         let config = RuntimeConfig::from_cli(&self);

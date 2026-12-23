@@ -65,6 +65,14 @@ const LOCALE_WHITELIST = [
     //    {{agentId}}): template variables resolved by t(key, vars). Renaming
     //    them is a call-site change, outside the copy layer (checklist §1.2).
     [/\{\{\s*agent(?:Id)?\s*\}\}/g, 'interpolation placeholder name'],
+    // ① code identifier — the literal directory name inside a .bot package
+    //    that holds in-package sub-agents (ADR-135; `bots/<name>-bot/`
+    //    contract, read by core/acowork-runtime/src/middleware/domain/
+    //    package/subagents.rs). The copy names the path the user must create,
+    //    so it cannot be reworded; only the surrounding prose is terminology.
+    //    Added with the PM activity trail on card "Agent→Bot 文案统一"
+    //    (hub dbb2dae / this commit) — see the whitelist rule in the header.
+    [/subagents\//g, 'package-contract directory name (ADR-135)'],
 ];
 
 function checkLocales() {

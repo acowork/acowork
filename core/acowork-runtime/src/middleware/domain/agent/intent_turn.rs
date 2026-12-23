@@ -12,8 +12,6 @@
 
 use std::time::Duration;
 
-use acowork_core::defaults::gateway_http_port;
-
 use super::inbound::IntentEnvelope;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -854,6 +852,7 @@ impl IntentDisplay {
 pub async fn append_chat_row(
     instance_id: &str,
     gateway_host: &str,
+    gateway_http_base: Option<&str>,
     node_token: &str,
     chat_session_id: &str,
     kind: &str,
@@ -861,7 +860,11 @@ pub async fn append_chat_row(
     body: &str,
     meta: serde_json::Value,
 ) -> Result<(), String> {
-    let url = format!("http://{gateway_host}:{}/api/intents/chat-append", gateway_http_port());
+    let url = crate::model::config::gateway_http_url(
+        Some(gateway_host),
+        gateway_http_base,
+        "/api/intents/chat-append",
+    );
     let payload = serde_json::json!({
         "from": instance_id,
         "chat_session_id": chat_session_id,
@@ -1033,6 +1036,7 @@ pub fn session_choice_meta(
 pub async fn emit_session_choice(
     instance_id: &str,
     gateway_host: &str,
+    gateway_http_base: Option<&str>,
     node_token: &str,
     chat_session_id: &str,
     to: &str,
@@ -1044,6 +1048,7 @@ pub async fn emit_session_choice(
     append_chat_row(
         instance_id,
         gateway_host,
+        gateway_http_base,
         node_token,
         chat_session_id,
         acowork_core::intent::chat_kinds::SYSTEM_NOTICE,
@@ -1061,19 +1066,19 @@ pub async fn emit_session_choice(
 ///
 /// Best-effort by contract: a failed write-back is logged by the caller;
 /// the responder's turn is already over and must not re-run.
+#[allow(clippy::too_many_arguments)] // positional write-back shape; a struct here is boilerplate
 pub async fn post_intent_response(
     instance_id: &str,
     gateway_host: &str,
+    gateway_http_base: Option<&str>,
     node_token: &str,
     session_id: &str,
     ctx: &IntentTurnContext,
     outcome: TurnOutcome,
     body: &str,
 ) -> Result<(), String> {
-    let url = format!(
-        "http://{gateway_host}:{}/api/intents/{}/response", gateway_http_port(),
-        ctx.request_id
-    );
+    let path = format!("/api/intents/{}/response", ctx.request_id);
+    let url = crate::model::config::gateway_http_url(Some(gateway_host), gateway_http_base, &path);
     let payload = serde_json::json!({
         "sender": instance_id,
         "sender_session_id": session_id,
@@ -1348,15 +1353,17 @@ pub fn render_user_turn(content: &str, refs: &[acowork_core::MessageRef]) -> Str
 /// `filename="…"` fallback, attachment id as last resort).
 pub async fn pull_chat_attachment(
     gateway_host: &str,
+    gateway_http_base: Option<&str>,
     node_token: &str,
     target_instance: &str,
     chat_session_id: &str,
     attachment_id: &str,
     message_id: &str,
 ) -> Result<(String, String, Vec<u8>), String> {
-    let url = format!(
-        "http://{gateway_host}:{}/api/intents/chat-attachments/{target_instance}/{chat_session_id}/{attachment_id}/{message_id}", gateway_http_port()
+    let path = format!(
+        "/api/intents/chat-attachments/{target_instance}/{chat_session_id}/{attachment_id}/{message_id}"
     );
+    let url = crate::model::config::gateway_http_url(Some(gateway_host), gateway_http_base, &path);
     let mut req = reqwest::Client::new()
         .get(&url)
         .timeout(GATEWAY_PULL_TIMEOUT);

@@ -58,6 +58,19 @@ run_version_gate() {
     node "$SCRIPT_DIR/common/version.mjs" check
 }
 
+# Python for the gates that call a dev script (craft-bridge drift, the frontend
+# smoke suite). Never a literal `python3`: on Windows a `python3` stub ships in
+# WindowsApps, prints nothing and exits 49, so the gate reads as a failure of
+# the thing it checks. The craft-bridge failure this avoids looked like adapter
+# drift and was measured to be none — every adapter was in sync.
+PYCI=""
+for _cand in python3 python py; do
+    if "$_cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+        PYCI="$_cand"
+        break
+    fi
+done
+
 run_check() {
     echo "Running cargo check..."
     cargo check --all
@@ -990,7 +1003,7 @@ run_permission_route_redline() {
     # update IS the review moment where the author must state the tier
     # (classify() default-denies unknown segments to AgentManage, so this
     # red line guards the *visibility* of new routes, not their safety).
-    local known_segments="autostart avatar avatar-config avatar-file claim clone config cron debug files git guests health interactions latest-session lsp-endpoint manifest mcp-ensure mcp-servers mcp-tools memory messages model owner permissions prompts providers publish rag search sessions shell-risk-rules skills start status stop subagents token-stats tools upgrade visibility workspaces {*rest}"
+    local known_segments="autostart avatar avatar-config avatar-file claim clone config cron debug files git guests health interactions latest-session lsp-endpoint manifest mcp-ensure mcp-servers mcp-tools memory messages model owner permissions prompts providers publish rag search sessions shell-risk-rules skills start status stop subagents token-stats tools upgrade visibility working-stats workspaces {*rest}"
     local segments seg
     segments=$(grep -rhoE '\.route\("/api/agents/\{id\}/[^"{]*' --include='*.rs' "$root"         | sed -E 's|.*\{id\}/||; s|/.*$||'         | grep -v '^$' | sort -u)
     # Also the bare catch-all wildcard (proxy forwards `{*rest}`).
@@ -1776,6 +1789,10 @@ run_doc_layering_redline() {
             "$desk/lib/docOpen.ts") ;;
             # The doc route shell itself.
             "$desk/views/DocsView.tsx") ;;
+            # The group right panel's docs tab is a host, exactly like the agent
+            # list's docs pane — it mounts DocTreeSidebar in place and reads no
+            # doc state itself.
+            "$desk/components/chat/GroupRightPanel.tsx") ;;
             # The favorite heart is a doc component, not a host, but the state
             # flip has no middleware seam: `treeStore.toggleFavorite` owns it
             # and patches every cached surface that shows the heart. One wrapper
@@ -1981,14 +1998,14 @@ run_craft_bridge_redline() {
 
     # Drift is a local-only assertion: CI has no `<app>-app` checkout, and one
     # absent app is a skip, not a failure - the list outlives any machine.
-    if [ -d "$SCRIPT_DIR/../../wordcraft-app" ]; then
-        python3 "$bridge_dir/apply-bridge.py" --check || {
-            echo "ERROR: an adapter's BRIDGE_SCRIPT is not the template output."
-            echo "       Rewrite it: python3 dev/craft-bridge/apply-bridge.py"
-            exit 1
-        }
-    else
+    if [ ! -d "$SCRIPT_DIR/../../wordcraft-app" ]; then
         echo "adapter drift check: skipped (no sibling app checkouts here)"
+    elif [ -z "$PYCI" ]; then
+        echo "adapter drift check: skipped (no Python >= 3.11 on PATH)"
+    elif ! "$PYCI" "$bridge_dir/apply-bridge.py" --check; then
+        echo "ERROR: an adapter's BRIDGE_SCRIPT is not the template output."
+        echo "       Rewrite it: $PYCI dev/craft-bridge/apply-bridge.py"
+        exit 1
     fi
     echo "craft bridge red line: OK"
 }
@@ -2159,7 +2176,11 @@ run_test() {
     # it isn't depended on by any other crate's tests, so test the rest of
     # the workspace first, then attempt the embed tests separately and
     # downgrade a link failure to a warning (matching run_smoke's policy).
-    cargo test --workspace --exclude acowork-embed
+    # `--no-fail-fast`: cargo stops at the first failing test *target*
+    # otherwise, so one broken suite hid every later one — a red CI run took
+    # one 15-minute round trip per failure to enumerate. Every failure in one
+    # run costs more logged lines on a red build, and nothing on a green one.
+    cargo test --workspace --exclude acowork-embed --no-fail-fast
     echo "Running acowork-embed tests..."
     if [ -x target/debug/acowork-embed ]; then
         echo "acowork-embed: reusing existing binary"
@@ -2207,7 +2228,11 @@ run_smoke() {
             || echo "WARNING: acowork-embed build failed (embedding unavailable in smoke)"
     fi
     echo "=== Running frontend smoke tests ==="
-    python3 -u "$SCRIPT_DIR/e2e_frontend_smoke/smoke_test.py"
+    if [ -z "$PYCI" ]; then
+        echo "ERROR: Python >= 3.11 is required for the frontend smoke suite" >&2
+        exit 1
+    fi
+    "$PYCI" -u "$SCRIPT_DIR/e2e_frontend_smoke/smoke_test.py"
 }
 
 # 覆盖率（技术方案 P-1 门 4）：只对本次收敛的两个 crate 出摘要，门限落在"改动面"与

@@ -419,7 +419,12 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
           scroll listener that feeds it. Each tab keeps its own flex-1 scroll
           root sizing unchanged. */}
       <div ref={rpScrollAreaRef} className="relative flex min-h-0 flex-1 flex-col">
-        {rightPanelScrolled && (
+        {/* The shadow marks the edge a scrolled list slides under, so it can
+            only sit here when the tab's scroll root IS this content box. The
+            workspace tab's scroller is the file tree, which starts below the
+            switcher / header / search stack — there the shadow belongs to the
+            tree's own top edge (FileTree draws it), not the panel's. */}
+        {rightPanelScrolled && tab !== "workspace" && (
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 top-0 z-10 h-2 bg-linear-to-b from-black/3 to-transparent dark:from-black/40"

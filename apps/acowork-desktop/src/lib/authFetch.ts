@@ -26,6 +26,7 @@
 
 import { acquire, reportRejected } from "./session/tokens";
 import { getGatewayUrl } from "./config";
+import { forgetLocalTicket, loopbackForRequest } from "./localDataPlane";
 import { log } from "./logger";
 
 function requestUrl(input: RequestInfo | URL): string {
@@ -83,6 +84,40 @@ export function installAuthFetchInterceptor(): () => void {
       hasAuthHeader(requestHeaders(input, init))
     ) {
       return original(input, init);
+    }
+
+    // Local data plane: this machine's own Node answers directly (see
+    // `lib/localDataPlane.ts`). Only reached for the capability families the
+    // Gateway-minted ticket grants, and any failure falls through to the
+    // Gateway path below, so a Node that is down or a stale ticket costs a
+    // round-trip and nothing else.
+    if (!(input instanceof Request)) {
+      const local = await loopbackForRequest(url, init?.method ?? "GET");
+      if (local) {
+        const headers = new Headers(requestHeaders(input, init));
+        headers.delete("Authorization");
+        headers.set("X-ACowork-Local-Ticket", local.ticket);
+        try {
+          const response = await original(local.url, { ...init, headers });
+          // Only a successful answer ends the request here: everything else
+          // (a stale ticket, a route the Node does not serve, a Node-side
+          // fault) lets the Gateway answer instead. Letting a 404 stand is
+          // what turned a namespace mismatch into an empty panel.
+          // Re-issuing is safe because `planLoopback` maps reads only
+          // (GET/HEAD): the second request cannot repeat a side effect.
+          if (response.ok) return response;
+          // Refused: expired or narrowed since it was minted. Re-mint next
+          // time; this request takes the Gateway path.
+          // ponytail: a Node that refuses this family for good (its own
+          // allow-list behind the Desktop's) re-mints on every request until
+          // it is upgraded. Ceiling accepted — the fix is a matching build,
+          // not a per-family circuit breaker here.
+          if (response.status === 403) forgetLocalTicket();
+          log.debug("[authFetch] loopback said", response.status, "— using the Gateway:", url);
+        } catch (err) {
+          log.debug("[authFetch] loopback failed, using the Gateway:", url, err);
+        }
+      }
     }
 
     // Take a token; never manage one. The session module rotates on its own

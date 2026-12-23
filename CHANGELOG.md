@@ -17,6 +17,28 @@ Commit subjects are English, `<type>(<scope>): <summary>` — see
 
 ## [Unreleased]
 
+## [0.1.5]
+
+- **In-package subagents (ADR-135).** A host Bot can now carry selected library
+  packages as `subagents/` inside its own package; the Runtime orchestrates them
+  without spawning extra instances. The desktop gains the specialist step, the
+  subagent bubble and the capsule bar; the runtime gains the observability
+  endpoints and parent-session sync.
+- **Outbound-only node data plane (ADR-134).** Gateway ↔ node traffic rides a
+  reverse `/node-tunnel`, so a node behind NAT no longer needs an inbound port.
+- **Self-update for gateway and node.** `acowork-gateway self-update` /
+  `acowork-node self-update` pull a signed `acowork-core-<os>-<arch>.tar.gz`
+  from the release channel; the desktop installs its shell update over the old
+  version, behind one update store shared by the dots, the panel and the
+  restart button.
+- **Android ships as a release asset**: `build-android` builds and signs the
+  APK from CI, alongside the Windows / macOS / Ubuntu installers.
+- **Desktop:** the group right panel is rebuilt around
+  setup / docs / tasks / workflows tabs, the sidebar tree draws its hierarchy
+  with guide rails, and the recommended-MCP page is merged into MCP Servers.
+- **Craft-app packaging**: the bridge template folds in the cursor shim and
+  no-guess fonts.
+
 ## [0.1.4]
 
 ### Release artifacts are named after their platform

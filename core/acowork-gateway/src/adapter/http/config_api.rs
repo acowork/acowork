@@ -108,9 +108,7 @@ pub struct MessageResponse {
 ///
 /// P0-2 fix: Now returns the actual GatewayConfig from GatewayState
 /// instead of hardcoded placeholder values.
-pub async fn get_config(
-    State(state): State<AppState>,
-) -> Result<Json<ConfigResponse>, ApiError> {
+pub async fn get_config(State(state): State<AppState>) -> Result<Json<ConfigResponse>, ApiError> {
     let gw = state.gateway_state.read().await;
     let config = gw
         .config
@@ -360,13 +358,12 @@ mod tests {
     /// the same value the enforcing services fall back to, not a second default.
     #[test]
     fn test_max_upload_bytes_falls_back_to_the_shared_ceiling() {
-        let cfg: crate::config::GatewayConfig =
-            toml::from_str(
-                "vault_dir = \"/tmp/v\"
+        let cfg: crate::config::GatewayConfig = toml::from_str(
+            "vault_dir = \"/tmp/v\"
 data_dir = \"/tmp/x\"
 packages_dir = \"/tmp/p\"",
-            )
-            .unwrap();
+        )
+        .unwrap();
         assert_eq!(cfg.max_upload_bytes, acowork_core::upload::max_file_bytes());
     }
 

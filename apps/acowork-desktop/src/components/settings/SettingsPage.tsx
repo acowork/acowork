@@ -162,7 +162,10 @@ export function SettingsPage({
       <TabSlot active={activeTab === "appearance"}><AppearanceTab /></TabSlot>
       <TabSlot active={activeTab === "general"} readOnly={!isAdmin}><GeneralTab /></TabSlot>
       <TabSlot active={activeTab === "profile"}><ProfileTab /></TabSlot>
-      <TabSlot active={activeTab === "providers"} readOnly={!isAdmin}><ProvidersTab /></TabSlot>
+      {/* Providers is not admin-only: every account manages its own rows and
+          keys. The Gateway enforces ownership (公共 rows stay admin-writable),
+          so the tab renders interactive for all signed-in users. */}
+      <TabSlot active={activeTab === "providers"} readOnly={false}><ProvidersTab /></TabSlot>
       <TabSlot active={activeTab === "mcp"} readOnly={!isAdmin}><McpTab /></TabSlot>
       <TabSlot active={activeTab === "embedding"} readOnly={!isAdmin}><EmbeddingModelTab /></TabSlot>
       <TabSlot active={activeTab === "lsp"} readOnly={!isAdmin}><LspTab /></TabSlot>

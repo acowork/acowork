@@ -26,15 +26,13 @@ use parking_lot::Mutex;
 use tokio::sync::Semaphore;
 use tokio_util::compat::FuturesAsyncReadCompatExt as _;
 
+use acowork_core::node_tunnel::tuning::{
+    MAX_HTTP_IDLE_CONNS_PER_NODE, MAX_HTTP_INFLIGHT_PER_NODE,
+};
 use acowork_core::relay::STREAM_TAG_HTTP;
 
 use super::registry::TunnelSession;
 
-/// Idle connections kept per node before the oldest are dropped.
-const MAX_IDLE_CONNS: usize = 8;
-/// Concurrent in-flight requests per node — the backpressure valve for a
-/// public-facing Gateway (each one is a yamux stream + an HTTP connection).
-const MAX_INFLIGHT: usize = 32;
 /// A connection idle longer than this is dropped instead of reused.
 const IDLE_TTL: Duration = Duration::from_secs(30);
 /// Bound on opening the stream + the HTTP handshake on it.
@@ -67,7 +65,7 @@ impl HttpPool {
     pub fn new() -> Self {
         Self {
             idle: Mutex::new(Vec::new()),
-            inflight: Arc::new(Semaphore::new(MAX_INFLIGHT)),
+            inflight: Arc::new(Semaphore::new(MAX_HTTP_INFLIGHT_PER_NODE)),
         }
     }
 
@@ -99,11 +97,8 @@ impl HttpPool {
             let idempotent = is_idempotent(request.method());
             let (mut sender, reused) = self.acquire(session, attempt == 0).await?;
 
-            let sent = tokio::time::timeout(
-                RESPONSE_HEADER_TIMEOUT,
-                sender.send_request(request),
-            )
-            .await;
+            let sent =
+                tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, sender.send_request(request)).await;
             match sent {
                 Ok(Ok(response)) => {
                     return Ok(repackage(response, sender, self.clone()));
@@ -169,11 +164,13 @@ impl HttpPool {
 
         // yamux speaks futures-io; hyper wants tokio-io. `compat()` is the
         // bridge, and it is the only conversion in the path.
-        let (sender, conn) =
-            tokio::time::timeout(CONNECT_TIMEOUT, http1::handshake(TokioIo::new(stream.compat())))
-                .await
-                .map_err(|_| "tunnel HTTP handshake timed out".to_string())?
-                .map_err(|e| format!("tunnel HTTP handshake failed: {e}"))?;
+        let (sender, conn) = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            http1::handshake(TokioIo::new(stream.compat())),
+        )
+        .await
+        .map_err(|_| "tunnel HTTP handshake timed out".to_string())?
+        .map_err(|e| format!("tunnel HTTP handshake failed: {e}"))?;
 
         // The connection task owns the stream; it ends when the stream ends.
         tokio::spawn(async move {
@@ -202,7 +199,7 @@ impl HttpPool {
             return;
         }
         let mut idle = self.idle.lock();
-        if idle.len() >= MAX_IDLE_CONNS {
+        if idle.len() >= MAX_HTTP_IDLE_CONNS_PER_NODE {
             return;
         }
         idle.push(IdleConn {

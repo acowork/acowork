@@ -29,7 +29,25 @@ import {
   sidebarRowSelectedCn,
   sidebarRowTitleCn,
 } from "../../lib/ui-styles";
-import { COUNT_BADGE_NEUTRAL_CN } from "../common/sidebarCountBadge";
+import {
+  COUNT_BADGE_NEUTRAL_CN,
+  COUNT_BADGE_PLAIN_CN,
+} from "../common/sidebarCountBadge";
+import {
+  SIDE_GUIDE_BANNER,
+  SIDE_GUIDE_ROW,
+  SIDE_GUIDE_ROW_PAD_CN,
+  SIDE_GUIDE_ROW_SUB,
+  SIDE_GUIDE_ROW_SUB_PAD_CN,
+  TREE_GUIDE_NEST_CN,
+  TREE_GUIDE_NEST_SUB_CN,
+  TreeGuideBranch,
+} from "../common/treeGuide";
+import {
+  ChatGroupIcon,
+  ProjectGroupIcon,
+  WorkflowGroupIcon,
+} from "../common/sidebarGroupIcons";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import {
   SIDEBAR_GROUP_BANNER_CN,
@@ -37,7 +55,7 @@ import {
   SIDEBAR_GROUP_HEADER_ICON_CN,
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
-import { Play, Square, Trash2, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Play, Square, Trash2, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, type LucideIcon } from "lucide-react";
 import { instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type ShellAccess, type Theme } from "../../lib/types";
 import { useStartLocalNode } from "../../hooks/useStartLocalNode";
 import { openNodeShellTab } from "../../lib/shellTabs";
@@ -82,6 +100,7 @@ import { DocLibraryDialog } from "../../views/doc/DocLibraryDialog";
 import { AppsTreeLeaves } from "./AppsTreeLeaves";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
 import { shellAccessLabelKey } from "../../lib/shellAccess";
+import { ShellIcon } from "../common/ShellIcon";
 import {
   DEFAULT_THEME_PACK,
   TINTED_PACKS,
@@ -987,6 +1006,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           sidebarRowCn,
           "cursor-pointer",
           isCollapsed && "gap-0",
+          // The guide's mark pad is the elbow's other half — and the whole
+          // guide is meaningless in the 64px rail, where nothing is indented.
+          !isCollapsed && SIDE_GUIDE_ROW_SUB_PAD_CN,
           selectedAgentId === id ? sidebarRowSelectedCn : listRowHover,
         )}
         onClick={() => {
@@ -1004,6 +1026,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         onContextMenu={(e) => handleContextMenu(e, id)}
         role="listitem"
       >
+        {!isCollapsed && <TreeGuideBranch {...SIDE_GUIDE_ROW_SUB} />}
         {/* Avatar — the attention badge rides its top-right corner, so the
             signal survives the collapsed sidebar (where the whole content
             column is width-0) and stays out of the emerald presence dot's slot.
@@ -1117,9 +1140,10 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       <SidebarEntityRow
         key={g.session_id}
         testId="group-row"
+        guide={isCollapsed ? undefined : SIDE_GUIDE_ROW_SUB}
         titleAttr={g.title}
         selected={active}
-        className={isCollapsed ? "gap-0" : undefined}
+        className={cn(isCollapsed ? "gap-0" : SIDE_GUIDE_ROW_SUB_PAD_CN)}
         onClick={() => openGroupSession(g.session_id)}
         avatar={
           <span className={cn("relative shrink-0", isCollapsed && "mx-auto")}>
@@ -1147,12 +1171,13 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const renderGroupSection = (
     bucket: GroupBucket,
     rows: (typeof projectGroups),
-    Icon: typeof MessagesSquare,
+    Icon: typeof ChatGroupIcon,
   ) => {
     const collapsed = collapsedSections[bucket] ?? true;
     return (
       <div data-testid={`group-section-${bucket}`}>
-        <div className={SIDEBAR_GROUP_BANNER_CN}>
+        <div className={cn("relative", SIDEBAR_GROUP_BANNER_CN)}>
+          {!isCollapsed && <TreeGuideBranch {...SIDE_GUIDE_BANNER} />}
           <button
             type="button"
             onClick={() => setCollapsedSections((c) => ({ ...c, [bucket]: !collapsed }))}
@@ -1171,10 +1196,16 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                 !collapsed && "rotate-90",
               )}
             />
-            <span className={cn("ml-auto leading-none", COUNT_BADGE_NEUTRAL_CN)}>{rows.length}</span>
+            <span className={cn("ml-auto leading-none", COUNT_BADGE_PLAIN_CN)}>
+              {rows.length}
+            </span>
           </button>
         </div>
-        {!collapsed && <div className={TREE_NEST_CN}>{rows.map(renderGroupRow)}</div>}
+        {!collapsed && (
+          <div className={cn(TREE_NEST_CN, !isCollapsed && TREE_GUIDE_NEST_SUB_CN)}>
+            {rows.map(renderGroupRow)}
+          </div>
+        )}
       </div>
     );
   };
@@ -1520,7 +1551,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             attentionTestId="chat-unread-dot"
           />
           {!collapsedL1.chat && (
-            <div className={TREE_NEST_CN}>
+            <div className={cn(TREE_NEST_CN, !isCollapsed && TREE_GUIDE_NEST_CN)}>
               {loading && agentsList.length === 0 && (
                 <div className="flex items-center justify-center py-8">
                   <div className="h-5 w-5 animate-spin rounded-full border-2 border-border-strong border-t-zinc-600 dark:border-t-zinc-300" />
@@ -1561,7 +1592,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                       shellLabel={t(shellAccessLabelKey(group.node?.shell_access))}
                     />
                     {!collapsed && (
-                      <div className={TREE_NEST_CN}>
+                      <div className={cn(TREE_NEST_CN, !isCollapsed && TREE_GUIDE_NEST_SUB_CN)}>
                         {group.agents.length === 0 &&
                           group.node?.can_manage !== false && (
                             <button
@@ -1613,11 +1644,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
 
               {selfUserId && (
                 <>
-                  {renderGroupSection("chat", groupBuckets.chat, MessagesSquare)}
+                  {renderGroupSection("chat", groupBuckets.chat, ChatGroupIcon)}
                   {groupBuckets.project.length > 0 &&
-                    renderGroupSection("project", groupBuckets.project, FolderKanban)}
+                    renderGroupSection("project", groupBuckets.project, ProjectGroupIcon)}
                   {groupBuckets.workflow.length > 0 &&
-                    renderGroupSection("workflow", groupBuckets.workflow, Workflow)}
+                    renderGroupSection("workflow", groupBuckets.workflow, WorkflowGroupIcon)}
                 </>
               )}
 
@@ -1656,13 +1687,15 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             onToggle={() => activateL1("projects", "projects")}
           />
           {!collapsedL1.projects && (
-            <div className={TREE_NEST_CN}>
+            <div className={cn(TREE_NEST_CN, !isCollapsed && TREE_GUIDE_NEST_CN)}>
               {pmProjects.map((p) => {
                 const selected =
                   selectedPmProject?.id === p.id && pmActivePane === "projects";
                 return (
                   <SidebarEntityRow
                     key={p.id}
+                    guide={isCollapsed ? undefined : SIDE_GUIDE_ROW}
+                    className={isCollapsed ? undefined : SIDE_GUIDE_ROW_PAD_CN}
                     avatar={
                       <ProjectAvatar
                         project={p}
@@ -1711,13 +1744,15 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             onToggle={() => activateL1("workflows", "workflows")}
           />
           {!collapsedL1.workflows && (
-            <div className={TREE_NEST_CN}>
+            <div className={cn(TREE_NEST_CN, !isCollapsed && TREE_GUIDE_NEST_CN)}>
               {pmWorkflows.map((w) => {
                 const selected =
                   selectedPmWorkflow?.id === w.id && pmActivePane === "workflows";
                 return (
                   <SidebarEntityRow
                     key={w.id}
+                    guide={isCollapsed ? undefined : SIDE_GUIDE_ROW}
+                    className={isCollapsed ? undefined : SIDE_GUIDE_ROW_PAD_CN}
                     avatar={
                       <ProjectAvatar
                         project={w}
@@ -1764,7 +1799,10 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             onToggle={() => activateL1("docs")}
           />
           {!collapsedL1.docs && (
-            <div className={TREE_NEST_CN} data-testid="tree-docs-nest">
+            <div
+            className={cn(TREE_NEST_CN, !isCollapsed && TREE_GUIDE_NEST_CN)}
+            data-testid="tree-docs-nest"
+          >
               <DocTreeSidebar embedded onActivateView={showDocsPane} />
             </div>
           )}
@@ -1840,10 +1878,23 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           {/* Same SIZE step as every other sidebar name (13px), but quiet:
               the account label is chrome, not content — it was the only
               `font-semibold` row in the tree and read as a shout next to
-              the L1 captions. Normal weight + secondary colour. */}
+              the L1 captions. Normal weight + secondary colour.
+              Two lines now: the display name alone identified nobody in a
+              multi-account install and said nothing about which account you
+              ARE, so the handle rides under it at meta size, with the role
+              appended for an admin. The avatar keeps its size — the row grows
+              to its content, the face does not. */}
           {!isCollapsed && (
-            <span className="min-w-0 flex-1 truncate text-[length:var(--ui-text-item)] font-normal text-text-secondary">
-              {account?.display_name ?? profile.displayName}
+            <span className="min-w-0 flex-1 leading-tight">
+              <span className="block truncate text-[length:var(--ui-text-item)] font-normal text-text-secondary">
+                {account?.display_name ?? profile.displayName}
+              </span>
+              {account && (
+                <span className="block truncate text-[length:var(--ui-text-meta)] text-text-tertiary">
+                  {`@${account.username}`}
+                  {account.role === "admin" && ` · ${t("userList.roleAdmin")}`}
+                </span>
+              )}
             </span>
           )}
         </button>
@@ -2147,7 +2198,7 @@ function TreeSectionHeader({
         // The active L1 keeps the shared accent tint (`listRowSelectedTint`):
         // it marks the section that owns the current view, which is a
         // different signal from the grey wash on an entity row.
-        active && !collapsed && "bg-[var(--color-accent)]/15 dark:bg-[var(--color-accent)]/20",
+        active && !collapsed && "bg-[var(--color-accent)]/20 dark:bg-[var(--color-accent)]/25",
       )}
     >
       <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center text-text-secondary">
@@ -2241,8 +2292,11 @@ function NodeGroupHeader({
   return (
     <div
       data-testid="node-group-header"
-      className={cn(SIDEBAR_GROUP_BANNER_CN, "text-left")}
+      className={cn("relative", SIDEBAR_GROUP_BANNER_CN, "text-left")}
     >
+      {/* In the 64px rail nothing is indented and no nest paints a guide, so a
+          branch here would hang from empty space. */}
+      {!compact && <TreeGuideBranch {...SIDE_GUIDE_BANNER} />}
       {/* Collapse toggle — a real button filling the row; the permissions
           icon sits beside it (buttons must not nest). */}
       <button
@@ -2297,7 +2351,7 @@ function NodeGroupHeader({
               : "cursor-not-allowed opacity-40",
           )}
         >
-          <SquareTerminal className="h-3.5 w-3.5" />
+          <ShellIcon className="h-3.5 w-3.5" />
         </button>
       )}
       {canManage && (

@@ -250,12 +250,8 @@ fn log_tail(home: &Path, lines: usize) -> String {
 fn http_get(port: u16, path: &str) -> Option<String> {
     use std::io::{Read, Write};
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .ok()?;
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).ok()?;
     let mut raw = String::new();
     stream.read_to_string(&mut raw).ok()?;
@@ -285,8 +281,8 @@ fn boot_race_broker_port_held_then_released_reaches_ready_without_restart() {
     // Another process owns the broker port — silent holder, no accept.
     // rumqttd's bind fails; the supervisor must report Retrying and keep
     // trying, and the session must keep retrying behind it.
-    let holder = std::net::TcpListener::bind(("127.0.0.1", mqtt_port))
-        .expect("hold the broker port");
+    let holder =
+        std::net::TcpListener::bind(("127.0.0.1", mqtt_port)).expect("hold the broker port");
 
     let mut gw = spawn(&home, http_port, mqtt_port);
     gw.wait_until_serving();
@@ -294,7 +290,11 @@ fn boot_race_broker_port_held_then_released_reaches_ready_without_restart() {
 
     // While the port is held the phase must be BOOTING (mqtt is
     // Required and cannot connect), and the process must stay alive.
-    gw.wait_phase("BOOTING", Duration::from_secs(15), "while broker port is held");
+    gw.wait_phase(
+        "BOOTING",
+        Duration::from_secs(15),
+        "while broker port is held",
+    );
     let observe_until = Instant::now() + Duration::from_secs(5);
     while Instant::now() < observe_until {
         gw.assert_alive("during the outage");
@@ -310,7 +310,11 @@ fn boot_race_broker_port_held_then_released_reaches_ready_without_restart() {
     // converge on its own (the old wiring dropped the session forever).
     drop(holder);
     gw.wait_phase("READY", READY_TIMEOUT, "after the broker port was released");
-    assert_eq!(gw.pid(), pid, "the Gateway process must not have been replaced");
+    assert_eq!(
+        gw.pid(),
+        pid,
+        "the Gateway process must not have been replaced"
+    );
     gw.assert_alive("after reaching READY");
 
     // The downstream chain the incident killed: retained global
@@ -321,7 +325,9 @@ fn boot_race_broker_port_held_then_released_reaches_ready_without_restart() {
         "no retained acowork/global/* payload after READY — the publisher chain is dead"
     );
     assert!(
-        retained.iter().any(|(topic, _)| topic == "acowork/global/bootstrap"),
+        retained
+            .iter()
+            .any(|(topic, _)| topic == "acowork/global/bootstrap"),
         "retained bootstrap snapshot missing; got: {:?}",
         retained.iter().map(|(t, _)| t).collect::<Vec<_>>()
     );

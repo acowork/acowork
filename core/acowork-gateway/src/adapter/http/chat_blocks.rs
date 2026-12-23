@@ -46,7 +46,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 use crate::http::auth_middleware::{AuthContext, SCOPE_ALL, runtime_scope_headers};
-use crate::http::routes::{AppState, ApiError};
+use crate::http::routes::{ApiError, AppState};
 use crate::service::intent::chat_client;
 
 /// Most refs one render may name. Mirrors the user service's `MAX_REFS`: the
@@ -106,7 +106,9 @@ impl BlockRef {
             && round.len() > 2
             && round.starts_with("r:");
         if !ok {
-            return Err(format!("malformed block ref `{s}` (expected instance|session|r:round)"));
+            return Err(format!(
+                "malformed block ref `{s}` (expected instance|session|r:round)"
+            ));
         }
         Ok(BlockRef {
             instance: instance.to_string(),
@@ -283,7 +285,10 @@ fn group_by_session(refs: &[BlockRef]) -> Vec<(String, String, Vec<String>)> {
 /// A cached row that is not terminal, or whose payload is not an object, is
 /// distrusted: this cache is disposable, so the cheap response to a lying row is
 /// "ask the Runtime again", never "believe the side table".
-fn apply_cache_hits(rows: &[Value], wanted: &[BlockRef]) -> (HashMap<String, Resolution>, Vec<BlockRef>) {
+fn apply_cache_hits(
+    rows: &[Value],
+    wanted: &[BlockRef],
+) -> (HashMap<String, Resolution>, Vec<BlockRef>) {
     let mut keys: HashMap<String, ()> = HashMap::new();
     for w in wanted {
         keys.insert(w.key(), ());
@@ -306,7 +311,10 @@ fn apply_cache_hits(rows: &[Value], wanted: &[BlockRef]) -> (HashMap<String, Res
         if !keys.contains_key(&key) {
             continue;
         }
-        let terminal = row.get("terminal").and_then(|v| v.as_bool()).unwrap_or(false);
+        let terminal = row
+            .get("terminal")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if !terminal {
             tracing::warn!(
                 block_ref = %key,
@@ -485,10 +493,7 @@ fn assemble(order: &[RefSlot], resolutions: &HashMap<String, Resolution>) -> Vec
                         "projection": served_projection(p),
                     }),
                     Some(Resolution::Live(p)) => {
-                        let terminal = p
-                            .get("terminal")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
+                        let terminal = p.get("terminal").and_then(|v| v.as_bool()).unwrap_or(false);
                         json!({
                             "status": if terminal { "ok" } else { "pending" },
                             "source": "runtime",
@@ -578,7 +583,8 @@ async fn get_chat_blocks(
     // 1. What this chat already holds.
     let encoded: Vec<String> = refs.iter().map(|r| r.key()).collect();
     let mut resolutions: HashMap<String, Resolution> = HashMap::new();
-    let missed: Vec<BlockRef> = match chat_client::rounds_read(port, &chat_id, &who, &encoded).await {
+    let missed: Vec<BlockRef> = match chat_client::rounds_read(port, &chat_id, &who, &encoded).await
+    {
         // The user service's hidden 404: not this caller's chat. Fail here
         // rather than fetching around it — a non-participant must not be able to
         // warm or read a cache they cannot see.
@@ -687,7 +693,12 @@ async fn fetch_chunk(
     // not up, which is exactly the "history stops being readable" case this
     // cache exists to survive. So it is a hole for this render, not an outage.
     let Some(endpoint) = endpoint else {
-        tracing::debug!(instance, session, chat_id, "block fetch skipped: runtime not registered");
+        tracing::debug!(
+            instance,
+            session,
+            chat_id,
+            "block fetch skipped: runtime not registered"
+        );
         fill(resolutions, "agent runtime not reachable".to_string());
         return;
     };
@@ -791,8 +802,10 @@ mod tests {
 
     /// The ids a block row holds: an instance, a Runtime session, and a round
     /// minted from the inbound message id (D2).
-    const REF_1: &str = "9f1e2d3c-4b5a-4678-9a0b-c1d2e3f40516|20261102_101500_ab12|r:1762070100000:u-1";
-    const REF_2: &str = "9f1e2d3c-4b5a-4678-9a0b-c1d2e3f40516|20261102_101500_ab12|r:1762070200000:u-2";
+    const REF_1: &str =
+        "9f1e2d3c-4b5a-4678-9a0b-c1d2e3f40516|20261102_101500_ab12|r:1762070100000:u-1";
+    const REF_2: &str =
+        "9f1e2d3c-4b5a-4678-9a0b-c1d2e3f40516|20261102_101500_ab12|r:1762070200000:u-2";
     const OTHER_SESSION: &str = "9f1e2d3c-4b5a-4678-9a0b-c1d2e3f40516|20261102_102000_cd34|r:1-x";
     const OTHER_INSTANCE: &str = "11111111-2222-4333-8444-555555555555|20261102_101500_ab12|r:1-x";
     const CHAT: &str = "0f6c4a9f-2b1e-4d3a-9c8b-7a6f5e4d3c2b";
@@ -867,10 +880,7 @@ mod tests {
         let mut cached = projection("r:1", Some(CHAT), true);
         cached["status"] = json!("interrupted");
         cached["card"] = json!({ "kind": "ask_question", "request_id": "q1" });
-        let resolutions = HashMap::from([(
-            REF_1.to_string(),
-            Resolution::Cached(cached.clone()),
-        )]);
+        let resolutions = HashMap::from([(REF_1.to_string(), Resolution::Cached(cached.clone()))]);
         let order = vec![RefSlot::Valid(brf(REF_1))];
         let out = assemble(&order, &resolutions);
         assert_eq!(out.len(), 1);
@@ -933,14 +943,21 @@ mod tests {
         let slots = parse_refs(Some(&raw)).expect("valid refs");
         assert_eq!(
             slot_keys(&slots),
-            vec![REF_2.to_string(), REF_1.to_string(), OTHER_INSTANCE.to_string()]
+            vec![
+                REF_2.to_string(),
+                REF_1.to_string(),
+                OTHER_INSTANCE.to_string()
+            ]
         );
         assert!(parse_refs(None).is_err());
         assert!(parse_refs(Some("")).is_err());
         assert!(parse_refs(Some(", ,")).is_err());
         // Asking for nothing is a client error. Asking for one nonsense token is not:
         // see `a_malformed_ref_is_answered_in_its_own_slot`.
-        assert_eq!(slot_keys(&parse_refs(Some("junk")).expect("one bad token")), vec!["junk"]);
+        assert_eq!(
+            slot_keys(&parse_refs(Some("junk")).expect("one bad token")),
+            vec!["junk"]
+        );
     }
 
     #[test]
@@ -954,10 +971,17 @@ mod tests {
             slot_keys(&slots),
             vec![REF_1.to_string(), "junk".to_string(), REF_2.to_string()]
         );
-        assert_eq!(valid_refs(&slots).len(), 2, "only the real refs are fetched");
+        assert_eq!(
+            valid_refs(&slots).len(),
+            2,
+            "only the real refs are fetched"
+        );
 
         let mut resolutions: HashMap<String, Resolution> = HashMap::new();
-        resolutions.insert(REF_1.to_string(), Resolution::Cached(projection("r:1", Some(CHAT), true)));
+        resolutions.insert(
+            REF_1.to_string(),
+            Resolution::Cached(projection("r:1", Some(CHAT), true)),
+        );
         let blocks = assemble(&slots, &resolutions);
         assert_eq!(blocks.len(), 3);
         assert_eq!(blocks[0]["status"], "ok");
@@ -990,7 +1014,12 @@ mod tests {
 
     #[test]
     fn one_request_per_execution_session_regardless_of_interleaving() {
-        let refs = vec![brf(REF_2), brf(OTHER_SESSION), brf(REF_1), brf(OTHER_INSTANCE)];
+        let refs = vec![
+            brf(REF_2),
+            brf(OTHER_SESSION),
+            brf(REF_1),
+            brf(OTHER_INSTANCE),
+        ];
         let groups = group_by_session(&refs);
         let shape: Vec<(&str, &str, usize)> = groups
             .iter()
@@ -999,16 +1028,31 @@ mod tests {
         assert_eq!(
             shape,
             vec![
-                ("9f1e2d3c-4b5a-4678-9a0b-c1d2e3f40516", "20261102_101500_ab12", 2),
-                ("9f1e2d3c-4b5a-4678-9a0b-c1d2e3f40516", "20261102_102000_cd34", 1),
-                ("11111111-2222-4333-8444-555555555555", "20261102_101500_ab12", 1),
+                (
+                    "9f1e2d3c-4b5a-4678-9a0b-c1d2e3f40516",
+                    "20261102_101500_ab12",
+                    2
+                ),
+                (
+                    "9f1e2d3c-4b5a-4678-9a0b-c1d2e3f40516",
+                    "20261102_102000_cd34",
+                    1
+                ),
+                (
+                    "11111111-2222-4333-8444-555555555555",
+                    "20261102_101500_ab12",
+                    1
+                ),
             ]
         );
         // A group's rounds stay in ref order, so the batch reads in the order the
         // transcript names them.
         assert_eq!(
             groups[0].2,
-            vec!["r:1762070200000:u-2".to_string(), "r:1762070100000:u-1".to_string()]
+            vec![
+                "r:1762070200000:u-2".to_string(),
+                "r:1762070100000:u-1".to_string()
+            ]
         );
     }
 
@@ -1221,7 +1265,11 @@ mod tests {
         assert_eq!(runtime_scope_pair(&viewing), ("u-2".to_string(), None));
         // The header builder refuses to emit `*` without its admin identity, so
         // a mismatched pair would silently degrade to a local-mode caller.
-        let headers = runtime_scope_headers(&runtime_scope_pair(&admin).0, Some("a-1"), &[CHAT.to_string()]);
+        let headers = runtime_scope_headers(
+            &runtime_scope_pair(&admin).0,
+            Some("a-1"),
+            &[CHAT.to_string()],
+        );
         assert_eq!(
             headers
                 .get("x-acowork-scope-admin")
@@ -1350,29 +1398,32 @@ mod tests {
         let user_app = Router::new()
             .route(
                 "/internal/chat-sessions/{sid}/rounds",
-                get(move |Path(sid): Path<String>, Query(q): Query<HashMap<String, String>>| {
-                    let cache = read_cache.clone();
-                    async move {
-                        if q.get("who").map(|w| w.is_empty()).unwrap_or(true) {
-                            return (StatusCode::UNPROCESSABLE_ENTITY, "who is required").into_response();
+                get(
+                    move |Path(sid): Path<String>, Query(q): Query<HashMap<String, String>>| {
+                        let cache = read_cache.clone();
+                        async move {
+                            if q.get("who").map(|w| w.is_empty()).unwrap_or(true) {
+                                return (StatusCode::UNPROCESSABLE_ENTITY, "who is required")
+                                    .into_response();
+                            }
+                            // One chat exists here: any other id is the hidden 404 a
+                            // non-participant gets from the real service.
+                            if sid != CHAT {
+                                return StatusCode::NOT_FOUND.into_response();
+                            }
+                            let held = cache.lock().await;
+                            let rounds: Vec<Value> = q
+                                .get("refs")
+                                .cloned()
+                                .unwrap_or_default()
+                                .split(',')
+                                .filter(|k| !k.is_empty())
+                                .filter_map(|k| held.get(k).cloned())
+                                .collect();
+                            Json(json!({ "rounds": rounds })).into_response()
                         }
-                        // One chat exists here: any other id is the hidden 404 a
-                        // non-participant gets from the real service.
-                        if sid != CHAT {
-                            return StatusCode::NOT_FOUND.into_response();
-                        }
-                        let held = cache.lock().await;
-                        let rounds: Vec<Value> = q
-                            .get("refs")
-                            .cloned()
-                            .unwrap_or_default()
-                            .split(',')
-                            .filter(|k| !k.is_empty())
-                            .filter_map(|k| held.get(k).cloned())
-                            .collect();
-                        Json(json!({ "rounds": rounds })).into_response()
-                    }
-                })
+                    },
+                )
                 .put(move |body: Json<Value>| {
                     let cache = write_cache.clone();
                     async move {
@@ -1430,12 +1481,16 @@ mod tests {
             .await
             .expect("bind fake user service");
         let user_port = user_listener.local_addr().unwrap().port();
-        tokio::spawn(async move { let _ = axum::serve(user_listener, user_app).await; });
+        tokio::spawn(async move {
+            let _ = axum::serve(user_listener, user_app).await;
+        });
         let runtime_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind fake runtime");
         let runtime_port = runtime_listener.local_addr().unwrap().port();
-        tokio::spawn(async move { let _ = axum::serve(runtime_listener, runtime_app).await; });
+        tokio::spawn(async move {
+            let _ = axum::serve(runtime_listener, runtime_app).await;
+        });
         FakeBackend {
             user_port,
             runtime_port,
@@ -1451,19 +1506,20 @@ mod tests {
         let registry = std::sync::Arc::new(tokio::sync::RwLock::new(
             crate::http::proxy::RuntimeHttpRegistry::new(),
         ));
-        registry
-            .write()
-            .await
-            .register(INSTANCE, &format!("http://127.0.0.1:{}", backend.runtime_port));
-        state.runtime_endpoints = Some(
-            crate::service::runtime_endpoint::new_runtime_endpoint_service(registry),
+        registry.write().await.register(
+            INSTANCE,
+            &format!("http://127.0.0.1:{}", backend.runtime_port),
         );
+        state.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry));
         let mut gw = state.gateway_state.write().await;
-        gw.user_process = Some(crate::service::lifecycle::user_supervisor::UserProcessState {
-            pid: 0,
-            port: backend.user_port,
-            ready: true,
-        });
+        gw.user_process = Some(
+            crate::service::lifecycle::user_supervisor::UserProcessState {
+                pid: 0,
+                port: backend.user_port,
+                ready: true,
+            },
+        );
         drop(gw);
         state
     }
@@ -1482,7 +1538,10 @@ mod tests {
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .expect("body reads");
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     /// The performance property D5 exists for: the first render pays one batched
@@ -1537,8 +1596,14 @@ mod tests {
 
         let (status, first) = render(state.clone(), &uri).await;
         assert_eq!(status, StatusCode::OK, "{first}");
-        assert_eq!(first["blocks"][0]["status"], "pending", "an open round says so");
-        assert!(backend.cache.lock().await.is_empty(), "nothing was written back");
+        assert_eq!(
+            first["blocks"][0]["status"], "pending",
+            "an open round says so"
+        );
+        assert!(
+            backend.cache.lock().await.is_empty(),
+            "nothing was written back"
+        );
 
         let (_, second) = render(state, &uri).await;
         assert_eq!(
@@ -1556,11 +1621,11 @@ mod tests {
         let backend = fake_backend(true, CHAT).await;
         let mut state = orchestrated(&backend).await;
         // A registry with no endpoint: the Runtime this ref points at is not up.
-        state.runtime_endpoints = Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(
-            std::sync::Arc::new(tokio::sync::RwLock::new(
-                crate::http::proxy::RuntimeHttpRegistry::new(),
+        state.runtime_endpoints = Some(
+            crate::service::runtime_endpoint::new_runtime_endpoint_service(std::sync::Arc::new(
+                tokio::sync::RwLock::new(crate::http::proxy::RuntimeHttpRegistry::new()),
             )),
-        ));
+        );
 
         let (status, body) = render(state, &format!("/api/chat-blocks/{CHAT}?refs={REF_1}")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -1582,7 +1647,10 @@ mod tests {
 
         let (status, body) = render(state, &format!("/api/chat-blocks/{CHAT}?refs={REF_1}")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body["blocks"][0]["status"], "not_found", "refused as a hole");
+        assert_eq!(
+            body["blocks"][0]["status"], "not_found",
+            "refused as a hole"
+        );
         assert!(
             backend.cache.lock().await.is_empty(),
             "and never written back — a foreign projection must not become history"

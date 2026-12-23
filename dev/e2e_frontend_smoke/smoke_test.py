@@ -780,6 +780,18 @@ def ensure_agent_installed(http, base):
     return False
 
 
+def _identity_field(data, field):
+    """Read a field from identity.json: legacy flat or v2 per-Gateway bucket."""
+    if field in data:
+        return data.get(field, "")
+    identities = data.get("identities")
+    if isinstance(identities, dict):
+        for bucket in identities.values():
+            if isinstance(bucket, dict) and bucket.get(field):
+                return bucket[field]
+    return ""
+
+
 def wait_identity_node_id(node_home, timeout=TIMEOUT):
     """Wait until identity.json carries a node_id (UUID)."""
     path = Path(node_home) / "identity.json"
@@ -788,7 +800,7 @@ def wait_identity_node_id(node_home, timeout=TIMEOUT):
         if path.exists():
             try:
                 data = json.loads(path.read_text())
-                nid = data.get("node_id", "")
+                nid = _identity_field(data, "node_id")
                 if nid:
                     return nid
             except Exception:
@@ -805,7 +817,7 @@ def wait_identity_token(node_home, timeout=TIMEOUT):
         if path.exists():
             try:
                 data = json.loads(path.read_text())
-                tok = data.get("node_token", "")
+                tok = _identity_field(data, "node_token")
                 if tok:
                     return tok
             except Exception:

@@ -43,10 +43,10 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 
-use crate::startup::state::GatewayState;
 use crate::http::auth_middleware::{AuthContext, trusted_rest_actor};
 use crate::http::proxy::{is_hop_by_hop_header, runtime_http_client};
 use crate::http::routes::AppState;
+use crate::startup::state::GatewayState;
 
 /// Build the doc reverse-proxy router.
 ///
@@ -235,10 +235,10 @@ mod tests {
     use tokio::sync::RwLock;
     use tower::ServiceExt;
 
-    use crate::startup::state::GatewayState;
     use crate::http::auth::HttpAuth;
     use crate::http::routes::{AppState, build_router};
     use crate::service::lifecycle::doc_supervisor::DocProcessState;
+    use crate::startup::state::GatewayState;
 
     /// Build a minimal `AppState` (same as `routes.rs::tests::test_app_state`).
     fn test_app_state() -> AppState {
@@ -719,12 +719,8 @@ mod tests {
         let port = start_echo_doc_server().await;
         set_doc_process(&state, port).await;
 
-        let echoed = proxy_echo_headers(
-            state,
-            "/api/doc/echo-headers",
-            &[("x-auth-role", "admin")],
-        )
-        .await;
+        let echoed =
+            proxy_echo_headers(state, "/api/doc/echo-headers", &[("x-auth-role", "admin")]).await;
 
         assert!(
             echoed.get("x-auth-role").is_none(),
@@ -739,12 +735,7 @@ mod tests {
         let port = start_echo_doc_server().await;
         set_doc_process(&state, port).await;
 
-        let echoed = proxy_echo_headers(
-            state,
-            "/api/doc/mcp",
-            &[("x-auth-role", "admin")],
-        )
-        .await;
+        let echoed = proxy_echo_headers(state, "/api/doc/mcp", &[("x-auth-role", "admin")]).await;
 
         assert!(
             echoed.get("x-auth-role").is_none(),
@@ -844,7 +835,10 @@ mod tests {
         let echoed = proxy_echo_headers(
             state,
             "/api/doc/mcp",
-            &[("X-ACowork-Node-Token", "tok-abc"), ("X-MCP-Actor", "ghost")],
+            &[
+                ("X-ACowork-Node-Token", "tok-abc"),
+                ("X-MCP-Actor", "ghost"),
+            ],
         )
         .await;
 

@@ -390,26 +390,69 @@ fn avatar_asset_exists(install_path: &Path, relative: &str) -> bool {
 /// callers discard the source immediately afterwards, and turning the
 /// leftover into a hard error would throw away the copy that now holds the
 /// only complete workspace.
+///
+/// Windows also reports a blocked rename as `ERROR_ACCESS_DENIED` (5) or
+/// `ERROR_SHARING_VIOLATION` (32) while a just-killed process (or an
+/// antivirus scan) is still releasing its directory handle; the short retry
+/// loop absorbs that teardown window.
 fn move_dir(src: &Path, dst: &Path) -> Result<()> {
-    match std::fs::rename(src, dst) {
-        Ok(()) => Ok(()),
-        Err(e) if is_cross_device(&e) => {
-            copy_dir_all(src, dst)?;
-            if let Err(e) = std::fs::remove_dir_all(src) {
-                tracing::warn!(
-                    path = %src.display(),
-                    error = %e,
-                    "Staged a cross-volume copy but could not remove the source; the caller's own cleanup will retry"
-                );
+    let mut attempt = 0u32;
+    loop {
+        match std::fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(e) if is_cross_device(&e) => {
+                copy_dir_all(src, dst)?;
+                if let Err(e) = std::fs::remove_dir_all(src) {
+                    tracing::warn!(
+                        path = %src.display(),
+                        error = %e,
+                        "Staged a cross-volume copy but could not remove the source; the caller's own cleanup will retry"
+                    );
+                }
+                return Ok(());
             }
-            Ok(())
+            Err(e) if is_transient_move_lock(&e) && attempt < MOVE_LOCK_RETRY_ATTEMPTS => {
+                if attempt == 0 {
+                    tracing::warn!(
+                        from = %src.display(),
+                        to = %dst.display(),
+                        error = %e,
+                        "rename blocked by an open handle; retrying"
+                    );
+                }
+                attempt += 1;
+                std::thread::sleep(MOVE_LOCK_RETRY_DELAY);
+            }
+            Err(e) => {
+                return Err(NodeError::Package(format!(
+                    "Failed to move '{}' to '{}': {}",
+                    src.display(),
+                    dst.display(),
+                    e
+                )));
+            }
         }
-        Err(e) => Err(NodeError::Package(format!(
-            "Failed to move '{}' to '{}': {}",
-            src.display(),
-            dst.display(),
-            e
-        ))),
+    }
+}
+
+/// Windows: a just-stopped Runtime or an antivirus scan can hold a directory
+/// handle for a short window. Retrying for ~2 s absorbs that teardown race;
+/// a persistent holder still fails with the original error.
+const MOVE_LOCK_RETRY_ATTEMPTS: u32 = 20;
+const MOVE_LOCK_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Is this rename failure a transient Windows lock that may clear when the
+/// holding process finishes exiting?
+fn is_transient_move_lock(e: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION.
+        matches!(e.raw_os_error(), Some(5) | Some(32))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = e;
+        false
     }
 }
 
@@ -698,6 +741,57 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows: renaming a directory fails with a sharing violation (os
+    /// error 32) while another process has it as its current directory —
+    /// the exact state a reparented shell-job survivor leaves behind. The
+    /// retry loop must ride out a short-lived holder instead of aborting
+    /// the upgrade.
+    #[cfg(windows)]
+    #[test]
+    fn move_dir_waits_out_a_short_lived_cwd_holder() {
+        use std::process::{Command, Stdio};
+
+        let dir =
+            std::env::temp_dir().join(format!("acowork-test-move-dir-cwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        let dst = dir.join("dst");
+        std::fs::create_dir_all(src.join("nested")).unwrap();
+        std::fs::write(src.join("nested").join("note.txt"), "body").unwrap();
+
+        // Hold `src` as the child's cwd briefly, then let it exit.
+        let mut holder = Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Milliseconds 400"])
+            .current_dir(&src)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn cwd holder");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        let moved = move_dir(&src, &dst);
+        let _ = holder.wait();
+        moved.expect("move_dir must retry past a short-lived cwd holder");
+        assert!(!src.exists());
+        assert_eq!(
+            std::fs::read_to_string(dst.join("nested").join("note.txt")).unwrap(),
+            "body"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows maps a blocked rename to os error 5 / 32; those are the only
+    /// codes the retry loop is allowed to swallow.
+    #[cfg(windows)]
+    #[test]
+    fn transient_move_lock_only_matches_windows_sharing_errors() {
+        assert!(is_transient_move_lock(&std::io::Error::from_raw_os_error(5)));
+        assert!(is_transient_move_lock(&std::io::Error::from_raw_os_error(32)));
+        assert!(!is_transient_move_lock(&std::io::Error::from_raw_os_error(2)));
+        assert!(!is_transient_move_lock(&std::io::Error::from_raw_os_error(17)));
     }
 
     /// Build a package zip that ships one skill with a recognisable body, so a

@@ -30,7 +30,7 @@
 
 import { t as tr } from '../../i18n'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Monitor, Users, UsersRound } from 'lucide-react'
+import { Monitor, Users } from 'lucide-react'
 import { useAgentStore } from '../../stores/agentStore'
 import { useChatStore } from '../../stores/chatStore'
 import { useChatSessionStore } from '../../stores/chatSessionStore'
@@ -40,10 +40,12 @@ import { useNavStore } from '../../stores/navStore'
 import { useAuthStore } from '../../stores/authStore'
 import { formatListTime } from '../../lib/time'
 import { ListSection, ListRow } from '../../components/ui'
+import { ChatGroupIcon, ProjectGroupIcon, WorkflowGroupIcon } from '../../components/GroupKindIcons'
 import { AuthImage } from '../../components/AuthImage'
 import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from '../../lib/builtinIcons'
 import { attentionByAgent, attentionLabel, workingAgentIds } from '../../lib/sessionAttention'
-import type { NodeRow } from '../../lib/types'
+import { splitGroupsByKind, type GroupBucket } from '../../lib/groupBuckets'
+import type { ChatSessionInfo, NodeRow } from '../../lib/types'
 
 /** Pick a stable builtin icon ID for a given seed (same as Desktop). */
 function pickIconId(seed: string): string | null {
@@ -121,10 +123,20 @@ function ContactsTitle() {
   return <GroupTitle icon={<Users className="group-title-icon" aria-hidden />} name={tr('联系人')} />
 }
 
-/** Group header for the project-group section (design 27 §4.4). Like the
- *  contacts header: no aggregate state to advertise, so no dot. */
-function GroupsTitle() {
-  return <GroupTitle icon={<UsersRound className="group-title-icon" aria-hidden />} name={tr('群聊')} />
+/** The three group sections (design 27 §4.4) — 自建群 / 项目群 / 工作流群.
+ *  Desktop splits them the same way, with the same three glyphs, because one
+ *  mixed "群聊" band made a project channel and a workflow's channel read
+ *  alike until you opened the row. Like the contacts header: no aggregate
+ *  state to advertise, so no dot. */
+const GROUP_SECTION: Record<GroupBucket, { label: string; Icon: typeof ChatGroupIcon }> = {
+  chat: { label: '自建群', Icon: ChatGroupIcon },
+  project: { label: '项目群', Icon: ProjectGroupIcon },
+  workflow: { label: '工作流群', Icon: WorkflowGroupIcon },
+}
+
+function GroupSectionTitle({ bucket }: { bucket: GroupBucket }) {
+  const { label, Icon } = GROUP_SECTION[bucket]
+  return <GroupTitle icon={<Icon className="group-title-icon" />} name={tr(label)} />
 }
 
 /** A group row's avatar: a deterministic builtin keyed by the title — the
@@ -134,6 +146,46 @@ function GroupAvatar({ title }: { title: string }) {
   const picked = pickIconId(title)
   const src = picked ? BUILTIN_ICONS[picked] : undefined
   return src ? <img src={src} alt="" /> : <span>{title.charAt(0) || tr('群')}</span>
+}
+
+/** One group row of one section. `unread` is the server's per-participant
+ *  count (§4.6) — the ONE numeric badge a group row wears, exactly like the
+ *  contact rows' cursor. */
+function GroupRowView({ g, unread, onOpen }: { g: ChatSessionInfo; unread: number; onOpen: (id: string) => void }) {
+  return (
+    <ListRow
+      avatar={<GroupAvatar title={g.title} />}
+      onClick={() => onOpen(g.session_id)}
+      label={<span className="row-title">{g.title}</span>}
+      value={formatListTime(g.last_active_at * 1000)}
+      hint={g.last_message_preview || tr('群聊')}
+      badge={unread > 0 ? unread : undefined}
+    />
+  )
+}
+
+/** The three group sections, in Desktop's sidebar order (自建群 → 项目群 →
+ *  工作流群). An empty bucket renders nothing: a "项目群" header over no rows
+ *  claims the reader has project channels and hides them. */
+function GroupSections({ rows, onOpen }: {
+  rows: { g: ChatSessionInfo; unread: number }[]
+  onOpen: (sessionId: string) => void
+}) {
+  const buckets = useMemo(() => splitGroupsByKind(rows.map((r) => r.g)), [rows])
+  const unreadOf = useMemo(() => new Map(rows.map((r) => [r.g.session_id, r.unread])), [rows])
+  return (
+    <>
+      {(Object.keys(GROUP_SECTION) as GroupBucket[]).map((bucket) =>
+        buckets[bucket].length > 0 ? (
+          <ListSection key={bucket} title={<GroupSectionTitle bucket={bucket} />}>
+            {buckets[bucket].map((g) => (
+              <GroupRowView key={g.session_id} g={g} unread={unreadOf.get(g.session_id) ?? 0} onOpen={onOpen} />
+            ))}
+          </ListSection>
+        ) : null,
+      )}
+    </>
+  )
 }
 
 export function ChatListScreen() {
@@ -351,19 +403,7 @@ export function ChatListScreen() {
         ) : null}
 
         {groupRows.length > 0 ? (
-          <ListSection title={<GroupsTitle />}>
-            {groupRows.map(({ g, unread }) => (
-              <ListRow
-                key={g.session_id}
-                avatar={<GroupAvatar title={g.title} />}
-                onClick={() => openGroup(g.session_id)}
-                label={<span className="row-title">{g.title}</span>}
-                value={formatListTime(g.last_active_at * 1000)}
-                hint={g.last_message_preview || tr('群聊')}
-                badge={unread > 0 ? unread : undefined}
-              />
-            ))}
-          </ListSection>
+          <GroupSections rows={groupRows} onOpen={openGroup} />
         ) : null}
 
         <ListSection title={<ContactsTitle />}>
