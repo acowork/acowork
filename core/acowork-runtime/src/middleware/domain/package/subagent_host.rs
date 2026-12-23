@@ -32,7 +32,7 @@ use crate::middleware::domain::conversation::read::read_messages_paginated;
 use crate::middleware::domain::package::loader::load_manifest;
 use crate::middleware::domain::package::prompt_builder::build_system_prompt;
 use crate::middleware::domain::package::subagents::{
-    normalize_subagent_name, PreparedSubagents, SubagentEntry, SubagentLoadError,
+    normalize_subagent_name, AgentRole, PreparedSubagents, SubagentEntry, SubagentLoadError,
 };
 use crate::middleware::domain::tools::builtin;
 use crate::middleware::domain::tools::builtin::intent_send::IntentSendConfig;
@@ -1024,6 +1024,11 @@ impl SubagentHostManager {
 
     /// R3 predicates for one named host (must still be live).
     async fn is_reclaimable(&self, name: &str, idle_for: Duration) -> bool {
+        // ADR-135 D29: the chat host is always on — a human's next message may
+        // arrive at any time and there is no dispatcher to rebuild the host.
+        if self.role_of(name) == AgentRole::Chat {
+            return false;
+        }
         if self.capsule_refs.get(name).copied().unwrap_or(0) > 0 {
             return false;
         }
@@ -1035,6 +1040,24 @@ impl SubagentHostManager {
         }
         let sm = host.sessions.lock().await;
         !sm.any_session_active()
+    }
+
+    /// ADR-135 D17: a live host's role, read from the registry (a host whose
+    /// definition vanished from the registry is an ordinary worker).
+    fn role_of(&self, name: &str) -> AgentRole {
+        self.registry
+            .get(name)
+            .map(|e| e.agent_role)
+            .unwrap_or(AgentRole::Worker)
+    }
+
+    /// ADR-135 D29: `max_live_hosts` budgets **workers** — the chat host is
+    /// always on and does not take a slot.
+    fn live_worker_host_count(&self) -> usize {
+        self.hosts
+            .keys()
+            .filter(|n| self.role_of(n) != AgentRole::Chat)
+            .count()
     }
 
     /// Replace the in-memory registry from a fresh dual-root scan (D16).
@@ -1156,7 +1179,7 @@ impl SubagentHostManager {
             return;
         }
         let idle_for = Duration::from_secs(self.cfg.host_idle_secs_or_default());
-        while self.hosts.len() >= max {
+        while self.live_worker_host_count() >= max {
             let mut candidates: Vec<(String, Instant)> = Vec::new();
             for name in self.hosts.keys().cloned().collect::<Vec<_>>() {
                 if self.is_reclaimable(&name, idle_for).await
@@ -1389,6 +1412,32 @@ fn is_child_forbidden_tool(name: &str) -> bool {
     name == "intent_send"
         || name == "rag_query"
         || name.starts_with("memory_")
+}
+
+/// ADR-135 D19: the **forbidden face** of `role = chat` — builtin write and
+/// execute tools no source may grant it (manifest, `agent_tools.json`, an MCP
+/// server, a skill).
+///
+/// The worker's list above cannot be reused: a child loses `intent_send` and the
+/// memory tools, while the chat agent keeps them (that is its fixed face) and
+/// loses the write/exec class instead. The reason is the surface, not the tool
+/// list: chat is the one face arbitrary group members can drive, so chat text
+/// reaching a shell is a prompt injection straight into the execution plane.
+///
+/// Task / schedule writes live in MCP servers (`pm_*`), not in `BUILTIN_TOOLS`,
+/// so they are not nameable here; D19's remaining teeth for them are the MCP
+/// whitelist (the chat agent does not inherit the execute agent's MCP list).
+pub fn is_chat_forbidden_builtin_tool(name: &str) -> bool {
+    matches!(
+        name,
+        // Execution.
+        "bash" | "powershell" | "shell"
+            // Writing files.
+            | "file_write"
+            | "file_edit"
+            // Changing itself.
+            | "self_evolve"
+    )
 }
 
 /// Seed/merge child workspace config files under `{work_dir}/config/`.
@@ -1913,6 +1962,41 @@ mod tests {
     use acowork_core::providers::mock::MockProvider;
     use tempfile::tempdir;
 
+    #[test]
+    fn d19_chat_forbidden_face_drops_the_write_and_exec_builtins() {
+        let kept: Vec<&str> = acowork_core::tools::BUILTIN_TOOLS
+            .iter()
+            .map(|t| t.name)
+            .filter(|n| !is_chat_forbidden_builtin_tool(n))
+            .collect();
+        for gone in [
+            "bash",
+            "powershell",
+            "shell",
+            "file_write",
+            "file_edit",
+            "self_evolve",
+        ] {
+            assert!(!kept.contains(&gone), "{gone} is forbidden for role=chat");
+        }
+        // The fixed face survives. GET-only for `http_request` is a parameter
+        // rule, not a name rule, so the name stays.
+        for stays in [
+            "intent_send",
+            "chat_history_read",
+            "ask_user_question",
+            "file_read",
+            "glob_search",
+            "http_request",
+            "load_skill",
+        ] {
+            assert!(
+                kept.contains(&stays),
+                "{stays} must stay available to role=chat"
+            );
+        }
+    }
+
     fn write_child_pkg(root: &Path, name: &str) {
         let dir = root.join("subagents").join(name);
         std::fs::create_dir_all(dir.join("prompts")).unwrap();
@@ -2250,6 +2334,30 @@ type = "Shell"
             .expect("redispatch");
         assert!(ok.content.contains("delivery: in-process"));
         assert!(work_dir.join("kept.txt").is_file());
+    }
+
+    #[tokio::test]
+    async fn d29_chat_host_is_never_reclaimed_and_takes_no_budget_slot() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), "chat");
+        let work = tempdir().unwrap();
+        let mut mgr = boot_mgr(
+            dir.path(),
+            work.path(),
+            SubagentsConfig {
+                enabled: true,
+                host_idle_secs: Some(0),
+                max_live_hosts: Some(1),
+            },
+            "chat reply",
+        );
+        mgr.ensure_host("chat").await.expect("chat host");
+        assert!(mgr.has_live_host("chat"));
+        // host_idle_secs = 0 reclaims any idle worker at once; the chat host is
+        // always on (D29), and it does not occupy the worker budget.
+        assert!(mgr.reclaim_idle().await.is_empty());
+        assert!(mgr.has_live_host("chat"));
+        assert_eq!(mgr.live_worker_host_count(), 0);
     }
 
     #[tokio::test]
