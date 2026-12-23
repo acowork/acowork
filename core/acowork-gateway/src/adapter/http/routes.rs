@@ -76,6 +76,12 @@ pub struct AppState {
     pub node_registry: Option<crate::mqtt::SharedNodeRegistry>,
     /// ADR-133 / G-002: node topology (list/get/local/revoke/…).
     pub node_topology: Option<Arc<dyn crate::service::NodeTopologyService>>,
+    /// ADR-133 / ADR-134 §5.6: the node HTTP data plane — the one way the
+    /// Gateway reaches a node (reverse tunnel when it has one, advertised
+    /// endpoint otherwise), node token and call budget included. Assigned by
+    /// [`crate::service::node_transport::attach`] once
+    /// [`Self::node_topology`] and [`Self::node_tunnel_registry`] are set.
+    pub node_transport: Option<Arc<dyn crate::service::NodeTransportService>>,
     /// ADR-059 / ADR-133: bootstrap readiness (is_ready + snapshot).
     /// Registry is late-bound via [`BootstrapReadinessService::attach_registry`].
     pub bootstrap: Arc<dyn crate::service::BootstrapReadinessService>,
@@ -193,6 +199,7 @@ impl AppState {
             node_lifecycle: None,
             node_registry: None,
             node_topology: None,
+            node_transport: None,
             bootstrap,
             operations: None,
             ip_allowlist: crate::service::security::IpAllowlist::default(),
@@ -220,6 +227,17 @@ impl AppState {
             probe,
             agent_autostart,
         }
+    }
+
+    /// The node HTTP data plane (ADR-134 §5.6). Every Gateway → node call
+    /// goes through this — there is no second way to reach a node, which is
+    /// the point of the seam.
+    pub(crate) fn node_transport(
+        &self,
+    ) -> Result<&Arc<dyn crate::service::NodeTransportService>, ApiError> {
+        self.node_transport
+            .as_ref()
+            .ok_or_else(|| ApiError::service_unavailable("Node transport not initialized"))
     }
 }
 
@@ -928,7 +946,28 @@ impl std::fmt::Display for ApiError {
     }
 }
 
-impl std::error::Error for ApiError {}
+/// A node-call failure becomes the status the Desktop already handles: a
+/// missing node is a `404`, a node with no route is a `503` (the client's
+/// `with503Retry` backoff), a node that answered badly is a `500` nobody
+/// should retry.
+impl From<crate::service::NodeTransportError> for ApiError {
+    fn from(e: crate::service::NodeTransportError) -> Self {
+        use crate::service::NodeTransportError as E;
+        match e {
+            E::Unknown(node) => ApiError::not_found(&format!("Node '{node}' not found")),
+            E::Unavailable { node, reason } => {
+                ApiError::service_unavailable(&format!("node '{node}' is unreachable: {reason}"))
+            }
+            E::NotEnrolled(node) => ApiError::service_unavailable(&format!(
+                "Node '{node}' has no token yet — it has not enrolled"
+            )),
+            E::Unreachable { node, detail } => {
+                ApiError::service_unavailable(&format!("Failed to reach node '{node}': {detail}"))
+            }
+            E::Unreadable(detail) => ApiError::internal(&detail),
+        }
+    }
+}
 
 impl ApiError {
     pub fn not_found(msg: &str) -> Self {
@@ -1035,6 +1074,23 @@ impl ApiError {
         Self {
             error: msg.to_string(),
             code: 504,
+            structured: None,
+        }
+    }
+
+    /// A node answered, and its answer was a refusal. The node owns the
+    /// reason (its file, its disk, its validation), so its status rides
+    /// through rather than being flattened into a Gateway `500`: a client
+    /// that sent a bad name must see `4xx`, and one that hit a busy node
+    /// must see `503`, not a server crash.
+    pub fn from_node_status(status: StatusCode, msg: &str) -> Self {
+        Self {
+            error: msg.to_string(),
+            code: if status.is_client_error() || status.is_server_error() {
+                status.as_u16()
+            } else {
+                502
+            },
             structured: None,
         }
     }

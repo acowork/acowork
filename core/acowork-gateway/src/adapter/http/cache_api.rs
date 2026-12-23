@@ -62,6 +62,7 @@ use acowork_core::storage::{
 use crate::config::GatewayConfig;
 use crate::http::proxy::runtime_http_client;
 use crate::http::routes::{ApiError, AppState};
+use crate::service::node_transport::NodeRequest;
 use crate::service::storage_watch::sample_watermark;
 
 /// Per-service budget for one report fetch. A wedged service must not hang the
@@ -311,15 +312,19 @@ async fn fetch_node_row(state: &AppState, node_id: &str) -> ServiceStorageRow {
         items,
     };
 
-    let answer = crate::http::node_http::node_http_request(
-        state,
-        node_id,
-        axum::http::Method::GET,
-        "/storage/report",
-        axum::http::HeaderMap::new(),
-        None,
-    )
-    .await;
+    // ADR-123 §1.3: this panel fans out to every online node, so a node row
+    // keeps the same `SERVICE_TIMEOUT` budget a service row gets. The seam's
+    // default (30 s) would let one stalled node hold a row for half a minute
+    // and the comment below would lie.
+    let answer = match state.node_transport() {
+        Ok(transport) => transport
+            .call(
+                node_id,
+                NodeRequest::get("/storage/report").timeout(Some(SERVICE_TIMEOUT)),
+            )
+            .await,
+        Err(e) => return row(false, Some(e.error), Vec::new()),
+    };
 
     match answer {
         Ok(answer) if answer.is_success() => match answer.json::<StorageReport>() {
@@ -340,34 +345,26 @@ async fn forward_node_cleanup(
     node_id: &str,
     req: &CleanupRequest,
 ) -> Result<CleanupResult, ApiError> {
-    // ADR-134: through the node's tunnel when it has one — the node token
-    // is attached by the shared helper.
-    let payload = serde_json::to_vec(req)
+    // ADR-134 §5.6: through the node's tunnel when it has one; the seam
+    // attaches the node token and maps an unreachable node to a 503.
+    let payload = serde_json::to_string(req)
         .map_err(|e| ApiError::internal(&format!("unserializable cleanup request: {e}")))?;
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-    let answer = crate::http::node_http::node_http_request(
-        state,
-        node_id,
-        axum::http::Method::POST,
-        "/storage/cleanup",
-        headers,
-        Some(payload.as_slice()),
-    )
-    .await
-    .map_err(|e| ApiError::service_unavailable(&format!("node '{node_id}' unreachable: {e}")))?;
+    let answer = state
+        .node_transport()?
+        .call(
+            node_id,
+            NodeRequest::post("/storage/cleanup")
+                .json(&payload)
+                .timeout(Some(SERVICE_TIMEOUT)),
+        )
+        .await?;
     if !answer.is_success() {
-        return Err(ApiError::internal(&format!(
-            "node '{node_id}' cleanup answered {}",
-            answer.status
-        )));
+        return Err(ApiError::from_node_status(
+            answer.status,
+            &format!("node '{node_id}' cleanup answered {}", answer.status),
+        ));
     }
-    answer.json::<CleanupResult>().map_err(|e| {
-        ApiError::internal(&format!("node '{node_id}': unreadable cleanup answer: {e}"))
-    })
+    Ok(answer.json::<CleanupResult>()?)
 }
 
 /// The Gateway's own rows — the **only** local directory scan in this protocol

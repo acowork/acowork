@@ -32,8 +32,11 @@ use reqwest::header::HeaderValue;
 
 use crate::http::auth_middleware::AuthContext;
 use crate::http::nodes_api::node_owner_rec;
-use crate::http::proxy::{is_hop_by_hop_header, node_token_for};
+use crate::http::proxy::is_hop_by_hop_header;
 use crate::http::routes::{ApiError, AppState};
+use crate::service::node_transport::{
+    DEFAULT_CALL_TIMEOUT, NodeAnswer, NodeRequest, NodeTransportError, REASON_NODE_OFFLINE,
+};
 use crate::startup::ownership::{self, OwnerRecord};
 
 pub fn lsp_admin_routes() -> Router<AppState> {
@@ -157,70 +160,33 @@ pub async fn proxy_lsp_admin(
         return rejection_response(rejection, &node_id);
     }
 
-    let node = {
-        let Some(topology) = state.node_topology.as_ref() else {
-            return unavailable_response(Unavailable::Offline);
-        };
-        topology.get(&node_id).await
-    };
-    let Some(node) = node else {
-        // Same 404 shape as an invisible node — the caller learns nothing about
-        // whether this id exists.
-        return rejection_response(Rejection::Invisible, &node_id);
-    };
-    if !node.online {
-        return unavailable_response(Unavailable::Offline);
-    }
-    if node
-        .info
-        .as_ref()
-        .map(|i| i.http_endpoint.clone())
-        .filter(|ep| !ep.is_empty())
-        .unwrap_or_default()
-        .is_empty()
-        && !crate::adapter::node_tunnel::tunnel_online(&state.node_tunnel_registry, &node_id)
-    {
-        return unavailable_response(Unavailable::NoEndpoint);
-    }
-    if node_token_for(&state, &node_id).await.is_none() {
-        return unavailable_response(Unavailable::NotEnrolled);
-    }
-
-    // ADR-134: the node may be behind a reverse tunnel (relay mode), where
-    // its advertised address is not dialable from the Gateway host. The
-    // shared helper picks the tunnel when there is one and attaches the
-    // node token.
+    // ADR-134 §5.6: the route, the credential and the reachability verdict
+    // belong to the transport seam. Re-deriving them here (online, advertise,
+    // tunnel, token) is the per-call-site duplication that made relay-mode
+    // nodes fail one path at a time. What stays here is this handler's own
+    // wire contract: which refusal shape the LSP panel renders.
     let path = lsp_path(&tail, query.as_deref());
-    let forwarded = forwardable_headers(&headers);
+    let request = NodeRequest::new(method, &path)
+        .headers(forwardable_headers(&headers))
+        .bytes(body.as_ref())
+        // An install pulls a language server; the node may legitimately
+        // spend minutes on it. Every other registry call keeps the seam's
+        // default budget.
+        .timeout(if is_long_running(&tail) {
+            None
+        } else {
+            Some(DEFAULT_CALL_TIMEOUT)
+        });
 
-    match crate::http::node_http::node_http_request(
-        &state,
-        &node_id,
-        method,
-        &path,
-        forwarded,
-        Some(body.as_ref()),
-    )
-    .await
-    {
-        Ok(answer) => {
-            let mut builder = Response::builder().status(answer.status);
-            *builder.headers_mut().unwrap() = HeaderMap::new();
-            builder
-                .body(Body::from(answer.body))
-                .unwrap_or_else(|_| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to build LSP registry proxy response",
-                    )
-                        .into_response()
-                })
-        }
-        Err(e) => {
-            tracing::warn!(node_id = %node_id, error = %e, "Failed to proxy to node LSP registry");
-            node_unreachable_response(&e.to_string())
-        }
-    }
+    let Ok(transport) = state.node_transport() else {
+        return ApiError::service_unavailable("Node transport not initialized").into_response();
+    };
+    let answer = match transport.call(&node_id, request).await {
+        Ok(answer) => answer,
+        Err(e) => return registry_refusal(e, &node_id),
+    };
+
+    passthrough(answer)
 }
 
 /// The node's own contract (`/lsp/{tail}`, no `/api` prefix — §5.5), with
@@ -234,6 +200,12 @@ fn lsp_path(tail: &str, query: Option<&str>) -> String {
     path
 }
 
+/// Whether the node owns the clock on this call (install / uninstall pull
+/// or delete a language server).
+fn is_long_running(tail: &str) -> bool {
+    tail.ends_with("/install") || tail.ends_with("/uninstall")
+}
+
 /// The caller's headers minus the hop-by-hop ones — those belong to the
 /// Gateway↔Desktop hop, not to the Gateway↔Node one.
 fn forwardable_headers(headers: &HeaderMap) -> HeaderMap {
@@ -244,6 +216,47 @@ fn forwardable_headers(headers: &HeaderMap) -> HeaderMap {
         }
     }
     forwarded
+}
+
+/// Hand the node's answer over verbatim — status, headers, bytes. The
+/// registry's JSON is the panel's contract; rewriting it here (or dropping
+/// its `Content-Type`) makes the UI guess.
+fn passthrough(answer: NodeAnswer) -> Response {
+    let mut builder = Response::builder().status(answer.status);
+    let out = builder
+        .headers_mut()
+        .expect("builder with a status is infallible");
+    for (name, value) in &answer.headers {
+        if !is_hop_by_hop_header(name) {
+            out.insert(name.clone(), value.clone());
+        }
+    }
+    builder
+        .body(Body::from(answer.body))
+        .unwrap_or_else(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to build LSP registry proxy response",
+            )
+                .into_response()
+        })
+}
+
+/// A seam failure in this handler's vocabulary.
+fn registry_refusal(e: NodeTransportError, node_id: &str) -> Response {
+    tracing::warn!(node_id = %node_id, error = %e, "Failed to proxy to node LSP registry");
+    match e {
+        // Indistinguishable from a node the caller may not see (ADR-087 D6).
+        NodeTransportError::Unknown(_) => rejection_response(Rejection::Invisible, node_id),
+        NodeTransportError::Unavailable { reason, .. } if reason == REASON_NODE_OFFLINE => {
+            unavailable_response(Unavailable::Offline)
+        }
+        NodeTransportError::NotEnrolled(_) => unavailable_response(Unavailable::NotEnrolled),
+        NodeTransportError::Unavailable { .. } => unavailable_response(Unavailable::NoEndpoint),
+        NodeTransportError::Unreachable { .. } | NodeTransportError::Unreadable(_) => {
+            node_unreachable_response(&e.to_string())
+        }
+    }
 }
 
 /// A node that is not listening is a 502 with the gateway as origin — the

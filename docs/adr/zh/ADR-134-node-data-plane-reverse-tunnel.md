@@ -119,11 +119,16 @@ P1 **只做 TOFU 绑定**；密钥轮换（镜像 relay 的 `RotateKey` 语义�
 
 ### 5.6 数据面单一入口（P1 补齐，2026-12-23）
 
-ADR-134 落地后发现两个方向各有**一处**漏网，症状不同、根因同源：**Gateway 与节点之间的可达性被每个调用点各自决定**，而 relay 模式下节点宣告的是内网地址，Gateway 根本拨不通。
+ADR-134 落地后发现两个方向各有漏网，症状不同、根因同源：**可达性判定与节点 HTTP 传输住在 adapter，没有单一入口**，于是每个调用点各自决定；而 relay 模式下节点宣告的是内网地址，Gateway 根本拨不通。修法不是在 adapter 里加一个共享函数，而是按 ADR-133 把这条策略放到它该在的层：
 
-- **Gateway → Node**：节点 HTTP 的唯一入口是 `adapter/http/node_http.rs::node_http_request()`——隧道在线走隧道（yamux），否则直连 `http_endpoint`；`node_token` 由该入口附加（节点 HTTP 在 enroll 后对该头 fail-closed，ADR-055 Phase 5a），调用点不得自行决定是否带凭据。可达性判定收敛到 `node_plane()`：**agent 代理、shell 代理、runtime 代理**都复用同一答案（此前 shell 代理与 runtime 代理各自再判一次）。**改名、fs/browse、节点缓存报告与清理、lsp-admin 全部改走该入口**——它们此前各自直连 `http_endpoint`，在 relay 模式下必然 5xx（`Failed to reach node '…'`）。
-- **Node → Gateway**：安装包下载 URL 由 `startup/node_manager.rs::package_download_target()` 唯一构造。**隧道在线时下发桥相对路径** `/api/packages/{id}/download`，直连时保持绝对 URL（含 Gateway 真实 HTTP 端口，非默认 `http.port` 仍可用）。Node 侧 `middleware/common/package_download.rs` 把相对路径解析到自己的 Gateway HTTP base（隧道模式=本地桥 `127.0.0.1:<bridge>`，直连模式=`http://{gateway_host}:{mqtt_port+1}`）。此前下发的是 Gateway 的 advertise 地址——NAT 后的 Gateway 对隧道节点不可达，安装挂在**下载**这一步。
-- **已知边界**：CLI dispatch（`acowork-gateway install --node …`）是独立进程，读不到隧道注册表 → 仍下发绝对 URL。对隧道节点安装走 HTTP API（Desktop 的安装路径），它知道隧道状态。
+**Gateway → Node** 收口分三层：
+
+- **策略 → domain**（`middleware/domain/mqtt_control/node_transport.rs`）：`decide_plane(PlaneFacts)` 只吃事实——`is_local` / `tunnel_open` / `online` / `advertised`——产出 `NodeDataPlane::{Tunnel, Direct{endpoint}, Unavailable{reason}}`；下发 URL 的塑形（`package_download_target` / `direct_package_download_url` / `dispatch_url_host`）与 `MAX_NODE_BODY`、`CONNECT_TIMEOUT`、`DEFAULT_CALL_TIMEOUT` 同处一模块。隧道注册表是 adapter 事实，由调用方注入，策略本身不碰传输。
+- **入口 → service 接缝**（`service/node_transport.rs::NodeTransportService`，与本 crate 既有的 `node_topology` / `runtime_endpoint` / `relay_tunnel` 同构）：`plane()` 一次注册表读取、端点随答案返回（调用点不再二次查）；`tunnel_open()` 给只需要"是不是隧道"的流式代理；`call(node_id, NodeRequest)` 承载 buffered 控制面调用——node token 由接缝附加（节点 HTTP 在 enroll 后对该头 fail-closed，ADR-055 Phase 5a）、请求头透传并剔 hop-by-hop、调用方超时覆盖整轮（含 body）、两条路径共用同一 body 上限、读失败是错误而不是静默空 body；`package_download_url()` 塑形下发给节点的下载地址。接线在 `adapter/http/server.rs`，必须晚于隧道注册表。
+- **流式面是接缝的显式例外**：agent 反代、shell WS、LSP WS 自己泵字节，只向接缝问 `plane()` / `tunnel_open()`。把流塞进 buffered API 是破坏而非统一——到这一层，"单一入口"就是单一**判定**。
+- **调用点**：改名、fs/browse、节点缓存报告与清理（各自保留 3s 预算）、lsp-admin（保留节点头；`/install`、`/uninstall` 不设总超时）全部走 `call()`；节点返回的 4xx/5xx 由 `ApiError::from_node_status` 原样透出，不再一律压成 503、不再吞掉校验消息。它们此前各自直连 `http_endpoint`，在 relay 模式下必然 5xx（`Failed to reach node '…'`）。`adapter/node_tunnel/routing.rs` 只剩隧道事实注入与 `/api/nodes` 的 link-mode 标签——判定与传输都不再重复实现。
+- **Node → Gateway**：安装包下载 URL 由 domain 的 `node_transport::package_download_target()` 唯一构造。**隧道在线时下发桥相对路径** `/api/packages/{id}/download`，直连时保持绝对 URL（含 Gateway 真实 HTTP 端口，非默认 `http.port` 仍可用）。Node 侧 `middleware/common/package_download.rs` 把相对路径解析到自己的 Gateway HTTP base（隧道模式=本地桥 `127.0.0.1:<bridge>`，直连模式=`http://{gateway_host}:{mqtt_port+1}`），并用**池化 client + 下载超时**（每次新建 client 且无超时 = 挂死的下载占死 install gate）。此前下发的是 Gateway 的 advertise 地址——NAT 后的 Gateway 对隧道节点不可达，安装挂在**下载**这一步。
+- **已知边界**：CLI dispatch（`acowork-gateway install --node …`）是独立进程，读不到隧道注册表 → 显式调用 `direct_package_download_url()` 下发绝对 URL。对隧道节点安装走 HTTP API（Desktop 的安装路径），它知道隧道状态。
 
 ## 6. 被否决
 

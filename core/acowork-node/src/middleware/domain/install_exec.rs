@@ -169,7 +169,7 @@ impl NodeInstallExecutor {
                 ));
                 let token = self.identity.read().await.node_token.clone();
                 crate::middleware::common::package_download::download_package(
-                    Some(self.gateway_http_base.as_str()),
+                    &self.gateway_http_base,
                     url,
                     &spool,
                     token.as_deref(),

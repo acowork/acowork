@@ -50,6 +50,7 @@ use crate::http::nodes_api::node_owner_rec;
 use crate::http::permission;
 use crate::http::proxy::node_token_for;
 use crate::http::routes::{ApiError, AppState};
+use crate::service::node_transport::NodeDataPlane;
 use crate::mqtt::node_registry::NodeInfoState;
 use crate::startup::ownership::{self, OwnerRecord};
 
@@ -284,26 +285,26 @@ async fn resolve_target(
         ShellAccess::NodeUnsupported => return Err(Rejection::Unsupported),
     }
 
-    let base = node
-        .info
-        .as_ref()
-        .map(|i| i.http_endpoint.clone())
-        .filter(|ep| !ep.is_empty())
-        .unwrap_or_default();
-    // ADR-134: the reachability decision lives in the shared entry point
-    // (`node_http::node_plane`) — the same answer the agent proxy and every
-    // other node caller gets.
-    let plane = crate::http::node_http::node_plane(state, node_id).await;
-    let via_tunnel = matches!(plane, crate::adapter::node_tunnel::NodeDataPlane::Tunnel);
-    match &plane {
-        crate::adapter::node_tunnel::NodeDataPlane::Unavailable { .. } => {
-            return Err(Rejection::Offline);
-        }
-        crate::adapter::node_tunnel::NodeDataPlane::Direct if base.is_empty() => {
-            return Err(Rejection::Offline);
-        }
-        _ => {}
-    }
+    // ADR-134 §5.6: the reachability verdict and the dial target come from
+    // the transport seam — the same answer the agent proxy and every other
+    // node caller gets. The shell upgrades to a WebSocket, so it keeps its
+    // own byte pump and its own credential read.
+    let (base, via_tunnel) = match state.node_transport() {
+        Ok(transport) => match transport.plane(node_id).await {
+            NodeDataPlane::Tunnel => (String::new(), true),
+            NodeDataPlane::Direct { endpoint } => (endpoint, false),
+            NodeDataPlane::Unavailable { reason } => {
+                tracing::debug!(
+                    target: "shell",
+                    node_id = %node_id,
+                    reason,
+                    "shell: node has no data plane"
+                );
+                return Err(Rejection::Offline);
+            }
+        },
+        Err(_) => return Err(Rejection::Offline),
+    };
     let node_token = node_token_for(state, node_id)
         .await
         .ok_or(Rejection::NotEnrolled)?;

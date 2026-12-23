@@ -25,8 +25,8 @@ use crate::error::GatewayError;
 use crate::http::auth_middleware::AuthContext;
 use crate::http::permission;
 use crate::http::routes::{ApiError, AppState, OperationAck};
-use crate::service::node_lifecycle::{
-    NodeInstallDispatch, NodeLifecycleService, NodePackageSource, check_reply,
+use crate::service::node_transport::{direct_package_download_url, dispatch_url_host};
+use crate::service::node_lifecycle::{    NodeInstallDispatch, NodeLifecycleService, NodePackageSource, check_reply,
 };
 use crate::startup::ownership::{self, OwnerRecord, Visibility};
 use crate::startup::state::GatewayState;
@@ -1698,28 +1698,26 @@ async fn publish_to_registry(
         Some(topo) => topo.local_node_id().await,
         None => None,
     };
-    // ADR-134: a node that reached the Gateway through a reverse tunnel
-    // (relay mode) cannot dial the Gateway's advertised address — the
-    // download URL becomes bridge-relative, and the node resolves it
-    // against its own tunnel bridge.
-    let tunnel_online =
-        crate::adapter::node_tunnel::tunnel_online(&state.node_tunnel_registry, node_id);
-    let url_host = if tunnel_online {
-        gw.advertise_host.as_str()
-    } else {
-        crate::startup::node_manager::dispatch_url_host(
-            local_node_id.as_deref(),
-            node_id,
-            &config.http.host,
-            gw.advertise_host.as_str(),
-        )
-    };
-    let url = crate::startup::node_manager::package_download_target(
-        tunnel_online,
-        agent_id,
-        url_host,
-        config.http.port,
+    // ADR-134 §5.6: the URL shape follows the route the transport seam has to
+    // this node — bridge-relative under a live tunnel, absolute otherwise.
+    // Asking the seam (rather than probing the tunnel registry here) is what
+    // keeps the install target and the proxy route from disagreeing.
+    let url_host = dispatch_url_host(
+        local_node_id.as_deref(),
+        node_id,
+        &config.http.host,
+        gw.advertise_host.as_str(),
     );
+    let url = match state.node_transport() {
+        Ok(transport) => {
+            transport
+                .package_download_url(node_id, agent_id, url_host, config.http.port)
+                .await
+        }
+        // No seam (a state built without boot's DI): no tunnel can exist for
+        // this Gateway, so the absolute URL is the only answer.
+        Err(_) => direct_package_download_url(agent_id, url_host, config.http.port),
+    };
     if let Err(e) = std::fs::copy(&staged.path, &registry_path) {
         return Err(ApiError::internal(&format!(
             "Failed to store package in registry: {}",

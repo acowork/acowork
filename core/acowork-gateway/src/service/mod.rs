@@ -60,6 +60,8 @@ pub mod node_lifecycle;
 pub use node_lifecycle::NodeLifecycleService;
 pub mod node_topology;
 pub use node_topology::NodeTopologyService;
+pub mod node_transport;
+pub use node_transport::{NodeAnswer, NodeRequest, NodeTransportError, NodeTransportService};
 pub mod agent_presence;
 pub use agent_presence::AgentPresenceService;
 pub mod mqtt_signal;

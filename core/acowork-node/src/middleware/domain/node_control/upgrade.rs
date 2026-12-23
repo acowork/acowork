@@ -38,7 +38,7 @@ pub(super) async fn handle(
             uuid::Uuid::new_v4()
         ));
         match download_package(
-            Some(config.gateway_http_base().as_str()),
+            &config.gateway_http_base(),
             &cmd.package_url,
             &tmp,
             node_token,

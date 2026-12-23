@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 use crate::http::routes::{ApiError, AppState};
+use crate::service::node_transport::NodeRequest;
 
 /// Query parameters for filesystem browsing
 #[derive(Debug, Deserialize, Default)]
@@ -344,35 +345,27 @@ async fn proxy_fs_browse_to_node(
         url.push_str("&show_hidden=true");
     }
 
-    // ADR-134: the node may be behind a reverse tunnel (relay mode),
+    // ADR-134 §5.6: the node may be behind a reverse tunnel (relay mode),
     // where its advertised address is not dialable from the Gateway host.
-    // `node_http_request` picks the tunnel when there is one; the node
-    // token rides along in it (ADR-055 Phase 5a).
-    let answer = crate::http::node_http::node_http_request(
-        state,
-        target,
-        axum::http::Method::GET,
-        &url,
-        axum::http::HeaderMap::new(),
-        None,
-    )
-    .await?;
+    // The transport seam picks the route and attaches the node token
+    // (ADR-055 Phase 5a); a node with no credential is an explicit error.
+    let answer = state
+        .node_transport()?
+        .call(target, NodeRequest::get(&url))
+        .await?;
 
     if !answer.is_success() {
-        return Err(ApiError::internal(&format!(
-            "Node '{}' fs/browse returned {}: {}",
-            target,
+        return Err(ApiError::from_node_status(
             answer.status,
-            answer.text()
-        )));
+            &format!(
+                "Node '{target}' fs/browse returned {}: {}",
+                answer.status,
+                answer.text()
+            ),
+        ));
     }
 
-    let body: FsBrowseResponse = answer.json().map_err(|e| {
-        ApiError::internal(&format!(
-            "Failed to parse node '{}' fs/browse response: {}",
-            target, e
-        ))
-    })?;
+    let body: FsBrowseResponse = answer.json()?;
 
     Ok(Json(body))
 }

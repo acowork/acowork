@@ -28,6 +28,7 @@ use axum::{
 use tokio::sync::RwLock;
 
 use crate::http::routes::{ApiError, AppState};
+use crate::service::node_transport::NodeDataPlane;
 
 /// Maximum body size the Gateway will accept for any reverse-proxy
 /// route. The actual layer is installed at the merged-router root
@@ -1318,39 +1319,6 @@ async fn proxy_put_shell_risk_rules(
 // which is the package manager and is up regardless of agent state, so
 // one path serves both states.
 
-/// Resolve the HTTP base URL of a node from the NodeRegistry's retained
-/// `NodeInfo` snapshot (ADR-055 §6.3).
-///
-/// Node-level, not agent-level: a stopped agent has no registered
-/// `http_endpoint`, but the Node process is still reachable.
-pub(crate) async fn node_http_endpoint(
-    state: &AppState,
-    node_id: &str,
-) -> Result<String, ApiError> {
-    let topology = state
-        .node_topology
-        .as_ref()
-        .ok_or_else(|| ApiError::service_unavailable("Node registry not initialized"))?;
-
-    let node = topology
-        .get(node_id)
-        .await
-        .ok_or_else(|| ApiError::not_found(&format!("Node '{}' not found", node_id)))?;
-    if !node.online {
-        return Err(ApiError::service_unavailable(&format!(
-            "Node '{}' is offline",
-            node_id
-        )));
-    }
-    node.info
-        .as_ref()
-        .map(|i| i.http_endpoint.clone())
-        .filter(|ep| !ep.is_empty())
-        .ok_or_else(|| {
-            ApiError::service_unavailable(&format!("Node '{}' has no HTTP endpoint", node_id))
-        })
-}
-
 /// The node that hosts an agent instance.
 async fn agent_node_id(state: &AppState, id: &str) -> Option<String> {
     state
@@ -1359,14 +1327,6 @@ async fn agent_node_id(state: &AppState, id: &str) -> Option<String> {
         .await
         .installed(id)
         .map(|a| a.node_id.clone())
-}
-
-/// Whether `node_id` is the node anchored on this Gateway machine.
-pub(crate) async fn node_is_local(state: &AppState, node_id: &str) -> bool {
-    match state.node_topology.as_ref() {
-        Some(topo) => topo.is_local_node(node_id).await,
-        None => false,
-    }
 }
 
 /// Reverse-proxy `{method} /agents/{id}{sub_path}` to the **node** hosting
@@ -1403,10 +1363,14 @@ async fn proxy_to_node(
 
     // ADR-134 §4 / OQ1: tunnel when online; never fall through to a
     // loopback advertise on a non-local node (would hit the Gateway host).
-    // The decision itself lives in `node_http::node_plane` — one answer for
-    // "how do I reach this node", shared with every other node caller.
-    match crate::http::node_http::node_plane(state, &node_id).await {
-        crate::adapter::node_tunnel::NodeDataPlane::Tunnel => {
+    // The verdict comes from the transport seam — one answer for "how do I
+    // reach this node", shared with every other node caller. This proxy
+    // streams, so it takes the plane and pumps its own bytes.
+    let Ok(transport) = state.node_transport() else {
+        return ApiError::service_unavailable("Node transport not initialized").into_response();
+    };
+    let base = match transport.plane(&node_id).await {
+        NodeDataPlane::Tunnel => {
             let registry = state.node_tunnel_registry.as_ref().unwrap();
             let mut hdrs = headers.clone();
             if let Some(node_token) = resolve_node_token(state, id).await
@@ -1431,7 +1395,7 @@ async fn proxy_to_node(
                 }
             };
         }
-        crate::adapter::node_tunnel::NodeDataPlane::Unavailable { reason } => {
+        NodeDataPlane::Unavailable { reason } => {
             tracing::warn!(
                 agent_id = id,
                 node_id = %node_id,
@@ -1442,7 +1406,7 @@ async fn proxy_to_node(
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(serde_json::json!({
                     "error": "Node data plane unavailable",
-                    "code": "tunnel_not_established",
+                    "code": "node_unreachable",
                     "detail": reason,
                     "node_id": node_id,
                 })),
@@ -1453,19 +1417,9 @@ async fn proxy_to_node(
                 .insert(RETRY_AFTER, HeaderValue::from_static("2"));
             return response;
         }
-        crate::adapter::node_tunnel::NodeDataPlane::Direct => {}
-    }
-
-    let base = match node_http_endpoint(state, &node_id).await {
-        Ok(base) => base,
-        Err(e) => {
-            // http.md §4.13: honour the Desktop's `with503Retry` backoff.
-            let mut response = e.into_response();
-            response
-                .headers_mut()
-                .insert(RETRY_AFTER, HeaderValue::from_static("2"));
-            return response;
-        }
+        // The seam read the registry already — the endpoint rides along
+        // rather than being looked up a second time.
+        NodeDataPlane::Direct { endpoint } => endpoint,
     };
 
     let target_url = format!("{base}{path_and_query}");
@@ -2919,12 +2873,12 @@ pub(crate) async fn proxy_to_runtime_with_method(
     // the Gateway cannot route to, so dialling it just burns the 5s connect
     // timeout. Same URL shape either way — the tunnel bridges to the node's
     // own :19900 listener. Only the `Tunnel` arm is taken over here; a direct
-    // node keeps using the endpoint registry below, unchanged.
+    // node keeps using the endpoint registry below, unchanged. The node proxy
+    // decides the full plane once this says the tunnel is the route.
     if let Some(node_id) = agent_node_id(state, id).await
-        && matches!(
-            crate::http::node_http::node_plane(state, &node_id).await,
-            crate::adapter::node_tunnel::NodeDataPlane::Tunnel
-        )
+        && state
+            .node_transport()
+            .is_ok_and(|transport| transport.tunnel_open(&node_id))
     {
         return proxy_to_node(state, id, path, query, method, body, headers).await;
     }
