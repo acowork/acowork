@@ -102,6 +102,15 @@
 | chat 工具面 | 禁止面（内置写/执行）在工具装配处按 role 过滤；固定面 = `intent_send`（白名单仅本 bot 的 execute）、`chat_history_read`（两个作用域）、memory recall（只读）、GET-only `http_request`；可编辑面 = prompt / skills / **只读 MCP 清单（不继承 execute）** / 模型 |
 | 预算 | chat 每 turn 工具迭代 ≤ 2 |
 
+**状态（2026-12-24 已落地，C1 大部分）**
+
+- 角色枚举 + 位置推导：`subagents.rs` `AgentRole::{Execute,Chat,Worker}`、`CHAT_SUBAGENT_NAME`、`AgentRole::of_subagent`；`SubagentEntry.agent_role`。
+- **角色按位置推导是定论**（用户 2026-12-24）：`manifest.role` 保持人读岗位名，不承载三态角色，零新字段。
+- 禁止面：`subagent_host.rs` `is_chat_forbidden_builtin_tool`（bash / powershell / shell / file_write / file_edit / self_evolve）+ `is_role_forbidden_tool(role, name)` 在 `ensure_host` / `ensure_setup_workspace` 两处装配点按 role 选择；**`intent_send` 在 C2 的白名单落地前对 chat 也仍然关闭**（否则违反 R3/R4）。
+- D29：`is_reclaimable` 对 Chat 早退、`live_worker_host_count()`、`make_room_for_new_host` 只数 worker。
+- 开关：`agent_config.json` → `chat_agent.enabled`（`runtime.rs` `ChatAgentConfig` + `AgentConfig::chat_agent_enabled()`，**默认 false**；暂无 PUT 配置线字段）。
+- D18 平台默认定义：`seed_default_chat_agent(package_dir, work_dir)`（`subagents.rs`），只在开关打开且包与实例都没有 chat 定义时，把 `{work_dir}/subagents/chat/` 写出来（`manifest.toml` + `prompts/chat.md` = 内嵌的 `default_chat_agent.md`，按 §9.3 + D19 + D30 写）；调用点在 `startup/agent_init.rs` 的 `prepare_subagents_for_boot` 之前。**未做**：预算（`≤ 2` 迭代）、MCP 白名单（只读 MCP 由包声明）。
+
 **C2 通信与同步性（D20 / D21 / D27）**
 
 | 项 | 落点 |
