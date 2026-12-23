@@ -465,6 +465,35 @@ run_mqtt_redline() {
     echo "MQTT ErrorKind red line: OK"
 }
 
+# WS sink writer red line (relay tunnel 2026-12 incident). A WebSocket
+# byte-stream writer MUST live in acowork-core's `relay::ws_stream`
+# `BinarySinkWriter`, which carries the `in_flight` guard. A hand-rolled
+# copy — `poll_ready` → `start_send` → `poll_flush` — duplicates the chunk
+# when the flush returns Pending (poll_write is re-polled with the same
+# buffer), and the duplicate bytes land at the far end of the yamux frame,
+# where the peer reads them as the NEXT frame header: `decode error:
+# unknown version: 130` → tunnel torn down → every node behind it demoted
+# to offline. Three such copies existed, all three had the bug. One shared
+# writer, one guard, and this grep keeps a fourth from being written.
+run_ws_sink_writer_redline() {
+    echo "Checking single guarded WS sink writer red line..."
+    local offenders
+    offenders=$(cd "$SCRIPT_DIR/.." && grep -rnE 'start_send_unpin' \
+        --include='*.rs' \
+        apps/ core/ \
+        | grep -vE '^core/acowork-core/src/relay/ws_stream\.rs:' \
+        | grep -vE '/target/' \
+        | grep -vE ':[0-9]+: *(//|/\*|\*)' \
+        || true)
+    if [ -n "$offenders" ]; then
+        echo "ERROR: hand-rolled WS sink writer outside relay::ws_stream (no in_flight guard):"
+        echo "$offenders"
+        echo "Use acowork_core::relay::ws_stream::BinarySinkWriter instead."
+        exit 1
+    fi
+    echo "WS sink writer red line: OK"
+}
+
 # ADR-009 §5.4 red line: Gateway = communication + resource management +
 # reverse proxy. It MUST NOT turn an installed agent's `install_path` into a
 # filesystem root. Since ADR-055 that path is a *node-local* path, so such
@@ -2102,6 +2131,7 @@ run_all_redlines() {
     run_runtime_layer_redline
     run_gateway_layer_redline
     run_mqtt_redline
+    run_ws_sink_writer_redline
     run_gateway_fs_redline
     run_user_boundary_redline
     run_meta_layout_redline
