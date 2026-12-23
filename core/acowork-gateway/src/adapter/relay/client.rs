@@ -344,7 +344,7 @@ async fn run_tunnel_once(
 
     let (driver, mut inbound_rx, driver_task) = spawn_driver(
         WsByteStream::tungstenite(ws),
-        yamux::Config::default(),
+        acowork_core::relay::yamux_config(),
         yamux::Mode::Client,
         64,
     );

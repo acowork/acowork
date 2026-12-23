@@ -18,6 +18,27 @@ pub mod driver;
 pub mod proto;
 pub mod ws_stream;
 
+/// yamux tuning for the relay tunnel — the SAME shape the node tunnel uses
+/// ([`crate::node_tunnel::tuning::yamux_config`]: 32 KiB frames, 256 streams,
+/// 128 MiB connection window).
+///
+/// The relay tunnel used `yamux::Config::default()` (16 KiB frames, 512
+/// streams, 1 GiB window) while only the node tunnel was tuned. Two numbers
+/// argued for the switch:
+///
+/// - 16 KiB frames double the frame count, and one frame is the head-of-line
+///   delay for every other stream — the gateway's own relay tunnel is where
+///   the control Ping queues behind a bulk transfer.
+/// - 512 streams is headroom nothing can use: the relay caps concurrent
+///   device connections per gateway at `max_conns_per_gateway` (64).
+///
+/// Both ends must use this — yamux TERMINATES the connection when the peer
+/// opens more streams than the local `max_num_streams`, so a drifted copy on
+/// one side is a hard disconnect, not a soft limit.
+pub fn yamux_config() -> yamux::Config {
+    crate::node_tunnel::tuning::yamux_config()
+}
+
 /// Grace period between "a farewell frame (Rejected/GOAWAY/Deregister)
 /// was queued on a stream" and "the connection is torn down".
 ///

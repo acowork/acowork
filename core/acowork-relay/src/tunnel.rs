@@ -98,7 +98,7 @@ async fn reject_handshake(mut control: BufReader<yamux::Stream>, reason: &str) {
 /// teardown, unregister.
 pub async fn run_tunnel(io: WsByteStream, ctx: TunnelContext) {
     let (driver, mut inbound_rx, driver_task) =
-        spawn_driver(io, yamux::Config::default(), yamux::Mode::Server, 8);
+        spawn_driver(io, acowork_core::relay::yamux_config(), yamux::Mode::Server, 8);
 
     // ── Handshake on the first inbound (Gateway-opened) stream ───────
     let outcome = tokio::time::timeout(HANDSHAKE_TIMEOUT, inbound_rx.recv()).await;
