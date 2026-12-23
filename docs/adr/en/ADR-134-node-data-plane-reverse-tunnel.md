@@ -215,6 +215,51 @@ HTTP calls (memory migration, …) override `config.gateway_http` with that brid
   `CountersSnapshot` accounts per tag: `http_*`, `mqtt_bridges_{opened,refused}`,
   `gateway_http_bridges_{opened,refused}`, `inbound_streams_refused`.
 
+### 5.6 One entry point for the data plane (P1 gap closed, 2026-12-23)
+
+After ADR-134 landed, gaps were found in **both** directions. The symptoms differ, the root cause is the same:
+**reachability between the Gateway and a node was decided per call site inside the adapter**, and in relay mode a node
+advertises its private address, which the Gateway cannot dial. The fix is not a shared helper in the adapter — the
+policy moves to the domain layer and the entry point to a service seam, per ADR-133.
+
+**Gateway → Node**, in three layers:
+
+- **Policy → domain** (`middleware/domain/mqtt_control/node_transport.rs`): `decide_plane(PlaneFacts)` takes facts
+  only — `is_local` / `tunnel_open` / `online` / `advertised` — and answers `NodeDataPlane::{Tunnel, Direct{endpoint},
+  Unavailable{reason}}`. URL shaping (`package_download_target` / `direct_package_download_url` / `dispatch_url_host`)
+  plus `MAX_NODE_BODY`, `CONNECT_TIMEOUT`, `DEFAULT_CALL_TIMEOUT` live in the same module. The tunnel registry is an
+  adapter fact injected by the caller; the policy itself never touches transport.
+- **Entry point → service seam** (`service/node_transport.rs::NodeTransportService`, same shape as the existing
+  `node_topology` / `runtime_endpoint` / `relay_tunnel` seams): `plane()` reads the registry once and returns the
+  endpoint with the answer (call sites no longer look it up a second time); `tunnel_open()` serves proxies that only
+  need to know whether this is a tunnel; `call(node_id, NodeRequest)` carries the buffered control-plane RPC — the
+  seam attaches the node token (node HTTP is fail-closed on that header once enrolled, ADR-055 Phase 5a), forwards
+  request headers minus hop-by-hop, bounds the whole call with the caller's timeout, applies one body cap on both
+  paths, and turns a read failure into an error instead of a silent empty body; `package_download_url()` shapes the
+  download URL handed to the node. Wiring happens in `adapter/http/server.rs`, after the tunnel registry exists.
+- **Streaming is the explicit exception**: the agent proxy, the shell WS and the LSP WS pump their own bytes and only
+  ask the seam for `plane()` / `tunnel_open()`. Pushing streams through a buffered API would be a break, not a
+  unification — at that layer "one entry point" means one **decision**.
+- **Call sites**: rename, fs/browse, the node storage report and cleanup (each keeps its 3 s budget) and lsp-admin
+  (node response headers preserved; `/install` and `/uninstall` carry no total timeout) all go through `call()`; a
+  node's 4xx/5xx is passed through by `ApiError::from_node_status` instead of being flattened into 503 with the
+  validation message swallowed. Each of them dialled `http_endpoint` directly before and therefore failed in relay
+  mode (`Failed to reach node '…'`). `adapter/node_tunnel/routing.rs` now only injects the tunnel fact and labels
+  `link_mode` for `/api/nodes` — neither the decision nor the transport is re-implemented anywhere else.
+- **Node → Gateway**: the package-download URL is built in exactly one place,
+  `middleware/domain/mqtt_control/node_transport.rs::package_download_target()`. **With a live tunnel it is bridge-relative**
+  (`/api/packages/{id}/download`); in direct mode it stays absolute (with the Gateway's real HTTP port, so a
+  non-default `http.port` still works). On the node side,
+  `middleware/common/package_download.rs` resolves a relative URL against the node's own Gateway HTTP base (tunnel
+  mode: the local bridge `127.0.0.1:<bridge>`; direct mode: `http://{gateway_host}:{mqtt_port+1}`) and downloads with a
+  pooled client under a timeout — a fresh `Client::new()` with no timeout lets a hung download hold the install gate
+  open forever. The URL handed out
+  before was the Gateway's advertise address — unreachable by a tunneled node when the Gateway sits behind NAT, so the
+  install failed at the **download** step.
+- **Known boundary**: CLI dispatch (`acowork-gateway install --node …`) is a separate process and cannot see the tunnel
+  registry → it calls `direct_package_download_url()` explicitly and emits an absolute URL. Installing to a tunneled node goes through the HTTP API (the Desktop's
+  install path), which knows the tunnel state.
+
 ## 6. Rejected
 
 | Option | Why rejected |

@@ -8,3 +8,4 @@ pub mod agent_registry;
 pub mod enrollment;
 pub mod node_control;
 pub mod node_registry;
+pub mod node_transport;

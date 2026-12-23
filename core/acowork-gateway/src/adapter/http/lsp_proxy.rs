@@ -8,7 +8,8 @@
 //! Desktop: the relay binds loopback (D1 — reachability ≠ exposure), so
 //! no client outside this machine can reach it directly; the Gateway is
 //! the only principal that already holds a route to every node
-//! (`node_http_endpoint`) *and* the node's token (`node_token_for`).
+//! (the node transport seam, ADR-134 §5.6) *and* the node's token
+//! (`node_token_for`).
 //!
 //! Two transports, mirroring the node-side `proxy/relay.rs`:
 //! - **HTTP** (servers / status / install / project-root): buffered

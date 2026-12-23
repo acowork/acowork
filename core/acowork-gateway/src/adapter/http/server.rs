@@ -288,6 +288,11 @@ pub(crate) async fn start_http_server(
             );
         }
     }
+    // ADR-134 §5.6: the node HTTP seam needs BOTH the topology and the
+    // tunnel registry, so it is wired after the tunnel block above —
+    // attaching earlier would freeze a `None` tunnel registry in and every
+    // relay-mode node would read as unreachable.
+    crate::service::node_transport::attach(&mut app_state);
     app_state.node_owners = Some(node_owners);
     app_state.agent_owners = Some(agent_owners);
     app_state.enrollment_tokens = Some(enrollment_tokens);

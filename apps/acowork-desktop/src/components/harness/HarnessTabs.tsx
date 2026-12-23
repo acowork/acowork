@@ -176,14 +176,20 @@ export function ProvidersTab() {
     [dynamicProviders],
   );
   const publicGroups = useMemo(
-    () => keysByProvider.filter((g) => {
-      const owner = rowOwner(g.provider);
-      return !owner || owner !== myUid;
-    }),
-    [keysByProvider, rowOwner, myUid],
+    () => keysByProvider.filter((g) => !rowOwner(g.provider)),
+    [keysByProvider, rowOwner],
   );
   const mineGroups = useMemo(
     () => keysByProvider.filter((g) => rowOwner(g.provider) && rowOwner(g.provider) === myUid),
+    [keysByProvider, rowOwner, myUid],
+  );
+  // Another account's private rows — only an administrator ever sees them
+  // (the Gateway's `can_see` allows it), and they are neither 公共 nor 我的.
+  const othersGroups = useMemo(
+    () => keysByProvider.filter((g) => {
+      const owner = rowOwner(g.provider);
+      return !!owner && owner !== myUid;
+    }),
     [keysByProvider, rowOwner, myUid],
   );
 
@@ -380,13 +386,18 @@ export function ProvidersTab() {
         [
           { id: "public", groups: publicGroups, ownRows: isAdmin },
           { id: "mine", groups: mineGroups, ownRows: true },
+          { id: "others", groups: othersGroups, ownRows: true },
         ]
           .filter((card) => card.groups.length > 0)
           .map((card) => (
             <SettingsSection
               key={card.id}
               title={t(
-                card.id === "public" ? "harness.publicProviders" : "harness.myProviders",
+                card.id === "public"
+                  ? "harness.publicProviders"
+                  : card.id === "mine"
+                    ? "harness.myProviders"
+                    : "harness.othersProviders",
                 { count: card.groups.length },
               )}
             >
@@ -423,10 +434,11 @@ export function ProvidersTab() {
                           </Tooltip>
                           {card.ownRows ? (
                             <>
-                              {/* Edit only when this account holds a credential
-                                  there — the dialog manages credentials, and on
-                                  a 公共 row those are the only writable part. */}
-                              {accounts.some((a) => a.owner_user_id === myUid) && (
+                              {/* Edit only when there is something this caller
+                                  may write: an administrator writes every row
+                                  and key (`caller.can_write`), everyone else
+                                  only the credentials they hold here. */}
+                              {(isAdmin || accounts.some((a) => a.owner_user_id === myUid)) && (
                                 <button
                                   type="button"
                                   onClick={() => handleEdit(provider)}

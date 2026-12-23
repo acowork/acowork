@@ -60,8 +60,9 @@ use acowork_core::storage::{
 };
 
 use crate::config::GatewayConfig;
-use crate::http::proxy::{node_http_endpoint, node_token_for, runtime_http_client};
+use crate::http::proxy::runtime_http_client;
 use crate::http::routes::{ApiError, AppState};
+use crate::service::node_transport::NodeRequest;
 use crate::service::storage_watch::sample_watermark;
 
 /// Per-service budget for one report fetch. A wedged service must not hang the
@@ -311,24 +312,28 @@ async fn fetch_node_row(state: &AppState, node_id: &str) -> ServiceStorageRow {
         items,
     };
 
-    let (endpoint, token) = match node_endpoint_and_token(state, node_id).await {
-        Ok(pair) => pair,
-        Err(e) => return row(false, Some(e), Vec::new()),
+    // ADR-123 §1.3: this panel fans out to every online node, so a node row
+    // keeps the same `SERVICE_TIMEOUT` budget a service row gets. The seam's
+    // default (30 s) would let one stalled node hold a row for half a minute
+    // and the comment below would lie.
+    let answer = match state.node_transport() {
+        Ok(transport) => transport
+            .call(
+                node_id,
+                NodeRequest::get("/storage/report").timeout(Some(SERVICE_TIMEOUT)),
+            )
+            .await,
+        Err(e) => return row(false, Some(e.error), Vec::new()),
     };
-    match runtime_http_client()
-        .get(format!("{endpoint}/storage/report"))
-        .header(acowork_core::auth::NODE_TOKEN_HEADER, token)
-        .timeout(SERVICE_TIMEOUT)
-        .send()
-        .await
-    {
-        Ok(resp) if resp.status().is_success() => match resp.json::<StorageReport>().await {
+
+    match answer {
+        Ok(answer) if answer.is_success() => match answer.json::<StorageReport>() {
             Ok(report) => row(true, None, report.items),
             Err(e) => row(false, Some(format!("unreadable report: {e}")), Vec::new()),
         },
-        Ok(resp) => row(
+        Ok(answer) => row(
             false,
-            Some(format!("answered {}", resp.status())),
+            Some(format!("answered {}", answer.status)),
             Vec::new(),
         ),
         Err(e) => row(false, Some(format!("unreachable: {e}")), Vec::new()),
@@ -340,41 +345,26 @@ async fn forward_node_cleanup(
     node_id: &str,
     req: &CleanupRequest,
 ) -> Result<CleanupResult, ApiError> {
-    let (endpoint, token) = node_endpoint_and_token(state, node_id)
-        .await
-        .map_err(|e| ApiError::service_unavailable(&e))?;
-    let resp = runtime_http_client()
-        .post(format!("{endpoint}/storage/cleanup"))
-        .header(acowork_core::auth::NODE_TOKEN_HEADER, token)
-        .timeout(SERVICE_TIMEOUT)
-        .json(req)
-        .send()
-        .await
-        .map_err(|e| {
-            ApiError::service_unavailable(&format!("node '{node_id}' unreachable: {e}"))
-        })?;
-    if !resp.status().is_success() {
-        return Err(ApiError::internal(&format!(
-            "node '{node_id}' cleanup answered {}",
-            resp.status()
-        )));
+    // ADR-134 §5.6: through the node's tunnel when it has one; the seam
+    // attaches the node token and maps an unreachable node to a 503.
+    let payload = serde_json::to_string(req)
+        .map_err(|e| ApiError::internal(&format!("unserializable cleanup request: {e}")))?;
+    let answer = state
+        .node_transport()?
+        .call(
+            node_id,
+            NodeRequest::post("/storage/cleanup")
+                .json(&payload)
+                .timeout(Some(SERVICE_TIMEOUT)),
+        )
+        .await?;
+    if !answer.is_success() {
+        return Err(ApiError::from_node_status(
+            answer.status,
+            &format!("node '{node_id}' cleanup answered {}", answer.status),
+        ));
     }
-    resp.json::<CleanupResult>().await.map_err(|e| {
-        ApiError::internal(&format!("node '{node_id}': unreadable cleanup answer: {e}"))
-    })
-}
-
-async fn node_endpoint_and_token(
-    state: &AppState,
-    node_id: &str,
-) -> Result<(String, String), String> {
-    let endpoint = node_http_endpoint(state, node_id)
-        .await
-        .map_err(|e| format!("node '{node_id}': {}", e.error))?;
-    let token = node_token_for(state, node_id)
-        .await
-        .ok_or_else(|| format!("node '{node_id}' has no token yet"))?;
-    Ok((endpoint, token))
+    Ok(answer.json::<CleanupResult>()?)
 }
 
 /// The Gateway's own rows — the **only** local directory scan in this protocol

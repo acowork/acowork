@@ -37,7 +37,14 @@ pub(super) async fn handle(
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
-        match download_package(&cmd.package_url, &tmp, node_token).await {
+        match download_package(
+            &config.gateway_http_base(),
+            &cmd.package_url,
+            &tmp,
+            node_token,
+        )
+        .await
+        {
             Ok(()) => {
                 spooled = Some(tmp.clone());
                 tmp

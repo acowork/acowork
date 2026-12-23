@@ -25,6 +25,13 @@
 
 ## 已消化
 
+### G-019 — 节点数据面收进 service 接缝（ADR-134 §5.6）
+
+- 策略（plane 判定、下发 URL 塑形、body 上限与超时预算）→ `middleware/domain/mqtt_control/node_transport.rs`；入口 → `service/node_transport.rs::NodeTransportService`（`plane` / `tunnel_open` / `call` / `package_download_url`）+ `AppState.node_transport`，`adapter/http/server.rs` 在隧道注册表就绪后接线。
+- `adapter/http/node_http.rs` 删除；`adapter/node_tunnel/routing.rs` 只注入隧道事实并产出 `/api/nodes` 的 link-mode 标签。
+- 流式面（agent 反代 / shell WS / LSP WS）继续自己泵字节，只向接缝问 `plane()` / `tunnel_open()`——接缝的边界是 buffered 控制面调用，写进模块文档以免被当成万能入口。
+- 剩余旁路（本次不收口）：`adapter/http/lsp_proxy.rs:236` 的 WS `relay_ws_url`；`adapter/http/chat_blocks.rs:710`、`adapter/http/intent/project.rs:715/889/935` 用 `resolve_node_token` 直拨 agent 端点（agent 面，非节点控制面）。
+
 ### G-018 — embedding provider 的 HTTP 面迁出 common
 
 - `/api/embedding-providers/*` 的 views 与 6 条写路径 handler 从 `middleware/common/embedding_providers.rs` 迁到 `adapter/http/embedding_providers.rs`；common 只留 catalog / 选择记录 / 仲裁器。

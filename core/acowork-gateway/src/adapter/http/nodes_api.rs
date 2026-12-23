@@ -23,6 +23,7 @@ use serde::Serialize;
 use crate::http::auth_middleware::AuthContext;
 use crate::http::permission;
 use crate::http::routes::{ApiError, AppState};
+use crate::service::node_transport::NodeRequest;
 use crate::startup::ownership::{self, Visibility};
 
 /// Response for `GET /api/nodes` — a single Node Agent's live view.
@@ -290,8 +291,13 @@ pub async fn list_nodes(
             // redacts `http_endpoint` for non-managers (link_mode itself
             // is not machine-identifying metadata).
             let advertise = info.map(|i| i.http_endpoint.as_str());
-            let (link_mode, link_reason) =
-                resolve_link_mode(&state, &n.node_id, local_anchor.as_deref(), advertise);
+            let (link_mode, link_reason) = resolve_link_mode(
+                &state,
+                &n.node_id,
+                local_anchor.as_deref(),
+                n.online,
+                advertise,
+            );
             Some(NodeResponse {
                 node_id: n.node_id,
                 online: n.online,
@@ -327,12 +333,14 @@ pub async fn list_nodes(
 }
 
 /// ADR-134 §4: Gateway-side link mode for one node — the same decision the
-/// proxy and the shell take ([`crate::adapter::node_tunnel::resolve_data_plane`]),
-/// rendered as the wire strings `/api/nodes` publishes.
+/// proxy and the shell take ([`crate::service::NodeTransportService::plane`]),
+/// rendered as the wire strings `/api/nodes` publishes. Sync because the list
+/// handler already holds the row (online + advertise) for every node.
 fn resolve_link_mode(
     state: &AppState,
     node_id: &str,
     local_anchor: Option<&str>,
+    online: bool,
     http_endpoint: Option<&str>,
 ) -> (String, Option<String>) {
     let (mode, reason) = crate::adapter::node_tunnel::resolve_link_mode_strings(
@@ -340,6 +348,7 @@ fn resolve_link_mode(
         state.node_tunnel_enabled,
         node_id,
         local_anchor == Some(node_id),
+        online,
         http_endpoint,
     );
     (mode.as_str().to_string(), reason.map(str::to_string))
@@ -512,28 +521,26 @@ async fn patch_node(
         ));
     }
 
-    let endpoint = crate::http::proxy::node_http_endpoint(&state, &id).await?;
-    let token = crate::http::proxy::node_token_for(&state, &id)
-        .await
-        .ok_or_else(|| ApiError::service_unavailable(&format!("Node '{id}' has no token yet")))?;
+    // ADR-134 §5.6: the node may live behind a reverse tunnel (relay mode),
+    // where its advertised address is not dialable from the Gateway host.
+    // The transport seam picks the route and attaches the node token.
+    let payload = serde_json::json!({ "nodeName": new_name }).to_string();
+    let answer = state
+        .node_transport()?
+        .call(&id, NodeRequest::patch("/node/name").json(&payload))
+        .await?;
 
-    let client = crate::http::proxy::runtime_http_client();
-    let resp = client
-        .patch(format!("{endpoint}/node/name"))
-        .header("X-ACowork-Node-Token", token)
-        .json(&serde_json::json!({ "nodeName": new_name }))
-        .send()
-        .await
-        .map_err(|e| ApiError::service_unavailable(&format!("Failed to reach node '{id}': {e}")))?;
-
-    let status = resp.status();
-    if !status.is_success() {
+    if !answer.is_success() {
         // Pass the node's own reason through — it is the only side that
         // can say WHY (e.g. the file was not writable).
-        let detail = resp.text().await.unwrap_or_default();
-        return Err(ApiError::internal(&format!(
-            "Node '{id}' refused the rename ({status}): {detail}"
-        )));
+        return Err(ApiError::from_node_status(
+            answer.status,
+            &format!(
+                "Node '{id}' refused the rename ({}): {}",
+                answer.status,
+                answer.text()
+            ),
+        ));
     }
 
     tracing::info!(node_id = %id, node_name = %new_name, "Node display name renamed");
@@ -857,6 +864,8 @@ mod tests {
             None,
         ));
         state.node_registry = Some(reg);
+        // ADR-134 §5.6: the node HTTP seam, exactly as boot wires it.
+        crate::service::node_transport::attach(&mut state);
         state
     }
 
@@ -1236,7 +1245,7 @@ mod tests {
     /// The node is the only writer of `identity.json`, so a rename that
     /// cannot reach it must fail loudly rather than answer 200 and let
     /// the UI show a name that will be overwritten by the next
-    /// heartbeat. `node_http_endpoint` answers 503 for an offline node —
+    /// heartbeat. The node transport seam answers 503 for an offline node —
     /// that is the whole contract: rename needs the node online.
     #[tokio::test]
     async fn patch_node_requires_an_online_node() {
@@ -1728,6 +1737,7 @@ mod tests {
         ));
         // delete_state already wired ownership via state_with_node_owner_pub;
         // agent put/assert paths use the same policy Arc.
+        crate::service::node_transport::attach(&mut state);
         state
     }
 
