@@ -40,8 +40,8 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { GatewayTab } from "./SettingsPage";
 
-/** The row exists for a non-loopback address only (a loopback address
- *  auto-spawns the node, and relay is not validated for this path yet). */
+/** The row exists whenever the Gateway is not this machine's own (direct
+ *  remote and relay alike) — a loopback/local Gateway spawns the node itself. */
 const autoStartLabel = () => screen.getByText("Auto-start local Node on launch");
 
 /** A label peer in the same section body (the address picker's field

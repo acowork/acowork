@@ -476,20 +476,6 @@ export function GatewayTab() {
                 onSelect={(url) => void useSettingsStore.getState().switchGateway(url)}
                 onReset={() => void useSettingsStore.getState().resetConnectionSettings()}
               />
-
-              {/* ADR-087: only a non-loopback address needs this machine's
-                  already-enrolled local Node resumed on launch. */}
-              {gatewayMode === "remote" && (
-                <div className="mt-3 border-t border-border-divider pt-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex flex-1 items-center gap-1.5 text-xs">
-                      {t("settings.autoStartLocalNode")}
-                      <HelpHint content={t("settings.autoStartLocalNodeHelp")} />
-                    </span>
-                    <Switch checked={autoStartLocalNode} onChange={setAutoStartLocalNode} />
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -537,6 +523,22 @@ export function GatewayTab() {
                   <span className="font-mono">{relayGwId ?? "—"}</span>
                 </span>
                 <GatewayGwIdHelp gwId={relayGwId} />
+              </div>
+            </div>
+          )}
+
+          {/* ADR-087: a Gateway that is not this machine (direct remote OR
+              relay — both are a remote Gateway) needs the already-enrolled
+              local Node resumed on launch. Local mode's Gateway spawns the
+              node itself, so the row is hidden there. */}
+          {gatewayMode !== "local" && (
+            <div className="mt-3 border-t border-border-divider pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex flex-1 items-center gap-1.5 text-xs">
+                  {t("settings.autoStartLocalNode")}
+                  <HelpHint content={t("settings.autoStartLocalNodeHelp")} />
+                </span>
+                <Switch checked={autoStartLocalNode} onChange={setAutoStartLocalNode} />
               </div>
             </div>
           )}
