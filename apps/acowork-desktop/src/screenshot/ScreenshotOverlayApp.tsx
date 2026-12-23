@@ -30,6 +30,17 @@ const MIN_SEL = 4;
 const UNDO_CAP = 50;
 /** Matches `DEFAULT_ACCENT_COLOR` — used until `screenshot_get_frame` returns. */
 const FALLBACK_ACCENT = "#3b82f6";
+/**
+ * How long "Capturing…" may hang before the overlay closes itself.
+ *
+ * The click handler covers the user who wants out; this covers the case where
+ * nobody is there to click — the sheet is an always-on-top window across the
+ * whole desktop, and the frame-ready wake-up is an `eval` into a webview that
+ * may not have mounted yet. Ten seconds is well past the slowest capture
+ * (three Retina monitors are ~100 MB of BMP to write and decode) and short
+ * enough that a stuck box is a blink.
+ */
+const LOADING_TIMEOUT_MS = 10_000;
 
 function normalizeRect(x0: number, y0: number, x1: number, y1: number): SelectionRect {
   const x = Math.min(x0, x1);
@@ -70,6 +81,26 @@ export function ScreenshotOverlayApp() {
   );
   const textInputRef = useRef<HTMLInputElement | null>(null);
   const textOpen = textDraft !== null;
+
+  // Escape hatch for the "Capturing…" screen: the deadline is armed when Rust
+  // announces a shot and cleared the moment a frame lands, so an idle warm
+  // overlay (Windows keeps one alive) never arms it.
+  const loadingTimer = useRef<number | null>(null);
+  const clearLoadingDeadline = useCallback(() => {
+    if (loadingTimer.current !== null) {
+      window.clearTimeout(loadingTimer.current);
+      loadingTimer.current = null;
+    }
+  }, []);
+  const armLoadingDeadline = useCallback(() => {
+    clearLoadingDeadline();
+    loadingTimer.current = window.setTimeout(() => {
+      loadingTimer.current = null;
+      console.warn("[screenshot overlay] no frame within deadline; closing");
+      void invoke("screenshot_cancel").catch(() => undefined);
+    }, LOADING_TIMEOUT_MS);
+  }, [clearLoadingDeadline]);
+  useEffect(() => clearLoadingDeadline, [clearLoadingDeadline]);
   // Focus the editor ourselves instead of relying on `autoFocus`. The input
   // mounts under a live pointer in a window that has just been shown, and a
   // focus() issued during that event is what WebView2 loses; one frame later
@@ -168,6 +199,7 @@ export function ScreenshotOverlayApp() {
       setAnnotations([]);
       setConfirmError(null);
       setError(null);
+      clearLoadingDeadline();
       setMode("region");
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -178,15 +210,20 @@ export function ScreenshotOverlayApp() {
         setMode("loading");
         return;
       }
+      clearLoadingDeadline();
       setError(msg);
       setMode("error");
     }
-  }, [loadImage]);
+  }, [clearLoadingDeadline, loadImage]);
 
   useEffect(() => {
     const api = {
-      onCapturing: () => resetForCapture(),
+      onCapturing: () => {
+        armLoadingDeadline();
+        resetForCapture();
+      },
       onFrameReady: () => {
+        armLoadingDeadline();
         void loadFrame();
       },
     };
@@ -197,9 +234,11 @@ export function ScreenshotOverlayApp() {
     void (async () => {
       try {
         const offCapturing = await listen("screenshot://capturing", () => {
+          armLoadingDeadline();
           resetForCapture();
         });
         const offReady = await listen("screenshot://frame-ready", () => {
+          armLoadingDeadline();
           void loadFrame();
         });
         unlisteners = [offCapturing, offReady];
@@ -208,13 +247,16 @@ export function ScreenshotOverlayApp() {
       }
     })();
 
-    // Do NOT call loadFrame on mount — precreate has no session yet and used
-    // to paint "No active screenshot session". Wait for onFrameReady.
+    // Mount is the readiness handshake: the window is created by the shot that
+    // needs it, so the frame-ready `eval` can land before this webview mounts.
+    // `loadFrame` reads "no active screenshot session" as "keep waiting", which
+    // is exactly an idle warm overlay (Windows) — it stays on Capturing….
+    void loadFrame();
     return () => {
       delete (window as unknown as { __acoworkScreenshot?: typeof api }).__acoworkScreenshot;
       for (const off of unlisteners) off();
     };
-  }, [loadFrame, resetForCapture]);
+  }, [armLoadingDeadline, loadFrame, resetForCapture]);
 
   const cancel = useCallback(() => {
     void invoke("screenshot_cancel").catch(() => undefined);
@@ -508,8 +550,18 @@ export function ScreenshotOverlayApp() {
   }, [frame, liveSelection]);
 
   if (mode === "loading") {
+    // The dim sheet is the whole window, so a click anywhere is the "get this
+    // off my screen" gesture — the loading state used to offer nothing but an
+    // Escape key it had no focus to receive.
     return (
-      <div style={fullscreenCenter}>
+      <div
+        style={{ ...fullscreenCenter, cursor: "default" }}
+        onClick={cancel}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          cancel();
+        }}
+      >
         <span style={{ color: "#fff", fontSize: 13 }}>Capturing…</span>
       </div>
     );
