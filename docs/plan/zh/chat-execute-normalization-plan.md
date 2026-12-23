@@ -224,3 +224,13 @@ P4c chat session 归位 + P4b chat 面换组件（块退役）
    ↓
 P5  退役侧表/门铃/等待行 + 迁移脚本   ← 需网关机备份在先
 ```
+
+**断点（2026-12-24 通宵进度）**：已落地的都是 P4c 的 **C1** —— 角色枚举 / 位置推导（`subagents.rs`）、
+chat 禁止面 + 按 role 装配（`subagent_host.rs`）、D29 回收豁免、`chat_agent.enabled` 开关（默认 false）、
+D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_agent.md`）。
+**都没接进出站路径，开关打开也只是多出一个不会被派发的 chat 宿主。**
+下一步（C3）卡在一处需要新代码的地方：chat 宿主的答复目前只会走 `child_chunk_tx` → `card_router` 投影
+（要绑父会话），而群日志那一行是**主 SessionManager 的会话回复路径**写出去的；所以「把人的 chat turn
+投进 chat 宿主 + 把最终答复写回群日志一行」必须新增一条写回通路（`deliver_intent_turn` 的
+`SessionMessage::Intent` 走的是主管理器，宿主管理器里的会话没有这条出口）。
+在此之前的候选小步：chat 工具面预算（`≤ 2` 迭代）、只读 MCP 白名单、`chat_history_read` 的 `source=self` 作用域。
