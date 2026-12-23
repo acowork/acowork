@@ -44,6 +44,50 @@ pub struct SubagentCapabilitySummary {
     pub input_schema: Option<serde_json::Value>,
 }
 
+/// ADR-135 D18: the reserved subagent name — a definition under
+/// `subagents/chat/` IS the bot's chat agent, and no other definition can
+/// claim the name (names are unique after case-folding, so "at most one" is
+/// structural).
+pub const CHAT_SUBAGENT_NAME: &str = "chat";
+
+/// ADR-135 D17: an agent definition's orchestration role.
+///
+/// Read from **where the definition sits**, never from a manifest field:
+/// `manifest.role` is the human job title ("Project Manager") and stays that
+/// (2026-12-24 decision). So the mapping is
+/// package root = [`AgentRole::Execute`] · `subagents/chat/` =
+/// [`AgentRole::Chat`] · every other `subagents/<name>/` =
+/// [`AgentRole::Worker`] — zero new manifest keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentRole {
+    /// The package root agent — the one definition that is not a subagent.
+    Execute,
+    /// The reserved `subagents/chat/` definition (D18).
+    Chat,
+    /// Every other subagent definition. The default: an unknown name is a worker.
+    Worker,
+}
+
+impl AgentRole {
+    /// The role of a definition found under `subagents/` (`name` already
+    /// case-folded by [`normalize_subagent_name`]).
+    pub fn of_subagent(name: &str) -> Self {
+        if name == CHAT_SUBAGENT_NAME {
+            Self::Chat
+        } else {
+            Self::Worker
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Execute => "execute",
+            Self::Chat => "chat",
+            Self::Worker => "worker",
+        }
+    }
+}
+
 /// A successfully parsed subagent definition (not yet a live host).
 #[derive(Debug, Clone)]
 pub struct SubagentEntry {
@@ -56,7 +100,10 @@ pub struct SubagentEntry {
     pub origin: SubagentOrigin,
     pub agent_id: String,
     pub display_name: String,
+    /// The manifest's human job title (`manifest.role`), shown in the catalog.
     pub role: Option<String>,
+    /// ADR-135 D17: position-derived orchestration role.
+    pub agent_role: AgentRole,
     pub description: String,
     pub capabilities: Vec<SubagentCapabilitySummary>,
 }
@@ -286,22 +333,30 @@ pub const SUBAGENTS_PROMPT_BUDGET_CHARS: usize = 6_000;
 /// Truncate each capability / agent description to this many chars.
 pub const DESCRIPTION_TRUNCATE_CHARS: usize = 200;
 
+/// ADR-135 D21 R3: the execute agent MUST NOT address the chat agent, so the
+/// chat definition is never advertised as a callable `subagent:<name>` — not in
+/// the prompt block, not in the `intent_send` tool description.
+fn callable_subagents(scan: &SubagentScanResult) -> impl Iterator<Item = &SubagentEntry> {
+    scan.entries
+        .iter()
+        .filter(|e| e.agent_role != AgentRole::Chat)
+}
+
 /// Format the primary-agent system-prompt block (ADR-135 D10 / P1).
 ///
 /// Returns `None` when there is nothing to show (no successful entries).
 /// Load errors are **not** embedded here — callers log them separately and
 /// surface them on the panel (P3).
 pub fn format_available_subagents_block(scan: &SubagentScanResult) -> Option<String> {
-    if scan.entries.is_empty() {
-        return None;
-    }
+    let mut entries = callable_subagents(scan).peekable();
+    entries.peek()?;
     let mut out = String::from(
         "## Available subagents\n\
          In-package specialists addressed as `subagent:<name>` via `intent_send`.\n\
          A `subagent:` call returns the specialist's reply in the same tool result.\n",
     );
     let mut truncated = false;
-    for entry in &scan.entries {
+    for entry in entries {
         if out.len() >= SUBAGENTS_PROMPT_BUDGET_CHARS {
             truncated = true;
             break;
@@ -343,13 +398,12 @@ pub fn format_available_subagents_block(scan: &SubagentScanResult) -> Option<Str
 /// Suffix appended to the `intent_send` tool description (same source as the
 /// prompt block — one truth, ADR-135 §5).
 pub fn format_subagents_tool_catalog(scan: &SubagentScanResult) -> Option<String> {
-    if scan.entries.is_empty() {
-        return None;
-    }
+    let mut entries = callable_subagents(scan).peekable();
+    entries.peek()?;
     let mut out = String::from(
         " In-package subagents (ADR-135; `subagent:<name>` returns the reply in this tool call):",
     );
-    for entry in &scan.entries {
+    for entry in entries {
         let caps: Vec<&str> = entry
             .capabilities
             .iter()
@@ -562,6 +616,7 @@ fn entry_from_manifest(
         agent_id: manifest.agent_id,
         display_name: manifest.name,
         role: manifest.role,
+        agent_role: AgentRole::of_subagent(name),
         description: manifest.description,
         capabilities,
     }
@@ -640,6 +695,7 @@ description = "Look things up"
             agent_id: "com.test.x".into(),
             display_name: "X".into(),
             role: None,
+            agent_role: AgentRole::Worker,
             description: "d".into(),
             capabilities: vec![SubagentCapabilitySummary {
                 action: "research".into(),
@@ -904,6 +960,37 @@ description = "Look things up"
         assert!(block.contains("research"));
         let catalog = prep.tool_catalog.expect("tool catalog");
         assert!(catalog.contains("subagent:researcher"));
+    }
+
+    #[test]
+    fn d17_role_is_derived_from_position() {
+        let pkg = temp_pkg();
+        write_child(&pkg, "chat", &minimal_manifest("com.test.chat", "Chat"));
+        write_child(
+            &pkg,
+            "researcher",
+            &minimal_with_cap("com.test.researcher", "Researcher"),
+        );
+        let scan = scan_subagents(&pkg);
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        let chat = scan.entries.iter().find(|e| e.name == "chat").expect("chat");
+        assert_eq!(chat.agent_role, AgentRole::Chat);
+        let worker = scan
+            .entries
+            .iter()
+            .find(|e| e.name == "researcher")
+            .expect("researcher");
+        assert_eq!(worker.agent_role, AgentRole::Worker);
+    }
+
+    #[test]
+    fn d21_r3_chat_is_not_advertised_as_a_callable_subagent() {
+        let pkg = temp_pkg();
+        write_child(&pkg, "chat", &minimal_manifest("com.test.chat", "Chat"));
+        let scan = scan_subagents(&pkg);
+        assert_eq!(scan.entries.len(), 1);
+        assert!(format_available_subagents_block(&scan).is_none());
+        assert!(format_subagents_tool_catalog(&scan).is_none());
     }
 
     #[test]
