@@ -16,7 +16,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures_util::io::{AsyncRead, AsyncWrite};
-use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::stream::SplitStream;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::WebSocketStream;
@@ -61,7 +61,9 @@ impl WsByteStream {
         let (sink, stream) = ws.split();
         Self::new(
             Box::new(TungsteniteReader { stream }),
-            Box::new(TungsteniteWriter::new(sink)),
+            Box::new(BinarySinkWriter::new(sink, |v: Vec<u8>| {
+                WsMessage::Binary(v.into())
+            })),
         )
     }
 }
@@ -177,7 +179,14 @@ where
     }
 }
 
-/// Tungstenite writer half.
+/// Writer half over any sink of binary WebSocket messages.
+///
+/// Both tunnel endpoints (and the Gateway's node-tunnel accept path) need
+/// the same sink state machine — tungstenite on the Gateway relay client,
+/// axum on the relay `/tunnel` endpoint and on the node tunnel — so it
+/// lives here ONCE, parameterised by the sink and a `wrap` that turns the
+/// bytes into that endpoint's message type. A second copy of it is how the
+/// relay got the duplication bug below; do not inline it again.
 ///
 /// `poll_send` must be a state machine around the Sink contract: a
 /// message is passed to `start_send` exactly ONCE per logical send. A
@@ -187,31 +196,29 @@ where
 /// under socket backpressure that silently corrupts the stream. The
 /// `in_flight` flag keeps the re-poll path in flush-only mode until the
 /// accepted message is fully on the wire.
-pub struct TungsteniteWriter<S>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    sink: SplitSink<WebSocketStream<S>, WsMessage>,
+pub struct BinarySinkWriter<Si, M> {
+    sink: Si,
+    wrap: fn(Vec<u8>) -> M,
     /// A message was accepted via `start_send` but its flush has not
     /// completed yet — subsequent polls must only flush, never enqueue.
     in_flight: bool,
 }
 
-impl<S> TungsteniteWriter<S>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    fn new(sink: SplitSink<WebSocketStream<S>, WsMessage>) -> Self {
+impl<Si, M> BinarySinkWriter<Si, M> {
+    pub fn new(sink: Si, wrap: fn(Vec<u8>) -> M) -> Self {
         Self {
             sink,
+            wrap,
             in_flight: false,
         }
     }
 }
 
-impl<S> WsWriter for TungsteniteWriter<S>
+impl<Si, M> WsWriter for BinarySinkWriter<Si, M>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    Si: futures_util::Sink<M> + Unpin + Send,
+    M: Unpin,
+    Si::Error: std::fmt::Display,
 {
     fn poll_send(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<()>> {
         // Re-poll of an in-flight send: flush only (the message is
@@ -224,7 +231,7 @@ where
                 }
                 Poll::Ready(Err(e)) => {
                     self.in_flight = false;
-                    Poll::Ready(Err(ws_io_err(e)))
+                    Poll::Ready(Err(io::Error::other(e.to_string())))
                 }
                 Poll::Pending => Poll::Pending,
             };
@@ -233,17 +240,14 @@ where
         // complete within this poll, mark in-flight and let re-polls
         // take the flush-only path above.
         if let Err(e) = std::task::ready!(self.sink.poll_ready_unpin(cx)) {
-            return Poll::Ready(Err(ws_io_err(e)));
+            return Poll::Ready(Err(io::Error::other(e.to_string())));
         }
-        if let Err(e) = self
-            .sink
-            .start_send_unpin(WsMessage::Binary(data.to_vec().into()))
-        {
-            return Poll::Ready(Err(ws_io_err(e)));
+        if let Err(e) = self.sink.start_send_unpin((self.wrap)(data.to_vec())) {
+            return Poll::Ready(Err(io::Error::other(e.to_string())));
         }
         match self.sink.poll_flush_unpin(cx) {
             Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
-            Poll::Ready(Err(e)) => Poll::Ready(Err(ws_io_err(e))),
+            Poll::Ready(Err(e)) => Poll::Ready(Err(io::Error::other(e.to_string()))),
             Poll::Pending => {
                 self.in_flight = true;
                 Poll::Pending
@@ -256,6 +260,85 @@ where
 mod tests {
     use super::*;
     use futures_util::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use std::sync::{Arc, Mutex};
+
+    /// A sink that accepts messages but reports `Pending` on its first
+    /// `poll_flush` — the socket-backpressure state a real WS sink reaches
+    /// when the peer stops draining. Every accepted message is recorded.
+    struct SlowSink {
+        pending_flushes: usize,
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl futures_util::Sink<Vec<u8>> for SlowSink {
+        type Error = io::Error;
+        fn poll_ready(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+        fn start_send(self: Pin<&mut Self>, item: Vec<u8>) -> Result<(), Self::Error> {
+            self.sent.lock().unwrap().push(item);
+            Ok(())
+        }
+        fn poll_flush(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            if self.pending_flushes > 0 {
+                self.pending_flushes -= 1;
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Backpressure must not duplicate a chunk.
+    ///
+    /// When `poll_flush` returns `Pending`, the AsyncWrite contract has the
+    /// caller re-poll `poll_write` with the SAME buffer. A writer that runs
+    /// ready→start_send→flush on every poll therefore enqueues the chunk
+    /// twice. yamux's `Io` sink writes a frame as header + body slices, so
+    /// the repeat lands mid-frame: its decoder reads the duplicated tail as
+    /// the next header → `decode error: unknown version: <payload byte>`
+    /// (observed on the relay→gateway tunnel as `unknown version: 130`) and
+    /// the driver tears the WHOLE tunnel down.
+    ///
+    /// This is the check that fails if the `in_flight` guard is ever dropped.
+    #[test]
+    fn pending_flush_does_not_duplicate_a_chunk() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let sink = SlowSink {
+            pending_flushes: 1,
+            sent: Arc::clone(&sent),
+        };
+        let mut writer = BinarySinkWriter::new(sink, |v: Vec<u8>| v);
+
+        let waker = futures_util::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        // First poll: the message is accepted and queued, the flush pends.
+        assert!(matches!(
+            writer.poll_send(&mut cx, b"frame-body"),
+            Poll::Pending
+        ));
+        // Caller re-polls with the same bytes — flush only, no re-enqueue.
+        assert!(matches!(
+            writer.poll_send(&mut cx, b"frame-body"),
+            Poll::Ready(Ok(()))
+        ));
+
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1, "the chunk was enqueued twice: {sent:?}");
+        assert_eq!(sent[0], b"frame-body");
+    }
 
     /// A raw in-memory duplex pipe speaking WS framing on both ends.
     ///
