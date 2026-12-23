@@ -44,6 +44,10 @@ pub fn agent_routes() -> Router<AppState> {
             get(get_agent_detail).delete(uninstall_agent),
         )
         .route("/api/agents/install", post(install_agent))
+        // Whole-fleet per-agent liveness in one call (one tunnel stream per
+        // node instead of one per agent). Same read as the list, so it
+        // carries the list's visibility filter — no ownership target.
+        .route("/api/agents/health", get(agents_health))
         // User-driven interaction timestamp touch. See `record_interaction`.
         .route("/api/agents/{id}/interactions", post(record_interaction))
         // ADR-073: declarative "make sure this package is installed".
@@ -491,6 +495,103 @@ pub async fn list_agents(
     drop(gw);
     sort_agent_list(&mut agents);
     Json(agents)
+}
+
+/// `GET /api/agents/health` — the fleet's per-agent process liveness, one
+/// answer for every instance.
+///
+/// The desktop's presence double-check ("is the Runtime still alive although
+/// its MQTT link dropped?") used to probe agent by agent:
+/// `GET /api/agents/{id}/health` is reverse-proxied into the Runtime, so one
+/// node hosting 17 agents cost 17 Gateway→Node tunnel streams per pass — and
+/// a node re-asserting its inventory (presence heartbeat) re-triggered all of
+/// them. The node owns its process table, so it answers for every instance it
+/// hosts in ONE request (`GET /node/agents/health`, answered from the unit
+/// table); this handler fans that out per node — one stream each — and merges
+/// the answers.
+///
+/// `running` carries the instance ids whose Runtime process is committed and
+/// running on its node. An id missing from it is not running, including every
+/// agent on a node that could not be reached — the same verdict a failed
+/// per-agent probe produced.
+#[derive(Debug, Serialize)]
+pub struct AgentsHealthResponse {
+    running: Vec<String>,
+}
+
+/// A node's answer to `GET /node/agents/health`.
+#[derive(Debug, Deserialize)]
+struct NodeAgentsHealth {
+    running: Vec<String>,
+}
+
+/// Budget for one node's answer. The per-agent probe the desktop ran had a
+/// 3 s client budget, and a node answering from its own process table is
+/// immediate — a node that misses this is not going to answer at all.
+const NODE_HEALTH_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+pub async fn agents_health(
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<AgentsHealthResponse>, ApiError> {
+    let transport = state.node_transport()?.clone();
+    let Some(topology) = state.node_topology.clone() else {
+        return Err(ApiError::service_unavailable("Node topology not initialized"));
+    };
+    let nodes = topology.list_nodes().await;
+
+    // One call per node, concurrently: a slow node must not serialize the
+    // rest, and each call is a single tunnel stream (or a direct loopback
+    // call for the local node — the transport decides).
+    let answers = futures_util::future::join_all(nodes.into_iter().map(|node| {
+        let transport = transport.clone();
+        async move {
+            let answer = transport
+                .call(
+                    &node.node_id,
+                    crate::service::node_transport::NodeRequest::get("/node/agents/health")
+                        .timeout(Some(NODE_HEALTH_CALL_TIMEOUT)),
+                )
+                .await;
+            (node.node_id, answer)
+        }
+    }))
+    .await;
+
+    let mut running = Vec::new();
+    for (node_id, answer) in answers {
+        match answer {
+            Ok(a) if a.is_success() => match a.json::<NodeAgentsHealth>() {
+                Ok(body) => running.extend(body.running),
+                Err(e) => {
+                    tracing::debug!(node_id = %node_id, error = %e, "agent health: unreadable node answer")
+                }
+            },
+            Ok(a) => tracing::debug!(
+                node_id = %node_id,
+                status = %a.status,
+                "agent health: node refused the liveness query"
+            ),
+            Err(e) => tracing::debug!(node_id = %node_id, error = %e, "agent health: node unreachable"),
+        }
+    }
+
+    // ADR-087 D5: this is the same read `GET /api/agents` performs, so it
+    // carries the same visibility filter — a caller must not learn from this
+    // endpoint that an agent it cannot see is running.
+    if let Some(c) = auth.as_ref() {
+        running.retain(|id| {
+            crate::http::acl::evaluate(
+                &state,
+                &c.0,
+                crate::http::acl::Op::View,
+                &crate::http::acl::Resource::Agent(id.clone()),
+            )
+            .is_none()
+        });
+    }
+
+    Ok(Json(AgentsHealthResponse { running }))
 }
 
 /// Stable sidebar sort. See [`list_agents`] docstring for ordering rules.

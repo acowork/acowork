@@ -150,6 +150,7 @@ Package-level CRUD and publishing. Packages are installed to `<packages_dir>`, a
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/agents` | List all installed Bots (including status, avatar, mqtt_online, etc.) |
+| GET | `/api/agents/health` | Fleet-wide process liveness table (`{"running":[instance_id…]}`): the Gateway asks each node once (`GET /node/agents/health`, answered from the node's own process table) and merges the answers; the visibility filter is the same as `/api/agents`. Lets the Desktop re-check liveness in one call on MQTT `online=false` instead of probing `/api/agents/{id}/health` per agent (each of which is a Gateway→Node tunnel stream) |
 | GET | `/api/agents/{id}` | Bot details (manifest, installed/connected/dev_mode, etc.) |
 | DELETE | `/api/agents/{id}` | Uninstall Bot |
 | POST | `/api/agents/install` | Install `.bot` package (multipart: `package` + **required** `node_id`; ADR-113) |

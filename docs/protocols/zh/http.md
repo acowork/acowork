@@ -204,6 +204,7 @@ ACOWORK_GATEWAY_ALLOWED_NODE_IPS="192.168.1.20,192.168.1.0/24"
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/api/agents` | 列出全部已安装 Bot（含 status、avatar、mqtt_online 等） |
+| GET | `/api/agents/health` | 全量 Bot 进程存活表（`{"running":[instance_id…]}`）：Gateway 按节点各问一次 `GET /node/agents/health`（节点自己的进程表），合并返回；可见性过滤与 `/api/agents` 一致。供 Desktop 在 MQTT `online=false` 时一次性复核存活，替代逐个 `/api/agents/{id}/health`（每个都是一条 Gateway→Node 隧道 stream） |
 | GET | `/api/agents/{id}` | Bot 详情（manifest、installed/connected/dev_mode 等） |
 | DELETE | `/api/agents/{id}` | 卸载 Bot |
 | POST | `/api/agents/install` | 安装 `.bot` 包（multipart：`package` + **必填** `node_id`；ADR-113） |
