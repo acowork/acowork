@@ -24,6 +24,13 @@ pub struct TunnelCounters {
     http_requests: AtomicU64,
     http_failures: AtomicU64,
     http_replays: AtomicU64,
+    /// Requests that had to QUEUE for a `MAX_HTTP_INFLIGHT_PER_NODE` permit
+    /// (the pool was at cap when they arrived), and the milliseconds they
+    /// spent queued in total — `wait_ms / waits` is the average queue delay.
+    /// These two are the signal that the inflight valve, not the link, is
+    /// what a slow page load is waiting on.
+    http_pool_waits: AtomicU64,
+    http_pool_wait_ms: AtomicU64,
     mqtt_bridges_opened: AtomicU64,
     mqtt_bridges_refused: AtomicU64,
     gateway_http_bridges_opened: AtomicU64,
@@ -40,6 +47,8 @@ pub struct CountersSnapshot {
     pub http_requests: u64,
     pub http_failures: u64,
     pub http_replays: u64,
+    pub http_pool_waits: u64,
+    pub http_pool_wait_ms: u64,
     pub mqtt_bridges_opened: u64,
     pub mqtt_bridges_refused: u64,
     pub gateway_http_bridges_opened: u64,
@@ -69,6 +78,8 @@ impl TunnelCounters {
             http_requests: self.http_requests.load(Ordering::Relaxed),
             http_failures: self.http_failures.load(Ordering::Relaxed),
             http_replays: self.http_replays.load(Ordering::Relaxed),
+            http_pool_waits: self.http_pool_waits.load(Ordering::Relaxed),
+            http_pool_wait_ms: self.http_pool_wait_ms.load(Ordering::Relaxed),
             mqtt_bridges_opened: self.mqtt_bridges_opened.load(Ordering::Relaxed),
             mqtt_bridges_refused: self.mqtt_bridges_refused.load(Ordering::Relaxed),
             gateway_http_bridges_opened: self.gateway_http_bridges_opened.load(Ordering::Relaxed),
@@ -120,6 +131,16 @@ impl TunnelStats {
     pub fn http_replay(&self) {
         self.both(|c| &c.http_replays);
     }
+    /// One request queued for an inflight permit, and how long it queued.
+    pub fn http_pool_wait(&self, waited_ms: u64) {
+        self.both(|c| &c.http_pool_waits);
+        self.session
+            .http_pool_wait_ms
+            .fetch_add(waited_ms, Ordering::Relaxed);
+        self.global
+            .http_pool_wait_ms
+            .fetch_add(waited_ms, Ordering::Relaxed);
+    }
     pub fn mqtt_bridge_opened(&self) {
         self.both(|c| &c.mqtt_bridges_opened);
     }
@@ -153,6 +174,7 @@ mod tests {
         stats.mqtt_bridge_refused();
         stats.gateway_http_bridge_opened();
         stats.gateway_http_bridge_refused();
+        stats.http_pool_wait(120);
 
         let s = session.snapshot();
         let g = global.snapshot();
@@ -161,6 +183,8 @@ mod tests {
         assert_eq!(s.mqtt_bridges_refused, 1);
         assert_eq!(s.gateway_http_bridges_opened, 1);
         assert_eq!(s.gateway_http_bridges_refused, 1);
+        assert_eq!(s.http_pool_waits, 1);
+        assert_eq!(s.http_pool_wait_ms, 120);
         assert_eq!(s, g, "a single session's totals are the Gateway's totals");
     }
 }

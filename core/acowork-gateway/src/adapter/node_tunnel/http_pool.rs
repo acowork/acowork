@@ -83,19 +83,40 @@ impl HttpPool {
         session: &TunnelSession,
         build: impl Fn() -> Result<Request<Full<Bytes>>, String>,
     ) -> Result<Response<axum::body::Body>, String> {
-        let _permit = self
-            .inflight
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| "tunnel http pool closed".to_string())?;
+        let _permit = match self.inflight.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                // Pool at cap — the wait is the metric that says whether a
+                // slow proxied request was queueing or slow.
+                let queued = Instant::now();
+                let permit = self
+                    .inflight
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| "tunnel http pool closed".to_string())?;
+                session
+                    .stats()
+                    .http_pool_wait(queued.elapsed().as_millis() as u64);
+                permit
+            }
+        };
 
         session.stats().http_request();
 
         for attempt in 0..2 {
             let request = build()?;
             let idempotent = is_idempotent(request.method());
-            let (mut sender, reused) = self.acquire(session, attempt == 0).await?;
+            let (mut sender, reused) = match self.acquire(session, attempt == 0).await {
+                Ok(conn) => conn,
+                Err(e) => {
+                    // Stream-open / HTTP-handshake timeouts used to escape
+                    // uncounted, which made the 5 s 502s invisible in the
+                    // session's own record.
+                    session.stats().http_failure();
+                    return Err(e);
+                }
+            };
 
             let sent =
                 tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, sender.send_request(request)).await;
