@@ -61,6 +61,44 @@ pub const CAP_LSP: &str = "lsp";
 /// loses access without the Node holding any revocation state.
 pub const TICKET_TTL_SECS: u64 = 300;
 
+/// `/api/agents/{id}/<prefix>` route families the local data plane serves.
+///
+/// The Gateway API namespace is **not** the Runtime's. A Gateway route is a
+/// pure reverse proxy onto the Runtime path its handler names, and that path
+/// is root-level (`/sessions/…`, `/workspaces/…`) only for these families:
+///
+/// - the rest of the agent surface is either **Gateway-owned** for real
+///   (`permissions`, `cron`, `memory/**`, `start`/`stop`, … — nothing on the
+///   Node to answer it), or
+/// - a Runtime route that itself lives under `/agents/{id}/…` (`config`,
+///   `tools`, `builtin-tools`, `avatar-config`, …), which the Node's
+///   `/agents/{id}/*` hop would strip one prefix too many from.
+///
+/// Both mis-route into a 404. Everything outside this list therefore stays on
+/// the Gateway — the only component that knows the full mapping.
+///
+/// **Read-only on purpose.** The Gateway gates agent writes at `manage`
+/// (owner ∨ admin) while a ticket is minted at `can_use` (owner ∨ guest ∨
+/// admin), so a ticket that could write would hand a guest the manage tier
+/// straight through to a Runtime that has no ACL of its own. Every family
+/// below sits at `view`/`use` for reads (ADR-087 `permission::classify`), so
+/// a `can_use` ticket covers exactly what they name.
+pub const LOCAL_AGENT_PREFIXES: &[&str] = &[
+    "sessions",
+    "workspaces",
+    "git",
+    "search",
+    "files",
+    "health",
+];
+
+/// Is `tail` — the part of a Node path after `/agents/{id}/`, which is also
+/// the Gateway API's `<rest>` for these families — on the local data plane?
+pub fn covers_agent_route(tail: &str) -> bool {
+    let head = tail.split('/').next().unwrap_or_default();
+    LOCAL_AGENT_PREFIXES.contains(&head)
+}
+
 // ---------------------------------------------------------------------------
 // Identity assertions (ADR-076 §决策 4)
 // ---------------------------------------------------------------------------
@@ -283,5 +321,26 @@ mod tests {
         assert!(t.allows_agent("inst-1"));
         assert!(!t.allows_agent("inst-2"));
         assert!(!LocalTicket { c: vec![], ..t }.allows_agent("inst-1"));
+    }
+
+    /// The data plane is an allow-list, not "anything under /agents/{id}":
+    /// a Gateway-owned route (`permissions`, `cron`) or a Runtime route that
+    /// is itself agent-prefixed (`config`, `tools`) has no Node counterpart
+    /// and must stay on the Gateway.
+    #[test]
+    fn the_agent_surface_is_an_allow_list() {
+        assert!(covers_agent_route("sessions/20260914_1/messages"));
+        assert!(covers_agent_route("workspaces/tree"));
+        assert!(covers_agent_route("git/status"));
+        assert!(covers_agent_route("health"));
+        assert!(!covers_agent_route("config"));
+        assert!(!covers_agent_route("tools"));
+        assert!(!covers_agent_route("permissions"));
+        assert!(!covers_agent_route("cron"));
+        assert!(!covers_agent_route("memory/stats"));
+        assert!(!covers_agent_route("latest-session"));
+        assert!(!covers_agent_route(""));
+        // A prefix has to be a whole segment, not a string prefix.
+        assert!(!covers_agent_route("sessionsX"));
     }
 }
