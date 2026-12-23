@@ -1546,6 +1546,7 @@
     "configuredProviders": "Configured Providers ({{count}})",
 "publicProviders": "Public Providers ({{count}})",
     "myProviders": "My Providers ({{count}})",
+    "othersProviders": "Other Users' Providers ({{count}})",
     "shareWithEveryone": "Share with everyone",
     "shareWithEveryoneHint": "Visible to every account on this machine",
     "defaultProvider": "Default provider",

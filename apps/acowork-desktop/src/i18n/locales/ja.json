@@ -853,6 +853,7 @@
     "configuredProviders": "設定済みプロバイダー（{{count}}）",
 "publicProviders": "公開プロバイダー（{{count}}）",
     "myProviders": "マイプロバイダー（{{count}}）",
+    "othersProviders": "他のユーザーのプロバイダー（{{count}}）",
     "shareWithEveryone": "全アカウントで共有",
     "shareWithEveryoneHint": "チェックすると全アカウントがこのプロバイダーを利用できます",
     "defaultProvider": "デフォルトプロバイダー",

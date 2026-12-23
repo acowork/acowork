@@ -854,6 +854,7 @@
     "configuredProviders": "설정된 제공자（{{count}}）",
 "publicProviders": "공개 공급자({{count}})",
     "myProviders": "내 공급자({{count}})",
+    "othersProviders": "다른 사용자의 공급자({{count}})",
     "shareWithEveryone": "모든 계정에 공유",
     "shareWithEveryoneHint": "체크하면 모든 계정에서 이 공급자를 사용할 수 있습니다",
     "defaultProvider": "기본 제공자",

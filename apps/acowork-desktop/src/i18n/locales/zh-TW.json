@@ -852,6 +852,7 @@
     "configuredProviders": "已設定的服務提供者（{{count}}）",
 "publicProviders": "公共服務商（{{count}}）",
     "myProviders": "我的服務商（{{count}}）",
+    "othersProviders": "其他使用者的服務商（{{count}}）",
     "shareWithEveryone": "共享給所有帳號",
     "shareWithEveryoneHint": "勾選後所有帳號都能看到並使用這個服務商",
     "defaultProvider": "預設服務提供者",

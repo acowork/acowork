@@ -1152,6 +1152,7 @@
     "configuredProviders": "已配置的服务商（{{count}}）",
 "publicProviders": "公共服务商（{{count}}）",
     "myProviders": "我的服务商（{{count}}）",
+    "othersProviders": "其他用户的服务商（{{count}}）",
     "shareWithEveryone": "共享给所有账号",
     "shareWithEveryoneHint": "勾选后所有账号都能看到并使用这个服务商",
     "defaultProvider": "默认服务商",
