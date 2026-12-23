@@ -688,7 +688,15 @@ impl NodeControlPlane {
                 "Node reverse proxy listening"
             );
             let _ = health_tx.send(());
-            if let Err(e) = axum::serve(listener, app).await {
+            // ConnectInfo: the local-ticket branch of `auth::guard` accepts a
+            // ticket only from a loopback peer, and this is what gives it the
+            // peer address to check (see `middleware::common::auth`).
+            if let Err(e) = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            {
                 tracing::error!(error = %e, "Node reverse proxy terminated");
             }
         });

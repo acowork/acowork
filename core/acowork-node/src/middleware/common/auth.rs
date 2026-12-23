@@ -38,18 +38,27 @@
 //! — and only that branch — this layer drops the caller's own assertion
 //! headers and installs the ticket's, exactly as the Gateway does; on the
 //! node-token branch the Gateway has already done so.
+//!
+//! Three limits keep the ticket from being a wider door than the Gateway:
+//! it is accepted **only from a loopback peer** (this listener is on
+//! `0.0.0.0`, and the Gateway cannot tell which machine the caller is on);
+//! the agent surface is the [`covers_agent_route`] allow-list, not everything
+//! under `/agents/{id}/`; and it is **read-only** — the Gateway gates agent
+//! writes at `manage` while a ticket is minted at `can_use`, and the Runtime
+//! has no ACL of its own to fall back on.
 
 use std::sync::Arc;
 
 use acowork_core::local_plane::{
     CAP_AGENTS, CAP_LSP, CAP_SHELL, LOCAL_TICKET_HEADER, LOCAL_TICKET_QUERY, LocalTicket,
-    is_identity_assertion_header, verify,
+    covers_agent_route, is_identity_assertion_header, verify,
 };
 use axum::Router;
-use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use std::net::SocketAddr;
 use tokio::sync::RwLock;
 
 use crate::model::identity::NodeIdentity;
@@ -108,6 +117,27 @@ async fn require_node_token(
     // Local data plane: a same-machine Desktop presenting a Gateway-minted
     // ticket instead of the node token.
     if let Some(raw) = local_ticket(&request) {
+        // A ticket is a **loopback** credential — the Gateway mints it for a
+        // Desktop that shares this machine with the Node, and the Gateway has
+        // no way to tell which machine the caller sits on. This listener is
+        // on `0.0.0.0` (see the module docs), so without this check the same
+        // ticket is a replayable LAN bearer token for its five-minute life.
+        // Fail closed: no peer address (a test router without ConnectInfo) is
+        // not loopback either.
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ci| ci.0.ip());
+        // `to_canonical`: a dual-stack listener reports an IPv4 loopback
+        // client as `::ffff:127.0.0.1`, which `Ipv6Addr::is_loopback` is not.
+        if !peer.is_some_and(|ip| ip.to_canonical().is_loopback()) {
+            tracing::warn!(
+                path = %path,
+                peer = ?peer,
+                "Node rejected request: local ticket presented off loopback"
+            );
+            return forbidden(&path, "local ticket is only accepted from loopback");
+        }
         return match accept_local_ticket(&node_id, &expected, &path, &raw, request) {
             Ok(request) => next.run(request).await,
             Err(reason) => forbidden(&path, reason),
@@ -141,10 +171,17 @@ fn local_ticket(request: &Request) -> Option<String> {
 /// Which capability a node path needs, plus — for `/agents/{id}/**` — the
 /// agent instance the ticket must allow-list. `None` = not on the local data
 /// plane at all (`/fs/browse`, `/node/info`, `/lsp/**`, … stay Gateway-only).
+///
+/// The agent surface is an **allow-list** ([`covers_agent_route`]): the Node
+/// path is the Gateway API's `<rest>` verbatim, which is a Runtime root path
+/// only for a handful of families. An unlisted tail (`config`, `tools`,
+/// `permissions`, `memory/**`, …) has no counterpart behind this proxy, and
+/// admitting it would also open the Gateway's `manage`-tier writes (config,
+/// builtin-tools, manifest, …) to a `can_use` ticket.
 fn ticket_scope(path: &str) -> Option<(&'static str, Option<&str>)> {
     if let Some(rest) = path.strip_prefix("/agents/") {
-        let id = rest.split('/').next().unwrap_or_default();
-        return (!id.is_empty()).then_some((CAP_AGENTS, Some(id)));
+        let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+        return (!id.is_empty() && covers_agent_route(tail)).then_some((CAP_AGENTS, Some(id)));
     }
     if path == "/shell" || path.starts_with("/shell/") {
         return Some((CAP_SHELL, None));
@@ -191,6 +228,19 @@ fn accept_local_ticket(
             "Node rejected request: local ticket lacks the capability for this path"
         );
         return Err("local ticket lacks this capability");
+    }
+    // Read-only plane: a ticket is minted at `can_use` (a guest included)
+    // while the Gateway gates every agent write at `manage` — and the Runtime
+    // has no ACL of its own, so a write admitted here would be a write the
+    // Gateway would have refused. Writes (and the shell, which is its own
+    // capability) keep their Gateway gate.
+    if cap == CAP_AGENTS && !matches!(*request.method(), Method::GET | Method::HEAD) {
+        tracing::warn!(
+            path = %path,
+            method = %request.method(),
+            "Node rejected request: the local data plane is read-only"
+        );
+        return Err("the local data plane is read-only");
     }
 
     install_identity(&ticket, request.headers_mut());
@@ -422,7 +472,34 @@ mod tests {
         if let Some(forged) = forged {
             builder = builder.header("x-user-id", forged);
         }
-        builder.body(Body::empty()).unwrap()
+        with_peer(builder.body(Body::empty()).unwrap(), LOOPBACK)
+    }
+
+    /// Attach the peer address the ticket branch reads. The real server gets
+    /// it from `into_make_service_with_connect_info`; a test router has to
+    /// insert it, and "no extension" is a non-loopback peer (fail closed).
+    fn with_peer(mut request: Request<Body>, addr: Option<&str>) -> Request<Body> {
+        if let Some(addr) = addr {
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(addr.parse::<SocketAddr>().unwrap()));
+        }
+        request
+    }
+
+    const LOOPBACK: Option<&str> = Some("127.0.0.1:50000");
+
+    fn ticket_request_as(
+        method: Method,
+        uri: &str,
+        header_ticket: Option<&str>,
+        peer: Option<&str>,
+    ) -> Request<Body> {
+        let mut builder = axum::http::Request::builder().uri(uri).method(method);
+        if let Some(ticket) = header_ticket {
+            builder = builder.header(LOCAL_TICKET_HEADER, ticket);
+        }
+        with_peer(builder.body(Body::empty()).unwrap(), peer)
     }
 
     async fn send(app: Router, request: Request<Body>) -> (StatusCode, String) {
@@ -464,11 +541,11 @@ mod tests {
         let ticket = ticket(&[CAP_AGENTS], &["a1"]);
         let (status, body) = send(
             ticket_app(),
-            ticket_request("/agents/a1/x", &ticket, Some("mallory")),
+            ticket_request("/agents/a1/sessions", &ticket, Some("mallory")),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, "alice|/agents/a1/x");
+        assert_eq!(body, "alice|/agents/a1/sessions");
     }
 
     #[tokio::test]
@@ -480,7 +557,11 @@ mod tests {
         let shell = ticket(&[CAP_SHELL], &[]);
         let (status, _) = send(ticket_app(), ticket_request("/shell", &shell, None)).await;
         assert_eq!(status, StatusCode::OK);
-        let (status, _) = send(ticket_app(), ticket_request("/agents/a1/x", &shell, None)).await;
+        let (status, _) = send(
+            ticket_app(),
+            ticket_request("/agents/a1/sessions", &shell, None),
+        )
+        .await;
         assert_eq!(
             status,
             StatusCode::FORBIDDEN,
@@ -507,11 +588,12 @@ mod tests {
         let shell = ticket(&[CAP_SHELL], &[]);
         let (status, body) = send(
             ticket_app(),
-            axum::http::Request::builder()
-                .uri(format!("/shell?cols=80&{LOCAL_TICKET_QUERY}={shell}"))
-                .method("GET")
-                .body(Body::empty())
-                .unwrap(),
+            ticket_request_as(
+                Method::GET,
+                &format!("/shell?cols=80&{LOCAL_TICKET_QUERY}={shell}"),
+                None,
+                LOOPBACK,
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -519,11 +601,12 @@ mod tests {
 
         let (status, body) = send(
             ticket_app(),
-            axum::http::Request::builder()
-                .uri(format!("/shell?{LOCAL_TICKET_QUERY}={shell}"))
-                .method("GET")
-                .body(Body::empty())
-                .unwrap(),
+            ticket_request_as(
+                Method::GET,
+                &format!("/shell?{LOCAL_TICKET_QUERY}={shell}"),
+                None,
+                LOOPBACK,
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -574,5 +657,85 @@ mod tests {
         );
         let (status, _) = send(ticket_app(), ticket_request("/shell", &other_secret, None)).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    /// The ticket opens a read-only window onto the agent surface: a write is
+    /// refused even with a valid agents ticket from loopback. The Gateway's
+    /// own ACL (manage vs use) is not re-checked here, so allowing writes
+    /// would let a guest ticket write what only the owner may.
+    #[tokio::test]
+    async fn a_ticket_cannot_write() {
+        let agents = ticket(&[CAP_AGENTS], &["a1"]);
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            let (status, _) = send(
+                ticket_app(),
+                ticket_request_as(method.clone(), "/agents/a1/sessions", Some(&agents), LOOPBACK),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} must be refused");
+        }
+
+        let (status, _) = send(
+            ticket_app(),
+            ticket_request_as(Method::HEAD, "/agents/a1/sessions", Some(&agents), LOOPBACK),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "HEAD is a read");
+    }
+
+    /// A ticket is a loopback credential. The node listens on 0.0.0.0, so a
+    /// peer on the LAN must not be able to replay one; a request without a
+    /// peer address fails closed for the same reason.
+    #[tokio::test]
+    async fn a_ticket_is_refused_from_a_non_loopback_peer() {
+        let agents = ticket(&[CAP_AGENTS], &["a1"]);
+        let (status, _) = send(
+            ticket_app(),
+            ticket_request_as(
+                Method::GET,
+                "/agents/a1/sessions",
+                Some(&agents),
+                Some("192.168.3.9:50000"),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, _) = send(
+            ticket_app(),
+            ticket_request_as(Method::GET, "/agents/a1/sessions", Some(&agents), None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "no peer address fails closed");
+
+        for peer in ["[::1]:50000", "[::ffff:127.0.0.1]:50000"] {
+            let (status, _) = send(
+                ticket_app(),
+                ticket_request_as(Method::GET, "/agents/a1/sessions", Some(&agents), Some(peer)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{peer} is loopback");
+        }
+    }
+
+    /// The ticket only reaches the agent routes the desktop borrows from the
+    /// Gateway — a tail the Gateway owns (`/permissions`, `/cron`, …) is not
+    /// on the node at all, and one the Runtime keeps under the agent prefix
+    /// (`/config`, `/tools`, …) would be reached with the prefix stripped and
+    /// 404. Both are refused here rather than forwarded.
+    #[tokio::test]
+    async fn a_ticket_only_reaches_the_agent_surface() {
+        let agents = ticket(&[CAP_AGENTS], &["a1"]);
+        for uri in ["/agents/a1/permissions", "/agents/a1/config", "/agents/a1/tools"] {
+            let (status, _) = send(ticket_app(), ticket_request(uri, &agents, None)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri} must be refused");
+        }
+
+        let (status, _) = send(
+            ticket_app(),
+            ticket_request("/agents/a1/workspaces/tree", &agents, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
     }
 }
