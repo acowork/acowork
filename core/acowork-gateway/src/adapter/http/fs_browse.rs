@@ -335,50 +335,39 @@ async fn proxy_fs_browse_to_node(
     path: &str,
     show_hidden: bool,
 ) -> Result<Json<FsBrowseResponse>, ApiError> {
-    let endpoint = crate::http::proxy::node_http_endpoint(state, target).await?;
-
     // Build the node URL conditionally so the default (?show_hidden
     // absent) matches what the node's own FsBrowseQuery treats as
     // "hide hidden", and a non-default request keeps the flag visible
     // to operators inspecting the proxy call.
-    let mut url = format!("{}/fs/browse?path={}", endpoint, urlencoding::encode(path));
+    let mut url = format!("/fs/browse?path={}", urlencoding::encode(path));
     if show_hidden {
         url.push_str("&show_hidden=true");
     }
 
-    // Node HTTP is fail-closed on `X-ACowork-Node-Token` once enrolled
-    // (ADR-055 Phase 5a) — same attachment `PATCH /api/nodes/{id}` uses.
-    // Omitting it yields a permanent 403 `invalid node token` from the
-    // phone / remote Node, which Desktop surfaces as this proxy error.
-    let token = crate::http::proxy::node_token_for(state, target)
-        .await
-        .ok_or_else(|| {
-            ApiError::service_unavailable(&format!("Node '{target}' has no token yet"))
-        })?;
+    // ADR-134: the node may be behind a reverse tunnel (relay mode),
+    // where its advertised address is not dialable from the Gateway host.
+    // `node_http_request` picks the tunnel when there is one; the node
+    // token rides along in it (ADR-055 Phase 5a).
+    let answer = crate::http::node_http::node_http_request(
+        state,
+        target,
+        axum::http::Method::GET,
+        &url,
+        axum::http::HeaderMap::new(),
+        None,
+    )
+    .await?;
 
-    let client = crate::http::proxy::runtime_http_client();
-    let resp = client
-        .get(&url)
-        .header("X-ACowork-Node-Token", token)
-        .send()
-        .await
-        .map_err(|e| {
-            ApiError::service_unavailable(&format!(
-                "Failed to reach node '{}' at {}: {}",
-                target, endpoint, e
-            ))
-        })?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+    if !answer.is_success() {
         return Err(ApiError::internal(&format!(
             "Node '{}' fs/browse returned {}: {}",
-            target, status, body
+            target,
+            answer.status,
+            answer.text()
         )));
     }
 
-    let body: FsBrowseResponse = resp.json().await.map_err(|e| {
+    let body: FsBrowseResponse = answer.json().map_err(|e| {
         ApiError::internal(&format!(
             "Failed to parse node '{}' fs/browse response: {}",
             target, e

@@ -290,16 +290,10 @@ async fn resolve_target(
         .map(|i| i.http_endpoint.clone())
         .filter(|ep| !ep.is_empty())
         .unwrap_or_default();
-    let is_local = match state.node_topology.as_ref() {
-        Some(topo) => topo.is_local_node(node_id).await,
-        None => false,
-    };
-    let plane = crate::adapter::node_tunnel::resolve_data_plane(
-        &state.node_tunnel_registry,
-        node_id,
-        is_local,
-        (!base.is_empty()).then_some(base.as_str()),
-    );
+    // ADR-134: the reachability decision lives in the shared entry point
+    // (`node_http::node_plane`) — the same answer the agent proxy and every
+    // other node caller gets.
+    let plane = crate::http::node_http::node_plane(state, node_id).await;
     let via_tunnel = matches!(plane, crate::adapter::node_tunnel::NodeDataPlane::Tunnel);
     match &plane {
         crate::adapter::node_tunnel::NodeDataPlane::Unavailable { .. } => {

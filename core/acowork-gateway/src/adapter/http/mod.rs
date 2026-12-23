@@ -36,6 +36,7 @@ pub mod mcp_presets;
 pub mod memory_api;
 pub mod memory_proxy;
 pub mod models_api;
+pub mod node_http;
 pub mod nodes_api;
 pub mod permission;
 pub mod pm_proxy;

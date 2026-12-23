@@ -15,6 +15,7 @@
 use axum::{
     Json, Router,
     extract::{Extension, Path, State},
+    http::{HeaderMap, HeaderValue, Method, header::CONTENT_TYPE},
     routing::{get, patch, post},
 };
 
@@ -512,27 +513,30 @@ async fn patch_node(
         ));
     }
 
-    let endpoint = crate::http::proxy::node_http_endpoint(&state, &id).await?;
-    let token = crate::http::proxy::node_token_for(&state, &id)
-        .await
-        .ok_or_else(|| ApiError::service_unavailable(&format!("Node '{id}' has no token yet")))?;
+    // ADR-134: the node may live behind a reverse tunnel (relay mode),
+    // where its advertised address is not dialable from the Gateway host.
+    // `node_http_request` picks the tunnel when there is one — the node
+    // token rides along in it.
+    let payload = serde_json::json!({ "nodeName": new_name }).to_string();
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    let answer = crate::http::node_http::node_http_request(
+        &state,
+        &id,
+        Method::PATCH,
+        "/node/name",
+        headers,
+        Some(payload.as_bytes()),
+    )
+    .await?;
 
-    let client = crate::http::proxy::runtime_http_client();
-    let resp = client
-        .patch(format!("{endpoint}/node/name"))
-        .header("X-ACowork-Node-Token", token)
-        .json(&serde_json::json!({ "nodeName": new_name }))
-        .send()
-        .await
-        .map_err(|e| ApiError::service_unavailable(&format!("Failed to reach node '{id}': {e}")))?;
-
-    let status = resp.status();
-    if !status.is_success() {
+    if !answer.is_success() {
         // Pass the node's own reason through — it is the only side that
         // can say WHY (e.g. the file was not writable).
-        let detail = resp.text().await.unwrap_or_default();
         return Err(ApiError::internal(&format!(
-            "Node '{id}' refused the rename ({status}): {detail}"
+            "Node '{id}' refused the rename ({}): {}",
+            answer.status,
+            answer.text()
         )));
     }
 

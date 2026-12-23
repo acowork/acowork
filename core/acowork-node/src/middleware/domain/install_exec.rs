@@ -134,6 +134,10 @@ pub struct NodeInstallExecutor {
     /// (`ADR-055 Phase 5a`), read per download so a token swapped in
     /// after enrollment is picked up without a restart.
     identity: Arc<RwLock<NodeIdentity>>,
+    /// The node's Gateway HTTP base — in tunnel mode (ADR-134) the local
+    /// bridge, which is the only route to the Gateway's package registry.
+    /// A bridge-relative download URL resolves against it.
+    gateway_http_base: String,
 }
 
 impl NodeInstallExecutor {
@@ -148,6 +152,7 @@ impl NodeInstallExecutor {
             packages_dir: config.packages_dir(),
             node_id,
             identity,
+            gateway_http_base: config.gateway_http_base(),
         }
     }
 
@@ -163,9 +168,14 @@ impl NodeInstallExecutor {
                     uuid::Uuid::new_v4()
                 ));
                 let token = self.identity.read().await.node_token.clone();
-                crate::middleware::common::package_download::download_package(url, &spool, token.as_deref())
-                    .await
-                    .map_err(|e| format!("download failed: {e}"))?;
+                crate::middleware::common::package_download::download_package(
+                    Some(self.gateway_http_base.as_str()),
+                    url,
+                    &spool,
+                    token.as_deref(),
+                )
+                .await
+                .map_err(|e| format!("download failed: {e}"))?;
                 Ok((spool.clone(), Some(spool)))
             }
         }

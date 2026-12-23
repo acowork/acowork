@@ -919,6 +919,17 @@ impl IntoResponse for ApiError {
     }
 }
 
+impl std::fmt::Display for ApiError {
+    /// The human-readable message — the same text the HTTP body carries in
+    /// `error`. Callers interpolate an `ApiError` into their own messages
+    /// (`"node 'x' unreachable: {e}"`), so it must be printable.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.error)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
 impl ApiError {
     pub fn not_found(msg: &str) -> Self {
         Self {

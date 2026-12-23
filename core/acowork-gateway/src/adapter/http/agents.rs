@@ -1698,15 +1698,27 @@ async fn publish_to_registry(
         Some(topo) => topo.local_node_id().await,
         None => None,
     };
-    let url_host = crate::startup::node_manager::dispatch_url_host(
-        local_node_id.as_deref(),
-        node_id,
-        &config.http.host,
-        gw.advertise_host.as_str(),
-    );
-    let url = format!(
-        "http://{}:{}/api/packages/{}/download",
-        url_host, config.http.port, agent_id
+    // ADR-134: a node that reached the Gateway through a reverse tunnel
+    // (relay mode) cannot dial the Gateway's advertised address — the
+    // download URL becomes bridge-relative, and the node resolves it
+    // against its own tunnel bridge.
+    let tunnel_online =
+        crate::adapter::node_tunnel::tunnel_online(&state.node_tunnel_registry, node_id);
+    let url_host = if tunnel_online {
+        gw.advertise_host.as_str()
+    } else {
+        crate::startup::node_manager::dispatch_url_host(
+            local_node_id.as_deref(),
+            node_id,
+            &config.http.host,
+            gw.advertise_host.as_str(),
+        )
+    };
+    let url = crate::startup::node_manager::package_download_target(
+        tunnel_online,
+        agent_id,
+        url_host,
+        config.http.port,
     );
     if let Err(e) = std::fs::copy(&staged.path, &registry_path) {
         return Err(ApiError::internal(&format!(

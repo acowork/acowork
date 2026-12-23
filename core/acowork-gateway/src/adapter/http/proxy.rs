@@ -1362,7 +1362,7 @@ async fn agent_node_id(state: &AppState, id: &str) -> Option<String> {
 }
 
 /// Whether `node_id` is the node anchored on this Gateway machine.
-async fn node_is_local(state: &AppState, node_id: &str) -> bool {
+pub(crate) async fn node_is_local(state: &AppState, node_id: &str) -> bool {
     match state.node_topology.as_ref() {
         Some(topo) => topo.is_local_node(node_id).await,
         None => false,
@@ -1403,21 +1403,9 @@ async fn proxy_to_node(
 
     // ADR-134 §4 / OQ1: tunnel when online; never fall through to a
     // loopback advertise on a non-local node (would hit the Gateway host).
-    let is_local = node_is_local(state, &node_id).await;
-    let advertise = match state.node_topology.as_ref() {
-        Some(topo) => topo
-            .get(&node_id)
-            .await
-            .and_then(|n| n.info.map(|i| i.http_endpoint))
-            .filter(|ep| !ep.is_empty()),
-        None => None,
-    };
-    match crate::adapter::node_tunnel::resolve_data_plane(
-        &state.node_tunnel_registry,
-        &node_id,
-        is_local,
-        advertise.as_deref(),
-    ) {
+    // The decision itself lives in `node_http::node_plane` — one answer for
+    // "how do I reach this node", shared with every other node caller.
+    match crate::http::node_http::node_plane(state, &node_id).await {
         crate::adapter::node_tunnel::NodeDataPlane::Tunnel => {
             let registry = state.node_tunnel_registry.as_ref().unwrap();
             let mut hdrs = headers.clone();
@@ -2934,12 +2922,7 @@ pub(crate) async fn proxy_to_runtime_with_method(
     // node keeps using the endpoint registry below, unchanged.
     if let Some(node_id) = agent_node_id(state, id).await
         && matches!(
-            crate::adapter::node_tunnel::resolve_data_plane(
-                &state.node_tunnel_registry,
-                &node_id,
-                node_is_local(state, &node_id).await,
-                None,
-            ),
+            crate::http::node_http::node_plane(state, &node_id).await,
             crate::adapter::node_tunnel::NodeDataPlane::Tunnel
         )
     {

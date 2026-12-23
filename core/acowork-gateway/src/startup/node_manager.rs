@@ -74,6 +74,33 @@ pub fn dispatch_url_host<'a>(
     }
 }
 
+/// Where a target node must fetch a package from (ADR-055 §3.2).
+///
+/// Two shapes, one rule:
+///
+/// - **Direct**: the Gateway's advertised HTTP address — the node can dial
+///   it. The port is the Gateway's real HTTP port, so a non-default
+///   `http.port` still works.
+/// - **Tunnel** (ADR-134, relay mode): a **bridge-relative path**. The node
+///   resolves it against its own tunnel bridge (`127.0.0.1:<bridge>`), the
+///   only route to the Gateway that exists when the Gateway sits behind NAT
+///   and the node dials out through a relay. An absolute URL here would
+///   point at an address the node cannot route to, and the install would
+///   fail on the download step.
+pub fn package_download_target(
+    tunnel_online: bool,
+    agent_id: &str,
+    advertise_host: &str,
+    http_port: u16,
+) -> String {
+    let path = format!("/api/packages/{agent_id}/download");
+    if tunnel_online {
+        path
+    } else {
+        format!("http://{advertise_host}:{http_port}{path}")
+    }
+}
+
 /// How long to wait for a retained `online` from an already-running
 /// local node before spawning our own. The Gateway client re-subscribes
 /// to `acowork/nodes/+/status` immediately before this runs, so a
@@ -1249,15 +1276,22 @@ pub async fn install_agent_via_mqtt(
     // the advertise host (ADR-055 D3). CLI dispatch has no registry —
     // the local-node resolution is not available here, so a CLI-named
     // node always gets the advertise host (ADR-075 D5 boundary).
+    //
+    // `tunnel_online = false`: the CLI is a separate process from the
+    // daemon and cannot see the node-tunnel registry (ADR-134). A CLI
+    // install therefore still targets the advertise host — install to a
+    // tunnel-connected node goes through the HTTP API, which knows.
     let url_host = dispatch_url_host(
         None,
         dispatch.node_id,
         dispatch.http_host,
         dispatch.advertise_host,
     );
-    let url = format!(
-        "http://{url_host}:{}/api/packages/{agent_id}/download",
-        dispatch.http_port
+    let url = package_download_target(
+        false,
+        &agent_id,
+        url_host,
+        dispatch.http_port,
     );
 
     let control = cli_control_client(dispatch.mqtt_host, dispatch.mqtt_port).await?;
@@ -1317,9 +1351,11 @@ pub async fn upgrade_agent_via_mqtt(
         dispatch.http_host,
         dispatch.advertise_host,
     );
-    let url = format!(
-        "http://{url_host}:{}/api/packages/{agent_id}/download",
-        dispatch.http_port
+    let url = package_download_target(
+        false,
+        agent_id,
+        url_host,
+        dispatch.http_port,
     );
 
     let control = cli_control_client(dispatch.mqtt_host, dispatch.mqtt_port).await?;
@@ -1428,6 +1464,27 @@ pub async fn stop_agent_via_mqtt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-134: a tunnel-connected node cannot dial the Gateway's
+    /// advertised address — its download URL must be bridge-relative, and
+    /// the node resolves it against its own tunnel bridge.
+    #[test]
+    fn package_download_target_is_relative_when_tunnelled() {
+        assert_eq!(
+            package_download_target(true, "com.example.bot", "gw.lan", 19876),
+            "/api/packages/com.example.bot/download"
+        );
+    }
+
+    /// Direct mode keeps the absolute URL — the Gateway's real HTTP port
+    /// included, so a non-default `http.port` still works.
+    #[test]
+    fn package_download_target_is_absolute_when_direct() {
+        assert_eq!(
+            package_download_target(false, "com.example.bot", "gw.lan", 19876),
+            "http://gw.lan:19876/api/packages/com.example.bot/download"
+        );
+    }
 
     #[test]
     fn split_installed_topic_parses_node_and_instance() {

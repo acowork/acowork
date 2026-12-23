@@ -60,7 +60,7 @@ use acowork_core::storage::{
 };
 
 use crate::config::GatewayConfig;
-use crate::http::proxy::{node_http_endpoint, node_token_for, runtime_http_client};
+use crate::http::proxy::runtime_http_client;
 use crate::http::routes::{ApiError, AppState};
 use crate::service::storage_watch::sample_watermark;
 
@@ -311,24 +311,24 @@ async fn fetch_node_row(state: &AppState, node_id: &str) -> ServiceStorageRow {
         items,
     };
 
-    let (endpoint, token) = match node_endpoint_and_token(state, node_id).await {
-        Ok(pair) => pair,
-        Err(e) => return row(false, Some(e), Vec::new()),
-    };
-    match runtime_http_client()
-        .get(format!("{endpoint}/storage/report"))
-        .header(acowork_core::auth::NODE_TOKEN_HEADER, token)
-        .timeout(SERVICE_TIMEOUT)
-        .send()
-        .await
-    {
-        Ok(resp) if resp.status().is_success() => match resp.json::<StorageReport>().await {
+    let answer = crate::http::node_http::node_http_request(
+        state,
+        node_id,
+        axum::http::Method::GET,
+        "/storage/report",
+        axum::http::HeaderMap::new(),
+        None,
+    )
+    .await;
+
+    match answer {
+        Ok(answer) if answer.is_success() => match answer.json::<StorageReport>() {
             Ok(report) => row(true, None, report.items),
             Err(e) => row(false, Some(format!("unreadable report: {e}")), Vec::new()),
         },
-        Ok(resp) => row(
+        Ok(answer) => row(
             false,
-            Some(format!("answered {}", resp.status())),
+            Some(format!("answered {}", answer.status)),
             Vec::new(),
         ),
         Err(e) => row(false, Some(format!("unreachable: {e}")), Vec::new()),
@@ -340,41 +340,34 @@ async fn forward_node_cleanup(
     node_id: &str,
     req: &CleanupRequest,
 ) -> Result<CleanupResult, ApiError> {
-    let (endpoint, token) = node_endpoint_and_token(state, node_id)
-        .await
-        .map_err(|e| ApiError::service_unavailable(&e))?;
-    let resp = runtime_http_client()
-        .post(format!("{endpoint}/storage/cleanup"))
-        .header(acowork_core::auth::NODE_TOKEN_HEADER, token)
-        .timeout(SERVICE_TIMEOUT)
-        .json(req)
-        .send()
-        .await
-        .map_err(|e| {
-            ApiError::service_unavailable(&format!("node '{node_id}' unreachable: {e}"))
-        })?;
-    if !resp.status().is_success() {
+    // ADR-134: through the node's tunnel when it has one — the node token
+    // is attached by the shared helper.
+    let payload = serde_json::to_vec(req)
+        .map_err(|e| ApiError::internal(&format!("unserializable cleanup request: {e}")))?;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    let answer = crate::http::node_http::node_http_request(
+        state,
+        node_id,
+        axum::http::Method::POST,
+        "/storage/cleanup",
+        headers,
+        Some(payload.as_slice()),
+    )
+    .await
+    .map_err(|e| ApiError::service_unavailable(&format!("node '{node_id}' unreachable: {e}")))?;
+    if !answer.is_success() {
         return Err(ApiError::internal(&format!(
             "node '{node_id}' cleanup answered {}",
-            resp.status()
+            answer.status
         )));
     }
-    resp.json::<CleanupResult>().await.map_err(|e| {
+    answer.json::<CleanupResult>().map_err(|e| {
         ApiError::internal(&format!("node '{node_id}': unreadable cleanup answer: {e}"))
     })
-}
-
-async fn node_endpoint_and_token(
-    state: &AppState,
-    node_id: &str,
-) -> Result<(String, String), String> {
-    let endpoint = node_http_endpoint(state, node_id)
-        .await
-        .map_err(|e| format!("node '{node_id}': {}", e.error))?;
-    let token = node_token_for(state, node_id)
-        .await
-        .ok_or_else(|| format!("node '{node_id}' has no token yet"))?;
-    Ok((endpoint, token))
 }
 
 /// The Gateway's own rows — the **only** local directory scan in this protocol

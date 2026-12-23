@@ -117,6 +117,14 @@ P1 **只做 TOFU 绑定**；密钥轮换（镜像 relay 的 `RotateKey` 语义�
 - **yamux 参数两侧共用一份**（`acowork-core::node_tunnel::tuning::yamux_config`）：`max_num_streams 256`（真实并发上限 = 32 Gateway 开的 in-flight HTTP + 8 池化空闲 HTTP + 64 MQTT 桥 + 128 Gateway HTTP 回调桥 + 1 控制流 = 233；各项上限共用 `tuning.rs` 常量并编译期断言 ≤ 256；仍低于 yamux 默认 512）、连接接收窗 128 MiB（yamux 硬断言 `窗口 ≥ 256 KiB × 流数`，256 × 256 KiB = 64 MiB；128 MiB 留出自动调优余量并让单隧道缓冲上限可乘算）、`split_send_size 32 KiB`（默认 16 KiB；不能再大——单任务驱动下「一帧」就是其它流的 HoL 延迟）。
 - **观测不新增 HTTP 路由**：Gateway 无 `metrics` 注册表，`/api/*` 又受 ADR-087 permission-route 红线约束，为一个调试路由动权限表不划算。落点是**原子计数器**（`adapter/node_tunnel/stats.rs`）：每个计数器一次 bump 同时进会话与 Gateway 总计（被 supersede 的会话数字不会消失），对外两种读法——会话结束时一条带计数的结构化日志，以及进程内 `NodeTunnelRegistry::totals()` 快照，留给将来的暴露面。`CountersSnapshot` 按 tag 分账：`http_*`、`mqtt_bridges_{opened,refused}`、`gateway_http_bridges_{opened,refused}`、`inbound_streams_refused`。
 
+### 5.6 数据面单一入口（P1 补齐，2026-12-23）
+
+ADR-134 落地后发现两个方向各有**一处**漏网，症状不同、根因同源：**Gateway 与节点之间的可达性被每个调用点各自决定**，而 relay 模式下节点宣告的是内网地址，Gateway 根本拨不通。
+
+- **Gateway → Node**：节点 HTTP 的唯一入口是 `adapter/http/node_http.rs::node_http_request()`——隧道在线走隧道（yamux），否则直连 `http_endpoint`；`node_token` 由该入口附加（节点 HTTP 在 enroll 后对该头 fail-closed，ADR-055 Phase 5a），调用点不得自行决定是否带凭据。可达性判定收敛到 `node_plane()`：**agent 代理、shell 代理、runtime 代理**都复用同一答案（此前 shell 代理与 runtime 代理各自再判一次）。**改名、fs/browse、节点缓存报告与清理、lsp-admin 全部改走该入口**——它们此前各自直连 `http_endpoint`，在 relay 模式下必然 5xx（`Failed to reach node '…'`）。
+- **Node → Gateway**：安装包下载 URL 由 `startup/node_manager.rs::package_download_target()` 唯一构造。**隧道在线时下发桥相对路径** `/api/packages/{id}/download`，直连时保持绝对 URL（含 Gateway 真实 HTTP 端口，非默认 `http.port` 仍可用）。Node 侧 `middleware/common/package_download.rs` 把相对路径解析到自己的 Gateway HTTP base（隧道模式=本地桥 `127.0.0.1:<bridge>`，直连模式=`http://{gateway_host}:{mqtt_port+1}`）。此前下发的是 Gateway 的 advertise 地址——NAT 后的 Gateway 对隧道节点不可达，安装挂在**下载**这一步。
+- **已知边界**：CLI dispatch（`acowork-gateway install --node …`）是独立进程，读不到隧道注册表 → 仍下发绝对 URL。对隧道节点安装走 HTTP API（Desktop 的安装路径），它知道隧道状态。
+
 ## 6. 被否决
 
 | 方案 | 否决理由 |

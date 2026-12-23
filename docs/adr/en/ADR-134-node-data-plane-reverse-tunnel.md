@@ -215,6 +215,31 @@ HTTP calls (memory migration, …) override `config.gateway_http` with that brid
   `CountersSnapshot` accounts per tag: `http_*`, `mqtt_bridges_{opened,refused}`,
   `gateway_http_bridges_{opened,refused}`, `inbound_streams_refused`.
 
+### 5.6 One entry point for the data plane (P1 gap closed, 2026-12-23)
+
+After ADR-134 landed, one gap was found in **each** direction. The symptoms differ, the root cause is the same:
+**reachability between the Gateway and a node was decided per call site**, and in relay mode a node advertises its
+private address, which the Gateway cannot dial.
+
+- **Gateway → Node**: the single entry point for node HTTP is
+  `adapter/http/node_http.rs::node_http_request()` — through the tunnel (yamux) when the node has one, directly at
+  `http_endpoint` otherwise. The `node_token` is attached by that entry point (node HTTP is fail-closed on that header
+  once enrolled, ADR-055 Phase 5a); call sites must not decide on their own whether to carry the credential. The
+  reachability decision collapses into `node_plane()`, and the **agent proxy, the shell proxy and the runtime proxy** reuse the same answer (the shell and runtime proxies each decided for themselves before).
+  **Rename, fs/browse, the node storage report and cleanup, and lsp-admin all moved to that entry point** — each of
+  them dialled `http_endpoint` directly before and therefore failed in relay mode (`Failed to reach node '…'`).
+- **Node → Gateway**: the package-download URL is built in exactly one place,
+  `startup/node_manager.rs::package_download_target()`. **With a live tunnel it is bridge-relative**
+  (`/api/packages/{id}/download`); in direct mode it stays absolute (with the Gateway's real HTTP port, so a
+  non-default `http.port` still works). On the node side,
+  `middleware/common/package_download.rs` resolves a relative URL against the node's own Gateway HTTP base (tunnel
+  mode: the local bridge `127.0.0.1:<bridge>`; direct mode: `http://{gateway_host}:{mqtt_port+1}`). The URL handed out
+  before was the Gateway's advertise address — unreachable by a tunneled node when the Gateway sits behind NAT, so the
+  install failed at the **download** step.
+- **Known boundary**: CLI dispatch (`acowork-gateway install --node …`) is a separate process and cannot see the tunnel
+  registry → it still emits an absolute URL. Installing to a tunneled node goes through the HTTP API (the Desktop's
+  install path), which knows the tunnel state.
+
 ## 6. Rejected
 
 | Option | Why rejected |

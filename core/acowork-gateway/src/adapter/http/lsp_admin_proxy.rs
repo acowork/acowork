@@ -171,102 +171,97 @@ pub async fn proxy_lsp_admin(
     if !node.online {
         return unavailable_response(Unavailable::Offline);
     }
-    let base = node
+    if node
         .info
         .as_ref()
         .map(|i| i.http_endpoint.clone())
         .filter(|ep| !ep.is_empty())
-        .unwrap_or_default();
-    if base.is_empty() {
+        .unwrap_or_default()
+        .is_empty()
+        && !crate::adapter::node_tunnel::tunnel_online(&state.node_tunnel_registry, &node_id)
+    {
         return unavailable_response(Unavailable::NoEndpoint);
     }
-    let node_token = match node_token_for(&state, &node_id).await {
-        Some(token) => token,
-        None => return unavailable_response(Unavailable::NotEnrolled),
-    };
+    if node_token_for(&state, &node_id).await.is_none() {
+        return unavailable_response(Unavailable::NotEnrolled);
+    }
 
-    forward_to_node(
-        &base,
+    // ADR-134: the node may be behind a reverse tunnel (relay mode), where
+    // its advertised address is not dialable from the Gateway host. The
+    // shared helper picks the tunnel when there is one and attaches the
+    // node token.
+    let path = lsp_path(&tail, query.as_deref());
+    let forwarded = forwardable_headers(&headers);
+
+    match crate::http::node_http::node_http_request(
+        &state,
         &node_id,
-        &node_token,
-        tail,
         method,
-        headers,
-        query,
-        body,
+        &path,
+        forwarded,
+        Some(body.as_ref()),
     )
     .await
-}
-
-/// Buffered forward of one registry call to the Node's `/lsp/...` surface.
-/// The parameter list is the forwarded request itself (target, credential,
-/// tail, method, headers, query, body) — grouping it would only rename it.
-#[allow(clippy::too_many_arguments)]
-async fn forward_to_node(
-    base: &str,
-    node_id: &str,
-    node_token: &str,
-    tail: String,
-    method: Method,
-    headers: HeaderMap,
-    query: Option<String>,
-    body: axum::body::Bytes,
-) -> Response {
-    let path = format!("/lsp/{tail}");
-    let target_url = match &query {
-        Some(q) if !q.is_empty() => format!("{base}{path}?{q}"),
-        _ => format!("{base}{path}"),
-    };
-
-    let client = crate::http::lsp_proxy::relay_proxy_client();
-    let mut request = client.request(method, &target_url);
-    for (name, value) in &headers {
-        if !is_hop_by_hop_header(name) {
-            request = request.header(name, value);
-        }
-    }
-    let request = request.header("X-ACowork-Node-Token", node_token);
-    // Create / update payloads are JSON bodies the Node's handlers parse; a
-    // dropped body would surface as a 400 far from its real cause.
-    let request = if body.is_empty() {
-        request
-    } else {
-        request.body(body.to_vec())
-    };
-
-    match request.send().await {
-        Ok(response) => {
-            let status = StatusCode::from_u16(response.status().as_u16())
-                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let resp_headers = response.headers().clone();
-            let resp_body = response.bytes().await.unwrap_or_default();
-            let mut builder = Response::builder().status(status);
-            *builder.headers_mut().unwrap() = resp_headers;
-            builder.body(Body::from(resp_body)).unwrap_or_else(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to build LSP registry proxy response",
-                )
-                    .into_response()
-            })
+    {
+        Ok(answer) => {
+            let mut builder = Response::builder().status(answer.status);
+            *builder.headers_mut().unwrap() = HeaderMap::new();
+            builder
+                .body(Body::from(answer.body))
+                .unwrap_or_else(|_| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to build LSP registry proxy response",
+                    )
+                        .into_response()
+                })
         }
         Err(e) => {
-            tracing::warn!(node_id = %node_id, url = %target_url, error = %e, "Failed to proxy to node LSP registry");
-            (
-                StatusCode::BAD_GATEWAY,
-                [(
-                    HeaderName::from_static("x-error-origin"),
-                    HeaderValue::from_static("gateway"),
-                )],
-                Json(serde_json::json!({
-                    "error": "failed to connect to the node LSP registry API",
-                    "code": "node_unreachable",
-                    "detail": e.to_string(),
-                })),
-            )
-                .into_response()
+            tracing::warn!(node_id = %node_id, error = %e, "Failed to proxy to node LSP registry");
+            node_unreachable_response(&e.to_string())
         }
     }
+}
+
+/// The node's own contract (`/lsp/{tail}`, no `/api` prefix — §5.5), with
+/// the query string appended verbatim.
+fn lsp_path(tail: &str, query: Option<&str>) -> String {
+    let mut path = format!("/lsp/{tail}");
+    if let Some(q) = query.filter(|q| !q.is_empty()) {
+        path.push('?');
+        path.push_str(q);
+    }
+    path
+}
+
+/// The caller's headers minus the hop-by-hop ones — those belong to the
+/// Gateway↔Desktop hop, not to the Gateway↔Node one.
+fn forwardable_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut forwarded = HeaderMap::new();
+    for (name, value) in headers.iter() {
+        if !is_hop_by_hop_header(name) {
+            forwarded.insert(name.clone(), value.clone());
+        }
+    }
+    forwarded
+}
+
+/// A node that is not listening is a 502 with the gateway as origin — the
+/// UI must be able to tell "your node is gone" from "the registry says no".
+fn node_unreachable_response(detail: &str) -> Response {
+    (
+        StatusCode::BAD_GATEWAY,
+        [(
+            HeaderName::from_static("x-error-origin"),
+            HeaderValue::from_static("gateway"),
+        )],
+        Json(serde_json::json!({
+            "error": "failed to connect to the node LSP registry API",
+            "code": "node_unreachable",
+            "detail": detail,
+        })),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -375,72 +370,39 @@ mod tests {
     /// The path is the Node's own contract (`/lsp/...`, no `/api` prefix —
     /// §5.5), so the tail must be forwarded verbatim, query and body
     /// included.
-    #[tokio::test]
-    async fn forwards_the_tail_and_query_to_the_node_route() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let node = tokio::spawn(async move {
-            let app = axum::Router::new().route(
-                "/lsp/servers/{name}/install",
-                axum::routing::post(
-                    |axum::extract::Path(name): axum::extract::Path<String>,
-                     headers: HeaderMap,
-                     RawQuery(q): RawQuery,
-                     body: axum::body::Bytes| async move {
-                        format!(
-                            "{}|{}|{}|{}",
-                            name,
-                            headers
-                                .get("X-ACowork-Node-Token")
-                                .and_then(|v| v.to_str().ok())
-                                .unwrap_or("<missing>"),
-                            q.unwrap_or_default(),
-                            String::from_utf8_lossy(&body)
-                        )
-                    },
-                ),
-            );
-            axum::serve(listener, app).await.unwrap();
-        });
+    #[test]
+    fn forwards_the_tail_and_query_to_the_node_route() {
+        assert_eq!(
+            lsp_path("servers/rust/install", Some("dry=true")),
+            "/lsp/servers/rust/install?dry=true"
+        );
+        // No query → no dangling `?`.
+        assert_eq!(lsp_path("servers", None), "/lsp/servers");
+        assert_eq!(lsp_path("servers", Some("")), "/lsp/servers");
+    }
 
-        let resp = forward_to_node(
-            &format!("http://127.0.0.1:{port}"),
-            "node-1",
-            "tok",
-            "servers/rust/install".to_string(),
-            Method::POST,
-            HeaderMap::new(),
-            Some("dry=true".to_string()),
-            axum::body::Bytes::from_static(br#"{"yes":true}"#),
-        )
-        .await;
-
-        let status = resp.status();
-        let text = axum::body::to_bytes(resp.into_body(), 1 << 20)
-            .await
-            .unwrap();
-        let text = String::from_utf8_lossy(&text).to_string();
-        assert_eq!(status, StatusCode::OK, "body: {text}");
-        assert_eq!(text, r#"rust|tok|dry=true|{"yes":true}"#);
-        node.abort();
+    /// Hop-by-hop headers belong to the Gateway↔Desktop hop and must not
+    /// travel to the Node.
+    #[test]
+    fn hop_by_hop_headers_are_not_forwarded() {
+        let mut headers = HeaderMap::new();
+        headers.insert("connection", HeaderValue::from_static("keep-alive"));
+        headers.insert("x-acowork-node-token", HeaderValue::from_static("tok"));
+        let forwarded = forwardable_headers(&headers);
+        assert!(!forwarded.contains_key("connection"));
+        assert_eq!(
+            forwarded
+                .get("x-acowork-node-token")
+                .and_then(|v| v.to_str().ok()),
+            Some("tok")
+        );
     }
 
     /// A node that is not listening is a 502 with the gateway as origin — the
     /// UI must be able to tell "your node is gone" from "the registry says no".
-    #[tokio::test]
-    async fn an_unreachable_node_is_a_bad_gateway() {
-        // Port 1: nothing accepts there.
-        let resp = forward_to_node(
-            "http://127.0.0.1:1",
-            "node-1",
-            "tok",
-            "servers".to_string(),
-            Method::GET,
-            HeaderMap::new(),
-            None,
-            axum::body::Bytes::new(),
-        )
-        .await;
+    #[test]
+    fn an_unreachable_node_is_a_bad_gateway() {
+        let resp = node_unreachable_response("connection refused");
         assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(
             resp.headers()
