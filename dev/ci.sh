@@ -1164,17 +1164,23 @@ run_ort_api_redline() {
 # The allowlist is a CONSTANT, not a heuristic: a fourth entry requires
 # amending §4.4 of the plan first. `testing` is here because its deliverable is
 # test files; `debugging`/`refactoring` because their fix is the source change.
-# ADR-135 moved those three skills into the subagent definitions that own them
-# (`subagents/<host>/skills/<skill>/`), so the pairs carry the host segment.
+# The same three skills ship twice while ADR-135 ships beside the old bot:
+# `senior-engineer-bot` keeps them flat, `multi-agent-se-bot` owns them inside the
+# subagent definitions (`subagents/<host>/skills/<skill>/`), so those pairs
+# carry the host segment.
 AGENT_SKILL_FILE_WRITE_ALLOWLIST="
-senior-engineer-bot/subagents/debugger/skills/debugging
-senior-engineer-bot/subagents/worker/skills/refactoring
-senior-engineer-bot/subagents/worker/skills/testing
+senior-engineer-bot/skills/debugging
+senior-engineer-bot/skills/refactoring
+senior-engineer-bot/skills/testing
+multi-agent-se-bot/subagents/debugger/skills/debugging
+multi-agent-se-bot/subagents/worker/skills/refactoring
+multi-agent-se-bot/subagents/worker/skills/testing
 "
 # The packages §4.1 of the plan converts. `github.ponytail`, `document-manager`
 # and the older `agnes-*` / `project-manager` packages are out of scope: their
 # prompts are third-party or shipped earlier, so this rule does not judge them.
 AGENT_SKILL_PACKAGES="
+multi-agent-se-bot
 product-manager-bot
 quality-assurance-bot
 senior-engineer-bot

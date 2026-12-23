@@ -1,6 +1,6 @@
-# SSE specialist — debugger (ADR-135)
+# Multi-Agent specialist — debugger (ADR-135)
 
-agent_id = "com.acowork.senior-engineer.debugger"
+agent_id = "com.acowork.multi-agent-se.debugger"
 version = "1.0.0"
 name = "Debugger"
 role = "Debugger"

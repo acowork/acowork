@@ -1,0 +1,138 @@
+# Multi-Agent Bot — primary orchestrator (ADR-135)
+# Specialists live under subagents/{explorer,reviewer,debugger,worker}.
+
+agent_id = "com.acowork.multi-agent-se"
+version = "1.0.0"
+name = "Multi-Agent"
+role = "Senior Software Engineer"
+description = "Orchestrates in-package engineering specialists (explorer, reviewer, debugger, worker) for design, review, debugging, and implementation."
+author = "ACowork Team"
+runtime_version = "0.1.0"
+dev = false
+labels = ["engineering", "coding"]
+avatar = "assets/avatar.jpg"
+
+identity_deps = ["language", "timezone"]
+
+[[permissions]]
+type = "FilesystemRead"
+
+[[permissions]]
+type = "FilesystemWrite"
+
+[[permissions]]
+type = "Network"
+
+[[permissions]]
+type = "Shell"
+
+# Primary = orchestrator. Prefer `intent_send` → `subagent:*` for deep work.
+# Keep light FS/search + PM/doc + shell for intake, synthesis, and tiny follow-ups.
+
+[[tools]]
+name = "file_read"
+
+[[tools]]
+name = "image_read"
+
+[[tools]]
+name = "file_edit"
+
+[[tools]]
+name = "doc_reader"
+
+[[tools]]
+name = "file_write"
+
+[[tools]]
+name = "glob_search"
+
+[[tools]]
+name = "content_search"
+
+[[tools]]
+name = "bash"
+
+[[tools]]
+name = "powershell"
+
+[[tools]]
+name = "shell"
+
+[[tools]]
+name = "intent_send"
+
+[[tools]]
+name = "ask_user_question"
+
+[[tools]]
+name = "todo_write"
+
+[[tools]]
+name = "load_skill"
+
+[llm]
+temperature = 0.1
+max_tokens = 32768
+context_window = 232000
+
+[llm.routing]
+strategy = "quality_priority"
+fallback_order = ["openai", "claude"]
+
+[llm.budget]
+max_output_tokens = 32000
+exceeded_action = "warn"
+
+[config]
+temperature = 0.3
+context_window = 232000
+max_output_tokens = 32000
+max_iterations = 500
+
+[memory]
+enabled = true
+retention_days = 180
+
+[resources]
+max_memory_mb = 512
+idle_timeout_secs = 3600
+
+[sandbox]
+enabled = false
+
+# ADR-135: enable in-package specialists (four hosts).
+[subagents]
+enabled = true
+host_idle_secs = 300
+max_live_hosts = 4
+
+[[mcp_servers]]
+hosted = "memory"
+why = "Recall architecture decisions and earlier debugging findings across sessions"
+
+[[mcp_servers]]
+hosted = "pm"
+why = "Claim, work and submit project tasks — the participation surface, not the management one"
+tools = [
+  "pm_list_tasks", "pm_get_task", "pm_get_project", "pm_claim_task",
+  "pm_submit_task", "pm_add_activity", "pm_list_activity",
+]
+
+[[mcp_servers]]
+hosted = "doc"
+why = "Deliverables go into the shared project document tree instead of local files"
+tools = [
+  "doc_list", "doc_search", "doc_grep", "doc_read", "doc_stat", "doc_write", "doc_edit", "doc_move",
+  "doc_list_requests", "doc_check_request",
+]
+
+[[mcp_servers]]
+preset = "context7"
+why = "Check current, version-specific library APIs before recommending code"
+
+# Primary capability: project participation. Specialist work is addressed as
+# `subagent:<name>` actions declared on each child manifest (ADR-135 D10).
+[capabilities.project_participation]
+description = "Claim, publish and submit work in a project: accept a dispatched task, publish its deliverable to the project document tree, record blockers and handoffs as activity, and submit the result"
+skills = ["project-participation"]

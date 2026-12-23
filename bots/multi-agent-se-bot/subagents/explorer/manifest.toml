@@ -1,6 +1,6 @@
-# SSE specialist — explorer / researcher (read-heavy, ADR-135)
+# Multi-Agent specialist — explorer / researcher (read-heavy, ADR-135)
 
-agent_id = "com.acowork.senior-engineer.explorer"
+agent_id = "com.acowork.multi-agent-se.explorer"
 version = "1.0.0"
 name = "Explorer"
 role = "Codebase Explorer"

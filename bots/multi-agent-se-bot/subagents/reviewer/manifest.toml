@@ -1,6 +1,6 @@
-# SSE specialist — reviewer (read-heavy, ADR-135)
+# Multi-Agent specialist — reviewer (read-heavy, ADR-135)
 
-agent_id = "com.acowork.senior-engineer.reviewer"
+agent_id = "com.acowork.multi-agent-se.reviewer"
 version = "1.0.0"
 name = "Reviewer"
 role = "Code Reviewer"

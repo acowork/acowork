@@ -1,6 +1,6 @@
-# SSE specialist — worker / implementer (ADR-135)
+# Multi-Agent specialist — worker / implementer (ADR-135)
 
-agent_id = "com.acowork.senior-engineer.worker"
+agent_id = "com.acowork.multi-agent-se.worker"
 version = "1.0.0"
 name = "Worker"
 role = "Implementation Engineer"

@@ -39,9 +39,9 @@ const COMPARED_DIRS: &[&str] = &["prompts", "skills"];
 
 /// How many agents ship a package today. Pinned on purpose: "not every source
 /// agent ships one" must not degenerate into "this test compared nothing".
-/// Adding a ninth shipping agent is a one-line edit here — the point is that
+/// Adding a tenth shipping agent is a one-line edit here — the point is that
 /// silently losing a package cannot pass.
-const EXPECTED_SHIPPED_PACKAGES: usize = 9;
+const EXPECTED_SHIPPED_PACKAGES: usize = 10;
 
 /// `agent_id` from a manifest, read the same way the build script reads it.
 fn agent_id(manifest: &str) -> Option<String> {
