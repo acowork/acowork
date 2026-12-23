@@ -25,7 +25,7 @@ import { cn } from "../../lib/utils";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { ChatPanel } from "./ChatPanel";
 import { SessionTabBar } from "./SessionTabBar";
-import { SubagentCapsuleBar } from "./SubagentCapsuleBar";
+import { DelegationCapsuleBar } from "./DelegationCapsuleBar";
 import { AgentChatView } from "./AgentChatView";
 import { ChatHistoryDialog } from "./ChatHistoryDialog";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -113,7 +113,7 @@ export function AgentPage({
       />
       {/* ADR-135 D12 U5/U6: secondary capsules under the unified strip.
           ChatPanel skips its own bar when `embedded` (this page owns SessionTabBar). */}
-      {st.mode === "exec" && <SubagentCapsuleBar agentId={selectedAgentId} />}
+      {st.mode === "exec" && <DelegationCapsuleBar agentId={selectedAgentId} />}
       {st.mode === "chat" ? (
         // key on the SESSION, not just a prop (the VirtualMessageList
         // convention in ChatPanel): this surface owns the FollowController

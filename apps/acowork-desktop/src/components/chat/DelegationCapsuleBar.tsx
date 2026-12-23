@@ -61,7 +61,7 @@ function inFlightSubagentName(
  */
 const NO_MESSAGES: ChatMessage[] = [];
 
-export function SubagentCapsuleBar({ agentId }: Props) {
+export function DelegationCapsuleBar({ agentId }: Props) {
   const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const messages = useChatStore((s) => {

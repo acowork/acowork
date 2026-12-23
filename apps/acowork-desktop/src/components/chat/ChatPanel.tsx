@@ -113,11 +113,11 @@ import { AskQuestionCard } from "./AskQuestionCard";
 import { DebugPausedBanner } from "./DebugPausedBanner";
 import { RetryWaitBanner } from "./RetryWaitBanner";
 import { SessionTabBar } from "./SessionTabBar";
-import { SubagentCapsuleBar } from "./SubagentCapsuleBar";
+import { DelegationCapsuleBar } from "./DelegationCapsuleBar";
 import {
-  SubagentReadonlyView,
+  ChildSessionView,
   useSubagentReadonlyActive,
-} from "./SubagentReadonlyView";
+} from "./ChildSessionView";
 import { approvalMatchesSession } from "./ExploreBlock";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { DocumentChip } from "./DocumentChip";
@@ -2336,7 +2336,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             renders the unified strip (pinned chat tab + exec tabs) above. */}
         {selectedAgentId && !embedded && <SessionTabBar agentId={selectedAgentId} />}
         {/* ADR-135 D12 U5/U6: secondary capsules (not in openSessionIds). */}
-        {selectedAgentId && !embedded && <SubagentCapsuleBar agentId={selectedAgentId} />}
+        {selectedAgentId && !embedded && <DelegationCapsuleBar agentId={selectedAgentId} />}
         {/* Messages area with drawer overlay */}
         <div
           className="relative flex flex-1 flex-col overflow-hidden"
@@ -2376,7 +2376,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               it never blocks selection or wheel scrolling. */}
           {selectedAgentId && subagentReadonly && (
             <div className="absolute inset-0 z-20">
-              <SubagentReadonlyView agentId={selectedAgentId} />
+              <ChildSessionView agentId={selectedAgentId} />
             </div>
           )}
           {/* ADR-135 D12 U4: keep projected cards above the capsule overlay

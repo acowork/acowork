@@ -1,27 +1,22 @@
 /**
- * ADR-135 D12 U1: parent-transcript entry for one in-process `subagent:` turn.
+ * ADR-135 D12 U1 / D25: the execute surface's adapter onto `DelegationBubble`.
  *
- * Layout mirrors async shell-job cards: a title/status row, then a bordered
- * card body. Rendered **outside** the Explore fold so the specialist is not
- * buried inside "Explored (N steps)".
+ * A worker delegation is today only visible as an `intent_send(subagent:…)`
+ * tool call in the parent's explore group — this file parses that pair into
+ * the shared bubble props. The drawing itself is `DelegationBubble`; the chat
+ * face will map its own delegation rows onto the same component.
  */
 import { useEffect } from "react";
-import { Bot } from "lucide-react";
-import { cn } from "../../lib/utils";
-import { CHAT_INDENT_CSS } from "./blockLayout";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
 import { getProcessingPhase } from "../../lib/types";
-import { useTranslation } from "../../i18n/useTranslation";
+import { DelegationBubble } from "./DelegationBubble";
 import {
   parseInProcessSubagentResult,
   parseSubagentTargetFromCall,
   useSubagentCapsuleStore,
   type SubagentLiveStatus,
 } from "../../stores/subagentCapsuleStore";
-
-const TITLE_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.9)";
-const BODY_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.85)";
 
 export interface SubagentJobCardProps {
   callContent: string;
@@ -38,7 +33,6 @@ export function SubagentJobCard({
   isError,
   isSuccess,
 }: SubagentJobCardProps) {
-  const { t } = useTranslation();
   const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
   const parentSessionId = useChatStore((s) =>
     selectedAgentId ? s.agentStates[selectedAgentId]?.activeSessionId ?? null : null,
@@ -72,87 +66,30 @@ export function SubagentJobCard({
         : "running";
   } else if (isSuccess) status = "idle";
 
-  const needsAttention = status === "waiting_approval";
-  const summary = parsed?.reply.trim().slice(0, 240) ?? "";
-  const canOpen = !!parsed?.sessionId;
+  const summary = parsed?.reply.trim() ?? "";
 
   useEffect(() => {
     patchCapsule(selectedAgentId, parentSessionId, name, { liveStatus: status });
   }, [selectedAgentId, parentSessionId, name, status, patchCapsule]);
 
-  const bodyText = isPending
-    ? needsAttention
-      ? t("subagent.bodyWaitingApproval")
-      : t("subagent.bodyRunning")
-    : summary || (isError ? t("subagent.bodyFailed") : t("subagent.bodyOpenTranscript"));
-
   return (
-    <div
-      className="mb-1.5 mt-1"
-      style={{ marginLeft: CHAT_INDENT_CSS }}
-      data-testid="subagent-job-card"
-      data-status={status}
-      data-attention={needsAttention ? "true" : "false"}
-    >
-      {/* Title / status row — same voice as Pending Jobs / shell completion. */}
-      <div
-        className="flex items-center gap-1.5 text-text-tertiary"
-        style={{ fontSize: TITLE_FONT_SIZE }}
-      >
-        <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="truncate font-medium text-text-secondary">
-          subagent:{name}
-        </span>
-        <span
-          className={cn(
-            "shrink-0 rounded px-1 py-px text-10",
-            needsAttention
-              ? "bg-danger/15 text-danger"
-              : status === "running"
-                ? "bg-warning/15 text-warning"
-                : status === "failed"
-                  ? "bg-danger/10 text-danger"
-                  : "bg-surface-muted text-fg-quiet",
-          )}
-        >
-          {t(`subagent.status${status.charAt(0).toUpperCase()}${status.slice(1)}`)}
-        </span>
-        {needsAttention ? (
-          <span
-            className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger-solid"
-            data-testid="subagent-bubble-attention-dot"
-            aria-label={t("subagent.needsApproval")}
-          />
-        ) : null}
-      </div>
-
-      {/* Card body */}
-      <button
-        type="button"
-        disabled={!canOpen}
-        className={cn(
-          "mt-1.5 flex w-fit max-w-md flex-col rounded-md border px-3 py-2 text-left transition-colors",
-          needsAttention
-            ? "border-danger/50 bg-danger/5 ring-1 ring-danger/30"
-            : "border-border-outer bg-surface-subtle hover:bg-[var(--color-accent)]/10 dark:bg-zinc-800/30 dark:hover:bg-[var(--color-accent)]/10",
-          !canOpen && "cursor-default opacity-90",
-        )}
-        style={{ fontSize: BODY_FONT_SIZE }}
-        data-testid="subagent-light-bubble"
-        onClick={() => {
-          if (!parsed) return;
-          openCapsule(selectedAgentId, {
-            name: parsed.name,
-            childSessionId: parsed.sessionId,
-            summary: parsed.reply.trim(),
-            parentSessionId,
-            liveStatus: status,
-          });
-        }}
-      >
-        <span className="line-clamp-3 text-text-secondary">{bodyText}</span>
-      </button>
-    </div>
+    <DelegationBubble
+      callee={`subagent:${name}`}
+      state={status}
+      summary={summary}
+      onOpen={
+        parsed?.sessionId
+          ? () =>
+              openCapsule(selectedAgentId, {
+                name: parsed.name,
+                childSessionId: parsed.sessionId,
+                summary: parsed.reply.trim(),
+                parentSessionId,
+                liveStatus: status,
+              })
+          : undefined
+      }
+    />
   );
 }
 

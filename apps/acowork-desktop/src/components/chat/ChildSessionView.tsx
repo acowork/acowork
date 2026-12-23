@@ -1,9 +1,14 @@
 /**
- * ADR-135 D12 U3: read-only child transcript.
+ * ADR-135 D12 U3 / D25 N3: the one read-only child transcript view.
  *
- * Reuses the same ConversationEntry → ChatMessage → foldMessages →
- * MessageBubble / ExploreBlock pipeline as the parent exec session.
- * No composer, no approval write path (U3/U4).
+ * Both delegation edges open the same component: a parent transcript's bubble
+ * names a child session and this draws it. Reuses the same ConversationEntry →
+ * ChatMessage → foldMessages → MessageBubble / ExploreBlock pipeline as the
+ * parent exec session. No composer, no approval write path (U3/U4).
+ *
+ * Two ways to name the child: the capsule strip's active capsule (the execute
+ * surface, store-driven) or an explicit `target` (a caller that already holds
+ * the child session id, e.g. a chat-side delegation bubble).
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -29,6 +34,8 @@ import { shouldShowAgentAvatar } from "./avatarAnchor";
 
 type Props = {
   agentId: string;
+  /** Explicit child session — overrides the capsule strip's active capsule. */
+  target?: { name: string; sessionId: string };
 };
 
 function entriesToMessages(
@@ -129,7 +136,7 @@ function ReadonlyBlock({
   );
 }
 
-export function SubagentReadonlyView({ agentId }: Props) {
+export function ChildSessionView({ agentId, target }: Props) {
   const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
@@ -140,6 +147,14 @@ export function SubagentReadonlyView({ agentId }: Props) {
   const agentName = useAgentStore((s) => s.agents[agentId]?.meta?.name) ?? "subagent";
 
   const capsule: SubagentCapsule | null = (() => {
+    if (target) {
+      return {
+        name: target.name,
+        childSessionId: target.sessionId,
+        summary: "",
+        parentSessionId: parentSessionId ?? "",
+      };
+    }
     if (!parentSessionId || !activeKey) return null;
     const name = activeKey.slice(parentSessionId.length + 2);
     return (byParent[parentSessionId] ?? []).find((c) => c.name === name) ?? null;
