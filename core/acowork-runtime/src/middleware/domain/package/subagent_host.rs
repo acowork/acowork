@@ -648,12 +648,12 @@ impl SubagentHostManager {
         let code_names: Vec<String> = acowork_core::tools::BUILTIN_TOOLS
             .iter()
             .map(|t| t.name.to_string())
-            .filter(|n| !is_child_forbidden_tool(n))
+            .filter(|n| !is_role_forbidden_tool(entry.agent_role, n))
             .collect();
         let manifest_names: Vec<String> = manifest
             .builtin_tool_names()
             .into_iter()
-            .filter(|n| !is_child_forbidden_tool(n))
+            .filter(|n| !is_role_forbidden_tool(entry.agent_role, n))
             .collect();
 
         seed_child_workspace_configs(
@@ -1277,7 +1277,7 @@ impl SubagentHostManager {
             Arc::clone(&shell_jobs),
         ) {
             // D6 / D15: no intent plane, no memory / rag-memory tools on children.
-            if is_child_forbidden_tool(&tool.name()) {
+            if is_role_forbidden_tool(entry.agent_role, &tool.name()) {
                 continue;
             }
             registry.register(tool);
@@ -1287,7 +1287,7 @@ impl SubagentHostManager {
         let manifest_names: Vec<String> = manifest
             .builtin_tool_names()
             .into_iter()
-            .filter(|n| !is_child_forbidden_tool(n))
+            .filter(|n| !is_role_forbidden_tool(entry.agent_role, n))
             .collect();
 
         // D15: seed/merge child workspace config (tools / mcp / agent_config).
@@ -1405,6 +1405,20 @@ impl SubagentHostManager {
         tracing::info!(subagent = %name, "ADR-135: subagent host constructed");
         Ok(())
     }
+}
+
+/// The forbidden builtin face for a host of this role (ADR-135 D6 / D15 / D19).
+///
+/// One call site, one rule: only the chat host gets the D19 write/exec face, so
+/// a worker stays exactly as it was. `intent_send` still falls under the worker
+/// rule for every role — chat's whitelist (D20 R4: only this bot's execute) is
+/// not built yet, and handing chat an unfiltered `intent_send` would be worse
+/// than not handing it one at all.
+fn is_role_forbidden_tool(role: AgentRole, name: &str) -> bool {
+    if role == AgentRole::Chat {
+        return is_chat_forbidden_builtin_tool(name) || is_child_forbidden_tool(name);
+    }
+    is_child_forbidden_tool(name)
 }
 
 /// Tools forbidden on child hosts (ADR-135 D6 + D15).
@@ -1995,6 +2009,19 @@ mod tests {
                 "{stays} must stay available to role=chat"
             );
         }
+    }
+
+    #[test]
+    fn d19_role_face_selects_the_right_forbidden_list() {
+        // The write/exec class is chat-only forbidden: a worker keeps it.
+        assert!(is_role_forbidden_tool(AgentRole::Chat, "file_write"));
+        assert!(!is_role_forbidden_tool(AgentRole::Worker, "file_write"));
+        // The worker's own exclusions still apply to chat — until D20's R4
+        // whitelist exists, `intent_send` stays shut for everyone.
+        assert!(is_role_forbidden_tool(AgentRole::Chat, "intent_send"));
+        assert!(is_role_forbidden_tool(AgentRole::Worker, "intent_send"));
+        assert!(!is_role_forbidden_tool(AgentRole::Chat, "chat_history_read"));
+        assert!(!is_role_forbidden_tool(AgentRole::Worker, "chat_history_read"));
     }
 
     fn write_child_pkg(root: &Path, name: &str) {
