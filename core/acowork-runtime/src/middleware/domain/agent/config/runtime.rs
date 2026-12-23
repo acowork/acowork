@@ -195,6 +195,23 @@ pub struct AgentConfig {
     /// Chat Router tuning knobs. `None` = design defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_router: Option<ChatRouterConfig>,
+
+    /// ADR-135 D17–D24 chat / execute normalization gate.
+    ///
+    /// `None` / `false` = today's behaviour (chat router, execution blocks).
+    /// Only when `true` does a chat turn become an ordinary session turn on
+    /// the package's `subagents/chat/` agent. Default is **off** so a running
+    /// agent is byte-identical until the switch is flipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_agent: Option<ChatAgentConfig>,
+}
+
+/// ADR-135 §9 chat agent gate (`agent_config.json` → `chat_agent`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct ChatAgentConfig {
+    /// Master switch. `None` = **disabled** (the ADR-135 rollout default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 /// Chat Router configuration (ADR-099 / design 29).
@@ -353,6 +370,12 @@ impl AgentConfig {
     /// Effective Chat Router config: the stored block or the design defaults.
     pub fn chat_router_config(&self) -> ChatRouterConfig {
         self.chat_router.clone().unwrap_or_default()
+    }
+
+    /// ADR-135: whether a chat turn is handled by the chat agent (a normal
+    /// session) instead of the chat router. Off unless explicitly turned on.
+    pub fn chat_agent_enabled(&self) -> bool {
+        self.chat_agent.and_then(|c| c.enabled).unwrap_or(false)
     }
 }
 

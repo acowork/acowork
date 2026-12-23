@@ -36,7 +36,7 @@ pub use provider::{
     load_agent_provider_config, save_agent_provider_config, save_agent_provider_config_from_available,
 };
 pub use runtime::{
-    AgentConfig, AgentSessionDefaults, ChatRouterConfig, load_agent_config, save_agent_config,
+    AgentConfig, AgentSessionDefaults, ChatAgentConfig, ChatRouterConfig, load_agent_config, save_agent_config,
     seed_agent_config_from_manifest, update_agent_config,
 };
 pub use tools::{
@@ -195,6 +195,19 @@ mod tests {
             ..Default::default()
         };
         assert!(!cfg.chat_router_config().is_enabled());
+    }
+
+    #[test]
+    fn chat_agent_is_off_unless_switched_on() {
+        // The whole ADR-135 §9 change rides on this gate: absent = off.
+        assert!(!AgentConfig::default().chat_agent_enabled());
+        let cfg = AgentConfig {
+            chat_agent: Some(ChatAgentConfig {
+                enabled: Some(true),
+            }),
+            ..Default::default()
+        };
+        assert!(cfg.chat_agent_enabled());
     }
 
     // ── AgentMcpConfig struct ────────────────────────────────────────
