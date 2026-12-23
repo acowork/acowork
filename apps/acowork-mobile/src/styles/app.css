@@ -1107,6 +1107,21 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  /* Anchors the dot: an absolutely-positioned child would otherwise climb to
+   * the nearest positioned ancestor and land nowhere near the icon. */
+  position: relative;
+}
+/* The settings tab's "an upgrade is waiting" dot — same red as the attention
+ * dot on a list row, sized to the 26px tab glyph it sits on. */
+.tabbar-dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-destructive);
+  pointer-events: none;
 }
 .tabbar-svg {
   width: var(--tabbar-icon);

@@ -16,6 +16,7 @@ import { useEffect } from 'react'
 import { useNavStore, TABS } from './stores/navStore'
 import { useT, useLanguage } from './i18n/useT'
 import { useAuthStore } from './stores/authStore'
+import { useUpdatesStore } from './stores/updatesStore'
 import { ScreenHost } from './components/ScreenHost'
 import { BootingScreen, ConnectScreen, DisconnectedScreen, LoginScreen, RestrictedScreen } from './screens/boot/Screens'
 import type { ComponentType } from 'react'
@@ -102,6 +103,13 @@ function Shell() {
   const stack = useNavStore((s) => s.stacks[s.activeTab])
   const depth = (stack?.length ?? 1) - 1
 
+  // One check per launch. The settings tab's red dot has to be true *before*
+  // the user opens settings — that is the whole point of a dot — and the
+  // store's reuse gate keeps a tab switch from turning into a GitHub request.
+  useEffect(() => {
+    void useUpdatesStore.getState().refresh()
+  }, [])
+
   return (
     <div className="app">
       <OfflineBanner />
@@ -145,6 +153,10 @@ function TabBar() {
   const t = useT()
   const activeTab = useNavStore((s) => s.activeTab)
   const switchTab = useNavStore((s) => s.switchTab)
+  // The one dot the shell draws on a tab: a published APK this build is behind
+  // (Desktop's settings gear carries the same signal). Comes from the shared
+  // store, so it cannot disagree with the 关于 row.
+  const hasUpdate = useUpdatesStore((s) => s.update !== null)
   return (
     <nav className="tabbar" role="tablist" aria-label={t('tab.navAria')}>
       {TABS.map((tab) => (
@@ -160,7 +172,19 @@ function TabBar() {
             const set = TAB_ICONS[tab.key]
             if (!set) return <span className="tabbar-icon" aria-hidden />
             const Icon = tab.key === activeTab ? set.filled : set.outline
-            return <Icon className="tabbar-svg" />
+            return (
+              <span className="tabbar-icon">
+                <Icon className="tabbar-svg" />
+                {tab.key === 'settings' && hasUpdate ? (
+                  <span
+                    className="tabbar-dot"
+                    role="img"
+                    aria-label={t('settings.updateAvailable')}
+                    title={t('settings.updateAvailable')}
+                  />
+                ) : null}
+              </span>
+            )
           })()}
           <span className="tabbar-label">{t(tab.labelKey)}</span>
         </button>
