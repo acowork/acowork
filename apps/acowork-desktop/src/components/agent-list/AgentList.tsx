@@ -399,10 +399,14 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   //      the user happens to click the agent.
   //
   // We key the effect on the *set* of agents that still need a fetch
-  // (running && sessionTitle === undefined), so unrelated store
-  // churn (sessions list updates, profile edits, MQTT online flips) does
-  // not re-fire the requests.
-  // Bug B v3 fix: only gate on `running` (the user-driven start
+  // (alive && sessionTitle === undefined) — as a STRING, not as the array
+  // the memo builds. `useMemo(..., [agentsMap])` hands back a fresh array on
+  // every write to the agents map (a node re-asserts every agent's status on
+  // its presence heartbeat, and the fetch below writes back into the same
+  // map), so an array dependency re-fires the effect on every one of those
+  // writes: a request storm that feeds itself. The joined key only changes
+  // when the SET changes.
+  // Bug B v3 fix: only gate on `alive` (the user-driven start
   // transition), not on `ready`. `ready` is pushed via MQTT retained
   // and arrives asynchronously to Runtime HTTP readiness. Previously,
   // if the sidebar list re-rendered with `ready=false`, we never
@@ -410,7 +414,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // latched false. The fetcher `fetchLatestSession` now owns the 503
   // retry loop via `with503Retry`, so a transient 503 during the boot
   // window recovers transparently.
-  const agentsNeedingTitle = useMemo(() => {
+  const needsTitleKey = useMemo(() => {
     const ids: string[] = [];
     for (const [id, storage] of Object.entries(agentsMap)) {
       if (
@@ -420,15 +424,15 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
         ids.push(id);
       }
     }
-    return ids;
+    return ids.join("|");
   }, [agentsMap]);
 
   useEffect(() => {
-    if (agentsNeedingTitle.length === 0) return;
-    for (const id of agentsNeedingTitle) {
+    if (!needsTitleKey) return;
+    for (const id of needsTitleKey.split("|")) {
       void fetchLatestSession(id);
     }
-  }, [agentsNeedingTitle, fetchLatestSession]);
+  }, [needsTitleKey, fetchLatestSession]);
 
   // ADR-087: "Create local Node" — spawns the bundled acowork-node on this
   // machine, bound to the signed-in account. The enrollment token is minted

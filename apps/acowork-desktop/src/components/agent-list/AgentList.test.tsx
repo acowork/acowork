@@ -476,3 +476,38 @@ describe("AgentList chat strip membership", () => {
     expect(screen.getByText("agentList.contextUninstall")).toBeTruthy();
   });
 });
+
+describe("AgentList latest-session title fetch", () => {
+  // Regression: the sidebar fetched `/latest-session` for every alive agent
+  // whose title it did not know yet, keyed on the ARRAY the memo rebuilt from
+  // `agentsMap`. Any write to the agents map (a node presence heartbeat
+  // re-asserts every agent's status every 5 s, and the fetch itself writes
+  // back into the map) produced a fresh array and re-fired the effect: 551
+  // requests a minute, 10 rounds a second, until something else stopped it.
+  it("asks once per agent and does not re-ask on unrelated agent-map writes", async () => {
+    useSettingsStore.setState({ gatewayMode: "local" });
+    const fetchLatestSession = vi
+      .fn()
+      .mockResolvedValue({ status: "ok", session_id: "s1", title: "t" });
+    const meta = { ...agent("Alice", "Workstation"), alive: true } as unknown as AgentInfo;
+    useAgentStore.setState({
+      nodes: [node("Workstation")],
+      agents: { Alice: { ...storage(meta), sessionTitle: undefined } },
+      fetchLatestSession,
+    });
+
+    render(<AgentList />);
+    await act(async () => {});
+    expect(fetchLatestSession).toHaveBeenCalledTimes(1);
+
+    // Every one of these changes the agents-map identity (a heartbeat tick, a
+    // profile patch) without changing the set of agents needing a title.
+    for (let i = 0; i < 5; i++) {
+      act(() => {
+        useAgentStore.setState((s) => ({ agents: { ...s.agents } }));
+      });
+    }
+    await act(async () => {});
+    expect(fetchLatestSession).toHaveBeenCalledTimes(1);
+  });
+});

@@ -112,6 +112,10 @@ describe("ADR-087 access-denied handling", () => {
     await useAgentStore.getState().fetchLatestSession(AGENT_ID);
 
     expect(useAgentStore.getState().agents[INSTANCE_ID].accessDenied).toBe(true);
+    // The refusal is terminal for the sidebar's title fetch: `undefined` means
+    // "not fetched yet" and would keep the agent in the sidebar's refetch set
+    // for the rest of the session (the request-storm loop).
+    expect(useAgentStore.getState().agents[INSTANCE_ID].sessionTitle).toBe(null);
   });
 
   it("treats a bare `not found` 404 as a visibility refusal, not 'no session'", async () => {
@@ -138,6 +142,9 @@ describe("ADR-087 access-denied handling", () => {
 
     expect(res.status).toBe("no_session");
     expect(useAgentStore.getState().agents[INSTANCE_ID].accessDenied).toBeUndefined();
+    // "No session yet" is an ANSWER, not a pending state: latching it stops
+    // the sidebar's title effect from asking again on every store write.
+    expect(useAgentStore.getState().agents[INSTANCE_ID].sessionTitle).toBe(null);
   });
 
   it("clears a stale denial once the Gateway accepts a call again", async () => {
@@ -153,5 +160,30 @@ describe("ADR-087 access-denied handling", () => {
 
     expect(useAgentStore.getState().agents[INSTANCE_ID].accessDenied).toBe(false);
     expect(useAgentStore.getState().agents[INSTANCE_ID].sessionTitle).toBe("hello");
+  });
+
+  it("shares one in-flight request between concurrent callers", async () => {
+    // The sidebar effect and `resolveActiveSession` both ask; a flapping
+    // presence link fires the effect repeatedly. Overlapping asks must not
+    // stack requests.
+    seedAgent();
+    const spy = stubFetch(200, JSON.stringify({ session_id: "s1", title: "hello", created_at: null }));
+
+    const [a, b, c] = await Promise.all([
+      useAgentStore.getState().fetchLatestSession(AGENT_ID),
+      useAgentStore.getState().fetchLatestSession(AGENT_ID),
+      useAgentStore.getState().fetchLatestSession(AGENT_ID),
+    ]);
+
+    expect([a, b, c].map((r) => r.status)).toEqual(["ok", "ok", "ok"]);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again once the previous request settled", async () => {
+    seedAgent();
+    const spy = stubFetch(200, JSON.stringify({ session_id: "s1", title: "hello", created_at: null }));
+    await useAgentStore.getState().fetchLatestSession(AGENT_ID);
+    await useAgentStore.getState().fetchLatestSession(AGENT_ID);
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 });

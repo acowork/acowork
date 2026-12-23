@@ -371,7 +371,13 @@ function storageKeyFor(state: AgentStoreState, agentId: string): string | null {
 function markAccessDenied(agentId: string) {
   useAgentStore.setState((state) => {
     const key = storageKeyFor(state, agentId);
-    return key ? patchAgent(state, key, { accessDenied: true }) : state;
+    // `sessionTitle: null` is part of the refusal, not cosmetic: `undefined`
+    // is the sidebar's "title not fetched yet" signal, so a refused agent
+    // would stay in `agentsNeedingTitle` for the rest of the session and the
+    // sidebar effect would re-ask for it on every store write.
+    return key
+      ? patchAgent(state, key, { accessDenied: true, sessionTitle: null })
+      : state;
   });
 }
 
@@ -730,6 +736,113 @@ interface AgentStoreState {
    *  Per-agent storage (agents map) is NOT touched. */
   reset: () => void;
 }
+
+/**
+ * The body of `fetchLatestSession` (store action wraps it in a single-flight
+ * map). Module level so the wrapper can key the in-flight promise without
+ * the store object referring to itself.
+ */
+const runFetchLatestSession = (agentId: string): Promise<LatestSessionResult> =>
+  (async () => {
+    try {
+      // Bug B v3 fix: this endpoint proxies through the Runtime and
+      // 503s during the window between Gateway discovering the agent
+      // and the Runtime HTTP port being registered in the reverse
+      // proxy. `with503Retry` honours the Gateway's Retry-After
+      // header so a transient 503 at session-switch time recovers
+      // transparently without the UI having to retry manually.
+      const resp = await with503Retry(
+        () => fetch(`${getGatewayUrl()}/api/agents/${agentId}/latest-session`),
+        { tag: `AgentStore.fetchLatestSession(${agentId})`, logger: log },
+      );
+      if (!resp.ok) {
+        // ADR-087: 403 means the Gateway refused this account outright
+        // (not on the manage list / not `use`-able). Terminal — mark the
+        // agent so the UI can say why instead of spinning forever.
+        if (resp.status === 403) {
+          markAccessDenied(agentId);
+          return { status: "unavailable" };
+        }
+        // ADR-085 D4: a 404 here normally means the Runtime is
+        // SESSIONS_READY and there is no readable session. It is ALSO
+        // what the ADR-087 D5 visibility filter returns for an agent the
+        // caller may not see, and the two are indistinguishable by
+        // status — so the body decides. The permission 404 is the
+        // middleware's bare `{"error":"not found"}`; a genuine
+        // no-session answer comes from the Runtime proxy.
+        if (resp.status === 404) {
+          const body = await resp.text().catch(() => "");
+          if (isVisibilityFiltered(body)) {
+            markAccessDenied(agentId);
+            return { status: "unavailable" };
+          }
+          // A genuine "no sessions" answer is TERMINAL for the sidebar's
+          // title fetch. Leaving `sessionTitle` at `undefined` (the "not
+          // fetched yet" signal) kept the agent in `agentsNeedingTitle`
+          // forever, so every store write re-fetched it — the self-feeding
+          // loop that produced the request storm. `null` is the sidebar's
+          // "fetched, nothing to show" state.
+          useAgentStore.setState((state) => {
+            const key = storageKeyFor(state, agentId);
+            return key ? patchAgent(state, key, { sessionTitle: null }) : { agents: state.agents };
+          });
+          return { status: "no_session" };
+        }
+        console.warn(
+          `[AgentStore] fetchLatestSession(${agentId}) HTTP ${resp.status} @${performance.now().toFixed(0)}ms`,
+        );
+        // Non-403/404 failures (502 Bad Gateway, exhausted 503, etc.) are
+        // terminal for this fetch. Latch `sessionTitle` to null so the
+        // AgentList skeleton effect stops re-firing forever — leaving it
+        // `undefined` would hammer the Gateway (and flood logs) while the
+        // Runtime endpoint stays unreachable (e.g. phone advertising
+        // 127.0.0.1). A later start/select path resets to undefined.
+        useAgentStore.setState((state) => {
+          const key = storageKeyFor(state, agentId);
+          return key ? patchAgent(state, key, { sessionTitle: null }) : { agents: state.agents };
+        });
+        return { status: "unavailable" };
+      }
+      const data = (await resp.json()) as {
+        session_id: string;
+        title: string | null;
+        created_at: string | null;
+      };
+      const title = data.title ?? null;
+      // Persist into the sidebar cache. Empty string matches the legacy
+      // `fetchLatestSessionTitle` semantics so UI consumers keep working
+      // (the AgentList treats `""` and `null` differently: `""` →
+      // untitled, `null` → idle animation). Only running agents reach
+      // this branch.
+      // A successful read proves the caller may reach this agent, so any
+      // `accessDenied` left from a revoked grant is stale — clear it or
+      // the row would keep showing "no access" next to a working title.
+      useAgentStore.setState((state) => {
+        const key = storageKeyFor(state, agentId);
+        return key
+          ? patchAgent(state, key, { sessionTitle: title ?? "", accessDenied: false })
+          : { agents: state.agents };
+      });
+      return { status: "ok", session_id: data.session_id, title };
+    } catch (e) {
+      log.error(`[AgentStore] fetchLatestSession(${agentId}) failed:`, e);
+      useAgentStore.setState((state) => {
+        const key = storageKeyFor(state, agentId);
+        return key ? patchAgent(state, key, { sessionTitle: null }) : { agents: state.agents };
+      });
+      return { status: "unavailable" };
+    }
+  })();
+
+/**
+ * In-flight latest-session fetches, one per agent instance.
+ *
+ * The sidebar effect asks for the title of every alive agent whose title it
+ * does not know yet, and `resolveActiveSession` asks again on agent switch.
+ * Without this map the two stack: every concurrent asker used to open its own
+ * request, and while one was in flight the next store write fired another.
+ */
+const latestSessionInflight = new Map<string, Promise<LatestSessionResult>>();
 
 // ══════════════════════════════════════════════════════════════════════════
 // Store implementation
@@ -1522,86 +1635,18 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
    *  The Runtime caches this during startup. Persists the returned title into
    *  `agents[agentId].sessionTitle` so the AgentList sidebar reflects it
    *  without a separate title-only fetch. Returns null if no sessions exist
-   *  or the agent is not connected. */
-  fetchLatestSession: async (agentId: string): Promise<LatestSessionResult> => {
-    try {
-      // Bug B v3 fix: this endpoint proxies through the Runtime and
-      // 503s during the window between Gateway discovering the agent
-      // and the Runtime HTTP port being registered in the reverse
-      // proxy. `with503Retry` honours the Gateway's Retry-After
-      // header so a transient 503 at session-switch time recovers
-      // transparently without the UI having to retry manually.
-      const resp = await with503Retry(
-        () => fetch(`${getGatewayUrl()}/api/agents/${agentId}/latest-session`),
-        { tag: `AgentStore.fetchLatestSession(${agentId})`, logger: log },
-      );
-      if (!resp.ok) {
-        // ADR-087: 403 means the Gateway refused this account outright
-        // (not on the manage list / not `use`-able). Terminal — mark the
-        // agent so the UI can say why instead of spinning forever.
-        if (resp.status === 403) {
-          markAccessDenied(agentId);
-          return { status: "unavailable" };
-        }
-        // ADR-085 D4: a 404 here normally means the Runtime is
-        // SESSIONS_READY and there is no readable session. It is ALSO
-        // what the ADR-087 D5 visibility filter returns for an agent the
-        // caller may not see, and the two are indistinguishable by
-        // status — so the body decides. The permission 404 is the
-        // middleware's bare `{"error":"not found"}`; a genuine
-        // no-session answer comes from the Runtime proxy.
-        if (resp.status === 404) {
-          const body = await resp.text().catch(() => "");
-          if (isVisibilityFiltered(body)) {
-            markAccessDenied(agentId);
-            return { status: "unavailable" };
-          }
-          return { status: "no_session" };
-        }
-        console.warn(
-          `[AgentStore] fetchLatestSession(${agentId}) HTTP ${resp.status} @${performance.now().toFixed(0)}ms`,
-        );
-        // Non-403/404 failures (502 Bad Gateway, exhausted 503, etc.) are
-        // terminal for this fetch. Latch `sessionTitle` to null so the
-        // AgentList skeleton effect stops re-firing forever — leaving it
-        // `undefined` would hammer the Gateway (and flood logs) while the
-        // Runtime endpoint stays unreachable (e.g. phone advertising
-        // 127.0.0.1). A later start/select path resets to undefined.
-        set((state) => {
-          const key = storageKeyFor(state, agentId);
-          return key ? patchAgent(state, key, { sessionTitle: null }) : { agents: state.agents };
-        });
-        return { status: "unavailable" };
-      }
-      const data = (await resp.json()) as {
-        session_id: string;
-        title: string | null;
-        created_at: string | null;
-      };
-      const title = data.title ?? null;
-      // Persist into the sidebar cache. Empty string matches the legacy
-      // `fetchLatestSessionTitle` semantics so UI consumers keep working
-      // (the AgentList treats `""` and `null` differently: `""` →
-      // untitled, `null` → idle animation). Only running agents reach
-      // this branch.
-      // A successful read proves the caller may reach this agent, so any
-      // `accessDenied` left from a revoked grant is stale — clear it or
-      // the row would keep showing "no access" next to a working title.
-      set((state) => {
-        const key = storageKeyFor(state, agentId);
-        return key
-          ? patchAgent(state, key, { sessionTitle: title ?? "", accessDenied: false })
-          : { agents: state.agents };
-      });
-      return { status: "ok", session_id: data.session_id, title };
-    } catch (e) {
-      log.error(`[AgentStore] fetchLatestSession(${agentId}) failed:`, e);
-      set((state) => {
-        const key = storageKeyFor(state, agentId);
-        return key ? patchAgent(state, key, { sessionTitle: null }) : { agents: state.agents };
-      });
-      return { status: "unavailable" };
-    }
+   *  or the agent is not connected.
+   *
+   *  Single-flight per agent: concurrent callers share the one in-flight
+   *  request instead of stacking a second one. */
+  fetchLatestSession: (agentId: string): Promise<LatestSessionResult> => {
+    const inflight = latestSessionInflight.get(agentId);
+    if (inflight) return inflight;
+    const run = runFetchLatestSession(agentId).finally(() => {
+      latestSessionInflight.delete(agentId);
+    });
+    latestSessionInflight.set(agentId, run);
+    return run;
   },
 
   fetchActiveSessions: async (agentId: string): Promise<SessionInfo[] | null> => {
