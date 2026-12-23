@@ -2,8 +2,10 @@
  * Unit tests for the local data plane rewrite.
  *
  * Pin the three decisions that keep the loopback path honest:
- *   - which Gateway routes may go local at all (the two Gateway-stateful agent
- *     routes and everything outside the three families may not),
+ *   - which Gateway routes may go local at all: only reads of the Runtime
+ *     root-level agent families, and nothing outside the three capability
+ *     families (the Node proxies the tail verbatim, so anything else is a 404
+ *     or a Gateway-owned route),
  *   - that a request is rewritten only when the Gateway-minted ticket grants
  *     it (capability + agent allow-list + the node this machine actually is),
  *   - that the ticket travels as a header on HTTP and as a query key on a
@@ -67,14 +69,38 @@ describe("planLoopback", () => {
     expect(planLoopback("/api/fs/browse")).toBeNull();
   });
 
-  it("keeps the two Gateway-stateful agent routes on the Gateway", () => {
-    expect(planLoopback("/api/agents/a1/debug")).toBeNull();
-    expect(planLoopback("/api/agents/a1/debug/enable", "POST")).toBeNull();
-    expect(planLoopback("/api/agents/a1/avatar-file", "DELETE")).toBeNull();
-    // Reading the same file is a data-plane read.
-    expect(planLoopback("/api/agents/a1/avatar-file", "GET")?.path).toBe(
-      "/agents/a1/avatar-file",
-    );
+  it("only maps the Runtime root-level agent families", () => {
+    for (const family of ["sessions", "workspaces", "git", "search", "files", "health"]) {
+      expect(planLoopback(`/api/agents/a1/${family}`)?.path).toBe(`/agents/a1/${family}`);
+      expect(planLoopback(`/api/agents/a1/${family}/deeper`)?.path).toBe(
+        `/agents/a1/${family}/deeper`,
+      );
+    }
+    // The Node proxies `<rest>` verbatim to its Runtime, so a tail the Runtime
+    // keeps under /agents/{id}/... comes back a 404 (that is what made the
+    // Permissions panel and the Builtin Tools panel blank), and a tail the
+    // Gateway owns has no counterpart on the Node at all.
+    for (const tail of [
+      "config",
+      "tools",
+      "builtin-tools",
+      "permissions",
+      "cron",
+      "memory/stats",
+      "debug",
+      "avatar-file",
+    ]) {
+      expect(planLoopback(`/api/agents/a1/${tail}`), tail).toBeNull();
+    }
+  });
+
+  it("only maps reads — a ticket is minted at can_use, writes need manage", () => {
+    expect(planLoopback("/api/agents/a1/sessions", "HEAD")).not.toBeNull();
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      expect(planLoopback("/api/agents/a1/sessions", method), method).toBeNull();
+    }
+    // The shell and LSP families are socket channels, not agent writes.
+    expect(planLoopback("/api/nodes/n-local/shell", "POST")).not.toBeNull();
   });
 });
 

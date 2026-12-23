@@ -14,11 +14,15 @@
  * grants (`agents` / `shell` / `lsp`), and the agent instances the caller may
  * reach. A request whose path is not covered simply stays on the Gateway.
  *
- * What never leaves the Gateway: the two routes that carry Gateway-side state
- * (`debug/**` writes `running_agents.debug_state`; `DELETE avatar-file`
- * re-emits `avatar-config` when the deleted file was the active avatar), and
- * everything outside the three families (`/fs/browse`, `/lsp-admin/**`,
- * `/api/agents` itself, …). Those are Gateway work, not data-plane reads.
+ * What never leaves the Gateway: every `/api/agents/{id}/<tail>` whose tail is
+ * not one of the Runtime root-level families
+ * ({@link AGENT_ROUTE_FAMILIES} — the Node serves the tail verbatim to the
+ * Runtime, which owns `sessions` / `workspaces` / `git` / `search` / `files` /
+ * `health` at its root and everything else under `/agents/{id}/…`), any agent
+ * *write* (the Gateway gates those at `manage`, the ticket is minted at
+ * `can_use`), and everything outside the three capability families
+ * (`/fs/browse`, `/lsp-admin/**`, `/api/agents` itself, …). Those are Gateway
+ * work, not data-plane reads.
  *
  * `authFetch` owns the HTTP rewrite; `shellConnection` and `lspUtils` call
  * {@link loopbackSocketUrl} because a WebSocket cannot go through `fetch`
@@ -133,25 +137,43 @@ export function forgetLocalTicket(): void {
 }
 
 /**
+ * The agent-route families the Node can serve, mirrored from
+ * `acowork_core::local_plane::LOCAL_AGENT_PREFIXES`. A local copy, not an
+ * import: a family missing here only costs the loopback shortcut (the request
+ * stays on the Gateway), while the Node refuses any tail it does not know — so
+ * the two drifting apart fails toward the Gateway, never the wrong way.
+ */
+const AGENT_ROUTE_FAMILIES = [
+  "sessions",
+  "workspaces",
+  "git",
+  "search",
+  "files",
+  "health",
+];
+
+/** The ticket is read-only — see the module doc. */
+const READ_METHODS = new Set(["GET", "HEAD"]);
+
+/**
  * Map a Gateway URL path onto its Node-side path, or `null` when the route is
  * not on the local data plane.
  */
 export function planLoopback(pathname: string, method = "GET"): PlannedRoute | null {
   // `/api/agents/{id}/{rest}` → `/agents/{id}/{rest}`
-  let m = /^\/api\/agents\/([^/]+)\/(.*)$/.exec(pathname);
-  if (m) {
-    const [, id, rest] = m;
-    // Gateway state, not data: these two stay on the Gateway (see module doc).
-    if (rest === "debug" || rest.startsWith("debug/")) return null;
-    if (method.toUpperCase() === "DELETE" && /(^|\/)avatar-file$/.test(rest)) return null;
+  const agents = /^\/api\/agents\/([^/]+)\/(.*)$/.exec(pathname);
+  if (agents) {
+    const [, id, rest] = agents;
+    if (!READ_METHODS.has(method.toUpperCase())) return null;
+    if (!AGENT_ROUTE_FAMILIES.includes(rest.split("/")[0])) return null;
     return { path: `/agents/${id}/${rest}`, capability: "agents", agent: id };
   }
   // `/api/nodes/{id}/shell[/sessions…]` → `/shell[/sessions…]`
-  m = /^\/api\/nodes\/([^/]+)\/shell(\/.*)?$/.exec(pathname);
-  if (m) return { path: `/shell${m[2] ?? ""}`, capability: "shell", node: m[1] };
+  const shell = /^\/api\/nodes\/([^/]+)\/shell(\/.*)?$/.exec(pathname);
+  if (shell) return { path: `/shell${shell[2] ?? ""}`, capability: "shell", node: shell[1] };
   // `/api/nodes/{id}/lsp/{tail}` → `/relay/{tail}`
-  m = /^\/api\/nodes\/([^/]+)\/lsp\/(.*)$/.exec(pathname);
-  if (m) return { path: `/relay/${m[2]}`, capability: "lsp", node: m[1] };
+  const lsp = /^\/api\/nodes\/([^/]+)\/lsp\/(.*)$/.exec(pathname);
+  if (lsp) return { path: `/relay/${lsp[2]}`, capability: "lsp", node: lsp[1] };
   return null;
 }
 

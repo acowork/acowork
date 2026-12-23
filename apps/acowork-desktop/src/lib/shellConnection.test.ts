@@ -8,6 +8,17 @@
  * `connectShell` takes a `createSocket` seam — no jsdom WebSocket, no ports.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The loopback shortcut is driven per-case; by default this machine has no
+// node, so every socket stays on the Gateway URL exactly as before.
+const localPlane = vi.hoisted(() => ({
+  loopbackSocketUrl: vi.fn(
+    async (_url: string): Promise<string | null> => null,
+  ),
+  forgetLocalTicket: vi.fn(),
+}));
+vi.mock("./localDataPlane", () => localPlane);
+
 import { buildShellWsUrl, connectShell, type ShellHandlers } from "./shellConnection";
 
 describe("buildShellWsUrl", () => {
@@ -195,6 +206,35 @@ describe("connectShell", () => {
     await flushMicrotasks();
     b.kill();
     expect(clean.onTransportLost).not.toHaveBeenCalled();
+  });
+
+  it("retries once on the Gateway when the local socket never opens", async () => {
+    const urls: string[] = [];
+    const local = fakeSocket();
+    const gateway = fakeSocket();
+    const h = handlers();
+    localPlane.loopbackSocketUrl.mockResolvedValueOnce(
+      "ws://127.0.0.1:19900/shell?acowork_ticket=v1.sig",
+    );
+    const p = connectShell({
+      ...baseOpts,
+      handlers: h,
+      createSocket: (u: string) => {
+        urls.push(u);
+        return (urls.length === 1 ? local : gateway) as unknown as WebSocket;
+      },
+    });
+    await flushMicrotasks();
+    local.kill(); // refused ticket / node gone — a browser gives no status here
+    await flushMicrotasks();
+    gateway.open();
+    await p;
+
+    expect(urls[0]).toBe("ws://127.0.0.1:19900/shell?acowork_ticket=v1.sig");
+    expect(urls[1]).toContain("ws://h:1/api/nodes/n-1/shell?");
+    expect(localPlane.forgetLocalTicket).toHaveBeenCalled();
+    // The failed attempt is not a lost transport: the user never had one.
+    expect(h.onTransportLost).not.toHaveBeenCalled();
   });
 
   it("rejects when the socket dies before it opens", async () => {

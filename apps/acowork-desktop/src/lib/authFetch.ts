@@ -99,10 +99,21 @@ export function installAuthFetchInterceptor(): () => void {
         headers.set("X-ACowork-Local-Ticket", local.ticket);
         try {
           const response = await original(local.url, { ...init, headers });
-          if (response.status !== 403) return response;
+          // Only a successful answer ends the request here: everything else
+          // (a stale ticket, a route the Node does not serve, a Node-side
+          // fault) lets the Gateway answer instead. Letting a 404 stand is
+          // what turned a namespace mismatch into an empty panel.
+          // Re-issuing is safe because `planLoopback` maps reads only
+          // (GET/HEAD): the second request cannot repeat a side effect.
+          if (response.ok) return response;
           // Refused: expired or narrowed since it was minted. Re-mint next
           // time; this request takes the Gateway path.
-          forgetLocalTicket();
+          // ponytail: a Node that refuses this family for good (its own
+          // allow-list behind the Desktop's) re-mints on every request until
+          // it is upgraded. Ceiling accepted — the fix is a matching build,
+          // not a per-family circuit breaker here.
+          if (response.status === 403) forgetLocalTicket();
+          log.debug("[authFetch] loopback said", response.status, "— using the Gateway:", url);
         } catch (err) {
           log.debug("[authFetch] loopback failed, using the Gateway:", url, err);
         }

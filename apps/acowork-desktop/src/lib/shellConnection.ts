@@ -17,7 +17,7 @@
  */
 
 import { log } from "./logger";
-import { loopbackSocketUrl } from "./localDataPlane";
+import { forgetLocalTicket, loopbackSocketUrl } from "./localDataPlane";
 import {
   decodeServerFrame,
   encodePing,
@@ -187,13 +187,32 @@ async function toBytes(data: unknown): Promise<Uint8Array | null> {
  * that is a Gateway/auth/route problem, which the store renders in-window
  * instead of as a toast. Failures **after** open arrive as `onTransportLost`,
  * never as a rejection, because by then the caller holds the handle.
+ *
+ * A loopback attempt that fails **before** open is retried once through the
+ * Gateway (see below); only that second attempt's rejection reaches the store.
  */
 export async function connectShell(opts: ConnectShellOptions): Promise<ShellConnection> {
   const gatewayUrl = buildShellWsUrl(opts);
   // Same machine as the node? Then the PTY is local and the socket skips the
   // Gateway/relay hop (`lib/localDataPlane.ts`). The Gateway URL stays the
   // fallback for every other node — and for a machine with no local node.
-  const url = (await loopbackSocketUrl(gatewayUrl)) ?? gatewayUrl;
+  const localUrl = await loopbackSocketUrl(gatewayUrl);
+  if (!localUrl) return connectTo(gatewayUrl, opts);
+  try {
+    return await connectTo(localUrl, opts);
+  } catch (err) {
+    // A browser WebSocket exposes no status code, so a refused ticket and a
+    // Node that is gone fail identically: before open. Drop the cached ticket
+    // and take the Gateway path once — it is the authority, and the only
+    // path left when the ticket was narrowed or the Node restarted.
+    forgetLocalTicket();
+    log.warn("[shell] local socket failed before open, using the Gateway:", err);
+    return connectTo(gatewayUrl, opts);
+  }
+}
+
+/** One attempt: open `url`, resolve with the handle once the socket is open. */
+async function connectTo(url: string, opts: ConnectShellOptions): Promise<ShellConnection> {
   const socket = (opts.createSocket ?? ((u: string) => new WebSocket(u)))(url);
   socket.binaryType = "arraybuffer";
 
