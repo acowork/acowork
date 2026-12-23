@@ -122,6 +122,8 @@
 | `chat_history_read` 双作用域 | `source=group`（经 Gateway，硬上限 50）/ `source=self`（进程内 `RuntimeRoundReadService`，`conversation/round_read_impl.rs`） |
 | 宿主 | chat 宿主豁免 D13 回收（`subagent_host.rs` 的回收判定排除 `role=chat`）；`max_live_hosts` 只数 worker |
 
+**C3 备忘（2026-12-24 读码）：find-or-create 已经有了，不要另起一套。** `session::intent_routing::routing_key`（`core/acowork-runtime/src/middleware/domain/agent/session/intent_routing.rs:45`，`conv:{conversation_id}`）＋ `SessionManager::route_intent_session`（`.../session/session_manager.rs:644`）：键 → 会话的绑定就存在会话自己那一行的 `intent_key` 列，没有侧表。`subagent_host.rs` 的 `start_dispatch`（`:860`）正是这么用的 —— 同一个 `conversation_id` 的续投落回同一个子会话。**所以 D22 的会话键直接取 `conv:chat:{private|group}:{对话方 id}`，零新表、零新存储。**
+
 **C4 上下文窗口（D24）**
 
 | 项 | 落点 |
