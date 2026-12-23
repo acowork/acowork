@@ -462,6 +462,47 @@ pub fn prepare_subagents_for_boot(
     }
 }
 
+/// ADR-135 D18: the platform's default chat agent definition, written into the
+/// agent's own `{work_dir}/subagents/chat/` when no chat definition exists.
+///
+/// Materialized on disk (instead of a synthetic in-memory entry) so the host
+/// builders read manifest + prompts exactly like any other subagent. Returns
+/// `Ok(true)` when it seeded, `Ok(false)` when the package or the instance
+/// already declares a chat agent.
+pub fn seed_default_chat_agent(package_dir: &Path, parent_work_dir: &Path) -> std::io::Result<bool> {
+    let declared = scan_subagents(package_dir)
+        .entries
+        .into_iter()
+        .chain(scan_instance_subagents(parent_work_dir).entries)
+        .any(|e| e.agent_role == AgentRole::Chat);
+    if declared {
+        return Ok(false);
+    }
+    let dir = parent_work_dir.join("subagents").join(CHAT_SUBAGENT_NAME);
+    fs::create_dir_all(dir.join("prompts"))?;
+    fs::write(dir.join("manifest.toml"), DEFAULT_CHAT_AGENT_MANIFEST)?;
+    fs::write(dir.join("prompts").join("chat.md"), DEFAULT_CHAT_AGENT_PROMPT)?;
+    tracing::info!(
+        path = %dir.display(),
+        "ADR-135 D18: seeded the platform default chat agent"
+    );
+    Ok(true)
+}
+
+/// Platform default chat agent manifest (ADR-135 D18). `role` stays the human
+/// job title — the orchestration role comes from the position (D17).
+const DEFAULT_CHAT_AGENT_MANIFEST: &str = r#"agent_id = "com.acowork.chat"
+version = "1.0.0"
+name = "Chat"
+role = "Chat"
+description = "Answers people on this bot's behalf; delegates any work with a side effect."
+author = "ACowork"
+runtime_version = "0.1.0"
+"#;
+
+/// Platform default chat agent prompt (ADR-135 §9.3 + D19 + D30).
+const DEFAULT_CHAT_AGENT_PROMPT: &str = include_str!("default_chat_agent.md");
+
 /// Boot-time subagent projection (P1).
 #[derive(Debug, Clone, Default)]
 pub struct PreparedSubagents {
@@ -991,6 +1032,34 @@ description = "Look things up"
         assert_eq!(scan.entries.len(), 1);
         assert!(format_available_subagents_block(&scan).is_none());
         assert!(format_subagents_tool_catalog(&scan).is_none());
+    }
+
+    #[test]
+    fn d18_default_chat_agent_is_seeded_only_when_absent() {
+        let pkg = temp_pkg();
+        let work = temp_pkg();
+        assert!(seed_default_chat_agent(&pkg, &work).unwrap());
+
+        let mut cfg = acowork_core::SubagentsConfig::default();
+        cfg.enabled = true;
+        let prep = prepare_subagents_for_boot(&pkg, Some(&work), &cfg);
+        let chats: Vec<_> = prep
+            .scan
+            .entries
+            .iter()
+            .filter(|e| e.agent_role == AgentRole::Chat)
+            .collect();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].name, CHAT_SUBAGENT_NAME);
+        // Re-running does nothing, and a package that declares its own chat
+        // agent is never overwritten.
+        assert!(!seed_default_chat_agent(&pkg, &work).unwrap());
+
+        let pkg2 = temp_pkg();
+        write_child(&pkg2, "chat", &minimal_manifest("com.test.chat", "Chat"));
+        let work2 = temp_pkg();
+        assert!(!seed_default_chat_agent(&pkg2, &work2).unwrap());
+        assert!(!work2.join("subagents").join("chat").exists());
     }
 
     #[test]
