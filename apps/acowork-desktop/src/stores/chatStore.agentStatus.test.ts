@@ -27,13 +27,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 //    `vi.hoisted`. This is the standard vitest pattern for sharing spies
 //    between the mock factory and the test body.
 
-const { updateCalls, mockVerifyAgentHealth, mockUpdateAgentLiveness } =
+const { updateCalls, mockVerifyAgentsHealth, mockUpdateAgentLiveness } =
     vi.hoisted(() => {
         const updateCalls: Array<{ agentId: string; alive: boolean }> = [];
-        const mockVerifyAgentHealth = vi.fn<
-            [agentId: string, timeoutMs?: number, gatewayUrl?: string],
-            Promise<boolean>
-        >();
+        const mockVerifyAgentsHealth = vi.fn<[], Promise<Set<string>>>();
         const mockUpdateAgentLiveness = vi.fn(
             (agentId: string, online: boolean) => {
                 updateCalls.push({ agentId, alive: online });
@@ -41,7 +38,7 @@ const { updateCalls, mockVerifyAgentHealth, mockUpdateAgentLiveness } =
         );
         return {
             updateCalls,
-            mockVerifyAgentHealth,
+            mockVerifyAgentsHealth,
             mockUpdateAgentLiveness,
         };
     });
@@ -55,7 +52,7 @@ vi.mock("../lib/gateway-api", async () => {
         );
     return {
         ...actual,
-        verifyAgentHealth: mockVerifyAgentHealth,
+        verifyAgentsHealth: mockVerifyAgentsHealth,
     };
 });
 
@@ -80,8 +77,8 @@ beforeEach(() => {
     // `mockReset` clears implementations; re-establish a safe default so
     // tests that don't care about the probe's answer still get a resolved
     // promise (instead of `undefined`, which would crash `.then()`).
-    mockVerifyAgentHealth.mockReset();
-    mockVerifyAgentHealth.mockResolvedValue(false);
+    mockVerifyAgentsHealth.mockReset();
+    mockVerifyAgentsHealth.mockResolvedValue(new Set());
     mockUpdateAgentLiveness.mockClear();
 });
 
@@ -107,7 +104,7 @@ describe("agent_status handler: HTTP double-check on offline events", () => {
         await Promise.resolve();
         await Promise.resolve();
 
-        expect(mockVerifyAgentHealth).not.toHaveBeenCalled();
+        expect(mockVerifyAgentsHealth).not.toHaveBeenCalled();
         // updateAgentLiveness must still be called once (with online=true).
         expect(mockUpdateAgentLiveness).toHaveBeenCalledTimes(1);
         expect(mockUpdateAgentLiveness).toHaveBeenCalledWith(AGENT, true, undefined, undefined);
@@ -118,7 +115,8 @@ describe("agent_status handler: HTTP double-check on offline events", () => {
         // Gateway republishes offline → WITHOUT the fix the desktop
         // would render offline. WITH the fix, the probe finds the
         // Runtime alive and the state is corrected back to online.
-        mockVerifyAgentHealth.mockResolvedValue(true);
+        // The batch answer names every running instance; ours is in it.
+        mockVerifyAgentsHealth.mockResolvedValue(new Set([AGENT]));
 
         handleMessageEvent(
             { type: "agent_status", instance_id: AGENT, online: false },
@@ -133,7 +131,7 @@ describe("agent_status handler: HTTP double-check on offline events", () => {
 
         // Let the probe's promise resolve.
         await vi.waitFor(() => {
-            expect(mockVerifyAgentHealth).toHaveBeenCalledWith(AGENT);
+            expect(mockVerifyAgentsHealth).toHaveBeenCalled();
         });
         await Promise.resolve();
 
@@ -146,7 +144,7 @@ describe("agent_status handler: HTTP double-check on offline events", () => {
         // Even with MQTT saying offline, we confirm with HTTP. If HTTP
         // also says dead, we leave the agent offline — no second
         // updateAgentLiveness call.
-        mockVerifyAgentHealth.mockResolvedValue(false);
+        mockVerifyAgentsHealth.mockResolvedValue(new Set());
 
         handleMessageEvent(
             { type: "agent_status", instance_id: AGENT, online: false },
@@ -156,7 +154,7 @@ describe("agent_status handler: HTTP double-check on offline events", () => {
         );
 
         await vi.waitFor(() => {
-            expect(mockVerifyAgentHealth).toHaveBeenCalledWith(AGENT);
+            expect(mockVerifyAgentsHealth).toHaveBeenCalled();
         });
         await Promise.resolve();
 
@@ -166,11 +164,11 @@ describe("agent_status handler: HTTP double-check on offline events", () => {
     });
 
     it("does not crash if the probe throws (network error, DNS, etc.)", async () => {
-        // Defensive: verifyAgentHealth's own try/catch should swallow
+        // Defensive: verifyAgentsHealth's own try/catch should swallow
         // exceptions and return false. We verify that even if a
         // throw leaks, the desktop doesn't blow up — the .then handler
         // must not reject uncaught.
-        mockVerifyAgentHealth.mockRejectedValue(new Error("ECONNREFUSED"));
+        mockVerifyAgentsHealth.mockRejectedValue(new Error("ECONNREFUSED"));
 
         expect(() => {
             handleMessageEvent(
@@ -199,7 +197,7 @@ describe("agent_status handler: HTTP double-check on offline events", () => {
 
         // No instance_id → no update, no probe.
         expect(mockUpdateAgentLiveness).not.toHaveBeenCalled();
-        expect(mockVerifyAgentHealth).not.toHaveBeenCalled();
+        expect(mockVerifyAgentsHealth).not.toHaveBeenCalled();
     });
 
     it("ignores events without a defined online flag", () => {
@@ -212,6 +210,6 @@ describe("agent_status handler: HTTP double-check on offline events", () => {
 
         // No `online` → no update, no probe.
         expect(mockUpdateAgentLiveness).not.toHaveBeenCalled();
-        expect(mockVerifyAgentHealth).not.toHaveBeenCalled();
+        expect(mockVerifyAgentsHealth).not.toHaveBeenCalled();
     });
 });

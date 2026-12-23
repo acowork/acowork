@@ -130,8 +130,40 @@ export function peekAuthedImage(url: string | null): string | null {
   return peekCached(url);
 }
 
+/**
+ * Avatar fetches are queued, not fired in parallel.
+ *
+ * A surface that mounts a whole list (a node's bot list, the agent sidebar)
+ * mounts one `AuthedImage` per row, and every one of them starts fetching in
+ * the same tick. Upstream each fetch is a Gateway→Node tunnel stream, and the
+ * tunnel's per-node inflight valve is 32 — a list mount spends the whole
+ * budget, so every unrelated request on that tunnel queues behind avatars.
+ * The bytes are small and HTTP-cached, so serializing them costs no wall
+ * clock worth measuring and turns a 96-request burst into a stream the
+ * tunnel can actually serve.
+ */
+const FETCH_CONCURRENCY = 4;
+let fetchActive = 0;
+const fetchQueue: Array<() => void> = [];
+
+function limited<T>(run: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = (): void => {
+      fetchActive += 1;
+      run()
+        .then(resolve, reject)
+        .finally(() => {
+          fetchActive -= 1;
+          fetchQueue.shift()?.();
+        });
+    };
+    if (fetchActive < FETCH_CONCURRENCY) start();
+    else fetchQueue.push(start);
+  });
+}
+
 function fetchBlobUrl(url: string): Promise<string | null> {
-  return fetch(url)
+  return limited(() => fetch(url))
     .then((resp) => {
       // A bare `<img>` failing with 401 is precisely the bug this
       // component exists to prevent (see module docs). Staying silent

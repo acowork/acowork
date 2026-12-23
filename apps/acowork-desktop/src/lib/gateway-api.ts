@@ -115,40 +115,65 @@ export async function fetchProviders(
 }
 
 /**
- * HTTP health double-check for distributed liveness.
+ * In-flight batch probe: concurrent callers ask the same question, so they
+ * share one request.
+ *
+ * `agent_status` fires the health double-check on every MQTT offline tick,
+ * and a node re-asserting its inventory emits those ticks for every agent on
+ * it: 17 agents and 847 probes were observed in two seconds. Each per-agent
+ * probe was a Gateway→Node tunnel stream held open for its full timeout, so
+ * one node's probes alone spent the tunnel's inflight valve.
+ */
+let agentsHealthProbe: Promise<Set<string>> | null = null;
+
+/**
+ * HTTP liveness double-check for distributed liveness, for the WHOLE fleet.
  *
  * The Runtime may run on a remote node, so process-based liveness is not
- * observable from the desktop. The only trustworthy signals are network
- * based: MQTT (status topic) and HTTP (the Runtime's `/health` endpoint,
- * reverse-proxied through the Gateway at `/api/agents/{id}/health`).
+ * observable from the desktop. When MQTT reports an agent as offline — e.g.
+ * the machine was asleep and its MQTT connection dropped (KeepAlive timeout)
+ * while the Runtime process itself stayed alive — this asks the Gateway
+ * which Runtimes are actually running, and a caller whose agent is in the
+ * answer should NOT render it as offline.
  *
- * When MQTT reports an agent as offline/sleeping — e.g. the machine was
- * asleep and the MQTT connection dropped (KeepAlive timeout) while the
- * Runtime process itself stayed alive — this probes `/health`. A 2xx
- * answer means the Runtime is actually alive, and the caller should NOT
- * render it as offline/sleeping.
+ * One request answers for every agent: the Gateway asks each node once
+ * (`GET /api/agents/health` → the node's own process table), so a node costs
+ * one tunnel stream per pass instead of one per agent.
  *
- * Returns `true` iff the Runtime answers 2xx within `timeoutMs`; `false`
- * on any non-2xx or network error (unreachable over HTTP too).
+ * Resolves to the set of running instance ids; an empty set on any failure
+ * (the same verdict a failed per-agent probe produced).
  */
-export async function verifyAgentHealth(
-  agentId: string,
-  timeoutMs = 3000,
+export function verifyAgentsHealth(
+  timeoutMs = 5000,
   gatewayUrl = getGatewayUrl(),
-): Promise<boolean> {
+): Promise<Set<string>> {
+  if (agentsHealthProbe) return agentsHealthProbe;
+  const probe = probeAgentsHealth(timeoutMs, gatewayUrl).finally(() => {
+    agentsHealthProbe = null;
+  });
+  agentsHealthProbe = probe;
+  return probe;
+}
+
+async function probeAgentsHealth(
+  timeoutMs: number,
+  gatewayUrl: string,
+): Promise<Set<string>> {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const resp = await fetch(`${gatewayUrl}/api/agents/${agentId}/health`, {
+      const resp = await fetch(`${gatewayUrl}/api/agents/health`, {
         signal: ctrl.signal,
       });
-      return resp.ok;
+      if (!resp.ok) return new Set();
+      const data = (await resp.json()) as { running?: string[] };
+      return new Set(data.running ?? []);
     } finally {
       clearTimeout(timer);
     }
   } catch {
-    return false;
+    return new Set();
   }
 }
 
