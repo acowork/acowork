@@ -13,7 +13,7 @@
 
 | 决策 | 内容 | 落在 |
 |---|---|---|
-| D25 / D26 | 委托视图归一、四层同构；块退役 | **P4a**（execute 面先做）→ **P4b**（chat 面） |
+| D25 / D26 | 委托视图归一、四层同构；块退役 | **P4a**（execute 面先做，已落地）→ **P4b**（chat 面；与 P4c 合并，见 §3 P4b） |
 | D17 / D18 | 角色三态；chat = 保留子名 `subagents/chat/` + 平台默认定义 | **P4c** |
 | D19 | chat agent 工具面（禁止面 / 固定面 / 可编辑面；只读 MCP 由包声明；+`budget ≤ 2`） | **P4c** |
 | D20 / D21 | 三值 `delivery`；拓扑四规则 R1–R4 | **P4c** |
@@ -56,19 +56,42 @@
 **验收**：ADR-135 §9.8 **#24、#25**（气泡唯一性 / 组件复用尚未含 chat 面；反向纪律：子 agent 气泡没有折叠 / 续投 / 交付物行）。
 **回滚**：纯组件重命名 + 抽 props，无开关。
 
+**状态（2026-12-24 已落地）**：`DelegationBubble.tsx`（纯 props）+ `SubagentJobCard.tsx`（execute 侧适配器）+ `ChildSessionView.tsx`（新增 `target` 显式子会话入口，绕过 capsule store）+ `DelegationCapsuleBar.tsx`；`DelegationBubble.test.tsx` 3 例。`src/components/chat` 119 个测试文件 1039 例全绿。
+
 ### P4b —— chat 面换用同一对组件，块退役
+
+> **顺序修正（2026-12-24，读码后确认）**：**P4b 不能独立先于 P4c 落地，两者合并为一次改动。**
+> 理由是块今天**同时是那一轮的审批 / 提问卡片的抽屉**：`ChatExecutionBlock.tsx:934`（`BlockCardActions`）与
+> `:800`（`projection?.card`）。块的挂载点换成只读气泡之后，chat 面里一个停在 `approval` / `ask_question`
+> 上的轮次就没有作答入口了 —— 而 ADR-135 D25 N3 要求「Write 入口永远在父面」，那个父面入口只能建在
+> 新的 chat session 模型上（派发即得回执、卡片挂在委托上，而不是挂在块内部的轮次上）。
+> 结论：**P4b 与 P4c 同一个 `chat_agent.enabled` 开关、同一次合并**；「留一个迭代的本地 flag」不再需要
+> （旧的块与 chat_router 一起退役，见 §3 C5）。
 
 | 项 | 落点 |
 |---|---|
 | 块折叠层退役 | `apps/acowork-desktop/src/components/chat/ChatExecutionBlock.tsx`（**1244 行**）：折叠 / 动作行 / 块底答案气泡 / 块内续投 → 换成 `DelegationBubble` + `ChildSessionView` |
-| 父面容器 | `GroupChatPanel.tsx`（2316 行）、`AgentChatView.tsx`（1816 行）里块的挂载点换成气泡 |
+| 父面容器 | `GroupChatPanel.tsx`（2316 行，挂载点 `:712`）、`AgentChatView.tsx`（1816 行，挂载点 `:495` 的 `ItemView`）里块的挂载点换成气泡 |
+| 卡片入口 | 轮的 `approval` / `ask_question` 卡从「块内抽屉」上移为父面条目（D25 N3 的父面 Write 入口） |
 | 引用行形状 | **换层不改形**：群日志行 → chat session 消息 seq 的引用（ADR-135 §9.7「换层保留」） |
-| 旧块 | 留在一个本地 flag 后面，P4b 合并后至少保留一个迭代 |
+| 旧块 | 与 C5 一起删，不再留 flag（P4c 的 `chat_agent.enabled` 就是它的开关） |
 
 **验收**：ADR-135 §9.8 **#24**（chat 面一次派发 → 一个气泡；execute 面点开是同一个 `ChildSessionView`）。
-**回滚**：flag 关掉回到今天的块。
+**回滚**：`chat_agent.enabled = false` → 回到今天的块 + chat_router。
 
 ### P4c —— chat session 归位（开关 `chat_agent.enabled` 后面）
+
+**C0 入口（2026-12-24 读码核对；C5 的删除要沿着这几条拆）**
+
+| 入口 | 位置 |
+|---|---|
+| 入站判 chat turn → 入队 | `core/acowork-runtime/src/middleware/domain/dispatch/inbound_dispatch.rs:787`（level-3 `@session` 分支）、`:856`（`is_chat_turn` → `chat_sessions.push_turn`，`:865`） |
+| 每 chat 一个 drain 任务 | 同文件 `:896` `spawn_chat_router_drain` |
+| service 层透传 | `core/acowork-runtime/src/service/inbound_dispatch.rs:6,20` |
+| 启动装配（唯一有状态件） | `core/acowork-runtime/src/startup/gateway_loop.rs:139`（`ChatSessionManager::new()`）、`:403` |
+
+替换点就是这几处：开关打开时，chat turn 不再进 `push_turn`，而是走一条以
+`(bot, private|group, 对话方 id)` 为键的普通 session turn。
 
 **C1 角色与定义（D17 / D18 / D19）**
 
@@ -175,18 +198,18 @@
 | MCP `annotations.readOnlyHint` 未透传（`acowork-mcp` 全库无此字段） | **债务**：D19 的「只读 MCP」是**受信托的声明**，不是被证明的只读；将来在 `acowork-mcp/src/wrapper.rs` 透传后再由 chat host 过滤 |
 | chat agent 的「任务行是通知」规则 | 只写进提示词（D30），**不设运行时机制**；最坏是多派一次活 |
 | 迁移脚本的执行方 | 待定：网关机上跑 / 给凭据（见 §5） |
-| chat 面块退役的 flag 保留时长 | 建议 ≥ 1 个迭代，再删 `ChatExecutionBlock` 残余 |
+| **D17 的 `role` 与既有 manifest `role` 撞名** | **待定（2026-12-24 读码发现）**：`AgentManifest.role` 已是人读岗位名（`core/acowork-core/src/manifest.rs:711`，e.g. "Project Manager"，子 agent 的 `SubagentEntry.role` 就是它，`subagents.rs:59`）。三态角色要么另起字段（推荐 `[subagents] role` 之外的显式键，如 `kind = "chat"`），要么按位置推导（包根 = execute · `subagents/chat/` = chat · 其余 = worker，零新字段）。**实施前需拍板** |
+| chat 面块退役的 flag 保留时长 | 已取消：块与 chat_router 同一次退役（见 §3 P4b 顺序修正） |
 
 ---
 
 ## 8. 顺序总表
 
 ```
-P4a 委托件通用化（execute 面）        ← 无开关，可独立发
+P4a 委托件通用化（execute 面）        ← 无开关，可独立发　【已完成】
    ↓
-P4b chat 面换组件（块退役，flag）     ← 可独立回滚
-   ↓
-P4c chat session 归位（chat_agent.enabled） ← 开关 false 默认
+P4c chat session 归位 + P4b chat 面换组件（块退役）
+    （同一个 chat_agent.enabled 开关，false 默认；两者必须一次落地）
    ↓
 P5  退役侧表/门铃/等待行 + 迁移脚本   ← 需网关机备份在先
 ```
