@@ -11,7 +11,7 @@
  */
 
 import { create } from 'zustand'
-import { fetchLastMessage, fetchSessions, startAgent as startAgentApi } from '../lib/api'
+import { fetchSessions, startAgent as startAgentApi } from '../lib/api'
 import type { AgentSummary, NodeRow, SessionInfo, UserSummary } from '../lib/types'
 import { isStaleParkedFact, type SessionStatusFact } from '../lib/sessionAttention'
 
@@ -110,15 +110,14 @@ interface AgentStore {
 
   /** Pull agents + contacts; failure is reported, never swallowed silently. */
   refreshDirectory(): Promise<boolean>
-  /** Page 1 of one agent's sessions, REPLACING the cached page, plus the
-   *  IM preview of its most recent session. */
+  /** Page 1 of one agent's sessions, REPLACING the cached page. */
   refreshSessions(agentId: string): Promise<void>
   /** The next page, appended. No-op once the server says there is none. */
   loadMoreSessions(agentId: string): Promise<void>
   /**
-   * The inbox load (§2.3): directory, then one session page per agent, then
-   * a preview for each. Bounded fan-out — a 30-agent gateway on a phone
-   * connection must not open 30 sockets at once.
+   * The inbox load (§2.3): directory, then one session page per agent.
+   * Bounded fan-out — a 30-agent gateway on a phone connection must not
+   * open 30 sockets at once.
    */
   refreshInbox(): Promise<boolean>
 
@@ -157,8 +156,6 @@ interface AgentStore {
   applySessionState(agentId: string, sessionId: string, fact: SessionStatusFact): void
   /** Replace an agent's session list with a freshly loaded page 1. */
   setSessions: (agentId: string, items: SessionInfo[]) => void
-  /** Fill the preview text of one session (the server has no such field). */
-  setPreview: (agentId: string, sessionId: string, preview: string) => void
   /** Remove a session and return the remaining list, for `chatStore`. */
   removeSession: (agentId: string, sessionId: string) => SessionInfo[]
   /** Read a single session row, the one place callers should get `can_write`. */
@@ -196,19 +193,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       const { items, hasMore } = await fetchSessions(agentId, 1)
       get().setSessions(agentId, items)
       set((s) => ({ sessionPage: { ...s.sessionPage, [agentId]: 1 }, sessionsHasMore: { ...s.sessionsHasMore, [agentId]: hasMore } }))
-      // The preview is the last message of the newest session. The backend's
-      // SessionSummary has no such field, so it costs one extra tail=1 call —
-      // only for the top row, which is the only one the inbox shows.
-      const top = items[0]
-      if (top && (top.message_count ?? 0) > 0) {
-        fetchLastMessage(agentId, top.session_id)
-          .then((p) => {
-            if (p) get().setPreview(agentId, top.session_id, p)
-          })
-          .catch(() => undefined)
-      }
     } catch {
-      /* a stale list beats an error screen for a preview fetch */
+      /* a stale list beats an error screen */
     }
   },
 
@@ -259,7 +245,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         }
       }
       // Sessions only became listable once the Runtime was up (the offline
-      // load returned nothing). Load them now so the row's title/preview
+      // load returned nothing). Load them now so the row's title
       // appears immediately instead of only after a leave-and-return.
       if (online) await get().refreshSessions(agentId)
     } catch {
@@ -277,32 +263,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   setSessions: (agentId, items) =>
     set((s) => {
       const slot = s.agents[agentId] ?? { info: { id: agentId, name: agentId, node_id: '' }, sessions: [] }
-      // Keep a preview already fetched this session: the server cannot give
-      // it back, and dropping it would blank the inbox row on every refresh.
-      const previews = new Map(slot.sessions.map((x) => [x.session_id, x.last_message]))
       return {
         sessionStatuses: pruneStaleFacts(s.sessionStatuses, agentId, items),
         agents: {
           ...s.agents,
-          [agentId]: {
-            ...slot,
-            sessions: items.map((x) => ({ ...x, last_message: x.last_message ?? previews.get(x.session_id) ?? null })),
-          },
-        },
-      }
-    }),
-
-  setPreview: (agentId, sessionId, preview) =>
-    set((s) => {
-      const slot = s.agents[agentId]
-      if (!slot) return s
-      return {
-        agents: {
-          ...s.agents,
-          [agentId]: {
-            ...slot,
-            sessions: slot.sessions.map((x) => (x.session_id === sessionId ? { ...x, last_message: preview } : x)),
-          },
+          [agentId]: { ...slot, sessions: items },
         },
       }
     }),

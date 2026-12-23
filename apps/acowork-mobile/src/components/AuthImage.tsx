@@ -8,6 +8,32 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { useAuthStore } from '../stores/authStore'
 
+/**
+ * Cap on in-flight avatar fetches. The inbox renders one `AuthImage` per row
+ * and is not virtualised, so a 30-agent gateway mounted 30 parallel requests
+ * at once — each one a Gateway→Node round trip, on a phone connection. The
+ * same 4-way cap the Desktop's `AuthedImage` uses.
+ */
+const FETCH_CONCURRENCY = 4
+let fetchActive = 0
+const fetchQueue: Array<() => void> = []
+
+function limited<T>(run: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = (): void => {
+      fetchActive += 1
+      run()
+        .then(resolve, reject)
+        .finally(() => {
+          fetchActive -= 1
+          fetchQueue.shift()?.()
+        })
+    }
+    if (fetchActive < FETCH_CONCURRENCY) start()
+    else fetchQueue.push(start)
+  })
+}
+
 export function AuthImage({
   src,
   alt,
@@ -31,9 +57,11 @@ export function AuthImage({
     let cancelled = false
     let objectUrl: string | null = null
 
-    fetch(src, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
+    limited(() =>
+      fetch(src, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }),
+    )
       .then((resp) => {
         if (!resp.ok) return null
         return resp.blob()

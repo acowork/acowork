@@ -1148,26 +1148,8 @@ function toWireRefs(
 }
 
 /* ------------------------------------------------------------------ */
-/* Session list extras (§2.3 preview, §5.4 visibility)                  */
+/* Session list extras (§5.4 visibility)                                */
 /* ------------------------------------------------------------------ */
-
-/**
- * The IM-style preview: the last message of one session. `tail` is a BOOL on
- * this endpoint (`?tail=1` is a 400 — serde will not parse an int as bool),
- * so the window is `tail=true&limit=1`, the cheapest call available — the
- * inbox fires it
- * only for each agent's most recent session, fire-and-forget, so a slow
- * agent never blocks the list (§2.3).
- */
-export async function fetchLastMessage(agentId: string, sessionId: string): Promise<string> {
-  const r = await req<MessagesPage>(
-    'GET',
-    `/api/agents/${agentId}/sessions/${sessionId}/messages?tail=true&limit=1`,
-  )
-  const entries = r.messages ?? []
-  const last = entries[entries.length - 1]
-  return last?.content ?? ''
-}
 
 /** `PUT /sessions/{id}/visibility` — one-tap 🌐/🔒 (§5.4). */
 export async function setSessionVisibility(agentId: string, sessionId: string, visibility: SessionVisibility): Promise<void> {

@@ -17,8 +17,6 @@ export interface SessionInfo {
   visibility?: SessionVisibility
   owner_id?: string | null
   updated_at?: number
-  /** Ids of the last few messages, used to build the IM-style preview. */
-  last_message?: string | null
   /**
    * Server-side truth for "has this session moved?". Absent until a list load
    * fills it. No longer drives an unread dot (the list row shows only the
