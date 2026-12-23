@@ -170,6 +170,31 @@ pub struct CopyStats {
     pub b_to_a: u64,
 }
 
+/// Bound one `write_all` by the pipe's inactivity ceiling.
+///
+/// The select loop only polls `idle` between iterations, so a write that
+/// parks inside a branch — peer's yamux window at zero, its reader stuck —
+/// pins the loop there and the timer never gets to fire. The pipe would then
+/// hold the connection open forever, which is the leak the ceiling exists to
+/// stop: the far end sees no FIN and no error, it just stops receiving.
+///
+/// ponytail: the write gets its own `idle` bound instead of sharing the
+/// read's deadline, so one iteration can take up to 2×idle. Tightening it
+/// means threading a single deadline through read and write.
+async fn write_bounded<W>(w: &mut W, buf: &[u8], idle: Duration) -> std::io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    use futures_util::io::AsyncWriteExt as _;
+    match tokio::time::timeout(idle, w.write_all(buf)).await {
+        Ok(res) => res,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "byte pipe write stalled",
+        )),
+    }
+}
+
 /// futures-io flavored bidirectional copy: pump bytes both ways until one
 /// side reaches EOF, errors, or the pipe goes quiet for `idle`. (futures-util
 /// does not ship one for `AsyncRead + AsyncWrite` pairs.)
@@ -177,6 +202,8 @@ pub struct CopyStats {
 /// Shared by the relay's device-domain byte pipe and the Gateway
 /// relay-client's stream → local-listener forwarding, so both ends of a
 /// tunnel enforce the same inactivity ceiling.
+///
+/// A parked write counts as quiet too — see [`write_bounded`].
 ///
 /// The `idle` branch exists because a wedged tunnel stream is otherwise
 /// invisible: the device keeps writing into a socket nobody is draining,
@@ -218,10 +245,10 @@ where
                 // e2e test wait out every timeout.
                 Ok(0) => {
                     a_open = false;
-                    let _ = b.close().await;
+                    let _ = tokio::time::timeout(idle, b.close()).await;
                 }
                 Ok(n) => {
-                    b.write_all(&buf_a[..n]).await?;
+                    write_bounded(b, &buf_a[..n], idle).await?;
                     stats.a_to_b += n as u64;
                 }
                 Err(e) => return Err(e),
@@ -229,10 +256,10 @@ where
             read = b.read(&mut buf_b), if b_open => match read {
                 Ok(0) => {
                     b_open = false;
-                    let _ = a.close().await;
+                    let _ = tokio::time::timeout(idle, a.close()).await;
                 }
                 Ok(n) => {
-                    a.write_all(&buf_b[..n]).await?;
+                    write_bounded(a, &buf_b[..n], idle).await?;
                     stats.b_to_a += n as u64;
                 }
                 Err(e) => return Err(e),
@@ -242,8 +269,8 @@ where
     }
     // Always close both ends: a half-closed pipe is exactly the state that
     // lets a client keep writing into a socket nobody is reading.
-    let _ = a.close().await;
-    let _ = b.close().await;
+    let _ = tokio::time::timeout(idle, a.close()).await;
+    let _ = tokio::time::timeout(idle, b.close()).await;
     Ok(stats)
 }
 
@@ -321,6 +348,39 @@ mod tests {
             started.elapsed()
         );
         drop(b);
+    }
+
+    /// A WRITE that parks must be bounded too, not just a silent read: the
+    /// timer is only polled between select iterations, so a `write_all` stuck
+    /// on a zero-window peer (its reader stopped draining) used to pin the
+    /// loop forever — the leak the idle ceiling was added to stop.
+    #[tokio::test]
+    async fn parked_write_is_bounded_by_the_idle_ceiling() {
+        let idle = Duration::from_millis(60);
+        let (mut a, mut a_peer) = duplex_pair();
+        // `b`'s peer never reads, so `b`'s 8-byte buffer fills and the
+        // forward write parks mid-branch. Keep the peer alive: dropping it
+        // would turn the write into a BrokenPipe error instead of a stall.
+        let (b_stream, _b_peer) = tokio::io::duplex(8);
+        let mut b = b_stream.compat();
+        tokio::spawn(async move {
+            let _ = a_peer.write_all(&[7u8; 32 * 1024]).await;
+            tokio::time::sleep(Duration::from_secs(5)).await; // keep `a` open
+        });
+
+        let started = tokio::time::Instant::now();
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            copy_bidirectional(&mut a, &mut b, idle),
+        )
+        .await
+        .expect("write stall was not bounded — the pipe outlived the idle ceiling");
+        assert_eq!(
+            res.unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut,
+            "a stalled write must end the pipe"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     /// The ceiling RESETS on traffic: a trickle slower than `idle` per byte

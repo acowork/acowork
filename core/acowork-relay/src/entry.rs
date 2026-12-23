@@ -28,7 +28,7 @@ use tokio_rustls::server::TlsStream;
 
 use acowork_core::relay::driver::copy_bidirectional;
 use acowork_core::relay::proto::DEVICE_OFFLINE_BODY;
-use acowork_core::relay::ws_stream::WsByteStream;
+use acowork_core::relay::ws_stream::{BinarySinkWriter, WsByteStream};
 use acowork_core::relay::{PIPE_IDLE_TIMEOUT, STREAM_TAG_HTTP, TEARDOWN_GRACE};
 
 use crate::config::RelayConfig;
@@ -615,8 +615,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 // ── WS adapter (axum WebSocket → WsByteStream) ─────────────────────
 
 use axum::extract::ws::{Message as AxumMessage, WebSocket};
-use futures_util::stream::{SplitSink, SplitStream};
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::stream::SplitStream;
+use futures_util::StreamExt as _;
 
 struct AxumWsReader {
     stream: SplitStream<WebSocket>,
@@ -647,32 +647,18 @@ impl acowork_core::relay::ws_stream::WsReader for AxumWsReader {
     }
 }
 
-struct AxumWsWriter {
-    sink: SplitSink<WebSocket, AxumMessage>,
-}
-
-impl acowork_core::relay::ws_stream::WsWriter for AxumWsWriter {
-    fn poll_send(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<std::io::Result<()>> {
-        if let Err(e) = std::task::ready!(self.sink.poll_ready_unpin(cx)) {
-            return Poll::Ready(Err(std::io::Error::other(e.to_string())));
-        }
-        if let Err(e) = self.sink.start_send_unpin(AxumMessage::Binary(data.to_vec().into())) {
-            return Poll::Ready(Err(std::io::Error::other(e.to_string())));
-        }
-        match self.sink.poll_flush_unpin(cx) {
-            Poll::Ready(Err(e)) => Poll::Ready(Err(std::io::Error::other(e.to_string()))),
-            other => other.map(|_| Ok(())),
-        }
-    }
-}
-
 /// Adapt an axum WebSocket (accepted `/tunnel` upgrade) into the byte
 /// stream yamux requires.
 pub fn axum_ws_byte_stream(ws: WebSocket) -> WsByteStream {
     let (sink, stream) = ws.split();
     WsByteStream::new(
         Box::new(AxumWsReader { stream }),
-        Box::new(AxumWsWriter { sink }),
+        // Shared guarded writer: the naive ready→start_send→flush that used
+        // to live here duplicated a chunk under backpressure and desynced
+        // yamux (see BinarySinkWriter's doc comment).
+        Box::new(BinarySinkWriter::new(sink, |v: Vec<u8>| {
+            AxumMessage::Binary(v.into())
+        })),
     )
 }
 

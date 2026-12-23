@@ -232,11 +232,18 @@ stop_process() {
             echo -e "${GRAY}  No $display_name process running.${NC}"
         fi
     else
-        # Linux/macOS: use pkill or kill
-        local pids=$(pgrep -f "$proc_name" 2>/dev/null || true)
+        # Linux/macOS: match the command line through `ps`, not `pgrep -f`.
+        # macOS pgrep silently misses some processes (observed: a live
+        # acowork-gateway was invisible to `pgrep -f acowork-gateway` — and to
+        # `pgrep -f ".*"` — while `ps` listed it), so pkill left the old
+        # Gateway running and the new one became a second instance sharing the
+        # same data dir, relay identity and gw_id. Two Gateways on one gw_id
+        # evict each other at the relay, which is what a remote node sees as a
+        # tunnel that keeps dropping.
+        local pids=$(ps -eo pid=,command= | grep -F "$proc_name" | grep -v " grep " | awk '{print $1}' || true)
         if [ -n "$pids" ]; then
             echo -e "${GRAY}  Found $display_name processes: $pids${NC}"
-            pkill -f "$proc_name" 2>/dev/null || true
+            kill $pids 2>/dev/null || true
             # Wait for process to actually terminate
             sleep 1
             echo -e "${GREEN}  $display_name stopped.${NC}"
