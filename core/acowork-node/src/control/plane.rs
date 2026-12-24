@@ -116,7 +116,7 @@ impl NodeControlPlane {
             if tokio::time::Instant::now() >= deadline {
                 gateway_link.abort();
                 return Err(NodeError::Config(
-                    "gateway link: local bridges did not come up within 30s                      (is the Node's loopback port range usable?)"
+                    "gateway link: local bridges did not come up within 30s (is the Node's loopback port range usable?)"
                         .into(),
                 ));
             }
