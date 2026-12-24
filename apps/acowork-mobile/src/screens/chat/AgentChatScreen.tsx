@@ -372,8 +372,10 @@ export function AgentChatScreen() {
           }}
         >
           {win?.loadingOlder ? <div className="time-sep">{tr('载入更早消息…')}</div> : null}
-          {!st?.resolved ? <div className="empty-state">{tr('载入中…')}</div> : null}
-          {st?.resolved && !failed && rows.length === 0 ? (
+          {!st?.resolved || (!win?.loaded && !failed) ? (
+            <div className="empty-state">{tr('载入中…')}</div>
+          ) : null}
+          {st?.resolved && !failed && win?.loaded && rows.length === 0 ? (
             <div className="empty-state">{tr('还没有消息，发一条开始对话')}</div>
           ) : null}
           {items.map((item, i) => {

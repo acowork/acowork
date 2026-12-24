@@ -57,6 +57,8 @@ import { useChatSessionStore, wakeAgentChat } from '../stores/chatSessionStore'
 import { docWorkspaceRef, toWireAttachedItems } from '../lib/attachedItems'
 import { TURN_INFLIGHT_DEADLINE_MS } from '../lib/chatTurnInflight'
 import { useAuthStore } from '../stores/authStore'
+import { useChatStore } from '../stores/chatStore'
+import { useNavStore } from '../stores/navStore'
 
 describe('chatSessionStore freshness loop', () => {
   beforeEach(() => {
@@ -72,7 +74,7 @@ describe('chatSessionStore freshness loop', () => {
     await useChatSessionStore.getState().openAgent('agent-1')
     const st = useChatSessionStore.getState().byAgent['agent-1']
     expect(st).toEqual({ sessionId: 'cs-1', resolved: true })
-    expect(api.fetchChatMessages).toHaveBeenCalledWith('cs-1', 0, 50)
+    expect(api.fetchChatMessages).toHaveBeenCalledWith('cs-1', 0, 20)
   })
 
   it('openAgent failure resolves with a null session — the screen shows its own error, never a spinner', async () => {
@@ -123,13 +125,30 @@ describe('chatSessionStore freshness loop', () => {
     )
   })
 
-  it('wake() re-reads every resolved session over HTTP — a content-free doorbell patches no rows', async () => {
+  it('wake() re-reads the transcript on screen over HTTP — a content-free doorbell patches no rows', async () => {
     await useChatSessionStore.getState().openAgent('agent-1')
     api.fetchChatMessages.mockClear()
+
+    // Nothing on screen (the inbox): the signal names no session and there is
+    // no transcript to keep fresh, so it is dropped rather than re-reading
+    // every chat this process has ever opened.
     wakeAgentChat()
-    await vi.waitFor(() => expect(api.fetchChatMessages).toHaveBeenCalledWith('cs-1', 0, 50))
-    // And the window is only ever replaced wholesale: no row was injected.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(api.fetchChatMessages).not.toHaveBeenCalled()
+
+    // On screen: that one session, re-read wholesale — no row was injected.
+    useChatStore.setState({ selectedAgentId: 'agent-1' })
+    useNavStore.setState({
+      activeTab: 'chat',
+      stacks: { chat: ['chat/list', 'chat/agent'], settings: ['settings/root'], projects: ['projects/list'] } as never,
+    })
+    wakeAgentChat()
+    await vi.waitFor(() => expect(api.fetchChatMessages).toHaveBeenCalledWith('cs-1', 0, 20))
     expect(useChatSessionStore.getState().windows['cs-1']!.tail).toEqual([])
+    useNavStore.setState({
+      activeTab: 'chat',
+      stacks: { chat: ['chat/list'], settings: ['settings/root'], projects: ['projects/list'] } as never,
+    })
   })
 })
 

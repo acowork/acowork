@@ -499,7 +499,12 @@ export function GroupChatScreen() {
           }}
         >
           {win?.loadingOlder ? <div className="time-sep">{tr('载入更早消息…')}</div> : null}
-          {rows.length === 0 ? (
+          {/* "no rows" is two facts — the transcript is empty, or the first page
+              is still in flight. The 1:1 surface splits them on `loaded`; the
+              group surface owes the same answer, or an offline open reads as an
+              empty group. */}
+          {!win?.loaded ? <div className="empty-state">{tr('载入中…')}</div> : null}
+          {win?.loaded && rows.length === 0 ? (
             <div className="empty-state">{tr('还没有消息，发一条开始群聊')}</div>
           ) : null}
           {items.map((item, i) => {

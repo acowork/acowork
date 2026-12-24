@@ -77,7 +77,7 @@ function seed(tail: ChatMessageRow[], inflight: Record<string, InflightTurn | un
   useChatSessionStore.setState({
     byAgent: { [AGENT]: { sessionId: SESSION, resolved: true } },
     windows: {
-      [SESSION]: { older: [], tail, tailLoaded: tail.length, total: tail.length, loadingOlder: false },
+      [SESSION]: { older: [], tail, tailLoaded: tail.length, total: tail.length, loadingOlder: false, loaded: true, fromCache: false },
     },
     sending: {},
     inflight,

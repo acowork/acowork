@@ -20,6 +20,7 @@
 
 import { create } from 'zustand'
 import {
+  GatewayError,
   fanoutMentions,
   fetchChatMessages,
   fetchDefaultChatSession,
@@ -27,10 +28,28 @@ import {
 } from '../lib/api'
 import { TURN_INFLIGHT_DEADLINE_MS, type InflightTurn } from '../lib/chatTurnInflight'
 import { toWireAttachedItems, type WorkspaceRef } from '../lib/attachedItems'
+import {
+  dropCachedPairSession,
+  dropCachedWindow,
+  getCachedPairSession,
+  getCachedWindow,
+  putCachedPairSession,
+  putCachedWindow,
+} from '../lib/sessionWindowCache'
 import { useAuthStore } from './authStore'
+import { visibleChat } from '../lib/visibleChat'
 import type { ChatMessageRow, ChatSessionInfo } from '../lib/types'
 
-const PAGE = 50
+/**
+ * Rows per transcript page.
+ *
+ * 20, not 50: the window is what `GET /api/chat-blocks/{id}?refs=` then has to
+ * resolve, and a cold block cache makes that a Gateway→Runtime round trip per
+ * execution session — 50 rows of a long conversation drag in an order of
+ * magnitude more blocks than the phone can show on entry. The rest arrives on
+ * scroll (`loadOlder`), which is the point of a paged window.
+ */
+const PAGE = 20
 
 interface AgentChatState {
   /** The pair's default Chat session id; null until resolved or failed. */
@@ -47,7 +66,31 @@ interface Window {
   tailLoaded: number
   total: number
   loadingOlder: boolean
+  /**
+   * True once a page has actually landed for this session.
+   *
+   * Without it "no rows" is two different facts — "the transcript is empty"
+   * and "the first page is still in flight" — and the screen rendered the
+   * first as the empty state, flashing "还没有消息，发一条开始对话" over a
+   * conversation that has hundreds of messages.
+   */
+  loaded: boolean
+  /**
+   * True while these rows are the device's CACHED copy, painted before the
+   * revalidating read landed — `lib/sessionWindowCache`.
+   *
+   * It is what tells "the service no longer has this session" (404) from "the
+   * rows are merely stale": a 404 over cached rows means the pair this device
+   * remembered is dead, and the surface resolves it again instead of showing a
+   * conversation that does not exist. The revalidating read clears the flag.
+   */
+  fromCache: boolean
 }
+
+/** How a revalidating read ended. `gone` — the service says this session does
+ *  not exist for this caller (404/403); `error` — anything else, including
+ *  being offline. */
+export type RefreshOutcome = 'ok' | 'gone' | 'error'
 
 interface ChatSessionStore {
   byAgent: Record<string, AgentChatState>
@@ -79,9 +122,6 @@ interface ChatSessionStore {
   removeAttachedRef(chatSessionId: string, id: string): void
 
   openAgent(agentId: string): Promise<void>
-  /** Groups currently on screen (keyed by session id) — the doorbell wakes
-   *  these windows too. The twin of Desktop's `openGroupIds`. */
-  openGroupIds: Record<string, true>
   /** Open a group's transcript. The window is keyed by the session id, so
    *  the paging / refresh machinery is shared with the 1:1 surface verbatim. */
   openGroup(chatSessionId: string): Promise<void>
@@ -103,7 +143,7 @@ interface ChatSessionStore {
      *  read off the ladder's inputs at send time (ADR-106 revision 2026-11-08). */
     responders?: string[],
   ): Promise<boolean>
-  refresh(chatSessionId: string): Promise<void>
+  refresh(chatSessionId: string): Promise<RefreshOutcome>
   loadOlder(chatSessionId: string): Promise<void>
   sendText(
     chatSessionId: string,
@@ -120,7 +160,54 @@ interface ChatSessionStore {
   wake(): Promise<void>
 }
 
-const emptyWindow = (): Window => ({ older: [], tail: [], tailLoaded: 0, total: 0, loadingOlder: false })
+const emptyWindow = (): Window => ({
+  older: [],
+  tail: [],
+  tailLoaded: 0,
+  total: 0,
+  loadingOlder: false,
+  loaded: false,
+  fromCache: false,
+})
+
+/** The account the transcript cache is scoped to; `''` when nobody is signed
+ *  in — no cached transcript is read or written then. */
+const cacheOwner = (): string => useAuthStore.getState().me?.user_id ?? ''
+
+/** The service refusing the session itself, as opposed to not answering. */
+const isGone = (e: unknown): boolean =>
+  e instanceof GatewayError && (e.status === 404 || e.status === 403)
+
+/**
+ * Paint this device's cached page for `chatSessionId` so the surface has rows
+ * before the revalidating read is answered.
+ *
+ * A window already loaded in this process outranks the cache: it is at least
+ * as new as anything on disk, and repainting would flash older rows every time
+ * the surface is re-entered.
+ */
+function paintCachedWindow(owner: string, chatSessionId: string): void {
+  if (!owner) return
+  const cached = getCachedWindow(owner, chatSessionId)
+  if (!cached || cached.messages.length === 0) return
+  useChatSessionStore.setState((s) => {
+    const live = s.windows[chatSessionId]
+    if (live?.loaded && !live.fromCache) return s
+    return {
+      windows: {
+        ...s.windows,
+        [chatSessionId]: {
+          ...emptyWindow(),
+          tail: cached.messages,
+          tailLoaded: cached.messages.length,
+          total: cached.total,
+          loaded: true,
+          fromCache: true,
+        },
+      },
+    }
+  })
+}
 
 /** ADR-106 D6/D7's explicit address — the fact the human supplied, which no
  *  client and no model may re-decide. On the 1:1 surface the first level of
@@ -170,7 +257,6 @@ export interface ChatRefPick {
 
 export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   byAgent: {},
-  openGroupIds: {},
   windows: {},
   sending: {},
   inflight: {},
@@ -200,8 +286,28 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   openAgent: async (agentId) => {
     const existing = get().byAgent[agentId]
     if (existing?.resolved) return
+    const owner = cacheOwner()
+
+    // First frame: the transcript this device last rendered for the bot,
+    // painted before any round trip. The pair's session id is part of the
+    // cached answer — a window nothing can address would paint nothing.
+    const cachedSession = getCachedPairSession(owner, agentId)
+    if (cachedSession) {
+      paintCachedWindow(owner, cachedSession)
+      set((s) => ({
+        byAgent: { ...s.byAgent, [agentId]: { sessionId: cachedSession, resolved: true } },
+      }))
+      const outcome = await get().refresh(cachedSession)
+      // Landed, or failed transiently (offline): either way the cached rows
+      // stay up, and the next wake() catches them up. Only `gone` means the
+      // pair this device remembered no longer exists.
+      if (outcome !== 'gone') return
+      dropCachedPairSession(owner, agentId)
+    }
+
     try {
       const session: ChatSessionInfo = await fetchDefaultChatSession(agentId)
+      putCachedPairSession(owner, agentId, session.session_id)
       set((s) => ({
         byAgent: { ...s.byAgent, [agentId]: { sessionId: session.session_id, resolved: true } },
       }))
@@ -216,7 +322,9 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   },
 
   openGroup: async (chatSessionId) => {
-    set((s) => ({ openGroupIds: { ...s.openGroupIds, [chatSessionId]: true } }))
+    // The group's session id arrives with the route, so the cached page can be
+    // painted before the read that revalidates it — no resolve step in between.
+    paintCachedWindow(cacheOwner(), chatSessionId)
     await get().refresh(chatSessionId)
   },
 
@@ -290,6 +398,7 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   },
 
   refresh: async (chatSessionId) => {
+    const owner = cacheOwner()
     try {
       const page = await fetchChatMessages(chatSessionId, 0, PAGE)
       // The newest window, ascending; older pages already held stay put.
@@ -301,11 +410,29 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
             tail: page.messages,
             tailLoaded: page.messages.length,
             total: page.total,
+            loaded: true,
+            fromCache: false,
           },
         },
       }))
-    } catch {
+      putCachedWindow(owner, chatSessionId, { messages: page.messages, total: page.total })
+      return 'ok'
+    } catch (e) {
+      // Rows this device cached, and the service says the session is gone:
+      // the cached copy is dead, not stale. Drop it (and its window) so the
+      // surface resolves the pair again instead of rendering a conversation
+      // that no longer exists.
+      if (isGone(e) && get().windows[chatSessionId]?.fromCache) {
+        set((s) => {
+          const windows = { ...s.windows }
+          delete windows[chatSessionId]
+          return { windows }
+        })
+        dropCachedWindow(owner, chatSessionId)
+        return 'gone'
+      }
       // hidden 404 / transient — keep the rendered window
+      return 'error'
     }
   },
 
@@ -380,15 +507,20 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   },
 
   wake: async () => {
-    // The doorbell names nothing (no subscription ACL on the broker), and on
-    // mobile at most one agent chat and one group are ever on screen — refresh
-    // what the store knows is open.
-    for (const st of Object.values(get().byAgent)) {
-      if (st.sessionId) await get().refresh(st.sessionId)
+    // The doorbell names nothing (no subscription ACL on the broker), so the
+    // listener decides. On mobile at most ONE transcript is visible, and
+    // re-reading one is a window page plus a block resolution per execution
+    // session: re-read that one, and drop the signal when nothing is showing.
+    // Refreshing every chat this process ever opened made the doorbell cost
+    // grow with uptime and with how many bots had been tapped.
+    const visible = visibleChat()
+    if (!visible) return
+    if (visible.kind === 'agent') {
+      const sessionId = get().byAgent[visible.agentId]?.sessionId
+      if (sessionId) await get().refresh(sessionId)
+      return
     }
-    for (const groupId of Object.keys(get().openGroupIds)) {
-      await get().refresh(groupId)
-    }
+    await get().refresh(visible.chatSessionId)
   },
 }))
 
