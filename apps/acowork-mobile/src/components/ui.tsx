@@ -11,12 +11,46 @@ import type { CSSProperties, ReactNode } from 'react'
 /** The grouped-list container — the single most-used iOS surface.
  *  `title` is a ReactNode so a section header can carry markup (the inbox's
  *  group titles render a leading glyph beside the name, plus a status dot
- *  for a node). */
-export function ListSection({ title, children }: { title?: ReactNode; children: ReactNode }) {
+ *  for a node).
+ *
+ *  `open` makes it collapsible: the header becomes the toggle and a closed
+ *  section renders no children at all — not hidden ones. That is the point
+ *  (Desktop's `AgentList` does the same): a closed group costs nothing, so a
+ *  gateway with a hundred bots on twenty nodes does not mount a hundred rows,
+ *  fire a hundred avatar reads and re-render a hundred rows on every update
+ *  before the user has asked to see any of them. */
+export function ListSection({
+  title,
+  children,
+  open,
+  onToggle,
+}: {
+  title?: ReactNode
+  children: ReactNode
+  /** Omit for a section that is always expanded. */
+  open?: boolean
+  onToggle?: () => void
+}) {
+  if (open === undefined) {
+    return (
+      <>
+        {title ? <div className="list-section-title">{title}</div> : null}
+        <div className="list-section">{children}</div>
+      </>
+    )
+  }
   return (
     <>
-      {title ? <div className="list-section-title">{title}</div> : null}
-      <div className="list-section">{children}</div>
+      <button
+        type="button"
+        className="list-section-title list-section-toggle"
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        <span className="list-section-toggle-caret" data-open={open ? 'true' : 'false'} aria-hidden />
+        <span className="list-section-toggle-label">{title}</span>
+      </button>
+      {open ? <div className="list-section">{children}</div> : null}
     </>
   )
 }

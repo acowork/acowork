@@ -29,7 +29,7 @@
  */
 
 import { t as tr } from '../../i18n'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Monitor, Users } from 'lucide-react'
 import { useAgentStore } from '../../stores/agentStore'
 import { useChatStore } from '../../stores/chatStore'
@@ -43,7 +43,7 @@ import { ListSection, ListRow } from '../../components/ui'
 import { ChatGroupIcon, ProjectGroupIcon, WorkflowGroupIcon } from '../../components/GroupKindIcons'
 import { AuthImage } from '../../components/AuthImage'
 import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from '../../lib/builtinIcons'
-import { attentionByAgent, attentionLabel, workingAgentIds } from '../../lib/sessionAttention'
+import { agentAttention, agentIsWorking, attentionLabel } from '../../lib/sessionAttention'
 import { splitGroupsByKind, type GroupBucket } from '../../lib/groupBuckets'
 import type { ChatSessionInfo, NodeRow } from '../../lib/types'
 
@@ -188,20 +188,83 @@ function GroupSections({ rows, onOpen }: {
   )
 }
 
+/**
+ * One mounted bot row, and the only thing that reads a row's own data.
+ *
+ * It subscribes to ITS agent's entry and ITS agent's session facts, so the two
+ * pushes that change rows most often — the retained `.../inbox` snapshot and
+ * the fleet-wide `.../sessions/+/state` fact — redraw exactly the one row that
+ * changed. The list above it never subscribes to the fact map at all; it only
+ * orders ids.
+ *
+ * Nothing here is "the session you are looking at", so there is nothing to
+ * suppress: an agent parked on a card gets its dot whether or not it is the
+ * last one you opened. An offline agent holds no obligation (`applyPresence`
+ * drops its facts), so the presence check is belt-and-braces.
+ */
+const BotRow = memo(function BotRow({
+  agentId,
+  baseUrl,
+  onOpen,
+}: {
+  agentId: string
+  baseUrl: string
+  onOpen: (id: string) => void
+}) {
+  const a = useAgentStore((s) => s.agentList.find((x) => x.id === agentId))
+  const statuses = useAgentStore((s) => s.sessionStatuses[agentId])
+  const starting = useAgentStore((s) => s.startingAgentIds.has(agentId))
+  if (!a) return null
+  const recent = a.recent ?? null
+  // Presence from the directory's `alive`/`lifecycle`; working from the
+  // presence socket's `.../sessions/+/state` pushes — the same signal
+  // Desktop's `busyAgentIds` reads (the directory and the AgentStatus wire
+  // never carry `busy`).
+  const working = a.status !== 'offline' && agentIsWorking(statuses)
+  const cls =
+    a.status === 'offline'
+      ? 'dot dot-offline'
+      : a.status === 'error'
+        ? 'dot dot-error'
+        : working
+          ? 'dot dot-busy'
+          : 'dot dot-online'
+  const dotText =
+    a.status === 'offline' ? tr('离线') : a.status === 'error' ? tr('异常') : working ? tr('正在工作') : tr('在线')
+  return (
+    <ListRow
+      avatar={<AgentAvatar name={a.name} icon={a.icon} avatar={a.avatar} agentId={a.id} baseUrl={baseUrl} />}
+      onClick={() => onOpen(a.id)}
+      attention={attentionLabel(a.status === 'offline' ? undefined : agentAttention(statuses))}
+      label={
+        <span className="row-title">
+          {a.name}
+          {starting ? (
+            <span className="dot-spinner" aria-label={tr('正在启动')} title={tr('正在启动')} />
+          ) : (
+            <span className={`dot-sm ${cls}`} aria-label={dotText} title={dotText} />
+          )}
+        </span>
+      }
+      value={formatListTime(recent?.updated_at)}
+      // Mobile used to show `last_message || title`, i.e. the latest message
+      // preview under each agent. That diverged from the Desktop sidebar, which
+      // shows the *session title* — and the message preview in this list is
+      // largely noisy (long bodies get truncated, code blocks render as
+      // mojibake). Unify on title for cross-platform consistency. Empty-title
+      // sessions fall through to "暂无会话".
+      hint={starting ? tr('正在启动…') : recent?.title || tr('暂无会话')}
+    />
+  )
+})
+
 export function ChatListScreen() {
   const agents = useAgentStore((s) => s.agentList)
   const users = useAgentStore((s) => s.users)
   const nodes = useAgentStore((s) => s.nodes)
-  const sessionsByAgent = useAgentStore((s) => s.agents)
-  const sessionStatuses = useAgentStore((s) => s.sessionStatuses)
   const refreshInbox = useAgentStore((s) => s.refreshInbox)
   const loading = useAgentStore((s) => s.directoryLoading)
-  const startingAgentIds = useAgentStore((s) => s.startingAgentIds)
   const push = useNavStore((s) => s.push)
-  // One fact, two readings, both derived here (never cached in the store) — so
-  // the green dot and the red dot cannot disagree about the same session.
-  const workingIds = useMemo(() => workingAgentIds(sessionStatuses), [sessionStatuses])
-  const attentionIds = useMemo(() => attentionByAgent(sessionStatuses), [sessionStatuses])
   const baseUrl = useAuthStore((s) => s.baseUrl)
 
   const chats = useUserChatStore((s) => s.chats)
@@ -212,6 +275,21 @@ export function ChatListScreen() {
   const meId = useAuthStore((s) => s.me?.user_id ?? '')
 
   const [query, setQuery] = useState('')
+
+  // Node groups start collapsed, like Desktop's AgentList (`expandedNodes`
+  // starts empty there). A gateway with a hundred bots on twenty nodes is a
+  // hundred rows and a hundred avatar reads; the inbox should cost a screen of
+  // group headers until the user asks for one of them. A search turns every
+  // group open — a result the user cannot see is not a result.
+  const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => new Set())
+  const toggleNode = (nodeId: string) =>
+    setExpandedNodes((prev) => {
+      const next = new Set(prev)
+      if (next.has(nodeId)) next.delete(nodeId)
+      else next.add(nodeId)
+      return next
+    })
+  const searching = query.trim().length > 0
 
   // Entering the inbox re-pulls directory + sessions + previews (§8.5), and
   // the group list with them: the same IM truth the doorbell keeps warm, read
@@ -238,21 +316,15 @@ export function ChatListScreen() {
 
   const agentRows = useMemo(() => {
     return agents
-      .map((a) => {
-        const sessions = sessionsByAgent[a.id]?.sessions ?? []
-        // Newest by the server's own `last_active_at`, not by array order:
-        // a page-1 refresh replaces the list, and its order is the server's
-        // pagination order, which is not guaranteed to be recency.
-        const recent = sessions.reduce<null | (typeof sessions)[number]>(
-          (best, s) => (!best || (s.updated_at ?? 0) > (best.updated_at ?? 0) ? s : best),
-          null,
-        )
-        return { a, recent }
-      })
+      // The row's title and timestamp come WITH the row: the directory read
+      // asks for the Gateway's per-agent inbox snapshot (`?with_inbox=1`), and
+      // the fleet-wide `.../inbox` push patches that one field. Reading them
+      // off a per-agent session list is what used to cost one request per bot.
+      .map((a) => ({ a, recent: a.recent ?? null }))
       .filter(({ a }) => match(a.name))
       .filter(({ a }) => onlineById.has(a.node_id))
       .sort((x, y) => (y.recent?.updated_at ?? 0) - (x.recent?.updated_at ?? 0))
-  }, [agents, sessionsByAgent, q, onlineById])
+  }, [agents, q, onlineById])
 
   // Bucket the (already recency-sorted) rows under their node, so within-group
   // order stays by recency; groups themselves sort by their newest member.
@@ -288,25 +360,30 @@ export function ChatListScreen() {
       .map((g) => ({ g, unread: meId ? g.unread?.[meId] ?? 0 : 0 }))
   }, [groups, meId, q])
 
-  const openAgent = async (agentId: string) => {
-    // Offline → wake it in place, do NOT open a chat against a stopped
-    // Runtime (that was the blank screen). Re-tap once the row goes online.
-    const info = useAgentStore.getState().agentList.find((a) => a.id === agentId)
-    if (info?.status === 'offline') {
-      void useAgentStore.getState().startAgent(agentId)
-      return
-    }
-    useChatStore.getState().selectAgent(agentId)
-    // Wave 5.5 (design 27 §6.1): the PRIMARY agent surface is the Chat
-    // session. The execution-session list the tap used to land on is now
-    // behind the status card and the navbar "历史" entry in AgentChatScreen.
-    // `openAgent` is fire-and-forget: the screen gates on `resolved` and
-    // shows its own error, so a slow default-session call never blocks the
-    // navigation. `sessionId` (the inbox's last-tapped session hint) is
-    // dropped deliberately — it addressed the old execution surface.
-    void useChatSessionStore.getState().openAgent(agentId)
-    push('chat/agent')
-  }
+  // Stable identity: `BotRow` is memoised on its props, and a handler rebuilt
+  // every render would re-render every mounted row on every list change.
+  const openAgent = useCallback(
+    async (agentId: string) => {
+      // Offline → wake it in place, do NOT open a chat against a stopped
+      // Runtime (that was the blank screen). Re-tap once the row goes online.
+      const info = useAgentStore.getState().agentList.find((a) => a.id === agentId)
+      if (info?.status === 'offline') {
+        void useAgentStore.getState().startAgent(agentId)
+        return
+      }
+      useChatStore.getState().selectAgent(agentId)
+      // Wave 5.5 (design 27 §6.1): the PRIMARY agent surface is the Chat
+      // session. The execution-session list the tap used to land on is now
+      // behind the status card and the navbar "历史" entry in AgentChatScreen.
+      // `openAgent` is fire-and-forget: the screen gates on `resolved` and
+      // shows its own error, so a slow default-session call never blocks the
+      // navigation. `sessionId` (the inbox's last-tapped session hint) is
+      // dropped deliberately — it addressed the old execution surface.
+      void useChatSessionStore.getState().openAgent(agentId)
+      push('chat/agent')
+    },
+    [push],
+  )
 
   const openUser = (peerId: string, peerName: string) => {
     void useUserChatStore.getState().openChat(peerId, peerName)
@@ -343,56 +420,14 @@ export function ChatListScreen() {
       <div className="scroll">
         {loading && agents.length === 0 ? <div className="empty-state">{tr('载入中…')}</div> : null}
         {onlineGroups.map((g) => (
-          <ListSection key={g.node.node_id} title={<NodeTitle node={g.node} />}>
-            {g.rows.map(({ a, recent }) => (
-              <ListRow
-                key={a.id}
-                avatar={<AgentAvatar name={a.name} icon={a.icon} avatar={a.avatar} agentId={a.id} baseUrl={baseUrl} />}
-                onClick={() => void openAgent(a.id)}
-                // Nothing in this list is "the session you are looking at", so
-                // there is nothing to suppress: an agent parked on a card gets
-                // its dot whether or not it is the last one you opened. An
-                // offline agent holds no obligation (applyPresence drops its
-                // facts), so the presence check is belt-and-braces.
-                attention={attentionLabel(a.status === 'offline' ? undefined : attentionIds.get(a.id))}
-                label={
-                  <span className="row-title">
-                    {a.name}
-                    {startingAgentIds.has(a.id) ? (
-                      <span className="dot-spinner" aria-label={tr('正在启动')} title={tr('正在启动')} />
-                    ) : (
-                      (() => {
-                        // Presence from the directory's `alive`/`lifecycle`;
-                        // working from the presence socket's fleet-wide
-                        // `.../sessions/+/state` pushes — the same signal
-                        // Desktop's `busyAgentIds` reads (the directory and
-                        // the AgentStatus wire never carry `busy`).
-                        const working = a.status !== 'offline' && workingIds.has(a.id)
-                        const cls =
-                          a.status === 'offline'
-                            ? 'dot dot-offline'
-                            : a.status === 'error'
-                              ? 'dot dot-error'
-                              : working
-                                ? 'dot dot-busy'
-                                : 'dot dot-online'
-                        const text =
-                          a.status === 'offline' ? tr('离线') : a.status === 'error' ? tr('异常') : working ? tr('正在工作') : tr('在线')
-                        return <span className={`dot-sm ${cls}`} aria-label={text} title={text} />
-                      })()
-                    )}
-                  </span>
-                }
-                value={formatListTime(recent?.updated_at)}
-                // Mobile used to show `last_message || title`, i.e. the latest
-                // message preview under each agent. That diverged from the
-                // Desktop sidebar, which shows the *session title* — and
-                // the message preview in this list is largely noisy
-                // (long bodies get truncated, code blocks render as
-                // mojibake). Unify on title for cross-platform consistency.
-                // Empty-title sessions fall through to "暂无会话".
-                hint={startingAgentIds.has(a.id) ? tr('正在启动…') : recent?.title || tr('暂无会话')}
-              />
+          <ListSection
+            key={g.node.node_id}
+            title={<NodeTitle node={g.node} />}
+            open={searching || expandedNodes.has(g.node.node_id)}
+            onToggle={() => toggleNode(g.node.node_id)}
+          >
+            {g.rows.map(({ a }) => (
+              <BotRow key={a.id} agentId={a.id} baseUrl={baseUrl} onOpen={openAgent} />
             ))}
           </ListSection>
         ))}

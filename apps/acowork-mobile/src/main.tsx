@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { setChatTransport } from './stores/chatStore'
 import { setDirectorySource, useAgentStore } from './stores/agentStore'
-import { httpChatTransport, fetchAgents, fetchNodes, fetchDirectory, tokenClaims, userChatChangedTopic, fetchMe } from './lib/api'
+import { httpChatTransport, fetchAgents, fetchNodes, fetchDirectory, mapBotInbox, tokenClaims, userChatChangedTopic, fetchMe } from './lib/api'
 import { initLanguage, applyAccountLanguage } from './i18n'
 import { setRealtimeDeps } from './lib/realtime'
 import { setPresenceDeps, startPresence, stopPresence } from './lib/presence'
@@ -78,6 +78,9 @@ setPresenceDeps({
   onUpdate: (agentId, update) => useAgentStore.getState().applyPresence(agentId, update.status),
   onSessionState: (agentId, sessionId, status) =>
     useAgentStore.getState().applySessionState(agentId, sessionId, status),
+  // Retained `.../inbox` snapshot: one row's title and timestamp, patched in
+  // place. Mapped here so the store never sees a wire field name.
+  onBotInbox: (agentId, snap) => useAgentStore.getState().applyBotInbox(agentId, mapBotInbox(snap)),
   // ADR-106 revision (2026-11-03): a round reached a terminal outcome or parked
   // on a card. The signal is the notification face ADR-106's `exec → chat`
   // zero-write left out — it names the round and the Chat, never the content, so
@@ -133,6 +136,7 @@ setDirectorySource({
       icon: r.builtin_avatar ?? null,
       avatar: r.avatar ?? null,
       status: !r.alive ? 'offline' : r.lifecycle === 'failed' ? 'error' : 'idle',
+      recent: r.recent ? mapBotInbox(r.recent) : null,
     }))
   },
   loadUsers: async (): Promise<UserSummary[]> => {

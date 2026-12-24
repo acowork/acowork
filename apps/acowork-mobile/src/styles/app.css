@@ -278,6 +278,43 @@
   min-width: 0;
 }
 
+/* Collapsible group header (`ListSection` with `open`): the header IS the
+ * toggle, so it is a real button — a 44px touch target and `aria-expanded`
+ * for assistive tech, not a click handler on a div. */
+.list-section-toggle {
+  width: 100%;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  min-height: 44px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.list-section-toggle-caret {
+  flex: 0 0 auto;
+  width: 0;
+  height: 0;
+  margin-right: 2px;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform 140ms ease;
+}
+
+.list-section-toggle-caret[data-open='true'] {
+  transform: rotate(90deg);
+}
+
+.list-section-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Group header inside .list-section-title (node / contacts): leading glyph +
  * name + optional status dot. Undoes the parent's uppercase (node names are
  * user-authored hostnames) and lets a long name ellipsize instead of pushing

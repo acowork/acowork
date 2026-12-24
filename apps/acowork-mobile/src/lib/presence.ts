@@ -39,9 +39,10 @@ import {
   encodeConnect, encodeDisconnect, encodePingreq, encodePuback,
   encodeSubscribe, PacketFramer, PKT, type ConnectOpts, type Decoded,
 } from './mqtt-wire'
-import { decodeEnvelope, decodePresence, decodeRoundSignal, type PresenceUpdate, type RoundSignal } from './proto-wire'
+import { decodeBotInbox, decodeEnvelope, decodePresence, decodeRoundSignal, type PresenceUpdate, type RoundSignal } from './proto-wire'
 import type { WebSocketLike } from './realtime'
 import type { SessionStatusFact } from './sessionAttention'
+import type { BotInboxRow } from './types'
 
 /** One wildcard filter for the whole fleet (QoS 1: the status topic is QoS 1). */
 export const PRESENCE_TOPIC = 'acowork/agents/+/status'
@@ -59,6 +60,12 @@ export const SESSION_STATE_TOPIC = 'acowork/agents/+/sessions/+/state'
  *  realtime socket watches exactly one session (§8.0).
  *  Mirrors the Runtime publisher's `messages/round_state` topic. */
 export const ROUND_STATE_TOPIC = 'acowork/agents/+/sessions/+/messages/round_state'
+/** Each agent's newest session, retained (`acowork/agents/{id}/inbox`). One
+ *  wildcard filter patches every inbox row's title and timestamp without a
+ *  request per bot — the same one-row truth the directory's `with_inbox` read
+ *  carries, pushed instead of polled. Published on change only, so a quiet
+ *  fleet is silent here. */
+export const INBOX_TOPIC = 'acowork/agents/+/inbox'
 /** Prefix of the per-account chat signals — routes a PUBLISH to the right
  *  consumer without re-deriving the account id. Mirrors
  *  `acowork_core::mqtt_proto::user_chat_changed_topic`. */
@@ -88,6 +95,10 @@ export interface PresenceDeps {
    *  `chatSessionId` names the Chat that owes the block a re-read. Deciding
    *  whether anybody is looking is the block store's, never this channel's. */
   onRoundState?(agentId: string, sessionId: string, sig: RoundSignal): void
+  /** An agent's newest session changed (the retained `.../inbox` snapshot,
+   *  already decoded). One row's title and timestamp — the store patches that
+   *  row and nothing else. */
+  onBotInbox?(agentId: string, snap: BotInboxRow): void
   /**
    * The account's chat signal topic, or null while there is no account (boot,
    * logged out). Read per CONNECT, so a rotation that lands during a reconnect
@@ -127,7 +138,7 @@ let packetId = 1
  *  one this connection is actually listening to. Kept per connection: the
  *  account can change between two CONNECTs, and routing a PUBLISH against a
  *  stale topic would silently drop the wake-up. */
-let subTopics: string[] = [PRESENCE_TOPIC, SESSION_STATE_TOPIC, ROUND_STATE_TOPIC]
+let subTopics: string[] = [PRESENCE_TOPIC, SESSION_STATE_TOPIC, ROUND_STATE_TOPIC, INBOX_TOPIC]
 let chatSub: string | null = null
 /** Last value handed to `onChatChannel`, so a reconnect does not re-arm a poll
  *  that is already armed (and the reverse). */
@@ -220,8 +231,8 @@ function handlePacket(d: Decoded, s: WebSocketLike): void {
       // still grants every positional filter above it, which is the truthful
       // answer for presence and for the round doorbell.
       subTopics = chat
-        ? [PRESENCE_TOPIC, SESSION_STATE_TOPIC, ROUND_STATE_TOPIC, chat]
-        : [PRESENCE_TOPIC, SESSION_STATE_TOPIC, ROUND_STATE_TOPIC]
+        ? [PRESENCE_TOPIC, SESSION_STATE_TOPIC, ROUND_STATE_TOPIC, INBOX_TOPIC, chat]
+        : [PRESENCE_TOPIC, SESSION_STATE_TOPIC, ROUND_STATE_TOPIC, INBOX_TOPIC]
       s.send(encodeSubscribe(subTopics, subTopics.map(() => 1), packetId++))
     } else onDown() // rejected (stale token / fail-closed verifier): retry later
     return
@@ -232,8 +243,9 @@ function handlePacket(d: Decoded, s: WebSocketLike): void {
     const presenceOk = granted(d.codes, PRESENCE_TOPIC)
     const stateOk = granted(d.codes, SESSION_STATE_TOPIC)
     const roundOk = granted(d.codes, ROUND_STATE_TOPIC)
+    const inboxOk = granted(d.codes, INBOX_TOPIC)
     const chatOk = chatSub !== null && granted(d.codes, chatSub)
-    if (presenceOk || stateOk || roundOk || chatOk) {
+    if (presenceOk || stateOk || roundOk || inboxOk || chatOk) {
       alive = true
       retries = 0
       if (connectTimer !== null) { clearTimeout(connectTimer); connectTimer = null }
@@ -271,6 +283,14 @@ function handlePacket(d: Decoded, s: WebSocketLike): void {
         const sessionId = seg[4]
         if (agentId && sessionId) deps.onRoundState?.(agentId, sessionId, sig)
       }
+      return
+    }
+    if (p.topic.startsWith('acowork/agents/') && p.topic.endsWith('/inbox')) {
+      // `acowork/agents/{instance}/inbox` — one row's title and timestamp. A
+      // JSON payload, decoded here so the store never parses a wire body.
+      const snap = decodeBotInbox(p.payload)
+      const agentId = p.topic.split('/')[2]
+      if (snap && agentId) deps.onBotInbox?.(agentId, snap)
       return
     }
     if (p.topic.startsWith('acowork/agents/') && p.topic.endsWith('/state')) {

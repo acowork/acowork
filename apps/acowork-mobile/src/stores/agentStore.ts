@@ -12,7 +12,7 @@
 
 import { create } from 'zustand'
 import { fetchSessions, startAgent as startAgentApi } from '../lib/api'
-import type { AgentSummary, NodeRow, SessionInfo, UserSummary } from '../lib/types'
+import type { AgentSummary, BotInbox, NodeRow, SessionInfo, UserSummary } from '../lib/types'
 import { isStaleParkedFact, type SessionStatusFact } from '../lib/sessionAttention'
 
 /** Wake-up confirmation: the Runtime's `alive` verdict lands a moment after
@@ -69,6 +69,17 @@ export interface DirectorySource {
 
 let directory: DirectorySource | null = null
 
+/**
+ * Inbox load gates. The load is the most expensive thing the app does (a
+ * directory read plus one session page per agent), and it has several
+ * triggers that all mean the same thing — "the list is on screen": the
+ * session reaching `ready`, the inbox mounting, a tab switch remounting it.
+ * One in flight at a time, and at most one per interval.
+ */
+const INBOX_MIN_INTERVAL_MS = 10_000
+let inboxInFlight: Promise<boolean> | null = null
+let inboxLoadedAt = 0
+
 export function setDirectorySource(d: DirectorySource): void {
   directory = d
 }
@@ -115,11 +126,17 @@ interface AgentStore {
   /** The next page, appended. No-op once the server says there is none. */
   loadMoreSessions(agentId: string): Promise<void>
   /**
-   * The inbox load (§2.3): directory, then one session page per agent.
-   * Bounded fan-out — a 30-agent gateway on a phone connection must not
-   * open 30 sockets at once.
+   * The inbox load (§2.3): the directory read, which already carries each
+   * bot's newest session (`?with_inbox=1`), plus the node topology. TWO
+   * requests for the whole list, whatever the fleet size — it used to be one
+   * session page per bot.
+   *
+   * Single-flight and throttled: the same load is triggered by the session
+   * reaching `ready` AND by the inbox mounting, and a tab switch remounts the
+   * inbox — three triggers for one list. `force` is for the caller that has a
+   * reason to re-read (a foreground return, a pull-to-refresh).
    */
-  refreshInbox(): Promise<boolean>
+  refreshInbox(options?: { force?: boolean }): Promise<boolean>
 
   /**
    * Wake a stopped agent (tap an offline row). No-op unless the row is
@@ -139,6 +156,18 @@ interface AgentStore {
    * status topic carries no name, role or avatar to render a row from.
    */
   applyPresence(agentId: string, status: NonNullable<AgentSummary['status']>): void
+
+  /**
+   * One pushed inbox snapshot (`acowork/agents/{id}/inbox`): patch the ONE
+   * row's newest-session fields and nothing else.
+   *
+   * Identity-preserving — the topic is retained, so a reconnect replays a
+   * snapshot the list already shows, and a repaint for that would be the
+   * "revived identity" cost the transcript work spent so much on. An unlisted
+   * agent is ignored: there is no row to patch, and the next directory read
+   * carries the same snapshot from the Gateway's cache.
+   */
+  applyBotInbox(agentId: string, snap: BotInbox): void
 
   setAgents: (list: AgentSummary[]) => void
   setUsers: (list: UserSummary[]) => void
@@ -210,20 +239,28 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     }
   },
 
-  refreshInbox: async () => {
-    const ok = await get().refreshDirectory()
-    // Node topology refresh rides on the inbox load: entering the list
-    // re-reads /api/nodes, so a node that was offline and has come back
-    // reappears on the next visit (the no-MQTT realtime substitute).
-    void get().fetchNodes()
-    const ids = get().agentList.map((a) => a.id)
-    // 4 at a time: enough to feel instant on LTE, polite enough that a
-    // large gateway cannot starve the phone's socket budget.
-    const BATCH = 4
-    for (let i = 0; i < ids.length; i += BATCH) {
-      await Promise.all(ids.slice(i, i + BATCH).map((id) => get().refreshSessions(id)))
+  refreshInbox: async (options) => {
+    // One load at a time, and not more often than the throttle. Both triggers
+    // (session ready, inbox mount) fire on a cold start within milliseconds
+    // of each other, and a tab switch remounts the inbox — without this the
+    // same list was read two or three times over.
+    if (inboxInFlight) return inboxInFlight
+    if (!options?.force && Date.now() - inboxLoadedAt < INBOX_MIN_INTERVAL_MS) return true
+
+    inboxInFlight = (async () => {
+      const ok = await get().refreshDirectory()
+      // Node topology refresh rides on the inbox load: entering the list
+      // re-reads /api/nodes, so a node that was offline and has come back
+      // reappears on the next visit (the no-MQTT realtime substitute).
+      void get().fetchNodes()
+      return ok
+    })()
+    try {
+      return await inboxInFlight
+    } finally {
+      inboxInFlight = null
+      inboxLoadedAt = Date.now()
     }
-    return ok
   },
 
   startAgent: async (agentId) => {
@@ -244,10 +281,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           break
         }
       }
-      // Sessions only became listable once the Runtime was up (the offline
-      // load returned nothing). Load them now so the row's title
-      // appears immediately instead of only after a leave-and-return.
-      if (online) await get().refreshSessions(agentId)
+      // The row's title rides the inbox snapshot, and a Runtime that has just
+      // come up publishes it on connect — so one more directory read is what
+      // turns "暂无会话" into the newest session's title, instead of waiting
+      // for a leave-and-return.
+      if (online) await get().refreshInbox({ force: true })
     } catch {
       /* start rejected (permission / node down): leave it offline, the
          spinner clears, and the row can be tapped again */
@@ -335,6 +373,27 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         ...statusPatch(),
         agentList: s.agentList.map((a) => (a.id === agentId ? info : a)),
         agents: { ...s.agents, [agentId]: { ...slot, info } },
+      }
+    }),
+
+  applyBotInbox: (agentId, snap) =>
+    set((s) => {
+      const row = s.agentList.find((a) => a.id === agentId)
+      if (!row) return s
+      const prev = row.recent
+      if (
+        prev &&
+        prev.session_id === snap.session_id &&
+        prev.title === snap.title &&
+        prev.updated_at === snap.updated_at
+      ) {
+        return s
+      }
+      const info = { ...row, recent: snap }
+      const slot = s.agents[agentId]
+      return {
+        agentList: s.agentList.map((a) => (a.id === agentId ? info : a)),
+        ...(slot ? { agents: { ...s.agents, [agentId]: { ...slot, info } } } : {}),
       }
     }),
 

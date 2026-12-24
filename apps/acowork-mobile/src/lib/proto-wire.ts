@@ -12,6 +12,8 @@
  * Wire types: 0=varint 1=64bit 2=length-delimited 5=32bit.
  */
 
+import type { BotInboxRow } from './types'
+
 export interface ProtoField {
   no: number
   wt: number
@@ -255,6 +257,34 @@ export function decodePresence(buf: Uint8Array): PresenceUpdate | null {
   // gates like offline — only FAILED is a different verdict than "up".
   const status = !online ? 'offline' : state === ST_FAILED ? 'error' : 'idle'
   return { instanceId, online, state, detail, status }
+}
+
+/* ---------------- agent inbox (JSON, NOT protobuf) ----------------
+ *
+ * `acowork/agents/{instance_id}/inbox` carries `BotInboxSnapshot`
+ * (`core/acowork-core/src/agent_inbox.rs`) as plain JSON — it is a phone-facing
+ * snapshot with three fields, and a protobuf schema for it would be a second
+ * place to keep in step for no gain. It still belongs HERE: this module is the
+ * wire boundary, so the store never parses a payload.
+ */
+
+/** Decode an `.../inbox` payload. `null` when it is not a snapshot this client
+ *  can use — a malformed or future-shaped payload is noise on a wildcard
+ *  filter, never something to crash a socket over. */
+export function decodeBotInbox(buf: Uint8Array): BotInboxRow | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(new TextDecoder().decode(buf))
+  } catch {
+    return null
+  }
+  if (typeof raw !== 'object' || raw === null) return null
+  const r = raw as Record<string, unknown>
+  const sessionId = r.session_id
+  if (typeof sessionId !== 'string' || sessionId === '') return null
+  const title = typeof r.title === 'string' ? r.title : null
+  const updatedAt = typeof r.updated_at === 'string' ? r.updated_at : null
+  return { session_id: sessionId, title, updated_at: updatedAt }
 }
 
 /* ---- tiny encoder, tests only (hand-built golden vectors otherwise) ---- */

@@ -131,18 +131,26 @@ export function needsAttention(fact: SessionStatusFact | null | undefined): bool
 /** Per-agent map of session id → fact, as the store keeps it. */
 export type AgentSessionStatuses = Record<string, Record<string, SessionStatusFact> | undefined>
 
+/**
+ * Is this ONE agent working on something (any session in the working set)?
+ *
+ * The per-agent form of [`workingAgentIds`], and the same rule: a row that
+ * subscribes to its own agent's facts asks about one agent, not the fleet —
+ * which is what lets a push redraw one row instead of the whole list.
+ */
+export function agentIsWorking(sessions: Record<string, SessionStatusFact> | undefined): boolean {
+  for (const fact of Object.values(sessions ?? {})) {
+    if (isWorking(fact.status)) return true
+  }
+  return false
+}
+
 /** Agents with at least one session the agent is working on (any status in the
  *  working set), for the inbox's breathing dot. */
 export function workingAgentIds(all: AgentSessionStatuses): Set<string> {
   const out = new Set<string>()
   for (const [agentId, sessions] of Object.entries(all)) {
-    if (!sessions) continue
-    for (const fact of Object.values(sessions)) {
-      if (isWorking(fact.status)) {
-        out.add(agentId)
-        break
-      }
-    }
+    if (agentIsWorking(sessions)) out.add(agentId)
   }
   return out
 }
@@ -181,18 +189,25 @@ export function isStaleParkedFact(
   return fact != null && fact.status !== 'idle'
 }
 
+/** Why ONE agent needs the reader — the per-agent form of [`attentionByAgent`],
+ *  and the same rule: the first parked session speaks for the agent. */
+export function agentAttention(
+  sessions: Record<string, SessionStatusFact> | undefined,
+): AttentionReason | null {
+  for (const fact of Object.values(sessions ?? {})) {
+    const reason = attentionReason(fact)
+    if (reason) return reason
+  }
+  return null
+}
+
 /** Agent instance id → why it needs the reader, for the inbox rows. One dot per
  *  agent; the first parked session speaks for it. */
 export function attentionByAgent(all: AgentSessionStatuses): Map<string, AttentionReason> {
   const out = new Map<string, AttentionReason>()
   for (const [agentId, sessions] of Object.entries(all)) {
-    for (const fact of Object.values(sessions ?? {})) {
-      const reason = attentionReason(fact)
-      if (reason) {
-        out.set(agentId, reason)
-        break
-      }
-    }
+    const reason = agentAttention(sessions)
+    if (reason) out.set(agentId, reason)
   }
   return out
 }

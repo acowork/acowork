@@ -24,6 +24,8 @@ import type { ChatAddress, ChatRefPick } from '../stores/chatSessionStore'
 import type {
   AccountMe,
   AgentRow,
+  BotInbox,
+  BotInboxRow,
   ChatBlockEntry,
   ChatMessage,
   ChatMessagesPage,
@@ -412,8 +414,28 @@ export async function fetchUserChatAttachmentBlob(
 /* Directory                                                          */
 /* ------------------------------------------------------------------ */
 
+/**
+ * `GET /api/agents?with_inbox=1` — the directory, with each bot's newest
+ * session folded in.
+ *
+ * The flag is unconditional on purpose. Without it an inbox row could only be
+ * titled by asking every bot's Runtime for its session list, which is one
+ * request per bot to draw one screen; the Gateway answers it instead from a
+ * cache it already holds (no per-agent round trip on its side either). The
+ * field is omitted from the payload when the Gateway has heard nothing for an
+ * agent, so a caller that ignores it sees exactly the response it saw before.
+ */
 export async function fetchAgents(): Promise<AgentRow[]> {
-  return req<AgentRow[]>('GET', '/api/agents')
+  return req<AgentRow[]>('GET', '/api/agents?with_inbox=1')
+}
+
+/** Wire snapshot → the row's shape (epoch ms, title always a string). */
+export function mapBotInbox(r: BotInboxRow): BotInbox {
+  return {
+    session_id: r.session_id,
+    title: r.title ?? '',
+    updated_at: isoToMs(r.updated_at),
+  }
 }
 
 /**
