@@ -127,7 +127,7 @@
 | chat session 存储 | `{work_dir}/subagents/chat/workspace/conversations/`（沿用 runtime 会话布局：`<sid>.jsonl` + `meta/<sid>.json`） |
 | 会话键 | `(bot, private|group, 对话方 id)`，find-or-create by key（无映射表） |
 | 入站幂等键 | 群日志 `message_id`（重投不产生第二行） |
-| 出站 | final answer → 群日志一行（文本 + 引用 `(chat_session_id, seq)`） |
+| 出站（**§9.10 R2**，2026-12-24 定稿） | chat 的**每条答复**一行群日志（文本 + 引用 `(chat_session_id, seq)`），append-only 写完不改：**派发后的回执行 + 结果回到 chat 时的答复行都要写**；群里**没有状态行**；派发后模型答复为空 → 运行时按回执**程序化生成**回执行，且**不含任何 id**（例如「已交给执行面，正在做」）。落点：写回通路在 C3 新建（chat 宿主 SessionManager 没有主管理器那条回复出口） |
 | `chat_history_read` 双作用域 | `source=group`（经 Gateway，硬上限 50）/ `source=self`（进程内 `RuntimeRoundReadService`，`conversation/round_read_impl.rs`） |
 | 宿主 | chat 宿主豁免 D13 回收（`subagent_host.rs` 的回收判定排除 `role=chat`）；`max_live_hosts` 只数 worker |
 
