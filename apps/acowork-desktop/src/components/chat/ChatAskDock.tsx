@@ -20,8 +20,10 @@
  */
 import { memo } from "react";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
+import { BlockCardActions } from "./ChatExecutionBlock";
 import type { CardChoice } from "../../lib/chatCardAnswer";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
+import type { DockedRoundCard } from "../../lib/chatTranscript";
 
 export interface ChatAskDockProps {
   /** The open question to dock, or none. */
@@ -49,6 +51,56 @@ export const ChatAskDock = memo(function ChatAskDock({
           elevation the whole thing floats on. */}
       <div className="pointer-events-auto rounded-lg bg-modal-surface p-2 shadow-xl">
         <ChatNoticeEventRow row={card} identity="floating" onChoose={onChoose} />
+      </div>
+    </div>
+  );
+});
+
+export interface RoundCardDockProps {
+  /** The round whose decision the surface is parked on, or none. */
+  docked: DockedRoundCard | null;
+  chatSessionId: string;
+  /** D10's read/write split — already resolved by the host. */
+  canAnswer: boolean;
+  reload: (chatId: string, refs: string[]) => void;
+  onReplyToRound?: (rowId: string, quote: string) => void;
+  onContinueRound?: (instanceId: string, execSessionId: string) => void;
+}
+
+/**
+ * ADR-135 D25 N3: the round's pending decision (approval / ask / pause) docked
+ * at the bottom of the surface that owns the write entry — not inside a run
+ * block that a delegation bubble may no longer exist for.
+ *
+ * Same position and chrome as `ChatAskDock`; the card body is the same
+ * `BlockCardActions` the round used to draw, so nothing about answering one
+ * changes — only where it stands.
+ */
+export const RoundCardDock = memo(function RoundCardDock({
+  docked,
+  chatSessionId,
+  canAnswer,
+  reload,
+  onReplyToRound,
+  onContinueRound,
+}: RoundCardDockProps) {
+  if (!docked) return null;
+  return (
+    <div
+      data-testid="chat-round-card-dock"
+      className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-3 flex justify-center px-4"
+    >
+      <div className="pointer-events-auto w-full max-w-2xl rounded-lg bg-modal-surface p-2 shadow-xl">
+        <BlockCardActions
+          card={docked.card}
+          canAnswer={canAnswer}
+          instanceId={docked.block.instanceId}
+          execSid={docked.block.execSessionId}
+          reloadRound={() => reload(chatSessionId, [docked.round.ref])}
+          rowId={docked.round.roundRow.meta?.message_id ?? ""}
+          onReplyToRound={onReplyToRound}
+          onContinueRound={onContinueRound}
+        />
       </div>
     </div>
   );

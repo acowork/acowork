@@ -36,6 +36,7 @@
 import type { ChatMessageRow } from "../stores/chatSessionStore";
 import { isCardNotice, mayAnswerCard } from "./chatCardAnswer";
 import type { CardAnswerHandler } from "./chatCardAnswer";
+import type { BlockCard, ChatBlockEntry } from "./chatBlocks";
 
 /** One round as the block sees it. */
 export interface RoundItem {
@@ -134,6 +135,45 @@ export function activeAsk(items: TranscriptItem[]): RunBlock | null {
     if (item.pendingAsk.seq > seq) {
       active = item;
       seq = item.pendingAsk.seq;
+    }
+  }
+  return active;
+}
+
+/**
+ * The round-projection decision a surface docks at its bottom (ADR-135 D25 N3:
+ * the write entry belongs to the PARENT surface, never inside a delegation
+ * bubble).
+ *
+ * Same pick as `activeAsk`, one layer down: the newest round across the loaded
+ * window whose profile still offers a card — an open (`pending`) round, or one
+ * parked `waiting` on the human. The block's own rule for drawing a card is
+ * repeated here verbatim, because the dock and the round must never disagree
+ * about whether a question is still live.
+ */
+export interface DockedRoundCard {
+  block: RunBlock;
+  round: RoundItem;
+  card: BlockCard;
+  entry: ChatBlockEntry;
+}
+
+export function activeRoundCard(
+  items: TranscriptItem[],
+  entries: Record<string, ChatBlockEntry | undefined>,
+): DockedRoundCard | null {
+  let active: DockedRoundCard | null = null;
+  let seq = -1;
+  for (const item of items) {
+    if (item.kind !== "run") continue;
+    for (const round of item.rounds) {
+      const entry = entries[round.ref];
+      const projection = entry?.projection;
+      if (!entry || !projection?.card) continue;
+      if (entry.status !== "pending" && projection.status !== "waiting") continue;
+      if (round.roundRow.seq <= seq) continue;
+      active = { block: item, round, card: projection.card, entry };
+      seq = round.roundRow.seq;
     }
   }
   return active;

@@ -103,8 +103,8 @@ import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { AttachedContextChips } from "./AttachedContextChips";
 import { ChatExecutionBlock } from "./ChatExecutionBlock";
-import { cardAnswerFor, activeAsk, type TranscriptItem } from "../../lib/chatTranscript";
-import { ChatAskDock } from "./ChatAskDock";
+import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
+import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
 import { TranscriptBottomSpace } from "./TranscriptBottomSpace";
 import { TRANSCRIPT_VIEWPORT_ANCHOR_CLASS } from "./transcriptViewportClass";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
@@ -136,6 +136,7 @@ import {
 } from "../../stores/chatSessionStore";
 import { DeliveryAlertLine } from "./DeliveryAlertLine";
 import { useChatStore } from "../../stores/chatStore";
+import { useChatBlockStore } from "../../stores/chatBlockStore";
 import type { WorkspaceRef } from "../../lib/types";
 import { useAgentStore } from "../../stores/agentStore";
 import { sessionExists } from "../../lib/session-control";
@@ -483,11 +484,15 @@ interface ItemProps extends Omit<RowProps, "row"> {
   /** This run's question is docked at the bottom of the surface, so the run
    *  must not draw it at its tail as well. */
   pendingAskDocked?: boolean;
+  /** ADR-135 D25 N3: the round whose pending card the host docks, so this
+   *  block must not draw its controls a second time. */
+  dockedCardRef?: string | null;
 }
 
 const ItemView = memo(function ItemView({
   item,
   pendingAskDocked,
+  dockedCardRef,
   ...rowProps
 }: ItemProps) {
   if (item.kind === "run") {
@@ -502,6 +507,7 @@ const ItemView = memo(function ItemView({
         onReferenceRun={rowProps.onReferenceRun}
         onChooseCard={rowProps.onChooseCard}
         pendingAskDocked={pendingAskDocked}
+        dockedCardRef={dockedCardRef}
         focusInput={
           !!rowProps.focusBlockSessionId &&
           item.execSessionId === rowProps.focusBlockSessionId
@@ -682,7 +688,12 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     rows,
     layout,
     items,
+    entries,
   } = useChatConversation(sessionId, null, false);
+  // ADR-135 D25 N3: the pending round decision lives on the surface that can
+  // answer it, not inside a run block (which a delegation bubble replaces).
+  const dockedCard = useMemo(() => activeRoundCard(items, entries), [items, entries]);
+  const reloadBlocks = useChatBlockStore((s) => s.reload);
   // D9's claim read against the transcript: this device's send is owed its
   // first visible outcome until a row answers its id (the round's reference
   // row, the router's reply, a receipt). `sending` alone only covers the POST —
@@ -1444,6 +1455,11 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                   item.kind === "run" &&
                   item.pendingAsk?.seq === askSeq
                 }
+                dockedCardRef={
+                  dockedCard && item.kind === "run" && item === dockedCard.block
+                    ? dockedCard.round.ref
+                    : null
+                }
                 onLocateRef={handleLocateRef}
                 focusBlockSessionId={focusBlockSessionId ?? undefined}
               />
@@ -1552,6 +1568,14 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
         <ChatAskDock
           card={askBlock?.pendingAsk ?? null}
           onChoose={askHandler ? askChoose : undefined}
+        />
+        <RoundCardDock
+          docked={dockedCard}
+          chatSessionId={sessionId}
+          canAnswer
+          reload={reloadBlocks}
+          onReplyToRound={handleReplyToRound}
+          onContinueRound={handleContinueRound}
         />
         <input
           ref={fileInputRef}

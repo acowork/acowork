@@ -282,3 +282,23 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
 | **缺的那半边**：execute 的答复怎么回到 chat | 进程内投递之后，execute session 的回复只走它自己的 chunk 出口（MQTT/HTTP 表面），**没有**「结果回到 chat 宿主的下一个 turn」的通路。没有它，chat 只能拿到回执、永远收不到结果 —— 违反 §9.10 R2 第 5 条 |
 
 **结论：C2 的 chat→execute 必须双向一起做**（派发 + 回执 + 结果回流到 chat 宿主会话），单独把 `intent_send` 注册到 chat 宿主上会得到一个「派得出去、答复回不来」的半环，比不做更糟 —— 所以本轮没有动 `is_role_forbidden_tool` 里对 chat 的 `intent_send` 过滤。 —— `InboundDispatchService::dispatch` / `dispatch_inbound` / `route_intent_inbound` 三个签名 + `startup/gateway_loop.rs:526` 的调用点；然后在 `route_intent_inbound` 的 chat-turn 分支：开关打开 → `start_chat_turn` → spawn 等待 → `append_chat_row(kind = agent_message, meta = {message_id, in_reply_to: env.chat_row_id})`；模型答复为空且本轮发生过派发 → 程序化回执行（§9.10 R2 第 3、4 条，**不含 id**）。
+
+**P4b 第二片（已落地）**：第二轮引用（§9.10 R2 第 7 条）的 store 侧 ——
+`subagentCapsuleStore.agentSessionId` + `openAgentSession` / `closeAgentSession`；`ChatPanel`
+的 overlay 用同一个 `ChildSessionView` 承载两种目标（胶囊 = 第一跳，`agentSession` = 第二跳），
+「返回主会话」在第二跳时关的是 agent session。**调用点**（气泡点击 → `openAgentSession`）在第三片
+一起接（`2c5fa4fa3`）。
+
+**P4b 第三片（已落地）：卡片上移为父面条目（D25 N3）** —— 轮的 `approval` / `ask_question` / `pause`
+卡不再只在块里画。
+- `activeRoundCard(items, entries)`（`lib/chatTranscript.ts`）：跨可见窗口取**最新**一个仍在挂卡的轮
+  （`entry.status === "pending"` 或 `projection.status === "waiting"`，与块内 `RoundItem` 的规则逐字一致）；
+- `RoundCardDock`（`ChatAskDock.tsx`，与 `ChatAskDock` 同一位置与外壳）：把 `BlockCardActions`
+  （`ChatExecutionBlock.tsx` 现在导出它）画在**父面**——两个面板的 composer 上沿；
+- 两个面板（`AgentChatView` / `GroupChatPanel`）从 `useChatConversation` 取 `entries`，算 `dockedCard`，
+  把 `dockedCardRef` 传给对应块；`ChatExecutionBlock` 新增 `dockedCardRef` prop，命中的那一轮
+  只画问题不画控件（一张卡只出现一次），**不传时行为与今天完全一致**（块内测试因此零改动）；
+- 测试 `lib/chatTranscript.roundCard.test.ts`（2 例）。
+
+**仍待做**：两个面板的「run 块 → `DelegationBubble`」挂载点替换 + `ChatExecutionBlock` 删除
+（要等 C5 与实测验证）。

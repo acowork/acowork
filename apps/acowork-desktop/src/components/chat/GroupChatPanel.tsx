@@ -93,8 +93,8 @@ import { agentActivity, liveActivityStatus } from "../../lib/agentActivity";
 import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
 import { ChatExecutionBlock } from "./ChatExecutionBlock";
-import { cardAnswerFor, activeAsk, type TranscriptItem } from "../../lib/chatTranscript";
-import { ChatAskDock } from "./ChatAskDock";
+import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
+import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
 import { useTranscriptLayout } from "./useTranscriptLayout";
 import { useChatConversation } from "../../hooks/useChatConversation";
@@ -125,6 +125,7 @@ import {
   type ChatRefPick,
 } from "../../stores/chatSessionStore";
 import { useChatStore } from "../../stores/chatStore";
+import { useChatBlockStore } from "../../stores/chatBlockStore";
 import { sessionExists } from "../../lib/session-control";
 import { showToast } from "../common/ToastProvider";
 import { ChatHistoryDialog } from "./ChatHistoryDialog";
@@ -679,6 +680,9 @@ interface GroupItemProps extends Omit<RowProps, "row"> {
   /** This run's question is docked at the bottom of the surface, so the run
    *  must not draw it at its tail as well. */
   pendingAskDocked?: boolean;
+  /** ADR-135 D25 N3: the round whose pending card the host docks, so this
+   *  block must not draw its controls a second time. */
+  dockedCardRef?: string | null;
 }
 
 /**
@@ -698,6 +702,7 @@ interface GroupItemProps extends Omit<RowProps, "row"> {
 const GroupItemView = memo(function GroupItemView({
   item,
   pendingAskDocked,
+  dockedCardRef,
   ...rowProps
 }: GroupItemProps) {
   if (item.kind === "run") {
@@ -726,6 +731,7 @@ const GroupItemView = memo(function GroupItemView({
         // Unless the host docked it, in which case the tail stays empty.
         onChooseCard={rowProps.onChooseCard}
         pendingAskDocked={pendingAskDocked}
+        dockedCardRef={dockedCardRef}
         focusInput={
           !!focusBlockSessionId && item.execSessionId === focusBlockSessionId
         }
@@ -997,7 +1003,11 @@ export function GroupChatPanel({
   // The conversation is BOUND by the same middleware the grid card and the 1:1
   // view use: window, fold and block reads are one object, so a group card
   // cannot draw a different conversation than the panel it opens into.
-  const { rows, layout, items } = useChatConversation(activeGroupId, null, false);
+  const { rows, layout, items, entries } = useChatConversation(activeGroupId, null, false);
+  // ADR-135 D25 N3: the pending round decision is docked on this surface — the
+  // one that owns the write entry — instead of inside a run block.
+  const dockedCard = useMemo(() => activeRoundCard(items, entries), [items, entries]);
+  const reloadBlocks = useChatBlockStore((s) => s.reload);
   // D9's claim read against this transcript: the send is owed its first visible
   // outcome until a row answers its id. `sending` alone only covers the POST, so
   // the wait between delivery and the round's reference row showed nothing — and
@@ -1928,6 +1938,11 @@ export function GroupChatPanel({
                     item.kind === "run" &&
                     item.pendingAsk?.seq === askSeq
                   }
+                  dockedCardRef={
+                    dockedCard && item.kind === "run" && item === dockedCard.block
+                      ? dockedCard.round.ref
+                      : null
+                  }
                   onLocateRef={handleLocateRef}
                   focusBlockSessionId={focusBlockSessionId ?? undefined}
                 />
@@ -2028,6 +2043,13 @@ export function GroupChatPanel({
         <ChatAskDock
           card={askBlock?.pendingAsk ?? null}
           onChoose={askHandler ? askChoose : undefined}
+        />
+        <RoundCardDock
+          docked={dockedCard}
+          chatSessionId={activeGroupId}
+          canAnswer={canPost}
+          reload={reloadBlocks}
+          onReplyToRound={handleReplyToRound}
         />
         {!canPost ? (
           <div className="mx-6 mb-3 rounded-xl border border-chat-input-border bg-chat-input-bg px-3 py-2 text-center text-10 text-text-tertiary">

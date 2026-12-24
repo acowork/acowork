@@ -137,6 +137,11 @@ interface ChatExecutionBlockProps {
    *  second time. The run still wears the badge that names it as the
    *  question's subject. */
   pendingAskDocked?: boolean;
+  /** ADR-135 D25 N3: the round ref whose pending card the host has lifted to
+   *  its own dock (`activeRoundCard`). That round then draws the question but
+   *  not the controls — one card on screen, on the surface that owns the write
+   *  entry. `null` / omitted = the block keeps drawing it. */
+  dockedCardRef?: string | null;
   /** Group surface only: right-click the author → the panel's "@name" menu. */
   onAuthorContextMenu?: (e: React.MouseEvent) => void;
   /** ADR-106 revision 2026-11-04: the `@` picker's "去续投" located this block
@@ -265,6 +270,7 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
   focusInput = false,
   onChooseCard,
   pendingAskDocked = false,
+  dockedCardRef = null,
   className,
 }: ChatExecutionBlockProps) {
   const { t } = useTranslation();
@@ -680,6 +686,7 @@ export const ChatExecutionBlock = memo(function ChatExecutionBlock({
                           canAnswer={canAnswer}
                           onReplyToRound={onReplyToRound}
                           onContinueRound={onContinueRound}
+                          cardDocked={dockedCardRef === round.ref}
                         />
                       ))}
                     </div>
@@ -740,6 +747,8 @@ interface RoundItemProps {
   canAnswer: boolean;
   onReplyToRound?: (rowId: string, quote: string) => void;
   onContinueRound?: (instanceId: string, execSessionId: string) => void;
+  /** ADR-135 D25 N3: the host's dock already draws this round's card. */
+  cardDocked?: boolean;
 }
 
 /** One round: a question line that opens into the question/answer pair, in
@@ -758,6 +767,7 @@ function RoundItem({
   canAnswer,
   onReplyToRound,
   onContinueRound,
+  cardDocked = false,
 }: RoundItemProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -930,7 +940,7 @@ function RoundItem({
             status={status}
             failed={failed}
           />
-          {card ? (
+          {card && !cardDocked ? (
             <BlockCardActions
               card={card}
               canAnswer={canAnswer}
@@ -1059,7 +1069,7 @@ interface BlockCardActionsProps {
  *  was accent-washed, and an unstyled `<input>` next to a small button —
  *  labels that did not read as labels, buttons that did not read as buttons.)
  */
-function BlockCardActions({
+export function BlockCardActions({
   card,
   canAnswer,
   instanceId,
