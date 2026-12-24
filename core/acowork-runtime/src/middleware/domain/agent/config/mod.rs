@@ -198,16 +198,17 @@ mod tests {
     }
 
     #[test]
-    fn chat_agent_is_off_unless_switched_on() {
-        // The whole ADR-135 §9 change rides on this gate: absent = off.
-        assert!(!AgentConfig::default().chat_agent_enabled());
+    fn chat_agent_is_on_unless_switched_off() {
+        // The whole ADR-135 §9 change rides on this gate (2026-12-25: default
+        // flipped) — the switch survives only as the way back to the router.
+        assert!(AgentConfig::default().chat_agent_enabled());
         let cfg = AgentConfig {
             chat_agent: Some(ChatAgentConfig {
-                enabled: Some(true),
+                enabled: Some(false),
             }),
             ..Default::default()
         };
-        assert!(cfg.chat_agent_enabled());
+        assert!(!cfg.chat_agent_enabled());
     }
 
     // ── AgentMcpConfig struct ────────────────────────────────────────

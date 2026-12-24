@@ -111,7 +111,7 @@
 - **角色按位置推导是定论**（用户 2026-12-24）：`manifest.role` 保持人读岗位名，不承载三态角色，零新字段。
 - 禁止面：`subagent_host.rs` `is_chat_forbidden_builtin_tool`（bash / powershell / shell / file_write / file_edit / self_evolve）+ `is_role_forbidden_tool(role, name)` 在 `ensure_host` / `ensure_setup_workspace` 两处装配点按 role 选择；**`intent_send` 在 C2 的白名单落地前对 chat 也仍然关闭**（否则违反 R3/R4）。
 - D29：`is_reclaimable` 对 Chat 早退、`live_worker_host_count()`、`make_room_for_new_host` 只数 worker。
-- 开关：`agent_config.json` → `chat_agent.enabled`（`runtime.rs` `ChatAgentConfig` + `AgentConfig::chat_agent_enabled()`，**默认 false**；暂无 PUT 配置线字段）。
+- 开关：`agent_config.json` → `chat_agent.enabled`（`runtime.rs` `ChatAgentConfig` + `AgentConfig::chat_agent_enabled()`，**默认 true**（2026-12-25 翻转，见文末）；暂无 PUT 配置线字段）。
 - D18 平台默认定义：`seed_default_chat_agent(package_dir, work_dir)`（`subagents.rs`），只在开关打开且包与实例都没有 chat 定义时，把 `{work_dir}/subagents/chat/` 写出来（`manifest.toml` + `prompts/chat.md` = 内嵌的 `default_chat_agent.md`，按 §9.3 + D19 + D30 写）；调用点在 `startup/agent_init.rs` 的 `prepare_subagents_for_boot` 之前。**未做**：MCP 白名单（只读 MCP 由包声明）。~~预算（`≤ 2` 迭代）~~ —— 2026-12-25 决定**不设**：chat 的约束来自工具面（禁止面 + 固定面）与 prompt，不是迭代次数（见 ADR-135 D19 修订）。
 
 **C2 通信与同步性（D20 / D21 / D27）**
@@ -371,7 +371,7 @@ assistant 指纹）。执行轮快到在 spawn 之前就跑完时（mock，或�
 
 ### 阻塞已解（2026-12-25）
 
-两处入口都补上了，`chat_agent.enabled` 的默认值现在只等技术性验证：
+两处入口都补上了，`chat_agent.enabled` 的默认值随即翻转（见下）：
 
 - **workspace 引用**（`params.attached_items`，ADR-046）：`TurnBody::Chat` 加 `attached_items: Option<Vec<AttachedItem>>`
   （`subagent_host.rs` 的 `start_chat_turn` 第 3 个参数），`begin_child_turn` 把它放进
@@ -386,3 +386,19 @@ assistant 指纹）。执行轮快到在 spawn 之前就跑完时（mock，或�
   `attached_items` **不**重复写进文本（它们原生随 turn 走）。测试
   `chat_turn_prompt_appends_uploads_and_pinned_rounds_but_not_workspace_refs`。
   `chat_turn_prompt` 与 `chat_turn_text` 一起搬出后再删 `chat_router`（C5）。
+
+### 开关翻转（2026-12-25）
+
+`AgentConfig::chat_agent_enabled()` 的 `unwrap_or(false)` → `unwrap_or(true)`（`agent/config/runtime.rs`），
+测试 `chat_agent_is_off_unless_switched_on` 改成 `chat_agent_is_on_unless_switched_off`（默认 on，
+写 `enabled: false` 才关）。开关本身保留：它是回到 `chat_router` 的唯一退路，C5 删目录时一起退役。
+
+翻转后默认路径：`is_chat_turn` 且 `chat_host` 存在 → `spawn_chat_agent_turn`（chat 宿主的一次普通
+session turn）→ 需要的时候 `intent_send` 派给 execute → 结果回流成群日志的结果行。
+`subagents.enabled == false` 的 agent 仍然落到 `chat_router`（`chat_host` 为 `None`），所以回滚面还在。
+**注意生效范围**：`[subagents] enabled` 在 manifest 里默认 **false**（`acowork-core/src/manifest.rs`），所以翻转真正的
+生效面是「声明了 `[subagents] enabled = true` 的包」—— 今天只有 `bots/multi-agent-se-bot`。逐包 opt-in 仍在，
+这也是 ADR-135 的发布节奏：先这个包，再铺开其它包。
+
+验证：`cargo test -p acowork-runtime --lib` = 2407 passed / 0 failed / 4 ignored（无测试依赖「默认关」）。
+**本机没有真实网关数据**，端到端由 crate 内 e2e 顶上（委派半圈、附件-only、引用即入口三例）。

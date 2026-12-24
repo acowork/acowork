@@ -373,9 +373,10 @@ impl AgentConfig {
     }
 
     /// ADR-135: whether a chat turn is handled by the chat agent (a normal
-    /// session) instead of the chat router. Off unless explicitly turned on.
+    /// session) instead of the chat router. On since 2026-12-25 — the switch
+    /// stays so one agent can opt back into the router while it is retired.
     pub fn chat_agent_enabled(&self) -> bool {
-        self.chat_agent.and_then(|c| c.enabled).unwrap_or(false)
+        self.chat_agent.and_then(|c| c.enabled).unwrap_or(true)
     }
 }
 
