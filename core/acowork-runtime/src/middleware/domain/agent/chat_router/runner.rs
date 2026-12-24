@@ -340,6 +340,48 @@ pub(crate) fn chat_turn_text(envelope: &IntentEnvelope) -> Option<String> {
     Some(text)
 }
 
+/// ADR-135 §9 (C3): the human's turn as the **chat host** receives it — the
+/// same material Block C handed the router the switch replaces.
+///
+/// Two lists have no native carrier on a chat-host session turn, so they ride
+/// the message text exactly as the router rendered them:
+///
+/// - uploaded files (`params.chat_attachments`): the bytes never leave the
+///   Gateway, so the model gets their names and sizes and can ask;
+/// - pinned `@session` rounds (`params.chat_refs`): quoted material, read off
+///   the execution session's transcript.
+///
+/// Workspace references (`params.attached_items`) are **not** repeated here —
+/// they ride the turn natively as `attached_items` and the session synthesizes
+/// their content parts (images, path hints).
+///
+/// Lives beside [`chat_turn_text`] because the two move together when
+/// `chat_router` is retired (C5).
+pub(crate) fn chat_turn_prompt(
+    envelope: &IntentEnvelope,
+    work_dir: &std::path::Path,
+) -> Option<String> {
+    let mut text = chat_turn_text(envelope)?;
+    if let Some(line) = super::context::attachments_line(&turn_attachments(envelope)) {
+        text.push_str("\n[attachments] ");
+        text.push_str(&line);
+    }
+    let pinned = pinned_chat_refs(envelope);
+    if !pinned.is_empty() {
+        let rounds = render_pinned_rounds(&work_dir.join("conversations"), &pinned);
+        if !rounds.is_empty() {
+            text.push_str("\n[referenced rounds]\n");
+            for entry in &rounds {
+                text.push_str(entry);
+                if !entry.ends_with('\n') {
+                    text.push('\n');
+                }
+            }
+        }
+    }
+    Some(text)
+}
+
 /// This turn's own attachment metadata — what the human actually attached.
 ///
 /// Deliberately tolerant: the Gateway only started sending `chat_attachments`
@@ -3260,6 +3302,67 @@ mod tests {
             refs.is_empty(),
             "a background identical to the message adds nothing"
         );
+    }
+
+    /// What the chat host is handed for one turn: the human's words, the
+    /// uploaded files the composer carried, and the rounds it pinned — never
+    /// the workspace refs, which already ride the turn as `attached_items`.
+    #[test]
+    fn chat_turn_prompt_appends_uploads_and_pinned_rounds_but_not_workspace_refs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let conv = dir.path().join("conversations");
+        std::fs::create_dir_all(&conv).unwrap();
+        write_fixture_transcript(
+            &conv,
+            "sess-a",
+            &[
+                round_entry("user", "first ask", "r:1"),
+                round_entry("assistant", "first answer", "r:1"),
+            ],
+        );
+        let rounds = crate::middleware::domain::conversation::rounds::rounds_path(&conv, "sess-a");
+        crate::middleware::domain::conversation::rounds::append_record(
+            &rounds,
+            &fixture_record("r:1", 0, Some(1), "2026-11-03T00:00:01.000Z"),
+        )
+        .unwrap();
+
+        let env = envelope(
+            "user_message",
+            "cs-1",
+            serde_json::json!({
+                "message": "看看这个",
+                acowork_core::protocol::CHAT_ATTACHMENTS_PARAM: [
+                    {"filename": "report.pdf", "mime": "application/pdf", "size": 12288},
+                ],
+                "attached_items": [
+                    {"type": "attached_file", "abs_path": "/w/notes.txt", "name": "notes.txt"},
+                ],
+                acowork_core::protocol::CHAT_REFS_PARAM: [{
+                    "agent_instance_id": "i-1",
+                    "session_id": "sess-a",
+                    "round_id": "r:1",
+                    "terminal": true,
+                }],
+            }),
+        );
+        let text = chat_turn_prompt(&env, dir.path()).expect("a prompt");
+        assert!(text.starts_with("看看这个"), "{text}");
+        assert!(
+            text.contains("\n[attachments] report.pdf (application/pdf, 12KB)"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("notes.txt"),
+            "a workspace ref rides the turn natively: {text}"
+        );
+        assert!(text.contains("\n[referenced rounds]\n"), "{text}");
+        assert!(text.contains("first answer"), "{text}");
+
+        // Nothing attached, nothing pinned: the prompt is the human's own
+        // words and nothing else.
+        let plain = envelope("user_message", "cs-1", serde_json::json!({"message": "在吗"}));
+        assert_eq!(chat_turn_prompt(&plain, dir.path()).unwrap(), "在吗");
     }
 
     /// ADR-106 revision 2026-11-04: the single reader of `chat_refs` — the

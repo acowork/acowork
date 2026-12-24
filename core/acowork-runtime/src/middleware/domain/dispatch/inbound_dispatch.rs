@@ -874,7 +874,7 @@ pub(crate) async fn route_intent_inbound(
             .flatten()
             .is_some_and(|c| c.chat_agent_enabled())
     {
-        spawn_chat_agent_turn(host.clone(), env);
+        spawn_chat_agent_turn(host.clone(), env, work_dir.to_path_buf());
         return Ok(());
     }
 
@@ -923,6 +923,7 @@ pub(crate) async fn route_intent_inbound(
 fn spawn_chat_agent_turn(
     slot: crate::adapter::http::server::SharedSubagentHostSlot,
     env: Box<crate::middleware::domain::agent::inbound::IntentEnvelope>,
+    work_dir: std::path::PathBuf,
 ) {
     tokio::spawn(async move {
         use crate::middleware::domain::package::subagent_host::{
@@ -933,7 +934,7 @@ fn spawn_chat_agent_turn(
         };
 
         let Some(text) =
-            crate::middleware::domain::agent::chat_router::runner::chat_turn_text(&env)
+            crate::middleware::domain::agent::chat_router::runner::chat_turn_prompt(&env, &work_dir)
         else {
             return;
         };

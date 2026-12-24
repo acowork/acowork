@@ -476,7 +476,7 @@ fn join_capped(entries: impl Iterator<Item = String>) -> Option<String> {
 
 /// `report.pdf (application/pdf, 12KB), screenshot.png (image/png, 340KB)` —
 /// the files this turn's human uploaded into the conversation.
-fn attachments_line(attachments: &[ChatAttachmentMeta]) -> Option<String> {
+pub(crate) fn attachments_line(attachments: &[ChatAttachmentMeta]) -> Option<String> {
     join_capped(attachments.iter().map(|att| {
         format!(
             "{} ({}, {})",
