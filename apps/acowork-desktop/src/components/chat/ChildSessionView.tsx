@@ -150,6 +150,7 @@ export function ChildSessionView({ agentId, target, agentSession }: Props) {
     (s) => s.agents[agentId]?.byParent ?? NO_CAPSULES_BY_PARENT,
   );
   const setActive = useSubagentCapsuleStore((s) => s.setActive);
+  const closeAgentSession = useSubagentCapsuleStore((s) => s.closeAgentSession);
   const agentName = useAgentStore((s) => s.agents[agentId]?.meta?.name) ?? "subagent";
 
   const capsule: SubagentCapsule | null = (() => {
@@ -227,11 +228,13 @@ export function ChildSessionView({ agentId, target, agentSession }: Props) {
         </span>
         {/* An explicit target has no capsule to go back to — the caller owns
             the navigation, so no back button is drawn for it. */}
-        {!target && !agentSession ? (
+        {!target ? (
           <button
             type="button"
             className="ml-auto text-xs text-accent hover:underline"
-            onClick={() => setActive(agentId, null)}
+            onClick={() =>
+              agentSession ? closeAgentSession(agentId) : setActive(agentId, null)
+            }
           >
             {t("subagent.backToParent")}
           </button>
@@ -279,4 +282,12 @@ export function useSubagentReadonlyActive(agentId: string): boolean {
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
   if (!parentSessionId || !activeKey) return false;
   return activeKey.startsWith(`${parentSessionId}::`);
+}
+
+/**
+ * ADR-135 §9.10 R2 #7, the second hop: the execute session a chat surface's
+ * delegation bubble opened. Null = the parent transcript is what shows.
+ */
+export function useSubagentAgentSession(agentId: string): string | null {
+  return useSubagentCapsuleStore((s) => s.agents[agentId]?.agentSessionId ?? null);
 }

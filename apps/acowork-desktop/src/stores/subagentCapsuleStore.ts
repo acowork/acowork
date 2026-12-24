@@ -31,6 +31,11 @@ type AgentCapsuleState = {
   byParent: Record<string, SubagentCapsule[]>;
   /** Active capsule key `${parentSessionId}::${name}`, or null = parent view. */
   activeKey: string | null;
+  /**
+   * ADR-135 §9.10 R2 #7, the second hop: the execute session a chat surface's
+   * delegation bubble opened, drawn read-only over the transcript. Null = none.
+   */
+  agentSessionId: string | null;
 };
 
 type SubagentCapsuleStore = {
@@ -45,6 +50,9 @@ type SubagentCapsuleStore = {
     name: string,
   ) => void;
   setActive: (agentId: string, key: string | null) => void;
+  /** Open / close the read-only execute-session view (R2 #7 second hop). */
+  openAgentSession: (agentId: string, sessionId: string) => void;
+  closeAgentSession: (agentId: string) => void;
   clearParent: (agentId: string, parentSessionId: string) => void;
   /** ADR-135 U8: update live status / attention on an open capsule. */
   patchCapsule: (
@@ -55,7 +63,7 @@ type SubagentCapsuleStore = {
   ) => void;
 };
 
-const EMPTY: AgentCapsuleState = { byParent: {}, activeKey: null };
+const EMPTY: AgentCapsuleState = { byParent: {}, activeKey: null, agentSessionId: null };
 
 /**
  * Stable empties for subscribers.
@@ -210,6 +218,7 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
             [capsule.parentSessionId]: nextList,
           },
           activeKey: key,
+          agentSessionId: agent.agentSessionId,
         },
       },
     });
@@ -232,6 +241,7 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
             [parentSessionId]: list,
           },
           activeKey,
+          agentSessionId: agent.agentSessionId,
         },
       },
     });
@@ -248,6 +258,27 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
     });
   },
 
+  openAgentSession: (agentId, sessionId) => {
+    const agent = get().agents[agentId] ?? EMPTY;
+    set({
+      agents: {
+        ...get().agents,
+        [agentId]: { ...agent, agentSessionId: sessionId },
+      },
+    });
+  },
+
+  closeAgentSession: (agentId) => {
+    const agent = get().agents[agentId] ?? EMPTY;
+    if (agent.agentSessionId === null) return;
+    set({
+      agents: {
+        ...get().agents,
+        [agentId]: { ...agent, agentSessionId: null },
+      },
+    });
+  },
+
   clearParent: (agentId, parentSessionId) => {
     const agent = get().agents[agentId] ?? EMPTY;
     const { [parentSessionId]: _removed, ...rest } = agent.byParent;
@@ -256,7 +287,7 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
     set({
       agents: {
         ...get().agents,
-        [agentId]: { byParent: rest, activeKey },
+        [agentId]: { byParent: rest, activeKey, agentSessionId: agent.agentSessionId },
       },
     });
   },

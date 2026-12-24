@@ -116,6 +116,7 @@ import { SessionTabBar } from "./SessionTabBar";
 import { DelegationCapsuleBar } from "./DelegationCapsuleBar";
 import {
   ChildSessionView,
+  useSubagentAgentSession,
   useSubagentReadonlyActive,
 } from "./ChildSessionView";
 import { approvalMatchesSession } from "./ExploreBlock";
@@ -406,6 +407,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   const currentSessionId = useChatStore((s) => selectedAgentId ? s.agentStates[selectedAgentId]?.activeSessionId ?? null : null);
   /** ADR-135 D12 U3: child capsule selected — parent transcript + composer hide. */
   const subagentReadonly = useSubagentReadonlyActive(selectedAgentId ?? "");
+  const agentSessionId = useSubagentAgentSession(selectedAgentId ?? "");
   /**
    * ADR-076 §决策 4: is the active session writable by the signed-in
    * account? Resolved by the shared hook so every session-scoped write
@@ -2374,9 +2376,12 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               Sits above the scroll container but below the jump-to-top
               button (same z-10, earlier in DOM). pointer-events-none so
               it never blocks selection or wheel scrolling. */}
-          {selectedAgentId && subagentReadonly && (
+          {selectedAgentId && (subagentReadonly || agentSessionId) && (
             <div className="absolute inset-0 z-20">
-              <ChildSessionView agentId={selectedAgentId} />
+              <ChildSessionView
+                agentId={selectedAgentId}
+                agentSession={agentSessionId ?? undefined}
+              />
             </div>
           )}
           {/* ADR-135 D12 U4: keep projected cards above the capsule overlay

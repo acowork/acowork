@@ -3,7 +3,7 @@
  * OWN session (the execute side) — not a subagent one. The URL is the contract.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchAgentSessionMessages } from "./subagentCapsuleStore";
+import { fetchAgentSessionMessages, useSubagentCapsuleStore } from "./subagentCapsuleStore";
 
 describe("fetchAgentSessionMessages", () => {
   afterEach(() => {
@@ -27,5 +27,19 @@ describe("fetchAgentSessionMessages", () => {
   it("returns null when the read is refused", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
     expect(await fetchAgentSessionMessages("a1", "s1")).toBeNull();
+  });
+});
+
+describe("openAgentSession", () => {
+  afterEach(() => {
+    useSubagentCapsuleStore.setState({ agents: {} });
+  });
+
+  it("names the session the bubble opened and clears it again", () => {
+    useSubagentCapsuleStore.getState().openAgentSession("a1", "exec-1");
+    expect(useSubagentCapsuleStore.getState().agents.a1?.agentSessionId).toBe("exec-1");
+
+    useSubagentCapsuleStore.getState().closeAgentSession("a1");
+    expect(useSubagentCapsuleStore.getState().agents.a1?.agentSessionId).toBeNull();
   });
 });
