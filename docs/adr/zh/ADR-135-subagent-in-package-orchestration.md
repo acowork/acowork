@@ -381,7 +381,7 @@ flowchart TB
 1. **键 = 子会话 id**（不是 `message_id`，不是 `round_id`）：一个 `(父会话, 子会话)` 一个气泡；续投更新**同一**气泡（D25 N1）。
 2. **内容只有两样**：ADR-049 状态词 + 最新答复。中间步骤、tool call、chunk 流一律不上行 — 它们属于子会话。
 3. **气泡只读；被委托方拿到的是结果，不是气泡。** 同步委托（execute→worker）得到工具返回值；异步委托（chat→execute）得到回执 `{session_id, round_id}`，答复在之后的 turn 到达。
-4. **子会话要人拍板的事（approval / ask_question）落在父面**，不落在子面 — D25 N3「Write 入口永远在父面」。
+4. **子会话要人拍板的事（approval / ask_question）落在父面**，不落在子面 — D25 N3「Write 入口永远在父面」。**chat 委托出的 execute 轮则连问都不问**：它只能通过 intent 应答和 chat session 交互，就一条直线。运行时把该轮的 surface 标成 `has_human = Some(false)`（`delegated_execute_surface`，`intent_send.rs`）——由此 `ask_user_question` 从工具表里消失、臆造的调用被拒、工具 approval 立即自动拒绝而不等人；而 `intent_send` 本来就被 responder 角色拿掉。**没有东西能让这个 turn 停住**，所以 chat 不会等一个永远不会来的答复；要问的问题由 chat 自己的答复行在群里问。
 5. **点开气泡 = 只读 `ChildSessionView`**；父转录从不内联子转录。
 
 **R2 群日志边**（append-only，写完不改）

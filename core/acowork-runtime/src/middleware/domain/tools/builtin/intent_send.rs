@@ -94,6 +94,25 @@ pub struct ChatExecuteCoords {
     pub execute_session_id: String,
 }
 
+/// ADR-135 §9.10: the surface of a chat-delegated execute turn.
+///
+/// Empty chat coordinates (it writes no group row — the chat answers for it)
+/// and `has_human = Some(false)`: **a delegated turn talks to the chat session
+/// through its intent answer and nothing else.** That one flag hides
+/// `ask_user_question` from the tool list, rejects a hallucinated call, and
+/// auto-rejects a tool approval instead of waiting — nothing can park this
+/// turn, so the chat session can never stall on an answer that will not come.
+fn delegated_execute_surface(
+    message_id: &str,
+) -> crate::middleware::domain::agent::intent_turn::TurnSurface {
+    crate::middleware::domain::agent::intent_turn::TurnSurface::new(
+        String::new(),
+        message_id,
+        "",
+        Some(false),
+    )
+}
+
 impl std::fmt::Debug for IntentSendConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IntentSendConfig")
@@ -224,16 +243,9 @@ impl IntentSendTool {
             Ok(v) => v,
             Err(e) => return Self::fail(format!("execute session unavailable: {e}")),
         };
-        // §9.10 R2 #1/#6: the execute turn writes no row of its own — the group
-        // log's rows are the chat's answers, and the execution result reaches
-        // the group only through the chat session that reads it next.
-        let surface =
-            crate::middleware::domain::agent::intent_turn::TurnSurface::new(
-                String::new(),
-                &message_id,
-                "",
-                None,
-            );
+        // §9.10 R1 #4 / R2 #1/#6: the execute turn writes no row of its own and
+        // never asks a human — see `delegated_execute_surface`.
+        let surface = delegated_execute_surface(&message_id);
         let message = SessionMessage::Intent {
             content,
             message_id: message_id.clone(),
@@ -879,6 +891,17 @@ mod tests {
             err.contains("Intent delivery request to Gateway failed"),
             "error should explain the transport failure, got: {err}"
         );
+    }
+
+    /// ADR-135 §9.10: a delegated execute turn may not ask a human and gives
+    /// `hidden_tools_for_turn(true, Some(false))` the flag it needs to hide
+    /// `ask_user_question` and auto-reject approvals.
+    #[test]
+    fn d25_delegated_execute_turn_is_human_free() {
+        let surface = delegated_execute_surface("m-1");
+        assert_eq!(surface.has_human, Some(false));
+        assert!(surface.chat_session_id.is_empty(), "writes no group row");
+        assert!(!surface.round_id.is_empty(), "still carries its round id");
     }
 
     /// ADR-135 D20 R4: `target = "execute"` is chat's alone — a host with no
