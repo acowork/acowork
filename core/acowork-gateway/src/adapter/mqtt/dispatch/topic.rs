@@ -114,6 +114,19 @@ pub(super) fn extract_agent_id_from_status_topic(topic: &str) -> Option<String> 
     None
 }
 
+/// Extract the instance id from `acowork/agents/{instance_id}/inbox` — the
+/// per-agent 「most recent session」 snapshot the chat inbox reads.
+pub(super) fn extract_agent_id_from_inbox_topic(topic: &str) -> Option<String> {
+    let parts: Vec<&str> = topic.split('/').collect();
+    if parts.len() == 4 && parts[0] == "acowork" && parts[1] == "agents" && parts[3] == "inbox" {
+        let agent_id = parts[2];
+        if !agent_id.is_empty() {
+            return Some(agent_id.to_string());
+        }
+    }
+    None
+}
+
 /// Extract the instance id from `acowork/agents/{instance_id}/workload`
 /// — the per-agent usage snapshot the Dashboard「Bot workload」card reads
 /// (retained JSON, published every 60 s by each Runtime).

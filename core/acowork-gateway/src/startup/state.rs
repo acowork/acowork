@@ -221,6 +221,17 @@ pub struct GatewayState {
     /// (`acowork/agents/{instance_id}/workload`). The Dashboard's
     /// 「Bot workload」ranking reads this cache — no per-agent fan-out.
     pub bot_workload: HashMap<String, crate::model::bot_workload::BotWorkloadSnapshot>,
+    /// Per-instance 「most recent session」 snapshots pushed by the Runtimes
+    /// over MQTT (`acowork/agents/{instance_id}/inbox`), keyed by
+    /// `instance_id`.
+    ///
+    /// This is what makes the chat inbox one request instead of N: the title
+    /// and timestamp of a bot's newest session are only visible to that bot's
+    /// own Runtime, so each publishes them once, retained, and
+    /// `GET /api/agents?with_inbox=1` folds them in from this map. No expiry:
+    /// a stopped Runtime's last snapshot is still a true statement about its
+    /// newest session, and liveness has its own topic.
+    pub bot_inbox: HashMap<String, acowork_core::agent_inbox::BotInboxSnapshot>,
     /// Each instance's **identity** — its one name plus the avatar the user
     /// picked — keyed by `instance_id` (same key as
     /// [`Self::installed_agents`]).
@@ -444,6 +455,7 @@ impl GatewayState {
         Self {
             installed_agents: HashMap::new(),
             bot_workload: HashMap::new(),
+            bot_inbox: HashMap::new(),
             agent_identity: HashMap::new(),
             running_agents: HashMap::new(),
             vault: VaultFacade::new(vault_dir),

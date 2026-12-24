@@ -233,6 +233,18 @@ pub struct AgentListResponse {
     pub visibility: String,
     /// ADR-087: the caller's user id is in this agent's guest list.
     pub is_guest: bool,
+    /// `?with_inbox=1`: this bot's most recent session, as its Runtime last
+    /// reported it. Absent when the caller did not ask, when the bot has
+    /// reported none, or when it reported a session without a timestamp.
+    ///
+    /// It rides the list on purpose. The alternative was one
+    /// `GET /api/agents/{id}/sessions` per bot, each returning a whole page of
+    /// a session listing so that two fields of its first row could be read —
+    /// N requests for one screen, over a relay that pays a round trip per
+    /// request. Here it is one map lookup per bot inside a request the inbox
+    /// already makes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recent: Option<acowork_core::agent_inbox::BotInboxSnapshot>,
 }
 
 /// Agent detail response
@@ -336,6 +348,25 @@ pub struct AgentListQuery {
     pub agent_id: Option<String>,
     #[serde(default)]
     pub node_id: Option<String>,
+    /// `with_inbox=1` (or `true`): fold each agent's most recent session into
+    /// the row from `GatewayState::bot_inbox`. Off by default — every other
+    /// caller of this endpoint has no use for it, and it is the flag that
+    /// keeps the response stable for them.
+    #[serde(default, deserialize_with = "de_optional_flag")]
+    pub with_inbox: bool,
+}
+
+/// A query flag may arrive as `1`, `0`, `true` or `false` — accept the lot
+/// rather than make a caller guess which spelling this endpoint wanted.
+fn de_optional_flag<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(matches!(
+        raw.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1") | Some("true")
+    ))
 }
 
 pub async fn list_agents(
@@ -469,6 +500,11 @@ pub async fn list_agents(
                 can_use,
                 visibility: visibility.to_string(),
                 is_guest,
+                recent: if query.with_inbox {
+                    gw.bot_inbox.get(&info.instance_id).cloned()
+                } else {
+                    None
+                },
             };
             Some(resp)
         })
@@ -3005,6 +3041,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: None,
                 node_id: None,
+                with_inbox: false,
             }),
         )
         .await;
@@ -3031,6 +3068,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: None,
                 node_id: None,
+                with_inbox: false,
             }),
         )
         .await;
@@ -3038,6 +3076,96 @@ mod tests {
             list.iter().any(|a| a.instance_id == inst),
             "admin must see ownerless agents so they can be claimed"
         );
+    }
+
+    /// `?with_inbox=1` folds each agent's last reported session into the list
+    /// read — one map lookup per row, never a per-agent round trip. Without the
+    /// flag both the field and the serialised key stay absent, so every other
+    /// caller of this endpoint keeps the payload it had.
+    #[tokio::test]
+    async fn list_agents_folds_the_reported_inbox_only_when_asked() {
+        let inst = "eeeeeeee-0b1b-4c2c-8d3d-9e4e5f6a7b8c";
+        let state = state_with_installed(inst).await;
+        let snap = acowork_core::agent_inbox::BotInboxSnapshot::new(
+            "s-1",
+            Some("Quarterly review".to_string()),
+            Some("2026-01-01T00:00:00Z".to_string()),
+        );
+        state
+            .gateway_state
+            .write()
+            .await
+            .bot_inbox
+            .insert(inst.to_string(), snap.clone());
+        let admin = || {
+            Some(Extension(AuthContext {
+                user_id: "root".to_string(),
+                role: acowork_core::account::Role::Admin,
+                as_user: None,
+            }))
+        };
+
+        let Json(asked) = list_agents(
+            State(state.clone()),
+            admin(),
+            Query(AgentListQuery {
+                agent_id: None,
+                node_id: None,
+                with_inbox: true,
+            }),
+        )
+        .await;
+        assert_eq!(
+            asked
+                .iter()
+                .find(|a| a.instance_id == inst)
+                .and_then(|a| a.recent.clone()),
+            Some(snap),
+            "with_inbox=1 must answer the last reported session from the cache"
+        );
+
+        let Json(plain) = list_agents(
+            State(state.clone()),
+            admin(),
+            Query(AgentListQuery {
+                agent_id: None,
+                node_id: None,
+                with_inbox: false,
+            }),
+        )
+        .await;
+        let row = plain
+            .iter()
+            .find(|a| a.instance_id == inst)
+            .expect("admin sees the installed agent");
+        assert!(row.recent.is_none(), "the flag is what turns the field on");
+        let json = serde_json::to_string(row).unwrap();
+        assert!(
+            !json.contains("recent"),
+            "an absent snapshot must not serialise a key; got: {json}"
+        );
+    }
+
+    /// The flag arrives from a query string, where the value is text — `1`,
+    /// `true` and an absent key are the shapes callers actually emit, and
+    /// anything else is "off". Parsed through the same extractor the handler
+    /// uses, so this covers the round trip and not just the flag helper.
+    #[test]
+    fn with_inbox_flag_accepts_the_spellings_a_query_string_carries() {
+        use axum::extract::Query;
+        use axum::http::Uri;
+
+        let parse = |q: &str| -> bool {
+            let uri: Uri = format!("http://t/agents?{q}").parse().unwrap();
+            Query::<AgentListQuery>::try_from_uri(&uri)
+                .map(|Query(v)| v.with_inbox)
+                .unwrap_or_else(|e| panic!("{q:?} must deserialize into AgentListQuery: {e}"))
+        };
+        assert!(parse("with_inbox=1"));
+        assert!(parse("with_inbox=true"));
+        assert!(!parse("with_inbox=0"));
+        assert!(!parse("with_inbox=false"));
+        assert!(!parse(""));
     }
 
     /// AppState with instance installed, BOTH ownership stores wired,
@@ -3113,6 +3241,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: None,
                 node_id: None,
+                with_inbox: false,
             }),
         )
         .await;
@@ -3140,6 +3269,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: None,
                 node_id: None,
+                with_inbox: false,
             }),
         )
         .await;
@@ -3162,6 +3292,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: None,
                 node_id: None,
+                with_inbox: false,
             }),
         )
         .await;
@@ -3199,6 +3330,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: None,
                 node_id: None,
+                with_inbox: false,
             }),
         )
         .await;
@@ -3229,6 +3361,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: None,
                 node_id: None,
+                with_inbox: false,
             }),
         )
         .await;
@@ -3665,6 +3798,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: None,
                 node_id: None,
+                with_inbox: false,
             }),
         )
         .await;
@@ -3726,6 +3860,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: None,
                 node_id: None,
+                with_inbox: false,
             }),
         )
         .await;
@@ -3754,6 +3889,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: Some("com.foo.bar".to_string()),
                 node_id: None,
+                with_inbox: false,
             }),
         )
         .await;
@@ -3770,6 +3906,7 @@ mod tests {
             Query(AgentListQuery {
                 agent_id: None,
                 node_id: Some("node-b".to_string()),
+                with_inbox: false,
             }),
         )
         .await;
@@ -3804,6 +3941,7 @@ mod tests {
             can_use: None,
             visibility: "shared".to_string(),
             is_guest: false,
+            recent: None,
         };
         let json = serde_json::to_string(&resp).unwrap();
         assert!(json.contains("com.example.weather"));
@@ -3907,6 +4045,7 @@ mod tests {
             can_use: None,
             visibility: "shared".to_string(),
             is_guest: false,
+            recent: None,
         }
     }
 

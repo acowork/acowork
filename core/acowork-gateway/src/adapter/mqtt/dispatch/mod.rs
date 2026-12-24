@@ -42,8 +42,8 @@ use enroll::process_enroll_message;
 use ledger::node_ready_info_once;
 use reconcile::track_running_agent_for_status;
 use topic::{
-    extract_agent_events_instance_id, extract_agent_id_from_status_topic,
-    extract_agent_id_from_workload_topic,
+    extract_agent_events_instance_id, extract_agent_id_from_inbox_topic,
+    extract_agent_id_from_status_topic, extract_agent_id_from_workload_topic,
     extract_enroll_topic_node_id, extract_installed_topic_ids, extract_node_id_from_ready_topic,
     extract_node_id_from_status_topic,
 };
@@ -264,6 +264,26 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
             // （读的时候也会过滤，这里是内存卫生）。
             gw.bot_workload.retain(|_, s| !s.is_stale(now_ms));
             gw.bot_workload.insert(instance_id, snap);
+        });
+    } else if topic_matches("acowork/agents/+/inbox", topic) {
+        // Per-agent 「most recent session」 snapshot (retained JSON, published
+        // by the Runtime when it changes). Cached on `GatewayState::bot_inbox`
+        // and folded into `GET /api/agents?with_inbox=1`, so a chat inbox is
+        // one request instead of one per bot.
+        let Some(instance_id) = extract_agent_id_from_inbox_topic(topic) else {
+            tracing::warn!(topic, "inbox topic matched but instance_id extraction failed");
+            return;
+        };
+        let Ok(snapshot) =
+            serde_json::from_slice::<acowork_core::agent_inbox::BotInboxSnapshot>(payload)
+        else {
+            tracing::debug!(topic, "inbox payload is not the expected JSON — ignoring");
+            return;
+        };
+        let state = ctx.state.clone();
+        tokio::spawn(async move {
+            let mut gw = state.write().await;
+            gw.bot_inbox.insert(instance_id, snapshot);
         });
     } else if topic_matches("acowork/agents/+/status", topic) {
         // Decode the protobuf DataEnvelope<AgentStatus> on a detached
@@ -2181,5 +2201,39 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    }
+
+    /// `acowork/agents/{id}/inbox`: the Runtime's retained snapshot lands in
+    /// the Gateway cache, which is what `GET /api/agents?with_inbox=1` reads —
+    /// so a chat inbox needs no downstream request at all. A payload that is
+    /// not a snapshot must leave a good row alone instead of evicting it.
+    #[tokio::test]
+    async fn inbox_publish_lands_in_the_gateway_cache() {
+        let ctx = ctx_with_registry(
+            crate::service::bootstrap::SubsystemReadinessRegistry::new_shared(),
+        );
+        let snap = acowork_core::agent_inbox::BotInboxSnapshot::new(
+            "s-1",
+            Some("Quarterly review".to_string()),
+            Some("2026-01-01T00:00:00Z".to_string()),
+        );
+        handle_plaintext_message(
+            "acowork/agents/i-1/inbox",
+            &serde_json::to_vec(&snap).unwrap(),
+            &ctx,
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            ctx.state.read().await.bot_inbox.get("i-1").cloned(),
+            Some(snap.clone())
+        );
+
+        handle_plaintext_message("acowork/agents/i-1/inbox", b"not json", &ctx);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            ctx.state.read().await.bot_inbox.get("i-1").cloned(),
+            Some(snap),
+            "an unreadable publish must not erase the row it could not replace"
+        );
     }
 }
