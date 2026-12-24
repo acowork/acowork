@@ -123,7 +123,7 @@
 
 **C2 第一片（已落地）**：chat → execute 的进程内派发。`IntentSendConfig.chat_execute: Option<ChatExecuteLink>`（`intent_send.rs`）只有 chat 宿主拿得到，**持有它就是 R4 白名单**：`target = "execute"` 无 link 直接拒绝；`is_role_forbidden_tool` 对 chat 放行 `intent_send`（worker 照旧没有）。链路：坐标 `ChatExecuteCoords { chat_session_id, to, execute_session_id }` 由 `SubagentHostManager::start_chat_turn` 写进 `chat_coords` 表（与工具共享，不占 manager 锁）→ `SessionManager::chat_dispatch`（首次 `Target::New`，记住 `execute_session_id` 后续 `Target::Existing`）→ `send_routed_intent(SessionMessage::Intent, NextTurn)`，`TurnSurface` 带群日志坐标 → 返回 `{delivery: "in-process/async", session_id, round_id}`。
 
-**已知打折（`ponytail:`）**：execute 轮的答复由它自己的 `TurnSurface` 写进群日志，**没有再回流到 chat 宿主会话**（没有 watcher、没有第二个会话 turn）。结果是群里看到执行面直接答复，chat 会话不知道自己派过活 —— §9.10 R2 第 3、4 条的程序化回执行（要回执）因此也还没做。升级路径：`wait_for_turn_complete` + `AssistantProgressProbe` 的 watcher 把最后一条 assistant 投成 `SessionMessage::ChatMessage` 进 chat 宿主会话。`mint_round_id(message_id)` 已经算好 `round_id` 返回给模型。
+**已知打折（`ponytail:`）**：~~execute 轮的答复由它自己的 `TurnSurface` 写进群日志~~ —— 已按 §9.10 R2 改正（`ce6f589c9`）：execute 轮的 `TurnSurface` 留空（不写群行）；派发后 `relay_execute_result` 等执行轮结束（`wait_for_turn_complete` + `AssistantProgressProbe`）→ 取最后一条 assistant → `deliver_result_to_chat` 投成 `SessionMessage::ChatMessage` 进 chat 宿主会话 → chat 该轮答复 = 群日志的**结果行**（`in_reply_to` 指回人那条消息的行）。回执行（R2 第 3、4 条）：chat 派发过活而模型答复为空 → `chat_turn_row_text` 产出 `CHAT_RECEIPT_TEXT`（「已交给执行面，正在做」，不含任何 id），由 `spawn_chat_agent_turn` 写行。`mint_round_id(message_id)` 仍按 D22 算好 `round_id` 返回给模型。
 
 **C3 会话存储与作用域（D22 / D23）**
 
