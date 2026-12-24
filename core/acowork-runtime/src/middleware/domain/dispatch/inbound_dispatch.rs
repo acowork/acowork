@@ -963,7 +963,12 @@ fn spawn_chat_agent_turn(
         let turn = host
             .lock()
             .await
-            .start_chat_turn(conversation_id, text, coords)
+            .start_chat_turn(
+                conversation_id,
+                text,
+                crate::middleware::domain::agent::intent_turn::attached_items_from_params(&env.params),
+                coords,
+            )
             .await;
         let mut turn = match turn {
             Ok(t) => t,

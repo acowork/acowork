@@ -122,7 +122,7 @@ async fn a_group_answer_row_cites_the_chat_row_it_came_from() {
 
     // ① the real chat turn: one session per counterparty (D22), real provider.
     let mut turn = mgr
-        .start_chat_turn("chat:group:g1".into(), "在吗".into(), Default::default())
+        .start_chat_turn("chat:group:g1".into(), "在吗".into(), None, Default::default())
         .await
         .expect("chat turn starts");
     let chat_session_id = turn.session_id.clone();

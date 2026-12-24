@@ -399,7 +399,14 @@ pub struct SubagentHostManager {
 /// words on the chat agent's session (ADR-135 D22).
 enum TurnBody {
     Intent { action: String, params: Value },
-    Chat { content: String },
+    /// `attached_items` is the human's own list (ADR-046): images and
+    /// workspace references the composer stamped on the turn. Dropping it here
+    /// would send the chat agent a message with no attachment while the group
+    /// still shows the picture.
+    Chat {
+        content: String,
+        attached_items: Option<Vec<acowork_core::protocol::AttachedItem>>,
+    },
 }
 
 /// Inputs for one synchronous in-process dispatch.
@@ -883,12 +890,21 @@ impl SubagentHostManager {
         &mut self,
         conversation_id: String,
         content: String,
+        attached_items: Option<Vec<acowork_core::protocol::AttachedItem>>,
         coords: crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords,
     ) -> Result<SubagentTurnWait, String> {
         let name = normalize_subagent_name(CHAT_SUBAGENT_NAME)?;
-        let turn =
-            self.begin_child_turn(name, TurnBody::Chat { content }, Some(conversation_id), None)
-                .await?;
+        let turn = self
+            .begin_child_turn(
+                name,
+                TurnBody::Chat {
+                    content,
+                    attached_items,
+                },
+                Some(conversation_id),
+                None,
+            )
+            .await?;
         // ADR-135 D20 R4: the chat host's `intent_send` reads these without the
         // manager lock, so a delegation never waits on a running chat turn.
         self.chat_coords
@@ -1002,12 +1018,15 @@ impl SubagentHostManager {
                 // explicitly by the dispatch layer. Cards raised mid-turn have
                 // nowhere to land until D25 N3 mounts them on the delegation
                 // view (P4b).
-                TurnBody::Chat { content } => SessionMessage::ChatMessage {
+                TurnBody::Chat {
+                    content,
+                    attached_items,
+                } => SessionMessage::ChatMessage {
                     content,
                     message_id: message_id.clone(),
                     chat_trigger_row_id: String::new(),
                     active_skill: None,
-                    attached_items: None,
+                    attached_items,
                     content_parts: None,
                     surface: TurnSurface::new(String::new(), &message_id, "", None),
                     speaker: None,
@@ -2632,7 +2651,7 @@ mod tests {
         let mut turn = mgr
             .lock()
             .await
-            .start_chat_turn("chat:group:g7".into(), "帮我写好 notes.txt".into(), coords)
+            .start_chat_turn("chat:group:g7".into(), "帮我写好 notes.txt".into(), None, coords)
             .await
             .expect("chat turn starts");
         let chat_session_id = turn.session_id.clone();
@@ -2712,6 +2731,74 @@ mod tests {
                 cited.content
             );
         }
+    }
+
+    /// ADR-135 D22: a human's chat turn is an ordinary session turn — and the
+    /// **attachments are part of it**. A turn whose whole content is a picture
+    /// or a workspace reference carries no words at all, and `SessionTask`
+    /// drops an empty `ChatMessage` that has no attachments: without this the
+    /// group would show the file and the chat agent would never hear about it.
+    #[tokio::test]
+    async fn a_chat_turn_carries_the_humans_attached_items() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), CHAT_SUBAGENT_NAME);
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            dir.path(),
+            None,
+            &cfg,
+        );
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        let work = tempdir().unwrap();
+        let file = work.path().join("notes.txt");
+        std::fs::write(&file, "hello").unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("看到了")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+
+        let mut turn = mgr
+            .start_chat_turn(
+                "chat:group:g3".into(),
+                String::new(),
+                Some(vec![acowork_core::protocol::AttachedItem::AttachedFile {
+                    abs_path: file.to_string_lossy().into(),
+                    name: "notes.txt".into(),
+                    client_id: None,
+                }]),
+                Default::default(),
+            )
+            .await
+            .expect("chat turn starts");
+        let chat_session_id = turn.session_id.clone();
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        let reply = match &wait {
+            SubagentTurnResult::Replied { content } => content.clone(),
+            other => panic!("an attachment-only chat turn never reached the agent: {other:?}"),
+        };
+        assert!(reply.contains("看到了"), "the chat agent answered: {reply}");
+        mgr.finish_dispatch(turn, wait).await.expect("turn ends");
+        assert!(
+            mgr.session_messages_path(CHAT_SUBAGENT_NAME, &chat_session_id)
+                .await
+                .is_some(),
+            "the chat session kept a transcript for the turn"
+        );
     }
 
     fn write_child_pkg(root: &Path, name: &str) {
@@ -3470,21 +3557,21 @@ type = "Shell"
         });
 
         let mut turn = mgr
-            .start_chat_turn("chat:group:g1".into(), "在吗".into(), Default::default())
+            .start_chat_turn("chat:group:g1".into(), "在吗".into(), None, Default::default())
             .await
             .expect("first chat turn");
         let wait = wait_for_subagent_turn(&mut turn).await;
         let first = mgr.finish_dispatch(turn, wait).await.expect("first done");
 
         let mut turn = mgr
-            .start_chat_turn("chat:group:g1".into(), "那再问一句".into(), Default::default())
+            .start_chat_turn("chat:group:g1".into(), "那再问一句".into(), None, Default::default())
             .await
             .expect("second chat turn");
         let wait = wait_for_subagent_turn(&mut turn).await;
         let second = mgr.finish_dispatch(turn, wait).await.expect("second done");
 
         let mut turn = mgr
-            .start_chat_turn("chat:private:u9".into(), "私聊".into(), Default::default())
+            .start_chat_turn("chat:private:u9".into(), "私聊".into(), None, Default::default())
             .await
             .expect("third chat turn");
         let wait = wait_for_subagent_turn(&mut turn).await;
