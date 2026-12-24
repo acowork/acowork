@@ -270,7 +270,8 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
 
 **C3 第二片（2026-12-24 已落地）**：`AgentBootContext.subagent_host` 本来就带宿主管理器（[context.rs:328](../../../core/acowork-runtime/src/startup/context.rs)），所以只多了一个参数：`chat_host: Option<&SharedSubagentHostSlot>` 穿过 `InboundDispatchService::dispatch` / `dispatch_inbound` / `route_intent_inbound`（`gateway_loop` 在 `phase_d_run` 里建 `chat_host`，`LoopDeps` 多一个字段；`route_intent_inbound` 的 6 处测试调用传 `None`）。`route_intent_inbound` 的 chat-turn 分支：`is_chat_turn && chat_agent_enabled` → `spawn_chat_agent_turn`（spawn 出去，键 `chat:{private|group}:{peer}`）→ `wait_for_subagent_turn` → `SubagentHostManager::append_chat_answer`（内部走 `append_chat_row`，`kind = agent_message`，`meta = {message_id, in_reply_to: chat_row_id}`）。`chat_turn_text` 改成 `pub(crate)` 以便复用。**开关关闭时这条分支整条不进**（`None` / 无 chat 宿主 / flag 关）。
 
-**C3 第三片（未做）**：R2 第 3、4 条的**程序化回执行**（本轮派发过且答复为空 → 生成一句不含 id 的人话），需要 C2 的三值回执；此外 chat 宿主的 `TurnSurface` 现在是空的（中途 approval / ask_question 无落点，等 P4b 把卡片挂到委托视图上）。
+**C3 第三片（已落地）**：R2 第 3、4 条的**程序化回执行** —— `chat_turn_row_text(reply, delegated)`（`subagents.rs`）：答复非空用模型自己的话，答复为空且本轮派发过就用 `CHAT_RECEIPT_TEXT`（「已交给执行面，正在做」，不含任何 id）；答不出也没派发就什么都不写。dispatch 层（`spawn_chat_agent_turn`）按它决定写不写行。测试 `d22_receipt_row_answers_a_delegating_turn_and_names_no_id`。
+**仍待做**：chat 宿主的 `TurnSurface` 现在是空的（中途 approval / ask_question 无落点，等 P4b 把卡片挂到委托视图上）。
 
 **C2 读码备忘（2026-12-24，动手前必读）**
 
@@ -328,3 +329,42 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
 
 **没做的两条（有意）**：入口对「bot 所有者」的可见性判断（桌面端当前登录者即本机 bot 所有者，
 等账号域给出 owner 判定再接）；行 → execute 的直达捷径（ADR-135 明确不做）。
+
+### 委托半圈的端到端（2026-12-25 已落地）
+
+**`370a1ecb7 fix(runtime)`**：委派 → 结果回流的中点曾被采样错位。`delegate_to_execute` 先
+`send_routed_intent`、再把 relay spawn 出去，relay 在 spawned 任务里才取 `baseline`（执行会话的
+assistant 指纹）。执行轮快到在 spawn 之前就跑完时（mock，或一次只有一句话的答复），probe 再也等不到
+「增长」，结果行要等到 600s 的 turn 超时之后才落。现改为**派发之前**取 baseline
+（`assistant_fingerprint_locked` 提为 `pub(crate)`，`relay_execute_result` 多一个参数）。
+不改的输出是：慢模型下看不出差别，快模型下丢 10 分钟。
+
+**`54195d2f3 test(runtime)`**：`subagent_host.rs` 内 `r2_a_delegated_chat_turn_writes_a_receipt_and_a_result_row` ——
+一圈真实的 chat → execute → 回执行，只有 Gateway 是桩（axum 收 `/api/intents/chat-append`）：
+
+- 真实 `SubagentHostManager` + 真实 chat 宿主会话 + **真实父 `SessionManager`**（委派是进程内的，
+  `chat_dispatch` 要有真父亲）；`MockProvider` 顶不住的正是「两个 loop 共用同一个 `Provider`」
+  （provider-plane share 会把子宿主的 provider 换成父亲的），所以脚本换成**按请求内容回答**的
+  `TurnScript`，不是按调用顺序 —— 否则 chat 轮与 execute 轮抢同一条脚本，测试会随机红。
+- 断言：群里**恰好两行**（回执行 + 结果行，中间过程不进群）；回执行是 chat 轮的答复，第二行是
+  chat 会话对执行结果的答复；两行都带 `chat_session_id`，`chat_seq` 递增，且用
+  `read_messages_paginated` 读转录时两个坐标都落在 chat agent 真说过的那一行。
+
+**仍待做**：`ChatExecutionBlock` 挂载点替换（见上）。
+
+### 翻转 `chat_agent.enabled` 默认值之前的阻塞（2026-12-25 读码发现）
+
+`spawn_chat_agent_turn` 只把 `chat_turn_text(&env)` 的**文本**送进 chat 宿主：
+`start_chat_turn(conversation_id, text, coords)`，`env.chat_attachment_ids` / `chat_attachments` 参数
+（上传的图片）与 `turn_refs`（`@` 引用的会话/文档）**没有入口**。旧 `chat_router` 把这两者当 Block C
+的一等内容（`turn_attachments` / `turn_refs` / `turn_has_content`），所以今天打开开关等于
+**群里发图 / `@` 引用的那一轮丢附件与引用**（`chat_turn_text` 在只有附件时返回空串，还会变成一句空话）。
+
+结论：**默认值不动**。翻转前先给 chat 宿主 turn 补上附件与引用的入口（`TurnBody::Chat` 现在只有
+`content: String`），并有一例 e2e 覆盖「只带附件的一轮」；同一批里把 `is_group_surface` /
+`chat_turn_text` 从 `chat_router` 挪出来（C5 删目录时它们还得活着）。
+
+**（同一批读码确认的已满足项）** D19 的「chat 不继承 execute 的 MCP 列表」：子宿主 `agent_mcp.json`
+的 `active_names` 种子是 `None`，`active_merged()` 因此为空 —— 目录抄给子宿主只为 Setup 面板不空白，
+**连接面为零**。已有的 `ensure_setup_workspace_seeds_tools_and_mirrors_parent_mcp` 覆盖这一点。
+`readOnlyHint` 那份债仍在（§7）。
