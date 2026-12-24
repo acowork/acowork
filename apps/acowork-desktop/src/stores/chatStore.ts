@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { ChatMessage, ContextUsageInfo, TokenUsage, ToolApprovalNeededEvent, PaginatedMessages, ConversationEntry, SessionStatus, SessionInfo, AskQuestionEvent, EventClearedEvent, ModelEntry, TodoItem, AttachedItem, ProviderAccount, VaultKeyEntry, AgentLifecycleState, ModelInfo, ModelCapabilitiesInfo, ExploreStubMeta } from "../lib/types";
 import { toWireAttachedItems } from "../lib/types";
 import { isAtTail, turnBoundaryStep, windowRawSpan } from "../lib/paginationUtils";
-import { useAgentStore } from "./agentStore";
+import { agentReachable, useAgentStore } from "./agentStore";
 import { useGatewayStore, stopGatewayDeathWatch } from "./gatewayStore";
 import { useUserProfileStore } from "./userProfileStore";
 import { useAuthStore } from "./authStore";
@@ -1108,6 +1108,17 @@ function realignOnDivergence(
   serverTotal: number,
 ): void {
   if (!Number.isFinite(serverTotal) || serverTotal <= 0) return;
+  // Reachability precondition — NOT the lifecycle keying this rule rejects
+  // above. `session_state` is a RETAINED topic, so a launch replays one per
+  // session for the whole fleet, agents on nodes that are not running
+  // included. Their `message_count` is a number left over from a dead
+  // Runtime: "the server is ahead" is not an observation there, it is the
+  // absence of one. Asking anyway fires a history read per session into a
+  // machine that is not there (and those reads park on the Gateway's connect
+  // timeout, one connection of the WebView's six each). Nothing is lost by
+  // waiting: the node's Runtimes republish `session_state` when they come
+  // up, and this fires again then.
+  if (!agentReachable(useAgentStore.getState(), agentId)) return;
   const key = `${agentId}:${sessionId}`;
   if (inflightRealign.has(key)) return;
   const ss = useChatStore.getState().agentStates[agentId]?.sessionStates[sessionId];

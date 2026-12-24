@@ -844,6 +844,45 @@ const runFetchLatestSession = (agentId: string): Promise<LatestSessionResult> =>
  */
 const latestSessionInflight = new Map<string, Promise<LatestSessionResult>>();
 
+/**
+ * Is this agent reachable right now — may the client ask it anything at all?
+ *
+ * One question, asked by every automatic fan-out before it spends a request:
+ * a launch must not start talking to a machine that is not running. Each agent
+ * request is proxied through the node hosting the instance (ADR-009), so
+ * against an offline node it is a dial into nothing, and the Gateway holds it
+ * for the whole connect timeout. A fan-out makes that fatal: the retained
+ * `session_state` topic names every session of every agent, the sidebar names
+ * every agent, the workspace grid mounts a card per pinned chat — and the
+ * WebView's six connections per origin end up parked on sockets nobody
+ * answers, stalling every *other* request (the auth probe included) behind
+ * them.
+ *
+ * Two facts, and the second is the one no other gate in the app checks:
+ *   - `alive` — the Runtime's own MQTT presence. The verdict the sidebar,
+ *     `selectAgent` and ChatPanel already gate on, and the one that says the
+ *     agent's process exists at all.
+ *   - its node is online. `alive` is a retained per-agent topic, so it can
+ *     outlive the machine that published it; the node registry is the check
+ *     that a reboot cannot stale.
+ *
+ * An agent with no `node_id` (Gateway-hosted) or a node this snapshot does
+ * not know is not judged by the node half: refusing a read on evidence we
+ * have not got is worse than one 502, and the fan-outs re-fire on the next
+ * snapshot anyway.
+ */
+export function agentReachable(
+  state: Pick<AgentStoreState, "agents" | "nodes">,
+  agentId: string,
+): boolean {
+  const meta = state.agents[agentId]?.meta;
+  if (!meta?.alive) return false;
+  const nodeId = meta.node_id;
+  if (!nodeId) return true;
+  const node = state.nodes.find((n) => n.node_id === nodeId);
+  return node ? node.online : true;
+}
+
 // ══════════════════════════════════════════════════════════════════════════
 // Store implementation
 // ══════════════════════════════════════════════════════════════════════════

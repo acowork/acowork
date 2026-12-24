@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useMemo, useCallback, useSyncExternalStore, Fragment } from "react";
 
-import { useAgentStore } from "../../stores/agentStore";
+import { agentReachable, useAgentStore } from "../../stores/agentStore";
 import { isStaleOfflineNode, usableNodesOf } from "../nodes/nodeAvailability";
 import { nodePlatformIcon } from "../nodes/nodePlatform";
 import { useChatStore } from "../../stores/chatStore";
@@ -415,18 +415,25 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // latched false. The fetcher `fetchLatestSession` now owns the 503
   // retry loop via `with503Retry`, so a transient 503 during the boot
   // window recovers transparently.
+  //
+  // The gate is `agentReachable`, the same one every other automatic read
+  // asks: this loop runs once per agent on every launch, so it also has to
+  // know that the agent's NODE is up — a retained `alive` can outlive the
+  // machine that published it, and the read would then wait out the Gateway's
+  // connect timeout for an answer nobody is going to send.
   const needsTitleKey = useMemo(() => {
     const ids: string[] = [];
+    const state = { agents: agentsMap, nodes };
     for (const [id, storage] of Object.entries(agentsMap)) {
       if (
-        storage.meta.alive &&
+        agentReachable(state, id) &&
         storage.sessionTitle === undefined
       ) {
         ids.push(id);
       }
     }
     return ids.join("|");
-  }, [agentsMap]);
+  }, [agentsMap, nodes]);
 
   useEffect(() => {
     if (!needsTitleKey) return;

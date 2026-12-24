@@ -101,11 +101,20 @@ describe("ADR-050 §16.3: session_state count divergence realigns the transcript
     useChatStore.setState((s) => ({ ...s, agentStates: {} }));
     useChatAdapterStore.setState({ sessions: {} });
     releaseAdapterSession(AGENT, SESSION);
+    // A realign is only ever asked of an agent that can answer: alive, and on
+    // a node that is up (`agentReachable`).
+    useAgentStore.setState({
+      agents: {
+        [AGENT]: { meta: { alive: true, node_id: "node-local" }, sessions: [] },
+      },
+      nodes: [{ node_id: "node-local", online: true }],
+    } as never);
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
     useChatStore.setState((s) => ({ ...s, agentStates: {} }));
+    useAgentStore.setState({ agents: {}, nodes: [] } as never);
     releaseAdapterSession(AGENT, SESSION);
   });
 
@@ -221,6 +230,25 @@ describe("ADR-050 §16.3: session_state count divergence realigns the transcript
       status: 200,
       json: () => Promise.resolve({ messages: [], offset: 0, limit: 0, total: 2 }),
     });
+  });
+
+  it("does not reconcile against a snapshot from a node that is not running", async () => {
+    // The retained `session_state` topic replays one snapshot per session for
+    // the whole fleet at launch — agents on dead nodes included. Their count
+    // is the absence of an observation, so no read may be fired for it.
+    useAgentStore.setState({
+      agents: {
+        [AGENT]: { meta: { alive: true, node_id: "node-local" }, sessions: [] },
+      },
+      nodes: [{ node_id: "node-local", online: false }],
+    } as never);
+    seed([msg("a1", "assistant", "answer", 2000)], { offset: 0, limit: 1, total: 1 });
+    const fetchMock = mockTail([], 10);
+
+    pushSessionState(10);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

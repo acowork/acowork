@@ -51,7 +51,7 @@ import {
   type ChatMessageRow,
 } from "../../../stores/chatSessionStore";
 import { useChatStore } from "../../../stores/chatStore";
-import { useAgentStore } from "../../../stores/agentStore";
+import { agentReachable, useAgentStore } from "../../../stores/agentStore";
 import { useAuthStore } from "../../../stores/authStore";
 import { useUserProfileStore } from "../../../stores/userProfileStore";
 import {
@@ -184,12 +184,19 @@ export function MiniChatCard({
   // `openGroup` once the window exists, so without this a card shows whatever
   // the FIRST mount loaded — switch cards and the stale window comes back
   // verbatim, which is how a card ends up several exchanges behind forever.
+  // The exec read below is agent-scoped, i.e. proxied through the node that
+  // hosts the instance — so it waits for that node (`agentReachable`). As a
+  // dependency it also re-fires the read the moment the node or the agent
+  // comes up, which is what revives a card that mounted against a node that
+  // was not running.
+  const reachable = useAgentStore((s) => agentReachable(s, entry.id));
+
   useEffect(() => {
     if (execTab) {
       // Same call a fullscreen tab click makes: it loads the session's history
       // into `chatStore`. Idempotent and single-flight, so a mount storm (a
       // grid of cards) is one read per session.
-      void useChatStore.getState().openSession(entry.id, foreground);
+      if (reachable) void useChatStore.getState().openSession(entry.id, foreground);
       return;
     }
     const store = useChatSessionStore.getState();
@@ -202,7 +209,7 @@ export function MiniChatCard({
       return;
     }
     if (chatSessionId) void store.refresh(chatSessionId, true);
-  }, [entry.kind, entry.id, chatSessionId, execTab, foreground]);
+  }, [entry.kind, entry.id, chatSessionId, execTab, foreground, reachable]);
 
 
   // The round the STATUS speaks for. `newestEntry` is the read the model picked
