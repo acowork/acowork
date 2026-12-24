@@ -13,6 +13,17 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { AuthImage } from '../components/AuthImage'
 import { useAuthStore } from '../stores/authStore'
+import { clearAvatarCache } from '../lib/avatarCache'
+
+/** A 200 image response — the shape `lib/avatarFetch` reads (status, headers, blob). */
+function imageResponse(etag = '"v1"'): Response {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers({ ETag: etag }),
+    blob: async () => new Blob(['x']),
+  } as unknown as Response
+}
 
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -31,6 +42,7 @@ beforeEach(() => {
   started = 0
   finish.length = 0
   useAuthStore.setState({ accessToken: 'tok' })
+  clearAvatarCache()
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -44,7 +56,7 @@ beforeEach(() => {
     return new Promise((resolve) => {
       finish.push(() => {
         active -= 1
-        resolve({ ok: true, blob: async () => new Blob(['x']) } as unknown as Response)
+        resolve(imageResponse())
       })
     })
   }) as unknown as typeof fetch
