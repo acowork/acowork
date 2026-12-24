@@ -4,7 +4,7 @@ version = 3
 
 [[package]]
 name = "acowork-mobile"
-version = "0.1.5"
+version = "0.1.7"
 dependencies = [
  "jni",
  "reqwest 0.12.28",
