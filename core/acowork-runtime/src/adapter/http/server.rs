@@ -717,55 +717,15 @@ impl RuntimeHttpServer {
             subagent_card_router: subagent_card_router.clone(),
         };
 
-        // Dashboard「Bot workload」: report this agent's own usage every 60 s so
-        // the Gateway can serve the ranking from a cache instead of asking
-        // every Runtime one by one (300 bots = 600 requests per page load).
-        // A round that cannot read its numbers is skipped, never published as
-        // 0 — a zero would put a lie into the ranking.
-        {
-            let working_stats = Arc::clone(&state.working_stats);
-            let session_metadata = Arc::clone(&state.session_metadata);
-            let mqtt_client = Arc::clone(&state.mqtt_client);
-            let agent_id = state.agent_id.clone();
-            tokio::spawn(async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                loop {
-                    tick.tick().await;
-                    // "This week" is cut on this machine's calendar: the
-                    // Runtime runs on the user's machine, so its local
-                    // timezone IS the week boundary the card shows.
-                    let tz_offset_minutes =
-                        chrono::Local::now().offset().local_minus_utc() / 60;
-                    let Ok(report) = working_stats
-                        .query(&agent_id, acowork_sqlite::WorkingWindow::Week, tz_offset_minutes)
-                        .await
-                    else {
-                        continue;
-                    };
-                    let worked_ms = report.stats.total_ms.max(0) as u64;
-                    let tokens = {
-                        let svc = session_metadata.lock().await;
-                        let Some(svc) = svc.as_ref() else { continue };
-                        match svc.token_stats().await {
-                            // Same measure as the panel: input + output.
-                            Ok(resp) => resp
-                                .items
-                                .iter()
-                                .map(|i| i.total_input + i.total_output)
-                                .sum::<u64>(),
-                            Err(_) => continue,
-                        }
-                    };
-                    if let Some(client) = mqtt_client.lock().await.clone() {
-                        let runtime = client.lock().await;
-                        if let Err(e) = runtime.publish_workload(tokens, worked_ms).await {
-                            tracing::debug!(agent_id = %agent_id, error = %e, "workload publish failed");
-                        }
-                    }
-                }
-            });
-        }
+        // Dashboard「Bot workload」: report this agent's own usage every 60 s.
+        // The loop itself lives in the MQTT adapter (`workload_reporter`) —
+        // this is only the wiring, because the three handles are assembled here.
+        crate::adapter::mqtt::spawn_workload_reporter(
+            state.agent_id.clone(),
+            Arc::clone(&state.working_stats),
+            Arc::clone(&state.session_metadata),
+            Arc::clone(&state.mqtt_client),
+        );
 
         // ADR-076 §决策 4: the session **control** plane lives here now,
         // not on MQTT. It moved because an MQTT control message carries no
