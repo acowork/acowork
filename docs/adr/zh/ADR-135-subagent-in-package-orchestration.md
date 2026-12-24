@@ -359,6 +359,7 @@ flowchart TB
 26. 迁移脚本 `--dry-run` 输出每对话方的源/目标行数与按类丢弃计数；重跑幂等（D28）。
 27. ADR-106 的 `GET /api/chat-blocks` 与 `rounds_cache.rs` 在 P5 后不存在，且 chat 面渲染无回归（§9.5）。
 28. **任务派发链路零变化**：`TurnPolicy::PmTask.router_eligible == false`、`action:"task"` 的 intent、群日志的任务通知行与执行结束回群的一行、`task-close` / `task-review` / `doc-review` 回执全部不变；任务执行 session **不出现**在任何 chat session 的 transcript 里（D30）。
+29. **引用即入口**（§9.10 R2 第 7 条）：群里点开 bot 的一行 → 该 chat session 的只读转录并定位到 seq → 点气泡 → execute 会话；**两跳都只读**；普通群成员看不到这个入口。
 
 ### 9.9 已关闭的未定项
 
@@ -391,5 +392,6 @@ flowchart TB
 4. **该句不含任何 id**（session id / round id 都不给）：群里的人是群成员，不是开发者。
 5. **结果回到 chat（下一个 turn）必须再答一条**，哪怕只是复述结论。
 6. **只写最终答复**：chat session 的中间过程行不进群日志。
+7. **引用即入口**（2026-12-24 定稿）：群日志行上的 `(chat_session_id, seq)` 可点，点开是该 chat session 的**只读**转录并定位到 seq；chat 面的气泡再点开是 execute 会话（R1 第 5 条同一句话往上用一次）。这是**顺指针按需读**，不是投影：无新状态、无新表、无新读接口（`GET /agents/{id}/subagents/{name}/sessions/{sid}/messages` 对 `name = chat` 已成立，`ChildSessionView` 的显式 `target` 入口已有）。**两跳都只读** —— 写入入口只在群日志，详情页能打字就会让同一个对话有两个写者。**入口只对 bot 所有者/操作者可见**：点进去是 bot 的私有记忆，群里的普通成员看不到它。**不做**：`行 → execute 会话` 的直达捷径（一个 chat turn 可能派 0..N 次，要跳就得建映射表，正是 §9.5 在退役的那类表）、面包屑、链路聚合接口。
 
 **被否决**：把「正在做」做成可变状态行（三条规则 / 等待行复活）。

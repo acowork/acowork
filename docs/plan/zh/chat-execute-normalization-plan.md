@@ -75,6 +75,7 @@
 | 卡片入口 | 轮的 `approval` / `ask_question` 卡从「块内抽屉」上移为父面条目（D25 N3 的父面 Write 入口） |
 | 引用行形状 | **换层不改形**：群日志行 → chat session 消息 seq 的引用（ADR-135 §9.7「换层保留」） |
 | 旧块 | 与 C5 一起删，不再留 flag（P4c 的 `chat_agent.enabled` 就是它的开关） |
+| 引用即入口（§9.10 R2 第 7 条） | 群日志行的 `(chat_session_id, seq)` 可点 → `ChildSessionView` 的 `target {name:"chat", sessionId}`，定位到 seq（**只读**，两跳都只读；入口仅 bot 所有者可见；读接口 `GET /agents/{id}/subagents/{name}/sessions/{sid}/messages` 已有，零新 API） |
 
 **验收**：ADR-135 §9.8 **#24**（chat 面一次派发 → 一个气泡；execute 面点开是同一个 `ChildSessionView`）。
 **回滚**：`chat_agent.enabled = false` → 回到今天的块 + chat_router。

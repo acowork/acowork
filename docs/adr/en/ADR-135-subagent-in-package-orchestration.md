@@ -359,6 +359,7 @@ flowchart TB
 26. The migration script's `--dry-run` prints per-counterparty source/target row counts and drops by class; a rerun is idempotent (D28).
 27. After P5, ADR-106's `GET /api/chat-blocks` and `rounds_cache.rs` no longer exist and the chat surface renders without regression (§9.5).
 28. **The task-dispatch line shows zero change**: `TurnPolicy::PmTask.router_eligible == false`, the `action:"task"` intent, the group log's task notice row and the end-of-task row written back to the group, and the `task-close` / `task-review` / `doc-review` receipts all stay as they are; a task execution session **never appears** in any chat session transcript (D30).
+29. **A reference is an entry point** (§9.10 R2 #7): clicking a bot row in the group → that chat session's read-only transcript at the seq → clicking a bubble → the execute session; **both hops are read-only**; an ordinary group member does not see the entry.
 
 ### 9.9 Closed open items
 
@@ -391,5 +392,6 @@ The three upward edges carry only two kinds of thing: worker→execute and execu
 4. **That sentence carries no ids** (no session id, no round id): the people in the group are group members, not developers.
 5. **When the result comes back to chat (the next turn) there must be another answer row**, even if it only restates the conclusion.
 6. **Final answers only**: the chat session's intermediate rows never enter the group log.
+7. **A reference is an entry point** (settled 2026-12-24): the `(chat_session_id, seq)` on a group-log row is clickable; it opens that chat session's **read-only** transcript at that seq, and a bubble there opens the execute session (R1 §5 applied one level up). This is **following a pointer on demand**, not a projection: no new state, no new table, no new read API (`GET /agents/{id}/subagents/{name}/sessions/{sid}/messages` already works for `name = chat`; `ChildSessionView` already has the explicit `target` entry). **Both hops are read-only** — the only write entry is the group log; a detail page you can type into would give one conversation two writers. **The entry is visible to the bot's owner / operator only**: what it opens is the bot's private memory. **Not done**: a shortcut from a row straight to the execute session (one chat turn may delegate 0..N times, so the shortcut would need a mapping table — the very kind §9.5 retires), breadcrumbs, a chain-aggregating API.
 
 **Rejected**: making "working on it" a mutable status row (three rules / waiting rows return).
