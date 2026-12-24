@@ -31,6 +31,11 @@ pub struct GatewayLinkBody {
     /// absent or `null` means the Gateway is directly reachable.
     #[serde(default)]
     pub gateway_tunnel: Option<String>,
+    /// Port of the Gateway's HTTP listener on a direct upstream. Absent
+    /// falls back to the shipped `mqtt + 1` pairing — the caller (the
+    /// Desktop) knows the real one from the address it just reached.
+    #[serde(default)]
+    pub gateway_http_port: Option<u16>,
 }
 
 pub fn router(state: NodeHttpState) -> Router {
@@ -63,9 +68,15 @@ fn parse_upstream(body: &GatewayLinkBody) -> Result<GatewayUpstream, String> {
                 &body.gateway,
                 acowork_core::defaults::GATEWAY_MQTT_PORT,
             )?;
+            let http_port = match body.gateway_http_port {
+                Some(port) if port != 0 => port,
+                Some(_) => return Err("gateway_http_port must be 1-65535".to_string()),
+                None => hp.port.saturating_add(1),
+            };
             Ok(GatewayUpstream::Direct {
                 host: hp.host,
                 mqtt_port: hp.port,
+                http_port,
             })
         }
     }
@@ -114,6 +125,7 @@ mod tests {
         let upstream = parse_upstream(&GatewayLinkBody {
             gateway: "192.168.1.20:19875".into(),
             gateway_tunnel: None,
+            gateway_http_port: None,
         })
         .unwrap();
         assert_eq!(
@@ -121,7 +133,32 @@ mod tests {
             GatewayUpstream::Direct {
                 host: "192.168.1.20".into(),
                 mqtt_port: 19875,
+                // No HTTP port given: the shipped pairing.
+                http_port: 19876,
             }
+        );
+        // A Gateway whose HTTP listener was moved is dialled where it is.
+        let moved = parse_upstream(&GatewayLinkBody {
+            gateway: "192.168.1.20:19875".into(),
+            gateway_tunnel: None,
+            gateway_http_port: Some(19999),
+        })
+        .unwrap();
+        assert_eq!(
+            moved,
+            GatewayUpstream::Direct {
+                host: "192.168.1.20".into(),
+                mqtt_port: 19875,
+                http_port: 19999,
+            }
+        );
+        assert!(
+            parse_upstream(&GatewayLinkBody {
+                gateway: "192.168.1.20:19875".into(),
+                gateway_tunnel: None,
+                gateway_http_port: Some(0),
+            })
+            .is_err()
         );
     }
 
@@ -130,6 +167,7 @@ mod tests {
         let upstream = parse_upstream(&GatewayLinkBody {
             gateway: "relay.example.com:19875".into(),
             gateway_tunnel: Some("wss://relay.example.com/node-tunnel".into()),
+            gateway_http_port: None,
         })
         .unwrap();
         assert_eq!(
@@ -147,6 +185,7 @@ mod tests {
         let err = parse_upstream(&GatewayLinkBody {
             gateway: "192.168.1.20:19875".into(),
             gateway_tunnel: Some("https://relay.example.com/node-tunnel".into()),
+            gateway_http_port: None,
         })
         .unwrap_err();
         assert!(err.contains("ws://"), "unexpected error: {err}");
@@ -155,6 +194,7 @@ mod tests {
             parse_upstream(&GatewayLinkBody {
                 gateway: String::new(),
                 gateway_tunnel: None,
+                gateway_http_port: None,
             })
             .is_err()
         );

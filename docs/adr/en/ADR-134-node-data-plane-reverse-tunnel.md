@@ -201,7 +201,7 @@ HTTP calls (memory migration, …) override `config.gateway_http` with that brid
   rewriting the file only if taken; the file is replaced atomically via a same-directory temp file + rename so a torn
   write cannot fall back to ephemeral ports); the bridge listeners are bound once for the supervisor lifetime and do
   not change across tunnel reconnects. Running Runtimes and orphan Runtimes re-adopted by `--mqtt-port` after a Node
-  restart (ADR-055 §6.19) therefore keep dialling the same endpoints. In tunnel mode the Node's own `config.gateway_http` is
+  restart (ADR-055 §6.19) therefore keep dialling the same endpoints. The Node's own `config.gateway_http` is
   also overridden with that local HTTP bridge address.
 - **First-boot credential ordering**: bootstrap SUBSCRIBEs (including `acowork/nodes/{id}/enroll_result`) before it
   PUBLISHes enroll (with clean session the reverse order drops the reply); a tokenless first boot waits (bounded, 5s,
@@ -282,16 +282,27 @@ fix. The bridge is promoted from tunnel-only plumbing to the **sole data-plane e
   spawns (`--gateway-host 127.0.0.1 --mqtt-port <bridge> --gateway-http-base http://127.0.0.1:<http_bridge>`), their Gateway
   HTTP callbacks and the Node's own Gateway HTTP calls (`config.gateway_http` is always the bridge) only ever know the bridge
   endpoints — never the upstream.
-- **The upstream is swappable state**: the supervisor holds `GatewayUpstream::{Direct{host,mqtt_port}, Tunnel{url}}`. Direct:
-  each bridge accept dials `host:mqtt_port` and copies both ways. Tunnel: the same yamux session logic as before, with each
-  accepted local connection opened as a `STREAM_TAG_*` stream. Neither listener is ever rebound for an upstream swap, so the
-  ports never drift — which is exactly what makes §5.5's `--mqtt-port` orphan-Runtime re-adoption hold.
-- **Swap = one HTTP call, no process change**: the Node gains `PATCH /node/gateway` (`{gateway, gateway_tunnel?}`, behind the
-  `middleware::common::auth::guard` node token, on the Node proxy port `:19900`) which writes the upstream into a watch and
-  `force_reconnect()`s its own MQTT client; `validate_tunnel_url` thus moves down to `model/config.rs`, shared by the CLI and
-  the route. An unchanged upstream is a no-op — no live tunnel session is bounced. The Desktop's `set_gateway_config`, on a
-  same-`gw_id` address change (`is_gateway_switch` false), now calls this route instead of doing nothing, and only after a
-  probe confirms `:19900` is this Gateway's Node; not running never blocks the config write.
+- **The upstream is swappable state**: the supervisor holds `GatewayUpstream::{Direct{host,mqtt_port,http_port}, Tunnel{url}}`.
+  Direct: each bridge accept dials `host:mqtt_port` (the HTTP bridge dials `host:http_port`) and copies both ways — **both
+  ports travel with the upstream**, the bridge never guesses `mqtt + 1`, so a Gateway whose HTTP listener was moved with
+  `--gateway-http` is still dialled correctly (the fact is pinned by `NodeConfig::gateway_http_port` and the `PATCH` body's
+  `gateway_http_port`; the pairing is only the default). Tunnel: the same yamux session logic as before, with each accepted
+  local connection opened as a `STREAM_TAG_*` stream. Neither listener is ever rebound for an upstream swap, so the ports
+  never drift — which is exactly what makes §5.5's `--mqtt-port` orphan-Runtime re-adoption hold.
+- **Swap = one HTTP call, no process change**: the Node gains `PATCH /node/gateway`
+  (`{gateway, gateway_tunnel?, gateway_http_port?}`, behind the `middleware::common::auth::guard` node token, on the Node
+  proxy port `:19900`) which writes the upstream into a watch and `force_reconnect()`s its own MQTT client;
+  `validate_tunnel_url` thus moves down to `model/config.rs`, shared by the CLI and the route. **Every call is a new
+  generation** (the watch carries a monotonic generation): asking again for the upstream the link is already on means "dial
+  it again now", not a no-op — the caller may be reacting to a session stuck in backoff against a dead socket — and an
+  `A → B → A` flap is recognised by generation rather than by value. The Desktop's `set_gateway_config`, on a same-`gw_id`
+  address change (`is_gateway_switch` false), now calls this route instead of doing nothing (with `gateway_http_port` taken
+  from the address it just reached), and only after a probe confirms `:19900` is this Gateway's Node; not running never
+  blocks the config write.
+- **An orphan Runtime's ownership is its `--node-id`, not its port**: the port a Runtime dials belongs to the Node's bridge
+  and moves whenever the transport does (this section moves direct mode onto the bridges), so keying ownership on it would
+  disown the Node's own children on that very upgrade. `RuntimeCandidate` therefore parses `--node-id` and `is_own_runtime`
+  compares node ids first, falling back to the port only for a Runtime predating that flag (ADR-055 §6.19).
 - **Runtimes are carried onto the new upstream by their own MQTT keepalive**: connections under the bridge break on the swap
   (the tunnel session is aborted, or the old direct TCP is already dead), and a Runtime reconnects to the same
   `127.0.0.1:<bridge>` — nothing needs restarting and in-flight tasks are unaffected. Recovery costs its keepalive interval,

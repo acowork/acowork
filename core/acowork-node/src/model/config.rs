@@ -138,6 +138,27 @@ impl NodeConfig {
         crate::model::identity::bucket_key(self.gw_id.as_deref(), &self.gateway_addr())
     }
 
+    /// Port of the Gateway HTTP listener when the Gateway is **directly
+    /// reached**: the explicit `--gateway-http` port, else the shipped
+    /// `mqtt + 1` pairing of [`Self::gateway_http_base`].
+    ///
+    /// The bridge carries the port on its own (ADR-134 §5.7): once the link
+    /// is up `config.gateway_http` is overwritten with the local bridge
+    /// address, and an upstream swapped in at run time arrives as a bare
+    /// `HOST:PORT` without a scheme.
+    pub fn gateway_http_port(&self) -> u16 {
+        let fallback = self.gateway_mqtt_port.saturating_add(1);
+        let Some(base) = self.gateway_http.as_deref() else {
+            return fallback;
+        };
+        let trimmed = base.trim();
+        let authority = trimmed.split("://").nth(1).unwrap_or(trimmed);
+        let authority = authority.split('/').next().unwrap_or(authority);
+        acowork_core::addr::parse_host_port(authority, fallback)
+            .map(|hp| hp.port)
+            .unwrap_or(fallback)
+    }
+
     /// Gateway HTTP base URL (no trailing slash).
     ///
     /// The shipped pairing is HTTP = MQTT port + 1 (19875 / 19876), which is
@@ -255,6 +276,24 @@ mod tests {
         };
         assert_eq!(ipv6.gateway_addr(), "[fd00::1]:19875");
         assert_eq!(ipv6.gateway_http_base(), "http://[fd00::1]:19876");
+    }
+
+    #[test]
+    fn gateway_http_port_follows_the_explicit_base_and_falls_back_to_mqtt_plus_one() {
+        let shipped = NodeConfig {
+            gateway_host: "192.168.1.10".to_string(),
+            gateway_mqtt_port: 19875,
+            ..NodeConfig::default()
+        };
+        assert_eq!(shipped.gateway_http_port(), 19876);
+
+        // An operator who moved the HTTP listener (--gateway-http) is obeyed:
+        // the bridge must dial that port, not the pairing guess.
+        let moved = NodeConfig {
+            gateway_http: Some("http://192.168.1.10:19999/".to_string()),
+            ..shipped.clone()
+        };
+        assert_eq!(moved.gateway_http_port(), 19999);
     }
 
     /// The HTTP base is derived from the MQTT endpoint unless it was given,

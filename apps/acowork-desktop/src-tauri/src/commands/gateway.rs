@@ -246,6 +246,10 @@ fn is_gateway_switch(
 /// directly; `gateway_tunnel` is the ADR-134 `/node-tunnel` URL when the
 /// Gateway says this request arrived over the relay (`null` = direct). Same
 /// derivation the spawn path uses, so a re-point and a fresh spawn agree.
+///
+/// `gateway_http_port` names the Gateway's HTTP listener for a direct
+/// upstream — this address *is* the HTTP base, so its port is the fact the
+/// Node would otherwise have to guess as `mqtt + 1`.
 fn node_gateway_payload(
     gateway: &reqwest::Url,
     mqtt_port: u16,
@@ -256,9 +260,15 @@ fn node_gateway_payload(
     } else {
         None
     };
+    let http_port = if remote_origin {
+        None
+    } else {
+        gateway.port_or_known_default()
+    };
     serde_json::json!({
         "gateway": format!("{}:{mqtt_port}", gateway.host_str().unwrap_or_default()),
         "gateway_tunnel": tunnel,
+        "gateway_http_port": http_port,
     })
 }
 
@@ -2403,6 +2413,9 @@ mod node_gateway_payload_tests {
         let payload = node_gateway_payload(&lan, 19875, false);
         assert_eq!(payload["gateway"], "192.168.3.67:19875");
         assert!(payload["gateway_tunnel"].is_null());
+        // The address is the Gateway's HTTP base, so its port is the fact the
+        // node does not have to guess.
+        assert_eq!(payload["gateway_http_port"], 19876);
 
         let relay =
             Url::parse("https://293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn").unwrap();
@@ -2415,6 +2428,8 @@ mod node_gateway_payload_tests {
             payload["gateway_tunnel"],
             "wss://293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn/node-tunnel"
         );
+        // Under the tunnel the HTTP path is the tunnel's, never a direct port.
+        assert!(payload["gateway_http_port"].is_null());
     }
 }
 

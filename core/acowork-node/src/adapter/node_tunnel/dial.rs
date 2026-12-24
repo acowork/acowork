@@ -165,8 +165,14 @@ async fn bind_bridge_listener(
 pub enum GatewayUpstream {
     /// The Gateway is directly reachable (loopback / LAN): plain TCP. The
     /// host is resolved per connection, so a hostname follows a network
-    /// change on its own.
-    Direct { host: String, mqtt_port: u16 },
+    /// change on its own. Both Gateway listeners are named explicitly —
+    /// the shipped pairing puts HTTP at `mqtt + 1`, but an operator who
+    /// moved it (`--gateway-http`) gets that port, never a guess.
+    Direct {
+        host: String,
+        mqtt_port: u16,
+        http_port: u16,
+    },
     /// ADR-134 reverse tunnel through the relay (`ws://` / `wss://`).
     Tunnel { url: String },
 }
@@ -180,6 +186,7 @@ enum LiveUpstream {
     Direct {
         host: String,
         mqtt_port: u16,
+        http_port: u16,
     },
     Tunnel {
         driver: YamuxDriverHandle,
@@ -209,13 +216,11 @@ impl BridgeSide {
         }
     }
 
-    /// Gateway port for the direct upstream: the shipped pairing puts the
-    /// Gateway's HTTP listener at `mqtt + 1` (same rule as
-    /// [`crate::model::config::NodeConfig::gateway_http_base`]).
-    fn port(self, mqtt_port: u16) -> u16 {
+    /// Gateway port this side dials on a direct upstream.
+    fn port(self, mqtt_port: u16, http_port: u16) -> u16 {
         match self {
             Self::Mqtt => mqtt_port,
-            Self::GatewayHttp => mqtt_port.saturating_add(1),
+            Self::GatewayHttp => http_port,
         }
     }
 }
@@ -233,8 +238,12 @@ pub struct GatewayLinkHandle {
     /// `STREAM_TAG_GATEWAY_HTTP` stream to the Gateway's main HTTP
     /// listener, or a plain TCP connection when the upstream is direct.
     pub gateway_http_bridge_port: Arc<Mutex<Option<u16>>>,
-    /// `(sequence, upstream)`: the sequence is what tells a live tunnel
-    /// session that it is stale.
+    /// `(generation, upstream)`: every re-point is a new generation, and the
+    /// generation — not the value — is what tells a live tunnel session that
+    /// it is stale. Asking again for the upstream the link is already on is a
+    /// deliberate re-dial, not a no-op: the caller may be reacting to a
+    /// session that is sitting in backoff against a dead socket, and an
+    /// `A → B → A` flap must not read as "nothing happened".
     upstream_tx: watch::Sender<(u64, GatewayUpstream)>,
     shutdown_tx: watch::Sender<bool>,
     task: Arc<JoinHandle<()>>,
@@ -245,17 +254,11 @@ impl GatewayLinkHandle {
     ///
     /// The caller is the party that knows the new address (the Desktop, over
     /// `PATCH /node/gateway`); on the Node side this swaps the upstream and
-    /// lets every client reconnect on its own. Re-sending the upstream the
-    /// link is already on is a no-op — a live tunnel session is not bounced
-    /// for it.
+    /// lets every client reconnect on its own.
     pub fn set_upstream(&self, upstream: GatewayUpstream) {
-        self.upstream_tx.send_if_modified(|(seq, current)| {
-            if *current == upstream {
-                return false;
-            }
-            *seq = seq.wrapping_add(1);
+        self.upstream_tx.send_modify(|(generation, current)| {
+            *generation = generation.wrapping_add(1);
             *current = upstream;
-            true
         });
     }
 
@@ -403,16 +406,25 @@ async fn supervise(
         if *shutdown_rx.borrow() {
             break;
         }
-        let (_, upstream) = upstream_rx.borrow_and_update().clone();
+        let (generation, upstream) = upstream_rx.borrow_and_update().clone();
         match upstream.clone() {
-            GatewayUpstream::Direct { host, mqtt_port } => {
+            GatewayUpstream::Direct {
+                host,
+                mqtt_port,
+                http_port,
+            } => {
                 tracing::info!(
                     %node_id,
                     %host,
                     mqtt_port,
+                    http_port,
                     "gateway link: dialling the Gateway directly"
                 );
-                *live.lock() = LiveUpstream::Direct { host, mqtt_port };
+                *live.lock() = LiveUpstream::Direct {
+                    host,
+                    mqtt_port,
+                    http_port,
+                };
                 backoff = BACKOFF_MIN_SECS;
                 // Nothing to supervise on a direct path — it is dialled per
                 // connection. Wait for the next upstream or a shutdown.
@@ -446,9 +458,11 @@ async fn supervise(
                 // Keep the bridge ports published — rumqttc and the Runtimes
                 // re-dial the same ports.
                 *live.lock() = LiveUpstream::Down;
-                // An upstream swap mid-session must be followed at once, not
-                // after the backoff this (now stale) tunnel had earned.
-                let stale = upstream_rx.borrow().1 != upstream;
+                // A re-point mid-session must be followed at once, not after
+                // the backoff this (now stale) tunnel had earned. The
+                // generation is what counts: re-asking for the same upstream
+                // is a deliberate re-dial.
+                let stale = upstream_rx.borrow().0 != generation;
                 if stale {
                     backoff = BACKOFF_MIN_SECS;
                     continue;
@@ -510,8 +524,12 @@ async fn bridge_listener(
                         "gateway link: no upstream; dropping local client"
                     );
                 }
-                LiveUpstream::Direct { host, mqtt_port } => {
-                    let port = side.port(mqtt_port);
+                LiveUpstream::Direct {
+                    host,
+                    mqtt_port,
+                    http_port,
+                } => {
+                    let port = side.port(mqtt_port, http_port);
                     match TcpStream::connect((host.as_str(), port)).await {
                         Ok(remote) => {
                             let mut local = tcp.compat();
@@ -807,10 +825,36 @@ mod tests {
         panic!("bridge port never came up");
     }
 
+    async fn wait_for_http_bridge_port(handle: &GatewayLinkHandle) -> u16 {
+        for _ in 0..100 {
+            if let Some(port) = *handle.gateway_http_bridge_port.lock() {
+                return port;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("gateway-http bridge port never came up");
+    }
+
+    /// Ping `port` until the bridge answers from the expected upstream — the
+    /// supervisor publishes the ports before it applies the first upstream.
+    async fn ping_bridge_until(port: u16, expected: u8) -> Option<u8> {
+        let mut seen = None;
+        for _ in 0..100 {
+            seen = ping_bridge(port).await;
+            if seen == Some(expected) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        seen
+    }
+
     /// ADR-136: the bridge forwards to the upstream that is current *now*,
     /// and a swap re-points new connections without moving the bridge port —
     /// that is what lets a running Runtime and the Node's own MQTT client
-    /// follow a LAN → relay switch instead of being restarted.
+    /// follow a LAN → relay switch instead of being restarted. Each bridge
+    /// side dials the port its upstream names: the Gateway HTTP listener is
+    /// not assumed to sit at `mqtt + 1`.
     #[tokio::test]
     async fn a_swap_re_points_the_same_bridge_port() {
         let gw_a = echo_gateway(b'A').await;
@@ -823,41 +867,35 @@ mod tests {
             19900,
             Arc::new(AsyncMutex::new(None)),
             dir.path().join("tunnel_bridge_ports.json"),
+            // Deliberately crossed: MQTT → A and HTTP → B, neither the
+            // `mqtt + 1` pairing nor the same port on both sides.
             GatewayUpstream::Direct {
                 host: "127.0.0.1".into(),
                 mqtt_port: gw_a,
+                http_port: gw_b,
             },
         );
-        let bridge = wait_for_bridge_port(&link).await;
-        // The supervisor publishes the port before it applies the upstream.
-        let mut first = None;
-        for _ in 0..100 {
-            first = ping_bridge(bridge).await;
-            if first == Some(b'A') {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(first, Some(b'A'));
+        let mqtt_bridge = wait_for_bridge_port(&link).await;
+        let http_bridge = wait_for_http_bridge_port(&link).await;
+        assert_eq!(ping_bridge_until(mqtt_bridge, b'A').await, Some(b'A'));
+        assert_eq!(
+            ping_bridge_until(http_bridge, b'B').await,
+            Some(b'B'),
+            "the Gateway HTTP bridge must dial the upstream's HTTP port, not mqtt + 1"
+        );
 
         link.set_upstream(GatewayUpstream::Direct {
             host: "127.0.0.1".into(),
             mqtt_port: gw_b,
+            http_port: gw_a,
         });
         // The supervisor publishes the new upstream on its own task.
-        let mut seen = None;
-        for _ in 0..100 {
-            seen = ping_bridge(bridge).await;
-            if seen == Some(b'B') {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
         assert_eq!(
-            seen,
+            ping_bridge_until(mqtt_bridge, b'B').await,
             Some(b'B'),
             "the same bridge port must follow the swap"
         );
+        assert_eq!(ping_bridge_until(http_bridge, b'A').await, Some(b'A'));
 
         link.abort();
     }

@@ -90,6 +90,10 @@ impl NodeControlPlane {
             None => GatewayUpstream::Direct {
                 host: config.gateway_host.clone(),
                 mqtt_port: config.gateway_mqtt_port,
+                // Read before `config.gateway_http` is overwritten with the
+                // bridge address below: the direct path needs the Gateway's
+                // own HTTP port, explicit `--gateway-http` included.
+                http_port: config.gateway_http_port(),
             },
         };
         let gateway_link = crate::adapter::node_tunnel::spawn_gateway_link(
