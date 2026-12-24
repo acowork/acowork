@@ -253,11 +253,17 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
         };
         let state = ctx.state.clone();
         tokio::spawn(async move {
-            state
-                .write()
-                .await
-                .bot_workload
-                .insert(instance_id, snapshot.into());
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let snap =
+                crate::model::bot_workload::BotWorkloadSnapshot::received(snapshot, now_ms);
+            let mut gw = state.write().await;
+            // 顺手清掉停报的：一只已经不在的 bot 的快照不该一直占着位置
+            // （读的时候也会过滤，这里是内存卫生）。
+            gw.bot_workload.retain(|_, s| !s.is_stale(now_ms));
+            gw.bot_workload.insert(instance_id, snap);
         });
     } else if topic_matches("acowork/agents/+/status", topic) {
         // Decode the protobuf DataEnvelope<AgentStatus> on a detached
