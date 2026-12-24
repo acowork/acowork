@@ -198,6 +198,37 @@ pub fn canonical_gateway_key(raw: &str, default_port: u16) -> String {
     }
 }
 
+/// Prefix of an identity bucket keyed by the Gateway's machine id (ADR-136).
+/// Prefixed so an id key can never be mistaken for a legacy `host:port` key.
+pub const GW_ID_KEY_PREFIX: &str = "gw:";
+
+/// Canonical machine id as it appears in a bucket key, or `None` when
+/// absent/blank.
+pub fn normalize_gateway_id(gateway_id: Option<&str>) -> Option<String> {
+    gateway_id
+        .map(|id| {
+            id.trim()
+                .trim_start_matches(GW_ID_KEY_PREFIX)
+                .to_ascii_lowercase()
+        })
+        .filter(|id| !id.is_empty())
+}
+
+/// The bucket key a Gateway's per-client state (the Node identity) is filed
+/// under: the Gateway's machine id when known, its canonical `host:port`
+/// otherwise.
+///
+/// One Gateway = one bucket. The id does not depend on the path a client took
+/// to reach it, so loopback / LAN / relay addresses of the same Gateway land
+/// in the same bucket — a Node enrolled over one address is recognized over
+/// the others instead of enrolling again as a second node.
+pub fn gateway_bucket_key(gateway_id: Option<&str>, gateway_addr: &str) -> String {
+    match normalize_gateway_id(gateway_id) {
+        Some(id) => format!("{GW_ID_KEY_PREFIX}{id}"),
+        None => canonical_gateway_key(gateway_addr, crate::defaults::GATEWAY_MQTT_PORT),
+    }
+}
+
 /// Detect the first non-loopback IPv4 address of this host (best effort).
 ///
 /// Uses the UDP "connect" trick: `connect` on a datagram socket does not
@@ -354,5 +385,21 @@ mod tests {
         let hp = parse_host_port("  127.0.0.1:19876  ", 19876).unwrap();
         assert_eq!(hp.host, "127.0.0.1");
         assert_eq!(hp.port, 19876);
+    }
+
+    #[test]
+    fn bucket_key_is_the_gateway_id_whatever_the_address() {
+        let id = Some("293471CD-37e3-41bd-b8c9-73305eb8dde3");
+        let relay = gateway_bucket_key(id, "gw.relay.example.com:19875");
+        let lan = gateway_bucket_key(id, "192.168.3.67:19875");
+        let local = gateway_bucket_key(id, "localhost:19875");
+        assert_eq!(relay, "gw:293471cd-37e3-41bd-b8c9-73305eb8dde3");
+        assert_eq!(relay, lan);
+        assert_eq!(relay, local);
+        // An id already carrying the prefix is not double-prefixed.
+        assert_eq!(gateway_bucket_key(Some(&relay), "0.0.0.0:1"), relay);
+        // No id (pre-ADR-136 Gateway) → the canonical address key.
+        assert_eq!(gateway_bucket_key(None, "localhost:19875"), "127.0.0.1:19875");
+        assert_eq!(gateway_bucket_key(Some("  "), "10.0.0.9:19875"), "10.0.0.9:19875");
     }
 }

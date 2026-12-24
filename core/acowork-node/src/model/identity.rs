@@ -34,6 +34,15 @@ pub enum EnrollmentState {
     Enrolled,
 }
 
+/// The bucket key a Gateway's node identity is filed under (ADR-136): the
+/// Gateway's machine id when known, its canonical `host:port` otherwise.
+/// Shared with the Gateway and the Desktop so all three agree on the key.
+pub use acowork_core::addr::{GW_ID_KEY_PREFIX, normalize_gateway_id};
+
+pub fn bucket_key(gateway_id: Option<&str>, gateway_addr: &str) -> String {
+    acowork_core::addr::gateway_bucket_key(gateway_id, gateway_addr)
+}
+
 /// Persisted node identity (`{home}/identity.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeIdentity {
@@ -50,6 +59,11 @@ pub struct NodeIdentity {
     /// Last known Gateway address (`host:port` of the MQTT broker).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_addr: Option<String>,
+    /// ADR-136: machine id of the Gateway this identity belongs to. Present
+    /// ⇒ the bucket is keyed by [`bucket_key`] under `gw:{id}`, and
+    /// `gateway_addr` is only the last address that reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_id: Option<String>,
     /// Enrollment lifecycle state.
     #[serde(default = "default_enrollment_state")]
     pub enrollment: EnrollmentState,
@@ -71,6 +85,17 @@ fn default_enrollment_state() -> EnrollmentState {
 }
 
 impl NodeIdentity {
+    /// Bucket key this identity is filed under, or `None` when it knows
+    /// neither a Gateway id nor an address. Delegates the `gw:` convention to
+    /// [`bucket_key`] so the key is spelled in exactly one place.
+    pub fn bucket_key(&self) -> Option<String> {
+        let addr = self.gateway_addr.as_deref().map(str::trim).unwrap_or("");
+        if normalize_gateway_id(self.gateway_id.as_deref()).is_none() && addr.is_empty() {
+            return None;
+        }
+        Some(bucket_key(self.gateway_id.as_deref(), addr))
+    }
+
     /// Mark the identity as enrolled with a Gateway (idempotent).
     pub fn mark_enrolled(&mut self, gateway_addr: &str) {
         if self.enrollment != EnrollmentState::Enrolled
@@ -171,7 +196,7 @@ mod tests {
     fn mark_enrolled_is_idempotent_but_stamps_first_time() {
         let tmp = tempfile::tempdir().unwrap();
         let mut identity =
-            NodeIdentity::load_or_create(tmp.path(), Some("gpu-server"), "10.0.0.1:19875").unwrap();
+            NodeIdentity::load_or_create(tmp.path(), Some("gpu-server"), "10.0.0.1:19875", None).unwrap();
         assert!(identity.enrolled_at.is_none());
 
         identity.mark_enrolled("10.0.0.1:19875");

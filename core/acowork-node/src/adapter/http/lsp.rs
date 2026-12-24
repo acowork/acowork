@@ -250,6 +250,7 @@ use crate::adapter::http::state::{LspRelayControl};
                 created_at: Utc::now(),
                 enrolled_at: None,
                 device_seed: None,
+                gateway_id: None,
         })),
             // Empty asset dir (the temp home): the install route must resolve
             // its script inside the fixture, never the repo's real scripts.

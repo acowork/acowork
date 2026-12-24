@@ -32,7 +32,6 @@ import { inputReadonly, interactiveHover, listRowSelectedTint } from "../../lib/
 import { StyledInput } from "../common/StyledInput";
 import { Dropdown } from "../common/Dropdown";
 import { GatewayAddressPicker } from "../connection/GatewayAddressPicker";
-import { isHttpsUrl } from "../../lib/gatewayUrl";
 import { ProfileTab } from "./ProfileTab";
 import { ProvidersTab, McpTab } from "../harness/HarnessTabs";
 import { EmbeddingModelTab } from "../harness/EmbeddingModelTab";
@@ -272,33 +271,10 @@ export function GatewayTab() {
   // `updatesStore`: the sidebar dot, the settings nav and About read the same
   // one, and a second copy here would let them disagree about a machine.
   const updates = useUpdatesStore((s) => s.snapshot);
-  // The dedicated relay entry is the ONLY explicit topology switch. It is
-  // kept separate from the server-address list because relay URLs are TLS
-  // device domains, not alternative Gateway hosts.
-  const [relayDraft, setRelayDraft] = useState("");
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
-  // Gateway's relay device id. A property of the Gateway we are TALKED to,
-  // not of the section we are in — see the gw-id line in the relay section.
+  // Gateway's machine id. A property of the Gateway we are TALKED to.
   const [relayGwId, setRelayGwId] = useState<string | null>(null);
-  // Level-1 collapsible cards (same grammar as the Setup panel), default open
-  // Radio = transport KIND, never local vs remote: direct covers localhost
-  // and LAN addresses alike in ONE merged address list (that merge is the
-  // whole point of ADR-115 — splitting them back into two sections would
-  // resurrect the "two knobs" UI). Relay is the only other transport.
-  // The radio is UI state only: the mode stays DERIVED from the committed
-  // address, and expanding a section never switches anything by itself —
-  // the store changes only through an address commit inside the section.
-  const [section, setSection] = useState<"direct" | "relay">(
-    gatewayMode === "relay" ? "relay" : "direct",
-  );
-  useEffect(() => {
-    setSection(gatewayMode === "relay" ? "relay" : "direct");
-  }, [gatewayMode]);
-
-  const handleSectionChange = useCallback((s: "direct" | "relay") => {
-    setSection(s);
-  }, []);
   // P1: collapse state for the new diagnostic cards.
   // Per-node level-1 collapse state inside the Nodes section.
   const [openNodeIds, setOpenNodeIds] = useState<Record<string, boolean>>({});
@@ -313,38 +289,28 @@ export function GatewayTab() {
     checkLocalStatus();
   }, [checkHealth, checkLocalStatus]);
 
-  // The relay device id, read from the Gateway we are pointed at.
+  // The Gateway's machine id (ADR-136), read from the Gateway we are pointed
+  // at. `/api/status` is the public projection that carries it — the relay
+  // tunnel is only one consumer of the id, so a Gateway with no tunnel still
+  // answers it (and the row means the same thing in every topology).
   //
   // Fetched once per (connection, address) rather than polled: the id never
-  // changes while a Gateway is running, and the row renders in the relay
-  // section of the connection card — polling here would put a 5 s timer on
-  // every local-section user who has no tunnel at all. `RelayTunnelPanel`
-  // keeps the 5 s poll for the one place where tunnel liveness actually
-  // matters.
-  //
-  // `authFetch`'s global interceptor attaches the bearer token, so a bare
-  // fetch is correct here: `/api/relay/status` is not a public path
-  // (core http/auth_middleware.rs `is_public_path`) and the always-on account system (ADR-114)
-  // rejects an anonymous caller.
+  // changes while a Gateway is running. `RelayTunnelPanel` keeps its own 5 s
+  // poll for the one place where tunnel liveness actually matters.
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const resp = await fetch(`${gatewayUrl}/api/relay/status`);
+        const resp = await fetch(`${gatewayUrl}/api/status`);
         if (cancelled) return;
-        setRelayGwId(resp.ok ? ((await resp.json()) as RelayStatus).gw_id : null);
+        const gwId = resp.ok ? ((await resp.json()) as { gw_id?: string }).gw_id : undefined;
+        setRelayGwId(gwId ? gwId : null);
       } catch {
         if (!cancelled) setRelayGwId(null);
       }
     })();
     return () => { cancelled = true; };
   }, [gatewayUrl, status]);
-
-  // A relay address must be the TLS device domain (`https://<gw-id>...`).
-  // `relay_mqtt_wss_url` in chat_mqtt.rs refuses every other scheme, and a
-  // plain-http relay address still answers /health — so validate before the
-  // user commits instead of surfacing a red MQTT row later.
-  const relayDraftInvalid = relayDraft.trim() !== "" && !isHttpsUrl(relayDraft);
 
   const handleTest = useCallback(async () => {
     // P1-5 (a): "测试连接" 按钮语义升级为"运行诊断"——
@@ -450,82 +416,30 @@ export function GatewayTab() {
 
   return (
     <div className="max-w-lg">
-      {/* Connection card — radio box + sectioned controls (ADR-115). The
-          radio picks a transport KIND, not a mode: direct is one address
-          list with localhost as an ordinary entry; the mode stays derived
-          from the committed address. */}
+      {/* Connection card (ADR-136): ONE address field. The relay device
+          domain is an ordinary entry in the same list — the user no longer
+          picks a transport kind, and the mode follows the address. */}
       <SettingsSection title={t("settings.gatewayConnection")}>
-          <SettingsBlock>
-          <RadioGroup
-            name="gatewayConnectionKind"
-            value={section}
-            options={[
-              { label: t("connection.direct"), value: "direct" as const },
-              { label: t("connection.viaRelay"), value: "relay" as const },
-            ]}
-            onChange={handleSectionChange}
+        <SettingsBlock>
+          {/* THE address list — localhost, LAN, relay and history entries all
+              live here together; picking any row is a switch. Status /
+              start-stop for the local machine stays in the Local Gateway card
+              below. */}
+          <GatewayAddressPicker
+            onSelect={(url) => void useSettingsStore.getState().switchGateway(url)}
+            onReset={() => void useSettingsStore.getState().resetConnectionSettings()}
           />
 
-          {section === "direct" && (
-            <div className="mt-3">
-              {/* THE address list — localhost, LAN and history entries all
-                  live here together; picking any row is a switch. Status /
-                  start-stop for the local machine stays in the Local
-                  Gateway card below. */}
-              <GatewayAddressPicker
-                onSelect={(url) => void useSettingsStore.getState().switchGateway(url)}
-                onReset={() => void useSettingsStore.getState().resetConnectionSettings()}
-              />
-            </div>
-          )}
-
-          {section === "relay" && (
-            <div className="mt-3">
-              {/* Dedicated relay entry. Relay stays its own path (WSS MQTT +
-                  access-token CONNECT), so it is not mixed into the address
-                  list. It is the only way to set the derived `relay` mode. */}
-              <label
-                htmlFor="gateway-relay-input"
-                className="mb-1 block text-xs text-text-tertiary"
-              >
-                {t("connection.relayEntry")}
-              </label>
-              <div className="flex gap-2">
-                <StyledInput
-                  id="gateway-relay-input"
-                  type="text"
-                  value={relayDraft}
-                  onChange={(e) => setRelayDraft(e.target.value)}
-                  placeholder="https://<gw-id>.relay.example.com"
-                  spellCheck={false}
-                  fontMono
-                  className="w-full min-w-0"
-                />
-                <button
-                  type="button"
-                  onClick={() => void useSettingsStore.getState().setRelayGateway(relayDraft)}
-                  disabled={!relayDraft.trim() || relayDraftInvalid}
-                  className="btn-accent shrink-0 rounded-md px-3 py-[var(--ui-btn-py)] text-xs font-medium disabled:opacity-50"
-                >
-                  {t("connection.connect")}
-                </button>
-              </div>
-              {relayDraftInvalid && (
-                <p role="alert" className="mt-1 text-11 text-danger-icon">
-                  {t("settings.relayUrlMustBeHttps")}
-                </p>
-              )}
-              {/* The relay device id is a property of the Gateway, not of a
-                  mode, and is needed BEFORE the relay address can be filled. */}
-              <div className="mt-2 flex items-center gap-1.5 text-xs text-text-tertiary">
-                <span className="truncate">
-                  {t("settings.relayGwId")}:{" "}
-                  <span className="font-mono">{relayGwId ?? "—"}</span>
-                </span>
-                <GatewayGwIdHelp gwId={relayGwId} />
-              </div>
-            </div>
-          )}
+          {/* The Gateway's machine id (ADR-136): the identity every client
+              uses to tell one Gateway from another, whatever address it was
+              reached at. */}
+          <div className="mt-2 flex items-center gap-1.5 text-xs text-text-tertiary">
+            <span className="truncate">
+              {t("settings.relayGwId")}:{" "}
+              <span className="font-mono">{relayGwId ?? "—"}</span>
+            </span>
+            <GatewayGwIdHelp gwId={relayGwId} />
+          </div>
 
           {/* ADR-087: a Gateway that is not this machine (direct remote OR
               relay — both are a remote Gateway) needs the already-enrolled

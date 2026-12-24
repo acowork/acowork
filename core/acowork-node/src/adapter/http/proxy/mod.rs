@@ -308,6 +308,7 @@ use crate::adapter::http::state::{NodeHttpState};
                 created_at: chrono::Utc::now(),
                 enrolled_at: None,
                 device_seed: None,
+                gateway_id: None,
         })),
             // Not under test here: an empty registry and a relay handle on an
             // unused port.

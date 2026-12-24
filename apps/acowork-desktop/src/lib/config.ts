@@ -56,9 +56,9 @@ export function isGatewayLocal(): boolean {
 }
 
 /**
- * The derived internal topology mode. Read-only: there is no setter.
- * Relay keeps its own explicit entry point (`settingsStore.setRelayGateway`);
- * every other address maps to `local` (loopback) or `remote` (anything else).
+ * The derived internal topology mode. Read-only: there is no setter and no
+ * user-facing knob (ADR-136) — the address alone decides: loopback → `local`,
+ * an https device domain → `relay`, anything else → `remote`.
  */
 export function getGatewayMode(): GatewayMode {
   try {

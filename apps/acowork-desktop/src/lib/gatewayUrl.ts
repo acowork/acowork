@@ -66,12 +66,17 @@ export function isLoopbackGatewayUrl(url: string): boolean {
 }
 
 /**
- * Derive the internal topology mode. `relayActive` is the only explicit
- * input and is set exclusively by the dedicated relay entry point.
+ * Derive the internal topology mode from the address alone (ADR-136).
+ *
+ * There is no mode knob: the user types ONE address and the mode follows it.
+ * `local` = loopback (this machine), `relay` = an https device domain (the
+ * relay's TLS-only path, which is also the only way MQTT is reachable
+ * remotely — `relay_mqtt_wss_url` in chat_mqtt.rs rejects every other
+ * scheme), `remote` = any other address on the network.
  */
-export function deriveGatewayMode(url: string, relayActive: boolean): GatewayMode {
-  if (relayActive) return "relay";
-  return isLoopbackGatewayUrl(url) ? "local" : "remote";
+export function deriveGatewayMode(url: string): GatewayMode {
+  if (isLoopbackGatewayUrl(url)) return "local";
+  return isHttpsUrl(url) ? "relay" : "remote";
 }
 
 /** Relay device domains are TLS-only — `relay_mqtt_wss_url` in chat_mqtt.rs

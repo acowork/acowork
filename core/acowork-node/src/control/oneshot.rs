@@ -44,6 +44,7 @@ impl NodeControlPlane {
             &config.home,
             config.name.as_deref(),
             &gateway_addr,
+            config.gw_id.as_deref(),
         )?;
         let node_id = identity.node_id.clone();
 

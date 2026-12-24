@@ -22,7 +22,6 @@ import { log } from "../lib/logger";
 import {
   deriveGatewayMode,
   hasHttpScheme,
-  isHttpsUrl,
   normalizeGatewayUrl,
 } from "../lib/gatewayUrl";
 import { useAuthStore } from "./authStore";
@@ -87,8 +86,6 @@ const STORAGE_KEY_GATEWAY_URL_HISTORY = "acowork-gateway-url-history";
 /** Last address that actually reached a connected Gateway. Shown first in
  *  the picker as the safe way back after a wrong address / wrong password. */
 const STORAGE_KEY_LAST_GOOD_URL = "acowork-gateway-last-good-url";
-/** The only explicit topology switch: the dedicated relay entry point. */
-const STORAGE_KEY_RELAY_ACTIVE = "acowork-gateway-relay-active";
 /** Remote-mode auto-start of the local Node on Desktop launch (ADR-087 follow-up). */
 const STORAGE_KEY_AUTO_START_LOCAL_NODE = "acowork-auto-start-local-node";
 
@@ -287,14 +284,6 @@ function getPersistedLastGoodUrl(): string | null {
   }
 }
 
-function getPersistedRelayActive(): boolean {
-  try {
-    return localStorage.getItem(STORAGE_KEY_RELAY_ACTIVE) === "true";
-  } catch {
-    return false;
-  }
-}
-
 /** Read persisted auto-start-local-node flag; default ON. */
 function getPersistedAutoStartLocalNode(): boolean {
   try {
@@ -352,14 +341,12 @@ interface SettingsStore {
   /** Last address that reached `connected`. Never a typo or a dead host. */
   lastGoodUrl: string | null;
   /**
-   * DERIVED, never written by a UI control. `local` ⇔ loopback URL,
-   * `remote` ⇔ any other address, `relay` ⇔ the dedicated relay entry.
-   * Kept in the store so the existing Rust/MQTT/ACL consumers have one
+   * DERIVED from `gatewayUrl`, never written by a UI control (ADR-136):
+   * `local` ⇔ loopback, `relay` ⇔ https device domain, `remote` ⇔ anything
+   * else. Kept in the store so the existing Rust/MQTT/ACL consumers have one
    * consistent verdict.
    */
   gatewayMode: GatewayMode;
-  /** Explicit relay opt-in, set only by `setRelayGateway`. */
-  relayActive: boolean;
   autoStartLocalNode: boolean;
   logLevel: string;
   logFileSizeMb: number;
@@ -378,8 +365,6 @@ interface SettingsStore {
   /** User picked a server address (login / setup / splash / settings).
    *  Clears the session and re-runs the whole connection pipeline. */
   switchGateway: (url: string) => Promise<void>;
-  /** Dedicated relay entry point. Relay URLs are https device domains. */
-  setRelayGateway: (url: string) => Promise<void>;
   /** Adopt the base_url Rust resolved after spawning a local Gateway. */
   adoptBootUrl: (url: string) => void;
   /** LRU-push + remember as last good. Called on a CONNECTED transition. */
@@ -405,10 +390,6 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
   const initialAccentColor = getPersistedAccentColor();
   const initialCustomAccent = getPersistedAccentCustom();
   const initialGatewayUrl = getPersistedGatewayUrl();
-  // Relay is TLS-only (see `commitGatewayUrl`). Sanitize at init as well, so a
-  // stale `acowork-gateway-relay-active=true` left behind next to a plain
-  // http address can never resurrect the "relay + http://" pair on boot.
-  const initialRelayActive = getPersistedRelayActive() && isHttpsUrl(initialGatewayUrl);
 
   applyTheme(initialTheme, initialOsTheme);
   applyFontSize(initialFontSize);
@@ -450,11 +431,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
    * (`GatewayAddressPicker`, the relay entry) use the `false` answer to keep
    * a bad value visible instead of pretending it was saved.
    */
-  const commitGatewayUrl = (
-    raw: string,
-    relayActive: boolean,
-    notifyAuth: boolean,
-  ): boolean => {
+  const commitGatewayUrl = (raw: string, notifyAuth: boolean): boolean => {
     const url = normalizeGatewayUrl(raw) || DEFAULT_GATEWAY_URL;
     // An address with no http(s) scheme is not a Gateway URL — it is a host
     // that `fetch`/`base_url` can never resolve. Persisting one would make
@@ -466,17 +443,9 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       return false;
     }
     const oldUrl = get().gatewayUrl;
-    // Invariant: relay only exists over TLS device domains. Any write of a
-    // plain http(s-less) address silently drops it, so the store can never
-    // hold the "relay + http://" pair Rust rejects forever (MQTT would be
-    // dead while /health still answers — the classic false "connected").
-    const relay = relayActive && isHttpsUrl(url);
-    const mode = deriveGatewayMode(url, relay);
+    const mode = deriveGatewayMode(url);
     try { localStorage.setItem(STORAGE_KEY_GATEWAY_URL, url); } catch { }
-    try {
-      localStorage.setItem(STORAGE_KEY_RELAY_ACTIVE, relay ? "true" : "false");
-    } catch { }
-    set({ gatewayUrl: url, gatewayMode: mode, relayActive: relay });
+    set({ gatewayUrl: url, gatewayMode: mode });
     void pushGatewayConfigToRust(mode, url);
     if (notifyAuth && oldUrl !== url) {
       void useAuthStore.getState().onGatewayUrlChanged(url, oldUrl);
@@ -502,8 +471,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     gatewayUrl: initialGatewayUrl,
     gatewayUrlHistory: getPersistedGatewayUrlHistory(),
     lastGoodUrl: getPersistedLastGoodUrl(),
-    gatewayMode: deriveGatewayMode(initialGatewayUrl, initialRelayActive),
-    relayActive: initialRelayActive,
+    gatewayMode: deriveGatewayMode(initialGatewayUrl),
     autoStartLocalNode: getPersistedAutoStartLocalNode(),
     logLevel: initialLogLevel,
     logFileSizeMb: getPersistedLogFileSizeMb(),
@@ -550,7 +518,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       set({ accentColor: value, customAccent: custom });
     },
 
-    setGatewayUrl: (url) => commitGatewayUrl(url, get().relayActive, true),
+    setGatewayUrl: (url) => commitGatewayUrl(url, true),
 
     switchGateway: async (url) => {
       // Empty input is a user mistake, not a request to go back to the
@@ -558,27 +526,15 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       // store is never address-less, and swallowing an empty switch here is
       // what keeps that fallback out of user-driven paths.
       if (!normalizeGatewayUrl(url)) return;
-      // Picking a plain address always leaves relay. Keeping relayActive
-      // would recreate the old "relay + http://" combo that Rust rejects.
       // A refused address must not reboot: that would drop the session and
       // re-run the boot pipeline against the address we just rejected.
-      if (!commitGatewayUrl(url, false, false)) return;
-      dropSessionAndReboot();
-    },
-
-    setRelayGateway: async (url) => {
-      // Refuse rather than silently downgrade: `commitGatewayUrl` drops relay
-      // for a non-https address, so accepting one here would look like "relay
-      // applied" while actually connecting as a plain remote Gateway. The
-      // settings UI already blocks the submit for this case.
-      if (!isHttpsUrl(url)) return;
-      if (!commitGatewayUrl(url, true, false)) return;
+      if (!commitGatewayUrl(url, false)) return;
       dropSessionAndReboot();
     },
 
     adoptBootUrl: (url) => {
       if (!normalizeGatewayUrl(url)) return;
-      commitGatewayUrl(url, get().relayActive, false);
+      commitGatewayUrl(url, false);
     },
 
     recordGatewayUrl: (url) => {
@@ -601,7 +557,6 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         STORAGE_KEY_GATEWAY_URL,
         STORAGE_KEY_GATEWAY_URL_HISTORY,
         STORAGE_KEY_LAST_GOOD_URL,
-        STORAGE_KEY_RELAY_ACTIVE,
       ]) {
         try { localStorage.removeItem(key); } catch { }
       }
@@ -609,8 +564,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
         gatewayUrl: DEFAULT_GATEWAY_URL,
         gatewayUrlHistory: [],
         lastGoodUrl: null,
-        relayActive: false,
-        gatewayMode: deriveGatewayMode(DEFAULT_GATEWAY_URL, false),
+        gatewayMode: deriveGatewayMode(DEFAULT_GATEWAY_URL),
       });
       await pushGatewayConfigToRust("local", DEFAULT_GATEWAY_URL);
       dropSessionAndReboot();

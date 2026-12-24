@@ -194,17 +194,10 @@ pub fn install_service(config: &NodeConfig) -> Result<()> {
     // persisted bucket, else the default gateway.
     let snapshot_addr = crate::state::NodeState::load_snapshot(&config.home)
         .and_then(|s| s.gateway_addr);
-    let identity = match snapshot_addr {
-        Some(addr) => NodeIdentity::load_for(&config.home, &addr)?,
-        None => {
-            let all = NodeIdentity::load_all(&config.home)?;
-            if all.len() == 1 {
-                all.into_values().next()
-            } else {
-                NodeIdentity::load_for(&config.home, &config.gateway_addr())?
-            }
-        }
-    };
+    let identity = NodeIdentity::load_for_or_only(
+        &config.home,
+        Some(snapshot_addr.unwrap_or_else(|| config.identity_key())).as_deref(),
+    )?;
     let node_id = identity
         .as_ref()
         .map(|i| i.node_id.clone())
@@ -317,6 +310,7 @@ mod tests {
             tempfile::tempdir().unwrap().path(),
             Some("gpu-server"),
             "192.168.1.10:19876",
+            None,
         )
         .unwrap();
         identity.gateway_addr = Some("192.168.1.10:19876".to_string());

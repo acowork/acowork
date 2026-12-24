@@ -628,6 +628,14 @@ pub struct SystemStatusResponse {
     /// assuming the default 19875 (L3-6 residual gap — ADR-058 W4 fixed
     /// the host derivation; this closes the port half).
     pub mqtt_port: u16,
+    /// This Gateway's machine id — the same value that names its relay device
+    /// domain, minted on first boot whether or not the tunnel is enabled.
+    ///
+    /// Clients identify a Gateway by this, not by the address they dialled:
+    /// loopback / LAN / relay spellings of one Gateway must collapse to one
+    /// identity, or a Node enrolled over one path looks like a stranger over
+    /// another. Empty when the identity file is unreadable.
+    pub gw_id: String,
     /// ADR-055 Phase 5a: MQTT username for the Desktop's broker
     /// connection, present only when `mqtt.auth_enabled` is on.
     /// Informational at this tier — CONNECT identity is keyed by
@@ -741,6 +749,7 @@ pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatusRe
             .as_ref()
             .map(|c| c.mqtt.port)
             .unwrap_or_else(crate::config::default_mqtt_port),
+        gw_id: crate::model::gateway_identity::machine_gw_id().to_string(),
         mqtt_username,
         mqtt_password,
         // ADR-084 §决策 4b: both flags come from the user service's

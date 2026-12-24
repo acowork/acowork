@@ -392,6 +392,11 @@ pub struct GatewayClient {
 #[derive(Debug, Deserialize)]
 pub struct SystemStatusInfo {
     pub mqtt_port: u16,
+    /// ADR-136: the Gateway's machine id — what identifies *this* Gateway
+    /// regardless of the address it was reached on. Empty on a Gateway
+    /// predating the field, where callers fall back to the address key.
+    #[serde(default)]
+    pub gw_id: String,
     /// ADR-055 Phase 5a: MQTT CONNECT username — present only when
     /// the Gateway has `mqtt.auth_enabled` on (None otherwise).
     #[serde(default)]

@@ -28,6 +28,7 @@ pub(crate) fn http_state(node_token: Option<&str>) -> NodeHttpState {
             created_at: chrono::Utc::now(),
             enrolled_at: None,
             device_seed: None,
+            gateway_id: None,
         })),
         lsp: crate::middleware::domain::lsp_registry::for_tests(std::path::Path::new("."), None),
         lsp_relay: LspRelayControl::detached("127.0.0.1", 1),

@@ -353,6 +353,7 @@ mod tests {
             created_at: chrono::Utc::now(),
             enrolled_at: None,
             device_seed: None,
+            gateway_id: None,
         }))
     }
 

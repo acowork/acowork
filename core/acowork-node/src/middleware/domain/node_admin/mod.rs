@@ -69,7 +69,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let previous = config(tmp.path());
         let identity =
-            NodeIdentity::load_or_create(tmp.path(), Some("old-name"), &previous.gateway_addr())
+            NodeIdentity::load_or_create(tmp.path(), Some("old-name"), &previous.gateway_addr(), None)
                 .unwrap();
         let err = DaemonNodeAdmin
             .rename(previous, &identity.node_name)

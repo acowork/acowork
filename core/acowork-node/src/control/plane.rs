@@ -50,6 +50,7 @@ impl NodeControlPlane {
             &config.home,
             config.name.as_deref(),
             &gateway_addr,
+            config.gw_id.as_deref(),
         )?;
         // ADR-134: mint/persist the tunnel device key before dialling.
         if identity.ensure_device_seed() {

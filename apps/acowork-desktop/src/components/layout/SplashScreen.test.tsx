@@ -73,7 +73,6 @@ describe("SplashScreen timeout recovery", () => {
     useSettingsStore.setState({
       gatewayUrl: OLD_URL,
       gatewayMode: "remote",
-      relayActive: false,
       gatewayUrlHistory: [],
       lastGoodUrl: null,
     });

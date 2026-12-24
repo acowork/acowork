@@ -83,17 +83,19 @@ describe("isLoopbackGatewayUrl", () => {
 });
 
 describe("deriveGatewayMode", () => {
-  it("maps loopback to local and everything else to remote", () => {
-    expect(deriveGatewayMode(LOCAL_GATEWAY_URL, false)).toBe("local");
-    expect(deriveGatewayMode("http://10.0.0.5:19876", false)).toBe("remote");
+  it("maps loopback to local and a plain network address to remote", () => {
+    expect(deriveGatewayMode(LOCAL_GATEWAY_URL)).toBe("local");
+    expect(deriveGatewayMode("http://192.168.3.67:19876")).toBe("remote");
   });
 
-  it("lets an explicit relay opt-in win", () => {
-    expect(deriveGatewayMode("https://gw.relay.example.com", true)).toBe("relay");
-    // Even for a loopback URL: relayActive is only ever set together with an
-    // https device domain (`commitGatewayUrl`), so this combination is not
-    // reachable from the UI — the derivation still has to be total.
-    expect(deriveGatewayMode(LOCAL_GATEWAY_URL, true)).toBe("relay");
+  it("derives relay from an https device domain — the address is the only input", () => {
+    // ADR-136: there is no relay opt-in flag left. A relay device domain is
+    // https-only (`relay_mqtt_wss_url` rejects every other scheme), so https
+    // is the honest signal; a plain-http LAN address stays `remote`.
+    expect(deriveGatewayMode("https://gw.relay.example.com")).toBe("relay");
+    expect(deriveGatewayMode("http://192.168.3.67:19876")).toBe("remote");
+    // Loopback wins over the scheme: "local" is what authorises spawning.
+    expect(deriveGatewayMode("https://127.0.0.1:19876")).toBe("local");
   });
 });
 

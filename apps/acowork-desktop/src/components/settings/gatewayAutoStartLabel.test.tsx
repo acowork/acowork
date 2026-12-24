@@ -67,7 +67,6 @@ beforeEach(() => {
   // that shows the auto-start-Node row.
   useSettingsStore.setState({
     gatewayMode: "remote",
-    relayActive: false,
     gatewayUrl: "http://10.0.0.5:19876",
   });
   useGatewayStore.setState({ status: "connected" });

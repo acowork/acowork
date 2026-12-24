@@ -51,7 +51,6 @@ describe("settingsStore.switchGateway", () => {
     useSettingsStore.setState({
       gatewayUrl: LOCAL_URL,
       gatewayMode: "local",
-      relayActive: false,
     });
   });
 
@@ -65,37 +64,32 @@ describe("settingsStore.switchGateway", () => {
     expect(configPushes()).toEqual([{ mode: "local", url: "http://localhost:19876" }]);
   });
 
-  it("the relay entry is the only producer of `relay`", async () => {
-    await useSettingsStore.getState().setRelayGateway(RELAY_URL);
+  /**
+   * ADR-136: back from the relay device domain, the address alone decides the
+   * mode — the switch no longer silently drops the relay mode it was given.
+   */
+  it("a relay device domain is pushed as `relay`", async () => {
+    await useSettingsStore.getState().switchGateway(RELAY_URL);
     expect(configPushes()).toEqual([{ mode: "relay", url: RELAY_URL }]);
   });
 
-  it("picking a plain address after relay pushes an http-safe mode, never relay+http", async () => {
-    await useSettingsStore.getState().setRelayGateway(RELAY_URL);
+  it("leaving the relay address pushes the mode its new address derives", async () => {
+    await useSettingsStore.getState().switchGateway(RELAY_URL);
     vi.clearAllMocks();
     await useSettingsStore.getState().switchGateway(LAN_URL);
     const pushes = configPushes();
     expect(pushes).toHaveLength(1);
     expect(pushes[0]).toEqual({ mode: "remote", url: LAN_URL });
+    // And back again: the relay address is not downgraded to a plain remote.
+    vi.clearAllMocks();
+    await useSettingsStore.getState().switchGateway(RELAY_URL);
+    expect(configPushes()).toEqual([{ mode: "relay", url: RELAY_URL }]);
   });
 
   it("an empty address is ignored (no push, no reboot)", async () => {
     await useSettingsStore.getState().switchGateway("   ");
     expect(configPushes()).toHaveLength(0);
     expect(restartMock).not.toHaveBeenCalled();
-  });
-
-  /**
-   * Relay is TLS-only. `commitGatewayUrl` drops the opt-in for a non-https
-   * address, so accepting one here would look like "relay applied" while the
-   * store quietly connected as a plain remote Gateway — the caller's intent
-   * and the resulting mode would disagree. Refuse outright instead.
-   */
-  it("the relay entry refuses a non-https address instead of downgrading", async () => {
-    await useSettingsStore.getState().setRelayGateway(LAN_URL);
-    expect(configPushes()).toHaveLength(0);
-    expect(restartMock).not.toHaveBeenCalled();
-    expect(useSettingsStore.getState().relayActive).toBe(false);
   });
 
   /**

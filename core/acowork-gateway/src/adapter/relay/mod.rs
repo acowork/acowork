@@ -16,5 +16,5 @@ pub mod identity;
 pub mod remote_listener;
 
 pub use client::{RelayClient, RelayClientStatus};
-pub use identity::RelayIdentity;
+pub use identity::{RelayIdentity, machine_gw_id};
 pub use remote_listener::{remote_origin_guard, start_remote_http_listener};

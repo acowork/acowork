@@ -617,6 +617,10 @@ fn spawn_node_child(
         "--packages-dir",
         packages_dir,
     ]);
+    // The node files its identity under this Gateway's machine id, so the
+    // bucket does not move when a client reaches the same Gateway by another
+    // address (loopback / LAN / relay).
+    cmd.args(["--gw-id", crate::model::gateway_identity::machine_gw_id()]);
     if let Some(token) = token {
         cmd.args(["--token", token]);
     }
