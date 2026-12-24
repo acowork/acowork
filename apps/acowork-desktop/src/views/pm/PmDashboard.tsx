@@ -361,8 +361,11 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   const clockNow = useWorkingClockStore((s) => s.now);
 
   // 换账号必须清掉上一份数字（否则卡片会先画出别人的审批与 token）。
+  // 排行还要回到第 1 页：`reset()` 也清了饼图那份快照，若停在别的页上，
+  // 第 1 页就再也不会被拉，饼图只能画别的页 —— 那不是全局前 20。
   useEffect(() => {
     resetSignals();
+    setBotPage(0);
   }, [actorId, resetSignals]);
 
   useEffect(() => {
@@ -467,8 +470,8 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   );
   /** 饼图吃第 1 页那份快照 —— 翻到第 3 页也不动它。 */
   const botTopLegend = useMemo(
-    () => legendRows((botWorkloadTop ?? botPageData)?.rows ?? [], botNames),
-    [botWorkloadTop, botPageData, botNames],
+    () => legendRows(botWorkloadTop?.rows ?? [], botNames),
+    [botWorkloadTop, botNames],
   );
   const workingCount = botRows.filter((row) => row.working).length;
   const docRows = useMemo<DocRow[]>(
@@ -777,7 +780,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
               >
                 <SourceBody
                   source={botWorkload}
-                  onRetry={() => void loadBotWorkload(botPage, { force: true })}
+                  onRetry={() => void loadBotWorkload(botPage)}
                   isEmpty={(data) => data.total === 0}
                   emptyText={t("pm.home.botsStatsEmpty")}
                 >

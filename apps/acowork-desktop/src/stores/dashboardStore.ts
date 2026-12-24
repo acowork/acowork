@@ -54,8 +54,6 @@ const TTL = {
   inProgress: 30_000,
   docRequests: 60_000,
   recentDocs: 60_000,
-  /** 服务端读的是 MQTT 缓存（Runtime 每 60s 上报），一分钟内重复拉没意义。 */
-  botWorkload: 60_000,
   /** 服务端聚合，一次 GROUP BY；窗口内的数变化不比任务列表快。 */
   stats: 60_000,
 } as const;
@@ -110,7 +108,7 @@ interface DashboardState {
   loadApprovals: (actorId: string, options?: LoadOptions) => Promise<void>;
   loadMyTasks: (actorId: string, options?: LoadOptions) => Promise<void>;
   loadInProgress: (options?: LoadOptions) => Promise<void>;
-  loadBotWorkload: (page: number, options?: LoadOptions) => Promise<void>;
+  loadBotWorkload: (page: number) => Promise<void>;
   loadDocRequests: (options?: LoadOptions) => Promise<void>;
   loadRecentDocs: (options?: LoadOptions) => Promise<void>;
   loadStats: (
@@ -132,8 +130,6 @@ interface DashboardState {
 
 /** 新鲜度与单飞放模块级：它们不是渲染状态，进 store 只会多几次重渲染。 */
 const updatedAt: Partial<Record<SourceKey, number>> = {};
-/** 「Bot workload」按页键控：翻回去的那一页也走同一个窗口。 */
-const workloadUpdatedAt: Record<number, number> = {};
 /** `stats` 的缓存按 `actor:window` 分开：换窗口就是另一份数据。 */
 const statsUpdatedAt: Record<string, number> = {};
 /** 最近一次请求的 stats 键；一个过期请求回来时不能覆盖新窗口的数字。 */
@@ -272,23 +268,22 @@ export const useDashboardStore = create<DashboardState>((set) => ({
    * 「Bot workload」的一页。服务端一次返回 20 行 + 全集合计；翻页就是再拉
    * 一个 20 行 —— 每只 bot 各发一个请求的时代到此为止。
    */
-  loadBotWorkload: async (page, options) => {
-    const key = `workload:${page}`;
-    if (inflight.has(key) || isFresh(workloadUpdatedAt[page], TTL.botWorkload, options)) {
-      return;
-    }
-    return single(key, async () => {
+  loadBotWorkload: async (page) => {
+    // 故意不设新鲜度窗口：这份 `Source` 装的是**一页**，翻回上一页时若直接
+    // 命中缓存返回，state 里还是下一页的行、页码也还是下一页的，看着就像
+    // 翻页按钮坏了。要拦的只有"同一页正在拉"（`single` 的单飞）。
+    return single(`workload:${page}`, async () => {
       set((state) => ({ botWorkload: refreshing(state.botWorkload) }));
       const data = await fetchBotWorkload(page).catch(() => null);
       if (data === null) {
         set({ botWorkload: failedSource<BotWorkloadPage>("bot-workload unavailable") });
         return;
       }
-      workloadUpdatedAt[page] = Date.now();
       set((state) => ({
         botWorkload: okSource(data),
-        // 饼图只吃第 1 页那份快照：翻到第 3 页也不会把它改掉。
-        botWorkloadTop: data.page === 0 ? data : state.botWorkloadTop ?? data,
+        // 饼图只吃第 1 页那份快照：翻到第 3 页也不会把它改掉；第 1 页没到过
+        // 就一直是 null（绝不拿别的页冒充全局前 20）。
+        botWorkloadTop: data.page === 0 ? data : state.botWorkloadTop,
       }));
     });
   },
@@ -398,7 +393,6 @@ export const useDashboardStore = create<DashboardState>((set) => ({
     for (const key of Object.keys(updatedAt) as SourceKey[]) delete updatedAt[key];
     // 换人了：上一次那个 actor 的统计不能留着刷给下一个人。
     lastActorId = "";
-    for (const p of Object.keys(workloadUpdatedAt)) delete workloadUpdatedAt[Number(p)];
     for (const key of Object.keys(statsUpdatedAt)) delete statsUpdatedAt[key];
     for (const key of Object.keys(containerUpdatedAt)) delete containerUpdatedAt[key];
     containerKeyInFlight.projects = "";

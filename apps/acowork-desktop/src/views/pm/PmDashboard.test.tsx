@@ -608,6 +608,17 @@ describe("PmDashboard", () => {
     );
     expect(workloadMocks.fetchBotWorkload).toHaveBeenLastCalledWith(1);
     expect(workloadMocks.fetchBotWorkload).toHaveBeenCalledTimes(2);
+
+    // 翻回第 1 页必须重新拉一次：缓存命中就短路会让图例和页码停在第 2 页，
+    // 翻页按钮看着像坏的。饼图仍然只认第 1 页那一份，扇区数不变。
+    fireEvent.click(screen.getByLabelText("pm.board.pagePrev"));
+
+    await vi.waitFor(() =>
+      expect(screen.getAllByTestId(/pm-dashboard-bot-history-/)).toHaveLength(20),
+    );
+    expect(workloadMocks.fetchBotWorkload).toHaveBeenLastCalledWith(0);
+    expect(workloadMocks.fetchBotWorkload).toHaveBeenCalledTimes(3);
+    expect(screen.getByText("1/2")).toBeTruthy();
   });
 
   it("lists today's documents and opens one through the single doc entry", async () => {
