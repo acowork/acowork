@@ -55,12 +55,14 @@ pub mod mqtt_proto {
 
 pub mod account;
 pub mod addr;
+pub mod agent_inbox;
 pub mod agent_instance_id;
 pub mod app;
 pub mod auth;
 pub mod avatar;
 pub mod budget;
 pub mod chat_prompt;
+pub mod content_etag;
 pub mod crlf;
 pub mod defaults;
 pub mod doc_layout;
