@@ -2780,6 +2780,7 @@
   },
   "subagent": {
     "readOnly": "읽기 전용",
+    "agentSession": "실행 세션",
     "backToParent": "상위 세션으로 돌아가기",
     "loading": "로드 중…",
     "noMessages": "아직 메시지가 없습니다.",

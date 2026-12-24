@@ -3444,6 +3444,7 @@
   },
   "subagent": {
     "readOnly": "只读",
+    "agentSession": "执行会话",
     "backToParent": "返回主会话",
     "loading": "加载中…",
     "noMessages": "暂无消息。",

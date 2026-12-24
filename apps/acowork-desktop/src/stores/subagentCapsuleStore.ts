@@ -145,6 +145,30 @@ async function notifyCapsule(
   }
 }
 
+/**
+ * ADR-135 §9.10 R2 #7 — the second hop: the bot's own (execute) session, read
+ * only. The chat surface's delegation bubble opens the execute session this
+ * way, so both hops of the reference entry are read-only.
+ */
+export async function fetchAgentSessionMessages(
+  agentId: string,
+  sessionId: string,
+): Promise<{ messages: unknown[]; readonly: boolean } | null> {
+  try {
+    const res = await fetch(
+      `${getGatewayUrl()}/api/agents/${agentId}/sessions/${encodeURIComponent(sessionId)}/messages?from_tail=true&limit=100`,
+    );
+    if (!res.ok) return null;
+    const body = await res.json();
+    return {
+      messages: Array.isArray(body.messages) ? body.messages : [],
+      readonly: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchSubagentMessages(
   agentId: string,
   name: string,

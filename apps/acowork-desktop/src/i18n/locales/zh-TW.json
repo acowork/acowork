@@ -2816,6 +2816,7 @@
   },
   "subagent": {
     "readOnly": "唯讀",
+    "agentSession": "執行會話",
     "backToParent": "返回主會話",
     "loading": "載入中…",
     "noMessages": "尚無訊息。",

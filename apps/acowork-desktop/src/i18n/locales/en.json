@@ -3433,6 +3433,7 @@
   },
   "subagent": {
     "readOnly": "read-only",
+    "agentSession": "execute session",
     "backToParent": "Back to parent",
     "loading": "Loading…",
     "noMessages": "No messages yet.",

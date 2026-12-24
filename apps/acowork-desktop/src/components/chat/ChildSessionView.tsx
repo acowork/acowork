@@ -13,6 +13,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  fetchAgentSessionMessages,
   fetchSubagentMessages,
   useSubagentCapsuleStore,
   NO_CAPSULES_BY_PARENT,
@@ -36,6 +37,11 @@ type Props = {
   agentId: string;
   /** Explicit child session — overrides the capsule strip's active capsule. */
   target?: { name: string; sessionId: string };
+  /**
+   * ADR-135 §9.10 R2 #7, the second hop: the bot's own (execute) session.
+   * A chat surface's delegation bubble opens it — read-only, like the first.
+   */
+  agentSession?: string;
 };
 
 function entriesToMessages(
@@ -136,7 +142,7 @@ function ReadonlyBlock({
   );
 }
 
-export function ChildSessionView({ agentId, target }: Props) {
+export function ChildSessionView({ agentId, target, agentSession }: Props) {
   const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
@@ -147,6 +153,16 @@ export function ChildSessionView({ agentId, target }: Props) {
   const agentName = useAgentStore((s) => s.agents[agentId]?.meta?.name) ?? "subagent";
 
   const capsule: SubagentCapsule | null = (() => {
+    if (agentSession) {
+      // The execute side: an agent session, not a subagent one. `name` empty is
+      // what tells the fetch below which endpoint to read.
+      return {
+        name: "",
+        childSessionId: agentSession,
+        summary: "",
+        parentSessionId: "",
+      };
+    }
     if (target) {
       return {
         name: target.name,
@@ -174,11 +190,9 @@ export function ChildSessionView({ agentId, target }: Props) {
     setLoading(true);
     setError(null);
     void (async () => {
-      const page = await fetchSubagentMessages(
-        agentId,
-        capsule.name,
-        capsule.childSessionId,
-      );
+      const page = capsule.name
+        ? await fetchSubagentMessages(agentId, capsule.name, capsule.childSessionId)
+        : await fetchAgentSessionMessages(agentId, capsule.childSessionId);
       if (cancelled) return;
       setLoading(false);
       if (!page) {
@@ -205,17 +219,23 @@ export function ChildSessionView({ agentId, target }: Props) {
       data-testid="subagent-readonly-view"
     >
       <div className="flex items-center gap-2 border-b border-border px-4 py-2">
-        <span className="text-sm font-medium text-fg">subagent:{capsule.name}</span>
+        <span className="text-sm font-medium text-fg">
+          {capsule.name ? `subagent:${capsule.name}` : t("subagent.agentSession")}
+        </span>
         <span className="rounded bg-surface-muted px-1.5 py-0.5 text-10 uppercase text-fg-quiet">
           {t("subagent.readOnly")}
         </span>
-        <button
-          type="button"
-          className="ml-auto text-xs text-accent hover:underline"
-          onClick={() => setActive(agentId, null)}
-        >
-          {t("subagent.backToParent")}
-        </button>
+        {/* An explicit target has no capsule to go back to — the caller owns
+            the navigation, so no back button is drawn for it. */}
+        {!target && !agentSession ? (
+          <button
+            type="button"
+            className="ml-auto text-xs text-accent hover:underline"
+            onClick={() => setActive(agentId, null)}
+          >
+            {t("subagent.backToParent")}
+          </button>
+        ) : null}
       </div>
       <OverlayScrollbar
         fill="flex"
