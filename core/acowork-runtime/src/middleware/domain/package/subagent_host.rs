@@ -2158,7 +2158,7 @@ fn cancel_child(handle: Option<&CancelHandle>, session_id: &str, reason: &str) {
 }
 
 /// `(assistant_count, last_assistant_id)` for progress probes.
-fn assistant_fingerprint_locked(sm: &SessionManager, session_id: &str) -> (usize, String) {
+pub(crate) fn assistant_fingerprint_locked(sm: &SessionManager, session_id: &str) -> (usize, String) {
     let path = match sm.get_session(session_id).and_then(|h| {
         h.conversation
             .as_ref()
@@ -2193,24 +2193,30 @@ fn last_assistant_text_locked(sm: &SessionManager, session_id: &str) -> String {
 /// ADR-135 §9.10 R1/R2: the execute turn's answer is **not** a group row. It
 /// goes back into the chat host's session, and the answer that session produces
 /// is the result row the group reads (R2 #5).
+///
+/// `baseline` is the execute session's assistant fingerprint **taken before the
+/// turn was dispatched** — sampling it here instead would miss a turn that was
+/// already over by the time this task ran, and the probe would then wait for a
+/// growth that can no longer happen.
 pub(crate) async fn relay_execute_result(
     mgr: Arc<Mutex<SubagentHostManager>>,
     parent_sessions: crate::adapter::http::server::SharedSessionManagerSlot,
     chat_host_session_id: String,
     coords: crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords,
     execute_session_id: String,
+    baseline: (usize, String),
 ) {
     let Some(parent) = parent_sessions.read().await.clone() else {
         return;
     };
-    let (status_rx, baseline) = {
+    let status_rx = {
         let sm = parent.lock().await;
         let Some(handle) = sm.get_session(&execute_session_id) else {
             return;
         };
         let mut rx = handle.status_rx.clone();
         rx.mark_unchanged();
-        (rx, assistant_fingerprint_locked(&sm, &execute_session_id))
+        rx
     };
     let outcome = wait_for_turn_complete(
         status_rx,

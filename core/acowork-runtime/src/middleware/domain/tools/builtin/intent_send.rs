@@ -266,6 +266,14 @@ impl IntentSendTool {
             display: None,
         };
         let delivery = crate::middleware::domain::agent::session::RoutedIntent::NextTurn;
+        // §9.10 R2 #5: the relay's progress baseline is sampled **before** the
+        // turn is dispatched — a turn answered fast enough would otherwise be
+        // over before the relay looked, and the probe would wait for a growth
+        // that can no longer happen.
+        let baseline = crate::middleware::domain::package::subagent_host::assistant_fingerprint_locked(
+            &sm,
+            &session_id,
+        );
         if let Err(e) = sm.send_routed_intent(&session_id, message, delivery) {
             return Self::fail(format!("execute dispatch failed: {e}"));
         }
@@ -287,6 +295,7 @@ impl IntentSendTool {
                     chat_host_session_id,
                     coords,
                     execute_session_id,
+                    baseline,
                 )
                 .await;
             });
