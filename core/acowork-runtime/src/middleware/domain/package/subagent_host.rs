@@ -33,6 +33,7 @@ use crate::middleware::domain::package::loader::load_manifest;
 use crate::middleware::domain::package::prompt_builder::build_system_prompt;
 use crate::middleware::domain::package::subagents::{
     normalize_subagent_name, AgentRole, PreparedSubagents, SubagentEntry, SubagentLoadError,
+    CHAT_SUBAGENT_NAME,
 };
 use crate::middleware::domain::tools::builtin;
 use crate::middleware::domain::tools::builtin::intent_send::IntentSendConfig;
@@ -381,6 +382,13 @@ pub struct SubagentHostManager {
     card_router: Arc<SubagentCardRouter>,
     /// ADR-135 D8: Done/Error/Stopped → in-process tool result body.
     terminal_hub: Arc<TurnTerminalHub>,
+}
+
+/// What a child-host turn delivers: a capability dispatch, or a human's chat
+/// words on the chat agent's session (ADR-135 D22).
+enum TurnBody {
+    Intent { action: String, params: Value },
+    Chat { content: String },
 }
 
 /// Inputs for one synchronous in-process dispatch.
@@ -819,6 +827,44 @@ impl SubagentHostManager {
             &req.action,
             &req.params,
         )?;
+        self.begin_child_turn(
+            name,
+            TurnBody::Intent {
+                action: req.action,
+                params: req.params,
+            },
+            req.conversation_id,
+            req.parent_session_id,
+        )
+        .await
+    }
+
+    /// ADR-135 D22 / D23: a human's chat turn runs on the chat agent's own
+    /// session — the same machinery as an in-process dispatch, except that the
+    /// message is the human's words and there is no capability to validate.
+    ///
+    /// `conversation_id` carries the counterparty (`chat:{private|group}:{peer}`)
+    /// so `route_intent_session` finds the same chat session every turn — D22
+    /// find-or-create by key, no mapping table.
+    pub async fn start_chat_turn(
+        &mut self,
+        conversation_id: String,
+        content: String,
+    ) -> Result<SubagentTurnWait, String> {
+        let name = normalize_subagent_name(CHAT_SUBAGENT_NAME)?;
+        self.begin_child_turn(name, TurnBody::Chat { content }, Some(conversation_id), None)
+            .await
+    }
+
+    /// Route a turn onto a child host and deliver it — the tail every child
+    /// turn shares. A dispatch and a human chat turn differ only in the message.
+    async fn begin_child_turn(
+        &mut self,
+        name: String,
+        body: TurnBody,
+        conversation_id: Option<String>,
+        parent_session_id: Option<String>,
+    ) -> Result<SubagentTurnWait, String> {
         if self.shares.is_none() {
             return Err(
                 "Subagent host shares are not installed yet (parent AgentCore not ready)"
@@ -830,11 +876,11 @@ impl SubagentHostManager {
         self.ensure_host(&name).await?;
 
         let shares = self.shares.as_ref().expect("checked above").clone();
-        let parent_cancel = lookup_parent_cancel(&shares, req.parent_session_id.as_deref()).await;
+        let parent_cancel = lookup_parent_cancel(&shares, parent_session_id.as_deref()).await;
         // Parent exec session's (model, provider, effort, account) — seed the
         // child so build_provider_for rebuilds against the same key/vault.
         let parent_seed =
-            lookup_parent_session_seed(&shares, req.parent_session_id.as_deref()).await;
+            lookup_parent_session_seed(&shares, parent_session_id.as_deref()).await;
 
         let sessions = {
             let host = self
@@ -845,10 +891,7 @@ impl SubagentHostManager {
         };
 
         let message_id = Uuid::new_v4().to_string();
-        let conversation_id = req
-            .conversation_id
-            .clone()
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let conversation_id = conversation_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         // ADR-135 D7: reuse `route_intent_session` so follow-ups on the same
         // conversation_id land in the same child session (history preserved).
         let routing_key = crate::middleware::domain::agent::session::intent_routing::routing_key(
@@ -872,38 +915,61 @@ impl SubagentHostManager {
             // session created before provider-plane share had an empty model
             // / wrong account and would keep failing. Stamp when missing.
             ensure_child_session_llm(&sm, &sid, parent_seed.as_ref());
-            let content = render_intent_message(
-                &shares.parent_instance_id,
-                &req.action,
-                &req.params,
-                &message_id,
-                &conversation_id,
-                "",
-                "",
-                "request",
-                "",
-                "",
-            );
-            let surface =
-                TurnSurface::new(String::new(), &message_id, &shares.parent_instance_id, None);
-            let msg = SessionMessage::Intent {
-                content,
-                message_id: message_id.clone(),
-                surface,
-                from: shares.parent_instance_id.clone(),
-                action: req.action.clone(),
-                repo: String::new(),
-                kind: "request".into(),
-                chat_attachment_ids: Vec::new(),
-                transfer_attachments: Vec::new(),
-                attached_items: Vec::new(),
-                in_reply_to: String::new(),
-                chat_row_id: String::new(),
-                assignment_brief: String::new(),
-                task_id: String::new(),
-                opened_new: Some(opened_new),
-                context_refs: Vec::new(),
-                display: None,
+            let msg = match body {
+                TurnBody::Intent { action, params } => {
+                    let content = render_intent_message(
+                        &shares.parent_instance_id,
+                        &action,
+                        &params,
+                        &message_id,
+                        &conversation_id,
+                        "",
+                        "",
+                        "request",
+                        "",
+                        "",
+                    );
+                    let surface = TurnSurface::new(
+                        String::new(),
+                        &message_id,
+                        &shares.parent_instance_id,
+                        None,
+                    );
+                    SessionMessage::Intent {
+                        content,
+                        message_id: message_id.clone(),
+                        surface,
+                        from: shares.parent_instance_id.clone(),
+                        action,
+                        repo: String::new(),
+                        kind: "request".into(),
+                        chat_attachment_ids: Vec::new(),
+                        transfer_attachments: Vec::new(),
+                        attached_items: Vec::new(),
+                        in_reply_to: String::new(),
+                        chat_row_id: String::new(),
+                        assignment_brief: String::new(),
+                        task_id: String::new(),
+                        opened_new: Some(opened_new),
+                        context_refs: Vec::new(),
+                        display: None,
+                    }
+                }
+                // ponytail: an empty surface means the chat-host turn writes no
+                // row of its own and raises no card — the answer row is written
+                // explicitly by the dispatch layer. Cards raised mid-turn have
+                // nowhere to land until D25 N3 mounts them on the delegation
+                // view (P4b).
+                TurnBody::Chat { content } => SessionMessage::ChatMessage {
+                    content,
+                    message_id: message_id.clone(),
+                    chat_trigger_row_id: String::new(),
+                    active_skill: None,
+                    attached_items: None,
+                    content_parts: None,
+                    surface: TurnSurface::new(String::new(), &message_id, "", None),
+                    speaker: None,
+                },
             };
             let handle = sm
                 .get_session(&sid)
@@ -927,8 +993,7 @@ impl SubagentHostManager {
         };
 
         // D12 U4: bind child→parent projection for the duration of this turn.
-        if let Some(parent_sid) = req
-            .parent_session_id
+        if let Some(parent_sid) = parent_session_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -2742,6 +2807,66 @@ type = "Shell"
         assert_eq!(first.session_id, second.session_id);
         assert_eq!(first.conversation_id, conv);
         assert_eq!(second.conversation_id, conv);
+    }
+
+    /// ADR-135 D22: a human's chat turn lands in one chat session per
+    /// counterparty — same key reuses the session, another counterparty gets
+    /// its own (find-or-create, no mapping table).
+    #[tokio::test]
+    async fn d22_chat_turn_keeps_one_session_per_counterparty() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), "chat");
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            dir.path(),
+            None,
+            &cfg,
+        );
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("在的")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+
+        let mut turn = mgr
+            .start_chat_turn("chat:group:g1".into(), "在吗".into())
+            .await
+            .expect("first chat turn");
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        let first = mgr.finish_dispatch(turn, wait).await.expect("first done");
+
+        let mut turn = mgr
+            .start_chat_turn("chat:group:g1".into(), "那再问一句".into())
+            .await
+            .expect("second chat turn");
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        let second = mgr.finish_dispatch(turn, wait).await.expect("second done");
+
+        let mut turn = mgr
+            .start_chat_turn("chat:private:u9".into(), "私聊".into())
+            .await
+            .expect("third chat turn");
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        let third = mgr.finish_dispatch(turn, wait).await.expect("third done");
+
+        assert_eq!(first.session_id, second.session_id, "one session per counterparty");
+        assert_ne!(first.session_id, third.session_id, "another counterparty, another session");
     }
 
     /// Regression: child host must share the parent's entire provider plane
