@@ -243,4 +243,15 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
 
 **C3 第二片（2026-12-24 已落地）**：`AgentBootContext.subagent_host` 本来就带宿主管理器（[context.rs:328](../../../core/acowork-runtime/src/startup/context.rs)），所以只多了一个参数：`chat_host: Option<&SharedSubagentHostSlot>` 穿过 `InboundDispatchService::dispatch` / `dispatch_inbound` / `route_intent_inbound`（`gateway_loop` 在 `phase_d_run` 里建 `chat_host`，`LoopDeps` 多一个字段；`route_intent_inbound` 的 6 处测试调用传 `None`）。`route_intent_inbound` 的 chat-turn 分支：`is_chat_turn && chat_agent_enabled` → `spawn_chat_agent_turn`（spawn 出去，键 `chat:{private|group}:{peer}`）→ `wait_for_subagent_turn` → `SubagentHostManager::append_chat_answer`（内部走 `append_chat_row`，`kind = agent_message`，`meta = {message_id, in_reply_to: chat_row_id}`）。`chat_turn_text` 改成 `pub(crate)` 以便复用。**开关关闭时这条分支整条不进**（`None` / 无 chat 宿主 / flag 关）。
 
-**C3 第三片（未做）**：R2 第 3、4 条的**程序化回执行**（本轮派发过且答复为空 → 生成一句不含 id 的人话），需要 C2 的三值回执；此外 chat 宿主的 `TurnSurface` 现在是空的（中途 approval / ask_question 无落点，等 P4b 把卡片挂到委托视图上）。 —— `InboundDispatchService::dispatch` / `dispatch_inbound` / `route_intent_inbound` 三个签名 + `startup/gateway_loop.rs:526` 的调用点；然后在 `route_intent_inbound` 的 chat-turn 分支：开关打开 → `start_chat_turn` → spawn 等待 → `append_chat_row(kind = agent_message, meta = {message_id, in_reply_to: env.chat_row_id})`；模型答复为空且本轮发生过派发 → 程序化回执行（§9.10 R2 第 3、4 条，**不含 id**）。
+**C3 第三片（未做）**：R2 第 3、4 条的**程序化回执行**（本轮派发过且答复为空 → 生成一句不含 id 的人话），需要 C2 的三值回执；此外 chat 宿主的 `TurnSurface` 现在是空的（中途 approval / ask_question 无落点，等 P4b 把卡片挂到委托视图上）。
+
+**C2 读码备忘（2026-12-24，动手前必读）**
+
+| 事实 | 位置 |
+|---|---|
+| chat→execute 的回执 `round_id` 可**预算**，不必等执行侧 | `mint_round_id(message_id)`，[rounds.rs:119](../../../core/acowork-runtime/src/middleware/domain/conversation/rounds.rs)（`round-{message_id}` 折叠），loop 侧开轮时用的是同一个函数 |
+| 进程内投递可复用的是**私有** `deliver_intent_turn` | [inbound_dispatch.rs:1308](../../../core/acowork-runtime/src/middleware/domain/dispatch/inbound_dispatch.rs)，需要 `&Arc<Mutex<SessionManager>>`（父管理器在 `ParentShares.parent_sessions`）、`Box<IntentEnvelope>`、`work_dir` |
+| 父会话管理器拿到手的路径 | `IntentSendConfig` 现在只带 `subagent_host`；chat 宿主的 `intent_send` 需要新带 `parent_sessions: SharedSessionManagerSlot` + `execute_instance: String`（R4 白名单） |
+| **缺的那半边**：execute 的答复怎么回到 chat | 进程内投递之后，execute session 的回复只走它自己的 chunk 出口（MQTT/HTTP 表面），**没有**「结果回到 chat 宿主的下一个 turn」的通路。没有它，chat 只能拿到回执、永远收不到结果 —— 违反 §9.10 R2 第 5 条 |
+
+**结论：C2 的 chat→execute 必须双向一起做**（派发 + 回执 + 结果回流到 chat 宿主会话），单独把 `intent_send` 注册到 chat 宿主上会得到一个「派得出去、答复回不来」的半环，比不做更糟 —— 所以本轮没有动 `is_role_forbidden_tool` 里对 chat 的 `intent_send` 过滤。 —— `InboundDispatchService::dispatch` / `dispatch_inbound` / `route_intent_inbound` 三个签名 + `startup/gateway_loop.rs:526` 的调用点；然后在 `route_intent_inbound` 的 chat-turn 分支：开关打开 → `start_chat_turn` → spawn 等待 → `append_chat_row(kind = agent_message, meta = {message_id, in_reply_to: env.chat_row_id})`；模型答复为空且本轮发生过派发 → 程序化回执行（§9.10 R2 第 3、4 条，**不含 id**）。
