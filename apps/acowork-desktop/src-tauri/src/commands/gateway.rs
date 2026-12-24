@@ -181,11 +181,12 @@ pub async fn set_gateway_config(
             _ => None,
         };
         *state.connected_gateway_id.lock().await = current_id.clone();
-        let same_gateway = matches!(
-            (previous_id.as_deref(), current_id.as_deref()),
-            (Some(a), Some(b)) if a == b
-        );
-        if !same_gateway {
+        if is_gateway_switch(
+            previous_url.as_deref(),
+            &base_url,
+            previous_id.as_deref(),
+            current_id.as_deref(),
+        ) {
             match terminate_local_node_pids() {
                 Ok(pids) if !pids.is_empty() => tracing::info!(
                     "[CFG] Gateway changed ({:?} -> {:?}): stopped local node (pids: {:?})",
@@ -204,6 +205,28 @@ pub async fn set_gateway_config(
         mode: mode.as_str().to_string(),
         base_url,
     })
+}
+
+/// Whether a config push is a Gateway **switch** that must stop this machine's
+/// running local node (see `set_gateway_config`).
+///
+/// Neither a repeated URL nor the first push after launch (`previous_url ==
+/// None`, the persisted-config sync) is a switch. The id comparison (ADR-136)
+/// only separates real address changes: the same Gateway machine reached over
+/// loopback / LAN / relay is one Gateway and keeps its node, and an id missing
+/// on either side counts as a switch.
+fn is_gateway_switch(
+    previous_url: Option<&str>,
+    base_url: &str,
+    previous_id: Option<&str>,
+    current_id: Option<&str>,
+) -> bool {
+    // The first push has no previous side, so the id comparison would read
+    // "unknown id" as a switch and kill a healthy node on every cold start.
+    if previous_url.is_none() || previous_url == Some(base_url) {
+        return false;
+    }
+    !matches!((previous_id, current_id), (Some(a), Some(b)) if a == b)
 }
 
 /// Read back the current configuration from Rust. Used by the frontend to
@@ -2256,5 +2279,40 @@ mod node_tunnel_url_tests {
             tunnel_url_for(&lan_http).as_deref(),
             Some("ws://192.168.1.20:19876/node-tunnel")
         );
+    }
+}
+
+#[cfg(test)]
+mod gateway_switch_tests {
+    use super::is_gateway_switch;
+
+    const LOOPBACK: &str = "http://127.0.0.1:19876";
+    const LAN: &str = "http://192.168.3.67:19876";
+
+    /// Cold start: nothing recorded yet, so the id comparison has no previous
+    /// side — reading that as a switch killed the healthy local node on every
+    /// Desktop launch.
+    #[test]
+    fn the_first_push_never_stops_the_local_node() {
+        assert!(!is_gateway_switch(None, LOOPBACK, None, Some("gw-a")));
+        assert!(!is_gateway_switch(None, LOOPBACK, None, None));
+    }
+
+    #[test]
+    fn a_repeated_address_is_not_a_switch() {
+        assert!(!is_gateway_switch(Some(LOOPBACK), LOOPBACK, Some("gw-a"), Some("gw-a")));
+    }
+
+    /// ADR-136: one Gateway, three ways in — its node stays.
+    #[test]
+    fn the_same_gateway_at_a_new_address_is_not_a_switch() {
+        assert!(!is_gateway_switch(Some(LOOPBACK), LAN, Some("gw-a"), Some("gw-a")));
+    }
+
+    #[test]
+    fn a_different_or_unidentified_gateway_is_a_switch() {
+        assert!(is_gateway_switch(Some(LOOPBACK), LAN, Some("gw-a"), Some("gw-b")));
+        assert!(is_gateway_switch(Some(LOOPBACK), LAN, Some("gw-a"), None));
+        assert!(is_gateway_switch(Some(LOOPBACK), LAN, None, Some("gw-b")));
     }
 }
