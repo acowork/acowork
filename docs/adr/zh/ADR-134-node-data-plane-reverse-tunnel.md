@@ -101,7 +101,7 @@ P1 **只做 TOFU 绑定**；密钥轮换（镜像 relay 的 `RotateKey` 语义�
 |---|---|
 | `--gateway host:port` | **不变**：MQTT broker 地址（LAN / direct）。解析仍走 `split_gateway`（`adapter/cli.rs`）。 |
 | `--gateway-tunnel <ws\|wss URL>` | **隧道唯一开关**。出现即隧道模式：MQTT **只**连 Node 本地桥；`--gateway` 的 host:port **不再用于拨号**（仍可写，供展示/日志，或省略时用 tunnel URL 的 host 作展示名）。 |
-| `--gateway-http-base <http URL>`（Runtime） | **Gateway HTTP 回调基址**（环境变量 `ACOWORK_GATEWAY_HTTP_BASE`）。仅隧道模式由 Node 注入 `http://127.0.0.1:<http_bridge_port>`；缺省（直连）时不追加该参数，Runtime 仍按 `http://{--gateway-host}:{gateway_http_port}` 推导（与旧公式逐字节一致）。显式设置时：所有 Gateway HTTP 回调 URL 以该 base 为 origin；`acowork/global/mcps` 的 MCP catalog 条目中 HTTP(S) URL 亦把 origin 重写为该 base（保留 path/query），直连时 catalog URL 原样保留。 |
+| `--gateway-http-base <http URL>`（Runtime） | **Gateway HTTP 回调基址**（环境变量 `ACOWORK_GATEWAY_HTTP_BASE`）。**两种模式都由 Node 注入** `http://127.0.0.1:<http_bridge_port>`（§5.7 起无条件注入，此前只有隧道模式）；缺省时 Runtime 仍按 `http://{--gateway-host}:{gateway_http_port}` 推导（与旧公式逐字节一致）。显式设置时：所有 Gateway HTTP 回调 URL 以该 base 为 origin；`acowork/global/mcps` 的 MCP catalog 条目中 HTTP(S) URL 亦把 origin 重写为该 base（保留 path/query），直连时 catalog URL 原样保留。 |
 
 不把 `wss://` 塞进 `--gateway`，避免与现有 `host:port` 合约分叉。`--gateway-http` 在隧道模式下不参与数据面抵达（Gateway 经隧道打 `:19900`）；Runtime 的回调出口由 `--gateway-http-base` 指向 Node 本地 HTTP 桥，Node 自身的 Gateway HTTP 调用（memory migration 等）也把 `config.gateway_http` 覆盖为该桥地址。
 
@@ -132,6 +132,18 @@ ADR-134 落地后发现两个方向各有漏网，症状不同、根因同源：
 - **Node → Gateway**：安装包下载 URL 由 domain 的 `node_transport::package_download_target()` 唯一构造。**隧道在线时下发桥相对路径** `/api/packages/{id}/download`，直连时保持绝对 URL（含 Gateway 真实 HTTP 端口，非默认 `http.port` 仍可用）。Node 侧 `middleware/common/package_download.rs` 把相对路径解析到自己的 Gateway HTTP base（隧道模式=本地桥 `127.0.0.1:<bridge>`，直连模式=`http://{gateway_host}:{mqtt_port+1}`），并用**池化 client + 下载超时**（每次新建 client 且无超时 = 挂死的下载占死 install gate）。此前下发的是 Gateway 的 advertise 地址——NAT 后的 Gateway 对隧道节点不可达，安装挂在**下载**这一步。
 - **已知边界**：CLI dispatch（`acowork-gateway install --node …`）是独立进程，读不到隧道注册表 → 显式调用 `direct_package_download_url()` 下发绝对 URL。对隧道节点安装走 HTTP API（Desktop 的安装路径），它知道隧道状态。
 
+### 5.7 本地桥无条件 + 上游可换（2026-12-24）
+
+§5.4 曾把本地桥限定在隧道模式（直连时 Runtime 拿真实 `--gateway host:port`）。代价在**换网**时暴露：Node 的 `--gateway` / `--gateway-tunnel` 在 spawn 时冻结，本机 WiFi 换热点、内网 Gateway 不可达后改连 relay，同一 `gw_id` 不算「换了 Gateway」（ADR-136），Desktop 便不停 Node —— 老进程一直重连已失效的内网地址，Runtime 还跟着它，只能手动杀进程。重启 Node 会连带重启 Runtime，打断进行中的任务，所以「URL 变了就 kill」不是解。
+
+改法是把桥从「隧道专用」提升为**唯一数据面入口**：
+
+- **桥常驻、与上游无关**：MQTT 桥与 Gateway HTTP 桥在 supervisor 生命周期内绑定一次（端口沿用 §5.5 的 `tunnel_bridge_ports.json`），直连模式下也绑。Node 自身 MQTT 客户端、它拉起的 Runtime（`--gateway-host 127.0.0.1 --mqtt-port <bridge> --gateway-http-base http://127.0.0.1:<http_bridge>`）、Runtime 的 Gateway HTTP 回调、Node 自身的 Gateway HTTP 调用（`config.gateway_http` 恒为桥地址）全部只认桥端点，**不知道上游是什么**。
+- **上游是可换状态**：supervisor 持 `GatewayUpstream::{Direct{host,mqtt_port}, Tunnel{url}}`。Direct 时桥每次 accept 直拨 `host:mqtt_port` 并双向拷贝；Tunnel 时按原逻辑建/重连 yamux 会话，桥把每条本地连接开成 `STREAM_TAG_*` 流。两个 listener 从不为换上游重绑，端口不漂移 —— 这也是 §5.5 「`--mqtt-port` 重新收养孤儿 Runtime」得以成立的前提。
+- **换上游 = 一次 HTTP 调用，进程不动**：Node 新增 `PATCH /node/gateway`（`{gateway, gateway_tunnel?}`，经 `middleware::common::auth::guard` 的 node token 鉴权，走 Node 反代端口 `:19900`），把上游写入 watch 并 `force_reconnect()` 自己的 MQTT 客户端；`validate_tunnel_url` 的规则由此下沉到 `model/config.rs`，CLI 与路由共用一份。上游值未变则 no-op，不打断在跑的隧道会话。Desktop 的 `set_gateway_config` 在「同 `gw_id` 换地址」（`is_gateway_switch` 为假）时不再什么都不做，而是调这条路；probe 确认 `:19900` 上是本网关的 Node 才发，不在也不阻塞配置写入。
+- **Runtimes 由自己的 MQTT keepalive 带到新上游**：桥下的连接在换上游时断开（隧道会话被 abort，或旧直连 TCP 已死），Runtime 的客户端重连仍是同一个 `127.0.0.1:<bridge>`，无一需要重启，进行中的任务不受影响。接管上来的延迟是它的 keepalive 间隔，不是无限。
+- **仍然开着**：自动（无人触发）故障切换 —— 判定「当前上游已死」并自行换到隧道，属 §7 P2 剩余部分；本次只由 Desktop 触发。
+
 ## 6. 被否决
 
 | 方案 | 否决理由 |
@@ -147,7 +159,7 @@ ADR-134 落地后发现两个方向各有漏网，症状不同、根因同源：
 - **P0 spike（零生产改动）**：复用 / 旁路 `relay_full_path_e2e` harness 验字节透明——64 MiB 上传、2 MiB 分片、shell WS 空闲 5 分钟。回滚 = 无。
 - **P1**：设备密钥 + `--gateway-tunnel` + 隧道 + 每节点选路 + `link_mode`；两侧 `node_tunnel.enabled`。**同时交付** A 直连与 B BYO relay；**平台不托管 relay**。回滚 = 关开关，行为等同今天。
 - **P1 验收**：增一条 WAN 模式用例（node 只出站、无入向端口），覆盖 `/agents` 列表、工作区文件读写、shell WS。
-- **P2**：direct↔tunnel 故障切换、`Body::from_stream` 流式化、按 node 指标、设备密钥轮换。
+- **P2**：direct↔tunnel 故障切换（Desktop 手动触发的换上游已交付，见 §5.7；自动判定未做）、`Body::from_stream` 流式化、按 node 指标、设备密钥轮换。
 - **P3**：流分类计数（按 tag 分账，不再只有「隧道在线」一个布尔）、yamux 参数调优、故障注入 + soak 验收。
 - **P3 验收**（`adapter/node_tunnel/wan_e2e.rs`）：50 次请求共用一条池化流且计数进全局；会话在请求在飞时被拆除 → 该请求快速失败（不落到 30s 响应头超时）；传输静默死亡 → 会话被自行摘除；表满 → 升级被拒 503 且计入 `rejected`。
 - 混版安全：老 Node 无隧道 → 保持今天；老 Node 手动走隧道时不带 `credential` → 被新 Gateway `Rejected`（`credential required`）；新 Node 遇老 Gateway → 握手 404 → 退避重连，无害。

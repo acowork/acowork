@@ -301,23 +301,11 @@ fn split_gateway(s: &str) -> Result<(String, u16), NodeError> {
     Ok((hp.host, hp.port))
 }
 
-/// Validate the optional `--gateway-tunnel URL` (ADR-134).
-///
-/// The Node's tunnel supervisor is a WebSocket client, so anything other than
-/// `ws://` / `wss://` would never connect — it would just reconnect forever
-/// behind a `tracing::warn`. Fail at startup, where the operator can see it.
+/// Validate the optional `--gateway-tunnel URL` (ADR-134) — the rule itself
+/// lives in the config data model ([`crate::model::config::validate_tunnel_url`])
+/// because `PATCH /node/gateway` enforces the same one.
 fn validate_tunnel_url(s: &str) -> Result<(), NodeError> {
-    let raw = s.trim();
-    let rest = raw
-        .strip_prefix("ws://")
-        .or_else(|| raw.strip_prefix("wss://"));
-    match rest {
-        Some(after) if !after.is_empty() && !after.starts_with('/') => Ok(()),
-        _ => Err(NodeError::Config(format!(
-            "--gateway-tunnel must be a ws:// or wss:// URL with a host \
-             (e.g. wss://node.example.com/node-tunnel), got '{s}'"
-        ))),
-    }
+    crate::model::config::validate_tunnel_url(s).map_err(NodeError::Config)
 }
 
 /// ADR-087: exchange the operator's account credentials for a one-time

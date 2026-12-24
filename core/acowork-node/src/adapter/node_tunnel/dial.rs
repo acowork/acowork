@@ -1,6 +1,24 @@
-//! Outbound WS dial + yamux Client + stream fan-in (ADR-134).
+//! The Node's Gateway link: a pair of **stable local bridge ports** in front
+//! of a swappable upstream — plain TCP to a directly-reached Gateway, or the
+//! ADR-134 reverse tunnel through the relay.
+//!
+//! Why a bridge at all: a Runtime is spawned once and dials the endpoints it
+//! was handed for its whole life (`--gateway-host` / `--mqtt-port`,
+//! `--gateway-http-base`), and the Node's own MQTT client keeps re-dialling
+//! the address it was configured with. Handing those the Gateway's own
+//! address (`192.168.x.y:19875`) freezes the machine's data path at spawn
+//! time: a Wi-Fi change, a new DHCP lease, or a LAN → relay switch strands
+//! it — and re-pointing it used to mean restarting the Node, which takes
+//! every Runtime it hosts (and their in-progress turns) down with it.
+//!
+//! With the bridge in front, the dialled port never changes: only the
+//! *upstream* does ([`GatewayLinkHandle::set_upstream`], ADR-136), and each
+//! client picks the new path up on its next dial.
+//!
+//! Lives in `adapter/` (transport I/O). Which upstream a Node starts with
+//! and when it changes is decided above (control plane,
+//! `PATCH /node/gateway`).
 
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,16 +31,15 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinHandle;
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
-use acowork_core::node_tunnel::tuning::yamux_config;
 use acowork_core::node_tunnel::proto::{
-    encode_pubkey, read_control_frame_known, sign_nonce, write_control_frame, ControlFrame,
-    PROTO_VERSION,
+    ControlFrame, PROTO_VERSION, encode_pubkey, read_control_frame_known, sign_nonce,
+    write_control_frame,
 };
-use acowork_core::relay::driver::{copy_bidirectional, spawn_driver};
+use acowork_core::node_tunnel::tuning::yamux_config;
+use acowork_core::relay::driver::{YamuxDriverHandle, copy_bidirectional, spawn_driver};
 use acowork_core::relay::ws_stream::WsByteStream;
 use acowork_core::relay::{
-    PIPE_IDLE_TIMEOUT, STREAM_TAG_GATEWAY_HTTP, STREAM_TAG_HTTP, STREAM_TAG_MQTT,
-    TEARDOWN_GRACE,
+    PIPE_IDLE_TIMEOUT, STREAM_TAG_GATEWAY_HTTP, STREAM_TAG_HTTP, STREAM_TAG_MQTT, TEARDOWN_GRACE,
 };
 
 const BACKOFF_MIN_SECS: u64 = 1;
@@ -123,7 +140,7 @@ async fn bind_bridge_listener(
     node_id: &str,
 ) -> std::io::Result<TcpListener> {
     if let Some(port) = preferred.filter(|p| *p != 0) {
-        match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await {
+        match TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], port))).await {
             Ok(l) => return Ok(l),
             Err(e) => {
                 tracing::warn!(
@@ -136,33 +153,120 @@ async fn bind_bridge_listener(
             }
         }
     }
-    TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await
+    TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).await
 }
 
-/// Live handle for the tunnel supervisor (local bridge ports + shutdown).
-pub struct NodeTunnelHandle {
-    /// Loopback MQTT bridge the Node MQTT client should dial
-    /// (`127.0.0.1:{port}`). Bound once for the supervisor lifetime so
-    /// reconnects keep the same port (rumqttc can re-dial without a
-    /// process restart).
+/// The Gateway path the caller wants the bridge to follow (ADR-136).
+///
+/// A Node is born with one of these (`--gateway` / `--gateway-tunnel`) and
+/// can be handed another at run time: the same Gateway reached another way
+/// is one Gateway, so its identity bucket and every Runtime it hosts stay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GatewayUpstream {
+    /// The Gateway is directly reachable (loopback / LAN): plain TCP. The
+    /// host is resolved per connection, so a hostname follows a network
+    /// change on its own.
+    Direct { host: String, mqtt_port: u16 },
+    /// ADR-134 reverse tunnel through the relay (`ws://` / `wss://`).
+    Tunnel { url: String },
+}
+
+/// What the bridge accept loops forward to *right now*.
+#[derive(Clone)]
+enum LiveUpstream {
+    /// No path (between tunnel dials, or before the first one): local
+    /// clients are dropped and retry on their own schedule.
+    Down,
+    Direct {
+        host: String,
+        mqtt_port: u16,
+    },
+    Tunnel {
+        driver: YamuxDriverHandle,
+    },
+}
+
+/// Which of the two stable bridge listeners a connection arrived on.
+#[derive(Clone, Copy)]
+enum BridgeSide {
+    Mqtt,
+    GatewayHttp,
+}
+
+impl BridgeSide {
+    /// Yamux stream tag (ADR-134) for the tunnel upstream.
+    fn tag(self) -> u8 {
+        match self {
+            Self::Mqtt => STREAM_TAG_MQTT,
+            Self::GatewayHttp => STREAM_TAG_GATEWAY_HTTP,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Mqtt => "mqtt",
+            Self::GatewayHttp => "gateway-http",
+        }
+    }
+
+    /// Gateway port for the direct upstream: the shipped pairing puts the
+    /// Gateway's HTTP listener at `mqtt + 1` (same rule as
+    /// [`crate::model::config::NodeConfig::gateway_http_base`]).
+    fn port(self, mqtt_port: u16) -> u16 {
+        match self {
+            Self::Mqtt => mqtt_port,
+            Self::GatewayHttp => mqtt_port.saturating_add(1),
+        }
+    }
+}
+
+/// Live handle for the Gateway link (stable bridge ports + upstream switch).
+#[derive(Clone)]
+pub struct GatewayLinkHandle {
+    /// Loopback MQTT bridge the Node MQTT client — and every Runtime it
+    /// spawns — dials (`127.0.0.1:{port}`). Bound once for the link's
+    /// lifetime so a reconnect, a Node restart and an upstream swap all
+    /// keep the same port.
     pub mqtt_bridge_port: Arc<Mutex<Option<u16>>>,
     /// Loopback HTTP bridge the Runtimes' `--gateway-http-base` points at
-    /// (ADR-134). Every local TCP connection opens one
+    /// (ADR-134). Every local TCP connection becomes one
     /// `STREAM_TAG_GATEWAY_HTTP` stream to the Gateway's main HTTP
-    /// listener.
+    /// listener, or a plain TCP connection when the upstream is direct.
     pub gateway_http_bridge_port: Arc<Mutex<Option<u16>>>,
+    /// `(sequence, upstream)`: the sequence is what tells a live tunnel
+    /// session that it is stale.
+    upstream_tx: watch::Sender<(u64, GatewayUpstream)>,
     shutdown_tx: watch::Sender<bool>,
-    task: JoinHandle<()>,
+    task: Arc<JoinHandle<()>>,
 }
 
-impl NodeTunnelHandle {
-    pub fn abort(self) {
+impl GatewayLinkHandle {
+    /// Follow a new Gateway path without touching the bridge ports (ADR-136).
+    ///
+    /// The caller is the party that knows the new address (the Desktop, over
+    /// `PATCH /node/gateway`); on the Node side this swaps the upstream and
+    /// lets every client reconnect on its own. Re-sending the upstream the
+    /// link is already on is a no-op — a live tunnel session is not bounced
+    /// for it.
+    pub fn set_upstream(&self, upstream: GatewayUpstream) {
+        self.upstream_tx.send_if_modified(|(seq, current)| {
+            if *current == upstream {
+                return false;
+            }
+            *seq = seq.wrapping_add(1);
+            *current = upstream;
+            true
+        });
+    }
+
+    /// Stop the supervisor and release the bridge ports.
+    pub fn abort(&self) {
         let _ = self.shutdown_tx.send(true);
         self.task.abort();
     }
 }
 
-/// Spawn the reconnecting tunnel supervisor.
+/// Spawn the Gateway link supervisor.
 ///
 /// `credentials` is the Node's live CONNECT-credential slot (same Arc the
 /// MQTT client uses): `Hello.credential` is read from it on every dial, so
@@ -171,22 +275,22 @@ impl NodeTunnelHandle {
 ///
 /// `ports_file` is where the two stable bridge ports (`MQTT`, `Gateway
 /// HTTP`) are persisted so a Node restart reuses them (ADR-134).
-pub fn spawn_node_tunnel(
-    tunnel_url: String,
+pub fn spawn_gateway_link(
     node_id: String,
     signing_key: SigningKey,
     proxy_port: u16,
     credentials: Arc<AsyncMutex<Option<String>>>,
     ports_file: PathBuf,
-) -> NodeTunnelHandle {
+    initial: GatewayUpstream,
+) -> GatewayLinkHandle {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (upstream_tx, upstream_rx) = watch::channel((0u64, initial));
     let mqtt_bridge_port = Arc::new(Mutex::new(None));
     let gateway_http_bridge_port = Arc::new(Mutex::new(None));
     let mqtt_port_cell = mqtt_bridge_port.clone();
     let http_port_cell = gateway_http_bridge_port.clone();
     let task = tokio::spawn(async move {
         supervise(
-            tunnel_url,
             node_id,
             signing_key,
             proxy_port,
@@ -194,21 +298,22 @@ pub fn spawn_node_tunnel(
             http_port_cell,
             ports_file,
             credentials,
+            upstream_rx,
             shutdown_rx,
         )
         .await;
     });
-    NodeTunnelHandle {
+    GatewayLinkHandle {
         mqtt_bridge_port,
         gateway_http_bridge_port,
+        upstream_tx,
         shutdown_tx,
-        task,
+        task: Arc::new(task),
     }
 }
 
 #[allow(clippy::too_many_arguments)] // flat supervisor wiring; a struct here is boilerplate
 async fn supervise(
-    tunnel_url: String,
     node_id: String,
     signing_key: SigningKey,
     proxy_port: u16,
@@ -216,15 +321,16 @@ async fn supervise(
     gateway_http_bridge_port: Arc<Mutex<Option<u16>>>,
     ports_file: PathBuf,
     credentials: Arc<AsyncMutex<Option<String>>>,
+    mut upstream_rx: watch::Receiver<(u64, GatewayUpstream)>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let persisted = load_bridge_ports(&ports_file);
 
-    // Stable bridge listeners for the whole supervisor life — ports
-    // must not change across tunnel reconnects (ADR-134 review fix) nor
-    // across a Node restart (persisted), so surviving Runtimes and
-    // re-adopted orphans keep matching the endpoint they were spawned
-    // with.
+    // Stable bridge listeners for the whole link life — ports must not
+    // change across tunnel reconnects (ADR-134 review fix), across a Node
+    // restart (persisted) or across an upstream swap (ADR-136), so
+    // surviving Runtimes and re-adopted orphans keep the endpoint they were
+    // spawned with.
     let mqtt_listener =
         match bind_bridge_listener(persisted.mqtt_bridge_port, "mqtt", &node_id).await {
             Ok(l) => l,
@@ -275,69 +381,201 @@ async fn supervise(
         http_bridge_port,
         "node-tunnel local bridges listening (stable)"
     );
-    let mqtt_listener = Arc::new(mqtt_listener);
-    let gateway_http_listener = Arc::new(gateway_http_listener);
+
+    let live = Arc::new(Mutex::new(LiveUpstream::Down));
+    // The accept loops belong to the LINK, not to an upstream session:
+    // that is what lets the path change underneath a live Runtime.
+    let mqtt_accept = tokio::spawn(bridge_listener(
+        mqtt_listener,
+        BridgeSide::Mqtt,
+        node_id.clone(),
+        live.clone(),
+    ));
+    let http_accept = tokio::spawn(bridge_listener(
+        gateway_http_listener,
+        BridgeSide::GatewayHttp,
+        node_id.clone(),
+        live.clone(),
+    ));
 
     let mut backoff = BACKOFF_MIN_SECS;
     loop {
         if *shutdown_rx.borrow() {
             break;
         }
-        match run_once(
-            &tunnel_url,
-            &node_id,
-            &signing_key,
-            proxy_port,
-            mqtt_listener.clone(),
-            gateway_http_listener.clone(),
-            &credentials,
-            shutdown_rx.clone(),
-        )
-        .await
-        {
-            Ok(()) => {
-                tracing::info!(%node_id, "node-tunnel session ended; reconnecting");
+        let (_, upstream) = upstream_rx.borrow_and_update().clone();
+        match upstream.clone() {
+            GatewayUpstream::Direct { host, mqtt_port } => {
+                tracing::info!(
+                    %node_id,
+                    %host,
+                    mqtt_port,
+                    "gateway link: dialling the Gateway directly"
+                );
+                *live.lock() = LiveUpstream::Direct { host, mqtt_port };
                 backoff = BACKOFF_MIN_SECS;
-            }
-            Err(e) => {
-                tracing::warn!(%node_id, error = %e, backoff_s = backoff, "node-tunnel failed");
-            }
-        }
-        // Keep the bridge ports published — rumqttc and the Runtimes
-        // re-dial the same ports.
-        tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    break;
+                // Nothing to supervise on a direct path — it is dialled per
+                // connection. Wait for the next upstream or a shutdown.
+                tokio::select! {
+                    _ = upstream_rx.changed() => {}
+                    _ = shutdown_rx.changed() => {}
                 }
             }
-            _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}
+            GatewayUpstream::Tunnel { url } => {
+                tracing::info!(%node_id, %url, "gateway link: dialling the reverse tunnel");
+                match run_session(
+                    &url,
+                    &node_id,
+                    &signing_key,
+                    proxy_port,
+                    &live,
+                    &credentials,
+                    &mut upstream_rx,
+                    &mut shutdown_rx,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        tracing::info!(%node_id, "node-tunnel session ended; re-dialling");
+                        backoff = BACKOFF_MIN_SECS;
+                    }
+                    Err(e) => {
+                        tracing::warn!(%node_id, error = %e, backoff_s = backoff, "node-tunnel failed");
+                    }
+                }
+                // Keep the bridge ports published — rumqttc and the Runtimes
+                // re-dial the same ports.
+                *live.lock() = LiveUpstream::Down;
+                // An upstream swap mid-session must be followed at once, not
+                // after the backoff this (now stale) tunnel had earned.
+                let stale = upstream_rx.borrow().1 != upstream;
+                if stale {
+                    backoff = BACKOFF_MIN_SECS;
+                    continue;
+                }
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {}
+                    _ = upstream_rx.changed() => {
+                        backoff = BACKOFF_MIN_SECS;
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(backoff)) => {
+                        backoff = (backoff.saturating_mul(2)).min(BACKOFF_MAX_SECS);
+                    }
+                }
+            }
         }
-        backoff = (backoff.saturating_mul(2)).min(BACKOFF_MAX_SECS);
     }
+    mqtt_accept.abort();
+    http_accept.abort();
+    *live.lock() = LiveUpstream::Down;
     *mqtt_bridge_port.lock() = None;
     *gateway_http_bridge_port.lock() = None;
 }
 
+/// Permanent accept loop for one stable bridge port: every local client —
+/// the Node's MQTT client, a Runtime's MQTT reconnect, a Runtime's Gateway
+/// HTTP callback — becomes one connection forwarded to whatever the link's
+/// upstream is *at that moment*.
+async fn bridge_listener(
+    listener: TcpListener,
+    side: BridgeSide,
+    node_id: String,
+    live: Arc<Mutex<LiveUpstream>>,
+) {
+    loop {
+        let (tcp, peer) = match listener.accept().await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(
+                    %node_id,
+                    bridge = side.name(),
+                    error = %e,
+                    "node-tunnel: local bridge accept failed"
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        let upstream = live.lock().clone();
+        let node_id = node_id.clone();
+        tokio::spawn(async move {
+            match upstream {
+                LiveUpstream::Down => {
+                    // No path: dropping the client is the retry signal —
+                    // rumqttc and the Runtime's HTTP client both reconnect.
+                    tracing::debug!(
+                        %node_id,
+                        %peer,
+                        bridge = side.name(),
+                        "gateway link: no upstream; dropping local client"
+                    );
+                }
+                LiveUpstream::Direct { host, mqtt_port } => {
+                    let port = side.port(mqtt_port);
+                    match TcpStream::connect((host.as_str(), port)).await {
+                        Ok(remote) => {
+                            let mut local = tcp.compat();
+                            let mut remote = remote.compat();
+                            let _ = copy_bidirectional(&mut local, &mut remote, PIPE_IDLE_TIMEOUT)
+                                .await;
+                        }
+                        Err(e) => tracing::warn!(
+                            %node_id,
+                            %peer,
+                            bridge = side.name(),
+                            %host,
+                            port,
+                            error = %e,
+                            "gateway link: cannot reach the Gateway; dropping local client"
+                        ),
+                    }
+                }
+                LiveUpstream::Tunnel { driver } => {
+                    match driver.open_stream(Some(side.tag())).await {
+                        Ok(mut stream) => {
+                            let mut local = tcp.compat();
+                            tracing::debug!(%node_id, %peer, bridge = side.name(), "node-tunnel: local client bridged");
+                            let _ = copy_bidirectional(&mut stream, &mut local, PIPE_IDLE_TIMEOUT)
+                                .await;
+                        }
+                        Err(e) => tracing::warn!(
+                            %node_id,
+                            bridge = side.name(),
+                            error = %e,
+                            "node-tunnel: cannot open a bridge stream; dropping the local client"
+                        ),
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// One tunnel session: dial, handshake, then serve until the session dies,
+/// the upstream is swapped, or the link shuts down.
 #[allow(clippy::too_many_arguments)] // flat session wiring; a struct here is boilerplate
-async fn run_once(
+async fn run_session(
     tunnel_url: &str,
     node_id: &str,
     signing_key: &SigningKey,
     proxy_port: u16,
-    mqtt_listener: Arc<TcpListener>,
-    gateway_http_listener: Arc<TcpListener>,
+    live: &Arc<Mutex<LiveUpstream>>,
     credentials: &AsyncMutex<Option<String>>,
-    mut shutdown_rx: watch::Receiver<bool>,
+    upstream_rx: &mut watch::Receiver<(u64, GatewayUpstream)>,
+    shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(tunnel_url))
-        .await
-        .map_err(|_| "connect timeout".to_string())?
-        .map_err(|e| format!("ws connect: {e}"))?;
+    let (ws, _) = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async(tunnel_url),
+    )
+    .await
+    .map_err(|_| "connect timeout".to_string())?
+    .map_err(|e| format!("ws connect: {e}"))?;
 
     let io = WsByteStream::tungstenite(ws);
     let (handle, mut inbound, driver_task) =
         spawn_driver(io, yamux_config(), yamux::Mode::Client, 64);
+    let mut driver_task = driver_task;
 
     // Control stream (opened by us — Client).
     let mut control = handle
@@ -395,6 +633,12 @@ async fn run_once(
         }
     };
 
+    // From here the bridge forwards through THIS session — until the session
+    // ends (the supervisor clears the upstream) or a swap replaces it.
+    *live.lock() = LiveUpstream::Tunnel {
+        driver: handle.clone(),
+    };
+
     let node_id_owned = node_id.to_string();
     let ctrl_task = tokio::spawn(async move {
         // Gateway owns Ping; Node answers Pong. Also tolerate a peer that
@@ -443,8 +687,8 @@ async fn run_once(
         tokio::time::sleep(TEARDOWN_GRACE).await;
     });
 
-    let http_target = SocketAddr::from(([127, 0, 0, 1], proxy_port));
-    let inbound_task = tokio::spawn(async move {
+    let http_target = std::net::SocketAddr::from(([127, 0, 0, 1], proxy_port));
+    let mut inbound_task = tokio::spawn(async move {
         while let Some(mut stream) = inbound.recv().await {
             let mut tag = [0u8; 1];
             if stream.read_exact(&mut tag).await.is_err() {
@@ -455,8 +699,8 @@ async fn run_once(
                     tokio::spawn(async move {
                         if let Ok(tcp) = TcpStream::connect(http_target).await {
                             let mut tcp = tcp.compat();
-                            let _ = copy_bidirectional(&mut stream, &mut tcp, PIPE_IDLE_TIMEOUT)
-                                .await;
+                            let _ =
+                                copy_bidirectional(&mut stream, &mut tcp, PIPE_IDLE_TIMEOUT).await;
                         }
                     });
                 }
@@ -472,100 +716,28 @@ async fn run_once(
         }
     });
 
-    // MQTT bridge (ADR-134 §5.1): every local MQTT connection the Node's
-    // client makes — including each reconnect — gets its own stream, opened
-    // from this side because this side is the one that knows it exists.
-    let mut bridge_task = tokio::spawn(bridge_local(
-        handle.clone(),
-        mqtt_listener.clone(),
-        node_id.to_string(),
-        STREAM_TAG_MQTT,
-        "mqtt",
-    ));
-    // Gateway HTTP bridge (ADR-134): Runtimes' HTTP callbacks dial the
-    // local bridge and each connection becomes one
-    // `STREAM_TAG_GATEWAY_HTTP` stream to the Gateway's main HTTP
-    // listener — the tunnel's answer to a Gateway address the public
-    // internet cannot reach.
-    let mut gateway_http_bridge_task = tokio::spawn(bridge_local(
-        handle.clone(),
-        gateway_http_listener.clone(),
-        node_id.to_string(),
-        STREAM_TAG_GATEWAY_HTTP,
-        "gateway-http",
-    ));
-
+    let mut ctrl_task = ctrl_task;
     tokio::select! {
         _ = shutdown_rx.changed() => {}
-        _ = driver_task => {}
-        _ = ctrl_task => {}
-        _ = inbound_task => {}
-        _ = &mut bridge_task => {}
-        _ = &mut gateway_http_bridge_task => {}
+        _ = upstream_rx.changed() => {}
+        _ = &mut driver_task => {}
+        _ = &mut ctrl_task => {}
+        _ = &mut inbound_task => {}
     }
-    // The listeners outlive the session (bound once per supervisor), so
-    // detached accept loops would keep competing for the next session's
-    // connections with a handle that is already dead.
-    bridge_task.abort();
-    gateway_http_bridge_task.abort();
+    // The listeners outlive the session, so nothing may be left holding a
+    // handle to the dead driver.
+    ctrl_task.abort();
+    inbound_task.abort();
+    driver_task.abort();
     Ok(())
-}
-
-/// Accept loopback connections on a **stable** bridge listener and give
-/// each one its own Node-opened tunnel stream tagged `tag`.
-///
-/// The Gateway no longer guesses when a connection is wanted: a client
-/// dial (first connect, reconnect, second client) is exactly one stream,
-/// and a client disconnect is exactly that stream ending.
-/// `STREAM_TAG_MQTT` bridges MQTT clients to the Gateway broker;
-/// `STREAM_TAG_GATEWAY_HTTP` bridges HTTP callbacks to the Gateway's main
-/// HTTP listener (ADR-134).
-async fn bridge_local(
-    handle: acowork_core::relay::driver::YamuxDriverHandle,
-    listener: Arc<TcpListener>,
-    node_id: String,
-    tag: u8,
-    bridge: &'static str,
-) {
-    loop {
-        let (tcp, peer) = match listener.accept().await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(
-                    %node_id,
-                    bridge,
-                    error = %e,
-                    "node-tunnel: local bridge accept failed"
-                );
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
-            }
-        };
-        let handle = handle.clone();
-        let node_id = node_id.clone();
-        tokio::spawn(async move {
-            let mut stream = match handle.open_stream(Some(tag)).await {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!(
-                        %node_id,
-                        bridge,
-                        error = %e,
-                        "node-tunnel: cannot open a bridge stream; dropping the local client"
-                    );
-                    return;
-                }
-            };
-            let mut tcp = tcp.compat();
-            tracing::debug!(%node_id, %peer, bridge, "node-tunnel: local client bridged");
-            let _ = copy_bidirectional(&mut stream, &mut tcp, PIPE_IDLE_TIMEOUT).await;
-        });
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The bridge's own I/O is futures-based (`copy_bidirectional` over
+    // `Compat` streams); the tests drive plain tokio sockets.
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     #[test]
     fn bridge_ports_round_trip_through_disk() {
@@ -594,5 +766,99 @@ mod tests {
         let path = dir.path().join("tunnel_bridge_ports.json");
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(load_bridge_ports(&path), PersistedBridgePorts::default());
+    }
+
+    /// A fake Gateway listener that answers every connection with `byte`.
+    async fn echo_gateway(byte: u8) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1];
+                    while tcp.read_exact(&mut buf).await.is_ok() {
+                        let _ = tcp.write_all(&[byte]).await;
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// Round-trip one byte through the MQTT bridge port.
+    async fn ping_bridge(port: u16) -> Option<u8> {
+        let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+        tcp.write_all(b"!").await.ok()?;
+        let mut buf = [0u8; 1];
+        tcp.read_exact(&mut buf).await.ok()?;
+        Some(buf[0])
+    }
+
+    async fn wait_for_bridge_port(handle: &GatewayLinkHandle) -> u16 {
+        for _ in 0..100 {
+            if let Some(port) = *handle.mqtt_bridge_port.lock() {
+                return port;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("bridge port never came up");
+    }
+
+    /// ADR-136: the bridge forwards to the upstream that is current *now*,
+    /// and a swap re-points new connections without moving the bridge port —
+    /// that is what lets a running Runtime and the Node's own MQTT client
+    /// follow a LAN → relay switch instead of being restarted.
+    #[tokio::test]
+    async fn a_swap_re_points_the_same_bridge_port() {
+        let gw_a = echo_gateway(b'A').await;
+        let gw_b = echo_gateway(b'B').await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let link = spawn_gateway_link(
+            "node-swap-test".into(),
+            SigningKey::from_bytes(&[7u8; 32]),
+            19900,
+            Arc::new(AsyncMutex::new(None)),
+            dir.path().join("tunnel_bridge_ports.json"),
+            GatewayUpstream::Direct {
+                host: "127.0.0.1".into(),
+                mqtt_port: gw_a,
+            },
+        );
+        let bridge = wait_for_bridge_port(&link).await;
+        // The supervisor publishes the port before it applies the upstream.
+        let mut first = None;
+        for _ in 0..100 {
+            first = ping_bridge(bridge).await;
+            if first == Some(b'A') {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(first, Some(b'A'));
+
+        link.set_upstream(GatewayUpstream::Direct {
+            host: "127.0.0.1".into(),
+            mqtt_port: gw_b,
+        });
+        // The supervisor publishes the new upstream on its own task.
+        let mut seen = None;
+        for _ in 0..100 {
+            seen = ping_bridge(bridge).await;
+            if seen == Some(b'B') {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            seen,
+            Some(b'B'),
+            "the same bridge port must follow the swap"
+        );
+
+        link.abort();
     }
 }

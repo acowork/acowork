@@ -184,7 +184,26 @@ impl NodeConfig {
             .clone()
             .unwrap_or_else(|| self.home.join("packages"))
     }
+}
 
+/// Validate a tunnel URL (`ws://` / `wss://` with a host, ADR-134).
+///
+/// The tunnel supervisor is a WebSocket client, so any other scheme would
+/// never connect — it would just reconnect forever behind a `tracing::warn`.
+/// Both entry points (the `--gateway-tunnel` flag and `PATCH /node/gateway`)
+/// reject it early, where the caller can see it.
+pub fn validate_tunnel_url(s: &str) -> Result<(), String> {
+    let raw = s.trim();
+    let rest = raw
+        .strip_prefix("ws://")
+        .or_else(|| raw.strip_prefix("wss://"));
+    match rest {
+        Some(after) if !after.is_empty() && !after.starts_with('/') => Ok(()),
+        _ => Err(format!(
+            "tunnel URL must be a ws:// or wss:// URL with a host \
+             (e.g. wss://node.example.com/node-tunnel), got '{s}'"
+        )),
+    }
 }
 
 /// Resolve the node home from an optional `--home` override.
@@ -205,7 +224,6 @@ pub fn resolve_home(explicit: Option<&Path>) -> PathBuf {
 pub fn system_hostname() -> String {
     acowork_core::node::system_hostname()
 }
-
 
 #[cfg(test)]
 mod tests {

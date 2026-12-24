@@ -141,6 +141,7 @@ mod tests {
             lsp_relay: crate::adapter::http::state::LspRelayControl::detached("127.0.0.1", 1),
             // ADR-130: no shell in these tests.
             shell: crate::shell::ShellRegistry::disabled_shared(),
+            gateway_link: None,
         }
     }
 

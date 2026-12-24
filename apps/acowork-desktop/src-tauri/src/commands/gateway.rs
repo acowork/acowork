@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use crate::gateway_client::SystemStatusInfo;
 use crate::state::{AppState, BootstrapStateView, GatewayMode};
 use acowork_core::defaults;
 use serde::{Deserialize, Serialize};
@@ -176,10 +177,11 @@ pub async fn set_gateway_config(
     };
     if previous_url.as_deref() != Some(base_url.as_str()) {
         let previous_id = state.connected_gateway_id.lock().await.clone();
-        let current_id = match state.gateway.read().await.system_status().await {
-            Ok(status) if !status.gw_id.is_empty() => Some(status.gw_id),
-            _ => None,
-        };
+        let status = state.gateway.read().await.system_status().await.ok();
+        let current_id = status
+            .as_ref()
+            .map(|s| s.gw_id.clone())
+            .filter(|id| !id.is_empty());
         *state.connected_gateway_id.lock().await = current_id.clone();
         if is_gateway_switch(
             previous_url.as_deref(),
@@ -190,14 +192,23 @@ pub async fn set_gateway_config(
             match terminate_local_node_pids() {
                 Ok(pids) if !pids.is_empty() => tracing::info!(
                     "[CFG] Gateway changed ({:?} -> {:?}): stopped local node (pids: {:?})",
-                    previous_url, base_url, pids
+                    previous_url,
+                    base_url,
+                    pids
                 ),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(
                     "[CFG] Gateway changed ({:?} -> {:?}): could not stop local node: {e}",
-                    previous_url, base_url
+                    previous_url,
+                    base_url
                 ),
             }
+        } else if let Some(status) = status.as_ref() {
+            // ADR-136: the SAME Gateway at another address (LAN → relay after
+            // a Wi-Fi change, a new DHCP lease) — the node keeps running and
+            // is re-pointed instead of restarted, because a restart takes
+            // every Runtime it hosts down with it.
+            switch_local_node_gateway(&base_url, status).await;
         }
     }
 
@@ -227,6 +238,84 @@ fn is_gateway_switch(
         return false;
     }
     !matches!((previous_id, current_id), (Some(a), Some(b)) if a == b)
+}
+
+/// The `PATCH /node/gateway` body for a Gateway address (ADR-136).
+///
+/// `gateway` is the `HOST:PORT` the Node dials when it reaches the Gateway
+/// directly; `gateway_tunnel` is the ADR-134 `/node-tunnel` URL when the
+/// Gateway says this request arrived over the relay (`null` = direct). Same
+/// derivation the spawn path uses, so a re-point and a fresh spawn agree.
+fn node_gateway_payload(
+    gateway: &reqwest::Url,
+    mqtt_port: u16,
+    remote_origin: bool,
+) -> serde_json::Value {
+    let tunnel = if remote_origin {
+        tunnel_url_for(gateway)
+    } else {
+        None
+    };
+    serde_json::json!({
+        "gateway": format!("{}:{mqtt_port}", gateway.host_str().unwrap_or_default()),
+        "gateway_tunnel": tunnel,
+    })
+}
+
+/// ADR-136: hand the same Gateway's new address to the running local node.
+///
+/// A node dials the address it was spawned with (`--gateway`,
+/// `--gateway-tunnel`), so a LAN → relay switch or a new DHCP lease leaves a
+/// live process retrying a dead broker. Restarting it would take every
+/// Runtime it hosts — and the turn it is in the middle of — with it, so the
+/// node instead exposes `PATCH /node/gateway`: it swaps the upstream of its
+/// stable local bridge and redials in place.
+///
+/// Nothing to do when this machine has no node for the bucket; a node that
+/// refuses the call (an older binary without the route) only logs — it keeps
+/// its old path until it is restarted, which is the pre-ADR-136 behaviour.
+async fn switch_local_node_gateway(base_url: &str, status: &SystemStatusInfo) {
+    let Ok(parsed) = reqwest::Url::parse(base_url) else {
+        return;
+    };
+    let home = acowork_core::node::default_node_home();
+    let Ok((id_key, addr_key)) = identity_keys(Some(&status.gw_id), status.mqtt_port, base_url)
+    else {
+        return;
+    };
+    let Ok(identity) = read_local_node_identity(&home, &id_key, &addr_key) else {
+        return;
+    };
+    // Only a node that is actually up for THIS bucket can be re-pointed.
+    if probe_local_node_proxy(&identity).await != LocalNodeProbe::Current {
+        tracing::debug!("ADR-136: no running local node for {id_key}; nothing to re-point");
+        return;
+    }
+    let url = format!(
+        "http://127.0.0.1:{}/node/gateway",
+        acowork_core::node::NODE_PROXY_PORT
+    );
+    let mut request = reqwest::Client::new()
+        .patch(&url)
+        .timeout(Duration::from_secs(5))
+        .json(&node_gateway_payload(
+            &parsed,
+            status.mqtt_port,
+            status.remote_origin,
+        ));
+    if let Some(token) = identity.node_token.as_deref() {
+        request = request.header("X-ACowork-Node-Token", token);
+    }
+    match request.send().await {
+        Ok(resp) if resp.status().is_success() => tracing::info!(
+            "[CFG] Gateway address changed ({base_url}): re-pointed the running local node"
+        ),
+        Ok(resp) => tracing::warn!(
+            "[CFG] local node refused the new Gateway path: HTTP {}",
+            resp.status()
+        ),
+        Err(e) => tracing::warn!("[CFG] local node did not take the new Gateway path: {e}"),
+    }
 }
 
 /// Read back the current configuration from Rust. Used by the frontend to
@@ -377,10 +466,7 @@ async fn run_local_gateway_boot(
 ///
 /// Returns the URL the caller should use (and report back to the frontend)
 /// after re-pointing the client when needed.
-async fn adopt_spawned_base_url(
-    state: &AppState,
-    ownership: &GatewayOwnership,
-) -> String {
+async fn adopt_spawned_base_url(state: &AppState, ownership: &GatewayOwnership) -> String {
     let mut base_url = state.gateway.read().await.base_url().to_string();
     if *ownership != GatewayOwnership::Owned {
         return base_url;
@@ -488,7 +574,10 @@ pub async fn get_bootstrap(
 
     // Cache miss: pull once over HTTP and cache the result.
     let base_url = state.gateway.read().await.base_url().to_string();
-    tracing::debug!("[BOOTSTRAP] get_bootstrap cache miss — HTTP fallback to {}", base_url);
+    tracing::debug!(
+        "[BOOTSTRAP] get_bootstrap cache miss — HTTP fallback to {}",
+        base_url
+    );
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
@@ -537,7 +626,7 @@ async fn wait_for_bootstrap_ready(
     gateway_url: &str,
     timeout_secs: u64,
 ) -> Result<BootstrapStateView, DependencyNotReady> {
-    use tokio::time::{sleep, Duration};
+    use tokio::time::{Duration, sleep};
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     let mut last: Option<BootstrapStateView> = None;
     while std::time::Instant::now() < deadline {
@@ -581,10 +670,7 @@ async fn wait_for_bootstrap_ready(
                 // 404: pre-ADR-059 Gateway without /api/bootstrap — keep
                 // polling until the timeout so the error message below is
                 // accurate about what happened.
-                tracing::debug!(
-                    "[BOOTSTRAP] /api/bootstrap returned HTTP {}",
-                    resp.status()
-                );
+                tracing::debug!("[BOOTSTRAP] /api/bootstrap returned HTTP {}", resp.status());
             }
             Err(e) => {
                 tracing::debug!("[BOOTSTRAP] /api/bootstrap request error: {}", e);
@@ -700,7 +786,7 @@ pub async fn spawn_gateway(
     #[cfg(target_os = "windows")]
     {
         if !pids_listening_on(defaults::GATEWAY_HTTP_PORT).is_empty() {
-            use tokio::time::{sleep, Duration};
+            use tokio::time::{Duration, sleep};
             const STARTUP_GRACE_ATTEMPTS: u32 = 16; // ~8 s at 500 ms
             for attempt in 1..=STARTUP_GRACE_ATTEMPTS {
                 tracing::info!(
@@ -754,8 +840,8 @@ pub async fn spawn_gateway(
     // Virtual adapters (WSL vEthernet, security-suite NICs) sort first
     // in interface enumeration, so the interface LIST must never be
     // used for this — see `netinfo::default_route_ipv4`.
-    let advertise_host = crate::commands::netinfo::default_route_ipv4()
-        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let advertise_host =
+        crate::commands::netinfo::default_route_ipv4().unwrap_or_else(|| "127.0.0.1".to_string());
     tracing::info!("[BOOT] Local Gateway advertise host: {advertise_host}");
 
     let mut command = Command::new(&gateway_bin);
@@ -1055,18 +1141,16 @@ fn identity_bucket<'a>(
         if let Some(bucket) = identities.get(id_key) {
             return Some(bucket);
         }
-        return identities
-            .get(addr_key)
-            .or_else(|| {
-                identities.iter().find_map(|(raw_key, bucket)| {
-                    acowork_core::addr::canonical_gateway_key(
-                        raw_key,
-                        acowork_core::defaults::GATEWAY_MQTT_PORT,
-                    )
-                    .eq(addr_key)
-                    .then_some(bucket)
-                })
-            });
+        return identities.get(addr_key).or_else(|| {
+            identities.iter().find_map(|(raw_key, bucket)| {
+                acowork_core::addr::canonical_gateway_key(
+                    raw_key,
+                    acowork_core::defaults::GATEWAY_MQTT_PORT,
+                )
+                .eq(addr_key)
+                .then_some(bucket)
+            })
+        });
     }
     // Legacy flat identity file: accepted for either key of this Gateway.
     if let Some(addr) = value.get("gateway_addr").and_then(|v| v.as_str())
@@ -1135,7 +1219,11 @@ fn gateway_key_from_base_url(base_url: &str, mqtt_port: u16) -> Result<String, S
 
 /// The two identity-bucket keys of one Gateway: the id key the Node writes
 /// (ADR-136) and the legacy address key it may still be filed under.
-fn identity_keys(gw_id: Option<&str>, mqtt_port: u16, base_url: &str) -> Result<(String, String), String> {
+fn identity_keys(
+    gw_id: Option<&str>,
+    mqtt_port: u16,
+    base_url: &str,
+) -> Result<(String, String), String> {
     let addr_key = gateway_key_from_base_url(base_url, mqtt_port)?;
     Ok((
         acowork_core::addr::gateway_bucket_key(gw_id, &addr_key),
@@ -1466,7 +1554,9 @@ pub async fn create_local_node(
     }
 
     if silent.unwrap_or(false) && !enrolled {
-        tracing::info!("ADR-087: create_local_node(silent) — machine not enrolled yet, leaving first-run to the UI");
+        tracing::info!(
+            "ADR-087: create_local_node(silent) — machine not enrolled yet, leaving first-run to the UI"
+        );
         return Ok(serde_json::json!({ "skipped_not_enrolled": true }));
     }
 
@@ -1598,10 +1688,11 @@ pub async fn local_node_status(
     };
     let (identity, running) = match keys {
         Some((id_key, addr_key)) => {
-            let identity = read_local_node_identity(&home, &id_key, &addr_key).unwrap_or_else(|e| {
-                tracing::debug!("local_node_status: {e}");
-                LocalNodeIdentity::default()
-            });
+            let identity =
+                read_local_node_identity(&home, &id_key, &addr_key).unwrap_or_else(|e| {
+                    tracing::debug!("local_node_status: {e}");
+                    LocalNodeIdentity::default()
+                });
             let running = local_node_running(&client, &base_url, &identity).await;
             (identity, running)
         }
@@ -1678,7 +1769,10 @@ fn terminate_local_node_pids() -> Result<Vec<u32>, String> {
         match result {
             Ok(output) if output.status.success() => {}
             Ok(output) => {
-                return Err(format!("failed to stop acowork-node pid {pid}: {}", String::from_utf8_lossy(&output.stderr).trim()));
+                return Err(format!(
+                    "failed to stop acowork-node pid {pid}: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
             }
             Err(error) => return Err(format!("failed to stop acowork-node pid {pid}: {error}")),
         }
@@ -1789,7 +1883,10 @@ fn child_process_is_alive(child: &mut std::process::Child) -> bool {
 /// `netstat -ano`, the only built-in way to map port → PID).
 #[cfg(target_os = "windows")]
 fn pids_listening_on(port: u16) -> Vec<u32> {
-    let Ok(output) = std::process::Command::new("netstat").args(["-ano"]).output() else {
+    let Ok(output) = std::process::Command::new("netstat")
+        .args(["-ano"])
+        .output()
+    else {
         tracing::warn!("netstat failed — cannot resolve PID for port {}", port);
         return Vec::new();
     };
@@ -1835,7 +1932,10 @@ fn kill_stale_gateway_process() {
                 .output();
             match output {
                 Ok(o) if o.status.success() => {
-                    tracing::info!("Killed stale Gateway process (pid {}) from previous run", pid);
+                    tracing::info!(
+                        "Killed stale Gateway process (pid {}) from previous run",
+                        pid
+                    );
                 }
                 _ => {
                     tracing::warn!("Failed to kill stale Gateway process (pid {})", pid);
@@ -1924,13 +2024,16 @@ async fn call_mqtt_debug_endpoint(
                 content_type,
                 body_bytes.len(),
                 parse_err,
-                if text.len() > 200 { &text[..200] } else { &text },
+                if text.len() > 200 {
+                    &text[..200]
+                } else {
+                    &text
+                },
             ));
         }
     };
 
-    let ok = status.is_success()
-        && body.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let ok = status.is_success() && body.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
     let message = body
         .get("message")
         .and_then(|v| v.as_str())
@@ -1960,8 +2063,8 @@ pub async fn debug_mqtt_start(
 #[cfg(test)]
 mod local_node_identity_tests {
     use super::{
-        classify_node_info, identity_keys, parse_netstat_listeners, read_local_node_identity,
-        LocalNodeIdentity, LocalNodeProbe,
+        LocalNodeIdentity, LocalNodeProbe, classify_node_info, identity_keys,
+        parse_netstat_listeners, read_local_node_identity,
     };
     use std::path::PathBuf;
 
@@ -1970,11 +2073,8 @@ mod local_node_identity_tests {
     /// Create an isolated temp dir for one case; the dir name doubles as
     /// the uniqueness guard (no tempfile dev-dependency in this crate).
     fn scratch_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "acowork-localnode-{}-{}",
-            tag,
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("acowork-localnode-{}-{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -2076,7 +2176,9 @@ mod local_node_identity_tests {
         assert_eq!(local.node_token.as_deref(), Some("local-tok"));
         assert!(local.enrolled);
 
-        let relay = read_local_node_identity(&dir, "relay.example.com:19875", "relay.example.com:19875").unwrap();
+        let relay =
+            read_local_node_identity(&dir, "relay.example.com:19875", "relay.example.com:19875")
+                .unwrap();
         assert_eq!(relay.node_id.as_deref(), Some("relay-id"));
         assert!(!relay.enrolled);
         assert_eq!(relay.node_token, None);
@@ -2098,7 +2200,10 @@ mod local_node_identity_tests {
         )
         .unwrap();
         assert_eq!(
-            read_local_node_identity(&dir, KEY, KEY).unwrap().node_id.as_deref(),
+            read_local_node_identity(&dir, KEY, KEY)
+                .unwrap()
+                .node_id
+                .as_deref(),
             Some("canon-id")
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -2117,7 +2222,9 @@ mod local_node_identity_tests {
             read_local_node_identity(&dir, KEY, KEY).unwrap(),
             LocalNodeIdentity::default()
         );
-        let relay = read_local_node_identity(&dir, "relay.example.com:19875", "relay.example.com:19875").unwrap();
+        let relay =
+            read_local_node_identity(&dir, "relay.example.com:19875", "relay.example.com:19875")
+                .unwrap();
         assert_eq!(relay.node_id.as_deref(), Some("relay-id"));
         assert!(relay.enrolled);
         std::fs::remove_dir_all(&dir).ok();
@@ -2246,8 +2353,7 @@ mod local_node_identity_tests {
         )
         .unwrap();
         let id_key = "gw:293471cd-37e3-41bd-b8c9-73305eb8dde3";
-        let identity =
-            read_local_node_identity(&dir, id_key, "192.168.3.67:19875").unwrap();
+        let identity = read_local_node_identity(&dir, id_key, "192.168.3.67:19875").unwrap();
         assert_eq!(identity.node_id.as_deref(), Some("id-keyed"));
         // A pre-id machine that has not been adopted yet still reports the
         // legacy address bucket, so the Desktop never spawns a second node.
@@ -2267,8 +2373,8 @@ mod node_tunnel_url_tests {
     /// the Gateway's `/api/status.remote_origin` verdict, not this function's.
     #[test]
     fn relay_and_remote_hosts_use_wss_tunnel() {
-        let relay = Url::parse("https://293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn")
-            .unwrap();
+        let relay =
+            Url::parse("https://293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn").unwrap();
         assert_eq!(
             tunnel_url_for(&relay).as_deref(),
             Some("wss://293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn/node-tunnel")
@@ -2278,6 +2384,36 @@ mod node_tunnel_url_tests {
         assert_eq!(
             tunnel_url_for(&lan_http).as_deref(),
             Some("ws://192.168.1.20:19876/node-tunnel")
+        );
+    }
+}
+
+#[cfg(test)]
+mod node_gateway_payload_tests {
+    use super::node_gateway_payload;
+    use reqwest::Url;
+
+    /// ADR-136: the same Gateway at another address is handed to the running
+    /// node over `PATCH /node/gateway`. A LAN address stays direct (no
+    /// tunnel), a relay-reached one carries the `/node-tunnel` URL — the same
+    /// rule the spawn path uses, so a re-point and a fresh spawn agree.
+    #[test]
+    fn a_lan_address_goes_direct_and_a_relay_address_carries_the_tunnel() {
+        let lan = Url::parse("http://192.168.3.67:19876").unwrap();
+        let payload = node_gateway_payload(&lan, 19875, false);
+        assert_eq!(payload["gateway"], "192.168.3.67:19875");
+        assert!(payload["gateway_tunnel"].is_null());
+
+        let relay =
+            Url::parse("https://293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn").unwrap();
+        let payload = node_gateway_payload(&relay, 19875, true);
+        assert_eq!(
+            payload["gateway"],
+            "293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn:19875"
+        );
+        assert_eq!(
+            payload["gateway_tunnel"],
+            "wss://293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn/node-tunnel"
         );
     }
 }
@@ -2300,18 +2436,33 @@ mod gateway_switch_tests {
 
     #[test]
     fn a_repeated_address_is_not_a_switch() {
-        assert!(!is_gateway_switch(Some(LOOPBACK), LOOPBACK, Some("gw-a"), Some("gw-a")));
+        assert!(!is_gateway_switch(
+            Some(LOOPBACK),
+            LOOPBACK,
+            Some("gw-a"),
+            Some("gw-a")
+        ));
     }
 
     /// ADR-136: one Gateway, three ways in — its node stays.
     #[test]
     fn the_same_gateway_at_a_new_address_is_not_a_switch() {
-        assert!(!is_gateway_switch(Some(LOOPBACK), LAN, Some("gw-a"), Some("gw-a")));
+        assert!(!is_gateway_switch(
+            Some(LOOPBACK),
+            LAN,
+            Some("gw-a"),
+            Some("gw-a")
+        ));
     }
 
     #[test]
     fn a_different_or_unidentified_gateway_is_a_switch() {
-        assert!(is_gateway_switch(Some(LOOPBACK), LAN, Some("gw-a"), Some("gw-b")));
+        assert!(is_gateway_switch(
+            Some(LOOPBACK),
+            LAN,
+            Some("gw-a"),
+            Some("gw-b")
+        ));
         assert!(is_gateway_switch(Some(LOOPBACK), LAN, Some("gw-a"), None));
         assert!(is_gateway_switch(Some(LOOPBACK), LAN, None, Some("gw-b")));
     }

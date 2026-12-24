@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use acowork_core::mqtt_proto::{data_envelope, DataEnvelope, NodeEvent};
+use acowork_core::mqtt_proto::{DataEnvelope, NodeEvent, data_envelope};
 use acowork_core::node::{
     node_agent_installed_topic, node_events_topic, node_info_topic, node_ready_topic,
     node_status_topic,
@@ -14,29 +14,30 @@ use acowork_core::node::{
 use rumqttc::{AsyncClient, QoS};
 use tokio::sync::{Mutex, RwLock};
 
-use crate::middleware::common::request_dedup::RequestDedup;
-use crate::middleware::common::mqtt_dispatcher as dispatcher;
-use crate::middleware::domain::install_exec;
+use super::NodeControlPlane;
+use super::watchdog::spawn_http_watchdog;
 use crate::adapter::mqtt::incoming::handle_incoming;
+use crate::adapter::mqtt::presence::node_ready_envelope;
+use crate::adapter::node_tunnel::GatewayUpstream;
 use crate::middleware::common::mqtt_client::{
     NodeMqttClient, NodeMqttMessageCallback, SharedNodeMqttCredentials,
 };
-use crate::adapter::mqtt::presence::node_ready_envelope;
-use super::NodeControlPlane;
+use crate::middleware::common::mqtt_dispatcher as dispatcher;
+use crate::middleware::common::request_dedup::RequestDedup;
+use crate::middleware::domain::agent_lifecycle::DaemonAgentLifecycle;
+use crate::middleware::domain::install_exec;
 use crate::middleware::domain::node_control::advertise::refresh_live_advertise_host;
+use crate::middleware::domain::node_enrollment::enroll::{
+    handle_enroll_result, publish_enroll, should_wait_for_enroll_reply, wait_for_enroll_reply,
+};
 use crate::model::config::NodeConfig;
 use crate::model::error::NodeError;
 use crate::model::identity::NodeIdentity;
 use crate::model::node_info::build_node_info;
-use crate::middleware::domain::agent_lifecycle::DaemonAgentLifecycle;
 use crate::service::agent_lifecycle::{
     AgentLifecycleService, LaunchContext, RuntimeBridgeEndpoints,
 };
 use crate::state::SharedNodeState;
-use crate::middleware::domain::node_enrollment::enroll::{
-    handle_enroll_result, publish_enroll, should_wait_for_enroll_reply, wait_for_enroll_reply,
-};
-use super::watchdog::spawn_http_watchdog;
 
 impl NodeControlPlane {
     /// Run the daemon: connect, bootstrap on every (re)connect,
@@ -70,74 +71,74 @@ impl NodeControlPlane {
         // on reconnect). Created before the tunnel so the tunnel's Hello
         // carries the same live credential (ADR-134 credential gate).
         let mqtt_credentials: SharedNodeMqttCredentials = Arc::new(Mutex::new(
-            identity
-                .node_token
-                .clone()
-                .or_else(|| config.token.clone()),
+            identity.node_token.clone().or_else(|| config.token.clone()),
         ));
 
-        // ADR-134: optional reverse tunnel. When set, MQTT dials the
-        // Node-local MQTT bridge and spawned Runtimes are pointed at the
-        // Node-local HTTP bridge instead of `--gateway` host:port.
-        let mut mqtt_host = config.gateway_host.clone();
-        let mut mqtt_port = config.gateway_mqtt_port;
-        let mut runtime_endpoints = RuntimeBridgeEndpoints::default();
-        let _tunnel_handle = if let Some(url) = config.gateway_tunnel.clone() {
-            let sk = identity.device_signing_key()?;
-            let ports_file = config.home.join("tunnel_bridge_ports.json");
-            let handle = crate::adapter::node_tunnel::spawn_node_tunnel(
-                url,
-                node_id.clone(),
-                sk,
-                config.proxy_port,
-                mqtt_credentials.clone(),
-                ports_file,
-            );
-            // Wait for the tunnel supervisor to bind its two loopback
-            // bridges and publish their ports. The Node opens one stream
-            // per local TCP connection on each bridge, so a later
-            // reconnect needs no coordination with the Gateway.
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-            let (bridge_port, http_bridge_port) = loop {
-                // Read each cell in its own statement: a tuple written as
-                // one expression would keep both parking_lot guards alive
-                // through the loop body (and its await).
-                let mqtt = *handle.mqtt_bridge_port.lock();
-                let http = *handle.gateway_http_bridge_port.lock();
-                if let (Some(mqtt), Some(http)) = (mqtt, http) {
-                    break (mqtt, http);
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    handle.abort();
-                    return Err(NodeError::Config(
-                        "node-tunnel: local bridges did not come up within 30s \
-                         (is /node-tunnel reachable and is node_tunnel disabled?)"
-                            .into(),
-                    ));
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            };
-            mqtt_host = "127.0.0.1".into();
-            mqtt_port = bridge_port;
-            let http_base = format!("http://127.0.0.1:{http_bridge_port}");
-            // The node's own Gateway HTTP calls (ADR-101 memory migration,
-            // etc.) also go through the local bridge — the Gateway's
-            // public address is not reachable from under the tunnel.
-            config.gateway_http = Some(http_base.clone());
-            runtime_endpoints = RuntimeBridgeEndpoints {
-                mqtt_host: Some("127.0.0.1".into()),
-                mqtt_port: Some(bridge_port),
-                gateway_http_base: Some(http_base),
-            };
-            tracing::info!(
-                bridge_port,
-                http_bridge_port,
-                "node-tunnel up; MQTT and Gateway HTTP callbacks will dial the local bridges"
-            );
-            Some(handle)
-        } else {
-            None
+        // ADR-134 + ADR-136: the Node's data path is a pair of **stable
+        // local bridge ports** in front of a swappable upstream — the reverse
+        // tunnel when the Gateway is reached over the relay, plain TCP when it
+        // is directly reachable. Everything local dials the bridge for its
+        // whole life (this Node's MQTT client, every spawned Runtime, the
+        // Gateway HTTP callbacks), so a Gateway address change — a Wi-Fi
+        // change, a LAN address that died and a relay that works — is an
+        // upstream swap (`PATCH /node/gateway`), never a process restart that
+        // would take every hosted Runtime and its in-flight turn with it.
+        let signing_key = identity.device_signing_key()?;
+        let ports_file = config.home.join("tunnel_bridge_ports.json");
+        let initial_upstream = match config.gateway_tunnel.clone() {
+            Some(url) => GatewayUpstream::Tunnel { url },
+            None => GatewayUpstream::Direct {
+                host: config.gateway_host.clone(),
+                mqtt_port: config.gateway_mqtt_port,
+            },
         };
+        let gateway_link = crate::adapter::node_tunnel::spawn_gateway_link(
+            node_id.clone(),
+            signing_key,
+            config.proxy_port,
+            mqtt_credentials.clone(),
+            ports_file,
+            initial_upstream,
+        );
+        // Wait for the link supervisor to bind its two loopback bridges and
+        // publish their ports: the MQTT client below dials one, the Runtimes
+        // and Gateway HTTP calls the other.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let (bridge_port, http_bridge_port) = loop {
+            // Read each cell in its own statement: a tuple written as
+            // one expression would keep both parking_lot guards alive
+            // through the loop body (and its await).
+            let mqtt = *gateway_link.mqtt_bridge_port.lock();
+            let http = *gateway_link.gateway_http_bridge_port.lock();
+            if let (Some(mqtt), Some(http)) = (mqtt, http) {
+                break (mqtt, http);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                gateway_link.abort();
+                return Err(NodeError::Config(
+                    "gateway link: local bridges did not come up within 30s                      (is the Node's loopback port range usable?)"
+                        .into(),
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        };
+        let mqtt_host = "127.0.0.1".to_string();
+        let mqtt_port = bridge_port;
+        let http_base = format!("http://127.0.0.1:{http_bridge_port}");
+        // The node's own Gateway HTTP calls (ADR-101 memory migration, etc.)
+        // also go through the local bridge: the Gateway's own address is not
+        // reachable from under the tunnel, and must not be baked in anyway.
+        config.gateway_http = Some(http_base.clone());
+        let runtime_endpoints = RuntimeBridgeEndpoints {
+            mqtt_host: Some("127.0.0.1".into()),
+            mqtt_port: Some(bridge_port),
+            gateway_http_base: Some(http_base),
+        };
+        tracing::info!(
+            bridge_port,
+            http_bridge_port,
+            "gateway link up; MQTT and Gateway HTTP callbacks will dial the local bridges"
+        );
 
         let node_state = {
             let s = crate::state::NodeState::new(config.max_agents);
@@ -148,7 +149,10 @@ impl NodeControlPlane {
             s.begin_boot(&config.home);
             // Rebuild the local install table from the packages dir so a
             // restart re-discovers installed agents (ADR-055 §6.5).
-            crate::middleware::domain::package::restore_installed_agents(&s, &config.packages_dir());
+            crate::middleware::domain::package::restore_installed_agents(
+                &s,
+                &config.packages_dir(),
+            );
             s
         };
         let state: SharedNodeState = Arc::new(node_state);
@@ -175,8 +179,7 @@ impl NodeControlPlane {
             };
             service.readopt_orphans(&ctx).await
         };
-        let readopted: Arc<Mutex<Option<Vec<String>>>> =
-            Arc::new(Mutex::new(Some(readopted)));
+        let readopted: Arc<Mutex<Option<Vec<String>>>> = Arc::new(Mutex::new(Some(readopted)));
 
         // Bootstrap (re-run on every ConnAck — clean_session means the
         // broker dropped our subscriptions on disconnect): publish
@@ -271,7 +274,9 @@ impl NodeControlPlane {
                 // retained set on a fresh broker.
                 let installed: Vec<_> = state.installed_all();
                 for entry in installed {
-                    let Some(info) = crate::middleware::domain::package::build_installed_info(&entry) else {
+                    let Some(info) =
+                        crate::middleware::domain::package::build_installed_info(&entry)
+                    else {
                         continue;
                     };
                     let installed_topic = node_agent_installed_topic(&node_id, &entry.instance_id);
@@ -298,7 +303,8 @@ impl NodeControlPlane {
                 // and the sidecar supervisor's transition publishes may
                 // have happened before this ConnAck. Ready state comes
                 // from the shared process state (None → unavailable).
-                let lsp_ready = state.lsp_relay_process()
+                let lsp_ready = state
+                    .lsp_relay_process()
                     .as_ref()
                     .map(|p| p.ready)
                     .unwrap_or(false);
@@ -595,8 +601,11 @@ impl NodeControlPlane {
         // registry, so the first boot is what creates
         // `{node_home}/lsp_servers.json` (§5.6 steps 1-2).
         let lsp_asset_dir = acowork_core::lsp::lsp_asset_dir_from_env();
-        let lsp_registry =
-            crate::middleware::domain::lsp_registry::LspRegistry::load(&config.home, lsp_asset_dir.clone()).await;
+        let lsp_registry = crate::middleware::domain::lsp_registry::LspRegistry::load(
+            &config.home,
+            lsp_asset_dir.clone(),
+        )
+        .await;
         // ADR-089 D1: spawn and probe share one bind host. ADR-091 D16: the
         // runtime dir and the preset asset dir are two separate variables.
         let lsp_bind_host = crate::middleware::domain::sidecar::lsp_relay::relay_bind_host(
@@ -630,6 +639,14 @@ impl NodeControlPlane {
             crate::shell::ShellRegistry::disabled_shared()
         };
         let shell_for_http = shell_registry.clone();
+        // ADR-136: the HTTP layer inherits the live Gateway link plus the
+        // Node's own MQTT client, so `PATCH /node/gateway` can follow a
+        // Gateway address change in place (swap the upstream, redial the
+        // client) instead of asking for a Node restart.
+        let gateway_link_for_http = crate::adapter::http::state::GatewayLinkControl {
+            link: gateway_link.clone(),
+            mqtt: client.clone(),
+        };
         // Signals that the node HTTP server (hosting `/health`) is
         // bound — the LSP relay sidecar start waits for this so the
         // relay's parent-health watchdog has a live target from birth.
@@ -649,18 +666,34 @@ impl NodeControlPlane {
                 lsp: lsp_registry,
                 lsp_relay,
                 shell: shell_for_http.clone(),
+                gateway_link: Some(gateway_link_for_http),
             };
             let app = crate::adapter::http::proxy::router(node_http_state.clone())
-                .merge(crate::adapter::http::fs_browse::router(node_http_state.clone()))
-                .merge(crate::adapter::http::package_content::router(node_http_state.clone()))
-                .merge(crate::adapter::http::node_identity::router(node_http_state.clone()))
+                .merge(crate::adapter::http::fs_browse::router(
+                    node_http_state.clone(),
+                ))
+                .merge(crate::adapter::http::package_content::router(
+                    node_http_state.clone(),
+                ))
+                .merge(crate::adapter::http::node_identity::router(
+                    node_http_state.clone(),
+                ))
+                // ADR-136: the same Gateway at another address, adopted in
+                // place by the running Node.
+                .merge(crate::adapter::http::gateway_link::router(
+                    node_http_state.clone(),
+                ))
                 // One answer for the whole node's agent liveness, so the
                 // Gateway's presence double-check costs one tunnel stream
                 // per node instead of one per agent.
-                .merge(crate::adapter::http::agent_health::router(node_http_state.clone()))
+                .merge(crate::adapter::http::agent_health::router(
+                    node_http_state.clone(),
+                ))
                 // ADR-123: this node's storage rows + the fan-out over the
                 // Runtimes it hosts (Gateway → Node → Runtime).
-                .merge(crate::adapter::http::storage::router(node_http_state.clone()))
+                .merge(crate::adapter::http::storage::router(
+                    node_http_state.clone(),
+                ))
                 // ADR-130: `/shell` (WS) + the two session endpoints. Gated
                 // by the node token like every other node route; the
                 // *user*-level gate lives in the Gateway.

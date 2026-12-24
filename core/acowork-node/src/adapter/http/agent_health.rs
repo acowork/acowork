@@ -84,6 +84,7 @@ mod tests {
             lsp: crate::middleware::domain::lsp_registry::for_tests(home, None),
             lsp_relay: crate::adapter::http::state::LspRelayControl::detached("127.0.0.1", 1),
             shell: crate::shell::ShellRegistry::disabled_shared(),
+            gateway_link: None,
         }
     }
 

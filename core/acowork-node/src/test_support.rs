@@ -33,6 +33,7 @@ pub(crate) fn http_state(node_token: Option<&str>) -> NodeHttpState {
         lsp: crate::middleware::domain::lsp_registry::for_tests(std::path::Path::new("."), None),
         lsp_relay: LspRelayControl::detached("127.0.0.1", 1),
         shell: crate::shell::ShellRegistry::disabled_shared(),
+            gateway_link: None,
     }
 }
 
