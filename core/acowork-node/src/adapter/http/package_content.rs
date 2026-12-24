@@ -10,13 +10,14 @@
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 
 use acowork_core::avatar::AVATAR_EXTENSIONS;
+use acowork_core::content_etag::{content_etag, if_none_match_hits};
 
 use crate::middleware::common::inventory::InventoryRepublish;
 use crate::middleware::domain::package_content::NodePackageContentService;
@@ -133,28 +134,54 @@ fn map_error(e: PackageError) -> Response {
     }
 }
 
-fn image_response(image: AssetImage) -> Response {
+/// Serve image bytes, or `304 Not Modified` when the caller already holds them.
+///
+/// The fingerprint is the body's own, not the path's: a custom avatar is
+/// uploaded to the *same* relative path, so the URL cannot tell a client
+/// whether its cached copy is stale. `If-None-Match` can — the client echoes
+/// the `ETag` it cached, the bytes hash equal, and the answer carries no
+/// picture. Without it every avatar in a list is re-downloaded on each cache
+/// expiry even though nothing changed.
+fn image_response(image: AssetImage, if_none_match: Option<&str>) -> Response {
     let cache_control = match image.freshness {
         AssetFreshness::Immutable => "public, max-age=31536000, immutable",
         AssetFreshness::Revalidatable => "public, max-age=300",
     };
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, image.content_type),
-            (header::CACHE_CONTROL, cache_control),
-        ],
-        image.bytes,
-    )
-        .into_response()
+    let etag = content_etag(&image.bytes);
+    if if_none_match_hits(if_none_match, &etag) {
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag.as_str())
+            .header(header::CACHE_CONTROL, cache_control)
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, image.content_type)
+        .header(header::CACHE_CONTROL, cache_control)
+        .header(header::ETAG, etag)
+        .body(axum::body::Body::from(image.bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// The caller's `If-None-Match`, if it sent one.
+fn if_none_match_of(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────
 
 /// `GET /agents/{id}/avatar` — the **packaged** avatar image.
-async fn get_avatar(State(service): State<SharedContent>, AxumPath(id): AxumPath<String>) -> Response {
+async fn get_avatar(
+    State(service): State<SharedContent>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
     match service.packaged_avatar(&id).await {
-        Ok(image) => image_response(image),
+        Ok(image) => image_response(image, if_none_match_of(&headers)),
         Err(e) => map_error(e),
     }
 }
@@ -164,9 +191,10 @@ async fn get_avatar_file(
     State(service): State<SharedContent>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<AvatarFileQuery>,
+    headers: HeaderMap,
 ) -> Response {
     match service.asset(&id, &query.path).await {
-        Ok(image) => image_response(image),
+        Ok(image) => image_response(image, if_none_match_of(&headers)),
         Err(e) => map_error(e),
     }
 }
@@ -403,6 +431,56 @@ avatar = \"assets/avatar.png\"
 
         let resp = app
             .oneshot(get("/agents/3f2a0c1e-0000-4000-8000-000000000001/avatar"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read carries the body's fingerprint, and a caller that already holds
+    /// those exact bytes gets `304` with no picture. The route is
+    /// path-addressed and a custom avatar is overwritten in place, so the
+    /// fingerprint is the only thing that can answer "is my cached copy still
+    /// current?" without re-sending the image.
+    #[tokio::test]
+    async fn image_reads_answer_304_when_the_caller_holds_the_bytes() {
+        let dir = fixture_package();
+        let state = state_with_package(&dir);
+        let app = router(state);
+        let uri =
+            "/agents/3f2a0c1e-0000-4000-8000-000000000001/avatar-file?path=assets/avatar.png";
+
+        let resp = app.clone().oneshot(get(uri)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let etag = resp.headers()[header::ETAG].to_str().unwrap().to_string();
+        assert!(
+            etag.starts_with('"') && etag.ends_with('"'),
+            "the ETag must be the quoted wire form the client echoes back, got {etag}"
+        );
+
+        let conditional = |if_none_match: &str| {
+            axum::http::Request::builder()
+                .uri(uri)
+                .header("X-ACowork-Node-Token", TEST_TOKEN)
+                .header(header::IF_NONE_MATCH, if_none_match)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+
+        let resp = app.clone().oneshot(conditional(&etag)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(resp.headers()[header::ETAG], etag.as_str());
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(body.is_empty(), "a 304 must carry no bytes");
+
+        // A fingerprint of some other picture is not a match: the caller's
+        // copy is stale and it gets the body.
+        let resp = app
+            .clone()
+            .oneshot(conditional("\"0000000000000000\""))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
