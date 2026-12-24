@@ -446,6 +446,24 @@ impl AgentLoop {
         // `force=true` bypasses the threshold for manual compression and the
         // absolute-budget floor.
         if force || self.projected_exceeds_compact_threshold(model_name, 0) {
+            // ADR-135 D24: a chat session is never summarized — memory
+            // continuity is the role's product value, and a rewritten prefix
+            // also throws the provider's prefix cache away. The window simply
+            // moves forward; the dropped rows stay in the session's own log.
+            if self.session_core.chat_session {
+                let dropped = self
+                    .session
+                    .history
+                    .shift_window(1.0 - MIN_COMPRESSION_RATIO);
+                tracing::info!(
+                    dropped,
+                    current_tokens = self.session.history.token_count(),
+                    budget,
+                    "Chat session: window moved forward instead of compacting"
+                );
+                return Ok(());
+            }
+
             tracing::info!(
                 usage_percent = ?usage_percent,
                 current_tokens,

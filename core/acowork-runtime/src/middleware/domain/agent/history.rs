@@ -45,6 +45,14 @@ use crate::middleware::domain::token::counter::{TokenCounter, estimate_image_tok
 /// is considered already-folded. Repeated folding is a no-op.
 pub(crate) const COMPRESSED_TOOL_PLACEHOLDER_PREFIX: &str = "--- compressed: tool=";
 
+/// Whether `m` opens a round: a user message that is not itself a tool result.
+///
+/// ADR-135 D24 uses this as the only place the window may be cut — everything
+/// after it (assistant calls and their results) travels with it or not at all.
+fn is_round_start(m: &ChatMessage) -> bool {
+    matches!(m.role, MessageRole::User) && m.tool_call_id.is_none()
+}
+
 /// Build the placeholder content for a folded tool result.
 ///
 /// Format: `--- compressed: tool=<name> result reclaimed, re-invoke to re-fetch --- `
@@ -804,6 +812,71 @@ impl HistoryManager {
             new_token_count = self.current_tokens,
             "History truncated for debug rewind"
         );
+    }
+
+    /// ADR-135 D24: a chat session's window moves forward instead of being
+    /// summarized — the dropped messages keep living in the session's JSONL
+    /// (append-only, read back with `chat_history_read(source=self)`); only the
+    /// model's view loses them. Nothing is rewritten, so the prefix cache and
+    /// the memory the role exists for both survive.
+    ///
+    /// Retains the newest rounds that fit in `keep` of `max_tokens`, cutting on
+    /// a round boundary (a plain user message) so no tool result is left
+    /// without the call that asked for it. The current round survives even when
+    /// it alone exceeds the ceiling — the window may never hide what the model
+    /// was just asked. Returns how many messages left the window.
+    pub fn shift_window(&mut self, keep: f64) -> usize {
+        let ceiling = (self.max_tokens as f64 * keep) as u64;
+        // Leading system block is not conversation — it is never a candidate,
+        // the same split `apply_compression` takes.
+        let head = self
+            .messages
+            .iter()
+            .take_while(|m| matches!(m.role, MessageRole::System))
+            .count();
+        let starts: Vec<usize> = (head..self.messages.len())
+            .filter(|&i| is_round_start(&self.messages[i]))
+            .collect();
+        let Some(&last_start) = starts.last() else {
+            return 0;
+        };
+        // One pass for the per-message token counts, then a suffix read per
+        // candidate cut — the oldest fitting round wins.
+        let per_message: Vec<u64> = self
+            .messages
+            .iter()
+            .map(|m| self.counter.count_message(m, Some(&self.protocol_type)))
+            .collect();
+        let mut prefix = Vec::with_capacity(per_message.len() + 1);
+        prefix.push(0u64);
+        for tokens in &per_message {
+            let last = *prefix.last().unwrap_or(&0);
+            prefix.push(last + tokens);
+        }
+        let total = *prefix.last().unwrap_or(&0);
+        let mut cut = last_start;
+        let mut kept = total - prefix[last_start];
+        for &start in starts.iter().rev() {
+            let suffix = total - prefix[start];
+            if suffix > ceiling {
+                break;
+            }
+            cut = start;
+            kept = suffix;
+        }
+        if cut <= head {
+            return 0;
+        }
+        self.messages_mut().drain(head..cut);
+        self.recalibrate_tokens();
+        self.recompute_byte_counters();
+        tracing::info!(
+            dropped = cut - head,
+            kept_tokens = kept,
+            ceiling,
+            "Chat session window shifted forward (ADR-135 D24: no summary)"
+        );
+        cut - head
     }
 
     /// Estimate total tokens for all messages (for pre-check)
@@ -4700,5 +4773,69 @@ mod tests {
         );
         assert_skills_bytes_matches(&hm);
         assert_json_bytes_matches(&hm);
+    }
+}
+
+#[cfg(test)]
+mod shift_window_tests {
+    use super::*;
+    use crate::middleware::domain::agent::compression_constants::MIN_COMPRESSION_RATIO;
+
+    /// ADR-135 D24: a chat session never summarizes — the window moves forward
+    /// and the dropped rounds leave no trace in the retained history.
+    #[test]
+    fn shift_window_keeps_the_newest_rounds_and_cuts_on_a_round_start() {
+        let mut hm = HistoryManager::new(10_000);
+        for i in 0..10 {
+            hm.append(ChatMessage::user(format!(
+                "question {i} {}",
+                "x".repeat(400)
+            )));
+            hm.append(ChatMessage {
+                role: MessageRole::Assistant,
+                content: format!("answer {i} {}", "y".repeat(400)),
+                ..Default::default()
+            });
+        }
+        let before = hm.len();
+
+        let dropped = hm.shift_window(1.0 - MIN_COMPRESSION_RATIO);
+
+        assert!(dropped > 0, "a session past the line must lose messages");
+        assert_eq!(hm.len(), before - dropped);
+        assert!(
+            matches!(hm.messages()[0].role, MessageRole::User),
+            "the retained tail opens on a round start: {:?}",
+            hm.messages()[0].role
+        );
+        assert!(
+            hm.token_count() <= 1_000,
+            "kept within 10% of the budget, got {}",
+            hm.token_count()
+        );
+    }
+
+    /// The round the model is working in is never shifted out, even when it
+    /// alone is bigger than the retention target.
+    #[test]
+    fn shift_window_never_drops_the_current_round() {
+        let mut hm = HistoryManager::new(1_000);
+        hm.append(ChatMessage::user("old ".repeat(200)));
+        hm.append(ChatMessage {
+            role: MessageRole::Assistant,
+            content: "old answer ".repeat(200),
+            ..Default::default()
+        });
+        hm.append(ChatMessage::user("the question being worked on"));
+        hm.append(ChatMessage {
+            role: MessageRole::Assistant,
+            content: "the answer ".repeat(200),
+            ..Default::default()
+        });
+
+        hm.shift_window(1.0 - MIN_COMPRESSION_RATIO);
+
+        assert_eq!(hm.len(), 2);
+        assert!(hm.messages()[0].content.contains("the question being worked on"));
     }
 }

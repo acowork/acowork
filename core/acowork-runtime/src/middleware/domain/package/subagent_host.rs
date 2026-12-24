@@ -1535,6 +1535,9 @@ impl SubagentHostManager {
             Arc::clone(&shares.provider),
             active_tools,
         );
+        // ADR-135 D24: the chat agent's sessions never summarize — at the
+        // compaction line the window moves forward instead.
+        core.chat_session = entry.agent_role == AgentRole::Chat;
         // Adopt the full parent provider plane (vault + list + fallback +
         // compat + health) — same Arcs the primary sessions use. Content
         // copies kept missing fields (empty model → 403; then vault → 401).

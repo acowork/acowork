@@ -71,6 +71,10 @@ pub(crate) struct SessionCore {
     /// Session ID of the owning session.
     pub(crate) session_id: Option<String>,
 
+    /// ADR-135 D24: this session belongs to the package's chat agent, so its
+    /// context never gets summarized — the window shifts forward instead.
+    pub(crate) chat_session: bool,
+
     /// Single chunk sender for control events (Stopped, Done, Error,
     /// SessionStateChanged, ToolApprovalNeeded, AskQuestion, IterationLimitPaused,
     /// NewDataAvailable, ContextUsage, CompactingStarted, CompactingEnded).
@@ -272,6 +276,9 @@ impl SessionCore {
     ) -> Self {
         Self {
             session_id: Some(session_id),
+            // ADR-135 D24: filled in by the session builder from the core it
+            // was cloned from (`AgentCore::chat_session`).
+            chat_session: false,
             chunk_tx,
             last_notify_ts: Arc::new(AtomicI64::new(0)),
             notify_interval_ms,

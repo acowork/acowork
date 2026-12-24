@@ -202,6 +202,12 @@ pub struct AgentCore {
     /// the global `UserProfile.language`. Decoupled from the desktop
     /// UI language (i18n stays bound to `UserProfile.language`).
     pub(crate) session_language_override: Option<String>,
+    /// ADR-135 D24: this core belongs to the package's **chat** agent, so its
+    /// sessions never summarize — at the compaction line the context window
+    /// moves forward instead (`HistoryManager::shift_window`). Set once by the
+    /// subagent host that owns the chat definition; every session created from
+    /// this template inherits it.
+    pub(crate) chat_session: bool,
     /// Per-agent skill registry (`skills/*/SKILL.md`), loaded once in
     /// Phase A and injected into AgentCore in Phase B. The authoritative
     /// source for resolving a per-turn chat `command` (skill name) into
@@ -512,6 +518,7 @@ impl AgentCore {
             approval_timeout_secs: None,
             system_prompt_override: None,
             session_language_override: None,
+            chat_session: false,
             skill_registry: Arc::new(std::sync::RwLock::new(Arc::new(crate::middleware::domain::skills::parser::SkillRegistry::new()))),
             // ADR-053: populated in Phase B of session_init from
             // prompts/summary.md (see `load_compaction_prompt`).
@@ -1698,6 +1705,7 @@ impl Clone for AgentCore {
             approval_timeout_secs: self.approval_timeout_secs,
             system_prompt_override: self.system_prompt_override.clone(),
             session_language_override: self.session_language_override.clone(),
+            chat_session: self.chat_session,
             skill_registry: Arc::clone(&self.skill_registry),
             // ADR-063 §3.7.5: these 9 fields share the inner `Arc` across
             // clones (reference +1), so a write through one clone is

@@ -61,6 +61,11 @@ impl Tool for ChatHistoryReadTool {
                         "type": "string",
                         "description": "Optional. A different Chat session id to read. Omit to read the chat this session is bound to."
                     },
+                    "source": {
+                        "type": "string",
+                        "enum": ["chat", "self"],
+                        "description": "Which log to read. `chat` (default) = the group/1:1 Chat log. `self` = this chat agent's OWN session transcript — the whole thing, including the rounds the context window has moved past (ADR-135 D24: the window shifts, nothing is summarized away)."
+                    },
                     "offset": {
                         "type": "integer",
                         "description": "How many newest messages to skip before the window (paging toward older). Default 0."
@@ -89,6 +94,74 @@ impl Tool for ChatHistoryReadTool {
         // Resolve the target Chat session: explicit parameter first, then
         // the session's persistent chat binding (from ToolContext). The agent
         // does not need to know internal ids — the runtime binding is enough.
+        let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let count = params
+            .get("count")
+            .and_then(|v| v.as_u64())
+            .map(|c| c as usize)
+            .unwrap_or(DEFAULT_COUNT)
+            .clamp(1, MAX_COUNT);
+
+        // ADR-135 D24: the chat agent reads back the rounds its window has
+        // moved past. Same transcript the desktop shows, read-only.
+        if params.get("source").and_then(|v| v.as_str()) == Some("self") {
+            let Some(instance_id) = self.config.chat_execute.as_ref().map(|l| l.instance_id.clone())
+            else {
+                return Ok(Self::fail(
+                    "source=self reads the chat agent's own session — only the chat agent has one",
+                ));
+            };
+            let Some(session_id) = ctx.session_id.clone().filter(|s| !s.is_empty()) else {
+                return Ok(Self::fail("source=self needs this session's id, and there is none"));
+            };
+            let url = crate::model::config::gateway_http_url(
+                Some(&self.config.gateway_host),
+                self.config.gateway_http_base.as_deref(),
+                &format!("/api/agents/{instance_id}/subagents/chat/sessions/{session_id}/messages"),
+            );
+            let mut req = self.client.get(&url).query(&[
+                ("offset", offset.to_string()),
+                ("limit", count.to_string()),
+                ("from_tail", "true".to_string()),
+            ]);
+            if !self.config.node_token.is_empty() {
+                req = req.header(
+                    acowork_core::auth::NODE_TOKEN_HEADER,
+                    &self.config.node_token,
+                );
+            }
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => return Ok(Self::fail(format!("own transcript request failed: {e}"))),
+            };
+            let status = resp.status();
+            let body: Value = match resp.json().await {
+                Ok(v) => v,
+                Err(e) => {
+                    return Ok(Self::fail(format!(
+                        "own transcript is not JSON (HTTP {status}): {e}"
+                    )))
+                }
+            };
+            if !status.is_success() {
+                let detail = body
+                    .get("error")
+                    .or_else(|| body.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Gateway rejected the read");
+                return Ok(Self::fail(format!(
+                    "own transcript not available (HTTP {status}): {detail}"
+                )));
+            }
+            return Ok(ToolResult {
+                content_parts: None,
+                ok: true,
+                content: body.to_string(),
+                error: None,
+                token_usage: None,
+            });
+        }
+
         let param_id = params
             .get("chat_session_id")
             .and_then(|v| v.as_str())
@@ -102,19 +175,12 @@ impl Tool for ChatHistoryReadTool {
                 ));
             }
         };
-        let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        let count = params
-            .get("count")
-            .and_then(|v| v.as_u64())
-            .map(|c| c as usize)
-            .unwrap_or(DEFAULT_COUNT)
-            .clamp(1, MAX_COUNT);
-
         let url = crate::model::config::gateway_http_url(
             Some(&self.config.gateway_host),
             self.config.gateway_http_base.as_deref(),
             "/api/intents/chat-history",
         );
+
         let mut req = self.client.get(&url).query(&[
             ("sender", self.config.instance_id.as_str()),
             ("session_id", session_id.as_str()),
@@ -148,5 +214,40 @@ impl Tool for ChatHistoryReadTool {
             error: None,
             token_usage: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(chat_execute: Option<super::super::intent_send::ChatExecuteLink>) -> ChatHistoryReadTool {
+        ChatHistoryReadTool::new(IntentSendConfig {
+            instance_id: "i1".into(),
+            gateway_host: "127.0.0.1".into(),
+            gateway_http_base: None,
+            node_token: String::new(),
+            subagents_catalog: None,
+            subagent_host: None,
+            chat_execute,
+        })
+    }
+
+    /// ADR-135 D24: only the chat agent has an own transcript to read back.
+    #[tokio::test]
+    async fn source_self_is_refused_on_a_host_without_a_chat_link() {
+        let ctx = ToolContext {
+            session_id: Some("s1".into()),
+            ..Default::default()
+        };
+        let out = tool(None)
+            .execute_with_context(serde_json::json!({ "source": "self" }), &ctx)
+            .await
+            .expect("tool returns rather than errors");
+        assert!(!out.ok);
+        assert!(
+            out.error.unwrap_or_default().contains("only the chat agent"),
+            "the refusal must say why"
+        );
     }
 }

@@ -150,6 +150,25 @@
 | 动作换成移窗 | chat session 达阈值只**前移窗口**（保留最新 10%），**不摘要、不改写**；落盘行不减少 |
 | 读回 | `chat_history_read(source=self)` |
 
+**C4 第一片（2026-12-24 已落地）**：窗口前移。`HistoryManager::shift_window(keep)`
+（`history.rs`）从最旧的一轮开始丢，切点只落在**轮边界**（`is_round_start`：一条非 tool 结果的
+user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_tokens`；**当前这一轮永远保留**，即使
+它自己就超过保留目标（否则模型会看不见刚被问的活）。落盘一行不动 —— 只动内存窗口，所以
+`chat_history_read(source=self)` 仍能读回被移出的行。触发点在
+`compact_history_if_needed`（`loop_context.rs`）：`session_core.chat_session` 为真时走移窗并
+`return Ok(())`，**不进 5 级压缩、不发 `CompactingStarted`**（没有 LLM 调用）。
+谁是 chat session：`AgentCore::chat_session`（`agent_core.rs`，`ensure_host` 按
+`entry.agent_role == AgentRole::Chat` 打标）→ 模板克隆进每个子会话的 `SessionCore`（`session_task.rs`）。
+测试 `shift_window_tests`（2 例：切点 + 保住当前轮）。
+**仍待做**：无（`source=self` 已落地，见下）。
+
+**C4 第二片（2026-12-24 已落地）**：`chat_history_read(source="self")`
+（`tools/builtin/chat_history_read.rs`）读 chat agent **自己的**会话转录 —— 复用现成只读接口
+`GET /api/agents/{id}/subagents/chat/sessions/{sid}/messages`（Gateway 路由已在，零新 API），
+`{id}` 取 `IntentSendConfig.chat_execute.instance_id`（父/bot 实例），`{sid}` 取 `ctx.session_id`。
+没有 chat link 的宿主（worker / 主 agent）直接拒；窗口移出的行因此可读回（D24 / 验收 #22）。
+测试 `source_self_is_refused_on_a_host_without_a_chat_link`。
+
 **C5 删除**
 
 `core/acowork-runtime/src/middleware/domain/agent/chat_router/` 整目录退役（**7718 行**：`context.rs` 1414 / `decision.rs` 261 / `mod.rs` 628 / `prompt.rs` 668 / `runner.rs` 3903 / `tool.rs` 844）；`is_chat_turn`（`runner.rs:225`）、`router_tools`（`tool.rs:295`）、`ChatSessionManager` slot 随之消失。prompt 文本进包定义。

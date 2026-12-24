@@ -644,7 +644,7 @@ impl SessionTask {
     ) -> (Self, mpsc::Sender<InboundMessage>) {
         // Create per-session SessionCore from the shared AgentCore template.
         let notify_interval_ms = core.config.data_flow.notify_interval_ms;
-        let session_core = SessionCore::new(
+        let mut session_core = SessionCore::new(
             session_id.clone(),
             chunk_tx.clone(),
             committed_lines,
@@ -653,6 +653,9 @@ impl SessionTask {
             streaming_lines,
             Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         );
+        // ADR-135 D24: the chat agent's sessions move the window instead of
+        // summarizing; the flag rides the core template it was built from.
+        session_core.chat_session = core.chat_session;
 
         // Build per-session AgentCore clone from the shared template.
         let mut core_mut = (*core).clone();
