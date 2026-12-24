@@ -235,3 +235,10 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
 投进 chat 宿主 + 把最终答复写回群日志一行」必须新增一条写回通路（`deliver_intent_turn` 的
 `SessionMessage::Intent` 走的是主管理器，宿主管理器里的会话没有这条出口）。
 在此之前的候选小步：chat 工具面预算（`≤ 2` 迭代）、只读 MCP 白名单、`chat_history_read` 的 `source=self` 作用域。
+
+**关键发现（2026-12-24 读码）**：写回通路其实已经有了 —— `POST /api/intents/chat-append`（`kind = agent_message`，幂等键 `meta.message_id`，`meta.in_reply_to` 关闭等待），runtime 侧已有封装 `intent_turn::append_chat_row`（[intent_turn.rs:850](../../../core/acowork-runtime/src/middleware/domain/agent/intent_turn.rs)），Gateway 侧 `chat_append`（[chat.rs:200](../../../core/acowork-gateway/src/adapter/http/intent/chat.rs)）只要求写者是会话参与者 + `meta.message_id` 非空。**不需要新接口。**
+需要新代码的只有「这行由谁在什么时候写」：chat 宿主的 turn 现在只有一个空的 `TurnSurface`（不写自己的群行、不发卡片），所以答复行由 dispatch 层显式写。
+
+**C3 第一片（2026-12-24 已落地）**：`SubagentHostManager::start_chat_turn(conversation_id, content)` —— `start_dispatch` 的尾段抽成私有 `begin_child_turn(name, TurnBody::{Intent,Chat}, conversation_id, parent_session_id)`，dispatch 与人的 chat turn 共用同一段路由/投递/等待；Chat body 走 `SessionMessage::ChatMessage` + `route_intent_session`（键 = `conv:chat:{private|group}:{peer}`，D22 find-or-create）。测试 `d22_chat_turn_keeps_one_session_per_counterparty`。
+
+**C3 第二片（未做）**：把 `SharedSubagentHostSlot`（[server.rs:437](../../../core/acowork-runtime/src/adapter/http/server.rs)，`startup/agent_init.rs:340` 已持有）穿到 dispatch 路径 —— `InboundDispatchService::dispatch` / `dispatch_inbound` / `route_intent_inbound` 三个签名 + `startup/gateway_loop.rs:526` 的调用点；然后在 `route_intent_inbound` 的 chat-turn 分支：开关打开 → `start_chat_turn` → spawn 等待 → `append_chat_row(kind = agent_message, meta = {message_id, in_reply_to: env.chat_row_id})`；模型答复为空且本轮发生过派发 → 程序化回执行（§9.10 R2 第 3、4 条，**不含 id**）。
