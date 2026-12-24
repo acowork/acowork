@@ -112,7 +112,7 @@
 - 禁止面：`subagent_host.rs` `is_chat_forbidden_builtin_tool`（bash / powershell / shell / file_write / file_edit / self_evolve）+ `is_role_forbidden_tool(role, name)` 在 `ensure_host` / `ensure_setup_workspace` 两处装配点按 role 选择；**`intent_send` 在 C2 的白名单落地前对 chat 也仍然关闭**（否则违反 R3/R4）。
 - D29：`is_reclaimable` 对 Chat 早退、`live_worker_host_count()`、`make_room_for_new_host` 只数 worker。
 - 开关：`agent_config.json` → `chat_agent.enabled`（`runtime.rs` `ChatAgentConfig` + `AgentConfig::chat_agent_enabled()`，**默认 false**；暂无 PUT 配置线字段）。
-- D18 平台默认定义：`seed_default_chat_agent(package_dir, work_dir)`（`subagents.rs`），只在开关打开且包与实例都没有 chat 定义时，把 `{work_dir}/subagents/chat/` 写出来（`manifest.toml` + `prompts/chat.md` = 内嵌的 `default_chat_agent.md`，按 §9.3 + D19 + D30 写）；调用点在 `startup/agent_init.rs` 的 `prepare_subagents_for_boot` 之前。**未做**：预算（`≤ 2` 迭代）、MCP 白名单（只读 MCP 由包声明）。
+- D18 平台默认定义：`seed_default_chat_agent(package_dir, work_dir)`（`subagents.rs`），只在开关打开且包与实例都没有 chat 定义时，把 `{work_dir}/subagents/chat/` 写出来（`manifest.toml` + `prompts/chat.md` = 内嵌的 `default_chat_agent.md`，按 §9.3 + D19 + D30 写）；调用点在 `startup/agent_init.rs` 的 `prepare_subagents_for_boot` 之前。**未做**：MCP 白名单（只读 MCP 由包声明）。~~预算（`≤ 2` 迭代）~~ —— 2026-12-25 决定**不设**：chat 的约束来自工具面（禁止面 + 固定面）与 prompt，不是迭代次数（见 ADR-135 D19 修订）。
 
 **C2 通信与同步性（D20 / D21 / D27）**
 
