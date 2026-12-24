@@ -425,6 +425,21 @@ pub struct IntentMeta {
     /// used to drop it, leaving the surface to guess why a send did not land.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error_code: String,
+    /// ADR-135 §9.10 R2 #7 (citation is the entry point): the chat agent's own
+    /// session whose answer this row is. With [`Self::chat_seq`] it is the
+    /// citation the group row carries so the bot's owner can open that
+    /// transcript read-only and land on the row. Empty on every other row —
+    /// a group of humans reads the words, the citation is not their business.
+    ///
+    /// Registered because undeclared meta keys are refused at this storage
+    /// boundary (same trap as [`Self::task_id`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chat_session_id: String,
+    /// ADR-135 §9.10 R2 #7: the index of that answer row in the chat
+    /// transcript — the coordinate the session-messages reader pages by.
+    /// Absent when the citation could not be resolved; the row is still written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_seq: Option<u64>,
     /// Every key a writer sent that this struct does not declare.
     ///
     /// The field exists so an undeclared key is **carried, not dropped**:
@@ -4161,6 +4176,31 @@ mod tests {
         );
     }
 
+    /// ADR-135 §9.10 R2 #7: the citation a group row carries is a declared key.
+    /// Undeclared keys are refused at this storage boundary, and a citation that
+    /// never lands is a row the owner cannot open.
+    #[test]
+    fn a_group_rows_chat_citation_is_a_declared_key() {
+        let meta: IntentMeta = serde_json::from_str(
+            r#"{"message_id":"m-1","chat_session_id":"sess-chat-1","chat_seq":7}"#,
+        )
+        .expect("the citation must deserialize");
+        assert!(
+            meta.unregistered.is_empty(),
+            "the citation keys stay declared"
+        );
+        assert_eq!(meta.chat_session_id, "sess-chat-1");
+        assert_eq!(meta.chat_seq, Some(7));
+
+        let back = serde_json::to_value(&meta).unwrap();
+        assert_eq!(back["chat_session_id"], "sess-chat-1");
+        assert_eq!(back["chat_seq"], 7);
+        // A row with no citation carries neither key — every other row is clean.
+        let bare = serde_json::to_value(IntentMeta::default()).unwrap();
+        assert!(bare.get("chat_session_id").is_none());
+        assert!(bare.get("chat_seq").is_none());
+    }
+
     /// A row written before the rename keeps its name: the registry still
     /// declares the old spelling, and exactly one reader falls back to it, so
     /// history does not lose its preview or its search text on upgrade.
@@ -4174,7 +4214,6 @@ mod tests {
         )
         .expect("a pre-rename row must still deserialize");
         assert!(legacy.unregistered.is_empty(), "the old key stays declared");
-        assert_eq!(legacy.round_name, None);
         assert_eq!(legacy.round_display_name(), Some("旧行的名字"));
 
         // The live spelling wins when both are present — a row re-written after

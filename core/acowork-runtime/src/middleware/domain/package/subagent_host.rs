@@ -639,6 +639,19 @@ impl SubagentHostManager {
         }
     }
 
+    /// ADR-135 §9.10 R2 #7: the index of the chat session's newest row, straight
+    /// off its transcript. This is what a group row cites as its origin.
+    async fn chat_session_last_seq(&self, session_id: &str) -> Option<u64> {
+        let path = self
+            .session_messages_path(CHAT_SUBAGENT_NAME, session_id)
+            .await?;
+        let page = crate::middleware::domain::conversation::read::read_messages_paginated(
+            &path, 0, 1, true,
+        )
+        .ok()?;
+        page.total.checked_sub(1)
+    }
+
     /// Whether `<name>` is in the dual-source registry (ADR-135 D15 Setup guard).
     pub fn catalog_has(&self, name: &str) -> bool {
         self.registry.contains_key(name)
@@ -1130,6 +1143,7 @@ impl SubagentHostManager {
         body: &str,
         message_id: &str,
         in_reply_to: &str,
+        chat_host_session: &str,
     ) -> Result<(), String> {
         let shares = self
             .shares
@@ -1139,6 +1153,16 @@ impl SubagentHostManager {
         let mut meta = serde_json::json!({ "message_id": message_id });
         if !in_reply_to.is_empty() {
             meta["in_reply_to"] = serde_json::json!(in_reply_to);
+        }
+        // ADR-135 §9.10 R2 #7: the row cites the chat session row it came from,
+        // so the owner can open that transcript read-only and land on it. A row
+        // whose citation cannot be resolved is still written — the group reads
+        // the words, the citation is the owner's shortcut.
+        if !chat_host_session.is_empty()
+            && let Some(seq) = self.chat_session_last_seq(chat_host_session).await
+        {
+            meta["chat_session_id"] = serde_json::json!(chat_host_session);
+            meta["chat_seq"] = serde_json::json!(seq);
         }
         crate::middleware::domain::agent::intent_turn::append_chat_row(
             &shares.parent_instance_id,
@@ -1224,6 +1248,7 @@ impl SubagentHostManager {
             &reply,
             &message_id,
             &coords.chat_row_id,
+            chat_host_session_id,
         )
         .await
     }
@@ -2326,6 +2351,67 @@ mod tests {
         assert!(is_role_forbidden_tool(AgentRole::Worker, "intent_send"));
         assert!(!is_role_forbidden_tool(AgentRole::Chat, "chat_history_read"));
         assert!(!is_role_forbidden_tool(AgentRole::Worker, "chat_history_read"));
+    }
+
+    #[tokio::test]
+    async fn r2_a_group_row_cites_the_newest_row_of_the_chat_session() {
+        // ADR-135 §9.10 R2 #7: a group row cites `(chat_session_id, seq)` — the
+        // seq being the newest row of the chat host session it was written from.
+        let dir = tempdir().unwrap();
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            dir.path(),
+            None,
+            &SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let mut mgr = SubagentHostManager::from_prepared(
+            &prepared,
+            SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("ok")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+        let file = work
+            .path()
+            .join("subagents")
+            .join(CHAT_SUBAGENT_NAME)
+            .join("workspace")
+            .join("conversations")
+            .join("sess-1.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            concat!(
+                r#"{"id":"r0","ts":"2026-01-01T12:00:00.000Z","role":"user","content":"do it"}"#,
+                "\n",
+                r#"{"id":"r1","ts":"2026-01-01T12:00:01.000Z","role":"assistant","content":"on it"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(mgr.chat_session_last_seq("sess-1").await, Some(1));
+        // A session with no transcript cannot be cited — the row is still
+        // written, it just carries no citation.
+        assert_eq!(mgr.chat_session_last_seq("nope").await, None);
     }
 
     fn write_child_pkg(root: &Path, name: &str) {

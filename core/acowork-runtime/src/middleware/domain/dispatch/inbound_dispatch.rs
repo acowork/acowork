@@ -1002,6 +1002,7 @@ fn spawn_chat_agent_turn(
                 &reply,
                 &env.message_id,
                 &env.chat_row_id,
+                &chat_session_id,
             )
             .await
         {
