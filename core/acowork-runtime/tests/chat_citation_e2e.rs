@@ -16,10 +16,10 @@
 //! A stub HTTP server stands in for the Gateway (the Runtime only ever talks to
 //! the Gateway, `gateway_http_base` is its address).
 //!
-//! ponytail: the delegation half (chat → execute → result row) is not exercised
-//! here — it needs a parent `SessionManager` and a scripted multi-turn provider.
-//! Both write paths go through the same `append_chat_answer`, so the citation
-//! contract is the same; upgrade by scripting `MockProvider` with a tool call.
+//! The delegation half (chat → execute → result row) cannot live here — it
+//! needs a real parent `SessionManager`, and `AgentCore::new` is `pub(crate)`.
+//! It is covered in-crate by
+//! `middleware::domain::package::subagent_host::tests::r2_a_delegated_chat_turn_writes_a_receipt_and_a_result_row`.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

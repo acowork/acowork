@@ -2420,6 +2420,300 @@ mod tests {
         assert_eq!(mgr.chat_session_last_seq("nope").await, None);
     }
 
+    /// A provider that answers by what it is **asked**, not by call order.
+    ///
+    /// The chat host and the execute agent share one `Provider` (provider-plane
+    /// share), so a positional script would be a race between two loops that
+    /// run at the same time: the delegation runs the execute turn while the
+    /// chat loop is still finishing its own.
+    struct TurnScript;
+
+    fn turn_script_answer(
+        request: &acowork_core::providers::traits::ChatRequest,
+    ) -> acowork_core::providers::traits::ChatResponse {
+        use acowork_core::providers::traits::{ChatResponse, FunctionCall, ToolCall, UsageInfo};
+        let text = |s: &str| ChatResponse {
+            content: s.to_string(),
+            usage: Some(UsageInfo {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let says = |needle: &str| request.messages.iter().any(|m| m.content.contains(needle));
+        if request.messages.len() == 1 && says("Generate a session title") {
+            return text("写 notes.txt");
+        }
+        // The delegated execute turn sees the rendered intent envelope.
+        if says("write-file") {
+            return text("notes.txt 已经写好");
+        }
+        // The chat session's second turn is the execution result coming back.
+        if says("[execution side finished this work]") {
+            return text("写好了，notes.txt 已经落盘");
+        }
+        // A tool result is already in the chat history → the receipt answer.
+        if request
+            .messages
+            .iter()
+            .any(|m| m.role == acowork_core::providers::traits::MessageRole::Tool)
+        {
+            return text("已经交给执行面了，写完我回来告诉你");
+        }
+        ChatResponse {
+            content: String::new(),
+            tool_calls: Some(vec![ToolCall {
+                id: "call_mock_1".into(),
+                call_type: "function".into(),
+                function: FunctionCall {
+                    name: "intent_send".into(),
+                    arguments: r#"{"target":"execute","action":"write-file","params":{"path":"notes.txt"}}"#
+                        .into(),
+                },
+            }]),
+            usage: Some(UsageInfo {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl acowork_core::providers::traits::Provider for TurnScript {
+        fn name(&self) -> &str {
+            "turn-script"
+        }
+
+        async fn chat(
+            &self,
+            request: acowork_core::providers::traits::ChatRequest,
+        ) -> acowork_core::error::Result<acowork_core::providers::traits::ChatResponse> {
+            Ok(turn_script_answer(&request))
+        }
+
+        async fn chat_stream(
+            &self,
+            request: acowork_core::providers::traits::ChatRequest,
+        ) -> acowork_core::error::Result<
+            Box<
+                dyn futures_core::Stream<
+                        Item = acowork_core::providers::traits::StreamEvent,
+                    > + Send,
+            >,
+        > {
+            use acowork_core::providers::traits::StreamEvent;
+            let resp = turn_script_answer(&request);
+            let mut events = Vec::with_capacity(2);
+            if !resp.content.is_empty() {
+                events.push(StreamEvent::Content(resp.content.clone()));
+            }
+            events.push(StreamEvent::Finished(resp));
+            Ok(Box::new(futures_util::stream::iter(events)))
+        }
+
+        async fn chat_token_count(
+            &self,
+            messages: &[acowork_core::providers::traits::ChatMessage],
+        ) -> acowork_core::error::Result<u64> {
+            Ok(messages.iter().map(|m| m.content.len() as u64 / 4).sum())
+        }
+    }
+
+    /// ADR-135 §9.10 R2 #1/#3/#5/#7: a chat turn that delegates leaves the group
+    /// **two** rows and nothing else — the receipt (the chat turn's own answer)
+    /// and the result row (what the chat session says once the execute turn
+    /// came back) — and both cite a row of the chat transcript that exists.
+    ///
+    /// Real `SubagentHostManager`, real chat host session, real parent
+    /// `SessionManager` (the delegation is in-process), scripted
+    /// `MockProvider`, and a stub HTTP server where the Gateway would be — the
+    /// Runtime's only peer on that path.
+    #[tokio::test]
+    async fn r2_a_delegated_chat_turn_writes_a_receipt_and_a_result_row() {
+        use crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords;
+
+        const INSTANCE: &str = "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d";
+        const GROUP: &str = "group-chat-7";
+
+        // The Gateway, as far as this path is concerned: a sink for chat-append.
+        let seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let app = axum::Router::new().route(
+            "/api/intents/chat-append",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(body);
+                    axum::Json(serde_json::json!({ "ok": true }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let pkg = tempdir().unwrap();
+        write_child_pkg(pkg.path(), CHAT_SUBAGENT_NAME);
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            pkg.path(),
+            None,
+            &cfg,
+        );
+        let work = tempdir().unwrap();
+
+        // The execute agent's own SessionManager — where the delegation lands.
+        let parent_core = Arc::new(AgentCore::new(
+            RuntimeConfig {
+                agent_instance_id: INSTANCE.into(),
+                work_dir: work.path().to_string_lossy().into(),
+                gateway_http_base: Some(gateway_base.clone()),
+                ..RuntimeConfig::default()
+            },
+            acowork_core::AgentManifest::from_toml(
+                r#"
+                agent_id = "com.test.parent"
+                version = "1.0.0"
+                name = "Parent"
+                description = "p"
+                author = "test"
+                runtime_version = "0.1.0"
+                [llm]
+                provider = "mock"
+                model = "test-model"
+                "#,
+            )
+            .unwrap(),
+            Arc::new(TurnScript),
+            vec![],
+        ));
+        let mut parent_sm = SessionManager::new(parent_core, SessionManagerConfig::default());
+        parent_sm.set_resolver(Arc::new(std::sync::RwLock::new(WorkspaceResolver::new(
+            work.path().to_string_lossy().as_ref(),
+        ))));
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(Some(Arc::new(Mutex::new(parent_sm)))));
+
+        let mgr = Arc::new(Mutex::new(SubagentHostManager::from_prepared(&prepared, cfg)));
+        mgr.lock().await.set_self_weak(Arc::downgrade(&mgr));
+        mgr.lock().await.install_parent_shares(ParentShares {
+            provider: Arc::new(TurnScript),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: INSTANCE.into(),
+                work_dir: work.path().to_string_lossy().into(),
+                gateway_http_base: Some(gateway_base.clone()),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: INSTANCE.into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+
+        let coords = ChatExecuteCoords {
+            chat_session_id: GROUP.into(),
+            to: "human-1".into(),
+            chat_row_id: "row-1".into(),
+            execute_session_id: String::new(),
+        };
+        let mut turn = mgr
+            .lock()
+            .await
+            .start_chat_turn("chat:group:g7".into(), "帮我写好 notes.txt".into(), coords)
+            .await
+            .expect("chat turn starts");
+        let chat_session_id = turn.session_id.clone();
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        let reply = match &wait {
+            SubagentTurnResult::Replied { content } => content.clone(),
+            other => panic!("chat turn did not reply: {other:?}"),
+        };
+        mgr.lock()
+            .await
+            .finish_dispatch(turn, wait)
+            .await
+            .expect("chat turn finishes");
+        let delegated = mgr.lock().await.chat_delegated(&chat_session_id).await;
+        assert!(delegated, "the chat turn really called intent_send");
+        let receipt = crate::middleware::domain::package::subagents::chat_turn_row_text(
+            &reply, delegated,
+        )
+        .expect("a delegating chat turn owes the group a row");
+        mgr.lock()
+            .await
+            .append_chat_answer(GROUP, "human-1", &receipt, "msg-1", "row-1", &chat_session_id)
+            .await
+            .expect("receipt row reaches the gateway");
+
+        // The result row is written by the relay the delegation spawned.
+        let mut rows = Vec::new();
+        for _ in 0..400 {
+            rows = seen.lock().unwrap().clone();
+            if rows.len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            rows.len(),
+            2,
+            "receipt + result, nothing in between: {rows:#?}"
+        );
+        assert_eq!(rows[0]["body"], receipt.as_str(), "first row is the receipt");
+        assert_eq!(
+            rows[1]["body"], "写好了，notes.txt 已经落盘",
+            "second row is the chat session's answer to the execution result"
+        );
+        for row in &rows {
+            assert_eq!(row["chat_session_id"], GROUP);
+            assert_eq!(row["to"], "human-1");
+            assert_eq!(
+                row["meta"]["chat_session_id"], chat_session_id.as_str(),
+                "the row names the chat session it came from: {row}"
+            );
+            assert_eq!(row["meta"]["in_reply_to"], "row-1");
+        }
+        let (first_seq, second_seq) = (
+            rows[0]["meta"]["chat_seq"].as_u64().expect("receipt cit"),
+            rows[1]["meta"]["chat_seq"].as_u64().expect("result cit"),
+        );
+        assert!(
+            second_seq > first_seq,
+            "the result row cites a later transcript row ({first_seq} -> {second_seq})"
+        );
+
+        // Both citations land on the row the chat agent actually spoke.
+        let path = mgr
+            .lock()
+            .await
+            .session_messages_path(CHAT_SUBAGENT_NAME, &chat_session_id)
+            .await
+            .expect("chat session transcript on disk");
+        let page = read_messages_paginated(&path, 0, 500, false).expect("transcript reads");
+        for (seq, needle) in [(first_seq, "已经交给执行面了"), (second_seq, "已经落盘")] {
+            let cited = &page.messages[seq as usize];
+            assert_eq!(cited.role, "assistant", "cited row {seq} is a chat answer");
+            assert!(
+                cited.content.contains(needle),
+                "cited row {seq} is the answer it wrote, got: {}",
+                cited.content
+            );
+        }
+    }
+
     fn write_child_pkg(root: &Path, name: &str) {
         let dir = root.join("subagents").join(name);
         std::fs::create_dir_all(dir.join("prompts")).unwrap();
