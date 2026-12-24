@@ -80,6 +80,8 @@
 **验收**：ADR-135 §9.8 **#24**（chat 面一次派发 → 一个气泡；execute 面点开是同一个 `ChildSessionView`）。
 **回滚**：`chat_agent.enabled = false` → 回到今天的块 + chat_router。
 
+**P4b 第一片（已落地）**：`ChildSessionView` 增加 `agentSession` 目标（`ChildSessionView.tsx`）—— 引用即入口的**第二跳**读 bot 自己的 execute 会话（`fetchAgentSessionMessages`，`GET /api/agents/{id}/sessions/{sid}/messages`，只读），与第一跳的 `target {name, sessionId}`（chat 子会话）并列；显式 target 模式下不再画「返回主会话」（导航归调用方）。仍待做：两个面板的「run 块 → `DelegationBubble`」替换、卡片上移为父面条目、`ChatExecutionBlock` 退役。
+
 ### P4c —— chat session 归位（开关 `chat_agent.enabled` 后面）
 
 **C0 入口（2026-12-24 读码核对；C5 的删除要沿着这几条拆）**
