@@ -121,6 +121,10 @@
 | 反向禁止（R3） | execute 侧不装配向 chat 的 intent 通路（装配级，不是检查级） |
 | 退役 | `exec_session_create` / `exec_session_route_confirm` / `exec_session_read_round`；寻址阶梯 1–2；`TARGET_SESSION_PARAM` 的会话寻址分支 |
 
+**C2 第一片（已落地）**：chat → execute 的进程内派发。`IntentSendConfig.chat_execute: Option<ChatExecuteLink>`（`intent_send.rs`）只有 chat 宿主拿得到，**持有它就是 R4 白名单**：`target = "execute"` 无 link 直接拒绝；`is_role_forbidden_tool` 对 chat 放行 `intent_send`（worker 照旧没有）。链路：坐标 `ChatExecuteCoords { chat_session_id, to, execute_session_id }` 由 `SubagentHostManager::start_chat_turn` 写进 `chat_coords` 表（与工具共享，不占 manager 锁）→ `SessionManager::chat_dispatch`（首次 `Target::New`，记住 `execute_session_id` 后续 `Target::Existing`）→ `send_routed_intent(SessionMessage::Intent, NextTurn)`，`TurnSurface` 带群日志坐标 → 返回 `{delivery: "in-process/async", session_id, round_id}`。
+
+**已知打折（`ponytail:`）**：execute 轮的答复由它自己的 `TurnSurface` 写进群日志，**没有再回流到 chat 宿主会话**（没有 watcher、没有第二个会话 turn）。结果是群里看到执行面直接答复，chat 会话不知道自己派过活 —— §9.10 R2 第 3、4 条的程序化回执行（要回执）因此也还没做。升级路径：`wait_for_turn_complete` + `AssistantProgressProbe` 的 watcher 把最后一条 assistant 投成 `SessionMessage::ChatMessage` 进 chat 宿主会话。`mint_round_id(message_id)` 已经算好 `round_id` 返回给模型。
+
 **C3 会话存储与作用域（D22 / D23）**
 
 | 项 | 落点 |
