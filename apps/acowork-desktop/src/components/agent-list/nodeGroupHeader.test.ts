@@ -24,6 +24,7 @@ import {
   SIDEBAR_GROUP_BANNER_CN,
   SIDEBAR_GROUP_HEADER_BTN_CN,
 } from "../common/sidebarGroupBanner";
+import { TREE_LABEL_CN } from "../../lib/ui-styles";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(resolve(__dirname, "AgentList.tsx"), "utf8");
@@ -66,11 +67,16 @@ describe("NodeGroupHeader", () => {
     expect(header).toContain("<PlatformIcon className=");
     // Anchor on the rendered name span: `{nodeName}` alone also matches the
     // aria-label on the toggle button, which sits earlier and would flip
-    // every ordering assertion below.
+    // every ordering assertion below. The span carries `TREE_LABEL_CN`
+    // (the shared tree-label class) — assert on that token, not on a
+    // spelled-out class list, so the anchor survives the label class being
+    // centralised.
     const icon = header.indexOf("<PlatformIcon");
-    const name = header.indexOf("min-w-0 truncate");
+    const name = header.indexOf("TREE_LABEL_CN");
     expect(name).toBeGreaterThan(-1);
     expect(icon).toBeLessThan(name);
+    // The token is what actually keeps the name on one ellipsised line.
+    expect(TREE_LABEL_CN).toContain("truncate");
     // The status dot is a trailing badge — after the name, so the row leads
     // with the glyph + identifier and status does not compete for the lead
     // position with the monitor icon.
@@ -88,7 +94,7 @@ describe("NodeGroupHeader", () => {
     expect(src).toContain("compact={isCollapsed}");
     expect(header).toContain("SIDEBAR_GROUP_HEADER_ICON_CN");
     expect(header).toContain("{!compact && (");
-    expect(header).toContain("min-w-0 truncate");
+    expect(header).toContain("TREE_LABEL_CN");
     // The gear survives the rail: it is the band's only action there.
     expect(header).toContain('data-testid="node-permissions-btn"');
   });

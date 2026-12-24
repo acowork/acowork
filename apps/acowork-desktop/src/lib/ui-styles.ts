@@ -457,6 +457,22 @@ export const sidebarRowTitleCn =
   "truncate font-medium text-[length:var(--ui-text-item)]";
 
 /**
+ * A tree label that is truncated to one line — the L1 section headers and the
+ * L2 group banners (node / groups / Users).
+ *
+ * `leading-none` here used to be the whole story, and it cut the descenders
+ * off: `truncate` is `overflow:hidden`, and with `line-height:1` the line box
+ * is exactly one font-size tall while the glyphs' ascent+descent need ~1.25em
+ * — so `g` / `j` / `p` / `y` spilled below the box and the overflow was
+ * clipped. The visible symptom was "the letters look chopped at the bottom".
+ *
+ * `leading-normal` (1.5) puts the line box back around the glyphs. The row
+ * centres the label with flex, so a taller line box stays optically centred
+ * and the icons beside it do not move.
+ */
+export const TREE_LABEL_CN = "min-w-0 truncate leading-normal";
+
+/**
  * Line 2 — the row's meta (latest session, description, chat tail…), 11px.
  * Same reasoning as `sidebarRowTitleCn`, and the reason `--ui-text-meta`
  * exists: `text-10` inside a 12px pane yields 8.6px, not 10px.

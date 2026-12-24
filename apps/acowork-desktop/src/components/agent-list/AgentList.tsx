@@ -25,6 +25,7 @@ import {
   AVATAR_CSS,
   getAvatarPx,
   SIDEBAR_ROW_META_MIN_HEIGHT,
+  TREE_LABEL_CN,
   listRowHover,
   sidebarRowCn,
   sidebarRowSelectedCn,
@@ -1196,7 +1197,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             <span className={SIDEBAR_GROUP_HEADER_ICON_CN}>
               <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
             </span>
-            <span className="min-w-0 truncate leading-none">{t(`agentList.${bucket}GroupsBanner`)}</span>
+            <span className={TREE_LABEL_CN}>{t(`agentList.${bucket}GroupsBanner`)}</span>
             <ChevronRight
               className={cn(
                 "h-3 w-3 shrink-0 text-text-tertiary transition-transform duration-150",
@@ -2227,7 +2228,7 @@ function TreeSectionHeader({
       <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center text-text-secondary">
         <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
       </span>
-      <span className="min-w-0 truncate leading-none">{label}</span>
+      <span className={TREE_LABEL_CN}>{label}</span>
       {!leaf && (
         <ChevronRight
           className={cn(
@@ -2338,7 +2339,7 @@ function NodeGroupHeader({
             <PlatformIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
           </span>
         )}
-        {!compact && <span className="min-w-0 truncate leading-none">{nodeName}</span>}
+        {!compact && <span className={TREE_LABEL_CN}>{nodeName}</span>}
         <ChevronRight
           className={cn(
             "h-3 w-3 shrink-0 text-text-tertiary transition-transform duration-150",
