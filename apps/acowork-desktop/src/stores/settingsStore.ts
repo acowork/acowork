@@ -365,6 +365,13 @@ interface SettingsStore {
   /** User picked a server address (login / setup / splash / settings).
    *  Clears the session and re-runs the whole connection pipeline. */
   switchGateway: (url: string) => Promise<void>;
+  /**
+   * ADR-134: ask the Gateway whether this connection reached it over the relay
+   * (`/api/status.remote_origin`) and re-derive `gatewayMode` from that fact
+   * instead of from the URL's shape. Best-effort: an unreachable Gateway (or
+   * one predating the field) leaves the URL-derived guess in place.
+   */
+  reconcileGatewayModeFromServer: () => Promise<void>;
   /** Adopt the base_url Rust resolved after spawning a local Gateway. */
   adoptBootUrl: (url: string) => void;
   /** LRU-push + remember as last good. Called on a CONNECTED transition. */
@@ -519,6 +526,26 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     },
 
     setGatewayUrl: (url) => commitGatewayUrl(url, true),
+
+    reconcileGatewayModeFromServer: async () => {
+      const url = get().gatewayUrl;
+      try {
+        // Bounded: `bootGateway` awaits this, so an unreachable address must
+        // fail fast instead of holding the splash for the OS connect timeout.
+        const resp = await fetch(`${url}/api/status`, {
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!resp.ok) return;
+        const body = (await resp.json()) as { remote_origin?: boolean };
+        if (typeof body.remote_origin !== "boolean") return;
+        const mode = deriveGatewayMode(url, body.remote_origin);
+        if (mode === get().gatewayMode) return;
+        set({ gatewayMode: mode });
+        await pushGatewayConfigToRust(mode, url);
+      } catch {
+        // Gateway not up yet / unreachable: the URL-derived mode stands.
+      }
+    },
 
     switchGateway: async (url) => {
       // Empty input is a user mistake, not a request to go back to the

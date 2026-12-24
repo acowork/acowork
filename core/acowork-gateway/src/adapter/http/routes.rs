@@ -691,6 +691,20 @@ pub struct SystemStatusResponse {
     /// streamed to the client. A remote Desktop therefore still gets the
     /// verdict that applies to its own install.
     pub platform_token: String,
+    /// Whether THIS request arrived through the relay — i.e. on the
+    /// remote-origin listener rather than on the LAN/loopback HTTP listener.
+    ///
+    /// It is a property of the connection the Gateway observed, so a client can
+    /// learn "am I reaching this Gateway over the relay?" without guessing from
+    /// the shape of the URL it typed: an `http://192.168.1.5:19876` LAN address
+    /// and an `https://<gw-id>.relay.<domain>` device domain are the same
+    /// Gateway, and only the Gateway knows which side it was reached from.
+    ///
+    /// The Desktop uses it for the Node's data plane: a Node on a machine that
+    /// reached the Gateway over the relay has to ride the `/node-tunnel` WSS
+    /// reverse tunnel (the relay publishes 443 only); a Node on a machine that
+    /// reached it directly dials MQTT + HTTP as before (ADR-134).
+    pub remote_origin: bool,
 }
 
 /// ADR-101: memory service readiness projection.
@@ -709,7 +723,12 @@ pub struct MemoryServiceStatus {
 }
 
 /// `GET /api/status` — system status
-pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatusResponse> {
+pub async fn system_status(
+    State(state): State<AppState>,
+    // Present only when the request came through the remote-origin (relay)
+    // listener — `remote_origin_guard` inserts it there.
+    origin: Option<axum::Extension<crate::relay::remote_listener::RemoteOrigin>>,
+) -> Json<SystemStatusResponse> {
     let gw = state.gateway_state.read().await;
 
     // ADR-033: Prefer AgentPresence (MQTT LWT-based) for agent online count.
@@ -784,6 +803,7 @@ pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatusRe
             mcp_url: gw.memory_mcp_url.clone(),
         },
         platform_token: acowork_core::app::current_platform_token(),
+        remote_origin: origin.is_some(),
     })
 }
 
@@ -1328,7 +1348,7 @@ mod tests {
     #[tokio::test]
     async fn test_system_status() {
         let state = test_app_state();
-        let resp = system_status(State(state)).await;
+        let resp = system_status(State(state), None).await;
         assert_eq!(resp.agents_installed, 0);
         assert_eq!(resp.agents_running, 0);
         // MQTT auth off by default → no credentials are exposed.
@@ -1380,7 +1400,7 @@ mod tests {
             });
         }
         let state = AppState::new(gw_state, Arc::new(HttpAuth::new(true)));
-        let resp = system_status(State(state)).await;
+        let resp = system_status(State(state), None).await;
         assert_eq!(resp.mqtt_username.as_deref(), Some("desktop"));
         let password = resp
             .mqtt_password
@@ -1401,7 +1421,7 @@ mod tests {
             });
         }
         let state = AppState::new(gw_state, Arc::new(HttpAuth::new(false)));
-        let resp = system_status(State(state)).await;
+        let resp = system_status(State(state), None).await;
         assert_eq!(resp.mqtt_username.as_deref(), Some("desktop"));
         assert_eq!(resp.mqtt_password, None);
         let _ = std::fs::remove_dir_all(&dir);

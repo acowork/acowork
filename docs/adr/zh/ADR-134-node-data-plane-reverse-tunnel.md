@@ -56,6 +56,8 @@ flowchart LR
 **不得**用「`http_endpoint` 是 loopback」判 local：`advertise_host` 默认 `127.0.0.1`（`acowork-node` `model/config.rs`），外网 node 未改配置时会被误判为 local，Gateway 转而去打自己机器的 `:19900`（打到本机 node）。
 `/api/nodes` 新增 `link_mode`（`local` / `tunnel` / `direct` / `unavailable`）与 `link_reason`；Desktop `LspTab` 过滤 `tunnel` 与 `unavailable`。隧道不可达且非 local/direct 时，`link_mode = unavailable` 且 **必须**给出可读原因（`tunnel not established` / `tunnel disabled on this Gateway`），不得静默超时。
 
+**对端来源是 Gateway 的事实**：`/api/status` 返回 `remote_origin`（`bool`），为真表示该请求落在 remote-origin listener（即经 relay 抵达）。客户端据此决定本地 Node 是否走隧道（§5.5），Desktop 的 `gatewayMode` 也以它为准，URL 形状只在 Gateway 尚未作答时兜底。
+
 ## 5. 契约与落点
 
 ### 5.1 控制协议（**新模块，禁止塞进 relay `ControlFrame`**）
@@ -107,7 +109,7 @@ P1 **只做 TOFU 绑定**；密钥轮换（镜像 relay 的 `RotateKey` 语义�
 
 - **前置项（P1 内）**：`NodeIdentity` 加设备密钥字段落盘；`NodeEnroll`（`mqtt_payload.proto`）加可选 `device_pubkey`。
 - **改动收敛**：Gateway `proxy.rs` / `shell_proxy.rs`（tunnel 走 yamux）/ `lsp_proxy.rs`（tunnel → 503；可选纵深：Node 隧道落点拒 `/lsp/*`、`/relay/*`）。**Node 反代 router 不动**；Runtime 只做两处：Gateway HTTP 回调地址统一走 `model::config::{gateway_http_origin, gateway_http_url}`（显式 `--gateway-http-base` 优先，缺省回退 `http://{gateway_host或127.0.0.1}:{defaults::gateway_http_port()}`，直连逐字节不变）；`acowork/global/mcps` 写入 MCP catalog 前用 `rewrite_http_origin` 重写 HTTP(S) origin（仅显式 base 生效，保留 path/query）。Desktop 无破坏性变更：`link_mode` 联合类型增加 `unavailable`，`LspTab` 同时过滤 `tunnel` 与 `unavailable`。
-- 两侧配置：`node_tunnel.enabled`（Gateway 拒绝握手 / Node 不拨号）。Gateway **默认 true** —— relay 模式开箱即用，不为隧道改服务器配置；门禁由握手凭证 + 设备密钥挑战-应答承担（§5.2），`enabled = false` 时路由答 503（整特性回滚开关）。Node 侧仍以 `--gateway-tunnel` 为拨号开关（只接受 `ws://` / `wss://`，非法值启动即报错）；Desktop 启动本地 Node 时按 Gateway URL 推导：非 loopback（remote / relay）追加 `--gateway-tunnel wss|ws://<host>[:port]/node-tunnel`（`https→wss`、`http→ws`，保留显式端口），loopback 保持 `--gateway` 直连。
+- 两侧配置：`node_tunnel.enabled`（Gateway 拒绝握手 / Node 不拨号）。Gateway **默认 true** —— relay 模式开箱即用，不为隧道改服务器配置；门禁由握手凭证 + 设备密钥挑战-应答承担（§5.2），`enabled = false` 时路由答 503（整特性回滚开关）。Node 侧仍以 `--gateway-tunnel` 为拨号开关（只接受 `ws://` / `wss://`，非法值启动即报错）；Desktop 启动本地 Node 时按 **Gateway 自报的来源**（`/api/status.remote_origin`，§4）决定：只有**经 relay** 抵达 Gateway 的这台机器才追加 `--gateway-tunnel wss|ws://<host>[:port]/node-tunnel`（`https→wss`、`http→ws`，保留显式端口）；直连的（loopback 与内网地址一视同仁）保持 `--gateway` 直连。**不得**用 URL 形状（是否 loopback / 是否 `https`）判断：内网地址同样是非 loopback，自建内网 Gateway 也可以是 `https`，两者都会被误投到隧道上。
 - **握手硬化**：控制流、`Hello`、`Proof` 各步都有 10s 超时；并发隧道上限 512、握手在途上限 512（超出均 503）；`Hello` 无/错凭证即 `Rejected` —— 路由在 bearer 之外，不能让未鉴权对端靠「不发帧」长期占用 yamux driver 与任务，也不能让其抢先 TOFU 占坑。
 - **会话世代**：`NodeTunnelRegistry` 为每条隧道分配单调 epoch，`touch` / `remove_if_current` 必须 epoch 匹配，旧控制循环不能摘掉新会话。
 - **HTTP over tunnel**：请求体仍全缓冲（调用方给的是 `&[u8]`），响应体**流式**；`RESPONSE_HEADER_TIMEOUT` 30s、`CONNECT_TIMEOUT` 5s、每节点并发 32（背压阀）、空闲连接 30s 后丢弃。

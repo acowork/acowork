@@ -110,12 +110,24 @@ pub fn remote_origin_policy(path: &str, method: &str, has_node_token: bool) -> R
     RemoteDecision::Allow
 }
 
+/// Marker inserted on every request that arrived through the remote-origin
+/// listener, i.e. through the relay's byte pipe.
+///
+/// This is the only honest answer to "was I reached over the relay?" — the
+/// listener identity carries it, not a header and not the URL the client
+/// dialled. `/api/status` republishes it as `remote_origin`.
+#[derive(Clone, Copy)]
+pub struct RemoteOrigin;
+
 /// axum middleware form of [`remote_origin_policy`].
-pub async fn remote_origin_guard(req: Request, next: Next) -> Response {
+pub async fn remote_origin_guard(mut req: Request, next: Next) -> Response {
     let has_node_token = req.headers().contains_key(NODE_TOKEN_HEADER);
     let decision = remote_origin_policy(req.uri().path(), req.method().as_str(), has_node_token);
     match decision {
-        RemoteDecision::Allow => next.run(req).await,
+        RemoteDecision::Allow => {
+            req.extensions_mut().insert(RemoteOrigin);
+            next.run(req).await
+        }
         // Deliberately bodiless/plain: the remote surface must not
         // confirm that these routes exist anywhere.
         RemoteDecision::NotFound => StatusCode::NOT_FOUND.into_response(),

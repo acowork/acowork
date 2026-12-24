@@ -1385,14 +1385,21 @@ pub async fn create_local_node(
         .host_str()
         .ok_or_else(|| "gateway base_url has no host".to_string())?
         .to_string();
-    // ADR-134: a remote / relay Gateway cannot be dialled on :19875 directly
-    // (the relay only publishes HTTPS 443), so the node rides the outbound
-    // `/node-tunnel` WSS reverse tunnel instead of raw MQTT to the Gateway.
-    let tunnel_url = tunnel_url_for(&parsed);
     let status = client
         .system_status()
         .await
         .map_err(|e| format!("GET /api/status failed: {e}"))?;
+    // ADR-134: the ONLY reason a Node needs the outbound `/node-tunnel` reverse
+    // tunnel is that this machine reaches the Gateway over the relay (which
+    // publishes 443 only, so `:19875` is unreachable and `:19900` cannot be
+    // dialled back). The Gateway knows how the request arrived and says so in
+    // `/api/status.remote_origin` — no guessing from the URL's shape, so a LAN
+    // address stays on plain MQTT + HTTP (the tunnel is opt-in, not default).
+    let tunnel_url = if status.remote_origin {
+        tunnel_url_for(&parsed)
+    } else {
+        None
+    };
     // Identity is keyed per Gateway by its machine id (ADR-136): the same
     // Gateway reached over loopback, LAN or relay is one bucket, so a node
     // enrolled over one path is reused over the others.
@@ -1508,20 +1515,18 @@ pub async fn create_local_node(
     Ok(serde_json::json!({ "pid": pid, "was_enrolled": enrolled }))
 }
 
-/// ADR-134: the reverse-tunnel URL for a Gateway base URL, or `None` when
-/// the Gateway is loopback (same machine — direct MQTT dial still works).
+/// ADR-134: the `/node-tunnel` URL for a Gateway base URL — the URL's **shape**
+/// only: `https` → `wss`, `http` → `ws`, an explicit port kept, path always
+/// `/node-tunnel`.
 ///
-/// A non-loopback Gateway is reached over the outbound `/node-tunnel`
-/// WebSocket instead: `https` → `wss`, `http` → `ws`, an explicit port is
-/// kept, and the path is always `/node-tunnel`. Relay mode's base URL is
-/// `https://<gw-id>.relay.<domain>` (no port) and the relay only publishes
-/// 443, so this is the only data path for a local node pointed at it.
+/// Whether the Node uses the tunnel at all is NOT decided here. That answer is
+/// the Gateway's (`/api/status.remote_origin`): a machine that reaches the
+/// Gateway over the relay has no other data path (the relay publishes 443, so
+/// `:19875` is unreachable and `:19900` cannot be dialled back), while a
+/// directly-reached one stays on plain MQTT + HTTP.
 fn tunnel_url_for(gateway_base_url: &reqwest::Url) -> Option<String> {
     const TUNNEL_PATH: &str = "/node-tunnel";
     let host = gateway_base_url.host_str()?;
-    if is_loopback_host(host) {
-        return None;
-    }
     let scheme = match gateway_base_url.scheme() {
         "https" => "wss",
         "http" => "ws",
@@ -1533,18 +1538,6 @@ fn tunnel_url_for(gateway_base_url: &reqwest::Url) -> Option<String> {
     }
     url.push_str(TUNNEL_PATH);
     Some(url)
-}
-
-/// `localhost` or any loopback IP literal (`127.0.0.0/8`, `::1`).
-/// `Url::host_str` keeps IPv6 brackets, so strip them before parsing.
-fn is_loopback_host(host: &str) -> bool {
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if bare.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    bare.parse::<std::net::IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
 }
 
 /// ADR-087 follow-up: read-only local-node state for the Desktop launch
@@ -2246,6 +2239,9 @@ mod node_tunnel_url_tests {
     use super::tunnel_url_for;
     use reqwest::Url;
 
+    /// The builder only maps a Gateway base URL onto the `/node-tunnel` URL —
+    /// `https` → `wss`, `http` → `ws`, port kept. Whether the Node uses it is
+    /// the Gateway's `/api/status.remote_origin` verdict, not this function's.
     #[test]
     fn relay_and_remote_hosts_use_wss_tunnel() {
         let relay = Url::parse("https://293471cd-37e3-41bd-b8c9-73305eb8dde3.relay.acowork.cn")
@@ -2260,18 +2256,5 @@ mod node_tunnel_url_tests {
             tunnel_url_for(&lan_http).as_deref(),
             Some("ws://192.168.1.20:19876/node-tunnel")
         );
-    }
-
-    #[test]
-    fn loopback_gateways_stay_direct() {
-        for raw in [
-            "http://127.0.0.1:19876",
-            "http://localhost:19876",
-            "http://[::1]:19876",
-            "https://127.0.0.2",
-        ] {
-            let url = Url::parse(raw).unwrap();
-            assert_eq!(tunnel_url_for(&url), None, "{raw} must stay a direct dial");
-        }
     }
 }

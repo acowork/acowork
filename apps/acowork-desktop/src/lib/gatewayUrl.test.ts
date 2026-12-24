@@ -97,6 +97,16 @@ describe("deriveGatewayMode", () => {
     // Loopback wins over the scheme: "local" is what authorises spawning.
     expect(deriveGatewayMode("https://127.0.0.1:19876")).toBe("local");
   });
+
+  it("takes the Gateway's own `remote_origin` verdict over the URL shape", () => {
+    // ADR-134: a self-hosted https Gateway reached directly is NOT a relay
+    // hop, and an http LAN address reached through a relay IS one.
+    expect(deriveGatewayMode("https://192.168.3.67:19876", false)).toBe("remote");
+    expect(deriveGatewayMode("http://192.168.3.67:19876", true)).toBe("relay");
+    // Loopback still wins: the address that authorises spawning a Gateway is
+    // never arrived at over the relay.
+    expect(deriveGatewayMode("http://127.0.0.1:19876", true)).toBe("local");
+  });
 });
 
 describe("scheme checks", () => {

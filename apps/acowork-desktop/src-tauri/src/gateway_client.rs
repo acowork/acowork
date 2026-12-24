@@ -405,6 +405,14 @@ pub struct SystemStatusInfo {
     /// only when the Gateway has `mqtt.auth_enabled` on (None otherwise).
     #[serde(default)]
     pub mqtt_password: Option<String>,
+    /// The Gateway's own verdict on how this request reached it: `true` when it
+    /// arrived on the remote-origin (relay) listener. ADR-134's rule for the
+    /// Node's data plane keys off this — a Node on a machine reaching the
+    /// Gateway over the relay must ride the `/node-tunnel` WSS reverse tunnel,
+    /// one reaching it directly dials MQTT + HTTP. `default false` so a Gateway
+    /// predating the field keeps today's direct behaviour.
+    #[serde(default)]
+    pub remote_origin: bool,
 }
 
 /// Minimal mirror of Gateway's `ConfigResponse` (`GET /api/config`).

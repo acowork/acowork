@@ -73,9 +73,18 @@ export function isLoopbackGatewayUrl(url: string): boolean {
  * relay's TLS-only path, which is also the only way MQTT is reachable
  * remotely — `relay_mqtt_wss_url` in chat_mqtt.rs rejects every other
  * scheme), `remote` = any other address on the network.
+ *
+ * `remoteOrigin` is the Gateway's own verdict on the connection it served
+ * (`/api/status.remote_origin`) and takes precedence when present; the URL
+ * shape is what we have before the Gateway has answered at all.
  */
-export function deriveGatewayMode(url: string): GatewayMode {
+export function deriveGatewayMode(url: string, remoteOrigin?: boolean): GatewayMode {
   if (isLoopbackGatewayUrl(url)) return "local";
+  // ADR-134: the Gateway itself answers "did this request arrive over the
+  // relay?" (`/api/status.remote_origin`). When that answer is known it wins —
+  // `https` was only ever a guess at "relay", and a self-hosted https Gateway
+  // on the LAN is not one (it would wrongly put the local Node on the tunnel).
+  if (remoteOrigin !== undefined) return remoteOrigin ? "relay" : "remote";
   return isHttpsUrl(url) ? "relay" : "remote";
 }
 
