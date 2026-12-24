@@ -11,7 +11,7 @@
  * the child session id, e.g. a chat-side delegation bubble).
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchAgentSessionMessages,
   fetchSubagentMessages,
@@ -42,6 +42,13 @@ type Props = {
    * A chat surface's delegation bubble opens it — read-only, like the first.
    */
   agentSession?: string;
+  /**
+   * ADR-135 §9.10 R2 #7, the first hop: land on the row a citation named.
+   * The row is the session's own index (the coordinate the reader pages by).
+   */
+  citeSeq?: number;
+  /** An explicit caller-owned view closes through the caller's own navigation. */
+  onClose?: () => void;
 };
 
 function entriesToMessages(
@@ -142,7 +149,7 @@ function ReadonlyBlock({
   );
 }
 
-export function ChildSessionView({ agentId, target, agentSession }: Props) {
+export function ChildSessionView({ agentId, target, agentSession, citeSeq, onClose }: Props) {
   const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
@@ -180,6 +187,9 @@ export function ChildSessionView({ agentId, target, agentSession }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The session index the fetched window starts at — what turns a citation's
+   *  session coordinate into a position in `messages`. */
+  const [windowStart, setWindowStart] = useState(0);
 
   useEffect(() => {
     if (!capsule) {
@@ -204,6 +214,7 @@ export function ChildSessionView({ agentId, target, agentSession }: Props) {
       setMessages(
         entriesToMessages(page.messages as ConversationEntry[], agentId),
       );
+      setWindowStart(Math.max(0, (page.total ?? page.messages.length) - page.messages.length));
     })();
     return () => {
       cancelled = true;
@@ -211,6 +222,20 @@ export function ChildSessionView({ agentId, target, agentSession }: Props) {
   }, [agentId, capsule?.name, capsule?.childSessionId]);
 
   const blocks = useMemo(() => foldMessages(messages), [messages]);
+
+  // ADR-135 §9.10 R2 #7: the cited row is a session coordinate, the transcript
+  // draws folded blocks — the card is the block the cited message folded into.
+  const citeBlockIndex = useMemo(() => {
+    if (citeSeq == null || messages.length === 0) return -1;
+    const cited = messages[citeSeq - windowStart];
+    if (!cited) return -1;
+    return blocks.findIndex((b) => b.items.includes(cited));
+  }, [citeSeq, windowStart, messages, blocks]);
+  const citeRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (citeBlockIndex < 0) return;
+    citeRef.current?.scrollIntoView({ block: "center" });
+  }, [citeBlockIndex, loading]);
 
   if (!capsule) return null;
 
@@ -238,6 +263,14 @@ export function ChildSessionView({ agentId, target, agentSession }: Props) {
           >
             {t("subagent.backToParent")}
           </button>
+        ) : onClose ? (
+          <button
+            type="button"
+            className="ml-auto text-xs text-accent hover:underline"
+            onClick={onClose}
+          >
+            {t("common.close")}
+          </button>
         ) : null}
       </div>
       <OverlayScrollbar
@@ -257,15 +290,25 @@ export function ChildSessionView({ agentId, target, agentSession }: Props) {
         {!loading &&
           !error &&
           blocks.map((block, i) => (
-            <ReadonlyBlock
+            <div
               key={block.blockId}
-              block={block}
-              blockIndex={i}
-              blocks={blocks}
-              agentId={agentId}
-              agentName={agentName}
-              childSessionId={capsule.childSessionId}
-            />
+              ref={i === citeBlockIndex ? citeRef : undefined}
+              data-testid={i === citeBlockIndex ? "subagent-cited-row" : undefined}
+              className={
+                i === citeBlockIndex
+                  ? "-mx-2 rounded-md bg-[var(--color-accent)]/10 px-2"
+                  : undefined
+              }
+            >
+              <ReadonlyBlock
+                block={block}
+                blockIndex={i}
+                blocks={blocks}
+                agentId={agentId}
+                agentName={agentName}
+                childSessionId={capsule.childSessionId}
+              />
+            </div>
           ))}
         {!loading && !error && blocks.length === 0 && (
           <p className="text-sm text-fg-quiet">{t("subagent.noMessages")}</p>

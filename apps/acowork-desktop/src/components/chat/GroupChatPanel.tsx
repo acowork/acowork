@@ -93,6 +93,7 @@ import { agentActivity, liveActivityStatus } from "../../lib/agentActivity";
 import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
 import { ChatExecutionBlock } from "./ChatExecutionBlock";
+import { ChildSessionView } from "./ChildSessionView";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
 import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
@@ -294,6 +295,9 @@ interface RowProps {
   /** Which execution session the picker just asked to continue: the matching
    *  block reveals + focuses its in-place reply box. */
   focusBlockSessionId?: string;
+  /** ADR-135 §9.10 R2 #7 (citation is the entry point): open the chat session
+   *  row a group answer was written from, read-only, landed on that row. */
+  onOpenCitation?: (agentId: string, sessionId: string, seq: number) => void;
 }
 
 /**
@@ -361,6 +365,7 @@ const GroupRowView = memo(function GroupRowView({
   onMentionContextMenu,
   onChooseCard,
   onLocateRef,
+  onOpenCitation,
 }: RowProps) {
   const { t } = useTranslation();
   const profile = useUserProfileStore((s) => s.profile);
@@ -519,6 +524,27 @@ const GroupRowView = memo(function GroupRowView({
               ))}
             </div>
           )}
+          {/* ADR-135 §9.10 R2 #7: an answer the chat agent wrote names the chat
+              transcript row it came from. Clicking it opens that transcript
+              read-only, landed on the row. */}
+          {row.meta?.chat_session_id &&
+            typeof row.meta.chat_seq === "number" &&
+            onOpenCitation && (
+              <button
+                type="button"
+                data-testid="chat-source-chip"
+                className="mb-1 self-start rounded-full border border-border-outer px-2 py-0.5 text-10 text-text-tertiary hover:text-accent hover:underline"
+                onClick={() =>
+                  onOpenCitation(
+                    row.from,
+                    row.meta!.chat_session_id!,
+                    row.meta!.chat_seq!,
+                  )
+                }
+              >
+                {t("groupChat.sourceChip")}
+              </button>
+            )}
           {/* Attachment chips above the bubble, on the speaker's side — same
               grammar as the 1:1 chat surface. An attachments-only message
               paints chips alone and the empty-bubble placeholder is suppressed
@@ -880,6 +906,17 @@ export function GroupChatPanel({
   );
 
   const [historyOpen, setHistoryOpen] = useState(false);
+  /** ADR-135 §9.10 R2 #7: the chat transcript row a group answer cited. */
+  const [citedChat, setCitedChat] = useState<{
+    agentId: string;
+    sessionId: string;
+    seq: number;
+  } | null>(null);
+  const openCitation = useCallback(
+    (agentId: string, sessionId: string, seq: number) =>
+      setCitedChat({ agentId, sessionId, seq }),
+    [],
+  );
   // Scroll viewport, captured alongside `useStickToBottom`'s callback ref so
   // the locate effect can query `[data-seq]` rows within it.
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1944,6 +1981,7 @@ export function GroupChatPanel({
                       : null
                   }
                   onLocateRef={handleLocateRef}
+                  onOpenCitation={openCitation}
                   focusBlockSessionId={focusBlockSessionId ?? undefined}
                 />
               );
@@ -2032,6 +2070,21 @@ export function GroupChatPanel({
           >
             <ChevronsDown className="h-4 w-4 text-text-tertiary" />
           </button>
+        )}
+        {/* ADR-135 §9.10 R2 #7: the cited chat transcript, read-only, landed on
+            the row the answer came from. The bubble inside it is the way on to
+            the execute session — two hops, both read-only. */}
+        {citedChat && (
+          <div className="absolute inset-0 z-20">
+            <ChildSessionView
+              agentId={citedChat.agentId}
+              // The chat host is a subagent like any other (ADR-135 D20); its
+              // name is the runtime's `CHAT_SUBAGENT_NAME`.
+              target={{ name: "chat", sessionId: citedChat.sessionId }}
+              citeSeq={citedChat.seq}
+              onClose={() => setCitedChat(null)}
+            />
+          </div>
         )}
       </div>
 

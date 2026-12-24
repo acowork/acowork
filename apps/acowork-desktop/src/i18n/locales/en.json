@@ -3202,6 +3202,7 @@
     "emptyTurn": "(no output)",
     "taskChip": "Task {{id}}",
     "toChip": "TO",
+    "sourceChip": "Source",
     "taskChipCopy": "Copy task id",
     "readOnly": "Read-only — you are not a member of this project."
   },

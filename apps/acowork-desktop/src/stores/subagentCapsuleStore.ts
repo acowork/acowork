@@ -161,7 +161,7 @@ async function notifyCapsule(
 export async function fetchAgentSessionMessages(
   agentId: string,
   sessionId: string,
-): Promise<{ messages: unknown[]; readonly: boolean } | null> {
+): Promise<{ messages: unknown[]; readonly: boolean; total?: number } | null> {
   try {
     const res = await fetch(
       `${getGatewayUrl()}/api/agents/${agentId}/sessions/${encodeURIComponent(sessionId)}/messages?from_tail=true&limit=100`,
@@ -171,6 +171,7 @@ export async function fetchAgentSessionMessages(
     return {
       messages: Array.isArray(body.messages) ? body.messages : [],
       readonly: true,
+      total: typeof body.total === "number" ? body.total : undefined,
     };
   } catch {
     return null;
@@ -181,7 +182,7 @@ export async function fetchSubagentMessages(
   agentId: string,
   name: string,
   sessionId: string,
-): Promise<{ messages: unknown[]; readonly: boolean } | null> {
+): Promise<{ messages: unknown[]; readonly: boolean; total?: number } | null> {
   try {
     const res = await fetch(
       `${getGatewayUrl()}/api/agents/${agentId}/subagents/${encodeURIComponent(name)}/sessions/${encodeURIComponent(sessionId)}/messages?from_tail=true&limit=100`,
@@ -191,6 +192,7 @@ export async function fetchSubagentMessages(
     return {
       messages: Array.isArray(body.messages) ? body.messages : [],
       readonly: true,
+      total: typeof body.total === "number" ? body.total : undefined,
     };
   } catch {
     return null;

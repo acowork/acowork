@@ -238,6 +238,12 @@ export interface ChatMessageRow {
       round_id: string;
       terminal: boolean;
     }>;
+    /** ADR-135 §9.10 R2 #7 (citation is the entry point): the chat agent's own
+     *  session this answer was written from, and the row inside it. With both
+     *  the row can be opened read-only and landed on — the first hop of two.
+     *  Absent on every row that is not the chat agent's own answer. */
+    chat_session_id?: string;
+    chat_seq?: number;
   };
   attachment_ids?: string[];
   /** The service's projection for this row (design 31 §6). Present on every row
