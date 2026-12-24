@@ -140,6 +140,15 @@ pub fn inverse_for(action: &str, params: &Value) -> Option<String> {
         "uninstall_mcp" => with_target("install_mcp"),
         "install_skill" => with_target("uninstall_skill"),
         "uninstall_skill" => with_target("install_skill"),
+        // No uninstall action exists yet, so the inverse names the directory
+        // the definition landed in rather than an action nobody can call —
+        // the log line has to tell a human how to undo it by hand.
+        "install_subagent" => Some(match target {
+            Some(t) => format!("delete subagents/{t}/ (the installed definition)"),
+            None => "delete the installed subagents/<name>/ directory \
+                     (target identified by this line's params_hash)"
+                .to_string(),
+        }),
         _ => None,
     }
 }
