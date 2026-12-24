@@ -1037,6 +1037,9 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         node_token: config.mqtt_password.clone().unwrap_or_default(),
         subagents_catalog: prepared_subagents.tool_catalog.clone(),
         subagent_host: subagent_host.clone(),
+        // ADR-135 D20 R4: the primary agent keeps talking to other primary
+        // agents over the Gateway; only the chat host carries a link.
+        chat_execute: None,
     };
     // ADR-126: one job registry per agent; shared by shell tools and AgentCore.
     // Logs live under `{work_dir}/logs/shell-jobs` (ADR-123 Runtime `logs`).

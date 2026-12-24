@@ -382,6 +382,14 @@ pub struct SubagentHostManager {
     card_router: Arc<SubagentCardRouter>,
     /// ADR-135 D8: Done/Error/Stopped → in-process tool result body.
     terminal_hub: Arc<TurnTerminalHub>,
+    /// ADR-135 D20 R4: per chat-host session, where its group-log answer
+    /// belongs and which execute session it delegates into. Shared with the
+    /// chat host's `intent_send` tool (which reads it without the manager lock).
+    chat_coords: Arc<
+        tokio::sync::RwLock<
+            HashMap<String, crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords>,
+        >,
+    >,
 }
 
 /// What a child-host turn delivers: a capability dispatch, or a human's chat
@@ -577,6 +585,7 @@ impl SubagentHostManager {
             capsule_refs: HashMap::new(),
             card_router: SubagentCardRouter::new(),
             terminal_hub: TurnTerminalHub::new(),
+            chat_coords: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         }
     }
 
@@ -850,10 +859,19 @@ impl SubagentHostManager {
         &mut self,
         conversation_id: String,
         content: String,
+        coords: crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords,
     ) -> Result<SubagentTurnWait, String> {
         let name = normalize_subagent_name(CHAT_SUBAGENT_NAME)?;
-        self.begin_child_turn(name, TurnBody::Chat { content }, Some(conversation_id), None)
+        let turn =
+            self.begin_child_turn(name, TurnBody::Chat { content }, Some(conversation_id), None)
+                .await?;
+        // ADR-135 D20 R4: the chat host's `intent_send` reads these without the
+        // manager lock, so a delegation never waits on a running chat turn.
+        self.chat_coords
+            .write()
             .await
+            .insert(turn.session_id.clone(), coords);
+        Ok(turn)
     }
 
     /// Route a turn onto a child host and deliver it — the tail every child
@@ -1361,6 +1379,15 @@ impl SubagentHostManager {
             node_token: config.mqtt_password.clone().unwrap_or_default(),
             subagents_catalog: None,
             subagent_host: None,
+            // ADR-135 D20 R4: the chat host alone may intent-talk, and only to
+            // this bot's own execute agent — holding the link is the whitelist.
+            chat_execute: (entry.agent_role == AgentRole::Chat).then(|| {
+                crate::middleware::domain::tools::builtin::intent_send::ChatExecuteLink {
+                    parent_sessions: shares.parent_sessions.clone(),
+                    coords: Arc::clone(&self.chat_coords),
+                    instance_id: shares.parent_instance_id.clone(),
+                }
+            }),
         };
         let mut registry = ToolRegistry::new();
         for tool in builtin::all_builtin_tools(
@@ -1513,13 +1540,14 @@ impl SubagentHostManager {
 /// The forbidden builtin face for a host of this role (ADR-135 D6 / D15 / D19).
 ///
 /// One call site, one rule: only the chat host gets the D19 write/exec face, so
-/// a worker stays exactly as it was. `intent_send` still falls under the worker
-/// rule for every role — chat's whitelist (D20 R4: only this bot's execute) is
-/// not built yet, and handing chat an unfiltered `intent_send` would be worse
-/// than not handing it one at all.
+/// a worker stays exactly as it was. `intent_send` is chat's one door out
+/// (D20 R4) — its `ChatExecuteLink` makes `target = "execute"` the only thing
+/// it can reach; every other role keeps the worker face, where the tool is
+/// absent.
 fn is_role_forbidden_tool(role: AgentRole, name: &str) -> bool {
     if role == AgentRole::Chat {
-        return is_chat_forbidden_builtin_tool(name) || is_child_forbidden_tool(name);
+        return is_chat_forbidden_builtin_tool(name)
+            || (is_child_forbidden_tool(name) && name != "intent_send");
     }
     is_child_forbidden_tool(name)
 }
@@ -2119,9 +2147,8 @@ mod tests {
         // The write/exec class is chat-only forbidden: a worker keeps it.
         assert!(is_role_forbidden_tool(AgentRole::Chat, "file_write"));
         assert!(!is_role_forbidden_tool(AgentRole::Worker, "file_write"));
-        // The worker's own exclusions still apply to chat — until D20's R4
-        // whitelist exists, `intent_send` stays shut for everyone.
-        assert!(is_role_forbidden_tool(AgentRole::Chat, "intent_send"));
+        // D20 R4: chat keeps `intent_send`; its link is the whitelist.
+        assert!(!is_role_forbidden_tool(AgentRole::Chat, "intent_send"));
         assert!(is_role_forbidden_tool(AgentRole::Worker, "intent_send"));
         assert!(!is_role_forbidden_tool(AgentRole::Chat, "chat_history_read"));
         assert!(!is_role_forbidden_tool(AgentRole::Worker, "chat_history_read"));
@@ -2883,21 +2910,21 @@ type = "Shell"
         });
 
         let mut turn = mgr
-            .start_chat_turn("chat:group:g1".into(), "在吗".into())
+            .start_chat_turn("chat:group:g1".into(), "在吗".into(), Default::default())
             .await
             .expect("first chat turn");
         let wait = wait_for_subagent_turn(&mut turn).await;
         let first = mgr.finish_dispatch(turn, wait).await.expect("first done");
 
         let mut turn = mgr
-            .start_chat_turn("chat:group:g1".into(), "那再问一句".into())
+            .start_chat_turn("chat:group:g1".into(), "那再问一句".into(), Default::default())
             .await
             .expect("second chat turn");
         let wait = wait_for_subagent_turn(&mut turn).await;
         let second = mgr.finish_dispatch(turn, wait).await.expect("second done");
 
         let mut turn = mgr
-            .start_chat_turn("chat:private:u9".into(), "私聊".into())
+            .start_chat_turn("chat:private:u9".into(), "私聊".into(), Default::default())
             .await
             .expect("third chat turn");
         let wait = wait_for_subagent_turn(&mut turn).await;

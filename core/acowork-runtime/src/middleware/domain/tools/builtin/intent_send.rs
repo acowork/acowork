@@ -55,6 +55,34 @@ pub struct IntentSendConfig {
             tokio::sync::Mutex<crate::middleware::domain::package::subagent_host::SubagentHostManager>,
         >,
     >,
+    /// ADR-135 D20 R4: set on the chat host only. Holding it is what makes
+    /// `target = "execute"` legal — the chat agent's whitelist is this bot's
+    /// own execute agent, and nothing else.
+    pub chat_execute: Option<ChatExecuteLink>,
+}
+
+/// ADR-135 D20 R4: the chat host's one allowed intent target.
+#[derive(Clone)]
+pub struct ChatExecuteLink {
+    /// Parent (execute) session manager — late-bound by the runtime at boot.
+    pub parent_sessions: crate::adapter::http::server::SharedSessionManagerSlot,
+    /// The chat turn's group-log coordinates, keyed by chat-host session id
+    /// (written by `SubagentHostManager` when a chat turn starts).
+    pub coords: std::sync::Arc<
+        tokio::sync::RwLock<std::collections::HashMap<String, ChatExecuteCoords>>,
+    >,
+    /// The bot's instance identity — the `from` on the execute turn.
+    pub instance_id: String,
+}
+
+/// Where one chat-host session's answer belongs in the group log.
+#[derive(Clone, Default)]
+pub struct ChatExecuteCoords {
+    pub chat_session_id: String,
+    pub to: String,
+    /// The execute session this chat delegates into; filled on first use so
+    /// follow-ups keep talking to the same execute session.
+    pub execute_session_id: String,
 }
 
 impl std::fmt::Debug for IntentSendConfig {
@@ -66,6 +94,7 @@ impl std::fmt::Debug for IntentSendConfig {
             .field("node_token_set", &(!self.node_token.is_empty()))
             .field("subagents_catalog", &self.subagents_catalog.is_some())
             .field("subagent_host", &self.subagent_host.is_some())
+            .field("chat_execute", &self.chat_execute.is_some())
             .finish()
     }
 }
@@ -139,6 +168,99 @@ impl IntentSendTool {
                 },
                 "required": ["target", "action"]
             }),
+        }
+    }
+
+    /// ADR-135 D20/D22: hand the work to this bot's execute agent, in-process,
+    /// and answer the caller with a receipt. The execute turn writes its own
+    /// answer into the group log (its `TurnSurface` names that row), so the
+    /// chat agent does not relay it a second time — a delegation is fire and
+    /// forget, and the caller gets back a receipt, never a result.
+    async fn delegate_to_execute(
+        &self,
+        link: ChatExecuteLink,
+        action: &str,
+        params: &Value,
+        ctx: &ToolContext,
+    ) -> ToolResult {
+        use crate::middleware::domain::agent::chat_router::tool::Target;
+        use crate::middleware::domain::agent::session::SessionMessage;
+
+        let Some(coords) = link.coords.read().await.get(ctx.session_id.as_deref().unwrap_or_default()).cloned() else {
+            return Self::fail(
+                "This chat turn has no group-log coordinates yet (ADR-135 R4); \
+                 nothing to delegate to.",
+            );
+        };
+        let Some(parent) = link.parent_sessions.read().await.clone() else {
+            return Self::fail("The execute agent's session manager is not ready yet.");
+        };
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let content = serde_json::json!({
+            "action": action,
+            "params": params.get("params").cloned().unwrap_or_else(|| serde_json::json!({})),
+        })
+        .to_string();
+
+        let mut sm = parent.lock().await;
+        let target = if coords.execute_session_id.is_empty() {
+            Target::New
+        } else {
+            Target::Existing(coords.execute_session_id.clone())
+        };
+        let (session_id, opened_new) = match sm
+            .chat_dispatch(&coords.chat_session_id, target, None, Some(&coords.to))
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return Self::fail(format!("execute session unavailable: {e}")),
+        };
+        let surface = crate::middleware::domain::agent::intent_turn::TurnSurface::new(
+            coords.chat_session_id.clone(),
+            &message_id,
+            &coords.to,
+            Some(true),
+        );
+        let message = SessionMessage::Intent {
+            content,
+            message_id: message_id.clone(),
+            surface,
+            from: link.instance_id.clone(),
+            action: action.to_string(),
+            repo: String::new(),
+            kind: "chat".into(),
+            chat_attachment_ids: Vec::new(),
+            transfer_attachments: Vec::new(),
+            attached_items: Vec::new(),
+            in_reply_to: String::new(),
+            chat_row_id: String::new(),
+            assignment_brief: String::new(),
+            task_id: String::new(),
+            opened_new: Some(opened_new),
+            context_refs: Vec::new(),
+            display: None,
+        };
+        let delivery = crate::middleware::domain::agent::session::RoutedIntent::NextTurn;
+        if let Err(e) = sm.send_routed_intent(&session_id, message, delivery) {
+            return Self::fail(format!("execute dispatch failed: {e}"));
+        }
+        drop(sm);
+        // Remember the execute session so the next delegation continues it.
+        if let Some(c) = link.coords.write().await.get_mut(ctx.session_id.as_deref().unwrap_or_default()) {
+            c.execute_session_id = session_id.clone();
+        }
+        let round_id = crate::middleware::domain::conversation::rounds::mint_round_id(&message_id);
+        ToolResult {
+            content_parts: None,
+            ok: true,
+            content: serde_json::json!({
+                "delivery": "in-process/async",
+                "session_id": session_id,
+                "round_id": round_id,
+            })
+            .to_string(),
+            error: None,
+            token_usage: None,
         }
     }
 
@@ -313,6 +435,16 @@ impl Tool for IntentSendTool {
             Some(a) if !a.trim().is_empty() => a.trim().to_string(),
             _ => return Ok(Self::fail("Missing required parameter 'action'")),
         };
+
+        // ADR-135 D20 R4: chat's only legal target is this bot's execute agent.
+        if target == "execute" {
+            let Some(link) = self.config.chat_execute.clone() else {
+                return Ok(Self::fail(
+                    "Target 'execute' is only available to the chat agent (ADR-135 R4).",
+                ));
+            };
+            return Ok(self.delegate_to_execute(link, &action, &params, ctx).await);
+        }
 
         // ADR-135: `subagent:<name>` is in-process (D7/D8), not Gateway.
         // Only primary agents register this tool (D6) — child hosts omit it.
@@ -586,6 +718,7 @@ mod tests {
             node_token: String::new(),
             subagents_catalog: None,
             subagent_host: None,
+            chat_execute: None,
         })
     }
 
@@ -608,6 +741,7 @@ mod tests {
             node_token: String::new(),
             subagents_catalog: Some(" `subagent:researcher` (Researcher);".into()),
             subagent_host: None,
+            chat_execute: None,
         });
         let result = tool
             .execute_with_context(
@@ -696,6 +830,7 @@ mod tests {
             node_token: String::new(),
             subagents_catalog: None,
             subagent_host: None,
+            chat_execute: None,
         });
         let result = tool
             .execute_with_context(
@@ -713,6 +848,36 @@ mod tests {
         assert!(
             err.contains("Intent delivery request to Gateway failed"),
             "error should explain the transport failure, got: {err}"
+        );
+    }
+
+    /// ADR-135 D20 R4: `target = "execute"` is chat's alone — a host with no
+    /// `ChatExecuteLink` (the primary agent, any worker) may not reach it.
+    #[tokio::test]
+    async fn d20_execute_target_is_refused_without_a_chat_link() {
+        let tool = IntentSendTool::new(IntentSendConfig {
+            instance_id: "3f8c2a1b-4d5e-6f7a-8b9c-0d1e2f3a4b5c".to_string(),
+            gateway_host: "localhost.invalid.acowork.test".to_string(),
+            gateway_http_base: None,
+            node_token: String::new(),
+            subagents_catalog: None,
+            subagent_host: None,
+            chat_execute: None,
+        });
+        let result = tool
+            .execute_with_context(
+                serde_json::json!({ "target": "execute", "action": "do" }),
+                &ToolContext::default(),
+            )
+            .await
+            .unwrap();
+        assert!(!result.ok);
+        assert!(
+            result
+                .error
+                .unwrap_or_default()
+                .contains("only available to the chat agent"),
+            "must name the R4 rule"
         );
     }
 }

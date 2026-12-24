@@ -58,6 +58,9 @@ impl InboundDispatchService for RuntimeInboundDispatch {
 /// (ADR-076 §决策 4), because an MQTT control message carries no identity
 /// for the Runtime to authorize. The proto fields are deleted too, so the
 /// capability is unrepresentable rather than checked.
+// ponytail: 8 positional args — the chat host slot joined an already long list.
+// A `DispatchDeps` struct is the upgrade path when a ninth arrives.
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_inbound(
     session_manager: &Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
     chat_sessions: &Arc<crate::middleware::domain::agent::chat_router::ChatSessionManager>,
@@ -950,10 +953,16 @@ fn spawn_chat_agent_turn(
         };
         let conversation_id = format!("chat:{surface}:{peer}");
 
+        let coords =
+            crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords {
+                chat_session_id: env.source_chat_session_id.clone(),
+                to: env.from.clone(),
+                execute_session_id: String::new(),
+            };
         let turn = host
             .lock()
             .await
-            .start_chat_turn(conversation_id, text)
+            .start_chat_turn(conversation_id, text, coords)
             .await;
         let mut turn = match turn {
             Ok(t) => t,

@@ -212,6 +212,7 @@ mod tests {
                 node_token: String::new(),
                 subagents_catalog: None,
                 subagent_host: None,
+                chat_execute: None,
             },
             // ADR-094: the `load_skill` tool is constructed with a package
             // dir; in tests we point it at an empty tempdir (no skills/
