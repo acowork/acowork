@@ -368,3 +368,21 @@ assistant 指纹）。执行轮快到在 spawn 之前就跑完时（mock，或�
 的 `active_names` 种子是 `None`，`active_merged()` 因此为空 —— 目录抄给子宿主只为 Setup 面板不空白，
 **连接面为零**。已有的 `ensure_setup_workspace_seeds_tools_and_mirrors_parent_mcp` 覆盖这一点。
 `readOnlyHint` 那份债仍在（§7）。
+
+### 阻塞已解（2026-12-25）
+
+两处入口都补上了，`chat_agent.enabled` 的默认值现在只等技术性验证：
+
+- **workspace 引用**（`params.attached_items`，ADR-046）：`TurnBody::Chat` 加 `attached_items: Option<Vec<AttachedItem>>`
+  （`subagent_host.rs` 的 `start_chat_turn` 第 3 个参数），`begin_child_turn` 把它放进
+  `SessionMessage::ChatMessage{ attached_items, .. }`，由 session 合成 content_parts（图片、路径提示）。
+  测试 `a_chat_turn_carries_the_humans_attached_items`：只带附件、正文为空的一轮。以前必丢 ——
+  `session_task` 丢弃「content 空且无 attached_items 且无 content_parts」的 ChatMessage，而 chat 宿主 turn
+  恰好就是这么造出来的（变异测试：把该字段改回 `None`，测试直接挂住）。
+- **上传文件 + 钉住的引用轮**（`params.chat_attachments` / `params.chat_refs`）：两者都没有原生载体，
+  所以走文本，与 `chat_router` 当年 Block C 的渲染一致 —— 新函数
+  `chat_router::runner::chat_turn_prompt(&env, &work_dir)`（追加 `[attachments] <附件行>` +
+  `[referenced rounds]` 逐条），`spawn_chat_agent_turn` 改用它将 `work_dir` 传下去。
+  `attached_items` **不**重复写进文本（它们原生随 turn 走）。测试
+  `chat_turn_prompt_appends_uploads_and_pinned_rounds_but_not_workspace_refs`。
+  `chat_turn_prompt` 与 `chat_turn_text` 一起搬出后再删 `chat_router`（C5）。
