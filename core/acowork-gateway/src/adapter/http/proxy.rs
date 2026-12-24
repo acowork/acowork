@@ -1329,6 +1329,26 @@ async fn agent_node_id(state: &AppState, id: &str) -> Option<String> {
         .map(|a| a.node_id.clone())
 }
 
+/// "This node is not reachable — do not dial it": the one 503 shape both node
+/// routes answer with (ADR-134 §4 rule 4), carrying `Retry-After` so the
+/// Desktop's `with503Retry` helper backs off instead of hammering.
+fn node_unreachable(reason: &str, node_id: &str) -> Response {
+    let mut response = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({
+            "error": "Node data plane unavailable",
+            "code": "node_unreachable",
+            "detail": reason,
+            "node_id": node_id,
+        })),
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from_static("2"));
+    response
+}
+
 /// Reverse-proxy `{method} /agents/{id}{sub_path}` to the **node** hosting
 /// the instance, passing the response through verbatim (status, headers,
 /// bytes) so an image read keeps its `Content-Type` / `Cache-Control` and
@@ -1402,20 +1422,7 @@ async fn proxy_to_node(
                 reason,
                 "node data plane unavailable (no tunnel, advertise not dialable)"
             );
-            let mut response = (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "Node data plane unavailable",
-                    "code": "node_unreachable",
-                    "detail": reason,
-                    "node_id": node_id,
-                })),
-            )
-                .into_response();
-            response
-                .headers_mut()
-                .insert(RETRY_AFTER, HeaderValue::from_static("2"));
-            return response;
+            return node_unreachable(reason, &node_id);
         }
         // The seam read the registry already — the endpoint rides along
         // rather than being looked up a second time.
@@ -2868,19 +2875,38 @@ pub(crate) async fn proxy_to_runtime_with_method(
     body: Option<Vec<u8>>,
     headers: &HeaderMap,
 ) -> Response {
-    // ADR-134 §4 / OQ1: a remote node's Runtime HTTP is reachable **only**
-    // through its node tunnel. The address its Runtime advertises is a LAN IP
-    // the Gateway cannot route to, so dialling it just burns the 5s connect
-    // timeout. Same URL shape either way — the tunnel bridges to the node's
-    // own :19900 listener. Only the `Tunnel` arm is taken over here; a direct
-    // node keeps using the endpoint registry below, unchanged. The node proxy
-    // decides the full plane once this says the tunnel is the route.
+    // ADR-134 §4 / OQ1: the node proxy owns the data-plane verdict. Two arms
+    // are taken over here, and the third falls through to the endpoint
+    // registry below, unchanged:
+    //   Tunnel      — the Runtime's URL is the node's own LAN advertise, so
+    //                 the tunnel bridges to that node's :19900 listener;
+    //   Unavailable — an OFFLINE node is answered, never dialled. Its
+    //                 Runtimes' retained `http_endpoint` (the node's
+    //                 reverse-proxy base) outlives the process, and a SYN to
+    //                 a dead LAN host burns the whole 5 s connect budget per
+    //                 request. Waiting for that on a `GET .../messages`
+    //                 burst fills the client's 6-socket pool for the whole
+    //                 launch and starves the Desktop's `/api/status` probe.
+    //   Direct      — the node is up and dialable; the per-Runtime port in
+    //                 the endpoint registry is still the only address.
     if let Some(node_id) = agent_node_id(state, id).await
-        && state
-            .node_transport()
-            .is_ok_and(|transport| transport.tunnel_open(&node_id))
+        && let Ok(transport) = state.node_transport()
     {
-        return proxy_to_node(state, id, path, query, method, body, headers).await;
+        match transport.plane(&node_id).await {
+            NodeDataPlane::Tunnel => {
+                return proxy_to_node(state, id, path, query, method, body, headers).await;
+            }
+            NodeDataPlane::Unavailable { reason } => {
+                tracing::warn!(
+                    agent_id = id,
+                    node_id = %node_id,
+                    reason,
+                    "node unreachable — refusing to dial its Runtime"
+                );
+                return node_unreachable(reason, &node_id);
+            }
+            NodeDataPlane::Direct { .. } => {}
+        }
     }
 
     // Look up the Runtime's HTTP port from the endpoint service.
@@ -4209,6 +4235,107 @@ mod tests {
             "expected 5xx on unreachable runtime, got {}",
             resp.status()
         );
+    }
+
+    /// ADR-134 §4 rule 4: a Runtime whose **node is offline** is answered,
+    /// never dialled. Its `http_endpoint` is that node's own reverse-proxy
+    /// base, retained across the node's death, so dialling it burns the whole
+    /// 5 s connect budget per request — on a launch burst that pins the
+    /// Desktop's 6-socket pool and starves its `/api/status` auth probe.
+    #[tokio::test]
+    async fn offline_node_is_answered_not_dialled() {
+        use tower::util::ServiceExt;
+
+        let (mut state, _registry) =
+            build_proxy_state_with_agent("com.acowork.offline", 9).await;
+        {
+            let mut gw = state.gateway_state.write().await;
+            gw.installed_agents.insert(
+                "com.acowork.offline".to_string(),
+                crate::startup::state::AgentInfo {
+                    instance_id: "com.acowork.offline".to_string(),
+                    agent_id: "com.acowork.offline".to_string(),
+                    version: "1.0.0".to_string(),
+                    name: "Test Agent".to_string(),
+                    install_path: "/tmp/pkg/offline".to_string(),
+                    manifest: offline_test_manifest(),
+                    node_id: "n-down".to_string(),
+                },
+            );
+        }
+        let nodes = crate::middleware::domain::mqtt_control::node_registry::new_shared_registry();
+        {
+            let mut r = nodes.write().await;
+            r.update_status_from_mqtt("acowork/nodes/n-down/status", b"online");
+            r.update_status_from_mqtt("acowork/nodes/n-down/status", b"offline");
+        }
+        let topology =
+            crate::service::node_topology::new_node_topology_service(nodes, None, None);
+        state.node_transport = Some(crate::service::node_transport::new_node_transport_service(
+            topology.clone(),
+            None,
+            None,
+        ));
+        state.node_topology = Some(topology);
+
+        let app = super::proxy_routes().with_state(state);
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/agents/com.acowork.offline/sessions/s-1/messages")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers()
+                .get("retry-after")
+                .map(|v| v.to_str().unwrap()),
+            Some("2"),
+            "a node that is merely offline must be retryable, not a hard failure"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["code"], "node_unreachable",
+            "must answer node_unreachable, not dial a dead node and 502"
+        );
+    }
+
+    /// The manifest an `AgentInfo` needs; nothing here reads it.
+    fn offline_test_manifest() -> acowork_core::AgentManifest {
+        acowork_core::AgentManifest {
+            config: Default::default(),
+            labels: Vec::new(),
+            mcp_servers: Vec::new(),
+            agent_id: "com.acowork.offline".to_string(),
+            version: "1.0.0".to_string(),
+            name: "Test Agent".to_string(),
+            role: None,
+            avatar: None,
+            builtin_avatar: None,
+            description: "test".to_string(),
+            author: "test".to_string(),
+            runtime_version: "0.1.0".to_string(),
+            permissions: vec![],
+            triggers: vec![],
+            llm: Default::default(),
+            memory: Default::default(),
+            identity_deps: vec![],
+            tools: vec![],
+            capabilities: Default::default(),
+            resources: Default::default(),
+            sandbox: Default::default(),
+            dev: false,
+            skills: Default::default(),
+            subagents: Default::default(),
+        }
     }
 
     /// ADR-085 D4b: a non-2xx from the Runtime (here 503
