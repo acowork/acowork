@@ -1501,6 +1501,40 @@ impl RuntimeMqttClient {
         Ok(())
     }
 
+    /// Publish this agent's usage snapshot on
+    /// `acowork/agents/{instance_id}/workload` (Retained, QoS 1).
+    ///
+    /// The Dashboard「Bot workload」card's only data source: each Runtime
+    /// reports its own cumulative tokens and this week's working time, the
+    /// Gateway caches what it hears and serves the ranking over HTTP. Before
+    /// this, the Desktop asked every agent one by one — 300 agents meant 600
+    /// requests for one card.
+    ///
+    /// The payload is JSON rather than a `DataEnvelope` protobuf on purpose:
+    /// it is a small stats snapshot between Runtime and Gateway (never on a
+    /// session topic), it will grow fields, and a `.proto` round-trip costs
+    /// more than it buys here.
+    pub async fn publish_workload(
+        &self,
+        tokens: u64,
+        worked_ms: u64,
+    ) -> Result<(), RuntimeMqttClientError> {
+        let topic = format!("acowork/agents/{}/workload", self.instance_id);
+        let payload = serde_json::json!({
+            "instance_id": self.instance_id,
+            "tokens": tokens,
+            "worked_ms": worked_ms,
+        })
+        .to_string()
+        .into_bytes();
+        self.client()
+            .await
+            .publish(topic, QoS::AtLeastOnce, true, payload)
+            .await
+            .map_err(|e| RuntimeMqttClientError::Publish(format!("workload: {}", e)))?;
+        Ok(())
+    }
+
     /// Publish agent status as a Retained `DataEnvelope<AgentStatus>`
     /// message. `online=true` is the presence heartbeat; `online=false`
     /// is published by [`Self::shutdown`] before disconnect.

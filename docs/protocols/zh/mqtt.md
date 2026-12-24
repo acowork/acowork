@@ -251,6 +251,13 @@ acowork/agents/{agent_id}/
 │                                     #   Owner：Gateway
 │                                     #   用途：Runtime 优先订阅本主题，缺失时回退全局主题，
 │                                     #         使某个账号的 API key 不会下发给别人的 agent
+├── workload                          # [Retained] 该 bot 的用量快照：累计 token + 本周工时
+│                                     #   payload = { instance_id, tokens, worked_ms }
+│                                     #   Runtime 每 60s PUBLISH；任一项取不到时本轮不发（不拿 0 充数）
+│                                     #   Owner：Runtime
+│                                     #   用途：Gateway 订阅 `acowork/agents/+/workload` 缓存，
+│                                     #         `GET /api/dashboard/bot-workload` 只在缓存上排序分页
+│                                     #         —— 不再由 Gateway 按 bot 逐个扇出 HTTP
 ├── sessions/
     ├── created                       # 【增量事件】agent 下发生了 session 创建
     │                                 #   Runtime PUBLISH，Desktop SUB

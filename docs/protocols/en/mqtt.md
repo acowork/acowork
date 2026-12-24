@@ -250,6 +250,13 @@ acowork/agents/{agent_id}/
 │                                     #   Owner: Gateway
 │                                     #   Purpose: Runtime subscribes here first and falls back to the global topic,
 │                                     #            so one account's API key is never delivered to another's agent
+├── workload                          # [Retained] this bot's usage snapshot: all-time tokens + weekly working time
+│                                     #   payload = { instance_id, tokens, worked_ms }
+│                                     #   Runtime publishes every 60s; skipped when any number is unavailable (never a fake 0)
+│                                     #   Owner: Runtime
+│                                     #   Purpose: Gateway subscribes to `acowork/agents/+/workload` and caches it;
+│                                     #            `GET /api/dashboard/bot-workload` only ranks/pages that cache
+│                                     #            — no per-bot HTTP fan-out from the Gateway
 ├── sessions/
     ├── created                       # [Increment event] session created under agent
     │                                 #   Runtime PUBLISHes, Desktop SUBSCRIBEs
