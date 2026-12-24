@@ -24,7 +24,6 @@
 
 import { create } from "zustand";
 import { walkRecentDocs, type RecentDocsResult } from "../lib/dashboard/docsRecent";
-import { sumTokenStats } from "../lib/dashboard/tokens";
 import {
   failedSource,
   loadingSource,
@@ -43,8 +42,7 @@ import type {
   PmTaskResponse,
   PmTaskStats,
 } from "../lib/pm-types";
-import { fetchAgentTokenStats } from "../lib/tokenStats";
-import { fetchAgentWorkingStats } from "../lib/workingStats";
+import { fetchBotWorkload, type BotWorkloadPage } from "../lib/dashboard/botWorkload";
 import { mergeIfChanged } from "../lib/identityPatch";
 import { PM_TASKS_REVIEWED } from "../lib/pm-events";
 import { usePmApprovalStore } from "./pm/approvalStore";
@@ -56,9 +54,8 @@ const TTL = {
   inProgress: 30_000,
   docRequests: 60_000,
   recentDocs: 60_000,
-  tokens: 5 * 60_000,
-  /** 本周工作时长：一次区间聚合，一分钟内的重复拉取没有信息量。 */
-  worked: 60_000,
+  /** 服务端读的是 MQTT 缓存（Runtime 每 60s 上报），一分钟内重复拉没意义。 */
+  botWorkload: 60_000,
   /** 服务端聚合，一次 GROUP BY；窗口内的数变化不比任务列表快。 */
   stats: 60_000,
 } as const;
@@ -77,10 +74,15 @@ interface DashboardState {
   myTasks: Source<PmTaskResponse[]>;
   /** 此刻在跑的任务（跨容器，一份数据两个截面：项目 / 工作流）。 */
   inProgress: Source<PmTaskResponse[]>;
-  /** agent instance id → 全期累计 token。 */
-  tokens: Record<string, Source<number>>;
-  /** agent instance id → 本自然周工作时长（ms，Runtime 账本）。 */
-  worked: Record<string, Source<number>>;
+  /**
+   * 「Bot workload」卡：服务端聚合好的一页（排序、页数、合计都在服务端）。
+   * 一页一个请求 —— 不是每只 bot 一个。
+   */
+  botWorkload: Source<BotWorkloadPage>;
+  /**
+   * 第 1 页的快照（全局前 20）。饼图只认这一份：翻页不重画饼图。
+   */
+  botWorkloadTop: BotWorkloadPage | null;
   /** 待审阅的文档提交（doc 服务）。 */
   docRequests: Source<UpdateRequest[]>;
   /** 今天改过的文档（需要遍历目录树，见 `docsRecent.ts`）。 */
@@ -108,8 +110,7 @@ interface DashboardState {
   loadApprovals: (actorId: string, options?: LoadOptions) => Promise<void>;
   loadMyTasks: (actorId: string, options?: LoadOptions) => Promise<void>;
   loadInProgress: (options?: LoadOptions) => Promise<void>;
-  loadTokens: (instanceIds: string[], options?: LoadOptions) => Promise<void>;
-  loadWorked: (instanceIds: string[], options?: LoadOptions) => Promise<void>;
+  loadBotWorkload: (page: number, options?: LoadOptions) => Promise<void>;
   loadDocRequests: (options?: LoadOptions) => Promise<void>;
   loadRecentDocs: (options?: LoadOptions) => Promise<void>;
   loadStats: (
@@ -131,8 +132,8 @@ interface DashboardState {
 
 /** 新鲜度与单飞放模块级：它们不是渲染状态，进 store 只会多几次重渲染。 */
 const updatedAt: Partial<Record<SourceKey, number>> = {};
-const tokenUpdatedAt: Record<string, number> = {};
-const workedUpdatedAt: Record<string, number> = {};
+/** 「Bot workload」按页键控：翻回去的那一页也走同一个窗口。 */
+const workloadUpdatedAt: Record<number, number> = {};
 /** `stats` 的缓存按 `actor:window` 分开：换窗口就是另一份数据。 */
 const statsUpdatedAt: Record<string, number> = {};
 /** 最近一次请求的 stats 键；一个过期请求回来时不能覆盖新窗口的数字。 */
@@ -176,8 +177,8 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   approvals: loadingSource<PmTaskResponse[]>(),
   myTasks: loadingSource<PmTaskResponse[]>(),
   inProgress: loadingSource<PmTaskResponse[]>(),
-  tokens: {},
-  worked: {},
+  botWorkload: loadingSource<BotWorkloadPage>(),
+  botWorkloadTop: null,
   docRequests: loadingSource<UpdateRequest[]>(),
   recentDocs: loadingSource<RecentDocsResult>(),
   stats: loadingSource<PmTaskStats>(),
@@ -268,54 +269,28 @@ export const useDashboardStore = create<DashboardState>((set) => ({
   },
 
   /**
-   * 每只 bot 各自有窗口：一只 bot 拉失败不该让其他 bot 的数字重新拉一遍，
-   * 也不该把它们一起置为未知。
+   * 「Bot workload」的一页。服务端一次返回 20 行 + 全集合计；翻页就是再拉
+   * 一个 20 行 —— 每只 bot 各发一个请求的时代到此为止。
    */
-  loadTokens: async (instanceIds, options) => {
-    const ids = [...new Set(instanceIds.filter(Boolean))];
-    const targets = ids.filter(
-      (id) =>
-        !inflight.has(`token:${id}`) &&
-        !isFresh(tokenUpdatedAt[id], TTL.tokens, options),
-    );
-    if (targets.length === 0) return;
-    await Promise.all(
-      targets.map((id) =>
-        single(`token:${id}`, async () => {
-          const stats = await fetchAgentTokenStats(id).catch(() => null);
-          const source = sumTokenStats(stats);
-          if (source.state === "ok") tokenUpdatedAt[id] = Date.now();
-          set((state) => ({ tokens: { ...state.tokens, [id]: source } }));
-        }),
-      ),
-    );
-  },
-
-  /**
-   * 本周工作时长，与 `loadTokens` 同一套"每只 bot 各自有窗口"的纪律：一只
-   * 拉失败不该让其他 bot 重新拉，也不该把它们置为未知。
-   */
-  loadWorked: async (instanceIds, options) => {
-    const ids = [...new Set(instanceIds.filter(Boolean))];
-    const targets = ids.filter(
-      (id) =>
-        !inflight.has(`worked:${id}`) &&
-        !isFresh(workedUpdatedAt[id], TTL.worked, options),
-    );
-    if (targets.length === 0) return;
-    await Promise.all(
-      targets.map((id) =>
-        single(`worked:${id}`, async () => {
-          const stats = await fetchAgentWorkingStats(id, "week").catch(() => null);
-          // `null` = 拉不到（服务没起 / Runtime 没有账本），是"未知"而不是
-          // "0 小时"；只有真的拿到数字才算取到。
-          const source: Source<number> =
-            stats === null ? failedSource<number>("working-stats unavailable") : okSource(stats.total_ms);
-          if (source.state === "ok") workedUpdatedAt[id] = Date.now();
-          set((state) => ({ worked: { ...state.worked, [id]: source } }));
-        }),
-      ),
-    );
+  loadBotWorkload: async (page, options) => {
+    const key = `workload:${page}`;
+    if (inflight.has(key) || isFresh(workloadUpdatedAt[page], TTL.botWorkload, options)) {
+      return;
+    }
+    return single(key, async () => {
+      set((state) => ({ botWorkload: refreshing(state.botWorkload) }));
+      const data = await fetchBotWorkload(page).catch(() => null);
+      if (data === null) {
+        set({ botWorkload: failedSource<BotWorkloadPage>("bot-workload unavailable") });
+        return;
+      }
+      workloadUpdatedAt[page] = Date.now();
+      set((state) => ({
+        botWorkload: okSource(data),
+        // 饼图只吃第 1 页那份快照：翻到第 3 页也不会把它改掉。
+        botWorkloadTop: data.page === 0 ? data : state.botWorkloadTop ?? data,
+      }));
+    });
   },
 
   loadDocRequests: async (options) => {
@@ -423,8 +398,7 @@ export const useDashboardStore = create<DashboardState>((set) => ({
     for (const key of Object.keys(updatedAt) as SourceKey[]) delete updatedAt[key];
     // 换人了：上一次那个 actor 的统计不能留着刷给下一个人。
     lastActorId = "";
-    for (const id of Object.keys(tokenUpdatedAt)) delete tokenUpdatedAt[id];
-    for (const id of Object.keys(workedUpdatedAt)) delete workedUpdatedAt[id];
+    for (const p of Object.keys(workloadUpdatedAt)) delete workloadUpdatedAt[Number(p)];
     for (const key of Object.keys(statsUpdatedAt)) delete statsUpdatedAt[key];
     for (const key of Object.keys(containerUpdatedAt)) delete containerUpdatedAt[key];
     containerKeyInFlight.projects = "";
@@ -435,7 +409,8 @@ export const useDashboardStore = create<DashboardState>((set) => ({
       approvals: loadingSource<PmTaskResponse[]>(),
       myTasks: loadingSource<PmTaskResponse[]>(),
       inProgress: loadingSource<PmTaskResponse[]>(),
-      tokens: {},
+      botWorkload: loadingSource<BotWorkloadPage>(),
+      botWorkloadTop: null,
       docRequests: loadingSource<UpdateRequest[]>(),
       recentDocs: loadingSource<RecentDocsResult>(),
       stats: loadingSource<PmTaskStats>(),

@@ -124,7 +124,13 @@ export interface InProgressGroups {
   totalTasks: number;
 }
 
-/** Bots 段：一只 bot 的一行。 */
+/**
+ * Bots 段「正在干活」卡的这一行。
+ *
+ * 用量（累计 token / 本周工时）不在这里：那份数字由服务端聚合分页
+ * （`lib/dashboard/botWorkload.ts`），跟着实时在岗状态一起走只会让两个来源
+ * 互相打架。
+ */
 export interface BotRow {
   instanceId: string;
   name: string;
@@ -137,15 +143,8 @@ export interface BotRow {
   working: boolean;
   /** 本次开始干活的时刻（ms）；null = 不知道起点（启动前就在干 / 刚重连）。 */
   workingSince: number | null;
-  /** 全期累计 token。`unavailable` = 这个 bot 的统计拉不到，不是 0。 */
-  tokens: Source<number>;
-  /**
-   * 本自然周（调用方本地时区）的实际工作毫秒数，来自 Runtime 的工作时长
-   * 账本。`unavailable` = 拉不到，同样不是 0 —— 与 `working`/`workingSince`
-   * 的区别是口径：那两个是"此刻在不在干"，这个是"这一周干了多久"。
-   */
-  workedMs: Source<number>;
 }
+
 
 /** Docs 段：今天改过的文档。 */
 export interface DocRow {

@@ -87,15 +87,26 @@ vi.mock("../../lib/doc-api", async (importOriginal) => {
   };
 });
 
-const tokenMocks = vi.hoisted(() => ({
-  fetchAgentTokenStats: vi.fn(async () => null),
+/** 「Bot workload」是服务端分页的一个端点：一页 20 行，翻页再调一次。 */
+const workloadMocks = vi.hoisted(() => ({
+  fetchBotWorkload: vi.fn(async () => noBots()),
 }));
-vi.mock("../../lib/tokenStats", () => tokenMocks);
-
-const workedMocks = vi.hoisted(() => ({
-  fetchAgentWorkingStats: vi.fn(async () => null),
-}));
-vi.mock("../../lib/workingStats", () => workedMocks);
+/** 默认：一只上报过的 bot 都没有（空排行，不是"取不到"）。 */
+function noBots() {
+  return {
+    page: 0,
+    pageSize: 20,
+    pageCount: 1,
+    total: 0,
+    totalTokens: 0,
+    totalWorkedMs: 0,
+    rows: [] as { instanceId: string; tokens: number; workedMs: number }[],
+  };
+}
+vi.mock("../../lib/dashboard/botWorkload", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/dashboard/botWorkload")>();
+  return { ...actual, fetchBotWorkload: workloadMocks.fetchBotWorkload };
+});
 
 import { PmDashboard } from "./PmDashboard";
 import { useAgentStore } from "../../stores/agentStore";
@@ -216,8 +227,7 @@ beforeEach(() => {
   docMocks.listRequests.mockResolvedValue([]);
   docMocks.listLibraries.mockResolvedValue([library("dir-lib", "研发")]);
   docMocks.getTree.mockResolvedValue({ dir_id: "dir-lib", name: "研发", path: "", files: [], dirs: [] });
-  tokenMocks.fetchAgentTokenStats.mockResolvedValue(null);
-  workedMocks.fetchAgentWorkingStats.mockResolvedValue(null);
+  workloadMocks.fetchBotWorkload.mockResolvedValue(noBots());
 
   useAuthStore.setState({
     account: { user_id: ME, username: "me", display_name: "Me" } as never,
@@ -513,62 +523,91 @@ describe("PmDashboard", () => {
     expect(row.textContent).toContain("—");
   });
 
-  it("shows per-bot all-time tokens, and '—' for a bot whose stats are missing", async () => {
+  const workloadPage = (over: Record<string, unknown> = {}) => ({
+    page: 0,
+    pageSize: 20,
+    pageCount: 1,
+    total: 2,
+    totalTokens: 1000,
+    totalWorkedMs: 3 * 3_600_000,
+    rows: [
+      { instanceId: "inst-a", tokens: 1000, workedMs: 3 * 3_600_000 },
+      { instanceId: "inst-b", tokens: 0, workedMs: 0 },
+    ],
+    ...over,
+  });
+
+  /**
+   * 排行的一行：数字来自服务端那一页（不是浏览器按 bot 逐个拉），名字来自
+   * agent store。整张卡只有一个请求 —— 不管装着多少只 bot。
+   */
+  it("draws the bot workload from the single paged endpoint", async () => {
     useAgentStore.setState({
       agents: {
         "inst-a": { meta: { instance_id: "inst-a", name: "Alpha bot", alive: true } },
         "inst-b": { meta: { instance_id: "inst-b", name: "Beta bot", alive: true } },
       },
     } as never);
-    tokenMocks.fetchAgentTokenStats.mockImplementation(async (id: string) =>
-      id === "inst-a"
-        ? { consistent: true, items: [{ provider: "p", model: "m", total_input: 700, total_output: 300, total_cache_read: 0, total_cache_write: 0, total_cost: null }] }
-        : null,
-    );
+    workloadMocks.fetchBotWorkload.mockResolvedValue(workloadPage());
 
     render(<PmDashboard onOpenTask={() => {}} />);
 
     await vi.waitFor(() =>
       expect(screen.getByTestId("pm-dashboard-bot-tokens-inst-a").textContent).toBe("1.0k"),
     );
-    expect(screen.getByTestId("pm-dashboard-bot-tokens-inst-b").textContent).toBe("—");
+    expect(screen.getByTestId("pm-dashboard-bot-history-inst-a").textContent).toContain("Alpha bot");
+    expect(screen.getByTestId("pm-dashboard-bot-worked-inst-a").textContent).toBe(
+      "pm.home.workedHours",
+    );
+    // 全集合总算在卡脚上：翻页不会改它。
+    expect(screen.getByTestId("pm-dashboard-bots-worked-total").textContent).toContain(
+      "pm.home.workedTotal",
+    );
+    expect(workloadMocks.fetchBotWorkload).toHaveBeenCalledTimes(1);
   });
 
   /**
-   * 本周工作时长回答的是"这只 bot 这周给我干了多久"，与 token 是两个量纲的
-   * 数；拉不到时必须画「—」而不是 0 小时 —— 0 小时是个结论，拉不到只是不知道。
+   * 翻页 = 再拉一页。第 1 页只有 20 行；点下一页请求 page=1，而不是把上百
+   * 行全画出来自己在浏览器里切。
    */
-  it("shows each bot's weekly working time and '—' when the ledger is unreachable", async () => {
+  it("asks the server for the next page instead of listing every bot", async () => {
     useAgentStore.setState({
-      agents: {
-        "inst-a": { meta: { instance_id: "inst-a", name: "Alpha bot", alive: true } },
-        "inst-b": { meta: { instance_id: "inst-b", name: "Beta bot", alive: true } },
-      },
+      agents: Object.fromEntries(
+        Array.from({ length: 25 }, (_, i) => [
+          `inst-${i}`,
+          { meta: { instance_id: `inst-${i}`, name: `Bot ${i}`, alive: true } },
+        ]),
+      ),
     } as never);
-    workedMocks.fetchAgentWorkingStats.mockImplementation(async (id: string) =>
-      id === "inst-a"
-        ? {
-            window: "week" as const,
-            tz_offset_minutes: 480,
-            now_ms: Date.now(),
-            since: "2026-03-02",
-            total_ms: 3 * 3_600_000 + 20 * 60_000,
-            buckets: [],
-
-          }
-        : null,
-    );
+    const rows = Array.from({ length: 20 }, (_, i) => ({
+      instanceId: `inst-${i}`,
+      tokens: 1000 - i,
+      workedMs: 0,
+    }));
+    workloadMocks.fetchBotWorkload.mockImplementation(async (page: number) => ({
+      page,
+      pageSize: 20,
+      pageCount: 2,
+      total: 25,
+      totalTokens: 25_000,
+      totalWorkedMs: 0,
+      rows: page === 0 ? rows : rows.slice(0, 5).map((r, i) => ({ ...r, instanceId: `inst-${20 + i}` })),
+    }));
 
     render(<PmDashboard onOpenTask={() => {}} />);
 
     await vi.waitFor(() =>
-      // t 被 mock 成返回 key，所以只能断言"参数里带了时长文案"。
-      // 时长只出现在数字上；"本周"由表头（colWeek）负责说明。
-      expect(screen.getByTestId("pm-dashboard-bot-worked-inst-a").textContent).toBe(
-        "pm.home.workedHours",
-      ),
+      expect(screen.getAllByTestId(/pm-dashboard-bot-history-/)).toHaveLength(20),
     );
-    expect(screen.getByTestId("pm-dashboard-bot-worked-inst-b").textContent).toBe("—");
+    expect(screen.getByText("1/2")).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText("pm.board.pageNext"));
+
+    await vi.waitFor(() =>
+      expect(screen.getAllByTestId(/pm-dashboard-bot-history-/)).toHaveLength(5),
+    );
+    expect(workloadMocks.fetchBotWorkload).toHaveBeenLastCalledWith(1);
+    expect(workloadMocks.fetchBotWorkload).toHaveBeenCalledTimes(2);
   });
 
   it("lists today's documents and opens one through the single doc entry", async () => {

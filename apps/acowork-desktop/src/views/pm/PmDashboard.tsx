@@ -48,9 +48,8 @@ import {
   buildBotRows,
   groupInProgress,
   pickOpenTasks,
-  sumTokens,
-  sumWorked,
 } from "../../lib/dashboard/tasks";
+import { legendRows } from "../../lib/dashboard/botWorkload";
 import { formatTokens } from "../../lib/dashboard/tokens";
 import { durationParts } from "../../lib/dashboard/time";
 import { docRequestRowFrom } from "../../lib/dashboard/types";
@@ -320,8 +319,8 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   const approvals = useDashboardStore((s) => s.approvals);
   const myTasks = useDashboardStore((s) => s.myTasks);
   const inProgress = useDashboardStore((s) => s.inProgress);
-  const tokens = useDashboardStore((s) => s.tokens);
-  const worked = useDashboardStore((s) => s.worked);
+  const botWorkload = useDashboardStore((s) => s.botWorkload);
+  const botWorkloadTop = useDashboardStore((s) => s.botWorkloadTop);
   const docRequests = useDashboardStore((s) => s.docRequests);
   const recentDocs = useDashboardStore((s) => s.recentDocs);
   const stats = useDashboardStore((s) => s.stats);
@@ -331,8 +330,9 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
   const loadApprovals = useDashboardStore((s) => s.loadApprovals);
   const loadMyTasks = useDashboardStore((s) => s.loadMyTasks);
   const loadInProgress = useDashboardStore((s) => s.loadInProgress);
-  const loadTokens = useDashboardStore((s) => s.loadTokens);
-  const loadWorked = useDashboardStore((s) => s.loadWorked);
+  const loadBotWorkload = useDashboardStore((s) => s.loadBotWorkload);
+  /** 「Bot workload」图例的当前页（0 基）。饼图不跟它走 —— 只认第 1 页。 */
+  const [botPage, setBotPage] = useState(0);
   const loadDocRequests = useDashboardStore((s) => s.loadDocRequests);
   const loadRecentDocs = useDashboardStore((s) => s.loadRecentDocs);
   const loadStats = useDashboardStore((s) => s.loadStats);
@@ -357,7 +357,6 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
         .filter((meta) => meta.alive),
     [agents],
   );
-  const aliveKey = aliveAgents.map((a) => a.instance_id).join(",");
   const workingSince = useWorkingClockStore((s) => s.workingSince);
   const clockNow = useWorkingClockStore((s) => s.now);
 
@@ -393,11 +392,13 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     loadContainerStats,
   ]);
 
+  /**
+   * 「Bot workload」排行：服务端按累计 token 排好序、按页给 20 行，翻页就是
+   * 再拉一页。**不**按 bot 逐个请求 —— 300 只 bot 也不会多发一个请求。
+   */
   useEffect(() => {
-    if (!aliveKey) return;
-    void loadTokens(aliveKey.split(","));
-    void loadWorked(aliveKey.split(","));
-  }, [aliveKey, loadTokens, loadWorked]);
+    void loadBotWorkload(botPage);
+  }, [botPage, loadBotWorkload]);
 
   // ── 纯派生 ──
   const names = useMemo(
@@ -448,11 +449,27 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     [projects, workflows],
   );
   const botRows = useMemo(
-    () => buildBotRows({ agents: aliveAgents, workingSince, tokens, worked }),
-    [aliveAgents, workingSince, tokens, worked],
+    () => buildBotRows({ agents: aliveAgents, workingSince }),
+    [aliveAgents, workingSince],
   );
-  const tokenTotal = useMemo(() => sumTokens(botRows), [botRows]);
-  const workedTotal = useMemo(() => sumWorked(botRows), [botRows]);
+  /** instance_id → 名字：排行行只有 id，名字本来就在 agent store 里。 */
+  const botNames = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.values(agents).map((s) => [s.meta.instance_id, s.meta.name]),
+      ),
+    [agents],
+  );
+  const botPageData = botWorkload.data;
+  const botLegend = useMemo(
+    () => (botPageData ? legendRows(botPageData.rows, botNames) : []),
+    [botPageData, botNames],
+  );
+  /** 饼图吃第 1 页那份快照 —— 翻到第 3 页也不动它。 */
+  const botTopLegend = useMemo(
+    () => legendRows((botWorkloadTop ?? botPageData)?.rows ?? [], botNames),
+    [botWorkloadTop, botPageData, botNames],
+  );
   const workingCount = botRows.filter((row) => row.working).length;
   const docRows = useMemo<DocRow[]>(
     () => recentDocs.data?.rows ?? [],
@@ -739,35 +756,44 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                 testId="pm-dashboard-bots-stats"
                 className="md:col-span-8"
                 label={t("pm.home.botsStats")}
+                total={botPageData ? botPageData.total : null}
                 footer={
-                  botRows.length === 0 ? null : (
+                  botPageData === null ? null : (
                     <div className="flex flex-wrap items-center gap-x-2">
                       <span data-testid="pm-dashboard-bots-worked-total">
                         {t("pm.home.workedTotal", {
-                          duration:
-                            workedTotal.state === "ok"
-                              ? durationLabel(workedTotal.data ?? 0)
-                              : "—",
+                          duration: durationLabel(botPageData.totalWorkedMs),
                         })}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>
                         {t("pm.home.tokensTotal", {
-                          total:
-                            tokenTotal.state === "ok"
-                              ? formatTokens(tokenTotal.data ?? 0)
-                              : "—",
+                          total: formatTokens(botPageData.totalTokens),
                         })}
                       </span>
                     </div>
                   )
                 }
               >
-                {botRows.length === 0 ? (
-                  <EmptyLine text={t("pm.home.botsStatsEmpty")} />
-                ) : (
-                  <BotTokenDonut rows={botRows} durationLabel={durationLabel} />
-                )}
+                <SourceBody
+                  source={botWorkload}
+                  onRetry={() => void loadBotWorkload(botPage, { force: true })}
+                  isEmpty={(data) => data.total === 0}
+                  emptyText={t("pm.home.botsStatsEmpty")}
+                >
+                  {(data) => (
+                    <BotTokenDonut
+                      rows={botLegend}
+                      top={botTopLegend}
+                      total={data.total}
+                      totalTokens={data.totalTokens}
+                      page={data.page}
+                      pageCount={data.pageCount}
+                      onPageChange={setBotPage}
+                      durationLabel={durationLabel}
+                    />
+                  )}
+                </SourceBody>
               </Card>
             </div>
           </Section>

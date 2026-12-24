@@ -17,7 +17,8 @@
  * 口径与排序都在 `lib/dashboard/botTokens.ts`（纯函数），这一层只负责画。
  *
  * 上百只 bot 时：饼图只画前 20 名 + 一片「其他」（扇区数不随 bot 数增长，
- * 翻页也不动它），图例按页画 20 行，页码状态只活在这个组件里。
+ * 翻页也不动它），图例按页画 20 行。页是**服务端**切的 —— 翻页由调用方换
+ * 一页数据（一个请求 20 行），这个组件只画拿到的那一页，不自己存页码。
  */
 import { useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -27,10 +28,21 @@ import { cn } from "../../lib/utils";
 import { slicePath } from "../../lib/pie";
 import { formatTokens } from "../../lib/dashboard/tokens";
 import { buildBotTokenPie, type BotTokenSlice } from "../../lib/dashboard/botTokens";
-import type { BotRow } from "../../lib/dashboard/types";
+import type { BotLegendRow } from "../../lib/dashboard/botWorkload";
 
 interface BotTokenDonutProps {
-  rows: ReadonlyArray<BotRow>;
+  /** 当前页的图例行（服务端已按累计 token 降序排好）。 */
+  rows: ReadonlyArray<BotLegendRow>;
+  /** 第 1 页的行（全局前 20）—— 饼图只认这一份，翻页不变。 */
+  top: ReadonlyArray<BotLegendRow>;
+  /** 参与排行的 bot 总数（所有页）。 */
+  total: number;
+  /** 全部 bot 的累计 token 合计（饼图「其他」与占比的分母）。 */
+  totalTokens: number;
+  /** 当前页码（0 基）与总页数 —— 由调用方持有，翻页就是换一页数据。 */
+  page: number;
+  pageCount: number;
+  onPageChange: (page: number) => void;
   /** 本周工时的文案（调用方已经绑好了 i18n，这里只管画）。 */
   durationLabel: (ms: number) => string;
 }
@@ -46,12 +58,24 @@ const WEEK_HIDE_CN = "@max-[320px]:hidden";
 const ARROW_CN =
   "inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-[var(--color-accent)]/15";
 
-export function BotTokenDonut({ rows, durationLabel }: BotTokenDonutProps) {
+export function BotTokenDonut({
+  rows,
+  top,
+  total,
+  totalTokens,
+  page,
+  pageCount,
+  onPageChange,
+  durationLabel,
+}: BotTokenDonutProps) {
   const { t } = useTranslation();
   const [hovered, setHovered] = useState<string | null>(null);
-  const [page, setPage] = useState(0);
-  const { segments, geo, missing, other, page: current, pageCount, columns } =
-    buildBotTokenPie(rows, page);
+  const { segments, geo, other, columns } = buildBotTokenPie({
+    rows,
+    top,
+    total,
+    totalTokens,
+  });
 
   const legendRow = (e: BotTokenSlice) => (
     <div
@@ -71,14 +95,14 @@ export function BotTokenDonut({ rows, durationLabel }: BotTokenDonutProps) {
       />
       <span className="min-w-0 flex-1 truncate text-xs text-text-primary">{e.row.name}</span>
       <span className={cn(SHARE_COL_CN, "font-mono text-10 text-text-tertiary")}>
-        {e.sharePct == null ? "—" : `${e.sharePct.toFixed(1)}%`}
+        {`${e.sharePct.toFixed(1)}%`}
       </span>
       <span
         className={cn(WEEK_COL_CN, WEEK_HIDE_CN)}
         data-testid={`pm-dashboard-bot-worked-${e.row.instanceId}`}
       >
         <span className={cn(COUNT_BADGE_BASE_CN, "bg-surface-hover text-text-secondary")}>
-          {e.row.workedMs.state === "ok" ? durationLabel(e.row.workedMs.data ?? 0) : "—"}
+          {durationLabel(e.row.workedMs)}
         </span>
       </span>
       <span
@@ -86,7 +110,7 @@ export function BotTokenDonut({ rows, durationLabel }: BotTokenDonutProps) {
         data-testid={`pm-dashboard-bot-tokens-${e.row.instanceId}`}
       >
         <span className={cn(COUNT_BADGE_BASE_CN, "bg-surface-hover text-text-tertiary")}>
-          {e.value == null ? "—" : formatTokens(e.value)}
+          {formatTokens(e.value)}
         </span>
       </span>
     </div>
@@ -129,11 +153,6 @@ export function BotTokenDonut({ rows, durationLabel }: BotTokenDonutProps) {
             })}
           </div>
         ) : null}
-        {missing > 0 ? (
-          <div className="text-center text-10 text-text-tertiary">
-            {t("pm.home.botTokenPartial", { count: missing })}
-          </div>
-        ) : null}
       </div>
 
       <div className="@container min-w-0 flex-1">
@@ -170,20 +189,20 @@ export function BotTokenDonut({ rows, durationLabel }: BotTokenDonutProps) {
           >
             <button
               type="button"
-              onClick={() => setPage(Math.max(0, current - 1))}
-              disabled={current <= 0}
+              onClick={() => onPageChange(Math.max(0, page - 1))}
+              disabled={page <= 0}
               aria-label={t("pm.board.pagePrev")}
               className={ARROW_CN}
             >
               <ChevronLeft className="h-3 w-3" aria-hidden />
             </button>
             <span className="px-0.5 tabular-nums">
-              {current + 1}/{pageCount}
+              {page + 1}/{pageCount}
             </span>
             <button
               type="button"
-              onClick={() => setPage(current + 1)}
-              disabled={current >= pageCount - 1}
+              onClick={() => onPageChange(page + 1)}
+              disabled={page >= pageCount - 1}
               aria-label={t("pm.board.pageNext")}
               className={ARROW_CN}
             >
