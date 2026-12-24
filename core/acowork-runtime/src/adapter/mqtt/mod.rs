@@ -12,6 +12,7 @@ pub mod available_cache;
 pub mod client;
 pub mod control_handler;
 pub mod debug_events;
+pub mod inbox_reporter;
 pub mod workload_reporter;
 
 pub use agent_config_publisher::MqttAgentConfigPublisher;
@@ -21,4 +22,5 @@ pub use client::{
     ToolApprovalNeededEvent,
 };
 pub use debug_events::DebugEventMqttPublisher;
+pub use inbox_reporter::spawn_inbox_reporter;
 pub use workload_reporter::spawn_workload_reporter;

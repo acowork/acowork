@@ -1447,6 +1447,17 @@ impl RuntimeMqttClient {
         self.inner.current_state()
     }
 
+    /// The bootstrap generation observed right now.
+    ///
+    /// It increments on every successful (re)connect. A RETAINED publisher can
+    /// use the bump as "the broker may have lost what I left there": an
+    /// embedded broker is in-memory, so a Gateway restart empties its retained
+    /// store while this process keeps running, and a publisher that only ever
+    /// speaks on change would stay silent forever.
+    pub fn bootstrap_generation(&self) -> u64 {
+        *self.bootstrap_rx.borrow()
+    }
+
     /// ADR-039 Phase 2: subscribe to session state changes.
     /// Wait until at least one bootstrap has completed, or `budget`
     /// elapses.
@@ -1532,6 +1543,33 @@ impl RuntimeMqttClient {
             .publish(topic, QoS::AtLeastOnce, true, payload)
             .await
             .map_err(|e| RuntimeMqttClientError::Publish(format!("workload: {}", e)))?;
+        Ok(())
+    }
+
+    /// Publish this agent's most recent session on
+    /// `acowork/agents/{instance_id}/inbox` (Retained, QoS 1).
+    ///
+    /// The chat inbox's title + timestamp come from here: they live inside the
+    /// agent's newest execution session, which only this Runtime can see, so
+    /// without this topic every client read them by asking the Gateway once
+    /// per agent (`GET /api/agents/{id}/sessions`). The Gateway caches the
+    /// last snapshot per agent and folds it into a list read; a device
+    /// subscribes to the same topic and patches one row.
+    ///
+    /// JSON for the same reason as [`Self::publish_workload`]: a small
+    /// Runtime→Gateway snapshot, not a session-topic payload.
+    pub async fn publish_inbox(
+        &self,
+        snapshot: &acowork_core::agent_inbox::BotInboxSnapshot,
+    ) -> Result<(), RuntimeMqttClientError> {
+        let topic = acowork_core::agent_inbox::inbox_topic(&self.instance_id);
+        let payload = serde_json::to_vec(snapshot)
+            .map_err(|e| RuntimeMqttClientError::Publish(format!("inbox serialize: {}", e)))?;
+        self.client()
+            .await
+            .publish(topic, QoS::AtLeastOnce, true, payload)
+            .await
+            .map_err(|e| RuntimeMqttClientError::Publish(format!("inbox: {}", e)))?;
         Ok(())
     }
 

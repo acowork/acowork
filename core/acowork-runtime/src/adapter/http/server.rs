@@ -727,6 +727,14 @@ impl RuntimeHttpServer {
             Arc::clone(&state.mqtt_client),
         );
 
+        // Chat inbox: the newest session's title + timestamp, retained on
+        // `acowork/agents/{id}/inbox`. The Gateway folds it into a list read
+        // so a 300-bot inbox is one request instead of 300.
+        crate::adapter::mqtt::spawn_inbox_reporter(
+            Arc::clone(&state.session_metadata),
+            Arc::clone(&state.mqtt_client),
+        );
+
         // ADR-076 §决策 4: the session **control** plane lives here now,
         // not on MQTT. It moved because an MQTT control message carries no
         // identity — the broker cannot stamp one — so `create` could not
