@@ -9,7 +9,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Extension, Multipart, Path, Query, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::Response,
     routing::{get, post, put},
 };
@@ -23,6 +23,7 @@ use crate::auth::context::AuthContext;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::types::OperationAck;
+use acowork_core::content_etag::{content_etag, if_none_match_hits};
 use acowork_core::operation::{OperationRecord, OperationState};
 use acowork_core::protocol::UserProfile;
 
@@ -597,9 +598,17 @@ pub async fn list_user_avatar_assets(
 }
 
 /// `GET /api/user/avatar-file?path=<relative>` — serve avatar file bytes.
+///
+/// Conditional: the answer carries the body's fingerprint as `ETag`, and a
+/// caller whose `If-None-Match` names it gets `304 Not Modified` with no
+/// bytes. An avatar path is a *name*, not a content address — the same path
+/// can be overwritten in place — so this is the only way a cached copy can be
+/// trusted, and the only way re-reading an unchanged avatar costs no image
+/// bandwidth.
 pub async fn get_user_avatar_file(
     State(state): State<AppState>,
     Query(query): Query<UserAvatarFileQuery>,
+    headers: HeaderMap,
 ) -> Result<Response<Body>, ApiError> {
     // Path traversal guard: only allow "assets/..." paths
     let relative = query.path.trim_start_matches('/');
@@ -638,10 +647,24 @@ pub async fn get_user_avatar_file(
         _ => "application/octet-stream",
     };
 
+    let etag = content_etag(&bytes);
+    let if_none_match = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok());
+    if if_none_match_hits(if_none_match, &etag) {
+        return Ok(Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::CACHE_CONTROL, "public, max-age=300")
+            .header(header::ETAG, etag)
+            .body(Body::empty())
+            .unwrap());
+    }
+
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, "public, max-age=300")
+        .header(header::ETAG, etag)
         .body(Body::from(bytes))
         .unwrap())
 }
@@ -836,5 +859,82 @@ mod tests {
         assert_eq!(next_avatar_name(&dir, "png"), "avatar-01.png");
         std::fs::write(dir.join("avatar-01.png"), b"x").unwrap();
         assert_eq!(next_avatar_name(&dir, "png"), "avatar-02.png");
+    }
+
+    /// The avatar read is conditional on the body's fingerprint: a client that
+    /// already holds these exact bytes gets `304` and no picture. An avatar
+    /// path is a *name*, not a content address — the same file can be
+    /// overwritten in place — so the fingerprint is the only way a cached copy
+    /// can be re-checked for free, and the only way the phone stops
+    /// re-downloading avatars that never change.
+    #[tokio::test]
+    async fn avatar_file_reads_answer_304_when_the_caller_holds_the_bytes() {
+        use crate::test_support::{admin_state, build_router, temp_dir, PWD};
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let dir = temp_dir("avatar-conditional");
+        let router = build_router(admin_state(&dir));
+
+        let login = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header("content-type", "application/json")
+            .body(Body::from(format!(
+                r#"{{"username":"root","password":"{PWD}"}}"#
+            )))
+            .unwrap();
+        let resp = router.clone().oneshot(login).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let token = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["access_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let uri = "/api/user/avatar-file?path=assets/avatar-01.png";
+        let file = dir.join("assets/avatar-01.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"picture-one").unwrap();
+
+        let req = |if_none_match: Option<&str>| {
+            let mut b = Request::builder()
+                .uri(uri)
+                .header("authorization", format!("Bearer {token}"));
+            if let Some(value) = if_none_match {
+                b = b.header(header::IF_NONE_MATCH.as_str(), value);
+            }
+            b.body(Body::empty()).unwrap()
+        };
+
+        let resp = router.clone().oneshot(req(None)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let etag = resp.headers()[header::ETAG].to_str().unwrap().to_string();
+        assert!(
+            etag.starts_with('"') && etag.ends_with('"'),
+            "the ETag must be the quoted wire form the client echoes back, got {etag}"
+        );
+
+        let resp = router.clone().oneshot(req(Some(&etag))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(resp.headers()[header::ETAG], etag.as_str());
+        let none = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert!(none.is_empty(), "a 304 must carry no bytes");
+
+        // A different fingerprint means the caller's copy is stale: body.
+        let resp = router.clone().oneshot(req(Some("\"0000000000000000\""))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Overwriting the file in place invalidates the cached copy the same
+        // way — the path did not change, the bytes did.
+        std::fs::write(&file, b"picture-two").unwrap();
+        let resp = router.oneshot(req(Some(&etag))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_ne!(resp.headers()[header::ETAG], etag.as_str());
     }
 }
