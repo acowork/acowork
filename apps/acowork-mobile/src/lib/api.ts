@@ -1478,9 +1478,55 @@ export async function fetchProjects(): Promise<PmProject[]> {
   return req<PmProject[]>('GET', '/api/pm/projects')
 }
 
-/** Returns a bare array — the PM service does not wrap its list envelopes. */
+/** One feed page: 30 rows, the usual mobile list budget. */
+export const TASK_PAGE_SIZE = 30
+
+/**
+ * A project's WHOLE task list — the shape every caller before the feed used.
+ *
+ * Kept separate from [`fetchTaskPage`] on purpose: one function that answers
+ * 30 rows or 500 depending on whether an options object was passed is a
+ * silent-wrong-data trap (the group sheet builds its four columns from all of
+ * them, and a default page there quietly drops tasks off the board).
+ */
 export async function fetchProjectTasks(projectId: string): Promise<PmTask[]> {
   return req<PmTask[]>('GET', `/api/pm/projects/${projectId}/tasks`)
+}
+
+/**
+ * One page of a project's tasks. Still a bare array — the PM service does not
+ * wrap its list envelopes, so "is there more" is "did this page come back
+ * full" (see the caller: `items.length === TASK_PAGE_SIZE`).
+ *
+ * `limit`/`offset` are server-side (`TaskFilter`), and the slice happens
+ * BEFORE the per-task derived fields (`is_blocked` / reviewer) are computed:
+ * a 500-task project used to answer with 500 KB and 500 rounds of that work
+ * for a screen that shows 10 rows.
+ */
+export async function fetchTaskPage(
+  projectId: string,
+  opts: { status?: PmTask['status']; offset?: number; limit?: number } = {},
+): Promise<PmTask[]> {
+  const q = new URLSearchParams({
+    limit: String(opts.limit ?? TASK_PAGE_SIZE),
+    offset: String(opts.offset ?? 0),
+  })
+  if (opts.status) q.set('status', opts.status)
+  return req<PmTask[]>('GET', `/api/pm/projects/${projectId}/tasks?${q.toString()}`)
+}
+
+/** Per-project task tallies (`GET /api/pm/projects/counts`) — the status tabs
+ *  read their numbers here: with a paged list the client no longer holds every
+ *  row, so it cannot count them itself. */
+export interface PmProjectCounts {
+  project_id: string
+  total: number
+  submitted: number
+  by_status: Record<string, number>
+}
+
+export async function fetchProjectCounts(): Promise<PmProjectCounts[]> {
+  return req<PmProjectCounts[]>('GET', '/api/pm/projects/counts')
 }
 
 export async function fetchTask(taskId: string): Promise<PmTask> {

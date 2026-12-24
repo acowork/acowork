@@ -13,9 +13,9 @@
  */
 
 import { t as tr } from '../../i18n'
-import { useMemo, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavStore } from '../../stores/navStore'
-import { usePmStore } from '../../stores/pmStore'
+import { feedKey, usePmStore, type PmChip } from '../../stores/pmStore'
 import { ListRow, Banner } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
 import { NavBar } from '../../components/NavBar'
@@ -24,39 +24,65 @@ import { formatListTime } from '../../lib/time'
 import { priorityLabel, PM_STATUS_LABEL, statusLabel } from '../../lib/pmLabels'
 import type { PmTask } from '../../lib/api'
 
-/** The chip order the Desktop board uses, so the two ends read alike. The
- *  labels come from the shared status vocabulary — only the ORDER (and the
- *  deliberate omission of 已取消) is the board's own. */
-const CHIPS: { id: 'all' | PmTask['status']; label: string }[] = [
-  { id: 'all', label: '全部' },
+/** Status chips, `全部` LAST and `待处理` first: 全部 is the catch-all view and
+ *  opening the tab on it means pulling the whole project down before the human
+ *  has asked for anything. The labels come from the shared status vocabulary —
+ *  only the ORDER (and the deliberate omission of 已取消) is the board's own. */
+const CHIPS: { id: PmChip; label: string }[] = [
   ...((['pending', 'in_progress', 'submitted', 'done', 'rejected'] as const).map(
     (id) => ({ id, label: PM_STATUS_LABEL[id] }),
   )),
+  { id: 'all', label: '全部' },
 ]
+
+/** How close to the bottom (px) the next page starts loading. About two rows —
+ *  early enough that the feed does not visibly stall, late enough not to fetch
+ *  pages nobody scrolls to. */
+const LOAD_AHEAD = 240
+
+/**
+ * ponytail: the feed is paged by status, so a page can arrive without the
+ * parent a `depth`-indented row hangs off (and the chips split a tree across
+ * two tabs anyway) — the indent is a hint, not a reconstructed tree. Ceiling =
+ * a subtask may show `└ ` with no parent visible on that page; the upgrade is
+ * to fetch a root task together with its subtree, which needs a server-side
+ * "page by root" rule.
+ */
 
 export function BoardScreen() {
   const pid = usePmStore((s) => s.activeProjectId)
   const project = usePmStore((s) => s.projects.find((p) => p.id === s.activeProjectId))
-  const tasks = usePmStore((s) => (pid ? s.tasksByProject[pid] : undefined))
+  const [chip, setChip] = useState<PmChip>('pending')
+  const feed = usePmStore((s) => (pid ? s.tasksByProject[feedKey(pid, chip)] : undefined))
+  const counts = usePmStore((s) => (pid ? s.countsByProject[pid] : undefined))
   const loading = usePmStore((s) => s.loadingProject)
+  const loadingMore = usePmStore((s) => s.loadingMore)
   const error = usePmStore((s) => s.error)
   const openTask = usePmStore((s) => s.openTask)
+  const openProject = usePmStore((s) => s.openProject)
+  const loadMore = usePmStore((s) => s.loadMore)
   const pop = useNavStore((s) => s.pop)
   const push = useNavStore((s) => s.push)
+  const scroller = useRef<HTMLDivElement>(null)
 
-  const [chip, setChip] = useState<'all' | PmTask['status']>('all')
-
-  const counts = useMemo(() => {
-    const c: Record<string, number> = { all: tasks?.length ?? 0 }
-    for (const t of tasks ?? []) c[t.status] = (c[t.status] ?? 0) + 1
-    return c
-  }, [tasks])
-
-  const visible = useMemo(() => (tasks ?? []).filter((t) => chip === 'all' || t.status === chip), [tasks, chip])
+  const visible = feed?.items ?? []
 
   const open = (t: PmTask) => {
     void openTask(t.id)
     push('projects/task')
+  }
+
+  const pick = (next: PmChip) => {
+    setChip(next)
+    // A different status is a different feed — page one again, from the top.
+    if (scroller.current) scroller.current.scrollTop = 0
+    if (pid) void openProject(pid, next)
+  }
+
+  const onScroll = () => {
+    const el = scroller.current
+    if (!el || !pid || !feed?.hasMore) return
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - LOAD_AHEAD) void loadMore(pid, chip)
   }
 
   return (
@@ -65,14 +91,14 @@ export function BoardScreen() {
         <NavBar title={project?.title ?? tr('看板')} onBack={() => pop()} />
 
         <div className="tabs-bar">
-          <Segmented<'all' | PmTask['status']>
+          <Segmented<PmChip>
             ariaLabel={tr('状态筛选')}
             value={chip}
-            onChange={setChip}
+            onChange={pick}
             options={CHIPS.map((c) => ({
               value: c.id,
               label: tr(c.label),
-              count: counts[c.id] ?? 0,
+              count: counts?.[c.id] ?? 0,
             }))}
           />
         </div>
@@ -83,8 +109,8 @@ export function BoardScreen() {
           </div>
         ) : null}
 
-        <div className="scroll">
-          {loading && !tasks ? <ListRow label={tr('载入中…')} /> : null}
+        <div className="scroll board-feed" ref={scroller} onScroll={onScroll}>
+          {loading && !feed ? <ListRow label={tr('载入中…')} /> : null}
           {visible.map((t) => (
             <ListRow
               key={t.id}
@@ -104,7 +130,8 @@ export function BoardScreen() {
               value={formatListTime(Date.parse(t.due_at ?? t.updated_at))}
             />
           ))}
-          {tasks && visible.length === 0 ? <ListRow label={tr('该筛选下暂无任务')} /> : null}
+          {loadingMore ? <ListRow label={tr('载入中…')} /> : null}
+          {feed && visible.length === 0 ? <ListRow label={tr('该筛选下暂无任务')} /> : null}
         </div>
       </div>
     </EdgeSwipe>

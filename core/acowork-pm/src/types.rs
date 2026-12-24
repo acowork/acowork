@@ -1427,6 +1427,16 @@ pub struct TaskFilter {
     /// read the tree, not this window.
     #[serde(default)]
     pub updated_since: Option<DateTime<Utc>>,
+    /// 只要前 `limit` 条（从 `offset` 起）。**不传 = 全量**，与分页前完全一致 ——
+    /// 看板 / 群聊分组这些还在按全量数组推导的调用方一行不用改。
+    ///
+    /// 收窄发生在派生字段**之前**（见 `api::tasks::page`）：`respond()` 每条任务
+    /// 都要 `compute_blocked_by` + 生效审批人，那才是整份列表最贵的一段。
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// 跳过的条数（默认 0）。只有带 `limit` 才有意义。
+    #[serde(default)]
+    pub offset: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -1489,6 +1499,11 @@ pub struct ProjectCounts {
     pub total: usize,
     /// Tasks currently in `submitted` (awaiting review).
     pub submitted: usize,
+    /// Per-status tallies. The mobile board's status tabs show a count per
+    /// chip; with a paged task list that number can no longer be counted from
+    /// the rows the client happens to hold, and this endpoint already walks
+    /// every task for `total`/`submitted` — one extra increment per row.
+    pub by_status: std::collections::HashMap<TaskStatus, usize>,
 }
 
 /// 任务完整响应（包含派生字段）。

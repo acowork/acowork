@@ -332,6 +332,18 @@
   position: relative;
 }
 
+/* A paged feed (the project board) can hold hundreds of rows in the DOM; only
+ * the ones in the viewport should cost layout/paint. `content-visibility: auto`
+ * is the platform's own version of a recycling list: off-screen rows skip
+ * rendering entirely, and `contain-intrinsic-size` keeps the scrollbar honest
+ * so the scroll height does not jump as rows come into view. Scoped to the
+ * feed — the rest of the app's rows are short lists where this buys nothing
+ * and `contain: paint` could clip an overflowing child. */
+.board-feed > .list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--list-row-h);
+}
+
 /* Single-line rows (no hint) collapse to the compact height so the row
  * isn't 30%+ taller than its label. Applied by ListRow when `hint` is
  * undefined, and explicitly via `data-row="single"` for callers that

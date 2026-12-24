@@ -6,15 +6,25 @@
  * claim/submit/review, because those are one-tap decisions a human makes
  * away from the keyboard, which is the entire point of having a phone app.
  *
- * Tasks are cached per project. `TaskResponse` already carries `depth` and
- * `parent_id`, so the tree is rebuilt from the one list call instead of
- * walking `/tasks/{tid}/children` recursively — N+1 on a phone network.
+ * Tasks are cached per (project, status tab) as FEED PAGES: the first page is
+ * 30 rows, and scrolling to the bottom pulls the next 30 (`loadMore`). Before
+ * this the whole project came down in one call — a few hundred rows meant a
+ * few hundred KB and the same number of server-side blocked/reviewer
+ * derivations, for a screen that shows ten.
+ *
+ * `TaskResponse` already carries `depth` and `parent_id`, so a row is indented
+ * from its own payload instead of walking `/tasks/{tid}/children` (N+1 on a
+ * phone network). A page can cut a subtask from its parent; with per-status
+ * tabs the tree was already broken across tabs, so the indent is a hint, not a
+ * guarantee.
  */
 
 import { t as tr } from '../i18n'
 import { create } from 'zustand'
 import {
-  fetchProjectTasks,
+  TASK_PAGE_SIZE,
+  fetchProjectCounts,
+  fetchTaskPage,
   fetchProjects,
   fetchTask,
   pmClaimTask,
@@ -24,20 +34,44 @@ import {
   type PmTask,
 } from '../lib/api'
 
+/** The board's status chips: one per status, plus the 全部 catch-all last. */
+export type PmChip = 'all' | PmTask['status']
+
+/** One feed page in memory: the rows so far, and whether the server has more. */
+export interface PmTaskFeed {
+  items: PmTask[]
+  hasMore: boolean
+}
+
+/** The key a feed lives under. Exported because the view has to read the same
+ *  one — a second `${pid}|${chip}` in the screen is a key format defined twice
+ *  (change one, the other silently reads an empty feed). */
+export const feedKey = (projectId: string, chip: PmChip) => `${projectId}|${chip}`
+
 interface PmStore {
   projects: PmProject[]
   projectsLoaded: boolean
-  /** Tasks per project, as one flat list (the tree is derived in the view). */
-  tasksByProject: Record<string, PmTask[]>
+  /** Feed pages, keyed `projectId|chip` (see [`feedKey`]). */
+  tasksByProject: Record<string, PmTaskFeed>
+  /** Status → count, per project, from `GET /api/pm/projects/counts`
+   *  (`all` holds the project total). The tab numbers cannot be counted from
+   *  a paged list. */
+  countsByProject: Record<string, Record<string, number>>
   activeProjectId: string | null
   activeTask: PmTask | null
   loadingProject: boolean
+  /** A next page is in flight — the bottom guard must not fire twice. */
+  loadingMore: boolean
   /** A transition is in flight — the buttons must not double-fire. */
   acting: boolean
   error: string | null
 
   refreshProjects(): Promise<void>
-  openProject(projectId: string): Promise<void>
+  /** Load (or reload) the first page for one project + status tab. `chip` is
+   *  required: which tab opens first is the screen's call, not the store's. */
+  openProject(projectId: string, chip: PmChip): Promise<void>
+  /** Append the next page of the feed the caller is looking at. */
+  loadMore(projectId: string, chip: PmChip): Promise<void>
   openTask(taskId: string): Promise<void>
   /** claim / submit / review; returns the message to show on failure. */
   claim(taskId: string): Promise<string | null>
@@ -56,8 +90,10 @@ interface PmStore {
  */
 export function mergeTask(state: PmStore['tasksByProject'], tid: string, next: PmTask): PmStore['tasksByProject'] {
   const out: PmStore['tasksByProject'] = {}
-  for (const [pid, list] of Object.entries(state)) {
-    out[pid] = list.some((t) => t.id === tid) ? list.map((t) => (t.id === tid ? { ...t, ...next } : t)) : list
+  for (const [key, feed] of Object.entries(state)) {
+    out[key] = feed.items.some((t) => t.id === tid)
+      ? { ...feed, items: feed.items.map((t) => (t.id === tid ? { ...t, ...next } : t)) }
+      : feed
   }
   return out
 }
@@ -86,9 +122,11 @@ export const usePmStore = create<PmStore>((set, get) => ({
   projects: [],
   projectsLoaded: false,
   tasksByProject: {},
+  countsByProject: {},
   activeProjectId: null,
   activeTask: null,
   loadingProject: false,
+  loadingMore: false,
   acting: false,
   error: null,
 
@@ -100,17 +138,76 @@ export const usePmStore = create<PmStore>((set, get) => ({
     }
   },
 
-  openProject: async (projectId) => {
+  openProject: async (projectId, chip) => {
     set({ activeProjectId: projectId, loadingProject: true, error: null })
+    const key = feedKey(projectId, chip)
+    // The tallies are their own endpoint and their own failure: losing them
+    // costs the tab numbers, not the list.
+    void fetchProjectCounts()
+      .then((all) => {
+        const mine = all.find((c) => c.project_id === projectId)
+        if (!mine) return
+        set((s) => ({
+          countsByProject: {
+            ...s.countsByProject,
+            [projectId]: { ...mine.by_status, all: mine.total },
+          },
+        }))
+      })
+      .catch(() => {})
     try {
-      const tasks = await fetchProjectTasks(projectId)
+      const items = await fetchTaskPage(projectId, {
+        status: chip === 'all' ? undefined : chip,
+        offset: 0,
+      })
       // Guard the switch race: a slow response for project A must not paint
-      // over project B if the user moved on.
-      if (get().activeProjectId === projectId) set((s) => ({ tasksByProject: { ...s.tasksByProject, [projectId]: tasks } }))
+      // over project B if the user moved on. The key carries the chip, so a
+      // slow response for a tab the user already left only fills that tab.
+      if (get().activeProjectId === projectId) {
+        set((s) => ({
+          tasksByProject: {
+            ...s.tasksByProject,
+            [key]: { items, hasMore: items.length === TASK_PAGE_SIZE },
+          },
+        }))
+      }
     } catch (e) {
       set({ error: e instanceof Error ? e.message : tr('任务加载失败') })
     } finally {
       set({ loadingProject: false })
+    }
+  },
+
+  loadMore: async (projectId, chip) => {
+    const key = feedKey(projectId, chip)
+    const feed = get().tasksByProject[key]
+    if (!feed?.hasMore || get().loadingMore) return
+    const before = feed.items
+    set({ loadingMore: true })
+    try {
+      const page = await fetchTaskPage(projectId, {
+        status: chip === 'all' ? undefined : chip,
+        offset: before.length,
+      })
+      // The identity check is the stale guard: if the feed was replaced while
+      // this page was in flight (a tab switch, a reload), the rows belong to
+      // a list nobody is looking at any more.
+      if (get().tasksByProject[key]?.items === before) {
+        const seen = new Set(before.map((t) => t.id))
+        set((s) => ({
+          tasksByProject: {
+            ...s.tasksByProject,
+            [key]: {
+              items: [...before, ...page.filter((t) => !seen.has(t.id))],
+              hasMore: page.length === TASK_PAGE_SIZE,
+            },
+          },
+        }))
+      }
+    } catch (e) {
+      set({ error: e instanceof Error ? e.message : tr('任务加载失败') })
+    } finally {
+      set({ loadingMore: false })
     }
   },
 

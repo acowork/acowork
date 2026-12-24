@@ -44,6 +44,31 @@ async fn respond(
     Ok(Json(out))
 }
 
+/// 单页上限。客户端说什么都不能一次要回一份全量列表 —— 那是分页要挡的
+/// 同一个坑换个入口（`limit=100000` 就是"没有分页"）。
+const MAX_TASK_PAGE: usize = 200;
+
+/// 把 `limit`/`offset` 落到查询结果上。
+///
+/// 必须在 [`respond`] **之前**调用：派生字段逐条算 `compute_blocked_by` 与生效
+/// 审批人（每条还要读一次容器），500 条就是 500 轮；先切再算，30 条就只有 30 轮。
+/// 不传 `limit` → 原样返回，行为与分页之前一致。
+///
+/// ponytail: 切片在 adapter 层，`find_tasks` 仍然整表读 + 逐行反序列化再把
+/// 499 条丢掉 —— 省掉的是最贵的那一段（respond 的逐条派生），不是全部。
+/// 天花板 = 大项目的整表 JSON 解析仍随请求走；升级路径 = 把 limit/offset 下沉
+/// 到 `store::contract::find_tasks`，SQLite 侧直接用 `LIMIT/OFFSET`。
+fn page(filter: &TaskFilter, tasks: Vec<Task>) -> Vec<Task> {
+    let Some(limit) = filter.limit else {
+        return tasks;
+    };
+    tasks
+        .into_iter()
+        .skip(filter.offset)
+        .take(limit.min(MAX_TASK_PAGE))
+        .collect()
+}
+
 #[tracing::instrument(skip(state))]
 pub async fn list(
     State(state): State<ApiState>,
@@ -54,7 +79,7 @@ pub async fn list(
     let mut filter = query.0;
     filter.project_id = Some(pid);
     let tasks = state.store.find_tasks(&filter).await?;
-    respond(&state, tasks).await
+    respond(&state, page(&filter, tasks)).await
 }
 
 /// 跨项目任务列表。`?assignee=<instance_id>` 是主用法（单聊右侧的
@@ -78,7 +103,7 @@ pub async fn list_all(
         ));
     }
     let tasks = state.store.find_tasks(&filter).await?;
-    respond(&state, tasks).await
+    respond(&state, page(&filter, tasks)).await
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -604,5 +629,86 @@ mod tests {
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].task.assignee.as_deref(), Some("agent-1"));
         assert_eq!(tasks[0].task.title, "task for agent-1");
+    }
+
+    /// `limit`/`offset` 是移动端信息流的翻页口子；**不传 = 全量**是桌面端与
+    /// 群聊面板至今的调用方式，必须一字不差地保持。
+    #[tokio::test]
+    async fn project_list_pages_and_defaults_to_everything() {
+        let store = Arc::new(SqlitePmStore::open(test_config()).unwrap());
+        let p = store
+            .create_project(
+                CreateProject {
+                    title: "P".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+            )
+            .await
+            .unwrap();
+        for i in 0..5 {
+            store
+                .create_task(
+                    &p.id,
+                    CreateTask {
+                        title: format!("t-{i}"),
+                        description: String::new(),
+                        task_type: TaskType::Task,
+                        priority: Priority::Normal,
+                        parent_task_id: None,
+                        depends_on: vec![],
+                        attachment_ids: vec![],
+                        assignee: None,
+                        reviewer_id: None,
+                        due_at: None,
+                        start_at: None,
+                        source_session_id: None,
+                    },
+                    "human",
+                )
+                .await
+                .unwrap();
+        }
+
+        let state = || ApiState {
+            store: store.clone(),
+            config: test_config(),
+            agent_dir: Arc::new(NoopAgentDirectory),
+            gateway: None,
+        };
+        let page = |limit: Option<usize>, offset: usize| {
+            let pid = p.id.as_str().to_string();
+            let state = state();
+            async move {
+                let Json(tasks) = list(
+                    State(state),
+                    Path(pid),
+                    axum::extract::Query(TaskFilter {
+                        limit,
+                        offset,
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap();
+                tasks
+            }
+        };
+
+        assert_eq!(page(None, 0).await.len(), 5, "no limit = the whole list");
+
+        let first = page(Some(2), 0).await;
+        assert_eq!(first.len(), 2);
+        let second = page(Some(2), 2).await;
+        assert_eq!(second.len(), 2);
+        assert!(
+            first
+                .iter()
+                .all(|a| second.iter().all(|b| a.task.id != b.task.id)),
+            "offset must move past the first page, not repeat it"
+        );
+        assert_eq!(page(Some(2), 4).await.len(), 1, "the tail page is short");
+        assert!(page(Some(2), 5).await.is_empty());
     }
 }
