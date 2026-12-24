@@ -308,7 +308,7 @@ fn router_config(work_dir: &str) -> ChatRouterConfig {
 ///
 /// Returns the message text to route. `Some("")` is legitimate: an
 /// attachment-only message still has to be routed.
-fn chat_turn_text(envelope: &IntentEnvelope) -> Option<String> {
+pub(crate) fn chat_turn_text(envelope: &IntentEnvelope) -> Option<String> {
     if !acowork_core::intent::TurnOrigin::parse(&envelope.kind)
         .policy()
         .router_eligible

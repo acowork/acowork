@@ -1077,6 +1077,44 @@ impl SubagentHostManager {
         outcome
     }
 
+    /// ADR-135 §9.10 R2: write one chat answer row into the group log through
+    /// the Gateway relay (`POST /api/intents/chat-append`, `kind = agent_message`).
+    ///
+    /// The manager owns the write coordinates — its parent shares carry the bot
+    /// instance id, the Gateway address and the node token — so the dispatch
+    /// layer can write the row without also holding the Runtime config. The
+    /// answer row is idempotent by `message_id` (the turn's own message id).
+    pub async fn append_chat_answer(
+        &self,
+        chat_session_id: &str,
+        to: &str,
+        body: &str,
+        message_id: &str,
+        in_reply_to: &str,
+    ) -> Result<(), String> {
+        let shares = self
+            .shares
+            .as_ref()
+            .ok_or_else(|| "parent shares not installed".to_string())?;
+        let cfg = &shares.parent_config;
+        let mut meta = serde_json::json!({ "message_id": message_id });
+        if !in_reply_to.is_empty() {
+            meta["in_reply_to"] = serde_json::json!(in_reply_to);
+        }
+        crate::middleware::domain::agent::intent_turn::append_chat_row(
+            &shares.parent_instance_id,
+            cfg.gateway_host.as_deref().unwrap_or("127.0.0.1"),
+            cfg.gateway_http_base.as_deref(),
+            cfg.mqtt_password.as_deref().unwrap_or(""),
+            chat_session_id,
+            acowork_core::intent::chat_kinds::AGENT_MESSAGE,
+            to,
+            body,
+            meta,
+        )
+        .await
+    }
+
     /// Synchronous in-process dispatch (tests / callers that hold the lock).
     pub async fn dispatch(
         &mut self,

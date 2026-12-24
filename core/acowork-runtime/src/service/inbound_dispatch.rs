@@ -18,6 +18,7 @@ pub trait InboundDispatchService: Send + Sync {
         &self,
         session_manager: &Arc<tokio::sync::Mutex<SessionManager>>,
         chat_sessions: &Arc<ChatSessionManager>,
+        chat_host: Option<&crate::adapter::http::server::SharedSubagentHostSlot>,
         lifecycle_publisher: &MqttChunkPublisher,
         session_id: String,
         msg: InboundMessage,

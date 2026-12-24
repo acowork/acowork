@@ -138,6 +138,12 @@ pub(crate) async fn phase_d_run(
     // two turns of one chat from racing on the same anchor.
     let chat_sessions = Arc::new(crate::middleware::domain::agent::chat_router::ChatSessionManager::new());
 
+    // ADR-135 §9: the chat agent's host, when the subagent plane is on. The
+    // boot context holds the manager itself; the dispatch path reads it through
+    // the same slot type the HTTP surface uses, so both see one arc.
+    let chat_host: crate::adapter::http::server::SharedSubagentHostSlot =
+        Arc::new(tokio::sync::RwLock::new(ctx.subagent_host.clone()));
+
     // The Runtime's half of the acceptance protocol: every inbound Intent it
     // routes is answered back to the Gateway that published it, so a message
     // this process cannot route stops looking delivered (see
@@ -152,6 +158,7 @@ pub(crate) async fn phase_d_run(
     let result = mqtt_only_loop(LoopDeps {
         session_manager: &session_manager,
         chat_sessions: &chat_sessions,
+        chat_host: &chat_host,
         lifecycle_publisher: &lifecycle_publisher,
         config_publisher: &config_publisher,
         mqtt_dispatch_rx,
@@ -401,6 +408,8 @@ async fn republish_retained_config(
 struct LoopDeps<'a> {
     session_manager: &'a Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
     chat_sessions: &'a Arc<crate::middleware::domain::agent::chat_router::ChatSessionManager>,
+    /// ADR-135 §9: the chat agent's host slot (empty when the subagent plane is off).
+    chat_host: &'a crate::adapter::http::server::SharedSubagentHostSlot,
     lifecycle_publisher: &'a crate::adapter::mqtt::MqttChunkPublisher,
     /// Re-publishes the retained `acowork/agents/{id}/config` snapshot — the
     /// "your per-agent view is stale" signal the Desktop answers by re-fetching
@@ -453,6 +462,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
     let LoopDeps {
         session_manager,
         chat_sessions,
+        chat_host,
         lifecycle_publisher,
         config_publisher,
         mut mqtt_dispatch_rx,
@@ -526,6 +536,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
                                 &crate::middleware::domain::dispatch::inbound_dispatch::RuntimeInboundDispatch,
                                 session_manager,
                                 chat_sessions,
+                                Some(chat_host),
                                 lifecycle_publisher,
                                 session_id,
                                 msg,
@@ -921,6 +932,7 @@ mod tests {
             chat_user_message("cs-queue", "hello"),
             dir.path(),
             "node-token",
+            None,
         )
         .await
         .expect("queueing a chat turn cannot fail");
@@ -967,6 +979,7 @@ mod tests {
             InboundMessage::IntentMessage(click),
             dir.path(),
             "node-token",
+            None,
         )
         .await
         .expect("a claimed click cannot fail");
@@ -1011,6 +1024,7 @@ mod tests {
             InboundMessage::IntentMessage(click),
             dir.path(),
             "node-token",
+            None,
         )
         .await
         .expect("an addressed turn routes inline");
@@ -1042,6 +1056,7 @@ mod tests {
             chat_user_message("cs-off", "hello"),
             dir.path(),
             "node-token",
+            None,
         )
         .await
         .expect("the deterministic route must deliver inline");
@@ -1097,6 +1112,7 @@ mod tests {
             InboundMessage::IntentMessage(env),
             dir.path(),
             "node-token",
+            None,
         )
         .await
         .expect("queueing a referenced turn must not fail");
@@ -1125,6 +1141,7 @@ mod tests {
             InboundMessage::IntentMessage(plain),
             dir.path(),
             "node-token",
+            None,
         )
         .await
         .expect("an unreferenced @ must keep the deterministic route");

@@ -983,13 +983,12 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     .ok()
     .flatten()
     .is_some_and(|c| c.chat_agent_enabled())
-    {
-        if let Err(e) = crate::middleware::domain::package::subagents::seed_default_chat_agent(
+        && let Err(e) = crate::middleware::domain::package::subagents::seed_default_chat_agent(
             &loaded.package_dir,
             std::path::Path::new(&config.work_dir),
-        ) {
-            tracing::warn!(error = %e, "ADR-135 D18: default chat agent seed failed");
-        }
+        )
+    {
+        tracing::warn!(error = %e, "ADR-135 D18: default chat agent seed failed");
     }
     let prepared_subagents = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
         &loaded.package_dir,

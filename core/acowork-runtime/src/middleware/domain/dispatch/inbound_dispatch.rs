@@ -18,6 +18,7 @@ impl InboundDispatchService for RuntimeInboundDispatch {
         &self,
         session_manager: &std::sync::Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
         chat_sessions: &std::sync::Arc<crate::middleware::domain::agent::chat_router::ChatSessionManager>,
+        chat_host: Option<&crate::adapter::http::server::SharedSubagentHostSlot>,
         lifecycle_publisher: &crate::adapter::mqtt::MqttChunkPublisher,
         session_id: String,
         msg: crate::middleware::domain::agent::inbound::InboundMessage,
@@ -27,6 +28,7 @@ impl InboundDispatchService for RuntimeInboundDispatch {
         dispatch_inbound(
             session_manager,
             chat_sessions,
+            chat_host,
             lifecycle_publisher,
             session_id,
             msg,
@@ -59,6 +61,7 @@ impl InboundDispatchService for RuntimeInboundDispatch {
 async fn dispatch_inbound(
     session_manager: &Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
     chat_sessions: &Arc<crate::middleware::domain::agent::chat_router::ChatSessionManager>,
+    chat_host: Option<&crate::adapter::http::server::SharedSubagentHostSlot>,
     lifecycle_publisher: &crate::adapter::mqtt::MqttChunkPublisher,
     session_id: String,
     msg: crate::middleware::domain::agent::inbound::InboundMessage,
@@ -87,6 +90,7 @@ async fn dispatch_inbound(
                     msg,
                     work_dir,
                     node_token,
+                    chat_host,
                 )
                 .await
             }
@@ -345,6 +349,7 @@ async fn dispatch_inbound(
                 msg,
                 work_dir,
                 node_token,
+                chat_host,
             )
             .await
         }
@@ -729,6 +734,7 @@ pub(crate) async fn route_intent_inbound(
     msg: crate::middleware::domain::agent::inbound::InboundMessage,
     work_dir: &std::path::Path,
     node_token: &str,
+    chat_host: Option<&crate::adapter::http::server::SharedSubagentHostSlot>,
 ) -> crate::model::error::Result<()> {
     use crate::middleware::domain::agent::inbound::InboundMessage;
     use crate::model::error::RuntimeError;
@@ -853,6 +859,22 @@ pub(crate) async fn route_intent_inbound(
     // MQTT. The enable switch is checked inline (a few-KB file read, no lock)
     // so a disabled router takes exactly the pre-ADR-099 path instead of
     // paying a queue hop only to be handed back.
+
+    // ADR-135 §9 / D22: with the chat agent switched on the human's turn is an
+    // ordinary session turn on the chat agent's own session — no router, no
+    // execution session, no block. Everything below is the pre-ADR-135 path and
+    // runs unchanged while the switch is off.
+    if let Some(host) = chat_host
+        && crate::middleware::domain::agent::chat_router::runner::is_chat_turn(&env)
+        && crate::middleware::domain::agent::config::load_agent_config(work_dir)
+            .ok()
+            .flatten()
+            .is_some_and(|c| c.chat_agent_enabled())
+    {
+        spawn_chat_agent_turn(host.clone(), env);
+        return Ok(());
+    }
+
     if crate::middleware::domain::agent::chat_router::runner::is_chat_turn(&env)
         && crate::middleware::domain::agent::chat_router::runner::router_enabled(work_dir)
     {
@@ -888,6 +910,93 @@ pub(crate) async fn route_intent_inbound(
 /// deterministic route finishes it here, so a router failure costs latency,
 /// never the message.
 ///
+/// ADR-135 §9 / D22: run a human's chat turn on the chat agent's own session
+/// and write its answer into the group log.
+///
+/// Off the inbound loop (a chat turn is an LLM call — the loop must keep
+/// reading MQTT), and one turn per message: no queue, no claim, because the
+/// session itself serialises its turns and the human's next message is the next
+/// answer row (§9.10 R2: one answer = one row, append-only).
+fn spawn_chat_agent_turn(
+    slot: crate::adapter::http::server::SharedSubagentHostSlot,
+    env: Box<crate::middleware::domain::agent::inbound::IntentEnvelope>,
+) {
+    tokio::spawn(async move {
+        use crate::middleware::domain::package::subagent_host::{
+            wait_for_subagent_turn, SubagentTurnResult,
+        };
+        let Some(host) = slot.read().await.clone() else {
+            return;
+        };
+
+        let Some(text) =
+            crate::middleware::domain::agent::chat_router::runner::chat_turn_text(&env)
+        else {
+            return;
+        };
+        // D22: the session key names the counterparty — group = the group chat
+        // session id, private = the user. `route_intent_session` turns it into
+        // `conv:chat:{private|group}:{id}`, so every turn of one counterparty
+        // finds the same chat session.
+        let kind = env
+            .params
+            .get("chat_kind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let (surface, peer) = if crate::middleware::domain::agent::chat_router::prompt::is_group_surface(kind) {
+            ("group", env.source_chat_session_id.clone())
+        } else {
+            ("private", env.from.clone())
+        };
+        let conversation_id = format!("chat:{surface}:{peer}");
+
+        let turn = host
+            .lock()
+            .await
+            .start_chat_turn(conversation_id, text)
+            .await;
+        let mut turn = match turn {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(error = %e, "ADR-135: chat agent turn could not start");
+                return;
+            }
+        };
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        let reply = match &wait {
+            SubagentTurnResult::Replied { content } => content.clone(),
+            other => {
+                tracing::warn!(result = ?other, "ADR-135: chat agent turn did not reply");
+                String::new()
+            }
+        };
+        // Release the host lock before the Gateway hop.
+        let _ = host.lock().await.finish_dispatch(turn, wait).await;
+
+        // ponytail: an empty reply writes no row yet. §9.10 R2 #3 wants a
+        // procedurally generated receipt row when the turn delegated, which
+        // needs the dispatch receipt — that lands with the intent_send work
+        // (C2). An empty answer today is a turn that produced nothing.
+        if reply.trim().is_empty() {
+            return;
+        }
+        if let Err(e) = host
+            .lock()
+            .await
+            .append_chat_answer(
+                &env.source_chat_session_id,
+                &env.from,
+                &reply,
+                &env.message_id,
+                &env.chat_row_id,
+            )
+            .await
+        {
+            tracing::warn!(error = %e, "ADR-135: chat answer row was not written");
+        }
+    });
+}
+
 /// Each turn runs in a task of its own: a panic inside one turn is observed as
 /// an `Err` and the loop still reaches `finish_drain`, so no chat can be left
 /// claimed with a queue nobody will drain.
