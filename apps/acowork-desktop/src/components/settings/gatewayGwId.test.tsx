@@ -1,38 +1,23 @@
 /**
- * The Gateway's relay device id must be reachable from the relay section.
- *
- * Why this file exists:
- *   The gw-id is what a user needs BEFORE they can fill in a relay address
- *   — the address IS `https://<gw-id>.<relay-domain>`. It used to render
- *   only inside `RelayTunnelPanel`, which was gated behind
- *   `gatewayMode === "relay"`, and that panel polls the configured Gateway
- *   URL. So the only place the id appeared was unreachable at the exact
- *   moment it was needed: relay mode rejects a non-https address, and the
- *   https address does not resolve until you have the id.
+ * The Gateway's machine id (ADR-136: the machine-scoped gateway identity that
+ * replaces "connection mode + address" as the thing that tells one Gateway
+ * from another) must be visible in the connection card, whatever address the
+ * Desktop reached the Gateway at.
  *
  * What this pins:
- *   1. The connection card is radio-sectioned (直连 / 中继 — transport
- *      kind, NOT local vs remote: localhost and LAN addresses share one
- *      list in the direct section). The radio is a UI section picker,
- *      never a mode write (ADR-115: the mode stays derived from the
- *      committed address) — so opening the relay section from ANY topology
- *      must not touch the store. The gw-id row renders in that section for
- *      a loopback address, a LAN address and a relay device domain alike.
+ *   1. The row renders for a loopback address, a LAN address and a relay
+ *      device domain alike — it is a property of the Gateway we are talked
+ *      to, not of a connection mode. There is no transport-kind radio and no
+ *      separate relay entry left: one address field, and the mode follows it.
  *   2. It reports the id the Gateway returned, and an em-dash when the
- *      Gateway has none (tunnel never enabled).
+ *      Gateway has none.
  *   3. The help trigger shows the stock `Tooltip` on hover — not an inline
  *      expander, not a click popup, not a toast — with content that depends
  *      on whether the Gateway has an id, and it never reflows the row.
- *   4. The dedicated relay entry validates the TLS-only scheme INLINE
- *      (`role="alert"` + disabled Connect) rather than committing a
- *      `relay + http://` pair that Rust's `relay_mqtt_wss_url` would reject
- *      forever while `/health` still answered.
  *
  * Why rendered DOM rather than source scanning:
- *   The regression is a conditional-render bug. `capsule.test.tsx` scans
- *   source because its subjects cannot mount (Tauri / MQTT / monaco
- *   stores); `GatewayTab` renders under jsdom, so assert on what a user
- *   would actually see.
+ *   The regression is a conditional-render bug. `GatewayTab` renders under
+ *   jsdom, so assert on what a user would actually see.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -50,30 +35,9 @@ const RELAY_URL = `https://${GW_ID}.relay.example.com`;
  *  testid the production code has no reason to carry. */
 const deviceIdRow = () => screen.getByText(/^Device ID:/);
 
-/** The connection-kind radio group (`connection.viaRelay` → "Relay"). */
-const relayRadio = () => screen.getByRole("radio", { name: "Relay" });
-
-/** The gw-id row and the relay entry live in the relay SECTION of the
- *  connection card. Opening the section is a pure UI action — it must not
- *  write the store (the mode stays address-derived). */
-const openRelaySection = () => fireEvent.click(relayRadio());
-
-/** The relay entry's field — labelled by `connection.relayEntry`. */
-const relayInput = () =>
-  screen.getByLabelText(/connect via relay|connect via relay/i) as HTMLInputElement;
-
-/** The relay entry's commit button (shares the `connection.connect` label
- *  with the address picker's own button, so scope by the relay row). */
-const relayConnectButton = () => {
-  const btn = relayInput().parentElement!.querySelector("button");
-  if (!btn) throw new Error("relay Connect button not found");
-  return btn as HTMLButtonElement;
-};
-
 beforeEach(() => {
   useSettingsStore.setState({
     gatewayMode: "local",
-    relayActive: false,
     gatewayUrl: LOOPBACK_URL,
   });
   useGatewayStore.setState({ status: "connected" });
@@ -98,19 +62,13 @@ afterEach(async () => {
 function mockRelayStatus(gwId: string | null) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
-    if (url.endsWith("/api/relay/status")) {
-      return new Response(
-        JSON.stringify({
-          enabled: gwId !== null,
-          relay_url: null,
-          gw_id: gwId,
-          connected: false,
-          session_id: null,
-          last_error: null,
-          connected_at: null,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+    // ADR-136: the machine id comes from the PUBLIC /api/status projection,
+    // not from the relay tunnel's own endpoint.
+    if (url.endsWith("/api/status")) {
+      return new Response(JSON.stringify({ gw_id: gwId ?? "" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }
     // Everything else the tab pulls (agents, nodes, health) plus the address
     // picker's probes — empty.
@@ -121,31 +79,26 @@ function mockRelayStatus(gwId: string | null) {
 }
 
 describe("gw-id visibility", () => {
-  /** ADR-115: passed as an ADDRESS, not a mode flag. */
+  /** ADR-136: passed as an ADDRESS — the mode is derived from it. */
   const topologies = [
-    ["a loopback address", LOOPBACK_URL, false],
-    ["a LAN address", LAN_URL, false],
-    ["a relay device domain", RELAY_URL, true],
+    ["a loopback address", LOOPBACK_URL],
+    ["a LAN address", LAN_URL],
+    ["a relay device domain", RELAY_URL],
   ] as const;
 
-  it.each(topologies)("shows the row for %s", async (_label, url, relayActive) => {
+  it.each(topologies)("shows the row for %s", async (_label, url) => {
     mockRelayStatus(GW_ID);
-    useSettingsStore.setState({ gatewayUrl: url, relayActive });
+    useSettingsStore.setState({ gatewayUrl: url });
     render(<GatewayTab />);
 
     // The regression: this row did not exist outside relay mode at all.
-    // Now the relay section opens from any topology.
-    openRelaySection();
     await waitFor(() => expect(deviceIdRow()?.textContent).toContain(GW_ID));
-    // Opening the section is pure UI — the derived mode is untouched
-    // (ADR-115: the radio never writes the mode).
     expect(useSettingsStore.getState().gatewayUrl).toBe(url);
   });
 
   it("shows an em-dash when the Gateway has no device id", async () => {
     mockRelayStatus(null);
     render(<GatewayTab />);
-    openRelaySection();
 
     await waitFor(() => expect(deviceIdRow().textContent).toContain("—"));
     expect(deviceIdRow().textContent).not.toContain(GW_ID);
@@ -154,63 +107,10 @@ describe("gw-id visibility", () => {
   it("keeps the row when the Gateway is unreachable", async () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("ECONNREFUSED"));
     render(<GatewayTab />);
-    openRelaySection();
 
     // The row is part of the relay section's always-on chrome, not of the
     // connection status — it must not disappear because a fetch failed.
     await waitFor(() => expect(deviceIdRow()).toBeTruthy());
-  });
-});
-
-describe("relay entry validates the TLS-only scheme inline", () => {
-  const HINT = /must be the https:\/\/ device domain/i;
-
-  it("rejects a plain-http address with an inline alert and a disabled Connect", async () => {
-    mockRelayStatus(GW_ID);
-    render(<GatewayTab />);
-    openRelaySection();
-    await waitFor(() => expect(deviceIdRow()).toBeTruthy());
-
-    // Nothing to complain about before the user types.
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(relayConnectButton().disabled).toBe(true);
-
-    fireEvent.change(relayInput(), { target: { value: "http://gw.example.com:19876" } });
-
-    expect(screen.getByRole("alert").textContent).toMatch(HINT);
-    expect(relayConnectButton().disabled).toBe(true);
-    // And the illegal pair was never committed.
-    expect(useSettingsStore.getState().relayActive).toBe(false);
-  });
-
-  it("accepts an https device domain: no alert, Connect enabled", async () => {
-    mockRelayStatus(GW_ID);
-    render(<GatewayTab />);
-    openRelaySection();
-    await waitFor(() => expect(deviceIdRow()).toBeTruthy());
-
-    fireEvent.change(relayInput(), { target: { value: RELAY_URL } });
-
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(relayConnectButton().disabled).toBe(false);
-  });
-
-  it("commits relay mode only through this entry", async () => {
-    mockRelayStatus(GW_ID);
-    render(<GatewayTab />);
-    openRelaySection();
-    await waitFor(() => expect(deviceIdRow()).toBeTruthy());
-
-    fireEvent.change(relayInput(), { target: { value: RELAY_URL } });
-    await act(async () => {
-      fireEvent.click(relayConnectButton());
-      await Promise.resolve();
-    });
-
-    const s = useSettingsStore.getState();
-    expect(s.relayActive).toBe(true);
-    expect(s.gatewayMode).toBe("relay");
-    expect(s.gatewayUrl).toBe(RELAY_URL);
   });
 });
 
@@ -245,7 +145,6 @@ describe("gw-id help", () => {
   it("explains the pairing address when an id exists", async () => {
     mockRelayStatus(GW_ID);
     render(<GatewayTab />);
-    openRelaySection();
     await waitFor(() => expect(deviceIdRow()?.textContent).toContain(GW_ID));
 
     const rowBefore = deviceIdRow().innerHTML;
@@ -262,7 +161,6 @@ describe("gw-id help", () => {
   it("explains how to get an id when the Gateway has none", async () => {
     mockRelayStatus(null);
     render(<GatewayTab />);
-    openRelaySection();
     await waitFor(() => expect(deviceIdRow().textContent).toContain("—"));
 
     hoverHelp();
@@ -279,7 +177,6 @@ describe("gw-id help", () => {
   it("is a hover hint, not a click popup", async () => {
     mockRelayStatus(GW_ID);
     render(<GatewayTab />);
-    openRelaySection();
     await waitFor(() => expect(deviceIdRow()).toBeTruthy());
 
     // A click alone must NOT open it — this is what separates the stock
@@ -294,7 +191,6 @@ describe("gw-id help", () => {
   it("hides again on mouse leave", async () => {
     mockRelayStatus(GW_ID);
     render(<GatewayTab />);
-    openRelaySection();
     await waitFor(() => expect(deviceIdRow()).toBeTruthy());
 
     hoverHelp();

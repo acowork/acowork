@@ -498,6 +498,9 @@ pub fn build_router(state: AppState) -> Router {
         .merge(crate::http::embedding_providers::embedding_providers_routes())
         .merge(crate::http::fs_browse::fs_routes())
         .merge(crate::http::global_resources_api::global_resources_routes())
+        // Dashboard「Bot workload」卡：服务端聚合 + 分页（一次扇出 60s 内复用），
+        // 浏览器每页一个请求 —— 而不是每只 bot 一个。
+        .merge(crate::http::dashboard_api::dashboard_routes())
         .merge(crate::http::proxy::proxy_routes())
         // ADR-064: PM 独立进程反向代理（`/api/pm/*` → `127.0.0.1:{pm_port}/*`）。
         // PM 未就绪时返回 503（带 Retry-After），Desktop `with503Retry` 退避重试。
@@ -625,6 +628,14 @@ pub struct SystemStatusResponse {
     /// assuming the default 19875 (L3-6 residual gap — ADR-058 W4 fixed
     /// the host derivation; this closes the port half).
     pub mqtt_port: u16,
+    /// This Gateway's machine id — the same value that names its relay device
+    /// domain, minted on first boot whether or not the tunnel is enabled.
+    ///
+    /// Clients identify a Gateway by this, not by the address they dialled:
+    /// loopback / LAN / relay spellings of one Gateway must collapse to one
+    /// identity, or a Node enrolled over one path looks like a stranger over
+    /// another. Empty when the identity file is unreadable.
+    pub gw_id: String,
     /// ADR-055 Phase 5a: MQTT username for the Desktop's broker
     /// connection, present only when `mqtt.auth_enabled` is on.
     /// Informational at this tier — CONNECT identity is keyed by
@@ -680,6 +691,20 @@ pub struct SystemStatusResponse {
     /// streamed to the client. A remote Desktop therefore still gets the
     /// verdict that applies to its own install.
     pub platform_token: String,
+    /// Whether THIS request arrived through the relay — i.e. on the
+    /// remote-origin listener rather than on the LAN/loopback HTTP listener.
+    ///
+    /// It is a property of the connection the Gateway observed, so a client can
+    /// learn "am I reaching this Gateway over the relay?" without guessing from
+    /// the shape of the URL it typed: an `http://192.168.1.5:19876` LAN address
+    /// and an `https://<gw-id>.relay.<domain>` device domain are the same
+    /// Gateway, and only the Gateway knows which side it was reached from.
+    ///
+    /// The Desktop uses it for the Node's data plane: a Node on a machine that
+    /// reached the Gateway over the relay has to ride the `/node-tunnel` WSS
+    /// reverse tunnel (the relay publishes 443 only); a Node on a machine that
+    /// reached it directly dials MQTT + HTTP as before (ADR-134).
+    pub remote_origin: bool,
 }
 
 /// ADR-101: memory service readiness projection.
@@ -698,7 +723,12 @@ pub struct MemoryServiceStatus {
 }
 
 /// `GET /api/status` — system status
-pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatusResponse> {
+pub async fn system_status(
+    State(state): State<AppState>,
+    // Present only when the request came through the remote-origin (relay)
+    // listener — `remote_origin_guard` inserts it there.
+    origin: Option<axum::Extension<crate::relay::remote_listener::RemoteOrigin>>,
+) -> Json<SystemStatusResponse> {
     let gw = state.gateway_state.read().await;
 
     // ADR-033: Prefer AgentPresence (MQTT LWT-based) for agent online count.
@@ -738,6 +768,7 @@ pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatusRe
             .as_ref()
             .map(|c| c.mqtt.port)
             .unwrap_or_else(crate::config::default_mqtt_port),
+        gw_id: crate::model::gateway_identity::machine_gw_id().to_string(),
         mqtt_username,
         mqtt_password,
         // ADR-084 §决策 4b: both flags come from the user service's
@@ -772,6 +803,7 @@ pub async fn system_status(State(state): State<AppState>) -> Json<SystemStatusRe
             mcp_url: gw.memory_mcp_url.clone(),
         },
         platform_token: acowork_core::app::current_platform_token(),
+        remote_origin: origin.is_some(),
     })
 }
 
@@ -1316,7 +1348,7 @@ mod tests {
     #[tokio::test]
     async fn test_system_status() {
         let state = test_app_state();
-        let resp = system_status(State(state)).await;
+        let resp = system_status(State(state), None).await;
         assert_eq!(resp.agents_installed, 0);
         assert_eq!(resp.agents_running, 0);
         // MQTT auth off by default → no credentials are exposed.
@@ -1368,7 +1400,7 @@ mod tests {
             });
         }
         let state = AppState::new(gw_state, Arc::new(HttpAuth::new(true)));
-        let resp = system_status(State(state)).await;
+        let resp = system_status(State(state), None).await;
         assert_eq!(resp.mqtt_username.as_deref(), Some("desktop"));
         let password = resp
             .mqtt_password
@@ -1389,7 +1421,7 @@ mod tests {
             });
         }
         let state = AppState::new(gw_state, Arc::new(HttpAuth::new(false)));
-        let resp = system_status(State(state)).await;
+        let resp = system_status(State(state), None).await;
         assert_eq!(resp.mqtt_username.as_deref(), Some("desktop"));
         assert_eq!(resp.mqtt_password, None);
         let _ = std::fs::remove_dir_all(&dir);

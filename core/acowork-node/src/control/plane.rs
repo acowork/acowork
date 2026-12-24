@@ -50,6 +50,7 @@ impl NodeControlPlane {
             &config.home,
             config.name.as_deref(),
             &gateway_addr,
+            config.gw_id.as_deref(),
         )?;
         // ADR-134: mint/persist the tunnel device key before dialling.
         if identity.ensure_device_seed() {
@@ -653,6 +654,10 @@ impl NodeControlPlane {
                 .merge(crate::adapter::http::fs_browse::router(node_http_state.clone()))
                 .merge(crate::adapter::http::package_content::router(node_http_state.clone()))
                 .merge(crate::adapter::http::node_identity::router(node_http_state.clone()))
+                // One answer for the whole node's agent liveness, so the
+                // Gateway's presence double-check costs one tunnel stream
+                // per node instead of one per agent.
+                .merge(crate::adapter::http::agent_health::router(node_http_state.clone()))
                 // ADR-123: this node's storage rows + the fan-out over the
                 // Runtimes it hosts (Gateway → Node → Runtime).
                 .merge(crate::adapter::http::storage::router(node_http_state.clone()))

@@ -17,6 +17,8 @@ import { useEffect, useState } from 'react'
 import { useNavStore } from '../../stores/navStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useSettingsStore } from '../../stores/settingsStore'
+import { useUpdatesStore } from '../../stores/updatesStore'
+import { openDownload } from '../../lib/updatesApi'
 import { probeStatus } from '../../lib/api'
 import { ACCENTS, resolveTheme, type ThemePref } from '../../lib/theme'
 import { ListRow, Banner } from '../../components/ui'
@@ -75,8 +77,77 @@ export function SettingsRootScreen() {
         <div className="list-section list-section--settings">
           <ListRow disabled icon={<Puzzle size={22} />} label={t('settings.skills')} hint={t('settings.desktopOnlyHint')} />
         </div>
+
+        <div className="list-section-title">{t('settings.about')}</div>
+        <div className="list-section list-section--settings">
+          <AboutRows />
+        </div>
       </div>
     </div>
+  )
+}
+
+/**
+ * The shell's own version and its upgrade, in the one place "what am I
+ * running" is answered (Desktop keeps the same pair in its About section).
+ *
+ * Three states, and the row says which: a newer APK (one tap hands the asset
+ * URL to the browser — the system installer always asks on Android, so this is
+ * as far as the app itself can go), a failed check (offline — never painted as
+ * "up to date"), and current.
+ */
+function AboutRows() {
+  const t = useT()
+  const version = useUpdatesStore((s) => s.version)
+  const update = useUpdatesStore((s) => s.update)
+  const checking = useUpdatesStore((s) => s.checking)
+  const failed = useUpdatesStore((s) => s.failed)
+  const checkedAt = useUpdatesStore((s) => s.checkedAt)
+  const refresh = useUpdatesStore((s) => s.refresh)
+  const [opening, setOpening] = useState(false)
+  const [openFailed, setOpenFailed] = useState(false)
+
+  const dash = t('common.dash')
+  const status = checking
+    ? t('common.checking')
+    : update
+      ? undefined
+      : failed
+        ? t('settings.updateFailed')
+        : checkedAt && version
+          ? t('settings.upToDate')
+          : undefined
+
+  return (
+    <>
+      <ListRow label={t('settings.appVersion')} value={version ?? dash} />
+      {update ? (
+        <ListRow
+          label={t('settings.updateAvailable')}
+          value={`v${update.version}`}
+          // A hand-off that failed says so, in the row that failed: a tap that
+          // silently does nothing is the one outcome the user cannot act on.
+          hint={openFailed ? t('settings.openBrowserFailed') : undefined}
+          arrow
+          disabled={opening}
+          onClick={() => {
+            setOpening(true)
+            setOpenFailed(false)
+            void openDownload(update.apkUrl)
+              .catch(() => setOpenFailed(true))
+              .finally(() => setOpening(false))
+          }}
+        />
+      ) : (
+        <ListRow
+          label={t('settings.checkUpdate')}
+          value={status}
+          arrow
+          disabled={checking || !version}
+          onClick={() => void refresh(true)}
+        />
+      )}
+    </>
   )
 }
 

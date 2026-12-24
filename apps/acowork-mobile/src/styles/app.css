@@ -278,6 +278,43 @@
   min-width: 0;
 }
 
+/* Collapsible group header (`ListSection` with `open`): the header IS the
+ * toggle, so it is a real button — a 44px touch target and `aria-expanded`
+ * for assistive tech, not a click handler on a div. */
+.list-section-toggle {
+  width: 100%;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  min-height: 44px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.list-section-toggle-caret {
+  flex: 0 0 auto;
+  width: 0;
+  height: 0;
+  margin-right: 2px;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform 140ms ease;
+}
+
+.list-section-toggle-caret[data-open='true'] {
+  transform: rotate(90deg);
+}
+
+.list-section-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Group header inside .list-section-title (node / contacts): leading glyph +
  * name + optional status dot. Undoes the parent's uppercase (node names are
  * user-authored hostnames) and lets a long name ellipsize instead of pushing
@@ -330,6 +367,18 @@
   text-align: left;
   background: var(--color-bg-elevated);
   position: relative;
+}
+
+/* A paged feed (the project board) can hold hundreds of rows in the DOM; only
+ * the ones in the viewport should cost layout/paint. `content-visibility: auto`
+ * is the platform's own version of a recycling list: off-screen rows skip
+ * rendering entirely, and `contain-intrinsic-size` keeps the scrollbar honest
+ * so the scroll height does not jump as rows come into view. Scoped to the
+ * feed — the rest of the app's rows are short lists where this buys nothing
+ * and `contain: paint` could clip an overflowing child. */
+.board-feed > .list-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--list-row-h);
 }
 
 /* Single-line rows (no hint) collapse to the compact height so the row
@@ -1107,6 +1156,21 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  /* Anchors the dot: an absolutely-positioned child would otherwise climb to
+   * the nearest positioned ancestor and land nowhere near the icon. */
+  position: relative;
+}
+/* The settings tab's "an upgrade is waiting" dot — same red as the attention
+ * dot on a list row, sized to the 26px tab glyph it sits on. */
+.tabbar-dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-destructive);
+  pointer-events: none;
 }
 .tabbar-svg {
   width: var(--tabbar-icon);

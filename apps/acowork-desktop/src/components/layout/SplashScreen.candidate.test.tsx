@@ -90,7 +90,6 @@ describe("SplashScreen 5s candidate chooser", () => {
         );
         useSettingsStore.setState({
             gatewayMode: "remote",
-            relayActive: false,
             gatewayUrl: OLD_URL,
             gatewayUrlHistory: [OLD_URL, CANDIDATE_URL],
             lastGoodUrl: null,
@@ -274,22 +273,19 @@ describe("SplashScreen 5s candidate chooser", () => {
     });
 
     /**
-     * Regression for the relay+http outage: booting in relay mode, the 5s
-     * fallback probe surfaced a reachable LAN candidate (http). The old
-     * `onPick` persisted the URL but left the mode at `relay` — Rust's
-     * `relay_mqtt_wss_url` only accepts `https://` device domains, so
-     * every `connect_mqtt` was rejected forever while HTTP health probes
-     * still answered (the connection looked "alive" but chat was dead).
+     * Regression for the relay+http outage: starting from the relay device
+     * domain, the 5s fallback probe surfaced a reachable LAN candidate
+     * (http). Rust's `relay_mqtt_wss_url` only accepts `https://` device
+     * domains, so a mode stuck at `relay` would reject every `connect_mqtt`
+     * forever while HTTP health probes still answered.
      *
-     * ADR-115 moves that invariant into the store: `commitGatewayUrl`
-     * drops `relayActive` for any non-https address, so the illegal
-     * (relay, http) pair can never be persisted. The FINAL
+     * ADR-136: the mode is DERIVED from the address, so picking the plain
+     * http candidate lands on `remote` by construction. The FINAL
      * `set_gateway_config` push must therefore be (remote, candidate-url).
      */
-    it("picking an http candidate while in relay mode drops relay and lands on remote", async () => {
+    it("picking an http candidate while pointed at the relay lands on remote", async () => {
         useSettingsStore.setState({
             gatewayMode: "relay",
-            relayActive: true,
             gatewayUrl: RELAY_URL,
             gatewayUrlHistory: [RELAY_URL, CANDIDATE_URL],
             lastGoodUrl: null,
@@ -315,8 +311,7 @@ describe("SplashScreen 5s candidate chooser", () => {
         fireEvent.click(pickBtn);
         await flushMicrotasks();
 
-        // Relay opt-in dropped in the same step as the URL pick.
-        expect(useSettingsStore.getState().relayActive).toBe(false);
+        // The derived mode follows the picked address.
         expect(useSettingsStore.getState().gatewayMode).toBe("remote");
         expect(useSettingsStore.getState().gatewayUrl).toBe(CANDIDATE_URL);
         // The final config push is the legal (remote, http-lan) combo —

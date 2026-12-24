@@ -363,6 +363,8 @@ async fn run_accept(
                 http_streams = c.http_streams_opened,
                 http_failures = c.http_failures,
                 http_replays = c.http_replays,
+                http_pool_waits = c.http_pool_waits,
+                http_pool_wait_ms = c.http_pool_wait_ms,
                 mqtt_bridges = c.mqtt_bridges_opened,
                 gateway_http_bridges = c.gateway_http_bridges_opened,
                 "node-tunnel: session closed"

@@ -116,6 +116,12 @@ pub enum Command {
         /// the Node-local tunnel bridge; `--gateway` is not used for dialling.
         #[arg(long, value_name = "URL", env = "ACOWORK_NODE_GATEWAY_TUNNEL")]
         gateway_tunnel: Option<String>,
+        /// ADR-136: the Gateway's machine id (`/api/status` → `gw_id`). The
+        /// node files its identity under this id, so the same Gateway reached
+        /// through another address (loopback / LAN / relay) reuses the bucket
+        /// instead of enrolling as a second node.
+        #[arg(long, value_name = "ID", env = "ACOWORK_NODE_GATEWAY_ID")]
+        gw_id: Option<String>,
         /// Process-lifetime marker for a supervisor's LOCAL process
         /// table (ADR-113). It exists only so a launcher can find and
         /// reap the child it spawned by scanning this machine's argv.
@@ -417,6 +423,7 @@ impl Cli {
                 no_shell,
                 shell,
                 gateway_tunnel,
+                gw_id,
                 spawn_marker,
             }) => {
                 // ADR-113: the marker is a local process-table hint, not
@@ -474,6 +481,7 @@ impl Cli {
                     shell_enabled: !no_shell,
                     shell_program: shell,
                     gateway_tunnel,
+                    gw_id,
                     ..NodeConfig::default()
                 };
                 init_tracing(&config);
@@ -488,7 +496,7 @@ impl Cli {
                     // owner binding happens at the interaction layer, the
                     // token never surfaces in argv / config / logs.
                     if config.token.is_none() {
-                        let enrolled = NodeIdentity::load_for(&config.home, &config.gateway_addr())?
+                        let enrolled = NodeIdentity::load_for(&config.home, &config.identity_key())?
                             .is_some_and(|i| i.node_token.is_some());
                         if !enrolled {
                             let http = config.gateway_http_base();
@@ -530,17 +538,10 @@ impl Cli {
                 // Identities are bucketed per Gateway: follow the Gateway the
                 // daemon last reported in state.json, or show the bucket when
                 // only one exists.
-                let identity = match snapshot.as_ref().and_then(|s| s.gateway_addr.as_deref()) {
-                    Some(addr) => NodeIdentity::load_for(&home, addr)?,
-                    None => {
-                        let all = NodeIdentity::load_all(&home)?;
-                        if all.len() == 1 {
-                            all.into_values().next()
-                        } else {
-                            None
-                        }
-                    }
-                };
+                let identity = NodeIdentity::load_for_or_only(
+                    &home,
+                    snapshot.as_ref().and_then(|s| s.gateway_addr.as_deref()),
+                )?;
                 if json {
                     let doc = serde_json::json!({
                         "identity": identity,
@@ -746,7 +747,7 @@ async fn migrate_memory(
     use std::time::Duration;
     use tokio::sync::RwLock;
 
-    let identity = NodeIdentity::load_for(&config.home, &config.gateway_addr())?.ok_or_else(|| {
+    let identity = NodeIdentity::load_for(&config.home, &config.identity_key())?.ok_or_else(|| {
         NodeError::Identity("No identity.json — run `acowork-node start` first".to_string())
     })?;
 

@@ -63,6 +63,11 @@ Gateway calls `:19900` on its own machine (hitting the local node). `/api/nodes`
 `LspTab` filters out `tunnel` nodes. When the tunnel is unreachable and the node is neither local nor direct,
 `/api/nodes` **MUST** give a readable reason (no relay / tunnel not established) and MUST NOT time out silently.
 
+**How a peer reached the Gateway is the Gateway's fact**: `/api/status` returns `remote_origin` (`bool`) — true when
+the request landed on the remote-origin listener, i.e. arrived over the relay. The client uses it to decide whether
+its local Node rides the tunnel (§5.5); the Desktop's `gatewayMode` keys off the same answer, with the URL's shape
+only as the fallback while the Gateway has not answered yet.
+
 ## 5. Contract and touch points
 
 ### 5.1 Control protocol (**new module; MUST NOT be stuffed into relay `ControlFrame`**)
@@ -174,9 +179,12 @@ HTTP calls (memory migration, …) override `config.gateway_http` with that brid
   Gateway defaults to **true** — relay mode works out of the box with no server config edit; the gate is the handshake
   credential plus the Ed25519 device-key challenge-response (§5.2), and `enabled = false` answers 503 on the route
   (the rollback switch for the whole feature). Node still dials only when `--gateway-tunnel` is set (which accepts
-  `ws://` / `wss://` only — anything else is a startup error); Desktop derives it from the Gateway URL when spawning
-  the local Node: a non-loopback (remote / relay) Gateway gets `--gateway-tunnel wss|ws://<host>[:port]/node-tunnel`
-  (`https→wss`, `http→ws`, explicit port kept), a loopback Gateway stays on the direct `--gateway` dial.
+  `ws://` / `wss://` only — anything else is a startup error); when spawning the local Node the Desktop keys off
+  **how the Gateway saw the request** (`/api/status.remote_origin`, §4): only a machine that reaches the Gateway
+  **over the relay** gets `--gateway-tunnel wss|ws://<host>[:port]/node-tunnel` (`https→wss`, `http→ws`, explicit
+  port kept); one that reaches it directly — loopback and LAN addresses alike — stays on the direct `--gateway`
+  dial. **MUST NOT** guess from the URL's shape (loopback or not, `https` or not): a LAN address is non-loopback
+  too, and a self-hosted LAN Gateway can be `https`, and both would be pushed onto the tunnel for nothing.
 - **Handshake hardening**: the control stream, `Hello` and `Proof` each carry a 10s deadline; at most 512 tunnels
   are accepted concurrently and 512 handshakes may be in flight (503 beyond either); a `Hello` without a valid
   credential is `Rejected` — the route is outside the bearer gate, so an unauthenticated peer must neither hold a

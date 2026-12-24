@@ -41,6 +41,7 @@ use axum::{
     http::HeaderMap,
     routing::get,
 };
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -58,6 +59,12 @@ const MAX_REFS: usize = 200;
 /// one execution session are chunked to this so a long transcript degrades into
 /// several requests rather than one rejection.
 const RUNTIME_BATCH_MAX: usize = 64;
+
+/// Upstream batches in flight for one blocks read. A transcript window spans
+/// many execution sessions; serialising them makes the client wait for the sum
+/// of every round trip, while an unbounded fan-out would let one phone drive the
+/// whole fleet's Runtime endpoints at once.
+const BLOCK_FETCH_CONCURRENCY: usize = 4;
 
 /// The one round status that keeps its card through the terminal transition
 /// (ADR-106 D8): a park the human can still answer. Spelled here rather than
@@ -627,19 +634,42 @@ async fn get_chat_blocks(
             let (scope, admin_uid) = runtime_scope_pair(&ctx);
             runtime_scope_headers(&scope, admin_uid.as_deref(), &chats)
         };
-        for (instance, session, rounds) in group_by_session(&missed) {
-            for chunk in rounds.chunks(RUNTIME_BATCH_MAX) {
+        // Bounded concurrency, not a loop: a transcript window spans many
+        // execution sessions, and each one is a separate Gateway→Runtime round
+        // trip. Serialised, the client waiting on this response pays the sum of
+        // them; four at a time keeps the upstream load polite and cuts the
+        // cold-cache read to roughly the slowest few.
+        let jobs: Vec<(String, String, Vec<String>)> = group_by_session(&missed)
+            .into_iter()
+            .flat_map(|(instance, session, rounds)| {
+                rounds
+                    .chunks(RUNTIME_BATCH_MAX)
+                    .map(|chunk| (instance.clone(), session.clone(), chunk.to_vec()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        // References taken once, outside the stream: the futures own only the
+        // job's ids, and the request state is shared read-only.
+        let state_ref = &state;
+        let chat_id_ref = chat_id.as_str();
+        let scope_ref = &scope_headers;
+        let fetched = futures_util::stream::iter(jobs)
+            .map(move |(instance, session, rounds)| async move {
                 fetch_chunk(
-                    &state,
-                    &chat_id,
+                    state_ref,
+                    chat_id_ref,
                     &instance,
                     &session,
-                    chunk,
-                    &scope_headers,
-                    &mut resolutions,
+                    &rounds,
+                    scope_ref,
                 )
-                .await;
-            }
+                .await
+            })
+            .buffer_unordered(BLOCK_FETCH_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+        for got in fetched {
+            resolutions.extend(got);
         }
     }
 
@@ -664,6 +694,12 @@ async fn get_chat_blocks(
 /// that is unreachable, and a response nobody can parse all leave the other
 /// chunks' answers served. That is the point of the explicit-hole shape (D9) — a
 /// partial transcript is still a transcript.
+/// Fetch one chunk's refs and return the answers for exactly those refs.
+///
+/// It owns no shared state: the caller runs these concurrently (one upstream
+/// round trip per execution session, and a window spans many of them) and
+/// merges the maps. A function that writes into a caller's `HashMap` cannot be
+/// run twice at once, which is what made the whole fan-out serial.
 async fn fetch_chunk(
     state: &AppState,
     chat_id: &str,
@@ -671,8 +707,8 @@ async fn fetch_chunk(
     session: &str,
     rounds: &[String],
     scope_headers: &HeaderMap,
-    resolutions: &mut HashMap<String, Resolution>,
-) {
+) -> HashMap<String, Resolution> {
+    let mut resolutions = HashMap::new();
     // Every ref in this chunk gets an answer, so a hole cannot be expressed as
     // an absent entry. Fill it up front and overwrite with what comes back.
     let fill = |resolutions: &mut HashMap<String, Resolution>, detail: String| {
@@ -684,8 +720,8 @@ async fn fetch_chunk(
         }
     };
     let Some(endpoints) = state.runtime_endpoints.as_ref() else {
-        fill(resolutions, "runtime registry unavailable".to_string());
-        return;
+        fill(&mut resolutions, "runtime registry unavailable".to_string());
+        return resolutions;
     };
     let endpoint = endpoints.get_endpoint(instance).await;
     // The Runtime endpoint registry is keyed by instance id and populated from
@@ -699,8 +735,8 @@ async fn fetch_chunk(
             chat_id,
             "block fetch skipped: runtime not registered"
         );
-        fill(resolutions, "agent runtime not reachable".to_string());
-        return;
+        fill(&mut resolutions, "agent runtime not reachable".to_string());
+        return resolutions;
     };
     // Both ids are shape-validated by `BlockRef::parse`, and the accepted
     // character set is exactly the URL-unreserved one — so this string is safe
@@ -718,8 +754,8 @@ async fn fetch_chunk(
         Ok(resp) => resp,
         Err(e) => {
             tracing::debug!(instance, session, error = %e, "block fetch failed to connect");
-            fill(resolutions, format!("runtime request failed: {e}"));
-            return;
+            fill(&mut resolutions, format!("runtime request failed: {e}"));
+            return resolutions;
         }
     };
     let status = response.status();
@@ -729,25 +765,26 @@ async fn fetch_chunk(
         // make this endpoint an existence oracle for other users' execution
         // sessions (ADR-076 §决策 4).
         tracing::debug!(instance, session, %status, "block fetch refused by runtime");
-        fill(resolutions, format!("runtime refused the read ({status})"));
-        return;
+        fill(&mut resolutions, format!("runtime refused the read ({status})"));
+        return resolutions;
     }
     let body: Value = match response.json().await {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(instance, session, error = %e, "block fetch response unreadable");
-            fill(resolutions, "runtime response was not JSON".to_string());
-            return;
+            fill(&mut resolutions, "runtime response was not JSON".to_string());
+            return resolutions;
         }
     };
     let entries = match body.get("rounds").and_then(|v| v.as_array()) {
         Some(arr) => arr.clone(),
         None => {
-            fill(resolutions, "runtime returned no rounds array".to_string());
-            return;
+            fill(&mut resolutions, "runtime returned no rounds array".to_string());
+            return resolutions;
         }
     };
-    merge_entries(&entries, instance, session, rounds, chat_id, resolutions);
+    merge_entries(&entries, instance, session, rounds, chat_id, &mut resolutions);
+    resolutions
 }
 
 /// Fold one upstream batch response into the answers for exactly the refs that

@@ -1,12 +1,19 @@
 /**
- * AuthImage — fetches an image URL with the gateway bearer token and renders
- * the result as a blob: URL. Falls back to `fallback` on failure or while loading.
+ * AuthImage — renders an image the gateway serves behind the bearer token.
+ *
+ * Rendering order is cache first, network second: the device's cached copy
+ * (keyed by URL, `lib/avatarCache`) paints immediately, and the fetch that
+ * follows re-validates it with the cached fingerprint instead of re-downloading
+ * the picture (`lib/avatarFetch`). Falls back to `fallback` only when neither
+ * exists.
  *
  * The avatar-file endpoints require auth; a bare <img src> cannot send the
- * Authorization header, so we fetch explicitly and produce a blob.
+ * Authorization header, so the bytes are fetched explicitly.
  */
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { useAuthStore } from '../stores/authStore'
+import { getCachedAvatar } from '../lib/avatarCache'
+import { loadAvatar } from '../lib/avatarFetch'
 
 export function AuthImage({
   src,
@@ -21,38 +28,37 @@ export function AuthImage({
   style?: CSSProperties
   fallback: ReactNode
 }) {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null)
+  /** The re-validated picture, tagged with the URL it belongs to. */
+  const [loaded, setLoaded] = useState<{ src: string; dataUrl: string } | null>(null)
+
+  // Synchronous on purpose: a cached avatar must be in the first paint, so the
+  // row never flashes its fallback. Only a cache miss waits for the network.
+  const cached = src ? getCachedAvatar(src) : null
+  const dataUrl = cached?.dataUrl ?? (loaded && loaded.src === src ? loaded.dataUrl : null)
 
   useEffect(() => {
-    setBlobUrl(null)
     if (!src) return
-
     const token = useAuthStore.getState().accessToken
     let cancelled = false
-    let objectUrl: string | null = null
 
-    fetch(src, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-      .then((resp) => {
-        if (!resp.ok) return null
-        return resp.blob()
-      })
-      .then((blob) => {
-        if (!blob || cancelled) return
-        objectUrl = URL.createObjectURL(blob)
-        setBlobUrl(objectUrl)
+    loadAvatar(src, token)
+      .then((entry) => {
+        if (!entry || cancelled) return
+        setLoaded((prev) =>
+          prev && prev.src === src && prev.dataUrl === entry.dataUrl
+            ? prev
+            : { src, dataUrl: entry.dataUrl },
+        )
       })
       .catch(() => {
-        /* network error — show fallback */
+        /* network error — the cached copy, if any, is already on screen */
       })
 
     return () => {
       cancelled = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [src])
 
-  if (!blobUrl) return <>{fallback}</>
-  return <img src={blobUrl} alt={alt ?? ''} className={className} style={style} />
+  if (!dataUrl) return <>{fallback}</>
+  return <img src={dataUrl} alt={alt ?? ''} className={className} style={style} />
 }

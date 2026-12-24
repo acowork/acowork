@@ -82,19 +82,16 @@ async fn spawn_fake_node_proxy() -> SocketAddr {
     }
     async fn echo_shell(mut socket: WebSocket) {
         while let Some(Ok(msg)) = socket.next().await {
-            match msg {
-                AxumMessage::Text(t) => {
-                    if socket.send(AxumMessage::Text(t)).await.is_err() {
-                        break;
-                    }
-                }
-                AxumMessage::Binary(b) => {
-                    if socket.send(AxumMessage::Binary(b)).await.is_err() {
-                        break;
-                    }
-                }
-                AxumMessage::Close(_) => break,
-                _ => {}
+            // The echo is the only thing that can end this socket, so both
+            // payload kinds reduce to "forward it, stop if the peer is gone".
+            let echoed = match msg {
+                AxumMessage::Text(t) => socket.send(AxumMessage::Text(t)).await.is_ok(),
+                AxumMessage::Binary(b) => socket.send(AxumMessage::Binary(b)).await.is_ok(),
+                AxumMessage::Close(_) => false,
+                _ => true,
+            };
+            if !echoed {
+                break;
             }
         }
     }

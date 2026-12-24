@@ -742,9 +742,9 @@ fn search_messages_guarded(
     req: SearchReq,
 ) -> Result<(Vec<SearchHit>, u64), String> {
     let session = chat_sessions::load(dir, session_id)?;
-    if !session.participants.iter().any(|p| p.id == who)
-        && !(admin_inspection && session.kind == SessionKind::ProjectGroup)
-    {
+    let allowed = session.participants.iter().any(|p| p.id == who)
+        || (admin_inspection && session.kind == SessionKind::ProjectGroup);
+    if !allowed {
         return Err("not_a_participant".to_string());
     }
     chat_sessions::search_messages(

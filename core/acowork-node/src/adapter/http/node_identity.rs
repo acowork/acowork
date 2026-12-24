@@ -133,6 +133,7 @@ mod tests {
                 created_at: chrono::Utc::now(),
                 enrolled_at: None,
                 device_seed: None,
+                gateway_id: None,
             })),
             // Not under test here: an empty registry over the fixture home
             // and a relay handle on an unused port.

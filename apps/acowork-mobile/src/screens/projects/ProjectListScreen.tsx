@@ -49,7 +49,7 @@ export function ProjectListScreen() {
   }, [refresh])
 
   const open = (pid: string) => {
-    void openProject(pid)
+    void openProject(pid, 'pending')
     push('projects/board')
   }
 

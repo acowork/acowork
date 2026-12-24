@@ -315,27 +315,26 @@ impl PmStore for SqlitePmStore {
     }
 
     async fn project_counts(&self) -> Result<Vec<crate::types::ProjectCounts>> {
-        let mut tallies: HashMap<ProjectId, (usize, usize)> = HashMap::new();
+        let mut tallies: HashMap<ProjectId, crate::types::ProjectCounts> = HashMap::new();
         for task in self.every_task()? {
             let Some(pid) = task.project_id.clone() else {
                 continue;
             };
-            let slot = tallies.entry(pid).or_insert((0, 0));
-            slot.0 += 1;
+            let slot = tallies
+                .entry(pid.clone())
+                .or_insert_with(|| crate::types::ProjectCounts {
+                    project_id: pid,
+                    total: 0,
+                    submitted: 0,
+                    by_status: HashMap::new(),
+                });
+            slot.total += 1;
             if task.status == TaskStatus::Submitted {
-                slot.1 += 1;
+                slot.submitted += 1;
             }
+            *slot.by_status.entry(task.status).or_insert(0) += 1;
         }
-        let mut out: Vec<crate::types::ProjectCounts> = tallies
-            .into_iter()
-            .map(
-                |(project_id, (total, submitted))| crate::types::ProjectCounts {
-                    project_id,
-                    total,
-                    submitted,
-                },
-            )
-            .collect();
+        let mut out: Vec<crate::types::ProjectCounts> = tallies.into_values().collect();
         out.sort_by(|a, b| a.project_id.as_str().cmp(b.project_id.as_str()));
         Ok(out)
     }

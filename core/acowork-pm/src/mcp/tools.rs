@@ -1205,6 +1205,9 @@ async fn pm_list_tasks(state: &McpState, actor: Option<&str>, args: Value) -> Re
         parent_task_id: a.parent_task_id,
         only_roots: a.only_roots,
         updated_since: a.updated_since,
+        // MCP 自己按信封切片（`paginate` 需要 `total`，所以 store 查询保持全量）。
+        limit: None,
+        offset: 0,
     };
     // Without a container scope this walks the whole index; the filter is what
     // keeps it from becoming a disk sweep of every task on the machine. The

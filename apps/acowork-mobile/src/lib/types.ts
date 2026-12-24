@@ -17,8 +17,6 @@ export interface SessionInfo {
   visibility?: SessionVisibility
   owner_id?: string | null
   updated_at?: number
-  /** Ids of the last few messages, used to build the IM-style preview. */
-  last_message?: string | null
   /**
    * Server-side truth for "has this session moved?". Absent until a list load
    * fills it. No longer drives an unread dot (the list row shows only the
@@ -49,6 +47,29 @@ export interface SessionInfo {
   chat_session_id?: string | null
 }
 
+/**
+ * `GET /api/agents?with_inbox=1` — the one session an inbox row is about: this
+ * agent's most recent one, as its own Runtime last reported it on
+ * `acowork/agents/{id}/inbox` (retained). Wire shape; see `BotInbox`.
+ */
+export interface BotInboxRow {
+  session_id: string
+  title?: string | null
+  /** RFC 3339, straight from the Runtime's `last_active_at`. */
+  updated_at?: string | null
+}
+
+/**
+ * The same snapshot in the shape the store and the inbox row read: a title
+ * that is always a string (empty = the session has none yet) and a timestamp
+ * already in epoch ms.
+ */
+export interface BotInbox {
+  session_id: string
+  title: string
+  updated_at: number
+}
+
 /** An installed agent, as shown in the IM conversation list. */
 export interface AgentSummary {
   id: string
@@ -66,6 +87,13 @@ export interface AgentSummary {
   /** Count of sessions this account has open/created. */
   session_count?: number
   unread?: number
+  /**
+   * This agent's newest session — the row's title and its timestamp. Comes
+   * from the directory read (the Gateway folds it in for `with_inbox=1`) and
+   * from the fleet-wide `.../inbox` push. `null`/absent means the agent has
+   * reported no session, which is NOT the same as an empty one.
+   */
+  recent?: BotInbox | null
 }
 
 /** A human contact. User-to-user chat is Gateway-side 1:1 with no session. */
@@ -205,6 +233,9 @@ export interface AgentRow {
   builtin_avatar?: string | null
   alive: boolean
   lifecycle: string
+  /** `?with_inbox=1` only: the Gateway's cached inbox snapshot. Absent on any
+   *  other read and on an older Gateway — never a reason to go asking. */
+  recent?: BotInboxRow | null
 }
 
 /** `GET /api/nodes` row — the node topology. The server already filters by

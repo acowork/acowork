@@ -113,6 +113,7 @@ mod tests {
             created_at: chrono::Utc::now(),
             enrolled_at: None,
             device_seed: None,
+            gateway_id: None,
         }));
         let config = NodeConfig { home: home.to_path_buf(), ..NodeConfig::default() };
         let node = Arc::new(NodeState::new(8));

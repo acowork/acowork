@@ -144,6 +144,11 @@ pub struct AppState {
     /// as a user switch (and may stop the local node); the first push only
     /// records the persisted configuration.
     pub configured_gateway_url: Arc<tokio::sync::Mutex<Option<String>>>,
+    /// ADR-136: machine id (`/api/status` → `gw_id`) of the Gateway last
+    /// learned for the configured URL. It is what tells "the user switched to
+    /// another Gateway" (stop the local node) apart from "the same Gateway,
+    /// another address" (keep it): a URL change alone no longer decides.
+    pub connected_gateway_id: Arc<tokio::sync::Mutex<Option<String>>>,
     /// Handle to the locally spawned Gateway process (None in remote mode,
     /// when the configured Gateway is foreign/adopted, or before
     /// `init_local_gateway` is called). `Some(child)` ⇔ Gateway is
@@ -226,6 +231,7 @@ impl AppState {
             upload_cancels,
             gateway_mode: Arc::new(tokio::sync::RwLock::new(GatewayMode::Local)),
             configured_gateway_url: Arc::new(tokio::sync::Mutex::new(None)),
+            connected_gateway_id: Arc::new(tokio::sync::Mutex::new(None)),
             gateway_process: Arc::new(Mutex::new(None)),
             gateway_keep_running_on_exit: Arc::new(AtomicBool::new(false)),
             gateway_boot_inflight: Arc::new(tokio::sync::Mutex::new(None)),

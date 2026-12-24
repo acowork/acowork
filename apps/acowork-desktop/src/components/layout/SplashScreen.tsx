@@ -54,6 +54,10 @@ const LOCAL_MAX_WAIT_MS = 30_000;
  * spawned on 127.0.0.1 while every probe went to a LAN host.
  */
 async function bootGateway(): Promise<void> {
+    // ADR-134: only the Gateway knows whether this machine reaches it over the
+    // relay — settle the mode from that answer before pushing config, so a LAN
+    // address is not mistaken for a relay one.
+    await useSettingsStore.getState().reconcileGatewayModeFromServer();
     const settings = useSettingsStore.getState();
     const mode = settings.gatewayMode;
     const url = settings.gatewayUrl;

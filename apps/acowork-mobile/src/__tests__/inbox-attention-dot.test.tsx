@@ -51,6 +51,17 @@ const dot = (): Element | null => host.querySelector('.avatar-attention-dot')
  *  below pass or fail for the wrong reason. */
 const statusDot = (): Element | null => host.querySelector('.row-title > .dot-sm')
 
+/**
+ * Node groups start collapsed (a gateway with a hundred bots must not mount a
+ * hundred rows to show one screen of headers), so the rows exist only after
+ * the group is opened. Expanding is part of reaching the row under test.
+ */
+async function expandNodeGroup(): Promise<void> {
+  const toggle = host.querySelector('.list-section-toggle')
+  if (!toggle) throw new Error('the node group header did not render')
+  await act(async () => { (toggle as HTMLElement).click() })
+}
+
 /** Push a session status the way the presence socket would, then settle. */
 async function pushStatus(fact: Parameters<ReturnType<typeof useAgentStore.getState>['applySessionState']>[2]) {
   await act(async () => {
@@ -69,6 +80,7 @@ describe('inbox agent row attention dot', () => {
     document.body.append(host)
     root = createRoot(host)
     await act(async () => { root.render(<ChatListScreen />) })
+    await expandNodeGroup()
   })
   afterEach(() => {
     act(() => { root.unmount() })

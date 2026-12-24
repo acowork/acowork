@@ -569,6 +569,13 @@ refresh_token         ── 仅用于 POST /api/auth/refresh ───┤
 | 外观 | 主题（浅/深/跟随系统）、高亮色 | ✅ |
 | 网关 | 连接地址、模式 | ⚠️ **降级**（见 §11.1） |
 
+设置根页底部另有**关于**区，不是二级页而是就地两行：
+
+- **当前版本** —— Tauri 运行时 `getVersion()` 读出来的，不写死（Desktop 曾把 `v0.1.0` 写死在「关于」里，三个版本没更新过）；
+- **检查更新** —— 读 GitHub release（`releases/latest` 里 `acowork-mobile-*-android-arm64.apk` 那条资产），版本号**按数值**比较（`0.10.0` 比 `0.9.0` 新）。有新版时**设置** tab 显示红点；点击该行把 APK 地址交给系统浏览器，下载后由系统安装器完成安装。
+
+为什么不是 Desktop 那样的一键安装：Android 不允许静默替换 APK（系统安装器必然弹窗），`tauri-plugin-updater` 也没有 Android 安装通道——`createUpdaterArtifacts` 只覆盖桌面三平台。所以移动端的"升级"止步于把资产地址交出去，这是平台边界，不是偷懒。检查走 GitHub API 而**不**走 Gateway 的 `/api/updates`：那个接口回答的是 Gateway 监管的机器版本，不含用户手里这个 App。检查失败（离线、GitHub 不可达）如实显示"检查失败"，绝不冒充"已是最新"。
+
 ## 11. 运行时与平台约束
 
 ### 11.1 移动端没有本地 Gateway 进程

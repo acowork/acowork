@@ -185,17 +185,28 @@ describe('pm task merge', () => {
     const { depth: _depth, is_blocked: _blocked, blocked_by: _by, ...taskOnly } = listed
     const bare = { ...taskOnly, status: 'in_progress' } as PmTask
 
-    const row = mergeTask({ 'p-1': [listed] }, 't-1', bare)['p-1']![0]!
+    const feed = { 'p-1|pending': { items: [listed], hasMore: true } }
+    const row = mergeTask(feed, 't-1', bare)['p-1|pending']!.items[0]!
     expect(row.status).toBe('in_progress')
     expect(row.depth).toBe(2)
     expect(row.is_blocked).toBe(true)
     expect(row.blocked_by).toEqual(['t-0'])
+    // The page state survives a merge — dropping `hasMore` would silently
+    // stop the feed from ever loading a second page.
+    expect(mergeTask(feed, 't-1', bare)['p-1|pending']!.hasMore).toBe(true)
   })
 
   it('leaves other projects untouched', () => {
     const bare = { ...listed, status: 'done' } as PmTask
-    const merged = mergeTask({ 'p-1': [listed], 'p-2': [{ ...listed, id: 't-9' }] }, 't-1', bare)
-    expect(merged['p-2']![0]!.status).toBe('pending')
-    expect(merged['p-1']![0]!.status).toBe('done')
+    const merged = mergeTask(
+      {
+        'p-1|pending': { items: [listed], hasMore: false },
+        'p-2|pending': { items: [{ ...listed, id: 't-9' }], hasMore: false },
+      },
+      't-1',
+      bare,
+    )
+    expect(merged['p-2|pending']!.items[0]!.status).toBe('pending')
+    expect(merged['p-1|pending']!.items[0]!.status).toBe('done')
   })
 })

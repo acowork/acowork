@@ -45,7 +45,6 @@ describe("settingsStore derived topology mode", () => {
     useSettingsStore.setState({
       gatewayUrl: LOCAL_URL,
       gatewayMode: "local",
-      relayActive: false,
       gatewayUrlHistory: [],
       lastGoodUrl: null,
     });
@@ -66,14 +65,12 @@ describe("settingsStore derived topology mode", () => {
     }
   });
 
-  it("switching a plain address never leaves relay active", async () => {
-    await useSettingsStore.getState().setRelayGateway(RELAY_URL);
+  it("an https device domain derives relay, and a plain address leaves it", async () => {
+    useSettingsStore.getState().setGatewayUrl(RELAY_URL);
     expect(useSettingsStore.getState().gatewayMode).toBe("relay");
-    expect(useSettingsStore.getState().relayActive).toBe(true);
 
     await useSettingsStore.getState().switchGateway(REMOTE_URL);
     expect(useSettingsStore.getState().gatewayMode).toBe("remote");
-    expect(useSettingsStore.getState().relayActive).toBe(false);
   });
 
   it("switchGateway drops the session and restarts the boot pipeline", async () => {
@@ -105,7 +102,6 @@ describe("settingsStore derived topology mode", () => {
     expect(s.gatewayMode).toBe("local");
     expect(s.gatewayUrlHistory).toEqual([]);
     expect(s.lastGoodUrl).toBeNull();
-    expect(s.relayActive).toBe(false);
     expect(restartMock).toHaveBeenCalledTimes(1);
   });
 

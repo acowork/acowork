@@ -50,6 +50,7 @@ import {
   sidebarRowCn,
   sidebarRowSelectedCn,
   sidebarRowTitleCn,
+  TREE_LABEL_CN,
 } from "../../lib/ui-styles";
 import { COUNT_BADGE_PLAIN_CN } from "../common/sidebarCountBadge";
 import {
@@ -330,7 +331,7 @@ export const UserList = forwardRef<UserListHandle>(function UserList(_props, ref
           <span className={SIDEBAR_GROUP_HEADER_ICON_CN}>
             <Users className="h-3.5 w-3.5 shrink-0" aria-hidden />
           </span>
-          <span className="min-w-0 truncate leading-none">{t("userList.title")}</span>
+          <span className={TREE_LABEL_CN}>{t("userList.title")}</span>
           <ChevronRight
             className={cn(
               "h-3 w-3 shrink-0 text-text-tertiary transition-transform duration-150",

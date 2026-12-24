@@ -158,7 +158,7 @@ LLM Provider / Models 全局资源、MCP 目录、嵌入模型、用户档案、
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/health` | 健康检查（无鉴权），含 IPC（MQTT）/ CronStore / 磁盘空间 |
-| GET | `/api/status` | 系统状态：版本、运行中 Bot 数、内存占用；`account_state`（账号系统首启状态，ADR-114）+ `user_service_reported`（user 服务是否已上报 `/health` 快照：为 `false` 时 `account_state` 恒为 fail-closed 的默认值 `uninitialized`，含义是「还没探到」而非「没有管理员」，客户端应等待而不是据此渲染首启设置页）+ `registration_open`（非 admin 能否建号，账号系统未启用时恒 `false`）；`memory_service`（记忆服务可用性，ADR-101）；`platform_token`（网关所在机器的平台令牌，如 `macos-aarch64`：hosted 应用由网关下载、解包并拉起，这个值正是安装门禁 `platform_unsupported` 比较的对象，Desktop 的应用市场徽标据此判定，ADR-116 §6）；`mqtt.auth_enabled` 开启时额外返回 `mqtt_username` / `mqtt_password`（Desktop MQTT 凭据下发，ADR-055 Phase 5a）。**免认证可读** |
+| GET | `/api/status` | 系统状态：版本、运行中 Bot 数、内存占用；`account_state`（账号系统首启状态，ADR-114）+ `user_service_reported`（user 服务是否已上报 `/health` 快照：为 `false` 时 `account_state` 恒为 fail-closed 的默认值 `uninitialized`，含义是「还没探到」而非「没有管理员」，客户端应等待而不是据此渲染首启设置页）+ `registration_open`（非 admin 能否建号，账号系统未启用时恒 `false`）；`memory_service`（记忆服务可用性，ADR-101）；`platform_token`（网关所在机器的平台令牌，如 `macos-aarch64`：hosted 应用由网关下载、解包并拉起，这个值正是安装门禁 `platform_unsupported` 比较的对象，Desktop 的应用市场徽标据此判定，ADR-116 §6）；`mqtt.auth_enabled` 开启时额外返回 `mqtt_username` / `mqtt_password`（Desktop MQTT 凭据下发，ADR-055 Phase 5a）；`remote_origin`（本次请求是否落在 remote-origin listener，即是否经 relay 抵达 —— Gateway 观测到的连接事实，客户端据此决定本地 Node 是否走 `/node-tunnel`，ADR-134）。**免认证可读** |
 | GET | `/api/config` | 读取 Gateway 配置 |
 | PUT | `/api/config` | 更新日志级别、日志切分、idle_timeout、默认 provider/model、HF mirror 等（**不含** `[security]` 段——见下） |
 | DELETE | `/api/logs` | 清空日志 |
@@ -204,6 +204,7 @@ ACOWORK_GATEWAY_ALLOWED_NODE_IPS="192.168.1.20,192.168.1.0/24"
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/api/agents` | 列出全部已安装 Bot（含 status、avatar、mqtt_online 等） |
+| GET | `/api/agents/health` | 全量 Bot 进程存活表（`{"running":[instance_id…]}`）：Gateway 按节点各问一次 `GET /node/agents/health`（节点自己的进程表），合并返回；可见性过滤与 `/api/agents` 一致。供 Desktop 在 MQTT `online=false` 时一次性复核存活，替代逐个 `/api/agents/{id}/health`（每个都是一条 Gateway→Node 隧道 stream） |
 | GET | `/api/agents/{id}` | Bot 详情（manifest、installed/connected/dev_mode 等） |
 | DELETE | `/api/agents/{id}` | 卸载 Bot |
 | POST | `/api/agents/install` | 安装 `.bot` 包（multipart：`package` + **必填** `node_id`；ADR-113） |

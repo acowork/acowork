@@ -121,6 +121,10 @@ export interface SystemStatusResponse {
    *  the machine a hosted app actually runs on. `undefined` on a Gateway
    *  older than this field, which means "no verdict available". */
   platform_token?: string;
+  /** ADR-134: whether the Gateway served this request over the relay's
+   *  remote-origin listener. `undefined` on a Gateway older than the field —
+   *  callers then fall back to the URL's shape. */
+  remote_origin?: boolean;
 }
 
 /** Node Agent entry — matches Gateway HTTP API GET /api/nodes (ADR-055 §6.13.3). */

@@ -79,7 +79,7 @@ impl NodeControlPlane {
                     // while the daemon keeps running — identity.json is
                     // the source of truth; `node_id` never changes.
                     if let Ok(Some(disk)) =
-                        NodeIdentity::load_for(&self.config.home, &self.config.gateway_addr())
+                        NodeIdentity::load_for(&self.config.home, &self.config.identity_key())
                         && disk.node_name != self.identity.node_name
                     {
                         tracing::info!(
@@ -216,7 +216,7 @@ impl NodeControlPlane {
             // (identity.json is the source of truth) — re-read the display
             // name so shutdown cannot clobber it.
             if let Ok(Some(disk)) =
-                NodeIdentity::load_for(&self.config.home, &self.config.gateway_addr())
+                NodeIdentity::load_for(&self.config.home, &self.config.identity_key())
             {
                 self.identity.node_name = disk.node_name;
             }

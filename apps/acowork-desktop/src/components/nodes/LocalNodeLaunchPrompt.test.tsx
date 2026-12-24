@@ -61,6 +61,7 @@ beforeEach(() => {
   h.setAutoStart.mockReset();
   h.fetchNodes.mockReset();
   h.settings.autoStartLocalNode = true;
+  h.settings.gatewayMode = "remote";
 });
 
 afterEach(() => cleanup());
@@ -78,6 +79,20 @@ describe("LocalNodeLaunchPrompt", () => {
       expect(h.invoke).toHaveBeenCalledWith("create_local_node", { silent: true }),
     );
     expect(dialog()).toBeNull();
+  });
+
+  it("treats a relay Gateway as remote: resumes the enrolled node on launch", async () => {
+    h.settings.gatewayMode = "relay";
+    h.invoke.mockImplementation(async (command: string) => {
+      if (command === "local_node_status") return { enrolled: true, running: false };
+      if (command === "create_local_node") return { pid: 43 };
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<LocalNodeLaunchPrompt />);
+
+    await waitFor(() =>
+      expect(h.invoke).toHaveBeenCalledWith("create_local_node", { silent: true }),
+    );
   });
 
   it("does nothing when the local node is already running", async () => {

@@ -20,6 +20,11 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-store = "2"
+# Hands the APK URL of a published upgrade to the system browser (the only
+# self-update Android allows — the installer always asks). Rust-only: no
+# `opener:default` capability is granted, so the webview cannot open URLs on
+# its own — see `open_external_url` in src/lib.rs.
+tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

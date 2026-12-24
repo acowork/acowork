@@ -171,7 +171,7 @@ async fn rename_persists_the_name_and_republishes_the_retained_info() {
     let tmp = tempfile::tempdir().unwrap();
     let config = config_for(&broker, tmp.path());
     let gateway_addr = config.gateway_addr();
-    let identity = NodeIdentity::load_or_create(tmp.path(), Some("old-name"), &gateway_addr).unwrap();
+    let identity = NodeIdentity::load_or_create(tmp.path(), Some("old-name"), &gateway_addr, None).unwrap();
     let node_id = identity.node_id.clone();
 
     // A daemon is running: retained status online + retained info.
@@ -241,7 +241,7 @@ async fn rename_refuses_an_offline_node_and_leaves_identity_untouched() {
     let tmp = tempfile::tempdir().unwrap();
     let config = config_for(&broker, tmp.path());
     let gateway_addr = config.gateway_addr();
-    let identity = NodeIdentity::load_or_create(tmp.path(), Some("old-name"), &gateway_addr).unwrap();
+    let identity = NodeIdentity::load_or_create(tmp.path(), Some("old-name"), &gateway_addr, None).unwrap();
 
     let (daemon, mut daemon_loop) = peer(&broker, "node-daemon-offline").await;
     daemon
@@ -276,7 +276,7 @@ async fn leave_clears_the_retained_topics() {
     let broker = TestBroker::start();
     let tmp = tempfile::tempdir().unwrap();
     let config = config_for(&broker, tmp.path());
-    let identity = NodeIdentity::load_or_create(tmp.path(), Some("doomed"), &config.gateway_addr()).unwrap();
+    let identity = NodeIdentity::load_or_create(tmp.path(), Some("doomed"), &config.gateway_addr(), None).unwrap();
     let node_id = identity.node_id.clone();
 
     let (daemon, mut daemon_loop) = peer(&broker, "node-daemon-leaving").await;
@@ -354,7 +354,7 @@ async fn enroll_persists_the_token_issued_by_the_gateway() {
     // The identity is what carries node_id; enroll loads the same file
     // (`load_or_create` is idempotent), so the test can know the topic
     // before the operation starts.
-    let identity = NodeIdentity::load_or_create(tmp.path(), Some("fresh-node"), &gateway_addr).unwrap();
+    let identity = NodeIdentity::load_or_create(tmp.path(), Some("fresh-node"), &gateway_addr, None).unwrap();
     let node_id = identity.node_id.clone();
 
     // The fake Gateway: subscribe first, then answer whatever enroll
@@ -438,7 +438,7 @@ async fn daemon_answers_a_ping_command_over_mqtt() {
     // be free or it fails to start.
     config.proxy_port = free_port();
     config.lsp_relay_port = free_port();
-    let identity = NodeIdentity::load_or_create(tmp.path(), Some("e2e-daemon"), &config.gateway_addr()).unwrap();
+    let identity = NodeIdentity::load_or_create(tmp.path(), Some("e2e-daemon"), &config.gateway_addr(), None).unwrap();
     let node_id = identity.node_id.clone();
 
     // A Gateway peer: it must be subscribed before the node announces,

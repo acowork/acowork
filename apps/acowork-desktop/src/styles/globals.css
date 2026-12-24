@@ -721,7 +721,14 @@
 
   /* Tab bar layout — unified across SessionTabBar & RightPanel tabs */
   --tab-font-size: 0.857em;
-  --tab-line-height: 1rem;
+  /* Line height is a RATIO of the tab font (`em`), not a fixed `rem`.
+     `--tab-font-size` is `em` too, so the tab text grows with the user's
+     `--ui-font-size`; a fixed `1rem` here did not, and once the UI was
+     scaled past 1rem the line box fell below the glyphs' ascent+descent
+     (~1.25em) — `truncate` (overflow:hidden) then cut the descenders off
+     `g` / `j` / `p` / `y`. 1.35 keeps the old 16px box at the 12px
+     default tab font and stays clear of the descenders at any UI scale. */
+  --tab-line-height: 1.35em;
   --tab-py: 0.375rem;
   /* py-1.5 = 6px */
   --tab-px: 0.75rem;

@@ -23,6 +23,12 @@ pub struct NodeConfig {
     pub gateway_host: String,
     /// Gateway MQTT broker port to connect to.
     pub gateway_mqtt_port: u16,
+    /// ADR-136: the Gateway's machine id (`--gw-id`), when the launcher knows
+    /// it (both the Gateway itself and the Desktop read it from `/api/status`).
+    /// A Gateway is identified by this id alone — see
+    /// [`Self::identity_key`]. `None` for a hand-started CLI node talking to
+    /// an older Gateway: the identity falls back to the address.
+    pub gw_id: Option<String>,
     /// Gateway HTTP base URL, explicit (`--gateway-http` /
     /// `ACOWORK_GATEWAY_HTTP`). `None` means derive it — see
     /// [`Self::gateway_http_base`]. Two consumers need it: the ADR-087
@@ -96,6 +102,7 @@ impl Default for NodeConfig {
             packages_dir: None,
             gateway_host: acowork_core::defaults::GATEWAY_MQTT_HOST.to_string(),
             gateway_mqtt_port: acowork_core::defaults::GATEWAY_MQTT_PORT,
+            gw_id: None,
             gateway_http: None,
             name: None,
             token: None,
@@ -122,6 +129,13 @@ impl NodeConfig {
     /// gateway regardless of how the operator spelled it.
     pub fn gateway_addr(&self) -> String {
         acowork_core::addr::normalize_gateway_key(&self.gateway_host, self.gateway_mqtt_port)
+    }
+
+    /// The key this node's identity bucket is filed under (ADR-136): the
+    /// Gateway's machine id when known, its address otherwise. One Gateway =
+    /// one bucket, whichever address (loopback / LAN / relay) reached it.
+    pub fn identity_key(&self) -> String {
+        crate::model::identity::bucket_key(self.gw_id.as_deref(), &self.gateway_addr())
     }
 
     /// Gateway HTTP base URL (no trailing slash).

@@ -1447,6 +1447,17 @@ impl RuntimeMqttClient {
         self.inner.current_state()
     }
 
+    /// The bootstrap generation observed right now.
+    ///
+    /// It increments on every successful (re)connect. A RETAINED publisher can
+    /// use the bump as "the broker may have lost what I left there": an
+    /// embedded broker is in-memory, so a Gateway restart empties its retained
+    /// store while this process keeps running, and a publisher that only ever
+    /// speaks on change would stay silent forever.
+    pub fn bootstrap_generation(&self) -> u64 {
+        *self.bootstrap_rx.borrow()
+    }
+
     /// ADR-039 Phase 2: subscribe to session state changes.
     /// Wait until at least one bootstrap has completed, or `budget`
     /// elapses.
@@ -1498,6 +1509,67 @@ impl RuntimeMqttClient {
             .publish(topic, qos.into(), retain, payload)
             .await
             .map_err(|e| RuntimeMqttClientError::Publish(format!("'{}': {}", topic, e)))?;
+        Ok(())
+    }
+
+    /// Publish this agent's usage snapshot on
+    /// `acowork/agents/{instance_id}/workload` (Retained, QoS 1).
+    ///
+    /// The Dashboard「Bot workload」card's only data source: each Runtime
+    /// reports its own cumulative tokens and this week's working time, the
+    /// Gateway caches what it hears and serves the ranking over HTTP. Before
+    /// this, the Desktop asked every agent one by one — 300 agents meant 600
+    /// requests for one card.
+    ///
+    /// The payload is JSON rather than a `DataEnvelope` protobuf on purpose:
+    /// it is a small stats snapshot between Runtime and Gateway (never on a
+    /// session topic), it will grow fields, and a `.proto` round-trip costs
+    /// more than it buys here.
+    pub async fn publish_workload(
+        &self,
+        tokens: u64,
+        worked_ms: u64,
+    ) -> Result<(), RuntimeMqttClientError> {
+        let topic = format!("acowork/agents/{}/workload", self.instance_id);
+        let payload = serde_json::json!({
+            "instance_id": self.instance_id,
+            "tokens": tokens,
+            "worked_ms": worked_ms,
+        })
+        .to_string()
+        .into_bytes();
+        self.client()
+            .await
+            .publish(topic, QoS::AtLeastOnce, true, payload)
+            .await
+            .map_err(|e| RuntimeMqttClientError::Publish(format!("workload: {}", e)))?;
+        Ok(())
+    }
+
+    /// Publish this agent's most recent session on
+    /// `acowork/agents/{instance_id}/inbox` (Retained, QoS 1).
+    ///
+    /// The chat inbox's title + timestamp come from here: they live inside the
+    /// agent's newest execution session, which only this Runtime can see, so
+    /// without this topic every client read them by asking the Gateway once
+    /// per agent (`GET /api/agents/{id}/sessions`). The Gateway caches the
+    /// last snapshot per agent and folds it into a list read; a device
+    /// subscribes to the same topic and patches one row.
+    ///
+    /// JSON for the same reason as [`Self::publish_workload`]: a small
+    /// Runtime→Gateway snapshot, not a session-topic payload.
+    pub async fn publish_inbox(
+        &self,
+        snapshot: &acowork_core::agent_inbox::BotInboxSnapshot,
+    ) -> Result<(), RuntimeMqttClientError> {
+        let topic = acowork_core::agent_inbox::inbox_topic(&self.instance_id);
+        let payload = serde_json::to_vec(snapshot)
+            .map_err(|e| RuntimeMqttClientError::Publish(format!("inbox serialize: {}", e)))?;
+        self.client()
+            .await
+            .publish(topic, QoS::AtLeastOnce, true, payload)
+            .await
+            .map_err(|e| RuntimeMqttClientError::Publish(format!("inbox: {}", e)))?;
         Ok(())
     }
 

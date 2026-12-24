@@ -7,8 +7,9 @@
  * showing "no local Node" until the app was reloaded. A modal has no such
  * state to maintain — it is answered, and it is gone.
  *
- * One question per launch, in remote mode only (Local mode's Gateway spawns
- * its own node):
+ * One question per launch, in remote AND relay modes (Local mode's Gateway
+ * spawns its own node; relay is a remote Gateway too — `create_local_node`
+ * reaches it over the ADR-134 `/node-tunnel` WSS path):
  *   - already running      → nothing;
  *   - enrolled, not running → resume silently, as before;
  *   - not enrolled yet      → ask: "start a local Node?"
@@ -51,7 +52,7 @@ export function LocalNodeLaunchPrompt() {
   const fired = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!account || gatewayMode !== "remote" || !autoStart || status !== "connected") return;
+    if (!account || gatewayMode === "local" || !autoStart || status !== "connected") return;
     const key = `${account.user_id}|${gatewayUrl}`;
     if (fired.current.has(key)) return;
     fired.current.add(key);

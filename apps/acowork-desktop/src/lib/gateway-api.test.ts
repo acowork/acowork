@@ -16,7 +16,7 @@ import {
     updateUser,
     activateUser,
     fetchActiveUser,
-    verifyAgentHealth,
+    verifyAgentsHealth,
     fetchNodes,
     lspAdminUrlFromRelayUrl,
     runLspInstall,
@@ -160,54 +160,55 @@ describe("fetchActiveUser", () => {
     });
 });
 
-// ── verifyAgentHealth (distributed liveness double-check) ────────────────
+// ── verifyAgentsHealth (distributed liveness double-check) ───────────────
 //
 // Regression: 2026-09-02 09:12 incident. MQTT disconnection during
 // system sleep marked agents as offline and the desktop rendered them
-// as sleeping (zzz). The fix probes the Runtime's `/health` endpoint
-// through the Gateway reverse-proxy on every MQTT `online=false` event;
-// a 2xx answer overrides back to online.
+// as sleeping (zzz). The double-check asks the Gateway which Runtimes are
+// actually running on every MQTT `online=false` event; an agent in the
+// answer overrides back to online.
+//
+// One batch call for the whole fleet: the per-agent probe was a reverse
+// proxy into the Runtime, so 17 agents on one node cost 17 Gateway→Node
+// tunnel streams per pass and 847 probes landed in two seconds.
 
-describe("verifyAgentHealth (HTTP double-check on MQTT disconnect)", () => {
-    it("returns true on a 2xx response and targets the Gateway health proxy", async () => {
-        mockFetchOnce({ status: "ok" }, 200);
-        const alive = await verifyAgentHealth("com.acowork.architect", 3000, "http://gw");
-        expect(alive).toBe(true);
+describe("verifyAgentsHealth (HTTP double-check on MQTT disconnect)", () => {
+    it("returns the running instance ids from one batch call", async () => {
+        mockFetchOnce({ running: ["i-1", "i-2"] }, 200);
+        const running = await verifyAgentsHealth(3000, "http://gw");
+        expect([...running].sort()).toEqual(["i-1", "i-2"]);
         expect(calls).toHaveLength(1);
-        expect(calls[0].url).toBe("http://gw/api/agents/com.acowork.architect/health");
+        expect(calls[0].url).toBe("http://gw/api/agents/health");
         expect(calls[0].init?.method).toBeUndefined(); // GET is the fetch default
     });
 
-    it("returns false on a 503 response (Runtime not registered)", async () => {
-        mockFetchOnce({ error: "agent_not_running" }, 503);
-        const alive = await verifyAgentHealth("com.acowork.never-registered", 3000, "http://gw");
-        expect(alive).toBe(false);
+    it("returns an empty set on a 503 response (topology not ready)", async () => {
+        mockFetchOnce({ error: "unavailable" }, 503);
+        const running = await verifyAgentsHealth(3000, "http://gw");
+        expect(running.size).toBe(0);
     });
 
-    it("returns false on a 502 BAD_GATEWAY (Runtime died after registry populated)", async () => {
+    it("returns an empty set on a 502 BAD_GATEWAY", async () => {
         mockFetchOnce({ error: "upstream unreachable" }, 502);
-        const alive = await verifyAgentHealth("com.acowork.dead", 3000, "http://gw");
-        expect(alive).toBe(false);
+        expect((await verifyAgentsHealth(3000, "http://gw")).size).toBe(0);
     });
 
-    it("returns false on a 404 (route not configured — would be a Gateway bug)", async () => {
+    it("returns an empty set on a 404 (route not configured — would be a Gateway bug)", async () => {
         mockFetchOnce({ error: "not found" }, 404);
-        const alive = await verifyAgentHealth("com.acowork.architect", 3000, "http://gw");
-        expect(alive).toBe(false);
+        expect((await verifyAgentsHealth(3000, "http://gw")).size).toBe(0);
     });
 
-    it("returns false when fetch itself throws (network unreachable, DNS, etc.)", async () => {
+    it("returns an empty set when fetch itself throws (network unreachable, DNS, etc.)", async () => {
         vi.stubGlobal(
             "fetch",
             vi.fn(() => Promise.reject(new Error("ECONNREFUSED"))),
         );
-        const alive = await verifyAgentHealth("com.acowork.architect", 3000, "http://gw");
-        expect(alive).toBe(false);
+        expect((await verifyAgentsHealth(3000, "http://gw")).size).toBe(0);
     });
 
-    it("returns false when the request is aborted by the timeout (Runtime slow)", async () => {
+    it("returns an empty set when the request is aborted by the timeout", async () => {
         // fetch returns a promise that never resolves before the AbortController
-        // fires — the function must catch that and return false, never hang.
+        // fires — the function must catch that and answer empty, never hang.
         vi.stubGlobal(
             "fetch",
             vi.fn((_url: string | URL, init?: RequestInit) => {
@@ -219,17 +220,32 @@ describe("verifyAgentHealth (HTTP double-check on MQTT disconnect)", () => {
                 });
             }),
         );
-        // Use a short timeout so the test doesn't actually wait 3s.
-        const alive = await verifyAgentHealth("com.acowork.architect", 50, "http://gw");
-        expect(alive).toBe(false);
+        // Use a short timeout so the test doesn't actually wait 5s.
+        expect((await verifyAgentsHealth(50, "http://gw")).size).toBe(0);
     });
 
-    it("URL-encodes the agent_id so reverse-domain dots don't confuse the path", async () => {
-        mockFetchOnce({ status: "ok" }, 200);
-        await verifyAgentHealth("com.acowork.senior-engineer", 3000, "http://gw");
-        expect(calls[0].url).toBe(
-            "http://gw/api/agents/com.acowork.senior-engineer/health",
-        );
+    it("coalesces concurrent probes into one request", async () => {
+        // A flapping node re-asserts its inventory in a burst: every offline
+        // tick used to open its own tunnel stream. Overlapping probes ask the
+        // same question and must share one fetch.
+        mockFetchOnce({ running: ["i-1"] }, 200);
+        const [a, b, c] = await Promise.all([
+            verifyAgentsHealth(3000, "http://gw"),
+            verifyAgentsHealth(3000, "http://gw"),
+            verifyAgentsHealth(3000, "http://gw"),
+        ]);
+        expect([...a]).toEqual(["i-1"]);
+        expect([...b]).toEqual(["i-1"]);
+        expect([...c]).toEqual(["i-1"]);
+        expect(calls).toHaveLength(1);
+    });
+
+    it("probes again once the previous probe settled", async () => {
+        mockFetchOnce({ running: [] }, 200);
+        await verifyAgentsHealth(3000, "http://gw");
+        mockFetchOnce({ running: [] }, 200);
+        await verifyAgentsHealth(3000, "http://gw");
+        expect(calls).toHaveLength(2);
     });
 });
 

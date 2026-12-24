@@ -2,10 +2,9 @@
  * BotTokenDonut —— Dashboard「Bot workload」饼图的契约。
  *
  * 钉住三件事：
- *  1. **取不到 ≠ 0**：拉不到 token 统计的 bot 不进饼图，它那一行画「—」，
- *     并在图例下写明有几个 bot 缺统计（占比只覆盖有统计的 bot）；
- *  2. **占比按累计 token 算**，且按占比降序排在图例前面；
- *  3. 悬停扇区 / 图例行互相高亮 —— 饼图与图例是同一份数据的两个画法。
+ *  1. 扇区按共 fullset 合计算占比（分母是 `totalTokens`，不是当页合计）；
+ *  2. 超过 20 只 bot 时饼图只有 20 片 + 一片「其他」，翻页不动它；
+ *  3. 翻页按钮只是把「要哪一页」交给调用方（服务端切页），自己不留页码。
  */
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -16,72 +15,97 @@ vi.mock("../../i18n/useTranslation", () => ({
 }));
 
 import { BotTokenDonut } from "./BotTokenDonut";
-import { okSource, failedSource, loadingSource, type BotRow } from "../../lib/dashboard/types";
+import type { BotLegendRow } from "../../lib/dashboard/botWorkload";
 
 afterEach(cleanup);
 
-function row(partial: Partial<BotRow> & { instanceId: string }): BotRow {
-  return {
-    name: partial.instanceId,
-    avatar: null,
-    version: null,
-    builtinAvatarId: null,
-    working: false,
-    workingSince: null,
-    tokens: okSource(0),
-    workedMs: okSource(0),
-    ...partial,
-  } as BotRow;
+function row(instanceId: string, tokens: number, workedMs = 0): BotLegendRow {
+  return { instanceId, name: instanceId.toUpperCase(), tokens, workedMs };
 }
 
 const durationLabel = (ms: number) => `${ms}ms`;
 
+/** 饼图自己的扇区（翻页图标也是 `<svg><path>`，不能按整棵 DOM 数）。 */
+const pieSlices = (container: HTMLElement) =>
+  Array.from(container.querySelectorAll('svg[role="img"] path'));
+
 describe("BotTokenDonut", () => {
-  it("draws one slice per bot with known tokens, sized by its share", () => {
+  it("sizes each slice by its share of the whole set", () => {
+    const rows = [row("a", 750), row("b", 250)];
     const { container } = render(
       <BotTokenDonut
-        rows={[row({ instanceId: "a", name: "A", tokens: okSource(750) }), row({ instanceId: "b", name: "B", tokens: okSource(250) })]}
+        rows={rows}
+        top={rows}
+        total={rows.length}
+        totalTokens={1000}
+        page={0}
+        pageCount={1}
+        onPageChange={() => {}}
         durationLabel={durationLabel}
       />,
     );
-    expect(container.querySelectorAll("svg path")).toHaveLength(2);
+    expect(pieSlices(container)).toHaveLength(2);
     expect(screen.getByTestId("pm-dashboard-bot-tokens-a").textContent).toBe("750");
     // 750 / 1000 = 75.0%
     expect(screen.getByTestId("pm-dashboard-bot-history-a").textContent).toContain("75.0%");
     expect(screen.getByTestId("pm-dashboard-bot-history-b").textContent).toContain("25.0%");
   });
 
-  it("keeps a bot without stats out of the pie and marks it '—'", () => {
-    const { container } = render(
+  it("draws 20 slices + one 'other' and keeps the pie when the page changes", () => {
+    const all = Array.from({ length: 25 }, (_, i) => row(`b${i}`, 1000 - i * 10));
+    const top = all.slice(0, 20);
+    const props = {
+      top,
+      total: all.length,
+      totalTokens: all.reduce((s, r) => s + r.tokens, 0),
+      durationLabel,
+    };
+
+    const first = render(
+      <BotTokenDonut {...props} rows={top} page={0} pageCount={2} onPageChange={() => {}} />,
+    );
+    expect(pieSlices(first.container)).toHaveLength(21);
+    expect(screen.getAllByTestId(/pm-dashboard-bot-history-/)).toHaveLength(20);
+    expect(screen.getByTestId("pm-dashboard-bot-token-other").textContent).toContain(
+      "pm.home.botTokenOther:5",
+    );
+    expect(screen.getByText("1/2")).toBeTruthy();
+    expect(
+      (screen.getByLabelText("pm.board.pagePrev") as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    const onPageChange = vi.fn();
+    first.rerender(
       <BotTokenDonut
-        rows={[
-          row({ instanceId: "a", name: "A", tokens: okSource(1000) }),
-          row({ instanceId: "b", name: "B", tokens: failedSource<number>("nope") }),
-          row({ instanceId: "c", name: "C", tokens: loadingSource<number>() }),
-        ]}
-        durationLabel={durationLabel}
+        {...props}
+        rows={all.slice(20)}
+        page={1}
+        pageCount={2}
+        onPageChange={onPageChange}
       />,
     );
-    expect(container.querySelectorAll("svg path")).toHaveLength(1);
-    expect(screen.getByTestId("pm-dashboard-bot-tokens-b").textContent).toBe("—");
-    expect(screen.getByTestId("pm-dashboard-bot-tokens-c").textContent).toBe("—");
-    // 两个 bot 的统计缺失 —— 占比只覆盖有统计的那些，必须写出来。
-    expect(screen.getByText(/pm\.home\.botTokenPartial:2/)).toBeTruthy();
+    // 第 2 页只有 5 行图例，饼图仍是同样的 21 片。
+    expect(screen.getAllByTestId(/pm-dashboard-bot-history-/)).toHaveLength(5);
+    expect(pieSlices(first.container)).toHaveLength(21);
+
+    fireEvent.click(screen.getByLabelText("pm.board.pagePrev"));
+    expect(onPageChange).toHaveBeenCalledWith(0);
   });
 
-  it("sorts the legend by share, and highlights the hovered bot", () => {
+  it("highlights the hovered bot's legend row", () => {
+    const rows = [row("a", 900), row("b", 100)];
     render(
       <BotTokenDonut
-        rows={[
-          row({ instanceId: "a", name: "A", tokens: okSource(100) }),
-          row({ instanceId: "b", name: "B", tokens: okSource(900) }),
-        ]}
+        rows={rows}
+        top={rows}
+        total={rows.length}
+        totalTokens={1000}
+        page={0}
+        pageCount={1}
+        onPageChange={() => {}}
         durationLabel={durationLabel}
       />,
     );
-    const rows = screen.getAllByTestId(/pm-dashboard-bot-history-/);
-    expect(rows[0].getAttribute("data-testid")).toBe("pm-dashboard-bot-history-b");
-
     fireEvent.mouseEnter(screen.getByTestId("pm-dashboard-bot-history-a"));
     expect(screen.getByTestId("pm-dashboard-bot-history-a").className).toContain("bg-surface-hover");
   });

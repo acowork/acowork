@@ -581,6 +581,26 @@ Four top-level entries, each opening a secondary settings page:
 | Appearance | Theme (light/dark/system), accent color | ✅ |
 | Gateway | Connection address, mode | ⚠️ **Degraded** (see §11.1) |
 
+At the bottom of the settings root sits an **About** block — two inline rows, not a
+secondary page:
+
+- **Current version** — read from the Tauri runtime via `getVersion()`, never hardcoded
+  (Desktop shipped `v0.1.0` written by hand in its About panel for three releases).
+- **Check for updates** — reads the GitHub release (`releases/latest`, the
+  `acowork-mobile-*-android-arm64.apk` asset) and compares versions **numerically**
+  (`0.10.0` is newer than `0.9.0`). When a newer one exists the **Settings** tab shows a
+  red dot; tapping the row hands the APK URL to the system browser, and the system
+  installer finishes the job.
+
+Why not Desktop's one-click install: Android does not allow silently replacing an APK (the
+system installer always prompts), and `tauri-plugin-updater` has no Android install path
+either — `createUpdaterArtifacts` covers the three desktop platforms only. So the mobile
+upgrade stops at handing over the asset URL: that is the platform boundary, not a
+shortcut. The check calls the GitHub API rather than the Gateway's `/api/updates`, because
+that endpoint answers for the machines the Gateway supervises, not for the app in the
+user's hand. A failed check (offline, GitHub unreachable) is shown as "check failed" — it
+never masquerades as "up to date".
+
 ## 11. Runtime and Platform Constraints
 
 ### 11.1 Mobile has no local Gateway process

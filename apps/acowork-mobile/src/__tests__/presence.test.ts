@@ -12,9 +12,9 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { PKT } from '../lib/mqtt-wire'
-import { decodePresence, wBytes, wStr, wVarint, decodeRoundSignal } from '../lib/proto-wire'
+import { decodePresence, decodeBotInbox, wBytes, wStr, wVarint, decodeRoundSignal } from '../lib/proto-wire'
 import {
-  PRESENCE_TOPIC, SESSION_STATE_TOPIC, ROUND_STATE_TOPIC, presenceConnected, setPresenceDeps, startPresence, stopPresence,
+  INBOX_TOPIC, PRESENCE_TOPIC, SESSION_STATE_TOPIC, ROUND_STATE_TOPIC, presenceConnected, setPresenceDeps, startPresence, stopPresence,
 } from '../lib/presence'
 import type { WebSocketLike } from '../lib/realtime'
 import { setDirectorySource, useAgentStore } from '../stores/agentStore'
@@ -56,6 +56,30 @@ describe('decodePresence', () => {
   })
 })
 
+describe('decodeBotInbox', () => {
+  const enc = (s: string) => new TextEncoder().encode(s)
+
+  it('reads the three fields, tolerating the optional ones', () => {
+    expect(
+      decodeBotInbox(enc('{"session_id":"s-1","title":"T","updated_at":"2026-01-01T00:00:00Z"}')),
+    ).toEqual({ session_id: 's-1', title: 'T', updated_at: '2026-01-01T00:00:00Z' })
+    // proto3-style omission: a session with no title yet, and a publisher that
+    // grows a field this client does not know (it must still read).
+    expect(decodeBotInbox(enc('{"session_id":"s-1","extra":7}'))).toEqual({
+      session_id: 's-1',
+      title: null,
+      updated_at: null,
+    })
+  })
+
+  it('rejects anything that is not a snapshot', () => {
+    expect(decodeBotInbox(enc('not json'))).toBeNull()
+    expect(decodeBotInbox(enc('"a string"'))).toBeNull()
+    expect(decodeBotInbox(enc('{"title":"no session id"}'))).toBeNull()
+    expect(decodeBotInbox(enc('{"session_id":""}'))).toBeNull()
+  })
+})
+
 /* ---------------- channel engine ---------------- */
 
 class FakeSocket implements WebSocketLike {
@@ -78,10 +102,20 @@ const subackGranted = Uint8Array.from([PKT.SUBACK << 4, 3, 0, 1, 1])
 const subackRefused = Uint8Array.from([PKT.SUBACK << 4, 3, 0, 1, 0x80])
 /** Grant codes for the connection that subscribed all filters — index-based,
  *  so the codes must line up with `[PRESENCE, SESSION_STATE, ROUND_STATE,
- *  chatTopic]`: the account filter is appended last precisely so a code list
- *  that stops short of it leaves the three positional filters granted. */
+ *  INBOX, chatTopic]`: the account filter is appended last precisely so a code
+ *  list that stops short of it leaves the positional filters granted. */
 const suback2 = (codes: number[]) =>
   Uint8Array.from([PKT.SUBACK << 4, 2 + codes.length, 0, 1, ...codes])
+
+/** The fleet-wide filters, in the order the channel subscribes them. Derived
+ *  from the names so adding a filter to the channel breaks here loudly rather
+ *  than silently leaving that filter ungranted in every case. */
+const FLEET_FILTERS = [PRESENCE_TOPIC, SESSION_STATE_TOPIC, ROUND_STATE_TOPIC, INBOX_TOPIC]
+
+/** SUBACK granting every fleet filter, plus the account filter when the
+ *  connection has one — `chat` is its code (`1`, or `0x80` for refused). */
+const subackFleet = (chat?: number) =>
+  suback2([...FLEET_FILTERS.map(() => 1), ...(chat === undefined ? [] : [chat])])
 
 /** The last SUBSCRIBE as text. Position alone does not work: a live connection
  *  also sends PUBACKs between the subscribes. */
@@ -143,6 +177,18 @@ function roundPublish(
   return Uint8Array.from([(PKT.PUBLISH << 4) | 0x02, body.length, ...body])
 }
 
+/** `acowork/agents/{a}/inbox` — the retained JSON snapshot the Runtime
+ *  publishes (QoS 1, retained). Kept short on purpose: these helpers encode the
+ *  remaining length as one byte. */
+function inboxPublish(agentId: string, body: unknown, pkid = 13): Uint8Array {
+  const topic = new TextEncoder().encode(`acowork/agents/${agentId}/inbox`)
+  const payload = new TextEncoder().encode(JSON.stringify(body))
+  const body2 = Uint8Array.from([
+    0, topic.length, ...topic, (pkid >> 8) & 0xff, pkid & 0xff, ...payload,
+  ])
+  return Uint8Array.from([(PKT.PUBLISH << 4) | 0x02, body2.length, ...body2])
+}
+
 const catBytes = (...parts: Uint8Array[]) => {
   const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0))
   let o = 0
@@ -156,6 +202,7 @@ let onSessionState: ReturnType<typeof vi.fn>
 let onRoundState: ReturnType<typeof vi.fn>
 let onChatWake: ReturnType<typeof vi.fn>
 let onChatChannel: ReturnType<typeof vi.fn>
+let onBotInbox: ReturnType<typeof vi.fn>
 
 /** The signed-in account's doorbell topic — the shape `lib/api.ts` builds. */
 const ME = 'bbbbbbbb-0000-4000-8000-000000000002'
@@ -169,12 +216,14 @@ beforeEach(() => {
   onRoundState = vi.fn()
   onChatWake = vi.fn()
   onChatChannel = vi.fn()
+  onBotInbox = vi.fn()
   setPresenceDeps({
     wsUrl: () => 'ws://192.168.1.7:19876/mqtt',
     connectOpts: async () => ({ clientId: 'user:alice:mobile:dev-1-presence', username: 'alice', password: 'tok' }),
     onUpdate,
     onSessionState,
     onRoundState,
+    onBotInbox,
     // No account by default: the presence tests must keep seeing exactly one
     // filter, and the chat half reads the topic per CONNECT like the real app.
     chatTopic: () => null,
@@ -191,7 +240,7 @@ afterEach(() => {
   setPresenceDeps({
     wsUrl: () => null, connectOpts: async () => null, makeWs: undefined,
     chatTopic: undefined, onChatWake: undefined, onChatChannel: undefined,
-    onSessionState: undefined, onRoundState: undefined,
+    onSessionState: undefined, onRoundState: undefined, onBotInbox: undefined,
   })
 })
 
@@ -289,6 +338,46 @@ describe('presence channel', () => {
     expect(onUpdate).toHaveBeenCalledWith('i-1', expect.objectContaining({ status: 'idle' }))
   })
 
+  it('routes the retained inbox snapshot to onBotInbox and nothing else', async () => {
+    // `acowork/agents/{id}/inbox` is JSON, not a DataEnvelope. Falling through
+    // to the presence decoder would drop it silently — the row would keep the
+    // title the directory read gave it until the next poll.
+    startPresence()
+    await flush()
+    const sock = sockets[0]!
+    sock.emitOpen()
+    sock.emit(connackOk)
+    sock.emit(subackFleet(1))
+    expect(new TextDecoder().decode(sock.sent[1])).toContain(INBOX_TOPIC)
+
+    sock.emit(inboxPublish('i-1', { session_id: 's-9', title: 'T', updated_at: '2026-01-01T00:00:00Z' }))
+    expect(onBotInbox).toHaveBeenCalledWith('i-1', {
+      session_id: 's-9',
+      title: 'T',
+      updated_at: '2026-01-01T00:00:00Z',
+    })
+    expect(onUpdate).not.toHaveBeenCalled()
+    expect(onSessionState).not.toHaveBeenCalled()
+  })
+
+  it('ignores an inbox payload it cannot read instead of killing the socket', async () => {
+    startPresence()
+    await flush()
+    const sock = sockets[0]!
+    sock.emitOpen()
+    sock.emit(connackOk)
+    sock.emit(subackFleet(1))
+
+    sock.emit(inboxPublish('i-1', 'not-an-object'))
+    sock.emit(inboxPublish('i-1', { title: 'no session id' }))
+    expect(onBotInbox).not.toHaveBeenCalled()
+    // The socket is still the same live one: a wildcard filter must never let
+    // one unreadable publish cost the channel.
+    expect(presenceConnected()).toBe(true)
+    sock.emit(statusPublish('i-1', [...wVarint(2, 1), ...wStr(4, 'i-1')]))
+    expect(onUpdate).toHaveBeenCalledWith('i-1', expect.objectContaining({ status: 'idle' }))
+  })
+
   it('a refused SUBACK never reports a live channel', async () => {
     startPresence()
     await flush()
@@ -339,7 +428,7 @@ describe('chat wake-up half of the channel', () => {
     const sock = sockets[0]!
     sock.emitOpen()
     sock.emit(connackOk)
-    sock.emit(suback2([1, 1, 1, 1]))
+    sock.emit(subackFleet(1))
     return sock
   }
 
@@ -402,7 +491,7 @@ describe('chat wake-up half of the channel', () => {
     sock.emit(connackOk)
     const text = lastSubscribe(sock)
     expect(text).toContain(CHAT_TOPIC_OTHER)
-    sock.emit(suback2([1, 1, 1, 1]))
+    sock.emit(subackFleet(1))
 
     sock.emit(chatPublish(CHAT_TOPIC)) // the stale topic must be ignored now
     expect(onChatWake).toHaveBeenCalledTimes(1)
@@ -420,7 +509,7 @@ describe('chat wake-up half of the channel', () => {
     // filter, not per packet — treating it as one verdict would either stop the
     // fleet dots or leave the inbox thinking push works while nothing arrives.
     sock.emit(connackOk)
-    sock.emit(suback2([1, 1, 1, 0x80]))
+    sock.emit(subackFleet(0x80))
 
     expect(onChatChannel).toHaveBeenLastCalledWith(false)
     expect(onChatChannel).toHaveBeenCalledTimes(2)
@@ -436,9 +525,9 @@ describe('chat wake-up half of the channel', () => {
     // The store stops its fallback timer on `true`; a flapping report would
     // stop and re-arm it on every reconnect and the timer would never idle.
     sock.emit(connackOk)
-    sock.emit(suback2([1, 1, 1, 1]))
+    sock.emit(subackFleet(1))
     sock.emit(connackOk)
-    sock.emit(suback2([1, 1, 1, 1]))
+    sock.emit(subackFleet(1))
     expect(onChatChannel).toHaveBeenCalledTimes(1)
 
     sock.emit(subackRefused)

@@ -84,8 +84,7 @@ describe('sendGroupText channel choice', () => {
     const { useChatSessionStore } = await import('../stores/chatSessionStore')
     useAuthStore.setState({ me: { user_id: 'u1', username: 'me', display_name: 'Me', role: 'user', language: 'zh', timezone: 'Asia/Shanghai' } })
     useChatSessionStore.setState({
-      windows: { 'g-1': { older: [], tail: [], tailLoaded: 0, total: 0, loadingOlder: false } },
-      openGroupIds: { 'g-1': true },
+      windows: { 'g-1': { older: [], tail: [], tailLoaded: 0, total: 0, loadingOlder: false, loaded: true, fromCache: false } },
       sending: {},
     })
     return useChatSessionStore

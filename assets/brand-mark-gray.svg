@@ -98,9 +98,15 @@
       <feMerge>
         <feMergeNode in="ambient"/>
         <feMergeNode in="contact"/>
-        <feMergeNode in="SourceGraphic"/>
       </feMerge>
     </filter>
+    <!-- The mark's "A": the single geometry the artwork draws twice (shadow
+         copy + crisp glyph). Scaled 90 % around the in-tile center (56,44). -->
+    <g id="markA" transform="translate(56 44) scale(0.9) translate(-56 -44)">
+      <path d="M32 68 L56 20" fill="none" stroke="url(#inkDark)" stroke-width="10" stroke-linecap="round"/>
+      <path d="M63.4 34.8 L80 68" fill="none" stroke="url(#inkMid)" stroke-width="10" stroke-linecap="round"/>
+      <circle cx="56" cy="56.62" r="11.38" fill="url(#inkDark)" mask="url(#bite)"/>
+    </g>
   </defs>
   <g transform="translate(-8 4)">
   <!-- near-black neutral chip -->
@@ -121,21 +127,16 @@
        single coherent glyph. (A bbox incl. dot: x 32→80, y 20→68, center
        exactly the icon-tile center.) Stroke-width / radius shrink together
        to preserve the stroke-to-edge ratio. -->
-  <g filter="url(#lift)">
-  <g transform="translate(56 44) scale(0.9) translate(-56 -44)">
-    <path d="M32 68 L56 20"
-          fill="none"
-          stroke="url(#inkDark)"
-          stroke-width="10"
-          stroke-linecap="round"/>
-    <path d="M63.4 34.8 L80 68"
-          fill="none"
-          stroke="url(#inkMid)"
-          stroke-width="10"
-          stroke-linecap="round"/>
-    <circle cx="56" cy="56.62" r="11.38" fill="url(#inkDark)" mask="url(#bite)"/>
-  </g>
-  </g>
+  <!-- The "A" is drawn TWICE from one geometry (#markA in defs): once through
+       the `lift` filter, which now casts the warm two-layer shadow only, and
+       once plain, as the glyph itself. Keeping the glyph out of every filter
+       is what keeps it crisp: WebKit rasterizes a filtered group into a
+       filter buffer coarser than the device pixel ratio, so a glyph inside
+       one comes back soft in the desktop app (WKWebView) — Safari renders the
+       .svg as a document and stays sharp, which is why the bug looked
+       renderer-specific. The shadow may stay soft: it is meant to be. -->
+  <g filter="url(#lift)"><use href="#markA"/></g>
+  <use href="#markA"/>
   <!-- wordmark: Co > work in weight to preserve the brand's emphasis order -->
   <!-- Wordmark: outlined Century Gothic Bold letterforms (cap 47, baseline 68,
        ink x 101.5..335.02), inlined so no font is needed to render it.

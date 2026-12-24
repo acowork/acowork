@@ -157,7 +157,7 @@ Everything lives in `apps/acowork-desktop`. Nothing crosses the Gateway.
 | Window | label | Role |
 |--------|-------|------|
 | Main | existing | Normal UI; receives bridge event after confirm |
-| Screenshot Overlay | `screenshot` | Pre-created at startup, **parked off-screen** between shots (never `hide()`: hiding drops the painted surface, and the frames after the next `show()` are a transparent hole that lets the apps behind show through); parked back off-screen on confirm/cancel |
+| Screenshot Overlay | `screenshot` | On Windows: pre-created at startup and **parked off-screen** between shots (never `hide()`: hiding drops the painted surface, and the frames after the next `show()` are a transparent hole that lets the apps behind show through); parked back off-screen on confirm/cancel. **No pre-create elsewhere**: the overlay is created by the shot that needs it and `hide()`n on confirm/cancel — an off-screen window is not hidden on macOS, and AppKit re-places it onto a display when the arrangement changes (incident: an unclosable "Capturing…" box covering the user's screen) |
 
 Constraints:
 
@@ -215,10 +215,16 @@ Both entries must call the **same** `screenshot_start` (or frontend
 
 Use a unified **logical-pixel** space (aligned with Tauri / CSS pixels):
 
-1. Enumerate `available_monitors` (position, size, scale_factor);
+1. Enumerate monitors (position, size, scale_factor) — **the unit is per platform**:
+   macOS `CGDisplayBounds` is already in points, Windows / Linux report pixels.
+   The conversion happens in exactly one place, `monitor_logical_rect`, gated by
+   `MONITOR_GEOMETRY_IS_LOGICAL` (dividing again on a 2x display shrank the
+   overlay to a quarter of the desktop);
 2. Grab each monitor’s **physical-pixel** bitmap;
-3. Overlay paints a virtual desktop: place each bitmap at `position / scale_factor`;
-   hit-testing and the selection rect are always logical;
+3. Overlay paints a virtual desktop: place each bitmap at its logical rect;
+   hit-testing and the selection rect are always logical; the window itself is
+   positioned with `LogicalPosition` / `LogicalSize` so the viewport and the
+   frame payload share one logical size;
 4. On export, crop from physical bitmaps and compose the PNG at physical
    resolution for the selected region (avoid soft exports).
 
@@ -233,6 +239,11 @@ Capture backends (swappable; interface stable):
 Wayland degradation must be visible in the UI (banner), never silent failure.
 
 ### 5.3 Overlay interaction
+
+**Capturing state (no frame yet)**
+
+- It must **always be closable**: the overlay is an always-on-top window across the whole desktop, and Escape only lands while the window holds keyboard focus — which it never gets without a session. Three exits therefore: click / right-click anywhere cancels; a shot Rust announced that never delivers a frame cancels itself on a deadline (10s); an idle warm window (Windows only) never arms the deadline.
+- The deadline is armed by Rust’s "capturing" / "frame ready" announcements and cleared when the frame lands — never by merely entering the loading state.
 
 **Region mode**
 

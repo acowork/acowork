@@ -23,6 +23,7 @@ import { useAuthStore } from '../stores/authStore'
 import { useAgentStore } from '../stores/agentStore'
 import { useProjectGroupStore } from '../stores/projectGroupStore'
 import { useChatSessionStore } from '../stores/chatSessionStore'
+import { clearSessionWindowCache } from '../lib/sessionWindowCache'
 import type { ChatMessageRow } from '../lib/types'
 
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
@@ -93,7 +94,8 @@ beforeEach(() => {
     ],
     activeGroupId: GROUP,
   })
-  useChatSessionStore.setState({ windows: {}, sending: {}, inflight: {}, openGroupIds: {} })
+  clearSessionWindowCache(ME)
+  useChatSessionStore.setState({ windows: {}, sending: {}, inflight: {} })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -158,5 +160,24 @@ describe('the group transcript', () => {
     const mention = posts.find((p) => p.url.includes('/api/intents/mentions'))
     expect(mention?.body.targets).toEqual([AGENT])
     expect(mention?.body.chat_session_id).toBe(GROUP)
+  })
+
+  it('says it is loading, not that the group is empty, when the first page never lands', async () => {
+    // The read fails (offline): `loaded` stays false, so "no rows" must not be
+    // painted as "还没有消息" — the same rule the 1:1 surface already obeys.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 503,
+        json: async () => ({}),
+        text: async () => 'gateway unavailable',
+      })),
+    )
+
+    await mount()
+
+    expect(text()).toContain('载入中')
+    expect(text()).not.toContain('还没有消息，发一条开始群聊')
   })
 })

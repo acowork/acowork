@@ -152,6 +152,10 @@ pub fn extract_target<'a>(method: &Method, path: &'a str) -> Target<'a> {
             // request BODY, invisible to a path-only classifier; those
             // handlers call [`check_node_manage`] after parsing the form.
             Some("install") | Some("ensure") => Target::None,
+            // GET /api/agents/health — the whole-fleet liveness read. Same
+            // visibility rule as GET /api/agents (applied in the handler),
+            // so there is no single agent to own a target.
+            Some("health") => Target::None,
             // GET /api/agents — list, filtered server-side (handler).
             None => Target::None,
             Some(id) => {
@@ -952,6 +956,12 @@ mod tests {
         );
         assert_eq!(
             extract_target(&Method::POST, "/api/agents/ensure"),
+            Target::None
+        );
+        // Whole-fleet liveness read: no single agent to own a target, the
+        // handler applies the list's visibility filter.
+        assert_eq!(
+            extract_target(&Method::GET, "/api/agents/health"),
             Target::None
         );
         assert_eq!(

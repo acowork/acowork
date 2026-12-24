@@ -717,6 +717,24 @@ impl RuntimeHttpServer {
             subagent_card_router: subagent_card_router.clone(),
         };
 
+        // Dashboard「Bot workload」: report this agent's own usage every 60 s.
+        // The loop itself lives in the MQTT adapter (`workload_reporter`) —
+        // this is only the wiring, because the three handles are assembled here.
+        crate::adapter::mqtt::spawn_workload_reporter(
+            state.agent_id.clone(),
+            Arc::clone(&state.working_stats),
+            Arc::clone(&state.session_metadata),
+            Arc::clone(&state.mqtt_client),
+        );
+
+        // Chat inbox: the newest session's title + timestamp, retained on
+        // `acowork/agents/{id}/inbox`. The Gateway folds it into a list read
+        // so a 300-bot inbox is one request instead of 300.
+        crate::adapter::mqtt::spawn_inbox_reporter(
+            Arc::clone(&state.session_metadata),
+            Arc::clone(&state.mqtt_client),
+        );
+
         // ADR-076 §决策 4: the session **control** plane lives here now,
         // not on MQTT. It moved because an MQTT control message carries no
         // identity — the broker cannot stamp one — so `create` could not

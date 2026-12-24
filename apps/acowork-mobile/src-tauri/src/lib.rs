@@ -7,11 +7,14 @@
 //! Desktop-only (see ADR-086 §v1 排除项).
 //!
 //! So the mobile crate owns **no** platform concerns beyond hosting the
-//! webview — with one exception: `system_bar_insets` below, which is the
-//! status-bar clearance the WebView cannot report for itself on Android.
-//! Every capability it will eventually need — Gateway address,
+//! webview — with two exceptions, both here as one audited command each:
+//! `system_bar_insets`, the status-bar clearance the WebView cannot report for
+//! itself on Android, and `open_external_url`, the last step of a self-update
+//! (Android cannot replace an APK silently, so the system browser takes the
+//! download — see the command's own docs).
+//! Every other capability — Gateway address,
 //! auth token, last-opened tab — is a small piece of app state that
-//! `tauri-plugin-store` persists. When the first genuinely native need
+//! `tauri-plugin-store` persists. When the next genuinely native need
 //! arrives (push notifications, deep links, camera), it is added here as
 //! one audited command rather than as a speculative framework.
 
@@ -152,11 +155,35 @@ fn read_insets(
     }
 }
 
+/// Open a URL in the system browser — the last step of a self-update.
+///
+/// The APK of a published release cannot be installed silently on Android: the
+/// system installer always asks the user, so "upgrade" here means handing the
+/// asset URL to the browser and letting the OS finish. Desktop's updater does
+/// the install itself; this is the mobile equivalent and stops exactly where
+/// the platform does.
+///
+/// The scheme is checked here, not in the webview: an `invoke` from JS is
+/// untrusted input, and a `file:` / `content:` URL would turn this into a way
+/// to launch arbitrary local handlers. Only https leaves the app.
+#[tauri::command]
+fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+
+    if !url.starts_with("https://") {
+        return Err(format!("refusing to open non-https url: {url}"));
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![system_bar_insets])
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![system_bar_insets, open_external_url])
         .run(tauri::generate_context!())
         .expect("error while running ACowork Mobile");
 }

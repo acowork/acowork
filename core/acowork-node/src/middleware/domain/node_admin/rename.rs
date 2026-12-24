@@ -29,7 +29,7 @@ use crate::model::identity::{validate_rename_target, NodeIdentity};
 pub async fn rename(config: NodeConfig, new_name: &str) -> Result<(), NodeError> {
     config.ensure_dirs()?;
 
-    let mut identity = NodeIdentity::load_for(&config.home, &config.gateway_addr())?.ok_or_else(|| {
+    let mut identity = NodeIdentity::load_for(&config.home, &config.identity_key())?.ok_or_else(|| {
         NodeError::Identity("No identity.json — run `acowork-node start` first".to_string())
     })?;
     let node_id = identity.node_id.clone();

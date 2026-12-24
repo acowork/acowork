@@ -852,9 +852,12 @@ impl Gateway {
         // /api/relay/*, and the supervisor auto-starts below when
         // [relay] enabled=true in the persisted config.
         let relay_client = crate::relay::RelayClient::new(
-            crate::config::GatewayConfig::project_config_dir().join("relay_identity.json"),
+            crate::relay::identity::identity_path(),
             std::net::SocketAddr::from(([127, 0, 0, 1], self.config.relay.remote_http_port)),
         );
+        // Mint the machine id at boot, relay or not: `/api/status` publishes
+        // it and clients key their per-Gateway state by it.
+        tracing::info!(gw_id = %crate::model::gateway_identity::machine_gw_id(), "Gateway machine id");
         // The HTTP-server task captures its own Arc clone; the original
         // stays with this scope for the boot auto-enable below.
         let http_relay_client = relay_client.clone();

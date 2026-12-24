@@ -25,7 +25,7 @@ use crate::state::NodeState;
 pub async fn leave(config: NodeConfig, force: bool) -> Result<(), NodeError> {
     config.ensure_dirs()?;
 
-    let identity = NodeIdentity::load_for(&config.home, &config.gateway_addr())?.ok_or_else(|| {
+    let identity = NodeIdentity::load_for(&config.home, &config.identity_key())?.ok_or_else(|| {
         NodeError::Identity("No identity.json — run `acowork-node start` first".to_string())
     })?;
     let node_id = identity.node_id.clone();
