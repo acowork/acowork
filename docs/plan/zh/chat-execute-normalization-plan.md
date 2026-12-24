@@ -125,6 +125,8 @@
 
 **已知打折（`ponytail:`）**：~~execute 轮的答复由它自己的 `TurnSurface` 写进群日志~~ —— 已按 §9.10 R2 改正（`ce6f589c9`）：execute 轮的 `TurnSurface` 留空（不写群行）；派发后 `relay_execute_result` 等执行轮结束（`wait_for_turn_complete` + `AssistantProgressProbe`）→ 取最后一条 assistant → `deliver_result_to_chat` 投成 `SessionMessage::ChatMessage` 进 chat 宿主会话 → chat 该轮答复 = 群日志的**结果行**（`in_reply_to` 指回人那条消息的行）。回执行（R2 第 3、4 条）：chat 派发过活而模型答复为空 → `chat_turn_row_text` 产出 `CHAT_RECEIPT_TEXT`（「已交给执行面，正在做」，不含任何 id），由 `spawn_chat_agent_turn` 写行。`mint_round_id(message_id)` 仍按 D22 算好 `round_id` 返回给模型。
 
+**被委托的 execute 轮怎么拿到中高风险 shell（2026-12-24 定论，不改代码）**：该轮 surface 是 `has_human = Some(false)`，任何**送到**的授权请求被 `loop_tools.rs` 的 human-free gate 立即拒绝（`ask_user_question` 同理隐藏 + 臆造调用被拒）。要让这种轮子跑中高风险命令，**不要**在运行时替它点头，而是运营者把 `shell_approval_threshold` 设成 `auto_approve`（`core/acowork-core/src/permission.rs`，`loop_tools.rs:1071` 直接 `return None` —— 请求压根不产生，`Blocked` 硬地板仍在）。生效范围：**会话设置里改的是该会话的覆盖值（只影响这一个 session）**；bot 级 `agent_config.json` 才是所有 session 的默认。chat 子包首次物化时会拷一份父的阈值（`child_agent_config_from_parent`），**但物化之后归子包自己（D15），父的后续改动不会跟随** —— 已存在 `subagents/chat/agent_config.json` 的 bot 要同时改它。
+
 **C3 会话存储与作用域（D22 / D23）**
 
 | 项 | 落点 |
