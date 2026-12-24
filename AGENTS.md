@@ -42,6 +42,31 @@ cargo test                     # unit + integration tests
 > change). If you add a red line, add it to `run_all_redlines`, never to a single
 > mode.
 
+### Which checks to run
+
+Run the checks the changed layer can actually break — the CI job list above is
+not a per-commit checklist.
+
+| Changed | Run |
+|---|---|
+| `apps/acowork-desktop/**` | `npx tsc --noEmit` + `npm run test` (full vitest) |
+| `apps/acowork-mobile/**` | `npm run typecheck` + `npm run test` |
+| `core/**` | `cargo clippy --all-targets -- -D warnings` + `cargo test` for the touched crate |
+| `bots/**` | rebuild the `.bot` package (`dev/common/build-agent.sh`) |
+| docs only | nothing |
+
+- The desktop suite scans source files for class strings, so a changed shared
+  token can break a test in another folder — run the full vitest, not a subset.
+- A CSS or class change cannot break Rust; a Rust change needs no vitest.
+
+### Verifying a change
+
+- Verify it yourself: read the diff, run the covering check, look at the
+  result. Do NOT ask the user to confirm something you can check.
+- Do NOT build a measurement harness (probe page, throwaway script) to settle a
+  question that reading the code or one focused check answers.
+- In review, check the regressions YOUR change introduces.
+
 ### Desktop App (Tauri v2)
 
 Needs the core binaries (gateway / runtime / embed / doc / lsp-relay / node / pm / user / memory) — `core:build:debug|release` produces them.
@@ -190,3 +215,4 @@ Deployment topology (single-machine remote, accounts, relay): [docs/runbooks/](d
 - Do NOT build end-to-end test executables into the default Cargo `target/` directory. Compile them with `CARGO_TARGET_DIR=target-e2e` (e.g. `CARGO_TARGET_DIR=target-e2e cargo test --test <e2e_test> --no-run`), so the test binaries never collide with the files locked by the running Gateway/Runtime processes.
 - Do NOT wrap file paths in quotes — use Markdown links relative to the working directory: `[src/lib/foo.ts](src/lib/foo.ts)`.
 - Do NOT run grep in the project root or `core/`, because `target/` and `core/target/` is too large.
+- Do NOT run the full CI suite for a change confined to one layer — see "Which checks to run".
