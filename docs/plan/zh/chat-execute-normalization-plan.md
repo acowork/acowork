@@ -302,3 +302,29 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
 
 **仍待做**：两个面板的「run 块 → `DelegationBubble`」挂载点替换 + `ChatExecutionBlock` 删除
 （要等 C5 与实测验证）。
+
+### 引用即入口（§9.10 R2 第 7 条 / 验收 #29）—— 已落地
+
+**运行时侧（`cb9e56518`）**：chat 写进群里的答复行带 `meta.chat_session_id` + `meta.chat_seq`。
+
+- `SubagentHostManager::chat_session_last_seq(sid)`：读 chat 宿主会话转录，`total - 1` 就是最新一行的
+  会话坐标（与 `read_messages_paginated` 同一套索引）。会话转录读不到就**不写引用**（行照写，
+  群读的是话，引用是所有者的一条近路）。
+- 两个写入点都带上 chat 宿主会话 id：`dispatch` 的答复行（`&chat_session_id`）与
+  `deliver_result_to_chat` 的结果行（`chat_host_session_id`）。
+- **坑（已踩）**：`acowork-user` 的 `IntentMeta` 是写入侧的键注册表，未声明的键被
+  `check_write_contract` 直接拒。`chat_session_id` / `chat_seq` 已声明 —— 不声明，引用永远落不了盘。
+- 测试：runtime `r2_a_group_row_cites_the_newest_row_of_the_chat_session`；
+  user `a_group_rows_chat_citation_is_a_declared_key`。
+
+**桌面侧（`f0ff0ddea`）**：群日志里带引用的那一行多一个「出处」chip（`groupChat.sourceChip`）。
+
+- 点它 → `ChildSessionView` 以 `target = { name: "chat", sessionId }` + `citeSeq` 只读打开 chat 转录，
+  自动滚到被引用的那一行并高亮（`subagent-cited-row`）；窗口起点由 `fetchSubagentMessages`
+  多返回的 `total` 换算（`windowStart = total - messages.length`，被引用位置 = `citeSeq - windowStart`）。
+- 这条转录里的委托气泡再点开 execute 会话 —— 两跳都只读。
+- `ChildSessionView` 新增 `citeSeq` / `onClose` 两个 prop（显式 `target` 由调用方负责导航，
+  所以关不掉的洞补在 `onClose` 上）。
+
+**没做的两条（有意）**：入口对「bot 所有者」的可见性判断（桌面端当前登录者即本机 bot 所有者，
+等账号域给出 owner 判定再接）；行 → execute 的直达捷径（ADR-135 明确不做）。
