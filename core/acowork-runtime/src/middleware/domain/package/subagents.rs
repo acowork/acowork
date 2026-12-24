@@ -50,6 +50,22 @@ pub struct SubagentCapabilitySummary {
 /// structural).
 pub const CHAT_SUBAGENT_NAME: &str = "chat";
 
+/// ADR-135 §9.10 R2 #3/#4: the receipt row a delegating chat turn owes the
+/// group when the model itself answered nothing. Procedural, so it is the
+/// runtime that owes it — and it names **no id**: the group is people, not
+/// developers. (§9.10 quotes this exact sentence as the example.)
+pub const CHAT_RECEIPT_TEXT: &str = "已交给执行面，正在做";
+
+/// ADR-135 §9.10 R2 #1/#3: the one rule deciding what a finished chat turn
+/// writes into the group log. `None` = write nothing (a turn that neither
+/// answered nor delegated leaves no row).
+pub fn chat_turn_row_text(reply: &str, delegated: bool) -> Option<String> {
+    if !reply.trim().is_empty() {
+        return Some(reply.trim().to_string());
+    }
+    delegated.then(|| CHAT_RECEIPT_TEXT.to_string())
+}
+
 /// ADR-135 D17: an agent definition's orchestration role.
 ///
 /// Read from **where the definition sits**, never from a manifest field:
@@ -1032,6 +1048,24 @@ description = "Look things up"
         assert_eq!(scan.entries.len(), 1);
         assert!(format_available_subagents_block(&scan).is_none());
         assert!(format_subagents_tool_catalog(&scan).is_none());
+    }
+
+    #[test]
+    fn d22_receipt_row_answers_a_delegating_turn_and_names_no_id() {
+        // Model answered: its own words, trimmed.
+        assert_eq!(
+            chat_turn_row_text("  马上看  ", true).as_deref(),
+            Some("马上看")
+        );
+        // Silence after delegating: the runtime owes the group a line.
+        let receipt = chat_turn_row_text("   ", true).expect("receipt row");
+        assert_eq!(receipt, CHAT_RECEIPT_TEXT);
+        assert!(
+            !receipt.chars().any(|c| c.is_ascii_digit()),
+            "the receipt must carry no id: {receipt}"
+        );
+        // Silence without delegating: nothing to say, write nothing.
+        assert!(chat_turn_row_text("", false).is_none());
     }
 
     #[test]

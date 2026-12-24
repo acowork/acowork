@@ -1009,6 +1009,10 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             );
         let router = mgr_inner.card_router();
         let mgr = std::sync::Arc::new(tokio::sync::Mutex::new(mgr_inner));
+        // ADR-135 §9.10 R2 #5: the chat host's `intent_send` needs a way back
+        // into the manager to relay the execution result. Weak — the tool must
+        // not keep its own manager alive.
+        mgr.lock().await.set_self_weak(std::sync::Arc::downgrade(&mgr));
         if let Some(slot) = subagent_host_slot.as_ref() {
             *slot.write().await = Some(mgr.clone());
         }

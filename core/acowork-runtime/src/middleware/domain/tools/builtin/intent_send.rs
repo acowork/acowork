@@ -73,6 +73,12 @@ pub struct ChatExecuteLink {
     >,
     /// The bot's instance identity — the `from` on the execute turn.
     pub instance_id: String,
+    /// Back-reference to the host manager for the return trip (§9.10 R2 #5:
+    /// the result reaches the chat session, whose answer becomes the group's
+    /// result row). `Weak` — the tool never keeps its own manager alive.
+    pub host: std::sync::Weak<
+        tokio::sync::Mutex<crate::middleware::domain::package::subagent_host::SubagentHostManager>,
+    >,
 }
 
 /// Where one chat-host session's answer belongs in the group log.
@@ -80,6 +86,9 @@ pub struct ChatExecuteLink {
 pub struct ChatExecuteCoords {
     pub chat_session_id: String,
     pub to: String,
+    /// The group row the human's message opened — the row both answers hang
+    /// under (`in_reply_to`).
+    pub chat_row_id: String,
     /// The execute session this chat delegates into; filled on first use so
     /// follow-ups keep talking to the same execute session.
     pub execute_session_id: String,
@@ -215,12 +224,16 @@ impl IntentSendTool {
             Ok(v) => v,
             Err(e) => return Self::fail(format!("execute session unavailable: {e}")),
         };
-        let surface = crate::middleware::domain::agent::intent_turn::TurnSurface::new(
-            coords.chat_session_id.clone(),
-            &message_id,
-            &coords.to,
-            Some(true),
-        );
+        // §9.10 R2 #1/#6: the execute turn writes no row of its own — the group
+        // log's rows are the chat's answers, and the execution result reaches
+        // the group only through the chat session that reads it next.
+        let surface =
+            crate::middleware::domain::agent::intent_turn::TurnSurface::new(
+                String::new(),
+                &message_id,
+                "",
+                None,
+            );
         let message = SessionMessage::Intent {
             content,
             message_id: message_id.clone(),
@@ -248,6 +261,23 @@ impl IntentSendTool {
         // Remember the execute session so the next delegation continues it.
         if let Some(c) = link.coords.write().await.get_mut(ctx.session_id.as_deref().unwrap_or_default()) {
             c.execute_session_id = session_id.clone();
+        }
+        // §9.10 R2 #5: watch the execute turn and bring its answer back to the
+        // chat session — that session's answer is the group's result row.
+        if let Some(mgr) = link.host.upgrade() {
+            let parent_sessions = link.parent_sessions.clone();
+            let chat_host_session_id = ctx.session_id.clone().unwrap_or_default();
+            let execute_session_id = session_id.clone();
+            tokio::spawn(async move {
+                crate::middleware::domain::package::subagent_host::relay_execute_result(
+                    mgr,
+                    parent_sessions,
+                    chat_host_session_id,
+                    coords,
+                    execute_session_id,
+                )
+                .await;
+            });
         }
         let round_id = crate::middleware::domain::conversation::rounds::mint_round_id(&message_id);
         ToolResult {

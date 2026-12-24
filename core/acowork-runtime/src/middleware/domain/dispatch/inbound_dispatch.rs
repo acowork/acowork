@@ -957,6 +957,7 @@ fn spawn_chat_agent_turn(
             crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords {
                 chat_session_id: env.source_chat_session_id.clone(),
                 to: env.from.clone(),
+                chat_row_id: env.chat_row_id.clone(),
                 execute_session_id: String::new(),
             };
         let turn = host
@@ -980,15 +981,18 @@ fn spawn_chat_agent_turn(
             }
         };
         // Release the host lock before the Gateway hop.
+        let chat_session_id = turn.session_id.clone();
         let _ = host.lock().await.finish_dispatch(turn, wait).await;
 
-        // ponytail: an empty reply writes no row yet. §9.10 R2 #3 wants a
-        // procedurally generated receipt row when the turn delegated, which
-        // needs the dispatch receipt — that lands with the intent_send work
-        // (C2). An empty answer today is a turn that produced nothing.
-        if reply.trim().is_empty() {
+        // §9.10 R2 #3/#4: a turn that delegated owes the group an answer — when
+        // the model gave none, the runtime writes the receipt itself, and the
+        // text carries no id of any kind (the group reads it, not a developer).
+        let delegated = host.lock().await.chat_delegated(&chat_session_id).await;
+        let Some(reply) =
+            crate::middleware::domain::package::subagents::chat_turn_row_text(&reply, delegated)
+        else {
             return;
-        }
+        };
         if let Err(e) = host
             .lock()
             .await
