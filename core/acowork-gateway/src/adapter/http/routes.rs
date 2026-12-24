@@ -498,6 +498,9 @@ pub fn build_router(state: AppState) -> Router {
         .merge(crate::http::embedding_providers::embedding_providers_routes())
         .merge(crate::http::fs_browse::fs_routes())
         .merge(crate::http::global_resources_api::global_resources_routes())
+        // Dashboard「Bot workload」卡：服务端聚合 + 分页（一次扇出 60s 内复用），
+        // 浏览器每页一个请求 —— 而不是每只 bot 一个。
+        .merge(crate::http::dashboard_api::dashboard_routes())
         .merge(crate::http::proxy::proxy_routes())
         // ADR-064: PM 独立进程反向代理（`/api/pm/*` → `127.0.0.1:{pm_port}/*`）。
         // PM 未就绪时返回 503（带 Retry-After），Desktop `with503Retry` 退避重试。

@@ -114,9 +114,36 @@ pub(super) fn extract_agent_id_from_status_topic(topic: &str) -> Option<String> 
     None
 }
 
+/// Extract the instance id from `acowork/agents/{instance_id}/workload`
+/// — the per-agent usage snapshot the Dashboard「Bot workload」card reads
+/// (retained JSON, published every 60 s by each Runtime).
+pub(super) fn extract_agent_id_from_workload_topic(topic: &str) -> Option<String> {
+    let parts: Vec<&str> = topic.split('/').collect();
+    if parts.len() == 4 && parts[0] == "acowork" && parts[1] == "agents" && parts[3] == "workload"
+    {
+        let agent_id = parts[2];
+        if !agent_id.is_empty() {
+            return Some(agent_id.to_string());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extract_agent_id_from_workload_topic_ok() {
+        assert_eq!(
+            extract_agent_id_from_workload_topic("acowork/agents/inst-1/workload"),
+            Some("inst-1".to_string())
+        );
+        assert_eq!(
+            extract_agent_id_from_workload_topic("acowork/agents/inst-1/status"),
+            None
+        );
+    }
 
     #[test]
     fn extract_enroll_topic_node_id_ok() {

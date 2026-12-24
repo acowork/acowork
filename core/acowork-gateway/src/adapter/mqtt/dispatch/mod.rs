@@ -43,6 +43,7 @@ use ledger::node_ready_info_once;
 use reconcile::track_running_agent_for_status;
 use topic::{
     extract_agent_events_instance_id, extract_agent_id_from_status_topic,
+    extract_agent_id_from_workload_topic,
     extract_enroll_topic_node_id, extract_installed_topic_ids, extract_node_id_from_ready_topic,
     extract_node_id_from_status_topic,
 };
@@ -234,6 +235,30 @@ pub fn handle_plaintext_message(topic: &str, payload: &[u8], ctx: &DispatchConte
             reg.write().await.register(&aid, &endpoint);
         });
         tracing::info!(agent_id = %aid_for_log, endpoint = %endpoint_for_log, "Registered Runtime HTTP endpoint via MQTT");
+    } else if topic_matches("acowork/agents/+/workload", topic) {
+        // Per-agent usage snapshot (retained JSON, every 60 s). Cached on
+        // `GatewayState::bot_workload`; `GET /api/dashboard/bot-workload`
+        // ranks and pages it — the Dashboard never asks the Runtimes
+        // one by one.
+        let Some(instance_id) = extract_agent_id_from_workload_topic(topic) else {
+            tracing::warn!(topic, "workload topic matched but instance_id extraction failed");
+            return;
+        };
+        let Ok(snapshot) = serde_json::from_slice::<
+            crate::model::bot_workload::BotWorkloadSnapshotWire,
+        >(payload)
+        else {
+            tracing::debug!(topic, "workload payload is not the expected JSON — ignoring");
+            return;
+        };
+        let state = ctx.state.clone();
+        tokio::spawn(async move {
+            state
+                .write()
+                .await
+                .bot_workload
+                .insert(instance_id, snapshot.into());
+        });
     } else if topic_matches("acowork/agents/+/status", topic) {
         // Decode the protobuf DataEnvelope<AgentStatus> on a detached
         // task — the handler does an async registry write, but

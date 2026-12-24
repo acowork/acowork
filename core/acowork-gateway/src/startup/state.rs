@@ -217,6 +217,10 @@ pub struct BootstrapState {
 pub struct GatewayState {
     /// Installed agents (agent_id → AgentInfo)
     pub installed_agents: HashMap<String, AgentInfo>,
+    /// Per-instance usage snapshots pushed by the Runtimes over MQTT
+    /// (`acowork/agents/{instance_id}/workload`). The Dashboard's
+    /// 「Bot workload」ranking reads this cache — no per-agent fan-out.
+    pub bot_workload: HashMap<String, crate::model::bot_workload::BotWorkloadSnapshot>,
     /// Each instance's **identity** — its one name plus the avatar the user
     /// picked — keyed by `instance_id` (same key as
     /// [`Self::installed_agents`]).
@@ -439,6 +443,7 @@ impl GatewayState {
     pub fn with_dirs(vault_dir: &str, apps_root: &str) -> Self {
         Self {
             installed_agents: HashMap::new(),
+            bot_workload: HashMap::new(),
             agent_identity: HashMap::new(),
             running_agents: HashMap::new(),
             vault: VaultFacade::new(vault_dir),

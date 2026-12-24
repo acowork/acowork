@@ -21,6 +21,7 @@ pub mod cron_api;
 pub mod debug_mqtt;
 // ADR-084: the user domain (`account_api` / `users_api` / `chat_api` /
 // `auth_api`) moved to the `acowork-user` crate; the Gateway only proxies it.
+pub mod dashboard_api;
 pub mod doc_proxy;
 pub mod embedding_api;
 pub mod embedding_providers;
