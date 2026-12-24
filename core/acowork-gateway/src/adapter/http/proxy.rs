@@ -4263,7 +4263,7 @@ mod tests {
                 },
             );
         }
-        let nodes = crate::middleware::domain::mqtt_control::node_registry::new_shared_registry();
+        let nodes = crate::mqtt::node_registry::new_shared_registry();
         {
             let mut r = nodes.write().await;
             r.update_status_from_mqtt("acowork/nodes/n-down/status", b"online");
