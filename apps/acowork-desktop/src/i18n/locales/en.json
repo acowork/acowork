@@ -2461,6 +2461,7 @@
       "botTokenShare": "Token share by bot",
       "botTokenShareCol": "Share",
       "botTokenPartial": "{{count}} bot(s) have no token stats — shares cover the bots with stats only",
+      "botTokenOther": "{{count}} other bot(s) · {{total}} tokens ({{share}}%)",
       "tokensTotal": "{{total}} tokens (all time)",
       "projectsEmpty": "No task is running right now",
       "projectsLive": "Running now",

@@ -36,6 +36,10 @@ function row(partial: Partial<BotRow> & { instanceId: string }): BotRow {
 
 const durationLabel = (ms: number) => `${ms}ms`;
 
+/** 饼图自己的扇区（翻页图标也是 `<svg><path>`，不能按整棵 DOM 数）。 */
+const pieSlices = (container: HTMLElement) =>
+  Array.from(container.querySelectorAll('svg[role="img"] path'));
+
 describe("BotTokenDonut", () => {
   it("draws one slice per bot with known tokens, sized by its share", () => {
     const { container } = render(
@@ -84,5 +88,37 @@ describe("BotTokenDonut", () => {
 
     fireEvent.mouseEnter(screen.getByTestId("pm-dashboard-bot-history-a"));
     expect(screen.getByTestId("pm-dashboard-bot-history-a").className).toContain("bg-surface-hover");
+  });
+
+  it("draws 20 slices + one 'other', and pages the legend 20 rows at a time", () => {
+    const rows = Array.from({ length: 25 }, (_, i) =>
+      row({
+        instanceId: `b${i}`,
+        name: `B${String(i).padStart(2, "0")}`,
+        tokens: okSource(1000 - i * 10),
+      }),
+    );
+    const { container } = render(
+      <BotTokenDonut rows={rows} durationLabel={durationLabel} />,
+    );
+
+    // 21 片：前 20 名 + 合并了其余 5 只的「其他」。
+    expect(pieSlices(container)).toHaveLength(21);
+    expect(screen.getByTestId("pm-dashboard-bot-token-other").textContent).toContain(
+      "pm.home.botTokenOther:5",
+    );
+
+    // 第一页 20 行 + 页码。
+    expect(screen.getAllByTestId(/pm-dashboard-bot-history-/)).toHaveLength(20);
+    expect(screen.getByText("1/2")).toBeTruthy();
+    expect(
+      (screen.getByLabelText("pm.board.pagePrev") as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    fireEvent.click(screen.getByLabelText("pm.board.pageNext"));
+    expect(screen.getAllByTestId(/pm-dashboard-bot-history-/)).toHaveLength(5);
+    expect(screen.getByText("2/2")).toBeTruthy();
+    // 翻页不动饼图：扇区数还是 21。
+    expect(pieSlices(container)).toHaveLength(21);
   });
 });

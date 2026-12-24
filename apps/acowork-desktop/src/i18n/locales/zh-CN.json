@@ -2472,6 +2472,7 @@
       "botTokenShare": "各 bot 的 token 占比",
       "botTokenShareCol": "占比",
       "botTokenPartial": "{{count}} 个 bot 拉不到 token 统计 —— 占比只覆盖有统计的 bot",
+      "botTokenOther": "其他 {{count}} 只 · {{total}} tokens（{{share}}%）",
       "tokensTotal": "累计 {{total}} tokens",
       "projectsEmpty": "此刻没有在跑的任务",
       "projectsLive": "正在运行",

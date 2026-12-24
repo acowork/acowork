@@ -15,8 +15,12 @@
  *   叠字（名字被压没、两个数字列撞在一起），所以按图例宽度决定分不分栏。
  *
  * 口径与排序都在 `lib/dashboard/botTokens.ts`（纯函数），这一层只负责画。
+ *
+ * 上百只 bot 时：饼图只画前 20 名 + 一片「其他」（扇区数不随 bot 数增长，
+ * 翻页也不动它），图例按页画 20 行，页码状态只活在这个组件里。
  */
 import { useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { COUNT_BADGE_BASE_CN } from "../../components/common/sidebarCountBadge";
 import { cn } from "../../lib/utils";
@@ -38,11 +42,16 @@ const TOKENS_COL_CN = "w-16 shrink-0 text-right";
 /** 图例窄到放不下"本周工时"这一列时整列隐去（次要口径，先保占比与 token）。 */
 const WEEK_HIDE_CN = "@max-[320px]:hidden";
 
+/** 翻页箭头的按钮 class（与看板列的分页同一套命中区：24px）。 */
+const ARROW_CN =
+  "inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-[var(--color-accent)]/15";
+
 export function BotTokenDonut({ rows, durationLabel }: BotTokenDonutProps) {
   const { t } = useTranslation();
   const [hovered, setHovered] = useState<string | null>(null);
-  const { slices, geo, missing, columns } = buildBotTokenPie(rows);
-  const drawn = slices.filter((s) => s.sliced);
+  const [page, setPage] = useState(0);
+  const { segments, geo, missing, other, page: current, pageCount, columns } =
+    buildBotTokenPie(rows, page);
 
   const legendRow = (e: BotTokenSlice) => (
     <div
@@ -86,7 +95,7 @@ export function BotTokenDonut({ rows, durationLabel }: BotTokenDonutProps) {
   return (
     <div className="flex items-stretch gap-4 px-2 py-3">
       <div className="flex w-[42%] max-w-[230px] min-w-[150px] shrink-0 flex-col items-center justify-center gap-2">
-        {drawn.length > 0 ? (
+        {segments.length > 0 ? (
           <svg
             viewBox="0 0 42 42"
             className="aspect-square w-full max-w-[230px]"
@@ -94,19 +103,31 @@ export function BotTokenDonut({ rows, durationLabel }: BotTokenDonutProps) {
             aria-label={t("pm.home.botTokenShare")}
             onMouseLeave={() => setHovered(null)}
           >
-            {drawn.map((e, i) => (
+            {segments.map((e, i) => (
               <path
-                key={e.row.instanceId}
+                key={e.key}
                 d={slicePath(geo[i].start, geo[i].sweep)}
                 fill={e.color}
                 stroke="var(--color-modal-surface)"
                 strokeWidth="0.3"
-                opacity={hovered == null || hovered === e.row.instanceId ? 1 : 0.4}
-                onMouseEnter={() => setHovered(e.row.instanceId)}
+                opacity={hovered == null || hovered === e.key ? 1 : 0.4}
+                onMouseEnter={() => setHovered(e.key)}
                 style={{ cursor: "pointer", transition: "opacity 120ms" }}
               />
             ))}
           </svg>
+        ) : null}
+        {other ? (
+          <div
+            className="text-center text-10 text-text-tertiary"
+            data-testid="pm-dashboard-bot-token-other"
+          >
+            {t("pm.home.botTokenOther", {
+              count: other.count,
+              total: formatTokens(other.value),
+              share: other.sharePct.toFixed(1),
+            })}
+          </div>
         ) : null}
         {missing > 0 ? (
           <div className="text-center text-10 text-text-tertiary">
@@ -142,6 +163,34 @@ export function BotTokenDonut({ rows, durationLabel }: BotTokenDonutProps) {
             </div>
           ))}
         </div>
+        {pageCount > 1 ? (
+          <div
+            className="mt-2 flex items-center justify-end gap-0.5 text-10 text-text-tertiary"
+            data-testid="pm-dashboard-bots-pager"
+          >
+            <button
+              type="button"
+              onClick={() => setPage(Math.max(0, current - 1))}
+              disabled={current <= 0}
+              aria-label={t("pm.board.pagePrev")}
+              className={ARROW_CN}
+            >
+              <ChevronLeft className="h-3 w-3" aria-hidden />
+            </button>
+            <span className="px-0.5 tabular-nums">
+              {current + 1}/{pageCount}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPage(current + 1)}
+              disabled={current >= pageCount - 1}
+              aria-label={t("pm.board.pageNext")}
+              className={ARROW_CN}
+            >
+              <ChevronRight className="h-3 w-3" aria-hidden />
+            </button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
