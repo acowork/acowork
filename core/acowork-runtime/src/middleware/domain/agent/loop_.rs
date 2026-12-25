@@ -5909,6 +5909,100 @@ mod tests {
         ));
     }
 
+    /// ADR-135 D24 / §9.8 #22 + #23: a chat session past its window moves the
+    /// window forward instead of summarizing — the rounds that leave the
+    /// model's view stay in the session log, byte for byte, and stay readable.
+    #[tokio::test]
+    async fn a_chat_session_shifts_its_window_and_never_rewrites_the_log() {
+        use crate::middleware::domain::conversation::{SessionConfig, read_messages_paginated};
+        use std::sync::atomic::AtomicUsize;
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let session_id = "chat-shift-window";
+        let (conversation, _cfg_rx, _state_rx) = ConversationSession::new(
+            dir.path(),
+            session_id,
+            SessionConfig {
+                agent_id: "com.test.loop".to_string(),
+                workspace_id: None,
+                model: Some("mock-model".to_string()),
+                provider: Some("mock".to_string()),
+            },
+            0,
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .unwrap();
+        let conversation = Arc::new(conversation);
+        conversation.set_generated_title("pre-set");
+
+        let provider = Arc::new(MockProvider::new(vec![]));
+        let (mut agent_loop, _inbound_tx) = AgentLoop::new(
+            RuntimeConfig::default(),
+            test_manifest(),
+            provider,
+            entries(vec![]),
+            test_budget(),
+            None,
+            Some(conversation.clone()),
+        );
+        // `ensure_host` stamps this on a chat-role agent; this fixture is not
+        // one, so mark it the same way.
+        agent_loop.session_core.chat_session = true;
+        // Retention is 10% of max_tokens — a small window keeps the arithmetic
+        // in the test readable.
+        agent_loop.session.history.set_max_tokens(2_000);
+
+        for i in 0..10 {
+            let question = format!("question {i} {}", "x".repeat(400));
+            let answer = format!("answer {i} {}", "y".repeat(400));
+            agent_loop
+                .session
+                .history
+                .append(ChatMessage::user(question.clone()));
+            agent_loop.session.history.append(ChatMessage {
+                role: MessageRole::Assistant,
+                content: answer.clone(),
+                ..Default::default()
+            });
+            conversation.append_message("user", &question, None);
+            conversation.append_message("assistant", &answer, None);
+        }
+        conversation.flush_pending().await.expect("flush");
+        let path = conversation.session_path().to_path_buf();
+        let log_before = std::fs::read(&path).expect("the session log exists");
+        let rows_before = read_messages_paginated(&path, 0, 500, false).expect("log reads");
+
+        agent_loop
+            .compact_history_if_needed("mock-model", true)
+            .await
+            .expect("a chat session shifts, it never fails to compact");
+
+        assert!(
+            agent_loop.session.history.len() < 20,
+            "the window moved forward: {} messages kept",
+            agent_loop.session.history.len()
+        );
+        assert!(
+            agent_loop.session.history.len() >= 2,
+            "the round being worked in survives the shift"
+        );
+        // #23: nothing was summarized back onto disk.
+        assert_eq!(
+            std::fs::read(&path).expect("log still readable"),
+            log_before,
+            "the shift rewrote the session log"
+        );
+        // #22: the rows the window dropped are still there to read back.
+        let rows_after = read_messages_paginated(&path, 0, 500, false).expect("log reads");
+        assert_eq!(rows_after.total, rows_before.total, "no row left the log");
+        assert!(
+            rows_after.messages[0].content.contains("question 0"),
+            "the oldest row is still readable: {:?}",
+            rows_after.messages[0].content
+        );
+    }
+
     // ── ADR-047 (amended): config hot-update at iteration boundaries ──
 
     /// A test tool that, when executed, records a model-switch config change

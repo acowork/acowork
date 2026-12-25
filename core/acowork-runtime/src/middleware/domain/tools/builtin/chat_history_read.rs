@@ -250,4 +250,75 @@ mod tests {
             "the refusal must say why"
         );
     }
+
+    /// ADR-135 D24 / §9.8 #22: the chat agent reads its own transcript back
+    /// through the Gateway, oldest rows included — that is how a row the
+    /// window has moved past is still reachable.
+    #[tokio::test]
+    async fn source_self_reads_the_own_transcript_back_from_the_gateway() {
+        use super::super::intent_send::ChatExecuteLink;
+        use std::sync::Arc;
+
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let app = axum::Router::new().route(
+            "/api/agents/i1/subagents/chat/sessions/s1/messages",
+            axum::routing::get(move |axum::extract::RawQuery(q): axum::extract::RawQuery| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(q.unwrap_or_default());
+                    axum::Json(serde_json::json!({
+                        "name": "chat",
+                        "session_id": "s1",
+                        "messages": [{ "role": "user", "content": "question 0" }],
+                        "offset": 0,
+                        "limit": 20,
+                        "total": 20,
+                        "readonly": true,
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let link = ChatExecuteLink {
+            parent_sessions: Arc::new(tokio::sync::RwLock::new(None)),
+            coords: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            instance_id: "i1".into(),
+            host: std::sync::Weak::new(),
+        };
+        let mut config = IntentSendConfig {
+            instance_id: "i1".into(),
+            gateway_host: "127.0.0.1".into(),
+            gateway_http_base: None,
+            node_token: String::new(),
+            subagents_catalog: None,
+            subagent_host: None,
+            chat_execute: Some(link),
+        };
+        config.gateway_http_base = Some(base);
+        let ctx = ToolContext {
+            session_id: Some("s1".into()),
+            ..Default::default()
+        };
+
+        let out = ChatHistoryReadTool::new(config)
+            .execute_with_context(serde_json::json!({ "source": "self", "count": 5 }), &ctx)
+            .await
+            .expect("tool returns rather than errors");
+
+        assert!(out.ok, "own transcript read: {:?}", out.error);
+        assert!(
+            out.content.contains("question 0"),
+            "the row the window dropped comes back: {}",
+            out.content
+        );
+        let query = seen.lock().unwrap().join("&");
+        assert!(query.contains("from_tail=true"), "newest-anchored read: {query}");
+        assert!(query.contains("limit=5"), "the caller's count is honoured: {query}");
+    }
 }
