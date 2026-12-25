@@ -500,7 +500,7 @@ redlines 通过。
 | 16 | `role=chat` 工具面无写/执行内置；配了写工具 Setup 有告警 | **部分** | 前半：runtime `d19_chat_forbidden_face_drops_the_write_and_exec_builtins` / `d19_role_face_selects_the_right_forbidden_list`。**后半没做**：桌面 `AgentSetupTab` 没有任何 chat-role 告警，五个 locale 里也没有对应键 |
 | 17 | 只读 MCP 提问不产生执行会话 | **未覆盖** | 只有 `ensure_setup_workspace_seeds_tools_and_mirrors_parent_mcp`（子宿主 MCP 种子为空 → 连接面为零）。真跑一轮「chat 用某个只读 MCP 工具答出、且不写 `execution_round`」缺一个 MCP 夹具 |
 | 18 | `intent_send` chat→execute 回执 `{session_id, round_id}`；跨 bot 被拒 | 通过 | `d20_execute_target_is_refused_without_a_chat_link`（`intent_send.rs`）+ 委派半圈 e2e `r2_a_delegated_chat_turn_writes_a_receipt_and_a_result_row`（回执形状在这一例里断言） |
-| 19 | 群 N bot → N chat session；botA 看不到 `@botB` 的行但能读群日志 | **部分** | `d22_chat_turn_keeps_one_session_per_counterparty`（一会话一对话方）。D23 的读作用域（`chat_history_read` 的 group 路径）没有测试 |
+| 19 | 群 N bot → N chat session；botA 看不到 `@botB` 的行但能读群日志 | 通过 | `d22_chat_turn_keeps_one_session_per_counterparty`（一会话一对话方）+ user `an_agent_reads_the_group_log_it_belongs_to_and_a_stranger_reads_nothing`（`/internal/chat-sessions/{sid}/messages?who=ag-1` 读得到点名 ag-2 的那行；`who=ag-3` 被拒）+ 既有的 `non_participant_cannot_read_or_write`。**订正**：D23 写 `source=self` 走「进程内 RoundReadService，不经 Gateway」，实现是经 Gateway 代理到 runtime 的 `/agents/{id}/subagents/chat/sessions/{sid}/messages`（`chat_history_read.rs` + `proxy.rs`），只读、按会话分页，语义一致 |
 | 20 | 同 `message_id` 重投只有一份入站行 | 通过 | user `intent_message_id_is_idempotent`（`chat_sessions.rs`） |
 | 21 | 群日志行 = 答复行 + 引用；中间过程不进群；回执行无 id；空答复程序化回执 | 通过 | `d22_receipt_row_answers_a_delegating_turn_and_names_no_id`（`subagents.rs`）+ 委派半圈 e2e（群里恰好两行）+ `r2_a_group_row_cites_the_newest_row_of_the_chat_session` |
 | 22 | 90% 前移窗口、落盘不减少、`chat_history_read(source=self)` 读回 | 通过 | `shift_window_tests`（2 例：切点落在轮边界、当前轮永不丢）+ loop 级 `a_chat_session_shifts_its_window_and_never_rewrites_the_log`（真会话文件：窗口前移后行数不减，最旧一行仍能 `read_messages_paginated` 读回；把 `chat_session` 置 false 该例立刻红在 5 级压缩上）+ `source_self_reads_the_own_transcript_back_from_the_gateway`（`source=self` 打到 `/api/agents/{id}/subagents/chat/sessions/{sid}/messages`，带回 `from_tail=true` / 调用方的 `limit`）+ `source_self_is_refused_on_a_host_without_a_chat_link` |
@@ -512,8 +512,8 @@ redlines 通过。
 | 28 | 任务派发链路零变化 | **部分** | `TurnOrigin::PmTask.policy().router_eligible == false`（`intent.rs` 有断言）+ 任务线整条没被改动。「任务执行 session 不出现任何 chat transcript 里」没有专门断言 |
 | 29 | 引用即入口两跳只读；普通群成员看不到入口 | **部分** | runtime `r2_a_group_row_cites_the_newest_row_of_the_chat_session` + user `a_group_rows_chat_citation_is_a_declared_key` + 桌面出处 chip → `ChildSessionView(citeSeq)`。「只对 bot 所有者可见」没做（等账号域给 owner 判定），文档已记 |
 
-**结论**：15/18/20/21/22/23/24/25 通过；16/19/28/29 部分；17 未覆盖；26/27 未做（26 阻塞在数据、27 是 P5）。
-（2026-12-25 补：#22/#23 原先「部分/未覆盖」，补了两例断言后转通过。）
+**结论**：15/18/19/20/21/22/23/24/25 通过；16/28/29 部分；17 未覆盖；26/27 未做（26 阻塞在数据、27 是 P5）。
+（2026-12-25 补：#22/#23 原先「部分/未覆盖」，补了两例断言后转通过；#19 补了 user 侧的群日志读作用域一例后转通过。）
 
 **顺带修掉的一处**：跑基线时 `test_http_server_token_stats_endpoint` 约 50% 失败（`500`）。根因不是
 超时 —— 是 `session_meta_store` / `session_sqlite_store` 的 check-then-open：两个线程同时错过注册表，

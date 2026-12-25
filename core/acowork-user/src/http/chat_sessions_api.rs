@@ -3776,6 +3776,88 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
+    /// ADR-135 §9.8 #19 (D23): the group log is **one shared timeline**. A
+    /// bot that is in the group reads the whole window — including the row
+    /// addressed to another bot — and a bot outside it reads nothing.
+    #[tokio::test]
+    async fn an_agent_reads_the_group_log_it_belongs_to_and_a_stranger_reads_nothing() {
+        let dir = test_support::temp_dir("chatsess-agentread");
+        let app = router(&dir);
+        let admin = login(&app, "root", test_support::PWD).await;
+        let (alice, _alice_token) = make_user(&app, &admin, "alice").await;
+
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/internal/chat-sessions/group",
+                Some(&format!(
+                    r#"{{"project_id":"proj-read","participants":["{alice}","ag-1","ag-2"]}}"#
+                )),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let sid = json(resp).await["session_id"].as_str().unwrap().to_string();
+
+        // One human utterance that @-mentions ag-2 only.
+        let body = format!(
+            r#"{{"session_id":"{sid}","message":{{"seq":0,"ts":0,"from":"{alice}","kind":"user_message","body":"@ag-2 帮我看下这份稿子","meta":{{"message_id":"m-1"}}}}}}"#
+        );
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                "/internal/chat-sessions/messages",
+                Some(&body),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        // ag-1 is a participant: the row addressed to ag-2 is in its window.
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "GET",
+                &format!("/internal/chat-sessions/{sid}/messages?who=ag-1&limit=50"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let page = json(resp).await;
+        assert!(
+            page["messages"]
+                .as_array()
+                .map(|rows| rows.iter().any(|r| r["body"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("@ag-2")))
+                .unwrap_or(false),
+            "the group log is one timeline for every member: {page}"
+        );
+
+        // ag-3 is not in the group: the read is refused.
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "GET",
+                &format!("/internal/chat-sessions/{sid}/messages?who=ag-3&limit=50"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert!(
+            !resp.status().is_success(),
+            "a non-participant agent must not read the group log"
+        );
+    }
+
     #[tokio::test]
     async fn search_endpoint_pages_by_cursor_and_hides_membership() {
         // ADR-097 D6/D7⑦: the search route shares the read path's
