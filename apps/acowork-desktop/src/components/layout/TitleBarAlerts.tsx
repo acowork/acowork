@@ -8,6 +8,7 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { useStatusBarStore } from "../../stores/statusBarStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { log } from "../../lib/logger";
+import { useToast } from "../common/ToastProvider";
 import { cn } from "../../lib/utils";
 import { collectTitleBarAlerts, type TitleBarAlert } from "../../lib/alerts/titleBarAlerts";
 import {
@@ -38,6 +39,7 @@ import {
  */
 export function TitleBarAlerts(): React.ReactElement | null {
   const { t } = useTranslation();
+  const { addToast } = useToast();
   const effectiveConnection = useChatStore((s) => s.effectiveConnection);
   const staleSince = useChatStore((s) => s.staleSince);
   const gatewayStatus = useGatewayStore((s) => s.status);
@@ -54,6 +56,7 @@ export function TitleBarAlerts(): React.ReactElement | null {
   const [now, setNow] = useState(() => Date.now());
   const [anchor, setAnchor] = useState<{ top: number; left: number } | null>(null);
   const triggerRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
 
   const alerts = collectTitleBarAlerts(
     {
@@ -99,13 +102,23 @@ export function TitleBarAlerts(): React.ReactElement | null {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
     };
+    // The anchor was measured once; a resize would leave the panel floating
+    // off its pill, so drop it instead.
+    const onResize = () => close();
     const onPointer = (e: PointerEvent) => {
-      if (!triggerRef.current?.contains(e.target as Node)) close();
+      const target = e.target as Node;
+      // The panel is portalled to <body>, so it is outside `triggerRef` and
+      // needs its own check — otherwise the very first click on a row's copy
+      // or action button would close the menu before the click lands.
+      if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      close();
     };
     window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
     window.addEventListener("pointerdown", onPointer, true);
     return () => {
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("pointerdown", onPointer, true);
     };
   }, [open, close]);
@@ -129,10 +142,12 @@ export function TitleBarAlerts(): React.ReactElement | null {
       await invoke(alert.action === "connect" ? "connect_mqtt" : "force_reconnect_mqtt");
     } catch (err) {
       log.warn("[title-bar-alerts] action failed:", alert.action, err);
+      // `connect_mqtt` failing is a dead-looking button otherwise.
+      if (alert.action === "connect") addToast({ type: "error", message: String(err) });
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [addToast]);
 
   const copyDetail = useCallback((text: string) => {
     void navigator.clipboard
@@ -166,7 +181,7 @@ export function TitleBarAlerts(): React.ReactElement | null {
         aria-live="polite"
         data-testid="title-bar-alerts"
         className={cn(
-          "inline-flex h-6 max-w-[min(38vw,26rem)] items-center gap-1 rounded-md border pl-2 pr-1 text-xs",
+          "inline-flex h-6 min-w-0 max-w-full items-center gap-1 rounded-md border pl-2 pr-1 text-xs",
           isError
             ? "border-danger-border/70 bg-danger-surface-hover text-danger-text"
             : "border-warning-border/70 bg-warning-surface-hover text-warning-quiet",
@@ -233,6 +248,7 @@ export function TitleBarAlerts(): React.ReactElement | null {
         anchor &&
         createPortal(
           <div
+            ref={panelRef}
             role="dialog"
             aria-label={t("titleBar.alerts.title")}
             data-testid="title-bar-alerts-panel"

@@ -100,6 +100,25 @@ describe("TitleBarAlerts", () => {
     expect(panel.textContent).toContain("chatPanel.connectionBanner.disconnected");
   });
 
+  it("keeps the panel open when the click lands inside it", () => {
+    // The panel is portalled to <body>, so it is NOT a DOM descendant of the
+    // trigger — a outside-click check that only looks at the trigger closes
+    // the menu before a row's copy / action button ever receives its click.
+    arrange({ unreachable: true, connection: "disconnected" });
+    render(<TitleBarAlerts />);
+    fireEvent.click(screen.getByTestId("title-bar-alerts-toggle"));
+    fireEvent.pointerDown(screen.getByTestId("title-bar-alerts-panel"));
+    expect(screen.getByTestId("title-bar-alerts-panel")).toBeTruthy();
+  });
+
+  it("closes the panel on a click outside it", () => {
+    arrange({ unreachable: true, connection: "disconnected" });
+    render(<TitleBarAlerts />);
+    fireEvent.click(screen.getByTestId("title-bar-alerts-toggle"));
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByTestId("title-bar-alerts-panel")).toBeNull();
+  });
+
   it("drops the whole slot when the last alert clears while the panel is open", () => {
     arrange({ unreachable: true });
     const { container } = render(<TitleBarAlerts />);

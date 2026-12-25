@@ -122,18 +122,26 @@ export function TitleBar({
           `pointer-events-none`; the button opts itself back in. */}
       {zonePaint && view && (
         <div
-          className="pointer-events-none absolute inset-y-0 z-10 flex items-center justify-center"
+          className="pointer-events-none absolute inset-y-0 z-10 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center"
           style={{ left: leftZoneWidth, right: rightZoneWidth ?? 0 }}
         >
-          {/* `relative` so the alert slot can hang off the capsule's right
-              edge (`left-full`) and still be positioned by the centred flex
-              container — the capsule itself stays centred because the alert
-              is absolutely positioned out of the flow. */}
-          <div className="relative">
-            <TopContextCapsule view={view} />
-            <div className="absolute left-full top-1/2 z-20 -translate-y-1/2 pl-2">
-              <TitleBarAlerts />
-            </div>
+          {/* Three columns: the two equal `minmax(0,1fr)` tracks keep the
+              capsule dead-centre whatever the alert pill says, and the third
+              column is the alert slot — it gets exactly the room left of the
+              capsule, so a long label truncates instead of painting over the
+              window buttons. `minmax(0,…)` (not plain `1fr`) is what makes the
+              tracks ignore the pill's min-content width. */}
+          <div aria-hidden="true" />
+          <TopContextCapsule view={view} />
+          {/* `pr` reserves the window-button cluster, which is right-aligned
+              in the bar and therefore outside this layer (the layer stops at
+              rightZoneWidth).
+              ponytail: 8.5rem is a hard-coded guess at that cluster's width.
+              Ceiling: if the cluster grows (a second capsule joins it) the
+              pill could still reach it on a very narrow window; then measure
+              the cluster and pass the number in instead. */}
+          <div className="flex min-w-0 items-center pl-2 pr-[8.5rem]">
+            <TitleBarAlerts />
           </div>
         </div>
       )}
