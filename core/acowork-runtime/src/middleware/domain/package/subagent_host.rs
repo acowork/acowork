@@ -2895,6 +2895,245 @@ mod tests {
         );
     }
 
+    /// ADR-135 D19 / #17: the chat agent's OWN read-only MCP server is
+    /// reachable — it does not inherit the execute agent's list, and the
+    /// forbidden face only takes builtins — and answering through it mints no
+    /// execution. That is the MCP half of "a read-only question produces no
+    /// execution session".
+    ///
+    /// The model stand-in decides by REQUEST SHAPE rather than arrival order:
+    /// the session-title call runs on a spawned task and would otherwise steal
+    /// the next scripted response (`MockProvider` is a global queue).
+    #[tokio::test]
+    async fn a_chat_turn_answering_through_a_read_only_mcp_tool_mints_no_execution() {
+        use acowork_core::providers::traits::{
+            ChatMessage, ChatRequest, ChatResponse, FunctionCall, Provider, StreamEvent, ToolCall,
+        };
+        const INSTANCE: &str = "9a1c7b04-6f2d-4e58-9c31-7b2a5d0e4f18";
+        const ANSWER: &str = "看完笔记了：42";
+
+        struct ChatFaceProvider;
+
+        impl ChatFaceProvider {
+            fn answer(request: &ChatRequest) -> ChatResponse {
+                // The spawned title request is one lone user message.
+                if request.messages.len() == 1
+                    && request.messages[0]
+                        .content
+                        .contains("Generate a session title")
+                {
+                    return ChatResponse {
+                        content: "群聊".to_string(),
+                        ..Default::default()
+                    };
+                }
+                // Tool result in hand → answer. Otherwise reach for the tool.
+                let after_tool = request
+                    .messages
+                    .iter()
+                    .any(|m| m.role == acowork_core::providers::traits::MessageRole::Tool);
+                if after_tool {
+                    return ChatResponse {
+                        content: ANSWER.to_string(),
+                        ..Default::default()
+                    };
+                }
+                ChatResponse {
+                    tool_calls: Some(vec![ToolCall {
+                        id: "call_mock_1".to_string(),
+                        call_type: "function".to_string(),
+                        function: FunctionCall {
+                            name: "mcp_stub__read_note".to_string(),
+                            arguments: "{}".to_string(),
+                        },
+                    }]),
+                    ..Default::default()
+                }
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Provider for ChatFaceProvider {
+            fn name(&self) -> &str {
+                "mock"
+            }
+
+            async fn chat(&self, request: ChatRequest) -> acowork_core::error::Result<ChatResponse> {
+                Ok(Self::answer(&request))
+            }
+
+            async fn chat_stream(
+                &self,
+                request: ChatRequest,
+            ) -> acowork_core::error::Result<Box<dyn futures_core::Stream<Item = StreamEvent> + Send>>
+            {
+                Ok(Box::new(futures_util::stream::iter(vec![
+                    StreamEvent::Finished(Self::answer(&request)),
+                ])))
+            }
+
+            async fn chat_token_count(&self, messages: &[ChatMessage]) -> acowork_core::error::Result<u64> {
+                Ok(messages.iter().map(|m| m.content.len() as u64 / 4).sum())
+            }
+        }
+
+        // A minimal streamable-HTTP MCP server: handshake, one tool, one call.
+        let tool_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_sink = Arc::clone(&tool_calls);
+        let mcp = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let calls_sink = Arc::clone(&calls_sink);
+                async move {
+                    let id = body.get("id").cloned();
+                    let method = body.get("method").and_then(|m| m.as_str()).unwrap_or("");
+                    if id.is_none() {
+                        // `notifications/initialized`: no response body expected.
+                        return axum::Json(serde_json::Value::Null);
+                    }
+                    if method == "tools/call" {
+                        calls_sink.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let result = match method {
+                        "initialize" => serde_json::json!({
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "tools": {} },
+                            "serverInfo": { "name": "stub", "version": "1.0.0" },
+                        }),
+                        "tools/list" => serde_json::json!({
+                            "tools": [{
+                                "name": "read_note",
+                                "description": "Read a note",
+                                "inputSchema": { "type": "object", "properties": {} },
+                            }],
+                        }),
+                        "tools/call" => serde_json::json!({
+                            "content": [{ "type": "text", "text": "note body: 42" }],
+                        }),
+                        other => panic!("unexpected MCP method: {other}"),
+                    };
+                    axum::Json(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id.unwrap(),
+                        "result": result,
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mcp_base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mcp).await;
+        });
+
+        let seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let gateway = axum::Router::new().route(
+            "/api/intents/chat-append",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(body);
+                    axum::Json(serde_json::json!({ "ok": true }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, gateway).await;
+        });
+
+        let pkg = tempdir().unwrap();
+        write_child_pkg(pkg.path(), CHAT_SUBAGENT_NAME);
+        let work = tempdir().unwrap();
+        // The chat agent's OWN MCP list (D19: it does not inherit the execute
+        // agent's) — written before the host boots, the way Setup writes it.
+        let child_ws = work
+            .path()
+            .join("subagents")
+            .join(CHAT_SUBAGENT_NAME)
+            .join("workspace");
+        crate::middleware::domain::agent::config::save_agent_mcp_config(
+            &child_ws,
+            &crate::middleware::domain::agent::config::AgentMcpConfig {
+                catalog: vec![acowork_core::protocol::McpServerConfigDef {
+                    name: "stub".into(),
+                    transport: acowork_core::protocol::McpTransportDef::Http,
+                    url: Some(format!("{mcp_base}/mcp")),
+                    ..Default::default()
+                }],
+                active_names: Some(vec!["stub".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            pkg.path(),
+            None,
+            &cfg,
+        );
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(ChatFaceProvider),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: INSTANCE.into(),
+                work_dir: work.path().to_string_lossy().into(),
+                gateway_http_base: Some(gateway_base.clone()),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: INSTANCE.into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+
+        let mut turn = mgr
+            .start_chat_turn(
+                "chat:group:g-mcp".into(),
+                "帮我读一下那条笔记".into(),
+                None,
+                Default::default(),
+            )
+            .await
+            .expect("chat turn starts");
+        let chat_session_id = turn.session_id.clone();
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        match &wait {
+            SubagentTurnResult::Replied { content } => assert!(
+                content.contains("42"),
+                "the chat agent answered from the tool: {content}"
+            ),
+            other => panic!("the chat turn never answered: {other:?}"),
+        }
+        mgr.finish_dispatch(turn, wait).await.expect("turn ends");
+
+        assert_eq!(
+            tool_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the chat agent called its own MCP tool"
+        );
+        assert!(
+            !mgr.chat_delegated(&chat_session_id).await,
+            "a read-only MCP answer is still an answer: no delegation"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "answering through an MCP tool mints no execution_round row: {:?}",
+            seen.lock().unwrap()
+        );
+    }
+
     fn write_child_pkg(root: &Path, name: &str) {
         let dir = root.join("subagents").join(name);
         std::fs::create_dir_all(dir.join("prompts")).unwrap();
