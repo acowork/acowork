@@ -261,7 +261,7 @@ export function ChatHistoryDialog({
   // Execution rounds surface as bodyless reference rows (ADR-106 D3): their
   // answer text lives in the execution session, not the chat log. Resolve each
   // round's answer fragment through the SAME projection read the transcript
-  // uses (`GET /api/chat-blocks`, batched per chat), keyed by the reference's
+  // uses (one round read per execution session), keyed by the reference's
   // `exec_ref`. A round whose projection is not yet readable falls back to its
   // durable `assignment_brief`, then to a neutral placeholder — never a blank
   // row, which is what made the history list read as consecutive user messages.

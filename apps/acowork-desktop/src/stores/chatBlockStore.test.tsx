@@ -87,7 +87,7 @@ describe("the pending backstop", () => {
       await vi.advanceTimersByTimeAsync(POLL_MS);
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith(CHAT, [REF]);
+    expect(fetchMock).toHaveBeenCalledWith([REF]);
   });
 
   it("re-reads a still-pending block on EVERY tick, not once", async () => {
@@ -120,7 +120,7 @@ describe("the pending backstop", () => {
       await vi.advanceTimersByTimeAsync(BATCH_SLACK);
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith(CHAT, [REF]);
+    expect(fetchMock).toHaveBeenCalledWith([REF]);
   });
 
   it("re-reads a terminal block that has no answer", async () => {
@@ -142,7 +142,7 @@ describe("the pending backstop", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(BATCH_SLACK);
     });
-    expect(fetchMock).toHaveBeenCalledWith(CHAT, [REF]);
+    expect(fetchMock).toHaveBeenCalledWith([REF]);
   });
 
   it("never re-reads a terminal block (D5)", async () => {
@@ -193,7 +193,7 @@ describe("noteRoundState (ADR-106 revision 2026-11-03)", () => {
       expect(noteRoundState(CHAT, REF)).toBe(true);
       await vi.advanceTimersByTimeAsync(50);
     });
-    expect(fetchMock).toHaveBeenCalledWith(CHAT, [REF]);
+    expect(fetchMock).toHaveBeenCalledWith([REF]);
   });
 
   it("re-reads once more when the first answer still says pending", async () => {
@@ -260,7 +260,7 @@ describe("the round_state event reaches the block store", () => {
       );
       await vi.advanceTimersByTimeAsync(50);
     });
-    expect(fetchMock).toHaveBeenCalledWith(CHAT, [REF]);
+    expect(fetchMock).toHaveBeenCalledWith([REF]);
   });
 
   it("is not a content event: it never touches the transcript", async () => {

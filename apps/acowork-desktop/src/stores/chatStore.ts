@@ -5949,9 +5949,9 @@ export function handleMessageEvent(
       // the execution session, and nothing here may touch that session's
       // transcript — the signal only tells the Chat block named by
       // `chat_session_id` + the round coordinates that its projection read is
-      // worth doing now. The block content itself still comes from
-      // `GET /api/chat-blocks` (D4), which is what keeps D3's zero-write rule
-      // intact: a notification is not a second copy of the data.
+      // worth doing now. The block content itself still comes from the round
+      // read through the reverse proxy (ADR-106 D4), which is what keeps D3's
+      // zero-write rule intact: a notification is not a second copy of the data.
       const ref = blockRefOf({
         agent_instance_id: agentId,
         agent_session_id: (data.session_id as string | undefined) ?? "",
