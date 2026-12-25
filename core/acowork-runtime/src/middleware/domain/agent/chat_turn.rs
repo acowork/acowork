@@ -48,19 +48,6 @@ pub(crate) fn turn_has_content(
     !user_message.trim().is_empty() || !uploads.is_empty() || !refs.is_empty()
 }
 
-/// `true` when the turn carries files or references and no words.
-///
-/// One predicate for two surfaces — the Block C body and the decision log —
-/// so the prompt and the log can never disagree about what a turn was. A
-/// whitespace-only body counts as no words: the human attached and did not type.
-pub(crate) fn is_attachment_only(
-    user_message: &str,
-    uploads: &[ChatAttachmentMeta],
-    refs: &[AttachmentLabel],
-) -> bool {
-    user_message.trim().is_empty() && turn_has_content(user_message, uploads, refs)
-}
-
 /// Entries joined by `, ` and capped at [`ATTACHMENT_META_MAX_BYTES`]. An
 /// entry that does not fit is dropped whole, so a line never ends mid-entry.
 ///
@@ -423,4 +410,64 @@ pub fn truncate_utf8(text: &str, max: usize) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+/// Is this envelope a turn the chat agent takes? Pure shape test — no disk, no
+/// lock. The chat host carries the human's words, the files the composer
+/// uploaded and the rounds it pinned; anything else (PM dispatches, agent-agent
+/// intents, responses, cron) keeps the deterministic route.
+pub fn is_chat_turn(envelope: &IntentEnvelope) -> bool {
+    chat_turn_text(envelope).is_some()
+}
+
+/// ADR-106 D6 levels 1–2: the execution session the **human** addressed this
+/// turn, written by the Gateway when the message replies to a round's
+/// reference row or names a session in the second-level `@`.
+///
+/// `None` means unaddressed — the only case in which a model may decide
+/// anything. An addressed turn is delivered before the chat host is consulted,
+/// because a guess that happens to agree with an address is still a guess, and a
+/// guess that disagrees silently overrides the person who typed it.
+///
+/// An empty or blank value reads as absent: "addressed at nothing" and "not
+/// addressed" must not diverge later, and a half-written key is the failure mode
+/// this reader exists to survive.
+pub fn addressed_session(envelope: &IntentEnvelope) -> Option<String> {
+    envelope
+        .params
+        .get(acowork_core::protocol::TARGET_SESSION_PARAM)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// ADR-106 D6 level 3's precondition: the human named **this** agent.
+///
+/// The rule it gates — "one routable session in this chat, so continue it with
+/// no model in the loop" — is deterministic and cheap, which is exactly why it
+/// must not fire on a message nobody addressed. In a group the agent hears
+/// everything; reading idle chatter as an `@` would open execution work on
+/// sentences that were never aimed at anyone.
+pub fn explicit_mention(envelope: &IntentEnvelope) -> bool {
+    envelope
+        .params
+        .get(acowork_core::protocol::EXPLICIT_MENTION_PARAM)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// ADR-106 D6's cheap escape, read off a Chat turn: the human refused
+/// continuation, so no session may be carried forward.
+///
+/// Absent and `false` mean the same thing here, which is why the Gateway writes
+/// the key only when it is true. Skipping continuation is not "route
+/// nowhere": the turn still reaches the chat host, or the deterministic route
+/// when there is no chat host, where a new session may be opened.
+pub fn force_new(envelope: &IntentEnvelope) -> bool {
+    envelope
+        .params
+        .get(acowork_core::protocol::FORCE_NEW_PARAM)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }

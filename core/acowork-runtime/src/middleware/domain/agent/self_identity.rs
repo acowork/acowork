@@ -18,11 +18,10 @@
 //!   interpolation at all, and a shipped `system.md` states a role, never a
 //!   name. Measured: an agent asked its name answered "I have no display
 //!   nickname" while it did, in fact, have one;
-//! - the chat layer did substitute `{{agent_name}}`
-//!   ([`crate::middleware::domain::agent::chat_router::prompt::build_block_a`]), but only inside
-//!   text that *contains* the placeholder — a `chat.md` seeded before the
-//!   placeholder existed, or any hand-written override without it, silently
-//!   dropped the name with no failure signal.
+//! - the chat layer substituted `{{agent_name}}`, but only inside text that
+//!   *contains* the placeholder — a `chat.md` seeded before the placeholder
+//!   existed, or any hand-written override without it, silently dropped the
+//!   name with no failure signal.
 //!
 //! With nothing said about itself, the model falls back to its own model card:
 //! "I am <model name>, made by <vendor>". That answer is not a hallucination,

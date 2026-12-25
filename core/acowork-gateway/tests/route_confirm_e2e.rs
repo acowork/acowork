@@ -14,17 +14,15 @@
 //!
 //! 1. a human message dispatches over MQTT as a `user_message` envelope whose
 //!    `chat_row_id` is the durable row the Gateway just wrote;
-//! 2. the Runtime's card write (the same `POST /api/intents/chat-append`
-//!    payload the router's `emit_session_choice` produces) lands as an
+//! 2. a Runtime card write (the same `POST /api/intents/chat-append`
+//!    payload the Runtime's `emit_session_choice` produces) lands as an
 //!    answerable `confirm_continue` notice threaded under that row;
 //! 3. `GET …/answer` returns the original utterance verbatim, keyed to it;
 //! 4. the click re-delivers under the SAME `message_id` with the chosen
 //!    address (`target_session` / `force_new`), and the envelope that reaches
 //!    the agent's control topic carries `chat_row_id` byte-equal to the one
-//!    the first envelope carried — which is what the real
-//!    `ChatSessionManager::claim_card_answer` matches the parked card
-//!    against, so the click wakes the parked turn instead of opening a second
-//!    router turn beside a live card.
+//!    the first envelope carried — the coordinate a Runtime matches its
+//!    parked card against.
 //!
 //! The agent's half of the wire is played by a fake node: the same retained
 //! `InstalledAgentInfo` / `AgentStatus` publishes `acowork-node` makes, so the
@@ -45,7 +43,6 @@ use std::time::{Duration, Instant};
 use acowork_core::mqtt_proto::{
     self, AgentIdentity, AgentStatus, DataEnvelope, InstalledAgentInfo, data_envelope,
 };
-use acowork_runtime::middleware::domain::agent::chat_router::{ChatSessionManager, RouteAnswer};
 use acowork_runtime::middleware::domain::agent::inbound::IntentEnvelope;
 use prost::Message as _;
 use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS};
@@ -714,33 +711,8 @@ runtime_version = "0.1.0"
         "a continue click carries no force_new"
     );
 
-    // ── 7. The real claim: with a card parked on `m1` (exactly what the
-    //    router's RouteConfirm arm registers), this envelope WAKES it.
-    let manager = ChatSessionManager::new();
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
-    manager.register_card(&sid, &e1.chat_row_id, tx);
-    let answer = manager
-        .claim_card_answer(&e2)
-        .expect("the continue click claims the parked card");
-    assert_eq!(
-        answer,
-        RouteAnswer::Continue {
-            session_id: EXEC.to_string()
-        }
-    );
-    assert_eq!(rx.try_recv().expect("the parked turn is woken"), answer);
-    assert_eq!(
-        manager.live_cards(),
-        0,
-        "a claimed card is consumed exactly once"
-    );
-    assert!(
-        manager.claim_card_answer(&e2).is_none(),
-        "a second claim of the same click falls to the ladder"
-    );
-
-    // ── 8. The new-task arm: force_new on the same coordinate resolves as
-    //    `NewTask` (the parked turn feeds that back to the model).
+    // ── 8. The new-task arm: force_new on the same coordinate re-delivers
+    //    with the flag set.
     let m2 = "m2";
     redeliver("开个新任务", m2, None, false);
     let e_new = capture_intent(&control_topic, "the plain new message");
@@ -788,16 +760,6 @@ runtime_version = "0.1.0"
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
     );
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
-    manager.register_card(&sid, m2, tx);
-    assert_eq!(manager.claim_card_answer(&e3), Some(RouteAnswer::NewTask));
-    assert_eq!(rx.try_recv().expect("woken"), RouteAnswer::NewTask);
-
-    // A card parked on a DIFFERENT row claims nothing — the click falls to the
-    // ladder, which is the slow path a timed-out card lands on.
-    let (tx, _rx) = tokio::sync::oneshot::channel();
-    manager.register_card(&sid, "other-row", tx);
-    assert!(manager.claim_card_answer(&e3).is_none());
 
     drop(gw);
 }

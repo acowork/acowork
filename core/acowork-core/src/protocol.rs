@@ -673,10 +673,9 @@ pub struct AttachmentLabel {
     /// The three rules this field exists under, in the order they matter:
     ///   1. The upload arms never carry it (their bytes belong to one run, and
     ///      this type deliberately has no `documentId` either).
-    ///   2. It is **never rendered as text** and never reaches the model: the
-    ///      router's `[attached refs]` line prints `filename` + line range only
-    ///      (`chat_router::context::refs_line`), so a prompt keeps describing
-    ///      the reference the way a remote Node could read it.
+    ///   2. It is **never rendered as text** and never reaches the model: only
+    ///      the label's `filename` + line range travel, so a prompt keeps
+    ///      describing the reference the way a remote Node could read it.
     ///   3. It is not an authority. The client resolves it against its own
     ///      workspaces; a path that resolves nowhere is a visible "not found",
     ///      the same failure the composer tray chip already reports.

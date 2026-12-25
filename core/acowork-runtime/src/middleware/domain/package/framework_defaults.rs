@@ -30,8 +30,9 @@
 //! content shared by every install (and replaced on upgrade), while a name
 //! belongs to one instance and changes when the human renames it. Substitution
 //! happens per turn in
-//! [`crate::middleware::domain::agent::chat_router::prompt::build_block_a`], which is also the only
-//! writer of [`crate::middleware::domain::agent::self_identity::AGENT_NAME_PLACEHOLDER`].
+//! [`crate::middleware::domain::agent::self_identity::SelfIdentity::substitute`], which is also
+//! the only writer of
+//! [`crate::middleware::domain::agent::self_identity::AGENT_NAME_PLACEHOLDER`].
 
 use std::path::{Path, PathBuf};
 

@@ -1996,7 +1996,7 @@ async fn lookup_parent_cancel(
 }
 
 /// First-init projection: parent knobs the child may start with.
-/// Identity / chat_router / search stay child-local (D15 hides those in Setup).
+/// Identity / search stay child-local (D15 hides those in Setup).
 fn child_agent_config_from_parent(
     parent: crate::middleware::domain::agent::config::AgentConfig,
 ) -> crate::middleware::domain::agent::config::AgentConfig {

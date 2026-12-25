@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::middleware::domain::agent::chat_router::ChatSessionManager;
 use crate::middleware::domain::agent::inbound::InboundMessage;
 use crate::middleware::domain::agent::session::SessionManager;
 use crate::model::error::Result;
@@ -17,12 +16,10 @@ pub trait InboundDispatchService: Send + Sync {
     async fn dispatch(
         &self,
         session_manager: &Arc<tokio::sync::Mutex<SessionManager>>,
-        chat_sessions: &Arc<ChatSessionManager>,
         chat_host: Option<&crate::adapter::http::server::SharedSubagentHostSlot>,
         lifecycle_publisher: &MqttChunkPublisher,
         session_id: String,
         msg: InboundMessage,
         work_dir: &Path,
-        node_token: &str,
     ) -> Result<()>;
 }

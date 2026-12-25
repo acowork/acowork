@@ -132,12 +132,6 @@ pub(crate) async fn phase_d_run(
             ));
         };
 
-    // ADR-099: per-chat router state (one slot per Chat session). Lives as
-    // long as the Runtime process: dropping it would only cost one rebuilt
-    // history window per chat, but the per-chat serialization is what keeps
-    // two turns of one chat from racing on the same anchor.
-    let chat_sessions = Arc::new(crate::middleware::domain::agent::chat_router::ChatSessionManager::new());
-
     // ADR-135 §9: the chat agent's host, when the subagent plane is on. The
     // boot context holds the manager itself; the dispatch path reads it through
     // the same slot type the HTTP surface uses, so both see one arc.
@@ -157,7 +151,6 @@ pub(crate) async fn phase_d_run(
 
     let result = mqtt_only_loop(LoopDeps {
         session_manager: &session_manager,
-        chat_sessions: &chat_sessions,
         chat_host: &chat_host,
         lifecycle_publisher: &lifecycle_publisher,
         config_publisher: &config_publisher,
@@ -407,7 +400,6 @@ async fn republish_retained_config(
 /// instead of a bare `None` at position eleven.
 struct LoopDeps<'a> {
     session_manager: &'a Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
-    chat_sessions: &'a Arc<crate::middleware::domain::agent::chat_router::ChatSessionManager>,
     /// ADR-135 §9: the chat agent's host slot (empty when the subagent plane is off).
     chat_host: &'a crate::adapter::http::server::SharedSubagentHostSlot,
     lifecycle_publisher: &'a crate::adapter::mqtt::MqttChunkPublisher,
@@ -461,7 +453,6 @@ struct LoopDeps<'a> {
 async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
     let LoopDeps {
         session_manager,
-        chat_sessions,
         chat_host,
         lifecycle_publisher,
         config_publisher,
@@ -535,13 +526,11 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
                             InboundDispatchService::dispatch(
                                 &crate::middleware::domain::dispatch::inbound_dispatch::RuntimeInboundDispatch,
                                 session_manager,
-                                chat_sessions,
                                 Some(chat_host),
                                 lifecycle_publisher,
                                 session_id,
                                 msg,
                                 &work_dir,
-                                node_token.unwrap_or(""),
                             )
                             .await
                         };
@@ -744,7 +733,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::middleware::domain::dispatch::inbound_dispatch::{
-        context_refs_with_material, finish_chat_turn, route_intent_inbound,
+        context_refs_with_material, route_intent_inbound,
     };
     use crate::middleware::domain::agent::inbound::InboundMessage;
     use crate::adapter::mqtt::control_handler::ControlAction;
@@ -826,9 +815,7 @@ mod tests {
         }
     }
 
-    // ── ADR-099 §5: where a Chat turn runs ─────────────────────────
-
-    use crate::middleware::domain::agent::chat_router::ChatSessionManager;
+    // ── ADR-135 §9: where a Chat turn runs ─────────────────────────
     use crate::middleware::domain::agent::inbound::IntentEnvelope;
 
     /// A human Chat message — the one Intent shape the Chat Router takes.
@@ -853,22 +840,15 @@ mod tests {
         })
     }
 
-    fn chat_user_message(chat_id: &str, text: &str) -> InboundMessage {
-        InboundMessage::IntentMessage(chat_envelope(chat_id, text))
-    }
-
-    /// A `SessionManager` + `ChatSessionManager` pair over `work_dir`, with the
-    /// Gateway host pointed at a non-routable address.
+    /// A `SessionManager` over `work_dir`, with the Gateway host pointed at a
+    /// non-routable address.
     ///
-    /// That last part is not cosmetic: these tests exercise the hand-off, not a
-    /// full router turn, and a stray `await` must never let a drain task talk to
-    /// the Gateway that happens to be running on the developer's machine.
+    /// That last part is not cosmetic: these tests exercise the routing ladder,
+    /// not a full turn, and a stray `await` must never let a turn talk to the
+    /// Gateway that happens to be running on the developer's machine.
     fn chat_router_test_pair(
         work_dir: &std::path::Path,
-    ) -> (
-        Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
-        Arc<ChatSessionManager>,
-    ) {
+    ) -> Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>> {
         use crate::middleware::domain::agent::agent_core::AgentCore;
         use crate::middleware::domain::agent::session::SessionManager;
         use crate::middleware::domain::tools::workspace_resolver::WorkspaceResolver;
@@ -906,186 +886,22 @@ mod tests {
         manager.set_resolver(Arc::new(std::sync::RwLock::new(
             WorkspaceResolver::new_for_test(vec![]),
         )));
-        (
-            Arc::new(tokio::sync::Mutex::new(manager)),
-            Default::default(),
-        )
+        Arc::new(tokio::sync::Mutex::new(manager))
     }
 
-    /// The head-of-line fix (ADR-099 §5): a Chat message is queued for a
-    /// per-chat drain task and the inbound loop returns immediately — it must
-    /// not run an LLM call plus two HTTP hops on the task that reads MQTT, or
-    /// the agent would stop receiving everything, `Stop` included.
-    ///
-    /// The queueing path has no await point, so on this current-thread runtime
-    /// the spawned drain is never polled; the runtime teardown drops it. That
-    /// is exactly what lets the test observe the hand-off itself.
-    #[tokio::test]
-    async fn a_chat_turn_is_queued_instead_of_running_on_the_inbound_loop() {
-        let dir = tempfile::TempDir::new().expect("temp work dir");
-        let (sm, chat_sessions) = chat_router_test_pair(dir.path());
-
-        route_intent_inbound(
-            &sm,
-            &chat_sessions,
-            "",
-            chat_user_message("cs-queue", "hello"),
-            dir.path(),
-            "node-token",
-            None,
-        )
-        .await
-        .expect("queueing a chat turn cannot fail");
-
-        assert!(
-            chat_sessions.chat_is_busy("cs-queue"),
-            "the chat must hold a drain claim"
-        );
-        assert_eq!(
-            chat_sessions.pending_turns("cs-queue"),
-            1,
-            "the message waits in the queue, it is never dropped"
-        );
-        assert!(
-            sm.try_lock()
-                .expect("the inbound loop must not hold the manager")
-                .active_sessions()
-                .is_empty(),
-            "nothing may be routed inline while the router is on"
-        );
-    }
-
-    /// A click on a live card is the parked turn's tool result, not a new
-    /// routing question: it is claimed before every ladder level and the
-    /// envelope is consumed. Level 1 would otherwise serve the "continue"
-    /// click as an ordinary addressed turn — delivering the message a second
-    /// time while the parked turn waits out its timeout beside it.
-    #[tokio::test]
-    async fn a_click_on_a_live_card_is_claimed_before_the_ladder() {
-        let dir = tempfile::TempDir::new().expect("temp work dir");
-        let (sm, chat_sessions) = chat_router_test_pair(dir.path());
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        chat_sessions.register_card("cs-click", "m-1", tx);
-
-        let mut click = chat_envelope("cs-click", "go on");
-        click.params.as_object_mut().unwrap().insert(
-            acowork_core::protocol::TARGET_SESSION_PARAM.to_string(),
-            serde_json::json!("sess-old"),
-        );
-        route_intent_inbound(
-            &sm,
-            &chat_sessions,
-            "",
-            InboundMessage::IntentMessage(click),
-            dir.path(),
-            "node-token",
-            None,
-        )
-        .await
-        .expect("a claimed click cannot fail");
-
-        // The parked turn holds the answer...
-        let answer = rx.await.expect("the click wakes the parked turn");
-        assert_eq!(
-            answer,
-            crate::middleware::domain::agent::chat_router::RouteAnswer::Continue {
-                session_id: "sess-old".into()
-            }
-        );
-        // ...and the envelope never reached the ladder: nothing queued,
-        // nothing routed inline.
-        assert_eq!(chat_sessions.pending_turns("cs-click"), 0);
-        assert!(
-            sm.try_lock()
-                .expect("the inbound loop must not hold the manager")
-                .active_sessions()
-                .is_empty(),
-            "a claimed click must not be delivered by level 1 as well"
-        );
-    }
-
-    /// The same click with no live card is an ordinary addressed turn: the
-    /// claim reads nothing and level 1 serves it exactly as before this tool
-    /// existed — the slow path a timed-out card falls back to.
-    #[tokio::test]
-    async fn a_click_with_no_live_card_takes_the_ladder() {
-        let dir = tempfile::TempDir::new().expect("temp work dir");
-        let (sm, chat_sessions) = chat_router_test_pair(dir.path());
-
-        let mut click = chat_envelope("cs-stale", "go on");
-        click.params.as_object_mut().unwrap().insert(
-            acowork_core::protocol::TARGET_SESSION_PARAM.to_string(),
-            serde_json::json!("sess-old"),
-        );
-        route_intent_inbound(
-            &sm,
-            &chat_sessions,
-            "",
-            InboundMessage::IntentMessage(click),
-            dir.path(),
-            "node-token",
-            None,
-        )
-        .await
-        .expect("an addressed turn routes inline");
-
-        // Level 1 ran: the queue stayed empty (the router was never asked).
-        assert_eq!(chat_sessions.pending_turns("cs-stale"), 0);
-        assert!(!chat_sessions.chat_is_busy("cs-stale"));
-    }
-
-    /// ADR-099 D8 kill switch: with `chat_router.enabled = false` a Chat message
-    /// takes the pre-ADR-099 path — inline, deterministic, never queued — so
-    /// switching the feature off cannot turn into a message-loss mode, and the
-    /// suites that assert on immediate routing keep working.
-    #[tokio::test]
-    async fn a_disabled_router_routes_a_chat_message_inline() {
-        let dir = tempfile::TempDir::new().expect("temp work dir");
-        std::fs::create_dir_all(dir.path().join("config")).expect("config dir");
-        std::fs::write(
-            dir.path().join("config").join("agent_config.json"),
-            r#"{"chat_router":{"enabled":false}}"#,
-        )
-        .expect("write agent_config");
-        let (sm, chat_sessions) = chat_router_test_pair(dir.path());
-
-        route_intent_inbound(
-            &sm,
-            &chat_sessions,
-            "",
-            chat_user_message("cs-off", "hello"),
-            dir.path(),
-            "node-token",
-            None,
-        )
-        .await
-        .expect("the deterministic route must deliver inline");
-
-        assert!(
-            !chat_sessions.chat_is_busy("cs-off"),
-            "a disabled router must not pay the queue hop"
-        );
-        assert_eq!(
-            sm.try_lock()
-                .expect("lock is free once routed")
-                .active_sessions()
-                .len(),
-            1,
-            "the message reached an execution session"
-        );
-    }
 
     /// ADR-106 revision 2026-11-04: a turn that quotes `@session` material
     /// takes the whole level-3 branch away — the bindings deliver nothing and
-    /// no choice card is parked; the message waits on the router instead (a
-    /// quoted round is material to read, not a continuation to decide).
+    /// no choice card is parked (a quoted round is material to read, not a
+    /// continuation to decide), and the deterministic fallback does not
+    /// continue the bound session either: it opens a new one.
     /// Control: the same `@` without material keeps the deterministic
     /// continuation — the suppression must not widen into disabling level 3.
     #[tokio::test]
     async fn quoted_material_takes_the_level_three_branch_away() {
         use crate::middleware::domain::agent::session::intent_routing::Target;
         let dir = tempfile::TempDir::new().expect("temp work dir");
-        let (sm, chat_sessions) = chat_router_test_pair(dir.path());
+        let sm = chat_router_test_pair(dir.path());
         // Exactly one continuation candidate: a session bound to this chat and
         // this speaker, so level 3 would auto-deliver if it ran.
         let bound = {
@@ -1107,52 +923,44 @@ mod tests {
         }]);
         route_intent_inbound(
             &sm,
-            &chat_sessions,
             "",
             InboundMessage::IntentMessage(env),
             dir.path(),
-            "node-token",
             None,
         )
         .await
-        .expect("queueing a referenced turn must not fail");
-        assert_eq!(
-            chat_sessions.pending_turns("cs-refs"),
-            1,
-            "refs skip level 3 — the turn lands on the router queue, delivered by nobody"
-        );
+        .expect("a referenced turn must still be delivered");
         assert_eq!(
             sm.try_lock().expect("free").active_sessions().len(),
-            1,
-            "no second session was opened for a suppressed continuation"
+            2,
+            "quoted material opens a session of its own instead of continuing the bound one"
         );
 
         // Control: the same @ with no material still auto-continues — level 3
-        // delivers directly, so the turn never joins the router queue. The
-        // referenced turn above is still parked there, so the observable is
-        // that the queue does not grow, not that it drains.
-        let pending_before = chat_sessions.pending_turns("cs-refs");
-        let mut plain = chat_envelope("cs-refs", "继续");
+        // delivers into the bound session, so no further session is opened.
+        // It runs in a chat of its own: the referenced turn above opened a
+        // second candidate in `cs-refs`, and two candidates are a choice card,
+        // not a continuation.
+        sm.lock()
+            .await
+            .chat_dispatch("cs-plain", Target::New, None, Some("user:u-1"))
+            .await
+            .expect("bind a session to the control chat");
+        let before = sm.try_lock().expect("free").active_sessions().len();
+        let mut plain = chat_envelope("cs-plain", "继续");
         plain.params[acowork_core::protocol::EXPLICIT_MENTION_PARAM] = serde_json::json!(true);
         route_intent_inbound(
             &sm,
-            &chat_sessions,
             "",
             InboundMessage::IntentMessage(plain),
             dir.path(),
-            "node-token",
             None,
         )
         .await
         .expect("an unreferenced @ must keep the deterministic route");
         assert_eq!(
-            chat_sessions.pending_turns("cs-refs"),
-            pending_before,
-            "without refs level 3 still fires — the router is never paid for a settled address"
-        );
-        assert_eq!(
             sm.try_lock().expect("free").active_sessions().len(),
-            1,
+            before,
             "the continuation reused the bound session"
         );
     }
@@ -1221,53 +1029,5 @@ mod tests {
         // No refs on the turn: the function is exactly the old reader.
         let plain = serde_json::json!({"message": "hi"});
         assert!(context_refs_with_material(&plain, dir.path()).is_empty());
-    }
-
-    /// ADR-099 §5: the router's failure mode is latency, never message loss.
-    /// A turn the router declined or could not decide is finished by the
-    /// deterministic route on the drain task; a turn it `Handled` is left alone
-    /// — delivering it again would run the user's message twice.
-    #[tokio::test]
-    async fn a_degraded_router_turn_is_still_delivered() {
-        use crate::middleware::domain::agent::chat_router::runner::Outcome;
-
-        let dir = tempfile::TempDir::new().expect("temp work dir");
-        let (sm, _) = chat_router_test_pair(dir.path());
-        let sessions = || sm.try_lock().expect("lock free").active_sessions().len();
-
-        finish_chat_turn(
-            &sm,
-            Outcome::Handled,
-            "",
-            chat_envelope("cs-handled", "hello"),
-            dir.path(),
-        )
-        .await
-        .expect("a handled turn is already complete");
-        assert_eq!(
-            sessions(),
-            0,
-            "the drainer must not re-deliver a handled turn"
-        );
-
-        for outcome in [
-            Outcome::PassThrough,
-            Outcome::Fallback {
-                reason: "stub: model unavailable".to_string(),
-            },
-        ] {
-            let chat = match &outcome {
-                Outcome::PassThrough => "cs-passthrough",
-                _ => "cs-fallback",
-            };
-            finish_chat_turn(&sm, outcome, "", chat_envelope(chat, "hello"), dir.path())
-                .await
-                .expect("the deterministic route must deliver a declined turn");
-        }
-        assert_eq!(
-            sessions(),
-            2,
-            "a degraded router turn costs latency, never the message"
-        );
     }
 }
