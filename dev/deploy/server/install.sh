@@ -48,7 +48,15 @@ ask_secret() {
 # ── preflight ────────────────────────────────────────────────────────────────
 [ "$(uname -s)" = Linux ] || die "this installer is Linux-only"
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo ./install.sh"
-command -v systemctl >/dev/null || die "systemd is required"
+# `command -v systemctl` alone is not enough: container images and WSL ship the
+# binary without systemd as PID 1, and the install would only fail halfway —
+# after the binaries are already in /usr/local/bin. `/run/systemd/system` is
+# the runtime marker systemd creates (`sd_booted()` checks the same path).
+command -v systemctl >/dev/null && [ -d /run/systemd/system ] \
+  || die "systemd must be running as PID 1 (no /run/systemd/system)"
+# Every path needs curl: package download, the Gateway /health wait, and the
+# public-IP lookup the relay diagnosis does.
+command -v curl >/dev/null || die "curl is required"
 
 # Services run as the invoking user (never root): the agent Runtimes a Node
 # spawns inherit that identity, and `~/.acowork/*` is where every binary
@@ -86,7 +94,6 @@ PAYLOAD=$WORK/payload
 mkdir -p "$PAYLOAD"
 
 if [ "$SOURCE" = github ]; then
-  command -v curl >/dev/null || die "GitHub 安装需要 curl"
   step "2/7 下载发布包"
   TAG=$(curl -fsSL https://api.github.com/repos/acowork/ACowork/releases/latest \
         | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' || true)
@@ -183,6 +190,12 @@ if [ "$WANT_GATEWAY" -eq 1 ]; then
   step "6/7 配置 gateway"
   detected_ip=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
   ADV=$(ask "其他机器访问本 Gateway 用的地址 (advertise host)" "${detected_ip:-127.0.0.1}")
+  # ADV lands verbatim inside the unit's ExecStart: reject anything that would
+  # split the argument for systemd (whitespace, quotes) or be read as a
+  # specifier (`%`). Hostname / IPv4 / IPv6 characters only.
+  case "$ADV" in
+    ''|*[!A-Za-z0-9.:_-]*) die "advertise host 格式不对（只能是主机名或 IP）: $ADV" ;;
+  esac
 
   # A standalone Node on the same box owns :19900/:19878 — the Gateway must
   # not spawn its own `local` node on top of it (runbook §2).
@@ -339,7 +352,6 @@ SH
     echo "    1) 现在用 acme.sh 签发（DNS-01）"
     echo "    2) 我已有证书，自己放到 $CERT_DIR"
     if [ "$(ask "选择" 1)" = 1 ]; then
-      command -v curl >/dev/null || die "签发证书需要 curl"
       EMAIL=$(ask "acme.sh 账号邮箱")
       [ -n "$EMAIL" ] || die "邮箱必填（证书到期通知）"
       echo "  1) 阿里云 DNS    2) Cloudflare"

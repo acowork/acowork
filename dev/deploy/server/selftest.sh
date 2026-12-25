@@ -74,5 +74,22 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "$td/nk.pem" -out "$td/nc.pem"
 nsan=$(openssl x509 -in "$td/nc.pem" -noout -ext subjectAltName 2>/dev/null)
 check "wildcard-less cert is rejected" '! printf "%s" "$nsan" | grep -qF "DNS:*.relay.example.com"'
 
+# 9. preflight gates. `command -v systemctl` passes on container images and on
+#    WSL without systemd=true, and the install then half-applies (binaries in
+#    /usr/local/bin, no units). curl is needed by every path, so it is checked
+#    once in preflight, not per branch.
+check "preflight requires systemd to be running, not merely installed" \
+  'grep -q "/run/systemd/system" "$INSTALL"'
+check "curl is checked once, in preflight" \
+  '[ "$(grep -c "command -v curl" "$INSTALL")" -eq 1 ]'
+# 10. the advertise host goes verbatim into the unit's ExecStart — a value with
+#     whitespace or a systemd specifier (%) must be refused before it is written.
+check "advertise host is charset-guarded" 'grep -q "advertise host 格式不对" "$INSTALL"'
+adv_bad='my host%i'
+case "$adv_bad" in ''|*[!A-Za-z0-9.:_-]*) adv_rejected=1 ;; *) adv_rejected=0 ;; esac
+case "10.0.0.5" in ''|*[!A-Za-z0-9.:_-]*) adv_ok=0 ;; *) adv_ok=1 ;; esac
+check "advertise host guard rejects 'my host%i' and accepts an IP" \
+  '[ "$adv_rejected" = 1 ] && [ "$adv_ok" = 1 ]'
+
 echo
 if [ "$fails" -eq 0 ]; then echo "selftest: all checks passed"; else echo "selftest: $fails check(s) failed"; exit 1; fi
