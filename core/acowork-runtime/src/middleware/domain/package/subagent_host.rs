@@ -2801,6 +2801,95 @@ mod tests {
         );
     }
 
+    /// ADR-135 §9.8 #17 (D19): a chat turn that answers on its own mints no
+    /// execution session and puts no `execution_round` row on the group log —
+    /// the group's only row is the answer the caller appends. (The read-only
+    /// MCP half of #17 still needs an MCP fixture; this pins the half that
+    /// says an answer is not an execution.)
+    #[tokio::test]
+    async fn a_chat_turn_that_answers_alone_mints_no_execution() {
+        const INSTANCE: &str = "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1e";
+
+        let seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let app = axum::Router::new().route(
+            "/api/intents/chat-append",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(body);
+                    axum::Json(serde_json::json!({ "ok": true }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let pkg = tempdir().unwrap();
+        write_child_pkg(pkg.path(), CHAT_SUBAGENT_NAME);
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            pkg.path(),
+            None,
+            &cfg,
+        );
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("我自己答就行")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: INSTANCE.into(),
+                work_dir: work.path().to_string_lossy().into(),
+                gateway_http_base: Some(gateway_base.clone()),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: INSTANCE.into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+
+        let mut turn = mgr
+            .start_chat_turn(
+                "chat:group:g-answer".into(),
+                "随便聊聊".into(),
+                None,
+                Default::default(),
+            )
+            .await
+            .expect("chat turn starts");
+        let chat_session_id = turn.session_id.clone();
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        match &wait {
+            SubagentTurnResult::Replied { content } => {
+                assert!(content.contains("我自己答就行"), "the chat agent answered: {content}")
+            }
+            other => panic!("the chat turn never answered: {other:?}"),
+        }
+        mgr.finish_dispatch(turn, wait).await.expect("turn ends");
+
+        assert!(
+            !mgr.chat_delegated(&chat_session_id).await,
+            "no intent_send means no delegation"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "an answer mints no execution_round row: {:?}",
+            seen.lock().unwrap()
+        );
+    }
+
     fn write_child_pkg(root: &Path, name: &str) {
         let dir = root.join("subagents").join(name);
         std::fs::create_dir_all(dir.join("prompts")).unwrap();
