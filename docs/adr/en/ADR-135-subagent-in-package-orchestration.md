@@ -341,7 +341,7 @@ flowchart TB
 - **P4b (chat surface adopts the same components)**: the block folding layer retires; old blocks sit behind a switch.
 - **P4c (chat session comes home)**: D22 + D24 + D19's role tool surface + D23's read scopes; `chat_router/` retires.
 - **P5 (retirement and migration)**: `rounds_cache.rs` + `chat_blocks.rs` + doorbell / waiting rows retire (D24's read-back is the precondition); run the D28 migration script (`--dry-run` first).
-- **Switch**: `chat_agent.enabled` (default **true** since 2026-12-25; it used to be false). Off = today's chat-router path, identical behaviour. The rollback surfaces are independent: rendering (P4a/b) and storage (P4c) roll back separately. Flipping required the chat-host turn to carry its attachments and references, which it now does — see "阻塞已解" in the plan.
+- **Switch**: retired (2026-12-25, landed together with the C5 `chat_router/` deletion). The `chat_agent` config block and `AgentConfig::chat_agent_enabled()` are gone: the chat agent is the **only** handler of a chat turn, and there is no router to fall back to. **Rollback = revert the commits** (there is no flag left to turn off). Rendering (P4a/b) and storage (P4c) can still be rolled back separately.
 
 **Falsifiable acceptance (new in this revision, continuing §7's 14 items)**:
 

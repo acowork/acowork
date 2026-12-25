@@ -341,7 +341,7 @@ flowchart TB
 - **P4b（chat 面换用同一组件）**：块折叠层退役，旧块留在开关后。
 - **P4c（chat session 归位）**：D22 + D24 + D19 角色工具面 + D23 读作用域；`chat_router/` 退役。
 - **P5（退役与迁移）**：`rounds_cache.rs` + `chat_blocks.rs` + 门铃 / 等待行退役（D24 的可读回是前提）；跑 D28 迁移脚本（先 `--dry-run`）。
-- **开关**：`chat_agent.enabled`（默认 **true**，2026-12-25 翻转；此前是 false）。关掉 = 走今天的 chat router 路径，行为等于今天。回滚面独立：渲染（P4a/b）与存储（P4c）可分别回退。翻转的前置条件（chat 宿主 turn 的附件与引用入口）已补齐 —— 见计划文档「阻塞已解」。
+- **开关**：已退役（2026-12-25，与 C5 的 `chat_router/` 删除同一次落地）。`chat_agent` 的配置块与 `AgentConfig::chat_agent_enabled()` 一并删除：chat agent 是 chat 轮的**唯一**处理器，没有 router 可退。**回滚方式 = revert 提交**（没有 flag 可关）。渲染（P4a/b）与存储（P4c）仍可各自单独回退。
 
 **验收（本轮新增，接 §7 的 14 条）**：
 

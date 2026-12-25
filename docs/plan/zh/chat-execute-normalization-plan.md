@@ -424,3 +424,36 @@ redlines 通过。
 桌面 `AgentSetupTab`）。约 145 处引用、17 个文件 —— 分片做，每片一次 `cargo test --lib`。
 另外：`chat_turn_prompt_appends_uploads_and_pinned_rounds...` 与 `pinned_chat_refs_reads_the_quadruples...`
 两例测试现在还在 `runner.rs` 的 `mod tests` 里（借它的 fixture 辅助），C5 删目录时一起搬。
+
+
+### C5 完成：`chat_router` 整目录删除 + 开关退役（2026-12-25）
+
+用户定调「**不保留**」回退路径 —— `chat_agent.enabled` 开关与 `chat_router/` 一起删，回滚方式变成
+**revert 提交**（没有 flag 可关）。三笔提交：
+
+| 提交 | 内容 |
+|---|---|
+| `80d857ac4` | `chat_router/` 六个文件（7821 行）删除；`route_intent_inbound` 只剩「level 1 addressed → level 3 bindings → chat agent turn（`spawn_chat_agent_turn`）→ `route_intent_legacy`」；`ChatSessionManager` slot、`route_intent_inbound` / `dispatch_inbound` 的 `chat_sessions` 与 `node_token` 参数、`finish_chat_turn` / `spawn_chat_router_drain` / `PendingTurn` 全部消失；`chat_turn.rs` 补上 `is_chat_turn` / `addressed_session` / `explicit_mention` / `force_new`；`resolve_legacy_route` 的续用条件改成 `force_new ∥ 有 pinned refs` |
+| `8d6a552eb` | 配置面退役：`AgentConfig.chat_router` / `chat_agent`、`ChatRouterConfig`、`ChatAgentConfig`、`AgentConfig::{chat_router_config,chat_agent_enabled}`、五个 `ConfigField::ChatRouter*` 及其 wire 字段、`PUT /agents/{id}/config` 的映射、`internal http` 两处调用点；D18 的默认 chat agent seed 改成**无条件**（没有 router 可退，就没有开关留它） |
+| `4d2e0d6f7` | 桌面：`lib/chatRouterConfig.ts` 删除；Agent Setup 的「Chat Session Router」整页（`AgentSetupTab` 的 section / `WiredField` / `WIRE_FIELD` / 路由下拉、`layoutStore` 的 `chatRouter` tab、`rightPanelGate` 的 primary-only、`AgentPanelsDialog` 图标）、`agentStore` 的四个 profile 字段、`agentSetupConfigSync` 的 `chat_router` 映射、五个 locale 的 8 个键；Chat 用量弹窗去掉百分比与预算编辑器（分母没了），圆环换成普通 `Gauge` 图标，保留「本轮 used」与按模型/按 agent 的累计 |
+
+**验证**：`cargo test -p acowork-runtime --lib` = **2288 passed / 0 failed / 4 ignored**（删掉的约 120 例是
+`chat_router/` 自带测试与开关/配置面测试）；`cargo check --workspace --all-targets` 干净；
+`cargo clippy -p acowork-runtime --all-targets` 只剩既有 4 条 `field_reassign_with_default`（`subagents.rs`）；
+`dev/ci.sh redlines` 通过；桌面 `npx tsc --noEmit` 在我改过的文件上零错（其余 19 个文件是缺
+`@tiptap/*`/`@xterm/*`/`qrcode` 等依赖的环境问题），`npx vitest run` 5349 passed / 1 failed
+（失败的是 `DocEditor.dirty-on-open` 的 rich engine 例，tiptap 缺包，与本改无关）。
+
+**这一片留下的坑，后面要收**：
+
+1. **`chat_token_usage` 的写手没了** —— 唯一的 `record_chat_llm_usage` 生产调用点是 chat router。
+   Chat 用量弹窗现在读的是永远不会新增的行（`history_tokens` 更是永远 `NULL`）。要么把 chat agent
+   自己那一轮的 usage 接进账本（`spawn_chat_agent_turn` 的 `SubagentTurnResult` 有 usage 可拿），
+   要么把弹窗退役 —— 这是产品决定，这一片没做。
+2. `route_intent_inbound` level 3 的 `emit_session_choice` 卡片还在（多候选时写一张选择卡、消息
+   本轮不投递）。它原先靠 router 的 `claim_card_answer` 被「认领」；router 删掉之后没有等待中的
+   turn 需要唤醒 —— 点击按 ADR-106 带着 `target_session` 重投，走 level 1 `route_intent_addressed`。
+   链路是通的，但**这条「多候选 `@` → 选择卡 → 点击」的路由器-era 路径没有过回归测试**，
+   验收 §9.8 里要覆盖。
+3. 卸载了开关之后，`[subagents] enabled` 仍是逐包 opt-in：没开 subagent 的包 `chat_host` 为 `None`，
+   走 legacy 确定性路由（行为回到 ADR-106 的规则路由）。
