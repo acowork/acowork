@@ -311,6 +311,14 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
 **C3 第三片（已落地）**：R2 第 3、4 条的**程序化回执行** —— `chat_turn_row_text(reply, delegated)`（`subagents.rs`）：答复非空用模型自己的话，答复为空且本轮派发过就用 `CHAT_RECEIPT_TEXT`（「已交给执行面，正在做」，不含任何 id）；答不出也没派发就什么都不写。dispatch 层（`spawn_chat_agent_turn`）按它决定写不写行。测试 `d22_receipt_row_answers_a_delegating_turn_and_names_no_id`。
 **仍待做**：chat 宿主的 `TurnSurface` 现在是空的（中途 approval / ask_question 无落点，卡片入口已由 P4b 第三片落到父面 dock（`RoundCardDock` / `ChatAskDock`）；chat 宿主侧的 TurnSurface 仍待做）。
 
+> **2026-12-25 试过并停下：填它不是改一行，是改契约。** `TurnSurface::new(chat_session_id, …)` 一旦带上
+> 群 chat id，`session_task.rs` 的 `begin_round → announce → reference` 就会给这一轮往群日志写一条
+> `execution_round` 引用行（`loop_.rs` 的 `append_chat_row(KIND_EXECUTION_ROUND)` 认的就是它）—— 正是 D3
+> 「chat 面一轮跑完不写任何 chat 行」要挡的，也会立刻打红 #17 那条 `chat-append` 为空的断言。
+> 也就是说要做的不是「给 surface 填上 chat id」，而是把**卡片**与**引用行**这两件粘在同一个
+> `chat_session_id` 上的事拆开（卡片落进 chat session 自己那一轮的 projection，chat 面已经在读它；
+> 引用行对 chat 宿主一律不写）。这是契约修改 + 新断言，需拍板。
+
 **C2 读码备忘（2026-12-24，动手前必读）**
 
 | 事实 | 位置 |
@@ -362,6 +370,14 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
 
 **仍待做（P4b 尾巴，不在本片）**：移动端有一份自己的 `apps/acowork-mobile/src/components/ChatExecutionBlock.tsx`
 （+ `RunAnswerBubble`），与桌面同构，未随本片退役。
+
+> **2026-12-25 量过：这不是「删文件」，是一次移植，动手前要定范围。** 移动端缺三样桌面用来顶替它的东西：
+> (1) 没有子转录视图（桌面 `ChildSessionView`）也没有子会话读 API（`lib/api.ts` 里 `subagent` 一个字都没有）；
+> (2) 没有 dock 卡片面（桌面 `ChatAskDock` / `RoundCardDock` 挂在 `AgentChatView`），而移动端**唯一**能答
+> approval / ask_question 的地方就是 `ChatExecutionBlock` 的底部 sheet（`sendApproval` / `sendAnswer` 只有它在调）
+> —— 直接删掉会让移动端丧失答卡能力；
+> (3) 它同时扛着 live state、hole（读不到的轮次画成洞）、`@` 引用 / 续投。桌面那份 1254 行是删了，因为那些
+> 能力搬去了 dock + ChildSessionView；移动端还没有这两个落点。所以顺序只能是先有落点再退役。
 
 ### 引用即入口（§9.10 R2 第 7 条 / 验收 #29）—— 已落地
 
