@@ -1052,7 +1052,9 @@ mod tests {
         let html = fs::read_to_string(dest.join("index.html")).unwrap();
         assert!(html.contains("data-acowork-bridge"));
         assert!(html.contains("var APP=\"demo\""));
-        assert!(html.contains("http://127.0.0.1:19876/api/apps/demo/fonts/"));
+        // The bridge composes the URL at call time (`"<base>"+"/fonts/"`), so
+        // the base is asserted through the same reader the re-weave path uses.
+        assert_eq!(fonts_base_from_woven(&html).as_deref(), Some(fonts));
         assert!(!html.contains("indexOf(\"/ui/\")"));
         assert!(index_is_bridged(&dest));
     }

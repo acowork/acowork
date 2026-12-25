@@ -380,7 +380,7 @@ mod tests {
     fn sanitize_blob_extension_strips_and_bounds() {
         assert_eq!(sanitize_blob_extension("png"), "png");
         assert_eq!(sanitize_blob_extension("JPEG"), "jpeg");
-        assert_eq!(sanitize_blob_extension("x-portable"), "xportable"); // dashes stripped
+        assert_eq!(sanitize_blob_extension("x-portable"), "xportabl"); // dashes stripped, then the 8-char cap
         assert_eq!(sanitize_blob_extension("toolongext"), "toolonge"); // 8-char cap
         // Empty / non-alphanumeric → "bin" so the writer never has to
         // handle an empty extension in the path join.
