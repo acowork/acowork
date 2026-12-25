@@ -477,6 +477,7 @@ mod tests {
             name: name.to_string(),
             description: description.map(str::to_string),
             input_schema: schema,
+            annotations: None,
         }
     }
 

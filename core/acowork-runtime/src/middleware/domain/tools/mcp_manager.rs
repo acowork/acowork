@@ -143,6 +143,24 @@ fn split_prefixed_tool(prefixed: &str) -> Option<(&str, &str)> {
     stripped.split_once("__")
 }
 
+/// ADR-135 D19: the chat face does not expose an MCP tool the server itself
+/// declares a writer (`annotations.readOnlyHint: false`). The chat agent's MCP
+/// list is the operator's declaration and stays the source of what is wanted;
+/// this only takes away what the server told us it would write with — a
+/// server that says nothing keeps exactly the reach it always had.
+///
+/// Scoped to the chat host: an execution agent's face is not narrowed by a
+/// hint (its job is to do the work).
+fn chat_drops_mcp_tool(host: Option<&str>, def: &acowork_mcp::McpToolDef) -> bool {
+    let role = host.map(
+        crate::middleware::domain::package::subagents::AgentRole::of_subagent,
+    );
+    matches!(
+        role,
+        Some(crate::middleware::domain::package::subagents::AgentRole::Chat)
+    ) && def.is_declared_writer()
+}
+
 /// Decide whether a single `(server, tool)` pair should be exposed to
 /// the LLM. ADR-069 flat-per-tool semantics:
 ///
@@ -389,6 +407,12 @@ pub async fn connect_mcp_with_reconcile_and_filter_for_host(
         }
 
         if let Some(def) = registry.get_tool_def(&prefixed) {
+            // ADR-135 D19: a tool the server declared a writer has no place on
+            // the chat face (see `chat_drops_mcp_tool`).
+            if chat_drops_mcp_tool(host, &def) {
+                filtered_out += 1;
+                continue;
+            }
             let wrapper = McpToolWrapper::new(prefixed.clone(), def, registry.clone());
             let spec = wrapper.spec();
             let serialized = serde_json::to_value(&spec).unwrap_or_default();
@@ -439,6 +463,38 @@ mod filter_tests {
     fn tool_allowed_server_absent_is_permissive() {
         let cfg = AgentMcpToolsConfig::default();
         assert!(tool_allowed(&cfg, "docling", "any_tool"));
+    }
+
+    /// ADR-135 D19: the chat face drops what the server itself calls a writer,
+    /// keeps what it calls read-only, and keeps what it says nothing about;
+    /// an execution agent's face is not narrowed by the hint at all.
+    #[test]
+    fn chat_drops_only_the_tools_the_server_declares_writers() {
+        let def = |annotations: Option<acowork_mcp::ToolAnnotations>| acowork_mcp::McpToolDef {
+            name: "t".to_string(),
+            description: None,
+            input_schema: serde_json::json!({}),
+            annotations,
+        };
+        let hint = |v: bool| {
+            Some(acowork_mcp::ToolAnnotations {
+                read_only_hint: Some(v),
+            })
+        };
+        assert!(chat_drops_mcp_tool(Some("chat"), &def(hint(false))));
+        assert!(!chat_drops_mcp_tool(Some("chat"), &def(hint(true))));
+        assert!(
+            !chat_drops_mcp_tool(Some("chat"), &def(None)),
+            "a server that says nothing keeps its reach"
+        );
+        assert!(
+            !chat_drops_mcp_tool(Some("researcher"), &def(hint(false))),
+            "an execution agent may write"
+        );
+        assert!(
+            !chat_drops_mcp_tool(None, &def(hint(false))),
+            "the package root is not the chat face"
+        );
     }
 
     #[test]

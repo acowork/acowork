@@ -364,7 +364,7 @@ flowchart TB
 ### 9.9 Closed open items
 
 - **Where chat history lives**: settled as D22 — the bot's own, in Runtime conversation storage; only the group / private chat log is shared. (The earlier idea that the chat agent is stateless and chat history lives in the user service is **void**.)
-- **May the chat agent configure read-only MCP**: yes (D19, the editable set); `readOnlyHint` is not passed through → a trusted declaration, hard enforcement stays a debt.
+- **May the chat agent configure read-only MCP**: yes (D19, the editable set); `annotations.readOnlyHint` is now passed through (`McpToolDef.annotations` + `is_declared_writer` in `acowork-mcp`), and the chat host drops a tool the server itself declares a writer at the single MCP assembly funnel (`mcp_manager::chat_drops_mcp_tool`, 2026-12-25). **Still not a proof**: a server that stays silent or says `true` keeps its reach — "read-only MCP" remains the list owner's declaration (the debt stands, see §9.8 #17 note).
 - **Context policy**: no compaction, window sliding only, reusing the existing 90% / 10% thresholds (D24).
 - **`@` an execution session**: retired (D27).
 - **Reading the whole group log**: a group member's basic operation, no switch (D23).

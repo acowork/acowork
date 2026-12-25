@@ -364,7 +364,7 @@ flowchart TB
 ### 9.9 已关闭的未定项
 
 - **chat session 历史归属**：定为 D22 —— 归 bot 自己，Runtime conversation 存储；共享的只有群 / 私聊日志。（前几版讨论中「chat agent 无状态、chat 日志归 user 服务」的设定**作废**。）
-- **chat agent 能否配只读 MCP**：能（D19，可编辑面）；`readOnlyHint` 未透传 → 受信托的声明，强判留作债务。
+- **chat agent 能否配只读 MCP**：能（D19，可编辑面）；`annotations.readOnlyHint` 已透传（`acowork-mcp` 的 `McpToolDef.annotations` + `is_declared_writer`），chat 宿主在 MCP 工具装配的唯一入口丢掉服务器**自称会写**的工具（`mcp_manager::chat_drops_mcp_tool`，2026-12-25）。**仍未强判**：服务器不说或说 `true` 时一律放行 —— 这是声明，不是证明；「只读 MCP」的准入仍是清单的所有者的责任（债仍在，见 §9.8 #17 备注）。
 - **上下文策略**：不压缩、只移窗，复用既有 90% / 10% 阈值（D24）。
 - **@ 执行会话**：退役（D27）。
 - **读全群日志**：群成员的基本操作，不设开关（D23）。

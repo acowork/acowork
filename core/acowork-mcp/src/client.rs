@@ -619,6 +619,7 @@ pub(crate) fn registry_with_mock_tool_result_and_root(
         name: "render".to_string(),
         description: Some("Test image tool".to_string()),
         input_schema: serde_json::json!({}),
+        annotations: None,
     };
     let client = McpClient {
         meta: Arc::new(McpServerMeta {

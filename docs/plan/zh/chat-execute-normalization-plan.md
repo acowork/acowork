@@ -272,10 +272,10 @@ execute 面那套实时信号（`subagentCapsuleStore` 的 `liveStatus`）喂的
 
 | 项 | 状态 |
 |---|---|
-| MCP `annotations.readOnlyHint` 未透传（`acowork-mcp` 全库无此字段） | **债务**：D19 的「只读 MCP」是**受信托的声明**，不是被证明的只读；将来在 `acowork-mcp/src/wrapper.rs` 透传后再由 chat host 过滤 |
+| MCP `annotations.readOnlyHint` | **已透传（2026-12-25）**：`McpToolDef.annotations: Option<ToolAnnotations>` + `is_declared_writer()`（`acowork-mcp/src/protocol.rs`）；chat 宿主在 MCP 装配的唯一入口丢掉服务器自称会写的工具（`mcp_manager::chat_drops_mcp_tool`，`host == Some("chat")` 才生效，execute 面不受影响）。**剩下的债**：服务器不说 / 说 `true` 时一律放行 —— 「只读 MCP」仍是清单所有者的声明，不是证明 |
 | chat agent 的「任务行是通知」规则 | 只写进提示词（D30），**不设运行时机制**；最坏是多派一次活 |
 | 迁移脚本的执行方 | 待定：网关机上跑 / 给凭据（见 §5） |
-| **D17 的 `role` 与既有 manifest `role` 撞名** | **待定（2026-12-24 读码发现）**：`AgentManifest.role` 已是人读岗位名（`core/acowork-core/src/manifest.rs:711`，e.g. "Project Manager"，子 agent 的 `SubagentEntry.role` 就是它，`subagents.rs:59`）。三态角色要么另起字段（推荐 `[subagents] role` 之外的显式键，如 `kind = "chat"`），要么按位置推导（包根 = execute · `subagents/chat/` = chat · 其余 = worker，零新字段）。**实施前需拍板** |
+| **D17 的 `role` 与既有 manifest `role` 撞名** | **已定（你 2026-12-24 拍板）：按位置推导**，零新字段 —— 包根 = execute · `subagents/chat/` = chat · 其余 = worker；`AgentManifest.role` 继续当人读岗位名（`SubagentEntry.role`），三态角色走 `AgentRole::of_subagent(name)`（`subagents.rs`）。已落地，见 §3 C1 |
 | chat 面块退役的 flag 保留时长 | 已取消：块与 chat_router 同一次退役（见 §3 P4b 顺序修正） |
 
 ---
@@ -426,7 +426,7 @@ assistant 指纹）。执行轮快到在 spawn 之前就跑完时（mock，或�
 **（同一批读码确认的已满足项）** D19 的「chat 不继承 execute 的 MCP 列表」：子宿主 `agent_mcp.json`
 的 `active_names` 种子是 `None`，`active_merged()` 因此为空 —— 目录抄给子宿主只为 Setup 面板不空白，
 **连接面为零**。已有的 `ensure_setup_workspace_seeds_tools_and_mirrors_parent_mcp` 覆盖这一点。
-`readOnlyHint` 那份债仍在（§7）。
+`readOnlyHint` 那条债 2026-12-25 已透传并在装配处过滤（§7 已更新），「服务器不说就放行」那半仍是债。
 
 ### 阻塞已解（2026-12-25）
 

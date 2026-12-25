@@ -77,6 +77,37 @@ pub struct McpToolDef {
     pub description: Option<String>,
     #[serde(rename = "inputSchema")]
     pub input_schema: serde_json::Value,
+    /// MCP `annotations` object (spec 2024-11-05 §"Tool Annotations").
+    /// Only `readOnlyHint` is read — ADR-135 D19's chat face drops a tool the
+    /// server itself declares a writer. Absent = the server said nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<ToolAnnotations>,
+}
+
+/// The one annotation the platform acts on.
+///
+/// It is a **hint**, not a proof: a server can lie, or say nothing at all.
+/// ADR-135 D19 keeps the chat face's MCP list as a declaration the operator
+/// owns; this field narrows it where the server is explicit about writing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolAnnotations {
+    #[serde(
+        rename = "readOnlyHint",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub read_only_hint: Option<bool>,
+}
+
+impl McpToolDef {
+    /// The server declared this tool a writer (`readOnlyHint: false`).
+    /// Silence is not a declaration — `None` answers `false` here.
+    pub fn is_declared_writer(&self) -> bool {
+        self.annotations
+            .as_ref()
+            .and_then(|a| a.read_only_hint)
+            == Some(false)
+    }
 }
 
 /// Expected shape of the `tools/list` result payload.
@@ -120,6 +151,27 @@ mod tests {
         let def: McpToolDef = serde_json::from_str(json).unwrap();
         assert_eq!(def.name, "read_file");
         assert!(def.input_schema.is_object());
+    }
+
+    /// ADR-135 D19: only an explicit `readOnlyHint: false` marks a writer —
+    /// silence and an unknown annotation shape both stay trusted, and a tool
+    /// row without `annotations` still deserializes (servers are not required
+    /// to send the block).
+    #[test]
+    fn a_tool_is_a_declared_writer_only_when_the_server_says_so() {
+        let with = |annotations: &str| -> McpToolDef {
+            serde_json::from_str(&format!(
+                r#"{{"name":"t","inputSchema":{{}},"annotations":{annotations}}}"#
+            ))
+            .unwrap()
+        };
+        assert!(with(r#"{"readOnlyHint":false}"#).is_declared_writer());
+        assert!(!with(r#"{"readOnlyHint":true}"#).is_declared_writer());
+        // An annotation we do not read must not break deserialization.
+        assert!(!with(r#"{"destructiveHint":true}"#).is_declared_writer());
+        let silent: McpToolDef =
+            serde_json::from_str(r#"{"name":"t","inputSchema":{}}"#).unwrap();
+        assert!(!silent.is_declared_writer(), "silence is not a declaration");
     }
 
     #[test]

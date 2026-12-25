@@ -18,7 +18,9 @@ pub use install::{
     ensure_runtime, health_check, health_check_with_output, probe_runtime, probe_tools,
     resolves_lazily, run_install, run_install_with_output,
 };
-pub use protocol::{JsonRpcRequest, JsonRpcResponse, MCP_PROTOCOL_VERSION, McpToolDef};
+pub use protocol::{
+    JsonRpcRequest, JsonRpcResponse, MCP_PROTOCOL_VERSION, McpToolDef, ToolAnnotations,
+};
 pub use transport::{
     MCP_WORKSPACE_ROOT_HEADER, McpTransportConn, ServerOutputSink, create_transport,
 };
