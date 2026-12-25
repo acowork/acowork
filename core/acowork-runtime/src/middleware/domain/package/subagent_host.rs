@@ -3916,6 +3916,43 @@ type = "Shell"
 
         assert_eq!(first.session_id, second.session_id, "one session per counterparty");
         assert_ne!(first.session_id, third.session_id, "another counterparty, another session");
+
+        // ADR-135 D30 / §9.8 #28: a task-keyed conversation (`conv:task:…`) is
+        // its own transcript — no chat session's log ever absorbs it, so a task
+        // execution session can never surface in a chat.
+        let mut turn = mgr
+            .start_chat_turn("task:p1:T1".into(), "任务指令".into(), None, Default::default())
+            .await
+            .expect("task-keyed turn");
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        let task = mgr.finish_dispatch(turn, wait).await.expect("task done");
+        assert_ne!(task.session_id, first.session_id, "a task is not a chat session");
+        assert_ne!(task.session_id, third.session_id, "a task is not a 1:1 chat either");
+
+        let conversations = work
+            .path()
+            .join("subagents")
+            .join("chat")
+            .join("workspace")
+            .join("conversations");
+        let mut chat_logs = 0;
+        for entry in std::fs::read_dir(&conversations).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                continue;
+            }
+            if path.file_stem().and_then(|s| s.to_str()) == Some(task.session_id.as_str()) {
+                continue;
+            }
+            chat_logs += 1;
+            let log = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !log.contains("任务指令"),
+                "a task turn leaked into a chat transcript ({}): {log}",
+                path.display()
+            );
+        }
+        assert_eq!(chat_logs, 2, "the two chat sessions and only they are chat transcripts");
     }
 
     /// Regression: child host must share the parent's entire provider plane
