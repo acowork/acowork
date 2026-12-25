@@ -1288,7 +1288,15 @@ impl SessionTask {
                     // Rev. 6 backfill: the binding supplies the chat, the write
                     // endpoint's verified caller supplies who can answer).
                     let mut surface = surface;
-                    if surface.chat_session_id.is_empty()
+                    // ADR-135 D22: the chat host's own turn is NOT this case.
+                    // Its session is bound to the Chat it answers in (that
+                    // binding is how `chat_history_read` finds the group log),
+                    // but the backfill would read the binding as an obligation
+                    // to write a reference row there — and the Chat's row for
+                    // this turn is the answer row it produces, not a reference
+                    // to its own round. `in_chat` is the surface saying so.
+                    if !surface.in_chat
+                        && surface.chat_session_id.is_empty()
                         && let Some(bound) = agent_loop
                             .session
                             .conversation

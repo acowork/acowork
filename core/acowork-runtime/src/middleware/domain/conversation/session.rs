@@ -2000,6 +2000,29 @@ impl ConversationSession {
         self.write_meta();
     }
 
+    /// ADR-135 D23: record the Chat log this session answers in **without**
+    /// the group-read grant [`Self::set_chat_binding`] stamps.
+    ///
+    /// Two sessions name a Chat for two different reasons. An execution
+    /// session is work done *for* the Chat — its rounds are referenced there,
+    /// so `Members` visibility is what lets the people in that Chat read it.
+    /// The chat host's own session is the bot's **memory**: the binding is
+    /// the context `chat_history_read` reads the group log through, and a
+    /// group member gains no read on the memory itself (D22/D23, §9.8 #29).
+    pub fn bind_chat_context(&self, chat_session_id: &str) {
+        {
+            let mut slot = self
+                .chat_session_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if slot.as_deref() == Some(chat_session_id) {
+                return;
+            }
+            *slot = Some(chat_session_id.to_string());
+        }
+        self.write_meta();
+    }
+
     /// THE single entry point for ALL config changes (ADR-047).
     ///
     /// Synchronous: memory + meta.json + MQTT notification.

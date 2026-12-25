@@ -240,6 +240,14 @@ impl AgentLoop {
     /// into "a human", never the reverse — a session with neither stays
     /// `Some(false)`, and an unknown transport keeps failing open.
     pub(crate) fn interactive_human(&self) -> Option<bool> {
+        // ADR-135 D25 N3: a turn running inside its own Chat has no card
+        // surface at all (`TurnSurface::in_chat`) — whoever is on the roster,
+        // there is nowhere to draw the question, so nothing may park on it.
+        // Read before the roster: `has_intervener` says a human can *reach*
+        // the session, not that this turn can *show* them a card.
+        if self.turn_surface.in_chat {
+            return Some(false);
+        }
         if self.has_intervener() {
             return Some(true);
         }
@@ -631,5 +639,26 @@ mod tests {
         let (loop_, _dir) = loop_with_roster(&[]);
         assert_eq!(loop_.interactive_human(), None);
         assert!(hidden_tools_for_turn(false, loop_.interactive_human()).is_empty());
+    }
+
+    /// ADR-135 D22 / D25 N3: the chat host's own turn has no card surface —
+    /// the chat face draws cards off a referenced round projection and the Chat
+    /// holds no reference row to this round. A roster does not change that: a
+    /// human can *reach* the session, but the turn still has nowhere to draw a
+    /// question, so `ask_user_question` is hidden and a hallucinated call is
+    /// refused rather than parking the chat for the approval timeout.
+    #[test]
+    fn a_chat_host_turn_asks_no_card_even_with_an_intervener_roster() {
+        let (mut loop_, _dir) = loop_with_roster(&["human-1"]);
+        loop_.turn_surface =
+            crate::middleware::domain::agent::intent_turn::TurnSurface::chat_host_turn("m-1");
+        assert_eq!(loop_.interactive_human(), Some(false));
+        assert!(
+            hidden_tools_for_turn(false, loop_.interactive_human()).contains(&"ask_user_question"),
+            "a chat turn answers in words; it cannot park on a card nobody sees"
+        );
+        // The other half of the same contract: no reference row either.
+        assert_eq!(loop_.turn_surface.echo_chat(), None);
+        assert_eq!(loop_.turn_surface.card_target(), None);
     }
 }

@@ -70,6 +70,24 @@ pub struct TurnSurface {
     /// `Some(false)` = agent-to-agent: a turn must not
     /// block on a human (the §2.2 availability gate, now transport-agnostic).
     pub has_human: Option<bool>,
+    /// ADR-135 D22: this turn runs **inside** its Chat — the chat host
+    /// answering a human's message, whose own words become the Chat's next
+    /// row. Built by [`Self::chat_host_turn`], never by a transport.
+    ///
+    /// Two obligations invert, and both come from the same fact — that the
+    /// row the Chat holds for this turn is the answer row the dispatch layer
+    /// writes, not a reference to something else:
+    ///
+    /// - it owes its Chat **no** `execution_round` reference row. Its chat
+    ///   binding is *context* (D23: `chat_history_read` reads the group log
+    ///   through it) and not an obligation to write there, so the binding
+    ///   backfill in `SessionTask` skips a surface that says so;
+    /// - it raises **no** interactive card. A card is read out of a round
+    ///   projection that some parent surface holds a reference row to, and
+    ///   nothing references this round — the chat face has no card surface
+    ///   at all, so a card raised here would park the turn on a question
+    ///   nobody can see (`interactive_human()` reads `Some(false)`).
+    pub in_chat: bool,
 }
 
 impl TurnSurface {
@@ -112,6 +130,20 @@ impl TurnSurface {
             },
             answerable_by: (!from.is_empty()).then(|| from.to_string()),
             has_human,
+            in_chat: false,
+        }
+    }
+
+    /// ADR-135 D22 / D25 N3: the chat host's own turn (see [`Self::in_chat`]).
+    ///
+    /// Deliberately built here rather than at the transport: "the chat host
+    /// owes its Chat nothing but its answer" is one fact, and a caller that
+    /// spelled it out field by field could leave one of the two obligations
+    /// behind (that is exactly what the empty-surface placeholder did).
+    pub fn chat_host_turn(inbound_message_id: &str) -> Self {
+        Self {
+            in_chat: true,
+            ..Self::new(String::new(), inbound_message_id, "", None)
         }
     }
 
@@ -126,7 +158,7 @@ impl TurnSurface {
     /// itself is unchanged: a chat this turn is accountable to, and a
     /// participant who can answer it.
     pub fn card_target(&self) -> Option<(&str, &str, &str)> {
-        if self.chat_session_id.is_empty() {
+        if self.in_chat || self.chat_session_id.is_empty() {
             return None;
         }
         self.answerable_by
@@ -135,8 +167,13 @@ impl TurnSurface {
     }
 
     /// The Chat this turn's reference row belongs to, if any.
+    ///
+    /// `None` for a turn running inside its own Chat ([`Self::in_chat`]): the
+    /// Chat's row for it is its answer, and a reference row there would be a
+    /// second, empty row about a turn the log already carries in words.
     pub fn echo_chat(&self) -> Option<&str> {
-        (!self.chat_session_id.is_empty()).then_some(self.chat_session_id.as_str())
+        (!self.in_chat && !self.chat_session_id.is_empty())
+            .then_some(self.chat_session_id.as_str())
     }
 }
 

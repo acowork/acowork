@@ -406,6 +406,11 @@ enum TurnBody {
     Chat {
         content: String,
         attached_items: Option<Vec<acowork_core::protocol::AttachedItem>>,
+        /// ADR-135 D23: the Chat log this conversation answers in. The chat
+        /// host's session is BOUND to it — that binding is the context
+        /// `chat_history_read` reads the group through, and it is deliberately
+        /// not an obligation to write there (`TurnSurface::in_chat`).
+        chat_log: String,
     },
 }
 
@@ -905,6 +910,7 @@ impl SubagentHostManager {
                 TurnBody::Chat {
                     content,
                     attached_items,
+                    chat_log: coords.chat_session_id.clone(),
                 },
                 Some(conversation_id),
                 None,
@@ -962,6 +968,17 @@ impl SubagentHostManager {
             &message_id,
         );
 
+        // ADR-135 D23: the chat host session answers in a Chat log, and
+        // `chat_history_read` reads the group history through that binding.
+        // It is recorded as CONTEXT, not as the group-read grant an execution
+        // session's binding carries — the chat session is the bot's own
+        // memory, and nobody in the group gains read on it (§9.8 #29).
+        let chat_log = match &body {
+            TurnBody::Chat { chat_log, .. } => chat_log.trim().to_string(),
+            TurnBody::Intent { .. } => String::new(),
+        };
+        let chat_log = (!chat_log.is_empty()).then_some(chat_log);
+
         let (session_id, status_rx, child_cancel, baseline_assistant_fp, terminal_rx) = {
             let mut sm = sessions.lock().await;
             let (sid, opened_new) = sm
@@ -974,6 +991,12 @@ impl SubagentHostManager {
                 )
                 .await
                 .map_err(|e| format!("failed to open subagent session: {e}"))?;
+            if let Some(chat) = chat_log.as_deref()
+                && let Some(handle) = sm.get_session(&sid)
+                && let Some(conv) = &handle.conversation
+            {
+                conv.bind_chat_context(chat);
+            }
             // Reused child sessions keep their own config (ADR-099) — but a
             // session created before provider-plane share had an empty model
             // / wrong account and would keep failing. Stamp when missing.
@@ -1018,14 +1041,14 @@ impl SubagentHostManager {
                         display: None,
                     }
                 }
-                // ponytail: an empty surface means the chat-host turn writes no
-                // row of its own and raises no card — the answer row is written
-                // explicitly by the dispatch layer. Cards raised mid-turn have
-                // nowhere to land until D25 N3 mounts them on the delegation
-                // view (P4b).
+                // ADR-135 D22: the chat host's own turn. `chat_host_turn` is
+                // the whole contract — no reference row (the answer row the
+                // dispatch layer writes is the Chat's row for it) and no
+                // interactive card (the chat face has no card surface).
                 TurnBody::Chat {
                     content,
                     attached_items,
+                    ..
                 } => SessionMessage::ChatMessage {
                     content,
                     message_id: message_id.clone(),
@@ -1033,7 +1056,7 @@ impl SubagentHostManager {
                     active_skill: None,
                     attached_items,
                     content_parts: None,
-                    surface: TurnSurface::new(String::new(), &message_id, "", None),
+                    surface: TurnSurface::chat_host_turn(&message_id),
                     speaker: None,
                 },
             };
@@ -1240,7 +1263,7 @@ impl SubagentHostManager {
                     active_skill: None,
                     attached_items: None,
                     content_parts: None,
-                    surface: TurnSurface::new(String::new(), &message_id, "", None),
+                    surface: TurnSurface::chat_host_turn(&message_id),
                     speaker: None,
                 },
                 RoutedIntent::NextTurn,
@@ -2891,6 +2914,111 @@ mod tests {
         assert!(
             seen.lock().unwrap().is_empty(),
             "an answer mints no execution_round row: {:?}",
+            seen.lock().unwrap()
+        );
+    }
+
+    /// ADR-135 D22 / D23: the chat host's session is bound to the Chat log it
+    /// answers in — that binding is what `chat_history_read` reads the group
+    /// history through — and the turn still writes NO reference row there,
+    /// even though the binding is present. The two facts used to hang off one
+    /// field (`TurnSurface::chat_session_id`), so filling the surface to get
+    /// the first also got the second; `TurnSurface::in_chat` is the split.
+    ///
+    /// The visibility assertion is the other half: the chat session is the
+    /// bot's own memory, so the binding must NOT stamp the `Members` grant an
+    /// execution session's binding stamps (D22 / §9.8 #29).
+    #[tokio::test]
+    async fn d23_a_chat_turn_is_bound_to_its_chat_log_and_still_writes_no_row() {
+        const INSTANCE: &str = "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1f";
+        const GROUP: &str = "chat-log-7";
+
+        let seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let app = axum::Router::new().route(
+            "/api/intents/chat-append",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(body);
+                    axum::Json(serde_json::json!({ "ok": true }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let pkg = tempdir().unwrap();
+        write_child_pkg(pkg.path(), CHAT_SUBAGENT_NAME);
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            pkg.path(),
+            None,
+            &cfg,
+        );
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("群里是这样说的")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: INSTANCE.into(),
+                work_dir: work.path().to_string_lossy().into(),
+                gateway_http_base: Some(gateway_base.clone()),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: INSTANCE.into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+
+        let coords = crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords {
+            chat_session_id: GROUP.into(),
+            to: "human-1".into(),
+            chat_row_id: "row-1".into(),
+            execute_session_id: String::new(),
+        };
+        let mut turn = mgr
+            .start_chat_turn("chat:group:g-bound".into(), "大家怎么看".into(), None, coords)
+            .await
+            .expect("chat turn starts");
+        let chat_session_id = turn.session_id.clone();
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        mgr.finish_dispatch(turn, wait).await.expect("turn ends");
+
+        let (bound, visibility) = {
+            let host = mgr.hosts.get(CHAT_SUBAGENT_NAME).expect("chat host is live");
+            let sm = host.sessions.lock().await;
+            let conv = sm
+                .get_session(&chat_session_id)
+                .and_then(|h| h.conversation.clone())
+                .expect("the chat session has a conversation");
+            (conv.chat_session_id(), conv.visibility())
+        };
+        assert_eq!(
+            bound.as_deref(),
+            Some(GROUP),
+            "the chat session answers in this Chat log — chat_history_read reads the group through it"
+        );
+        assert_ne!(
+            visibility,
+            Some(acowork_core::session_meta::SessionVisibility::Members),
+            "the chat session is the bot's memory: the group gains no read on it"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "being bound to the Chat log does not make the turn owe it a reference row: {:?}",
             seen.lock().unwrap()
         );
     }

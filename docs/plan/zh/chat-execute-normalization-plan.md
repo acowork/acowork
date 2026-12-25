@@ -302,22 +302,34 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
 在此之前的候选小步：chat 工具面预算（`≤ 2` 迭代）、只读 MCP 白名单、`chat_history_read` 的 `source=self` 作用域。
 
 **关键发现（2026-12-24 读码）**：写回通路其实已经有了 —— `POST /api/intents/chat-append`（`kind = agent_message`，幂等键 `meta.message_id`，`meta.in_reply_to` 关闭等待），runtime 侧已有封装 `intent_turn::append_chat_row`（[intent_turn.rs:850](../../../core/acowork-runtime/src/middleware/domain/agent/intent_turn.rs)），Gateway 侧 `chat_append`（[chat.rs:200](../../../core/acowork-gateway/src/adapter/http/intent/chat.rs)）只要求写者是会话参与者 + `meta.message_id` 非空。**不需要新接口。**
-需要新代码的只有「这行由谁在什么时候写」：chat 宿主的 turn 现在只有一个空的 `TurnSurface`（不写自己的群行、不发卡片），所以答复行由 dispatch 层显式写。
+需要新代码的只有「这行由谁在什么时候写」：chat 宿主的 turn 当时只有一个空的 `TurnSurface`（不写自己的群行、不发卡片；2026-12-26 已补，见下 C3 第四片），所以答复行由 dispatch 层显式写。
 
 **C3 第一片（2026-12-24 已落地）**：`SubagentHostManager::start_chat_turn(conversation_id, content)` —— `start_dispatch` 的尾段抽成私有 `begin_child_turn(name, TurnBody::{Intent,Chat}, conversation_id, parent_session_id)`，dispatch 与人的 chat turn 共用同一段路由/投递/等待；Chat body 走 `SessionMessage::ChatMessage` + `route_intent_session`（键 = `conv:chat:{private|group}:{peer}`，D22 find-or-create）。测试 `d22_chat_turn_keeps_one_session_per_counterparty`。
 
 **C3 第二片（2026-12-24 已落地）**：`AgentBootContext.subagent_host` 本来就带宿主管理器（[context.rs:328](../../../core/acowork-runtime/src/startup/context.rs)），所以只多了一个参数：`chat_host: Option<&SharedSubagentHostSlot>` 穿过 `InboundDispatchService::dispatch` / `dispatch_inbound` / `route_intent_inbound`（`gateway_loop` 在 `phase_d_run` 里建 `chat_host`，`LoopDeps` 多一个字段；`route_intent_inbound` 的 6 处测试调用传 `None`）。`route_intent_inbound` 的 chat-turn 分支：`is_chat_turn && chat_agent_enabled` → `spawn_chat_agent_turn`（spawn 出去，键 `chat:{private|group}:{peer}`）→ `wait_for_subagent_turn` → `SubagentHostManager::append_chat_answer`（内部走 `append_chat_row`，`kind = agent_message`，`meta = {message_id, in_reply_to: chat_row_id}`）。`chat_turn_text` 改成 `pub(crate)` 以便复用。**开关关闭时这条分支整条不进**（`None` / 无 chat 宿主 / flag 关）。
 
 **C3 第三片（已落地）**：R2 第 3、4 条的**程序化回执行** —— `chat_turn_row_text(reply, delegated)`（`subagents.rs`）：答复非空用模型自己的话，答复为空且本轮派发过就用 `CHAT_RECEIPT_TEXT`（「已交给执行面，正在做」，不含任何 id）；答不出也没派发就什么都不写。dispatch 层（`spawn_chat_agent_turn`）按它决定写不写行。测试 `d22_receipt_row_answers_a_delegating_turn_and_names_no_id`。
-**仍待做**：chat 宿主的 `TurnSurface` 现在是空的（中途 approval / ask_question 无落点，卡片入口已由 P4b 第三片落到父面 dock（`RoundCardDock` / `ChatAskDock`）；chat 宿主侧的 TurnSurface 仍待做）。
+**C3 第四片（2026-12-26 已落地）：chat 宿主自己的 `TurnSurface`。** 2026-12-25 那次停手是对的
+—— 填 surface 不是改一行而是改契约：`chat_session_id` 一个字段同时扛着三件不相干的事（会话的 Chat
+**上下文绑定**、`execution_round` **引用行**义务、**卡片落点**）。落地的拆法是把「这一轮就跑在
+Chat 之内」单列成 `TurnSurface::in_chat`（[intent_turn.rs:90](../../../core/acowork-runtime/src/middleware/domain/agent/intent_turn.rs)，
+构造入口 `TurnSurface::chat_host_turn(message_id)`，chat 宿主两处 `TurnSurface::new(...)` 都换成它）：
 
-> **2026-12-25 试过并停下：填它不是改一行，是改契约。** `TurnSurface::new(chat_session_id, …)` 一旦带上
-> 群 chat id，`session_task.rs` 的 `begin_round → announce → reference` 就会给这一轮往群日志写一条
-> `execution_round` 引用行（`loop_.rs` 的 `append_chat_row(KIND_EXECUTION_ROUND)` 认的就是它）—— 正是 D3
-> 「chat 面一轮跑完不写任何 chat 行」要挡的，也会立刻打红 #17 那条 `chat-append` 为空的断言。
-> 也就是说要做的不是「给 surface 填上 chat id」，而是把**卡片**与**引用行**这两件粘在同一个
-> `chat_session_id` 上的事拆开（卡片落进 chat session 自己那一轮的 projection，chat 面已经在读它；
-> 引用行对 chat 宿主一律不写）。这是契约修改 + 新断言，需拍板。
+- **不写引用行**：`echo_chat()` 对 `in_chat` 恒 `None`（唯一的消费者是 `publish_round_reference`），
+  所以 D3「chat 面一轮跑完不写任何 chat 行」与 #17 的 `chat-append` 空断言都仍然成立。
+- **没有卡片面**：`card_target()` 对 `in_chat` 恒 `None`，`loop_interaction::interactive_human()` 对
+  `in_chat` 直接返回 `Some(false)` —— roster 说人**能到**这个会话，不等于这一轮能**画**卡片（chat 面
+  的卡片 dock 认的是群日志里的 `execution_round` 行，chat 宿主轮没有那一行）。于是
+  `hidden_tools_for_turn` 在 chat 轮隐藏 `ask_user_question`、`loop_tools` 同条件拒绝近似调用，
+  落地前 chat 轮一问就会卡在 5 分钟 approval 超时上、没人看得见。要向人交代的事就是 chat 面那一行。
+- **上下文绑定照样有**：`TurnBody::Chat` 新增 `chat_log`，`begin_child_turn` 在 `route_intent_session`
+  之后调 `ConversationSession::bind_chat_context(chat)` —— 只设 `chat_session_id` 槽、**不改
+  visibility**（`set_chat_binding` 那个 Members 授权是给 execute 会话的，chat 会话是 bot 私有记忆，
+  §9.8 #29）。`session_task.rs` 的 ChatMessage 绑定回填对 `in_chat` 跳过：这条轮的上下文已经由
+  `TurnBody::Chat` 带到，不再靠 surface 上的 chat id 反推。
+
+新测试：`a_chat_host_turn_asks_no_card_even_with_an_intervener_roster`（`loop_interaction.rs`）、
+`d23_a_chat_turn_is_bound_to_its_chat_log_and_still_writes_no_row`（`subagent_host.rs`）。
 
 **C2 读码备忘（2026-12-24，动手前必读）**
 
@@ -557,8 +569,9 @@ redlines 通过。
 | 27 | `GET /api/chat-blocks` 与 `rounds_cache.rs` 在 P5 后不存在，chat 面无回归 | **部分** | 前半已做：`chat_blocks.rs` + `rounds_cache.rs` + user 的 `/internal/chat-sessions/{id}/rounds` 已删，桌面与移动端的 `fetchChatBlocks` 改走 `/api/agents/{id}/sessions/{sid}/rounds?ids=`（`3bfcbb667` + 后续删除提交）。后半「无回归」在单测层：桌面 `chatBlocks.test`/`chatBlockStore.test`/`chat+lib+stores` 344 文件全绿、gateway 1101 例、user 242 例通过；**移动端套件现在跑得起来**（本机原本没有 `apps/acowork-mobile/node_modules`，用 `mklink /J node_modules ..\acowork-desktop\node_modules` 接一份即可，已被 gitignore）：**68 文件 / 642 例通过**，4 个文件挂在缺 `jsqr` 上（transform 阶段就失败，与本次改动无关）。顺手补掉最后一处过期断言 `chatBlockStore.test.ts:82`（`mock.calls[2]![1]` → `[0]`，`41ee01e2e`）。**实机渲染仍未验** |
 | 28 | 任务派发链路零变化 | 通过 | 前半：`TurnOrigin::PmTask.policy().router_eligible == false`（`intent.rs` 有断言）+ 任务线整条没被改动。后半（「任务执行 session 不出现在任何 chat session 的 transcript 里」）钉在 `d22_chat_turn_keeps_one_session_per_counterparty`（`subagent_host.rs`）：拿 `task:p1:T1` 走同一个 chat 宿主跑一轮 → 会话与两条 chat 会话都不同，且 chat 工作区 `conversations/*.jsonl` 里除它自己那份之外再没有一行含任务文本（= 任务会话是独立 transcript，chat 日志吸收不了它）。**口径**：这里的「chat session 的 transcript」= chat 自己那份会话日志（P4b 后 chat 面读的就是它）；D30 明说保留的「群日志任务通知行 + `execution_round` 行」不在本条的排除范围（那是行，不是 transcript 内容）。真实链路上任务会话落在 execute agent 的 `{work_dir}/conversations/`，与 chat 的 `subagents/chat/workspace/conversations/` 本来就不同目录；这一例防的是「键被合并 / 会话被复用」 |
 | 29 | 引用即入口两跳只读；普通群成员看不到入口 | 通过 | runtime `r2_a_group_row_cites_the_newest_row_of_the_chat_session` + user `a_group_rows_chat_citation_is_a_declared_key` + 桌面出处 chip → `ChildSessionView(citeSeq)`（两跳都只读）。**「只对 bot 所有者可见」已收口**（`19709f683` + `c800cbb51`）：Gateway 的权限分类器把 `subagents/chat/sessions/{sid}/messages` 判成 `manage`（= owner ∨ admin，`ownership::can_manage`），其他子转录（execute 会话、委派气泡第二跳）仍是 `view`，分类器加了断言（`subagents/chat/…` → Manage、`subagents/researcher/…` → View）；桌面按 `/api/agents` 的 `can_manage` 收出口 chip（`GroupChatPanel`：`agentsMap[row.from]?.meta.can_manage !== false`，`undefined` = 本地单机仍显示），新用例 `GroupChatPanel.chatCitation.test.tsx`（能管理 → 有 chip；普通群成员 → 没有）。**走过的弯路**：先怀疑是 runtime 的 `is_readable_by` 放行（chat session 以 bot instance id 为 initiator、`visibility` 留空），读码后发现 `initiator.is_some()` 会让新会话**默认 Private**（`session_manager.rs:1398`），真正的口子是这个子转录读端点**完全不做 scope 检查**（`adapter/http/server.rs:4577` 直接读盘），挡它的只有 Gateway 的 ACL —— 所以修在 ACL，不在 runtime |
+| 30 | chat 宿主轮有自己的 `TurnSurface`：不写引用行、不打卡片、会话绑住 Chat log | 通过 | runtime `a_chat_host_turn_asks_no_card_even_with_an_intervener_roster`（`loop_interaction.rs`：`interactive_human() == Some(false)`、`ask_user_question` 被隐藏、`echo_chat()`/`card_target()` 均 `None`）+ `d23_a_chat_turn_is_bound_to_its_chat_log_and_still_writes_no_row`（`subagent_host.rs`：会话 `chat_session_id == 群 chat id`、visibility 不是 `Members`、`chat-append` 仍空） |
 
-**结论**：15/16/17/18/19/20/21/22/23/24/25/28/29 通过；27 部分（实机渲染未验）；26 未做（阻塞在数据）。
+**结论**：15/16/17/18/19/20/21/22/23/24/25/28/29/30 通过；27 部分（实机渲染未验）；26 未做（阻塞在数据）。
 （2026-12-25 补：#22/#23 原先「部分/未覆盖」，补了两例断言后转通过；#19 补了 user 侧的群日志读作用域一例后转通过；#17 的 MCP 夹具补齐后转通过；#16 后半补齐后转通过；#28 的 transcript 断言补上后转通过；#29 的「只对 bot 所有者可见」在 Gateway ACL + 桌面 chip 两处收口后转通过。）
 
 **顺带修掉的一处**：跑基线时 `test_http_server_token_stats_endpoint` 约 50% 失败（`500`）。根因不是
