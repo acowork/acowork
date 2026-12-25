@@ -175,6 +175,13 @@ pub trait DocumentService: Send + Sync {
     /// List documents under a directory (active / non-deleted only).
     async fn list(&self, dir_id: &str) -> Result<Vec<DocMeta>>;
 
+    /// Is `name` (a document stem) already taken in `dir_id`? The one
+    /// uniqueness rule `create` / `create_file` enforce on write, exposed so a
+    /// caller that has the name but not the body yet (the upload endpoint can
+    /// reject a duplicate before reading 64 MiB) asks the same question the
+    /// write path answers.
+    async fn name_taken(&self, dir_id: &str, name: &str) -> Result<bool>;
+
     /// Create a new document under `parent_dir_id`. Generates the
     /// `doc_id` server-side; the title must be a legal filename (see
     /// `path::validate_doc_name`).

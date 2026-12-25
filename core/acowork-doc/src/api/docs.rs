@@ -372,6 +372,19 @@ pub async fn import_doc(
                 ApiError::from(DocError::BadRequest("file part has no filename".into()))
             })?
             .to_string();
+        // Uniqueness is decided by the filename alone, so it must be decided
+        // BEFORE the body is read. Reading `bytes()` first meant a duplicate
+        // 64 MiB upload was answered only after every byte had crossed the
+        // wire (tens of seconds over the relay) — the same 409, much later.
+        let (stem, _) = parse_import_file_name(&file_name).map_err(ApiError::from)?;
+        if state
+            .docs
+            .name_taken(&q.dir_id, &stem)
+            .await
+            .map_err(ApiError::from)?
+        {
+            return Err(ApiError::from(DocError::NameConflict(stem)));
+        }
         let bytes = field.bytes().await.map_err(|e| {
             ApiError::from(DocError::BadRequest(format!("reading upload failed: {e}")))
         })?;

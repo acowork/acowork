@@ -524,6 +524,12 @@ impl DocumentService for LibraryDocumentService {
         Ok(files)
     }
 
+    async fn name_taken(&self, dir_id: &str, name: &str) -> Result<bool> {
+        validate_dir_id(dir_id)?;
+        let idx = self.store.load(dir_id).await?;
+        Ok(idx.files.iter().any(|f| !f.deleted && f.name == name))
+    }
+
     async fn edit(&self, doc_id: &str, input: EditDocumentInput) -> Result<EditOutcome> {
         let _guard = self.locks.acquire(doc_id).await;
         let (parent_dir_id, file_path, mut entry, mut idx) = self.locate(doc_id).await?;
