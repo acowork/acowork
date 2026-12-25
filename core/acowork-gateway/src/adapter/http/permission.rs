@@ -380,6 +380,16 @@ pub fn classify(method: &Method, rest: &str) -> (Op, Tier) {
     if matches!(method, &Method::GET | &Method::HEAD) && matches!(head, "status" | "health") {
         return (Op::View, Tier::Agent);
     }
+    // ADR-135 §9.8 #29 (R2 #7, citation is the entry point): reading a bot's
+    // OWN chat session transcript — D22 puts that transcript with the bot, not
+    // with the chat it spoke in, and the citation chip on a group row is the
+    // one way in. Owner ∨ admin only (the manage tier), so an ordinary group
+    // member cannot open the bot's private conversation through a row someone
+    // else's answer produced. Every other child transcript (an execution
+    // session's, the delegation bubble's second hop) keeps the ordinary `view`.
+    if rest.starts_with("subagents/chat/sessions/") && rest.ends_with("/messages") {
+        return (Op::Manage, Tier::Agent);
+    }
     // ADR-135 P3: in-package subagent catalog / capsule pin / child
     // transcript. Reads are `view`; capsule open/close is chat-tier `use`
     // (does not rewrite the agent — only pins D13 reclaim). No other
@@ -891,6 +901,17 @@ mod tests {
             assert_eq!(classify(&method, rest), agent(Op::Use), "{method} {rest}");
         }
         assert_eq!(classify(&Method::DELETE, "sessions/s1"), agent(Op::Manage));
+        // ADR-135 §9.8 #29: the bot's own chat transcript is the citation
+        // entry — owner ∨ admin, while every other child transcript (the
+        // delegation bubble's execute session) stays an ordinary `view`.
+        assert_eq!(
+            classify(&Method::GET, "subagents/chat/sessions/s1/messages"),
+            agent(Op::Manage)
+        );
+        assert_eq!(
+            classify(&Method::GET, "subagents/researcher/sessions/s1/messages"),
+            agent(Op::View)
+        );
         // Agent-wide activity marker fires from the chat-send path, so it
         // is `use` — a guest talking to the agent must be able to stamp it.
         assert_eq!(classify(&Method::POST, "interactions"), agent(Op::Use));

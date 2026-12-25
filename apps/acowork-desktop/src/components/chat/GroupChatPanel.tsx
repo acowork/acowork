@@ -504,10 +504,13 @@ const GroupRowView = memo(function GroupRowView({
           )}
           {/* ADR-135 §9.10 R2 #7: an answer the chat agent wrote names the chat
               transcript row it came from. Clicking it opens that transcript
-              read-only, landed on the row. */}
+              read-only, landed on the row. Owner-only entry (§9.8 #29): the
+              transcript is the bot's own (D22), so an ordinary group member is
+              not offered the way in — `undefined` is local mode, still shown. */}
           {row.meta?.chat_session_id &&
             typeof row.meta.chat_seq === "number" &&
-            onOpenCitation && (
+            onOpenCitation &&
+            agentsMap[row.from]?.meta.can_manage !== false && (
               <button
                 type="button"
                 data-testid="chat-source-chip"
