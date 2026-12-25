@@ -111,7 +111,7 @@ export const useChatBlockStore = create<ChatBlockState>((set, get) => {
     const nextPending = { ...get().pending }
     delete nextPending[chatId]
     set({ pending: nextPending, inFlight: { ...get().inFlight, [chatId]: true } })
-    fetchChatBlocks(chatId, refs)
+    fetchChatBlocks(refs)
       .then((entries) => {
         const held = { ...get().blocks }
         for (const e of entries) held[e.ref] = e

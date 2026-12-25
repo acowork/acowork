@@ -10,9 +10,6 @@ pub mod agents;
 pub mod auth;
 pub mod auth_middleware;
 pub mod bootstrap_api;
-// ADR-106 D5/D9: the Chat surface's execution-block read (cache + Runtime
-// projection orchestration) — the only place that composes the two.
-pub mod chat_blocks;
 // ADR-123 §3: the unified cache-management aggregate + forward surface
 // (`GET /api/cache/report`, `POST /api/cache/cleanup`).
 pub mod cache_api;

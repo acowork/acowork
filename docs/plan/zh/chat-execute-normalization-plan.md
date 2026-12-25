@@ -190,10 +190,24 @@ user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_to
 
 | 项 | 落点 | 行数 |
 |---|---|---|
-| 轮次侧表缓存 | `core/acowork-user/src/rounds_cache.rs` | 543 |
-| 轮次投影读接口 | `core/acowork-gateway/src/adapter/http/chat_blocks.rs` | 1659 |
-| 等待行 / `round_state` 门铃 / claim 窗口 / pending 重读 | ADR-106 各修订落点（Desktop + Gateway + user 服务） | — |
-| D28 迁移脚本 | **临时目录，不入库**；见 §5 | — |
+| 轮次侧表缓存 | `core/acowork-user/src/rounds_cache.rs` | 543 —— **已删** |
+| 轮次投影读接口 | `core/acowork-gateway/src/adapter/http/chat_blocks.rs` | 1659 —— **已删** |
+| 等待行 / `round_state` 门铃 / claim 窗口 / pending 重读 | ADR-106 各修订落点（Desktop + Gateway + user 服务） | — （仍在） |
+| D28 迁移脚本 | **临时目录，不入库**；见 §5 | — （#26，阻塞在网关机数据） |
+
+**已落地的两片（2026-12-25）**：
+1. **`3bfcbb667` 桌面侧换读源**：`lib/chatBlocks.ts` 的 `fetchChatBlocks` 不再打 `GET /api/chat-blocks/{chatId}?refs=`，改成经反向代理直接读
+   Runtime（`/api/agents/{id}/sessions/{sid}/rounds?ids=`，按执行会话聚一次、64 个 id 一片）。`ChatBlockEntry` 形状与所有渲染面不变；
+   契约里没人再读的 `source` 字段删掉；服务端没有缓存了，D10 的「绑定到本 chat」守卫也就没有可投毒的对象（读权限由
+   Agent 访问权决定，ref 来自屏幕上已有的转录）。新增 `src/lib/chatBlocks.test.ts` 4 例钉住映射（ok/pending/not_found/
+   unreachable + 按会话聚合 + 整片失败降级）。
+2. **第二片（同一提交之后）删服务端**：gateway `chat_blocks.rs`（1659 行）+ `chat_client::rounds_read/rounds_write`，
+   user `rounds_cache.rs`（543 行）+ `/internal/chat-sessions/{id}/rounds` 的 GET/PUT + `chat_sessions::rounds_read/rounds_write`
+   （连带 14 个只测这套缓存的用例）。**移动端同构跟改**：`apps/acowork-mobile/src/lib/api.ts` 的 `fetchChatBlocks` 走同一
+   条代理路径（本机缺 `vite`，移动端测试跑不了，只做了 `npm run typecheck`）。
+
+**还没做**：等待行 / `round_state` 门铃 / claim 窗口 / pending 重读的退役（`chatBlockStore` 那套 `noteRoundState` 重读逻辑仍在，只是喂它的
+不再是侧表命中），以及 D28 迁移脚本。**#27 的「无回归」需要实机开一次 chat 面确认**（桌面单测与 clippy 都过了，没有真的看渲染）。
 
 **验收**：ADR-135 §9.8 **#21、#26、#27**。
 **回滚**：P4b/P4c 的 flag **不能**回滚这一阶段（侧表删了）—— 所以 P5 必须排在 P4c 验证通过之后，单独一次发布。
@@ -206,8 +220,8 @@ user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_to
 |---|---|---|
 | `chat_router/`（6 个文件） | 7718 | P4c |
 | `ChatExecutionBlock.tsx` 的块折叠层 | 1254（+ 只有它用的 `RunBlockActionRow`/`RunAnswerBubble`/`runBlockText`） | P4b（**已删**，`4b597223d`） |
-| `rounds_cache.rs` | 543 | P5 |
-| `chat_blocks.rs` | 1659 | P5 |
+| `rounds_cache.rs` | 543 | P5（**已删**）+ user 侧 `/internal/chat-sessions/{id}/rounds` GET/PUT 与 `chat_sessions::rounds_read/rounds_write` |
+| `chat_blocks.rs` | 1659 | P5（**已删**）+ gateway `chat_client::rounds_read/rounds_write` + 路由 merge |
 
 **只删不加**：本计划不新增运行时机制；新增的只有 3 个前端通用件（`DelegationBubble` / `ChildSessionView` / 胶囊条改名）与 1 个 `role` 枚举。
 
@@ -508,11 +522,11 @@ redlines 通过。
 | 24 | chat 面一次派发 = 一个气泡；续投更新同一气泡；execute 面点开同一个 `ChildSessionView` | 通过（渲染侧） | 桌面 `AgentChatView.test.tsx`（一个 run 一个气泡 / 两个 session 两个气泡 / 点气泡打开只读子转录）+ `ChatRunBubble` + `DelegationBubble.test.tsx`。**execute 面那一半只有单测**，没有跨面的端到端 |
 | 25 | 子 agent 气泡没有折叠 / 续投 / 交付物行 | 通过 | `DelegationBubble.test.tsx`（3 例）；D25 反向纪律写在组件文件头 |
 | 26 | 迁移脚本 `--dry-run` + 重跑幂等 | **未做（阻塞）** | 脚本要放临时目录，且数据在网关机 `192.168.3.67` 的 user 服务 chat-sessions 目录（见 §5） |
-| 27 | `GET /api/chat-blocks` 与 `rounds_cache.rs` 在 P5 后不存在，chat 面无回归 | **未做** | 就是 P5 本身：桌面 `chatBlockStore` / `fetchChatBlocks` / `ChatRunBubble` 的状态与答复、`activeRoundCard` 的卡片都还在读投影，删接口前得先决定它们改从哪读 |
+| 27 | `GET /api/chat-blocks` 与 `rounds_cache.rs` 在 P5 后不存在，chat 面无回归 | **部分** | 前半已做：`chat_blocks.rs` + `rounds_cache.rs` + user 的 `/internal/chat-sessions/{id}/rounds` 已删，桌面与移动端的 `fetchChatBlocks` 改走 `/api/agents/{id}/sessions/{sid}/rounds?ids=`（`3bfcbb667` + 后续删除提交）。后半「无回归」只在单测层：桌面 `chatBlocks.test`/`chatBlockStore.test`/`chat+lib+stores` 344 文件全绿、gateway 1101 例、user 242 例通过；**移动端测试在本机跑不了**（根 `node_modules` 未装），只过了 `npm run typecheck`；实机渲染未验 |
 | 28 | 任务派发链路零变化 | **部分** | `TurnOrigin::PmTask.policy().router_eligible == false`（`intent.rs` 有断言）+ 任务线整条没被改动。「任务执行 session 不出现任何 chat transcript 里」没有专门断言 |
 | 29 | 引用即入口两跳只读；普通群成员看不到入口 | **部分** | runtime `r2_a_group_row_cites_the_newest_row_of_the_chat_session` + user `a_group_rows_chat_citation_is_a_declared_key` + 桌面出处 chip → `ChildSessionView(citeSeq)`。「只对 bot 所有者可见」没做（等账号域给 owner 判定），文档已记 |
 
-**结论**：15/18/19/20/21/22/23/24/25 通过；16/17/28/29 部分；26/27 未做（26 阻塞在数据、27 是 P5）。
+**结论**：15/18/19/20/21/22/23/24/25 通过；16/17/27/28/29 部分；26 未做（阻塞在数据）。
 （2026-12-25 补：#22/#23 原先「部分/未覆盖」，补了两例断言后转通过；#19 补了 user 侧的群日志读作用域一例后转通过；#17 从「未覆盖」到「部分」——「答完不产生执行」那半有了断言，MCP 夹具仍缺。）
 
 **顺带修掉的一处**：跑基线时 `test_http_server_token_stats_endpoint` 约 50% 失败（`500`）。根因不是

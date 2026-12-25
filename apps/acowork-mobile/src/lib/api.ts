@@ -1007,30 +1007,100 @@ export async function fetchCardAnswer(
 
 /**
  * The round contents behind the chat's `execution_round` rows
- * (`GET /api/chat-blocks/{chatId}?refs=` — ADR-106 D4/D5/D9).
+ * (`GET /api/agents/{id}/sessions/{sid}/rounds?ids=` — ADR-106 D4, the
+ * `proxy.rs` read path ADR-135 §9.5 returns to). There is no projection cache
+ * behind this any more: the read goes straight through the reverse proxy to the
+ * Runtime that owns the execution session.
  *
- * Refs are the rows' own coordinate triples (`instance|session|round`); the
- * Gateway composes its disposable projection cache with a live read of the
- * hosting Runtime, participation-checked against THIS chat (D10) — which is
- * why the chat id is part of the address and not a filter.
+ * Refs are the rows' own coordinate triples (`instance|session|round`), so a
+ * window is grouped by session and read once per session — chunked at the
+ * Runtime's own batch ceiling rather than rejected.
  *
- * It goes through `req`, not a bare fetch: the block read is an ordinary
- * authenticated GET, and the 401 rotation ladder is the app's only one.
- * An empty ref list is answered client-side — the route makes `refs`
- * mandatory (422 without it), and asking for nothing must not look like an
- * outage in the transcript.
+ * It goes through `req`, not a bare fetch: the read is an ordinary
+ * authenticated GET, and the 401 rotation ladder is the app's only one. An
+ * empty ref list is answered client-side — asking for nothing must not look
+ * like an outage in the transcript.
  */
-export async function fetchChatBlocks(
-  chatSessionId: string,
-  refs: string[],
+const ROUND_BATCH_MAX = 64
+
+/** One round as the Runtime's round read answers it. */
+interface RoundWire {
+  round_id?: string
+  found?: boolean
+  error?: string
+  terminal?: boolean
+}
+
+export async function fetchChatBlocks(refs: string[]): Promise<ChatBlockEntry[]> {
+  if (refs.length === 0) return []
+  const bySession = new Map<string, { instance: string; session: string; rounds: string[] }>()
+  for (const ref of refs) {
+    const [instance, session, round] = ref.split('|')
+    if (!instance || !session || !round) continue
+    const key = `${instance}|${session}`
+    const held = bySession.get(key) ?? { instance, session, rounds: [] }
+    held.rounds.push(round)
+    bySession.set(key, held)
+  }
+  const out: ChatBlockEntry[] = []
+  for (const { instance, session, rounds } of bySession.values()) {
+    for (let i = 0; i < rounds.length; i += ROUND_BATCH_MAX) {
+      out.push(
+        ...(await readSessionRounds(instance, session, rounds.slice(i, i + ROUND_BATCH_MAX))),
+      )
+    }
+  }
+  return out
+}
+
+/** One session's chunk. A failed read is reported per ref as `unreachable` (the
+ *  retry affordance) rather than thrown: one dead session must not blank the
+ *  other blocks in the window. */
+async function readSessionRounds(
+  instance: string,
+  session: string,
+  roundIds: string[],
 ): Promise<ChatBlockEntry[]> {
-  if (!chatSessionId || refs.length === 0) return []
-  const query = refs.map(encodeURIComponent).join(',')
-  const body = await req<{ blocks?: ChatBlockEntry[] }>(
-    'GET',
-    `/api/chat-blocks/${encodeURIComponent(chatSessionId)}?refs=${query}`,
-  )
-  return body?.blocks ?? []
+  const refOf = (round: string) => `${instance}|${session}|${round}`
+  const entry = (
+    round: string,
+    status: ChatBlockEntry['status'],
+    extra?: { detail?: string; projection?: ChatBlockEntry['projection'] },
+  ): ChatBlockEntry => ({
+    ref: refOf(round),
+    agent_instance_id: instance,
+    agent_session_id: session,
+    round_id: round,
+    status,
+    ...extra,
+  })
+  let body: { rounds?: RoundWire[] } | undefined
+  try {
+    body = await req<{ rounds?: RoundWire[] }>(
+      'GET',
+      `/api/agents/${encodeURIComponent(instance)}/sessions/${encodeURIComponent(session)}` +
+        `/rounds?ids=${roundIds.map(encodeURIComponent).join(',')}`,
+    )
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e)
+    return roundIds.map((r) => entry(r, 'unreachable', { detail }))
+  }
+  const answered = new Map<string, RoundWire>()
+  for (const round of body?.rounds ?? []) {
+    if (round.round_id) answered.set(round.round_id, round)
+  }
+  return roundIds.map((round) => {
+    const wire = answered.get(round)
+    if (!wire || wire.found !== true) {
+      return wire?.error
+        ? entry(round, 'unreachable', { detail: wire.error })
+        : entry(round, 'not_found')
+    }
+    // `pending` is the only status a surface may re-read (D9).
+    return entry(round, wire.terminal ? 'ok' : 'pending', {
+      projection: wire as unknown as ChatBlockEntry['projection'],
+    })
+  })
 }
 
 /**

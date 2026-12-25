@@ -22,7 +22,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const api = vi.hoisted(() => ({
   // The seam is `lib/api`, whose `fetchChatBlocks` already unwraps the Gateway
   // envelope: the store is handed the entries, in request order.
-  fetchChatBlocks: vi.fn(async (_chatId: string, refs: string[]) =>
+  fetchChatBlocks: vi.fn(async (refs: string[]) =>
     refs.map((ref) => {
       const [agent_instance_id = '', agent_session_id = '', round_id = ''] = ref.split('|')
       return {
@@ -63,7 +63,7 @@ describe('batching', () => {
     ensure('cs-1', [A])
     ensure('cs-1', [B])
     await vi.waitFor(() => expect(api.fetchChatBlocks).toHaveBeenCalledTimes(1))
-    expect(api.fetchChatBlocks).toHaveBeenCalledWith('cs-1', [A, B])
+    expect(api.fetchChatBlocks).toHaveBeenCalledWith([A, B])
     expect(Object.keys(blocks()).sort()).toEqual([A, B].sort())
   })
 
@@ -75,7 +75,7 @@ describe('batching', () => {
     ensure('cs-1', [A, B])
     await vi.waitFor(() => expect(blocks()[B]).toBeDefined())
     expect(api.fetchChatBlocks).toHaveBeenCalledTimes(2)
-    expect(api.fetchChatBlocks.mock.calls[1]![1]).toEqual([B])
+    expect(api.fetchChatBlocks.mock.calls[1]![0]).toEqual([B])
     // Only an explicit reload re-reads what is held.
     reload('cs-1', [A])
     await vi.waitFor(() => expect(api.fetchChatBlocks).toHaveBeenCalledTimes(3))
