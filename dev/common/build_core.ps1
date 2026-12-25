@@ -130,10 +130,10 @@ if ($NetworkMode -eq "local") {
 
 $targetDir = Join-Path $WorkspaceRoot "target\$Profile"
 # Step count:
-#   -Start : Stop, Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Copy resources, Start (12)
-#   -Stop  : Stop, Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Copy resources      (11)
-#   else   :            Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Copy resources (10)
-$totalSteps = if ($Start) { 12 } elseif ($Stop) { 11 } else { 10 }
+#   -Start : Stop, Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Relay, Copy resources, Start (13)
+#   -Stop  : Stop, Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Relay, Copy resources      (12)
+#   else   :            Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Relay, Copy resources (11)
+$totalSteps = if ($Start) { 13 } elseif ($Stop) { 12 } else { 11 }
 
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host "ACowork Core Build Script" -ForegroundColor Cyan
@@ -716,6 +716,35 @@ try {
     Write-Host "  Memory service build completed." -ForegroundColor Green
 } catch {
     Write-Host "  Memory service build failed: $_" -ForegroundColor Red
+    exit 1
+}
+
+Write-Host ""
+
+# Step: Build Relay (cloud relay, sibling of acowork-gateway.exe)
+#
+# Unlike the services above, the relay is not spawned by the Gateway - it is
+# the BYO self-hosted tier an operator runs on a server (`acowork-relay.service`).
+# It still ships in the server bundle (`acowork-core-<platform>.tar.gz`) so the
+# installer has one artifact to hand out and `self-update` swaps one set of
+# binaries.
+$step++
+Write-Host "[$step/$totalSteps] Building Relay ($Profile mode)..." -ForegroundColor Yellow
+try {
+    $cargoArgs = @("build")
+    if ($Profile -eq "release") { $cargoArgs += "--release" }
+    $cargoArgs += @("-p", "acowork-relay")
+    & cmd /c "cargo $($cargoArgs -join ' ')" 2>&1 | ForEach-Object {
+        if ($_ -match "error" -or $_ -match "Compiling") {
+            Write-Host "  $_" -ForegroundColor Gray
+        }
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build failed with exit code $LASTEXITCODE"
+    }
+    Write-Host "  Relay build completed." -ForegroundColor Green
+} catch {
+    Write-Host "  Relay build failed: $_" -ForegroundColor Red
     exit 1
 }
 

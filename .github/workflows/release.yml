@@ -151,7 +151,7 @@ jobs:
         working-directory: apps/acowork-desktop
         run: npm run core:build:release
 
-      # This script stages the nine sidecar binaries + ORT dll, then invokes
+      # This script stages the nine sidecar binaries + the relay + ORT dll, then invokes
       # `npm run tauri build` (whose beforeBuildCommand rebuilds core and the
       # frontend incrementally).
       # Vite's production build is this job's memory high-water mark. On a 7 GB

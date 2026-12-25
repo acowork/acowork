@@ -149,6 +149,20 @@ if (Test-Path $MemoryBin) {
     Write-Host "      Without it, /api/memory/* returns 503 (memory unavailable)." -ForegroundColor Yellow
 }
 
+# Bundle Relay binary (cloud relay, ADR-088). Not spawned by the Gateway - it
+# is the BYO self-hosted tier on its own server, and the server bundle
+# (`acowork-core-<platform>.tar.gz`, built from this same bin/) is the artifact
+# an operator unpacks there. Shipping it here is what puts it in that bundle.
+$RelayBin = Join-Path $WorkspaceRoot "target\release\acowork-relay.exe"
+if (Test-Path $RelayBin) {
+    Copy-Item -Path $RelayBin -Destination (Join-Path $BinDir "acowork-relay.exe") -Force
+    Write-Host "Bundled Relay binary: $RelayBin" -ForegroundColor Green
+} else {
+    Write-Host "WARN: acowork-relay.exe not found at $RelayBin." -ForegroundColor Yellow
+    Write-Host "      Run .\dev\common\build_core.ps1 (release) first." -ForegroundColor Yellow
+    Write-Host "      Without it, the server bundle ships no relay and the installer cannot install the relay tier." -ForegroundColor Yellow
+}
+
 Push-Location $DesktopDir
 try {
     npm run tauri build

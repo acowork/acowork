@@ -146,6 +146,22 @@ GitHub Release that a maintainer publishes by hand.
 
 ## Deployment
 
+[`deploy/server/install.sh`](deploy/server/install.sh) — the server installer. It
+ships inside `acowork-core-<platform>.tar.gz` under `server/` next to the relay
+unit and the runbooks below, and is the single path from a downloaded bundle to
+running services:
+
+```bash
+sudo ./install.sh     # GitHub release or local package → binaries → systemd units
+```
+
+It picks the services interactively (gateway / node / relay), mints the node's
+enrollment token itself, and — before starting the relay — diagnoses the five
+prerequisites that cannot be automated (DNS records, wildcard, certificate, port
+443, cloud security group + ICP filing), printing which one is missing and
+where in the runbook it is fixed. [`deploy/server/selftest.sh`](deploy/server/selftest.sh)
+asserts the packaging wiring and the relay diagnosis' certificate logic.
+
 [`deploy/relay/`](deploy/relay/) — self-hosting the relay server:
 
 | File | What it does |
