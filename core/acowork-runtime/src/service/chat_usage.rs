@@ -34,7 +34,7 @@ pub trait ChatUsageService: Send + Sync {
     /// `history_tokens` is the router's projected-history occupancy for
     /// this turn (design 29 §4, Block B) — `None` when the turn did not
     /// measure it. It is the ONLY number comparable to the
-    /// `chat_router.history_max_tokens` budget: the provider-reported
+    /// chat history token budget: the provider-reported
     /// prompt count also carries the system prompt and the tool schemas,
     /// so it routinely exceeds that budget and must not be used as the
     /// budget's occupancy.

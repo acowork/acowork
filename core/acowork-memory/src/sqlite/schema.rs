@@ -143,7 +143,7 @@ CREATE INDEX IF NOT EXISTS idx_purge_log_purged_at ON purge_log(purged_at);
 /// terminal mark, both on the session's own row instead of a side file);
 /// 11 = `chat_token_usage.history_tokens` (the router's projected-history
 /// occupancy — the only number comparable to the
-/// `chat_router.history_max_tokens` budget); 12 = `sessions.aware_users`
+/// the chat history token budget budget); 12 = `sessions.aware_users`
 /// (ADR-076 §决策 4 rev. — human accounts with read-only awareness of an
 /// execution session, seeded by the Gateway for agent-to-agent intents);
 /// 13 = `sessions.tool_policy` (per-session narrowing of the agent-level
@@ -309,7 +309,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     // most recent turn. This is NOT the provider-reported prompt count
     // (which also carries the system prompt and the tool schemas, and
     // therefore routinely exceeds the history budget): the budget
-    // (`chat_router.history_max_tokens`) bounds the history window alone,
+    // (the chat history token budget) bounds the history window alone,
     // so only this column can be compared against it truthfully.
     //
     // Nullable with no default: a row written before this migration reads

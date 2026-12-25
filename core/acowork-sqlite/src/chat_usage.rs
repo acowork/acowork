@@ -58,7 +58,7 @@ pub struct ChatUsageRow {
     pub llm_call_count: u64,
     pub tokens: SessionTokens,
     /// Tokens the router's projected history window (Block B) cost on the
-    /// most recent turn — the occupancy of the `chat_router.history_max_tokens`
+    /// most recent turn — the occupancy of the chat history token
     /// budget.
     ///
     /// `None` = not measured (a row written before schema v10, or a turn

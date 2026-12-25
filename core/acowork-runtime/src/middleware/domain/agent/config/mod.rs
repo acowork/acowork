@@ -36,7 +36,7 @@ pub use provider::{
     load_agent_provider_config, save_agent_provider_config, save_agent_provider_config_from_available,
 };
 pub use runtime::{
-    AgentConfig, AgentSessionDefaults, ChatAgentConfig, ChatRouterConfig, load_agent_config, save_agent_config,
+    AgentConfig, AgentSessionDefaults, load_agent_config, save_agent_config,
     seed_agent_config_from_manifest, update_agent_config,
 };
 pub use tools::{
@@ -51,8 +51,6 @@ mod tests {
     use super::*;
     use acowork_core::protocol::{McpServerConfigDef, McpTransportDef};
     use indexmap::IndexMap;
-
-    // ── ChatRouterConfig (ADR-099) ────────────────────────────────────
 
     /// A disabled app is a legitimate platform state: it removes the server
     /// from `catalog` (what is reachable), and must **not** withdraw the
@@ -119,96 +117,6 @@ mod tests {
             required_secrets: vec![],
             origin: None,
         }
-    }
-
-    #[test]
-    fn chat_router_config_defaults_are_the_design_values() {
-        let cfg = ChatRouterConfig::default();
-        assert!(cfg.is_enabled(), "the router is on unless explicitly disabled");
-        assert_eq!(cfg.timeout_ms(), ChatRouterConfig::DEFAULT_TIMEOUT_MS);
-        assert_eq!(
-            cfg.history_max_tokens(),
-            ChatRouterConfig::DEFAULT_HISTORY_MAX_TOKENS
-        );
-        assert_eq!(
-            cfg.history_rows(),
-            None,
-            "no row ceiling unless the config asks for one"
-        );
-        assert_eq!(
-            cfg.max_candidates(),
-            ChatRouterConfig::DEFAULT_MAX_CANDIDATES
-        );
-        assert_eq!(
-            cfg.max_output_tokens(),
-            ChatRouterConfig::DEFAULT_MAX_OUTPUT_TOKENS
-        );
-    }
-
-    #[test]
-    fn chat_router_config_clamps_instead_of_drifting() {
-        // A zero timeout and an empty history budget would make every turn
-        // fall back; a 500-candidate prompt would be unaffordable. All three
-        // clamp.
-        let cfg = ChatRouterConfig {
-            timeout_ms: Some(0),
-            history_max_tokens: Some(1),
-            history_window: Some(0),
-            max_candidates: Some(0),
-            max_output_tokens: Some(0),
-            ..Default::default()
-        };
-        assert_eq!(cfg.timeout_ms(), 1_000);
-        assert_eq!(cfg.history_max_tokens(), 1_000);
-        assert_eq!(cfg.history_rows(), Some(1));
-        assert_eq!(cfg.max_candidates(), 1);
-        // Floor: a brief cannot be written at all below this, so the truncation
-        // bug cannot be reintroduced by a hand-edited config.
-        assert_eq!(cfg.max_output_tokens(), 1_024);
-
-        let cfg = ChatRouterConfig {
-            timeout_ms: Some(u64::MAX),
-            history_max_tokens: Some(usize::MAX),
-            history_window: Some(usize::MAX),
-            max_candidates: Some(usize::MAX),
-            max_output_tokens: Some(u32::MAX),
-            ..Default::default()
-        };
-        assert_eq!(cfg.timeout_ms(), 300_000);
-        assert_eq!(cfg.history_max_tokens(), 64_000);
-        assert_eq!(cfg.history_rows(), Some(500));
-        assert_eq!(cfg.max_candidates(), 50);
-        assert_eq!(cfg.max_output_tokens(), 32_768);
-    }
-
-    #[test]
-    fn chat_router_config_missing_block_means_defaults() {
-        let cfg = AgentConfig::default();
-        assert!(cfg.chat_router_config().is_enabled());
-        assert!(cfg.chat_router.is_none());
-
-        let cfg = AgentConfig {
-            chat_router: Some(ChatRouterConfig {
-                enabled: Some(false),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        assert!(!cfg.chat_router_config().is_enabled());
-    }
-
-    #[test]
-    fn chat_agent_is_on_unless_switched_off() {
-        // The whole ADR-135 §9 change rides on this gate (2026-12-25: default
-        // flipped) — the switch survives only as the way back to the router.
-        assert!(AgentConfig::default().chat_agent_enabled());
-        let cfg = AgentConfig {
-            chat_agent: Some(ChatAgentConfig {
-                enabled: Some(false),
-            }),
-            ..Default::default()
-        };
-        assert!(!cfg.chat_agent_enabled());
     }
 
     // ── AgentMcpConfig struct ────────────────────────────────────────

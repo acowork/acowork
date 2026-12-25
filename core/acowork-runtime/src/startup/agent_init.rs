@@ -975,19 +975,14 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // Prompt block + intent_send tool description share one source.
     // Host manager is created here (empty hosts); Phase B installs
     // parent shares so `subagent:` dispatch can run in-process.
-    // ADR-135 D18: with the chat agent switched on, a package that declares no
-    // `subagents/chat/` gets the platform default. Off = nothing written.
-    if crate::middleware::domain::agent::config::load_agent_config(std::path::Path::new(
-        &config.work_dir,
-    ))
-    .ok()
-    .flatten()
-    .is_some_and(|c| c.chat_agent_enabled())
-        && let Err(e) = crate::middleware::domain::package::subagents::seed_default_chat_agent(
-            &loaded.package_dir,
-            std::path::Path::new(&config.work_dir),
-        )
-    {
+    // ADR-135 D18: a package that declares no `subagents/chat/` gets the
+    // platform default. Unconditional since the chat agent became the one
+    // handler of a chat turn (C5, 2026-12-25) — there is no router to fall
+    // back to, so there is no switch to leave the seed off.
+    if let Err(e) = crate::middleware::domain::package::subagents::seed_default_chat_agent(
+        &loaded.package_dir,
+        std::path::Path::new(&config.work_dir),
+    ) {
         tracing::warn!(error = %e, "ADR-135 D18: default chat agent seed failed");
     }
     let prepared_subagents = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(

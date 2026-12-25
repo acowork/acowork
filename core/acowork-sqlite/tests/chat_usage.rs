@@ -324,7 +324,7 @@ fn schema_stamps_v9_on_open() {
 
 /// The router's projected-history occupancy is a SNAPSHOT, not a cumulative
 /// counter: the window is refilled on every turn, so only the latest
-/// occupancy is meaningful against the `chat_router.history_max_tokens`
+/// occupancy is meaningful against the the chat history token budget
 /// budget. A turn that does not measure it (`None`) must not erase the
 /// previous measurement — "no measurement" is not "zero".
 #[test]

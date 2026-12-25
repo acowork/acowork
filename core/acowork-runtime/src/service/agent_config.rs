@@ -137,24 +137,6 @@ pub enum ConfigField {
     /// the model's capability default. Same spellings as the composer's
     /// effort menu (`ReasoningEffort::from_str_loose`).
     DefaultReasoningEffort,
-    /// `AgentConfig::chat_router.enabled` — `Option<bool>` (ADR-099).
-    /// `None` = enabled (the design default).
-    ChatRouterEnabled,
-    /// `AgentConfig::chat_router.model` — `Option<String>`. An empty
-    /// string from the UI means "clear": fall back to the agent's
-    /// compact-model chain.
-    ChatRouterModel,
-    /// `AgentConfig::chat_router.provider` — `Option<String>`. Empty
-    /// string clears (whichever provider serves the model).
-    ChatRouterProvider,
-    /// `AgentConfig::chat_router.timeout_ms` — `Option<u64>`
-    /// (clamped to 1,000–60,000 by [`ChatRouterConfig::timeout_ms`]).
-    ChatRouterTimeoutMs,
-    /// `AgentConfig::chat_router.history_max_tokens` — `Option<usize>`.
-    /// The router turn's chat-history token budget: the primary sizing knob
-    /// for Block B (clamped to 1,000–64,000 by
-    /// [`ChatRouterConfig::history_max_tokens`]).
-    ChatRouterHistoryMaxTokens,
     // ADR-094 note: `ConfigField::SkillsAutoLoad` was removed.
     // Skill mode (Progressive / Manual) is now driven entirely by
     // `agent_tools.json::load_skill.enabled` — see
@@ -182,11 +164,6 @@ impl ConfigField {
             ConfigField::DefaultModel => "default_model",
             ConfigField::DefaultProvider => "default_provider",
             ConfigField::DefaultReasoningEffort => "default_reasoning_effort",
-            ConfigField::ChatRouterEnabled => "chat_router_enabled",
-            ConfigField::ChatRouterModel => "chat_router_model",
-            ConfigField::ChatRouterProvider => "chat_router_provider",
-            ConfigField::ChatRouterTimeoutMs => "chat_router_timeout_ms",
-            ConfigField::ChatRouterHistoryMaxTokens => "chat_router_history_max_tokens",
         }
     }
 }
@@ -252,11 +229,6 @@ impl PutAgentConfigBody {
         approval_timeout_secs: Option<serde_json::Value>,
         compression_ratio_threshold: Option<serde_json::Value>,
         session_language: Option<serde_json::Value>,
-        chat_router_enabled: Option<serde_json::Value>,
-        chat_router_model: Option<serde_json::Value>,
-        chat_router_provider: Option<serde_json::Value>,
-        chat_router_timeout_ms: Option<serde_json::Value>,
-        chat_router_history_max_tokens: Option<serde_json::Value>,
     ) -> Self {
         let mut patches = Vec::new();
         if let Some(v) = max_output_tokens {
@@ -313,40 +285,6 @@ impl PutAgentConfigBody {
                 op: value_to_patch(&v),
             });
         }
-        // ADR-099: the Chat Router block is nested on `AgentConfig`, but
-        // the wire stays flat — one `chat_router_*` field per sub-field
-        // so the desktop's per-field write-through debouncing composes
-        // without read-modify-write races on the whole block.
-        if let Some(v) = chat_router_enabled {
-            patches.push(ConfigFieldPatch {
-                field: ConfigField::ChatRouterEnabled,
-                op: value_to_patch(&v),
-            });
-        }
-        if let Some(v) = chat_router_model {
-            patches.push(ConfigFieldPatch {
-                field: ConfigField::ChatRouterModel,
-                op: value_to_patch(&v),
-            });
-        }
-        if let Some(v) = chat_router_provider {
-            patches.push(ConfigFieldPatch {
-                field: ConfigField::ChatRouterProvider,
-                op: value_to_patch(&v),
-            });
-        }
-        if let Some(v) = chat_router_timeout_ms {
-            patches.push(ConfigFieldPatch {
-                field: ConfigField::ChatRouterTimeoutMs,
-                op: value_to_patch(&v),
-            });
-        }
-        if let Some(v) = chat_router_history_max_tokens {
-            patches.push(ConfigFieldPatch {
-                field: ConfigField::ChatRouterHistoryMaxTokens,
-                op: value_to_patch(&v),
-            });
-        }
         PutAgentConfigBody { patches }
     }
 
@@ -354,7 +292,7 @@ impl PutAgentConfigBody {
     ///
     /// A separate constructor rather than three more positional parameters on
     /// [`Self::from_request_fields`]: that signature is already at the
-    /// practical limit (14 same-typed `Option<serde_json::Value>` arguments,
+    /// practical limit (9 same-typed `Option<serde_json::Value>` arguments,
     /// `clippy::too_many_arguments` allowed), and one more group of identical
     /// types is how an argument-order bug gets in. The handler appends this
     /// list to the body it already built, so the patch list still has exactly
