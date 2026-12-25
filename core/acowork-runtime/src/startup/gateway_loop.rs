@@ -846,7 +846,7 @@ mod tests {
     /// That last part is not cosmetic: these tests exercise the routing ladder,
     /// not a full turn, and a stray `await` must never let a turn talk to the
     /// Gateway that happens to be running on the developer's machine.
-    fn chat_router_test_pair(
+    fn chat_routing_test_manager(
         work_dir: &std::path::Path,
     ) -> Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>> {
         use crate::middleware::domain::agent::agent_core::AgentCore;
@@ -860,9 +860,9 @@ mod tests {
         };
         let manifest = acowork_core::AgentManifest::from_toml(
             r#"
-            agent_id = "com.test.chat_router_route"
+            agent_id = "com.test.chat_routing_route"
             version = "1.0.0"
-            name = "Test chat router route"
+            name = "Test chat routing route"
             description = "Pin where a Chat turn is executed"
             author = "test"
             runtime_version = "0.1.0"
@@ -901,7 +901,7 @@ mod tests {
     async fn quoted_material_takes_the_level_three_branch_away() {
         use crate::middleware::domain::agent::session::intent_routing::Target;
         let dir = tempfile::TempDir::new().expect("temp work dir");
-        let sm = chat_router_test_pair(dir.path());
+        let sm = chat_routing_test_manager(dir.path());
         // Exactly one continuation candidate: a session bound to this chat and
         // this speaker, so level 3 would auto-deliver if it ran.
         let bound = {
