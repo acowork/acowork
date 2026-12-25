@@ -14,6 +14,7 @@
 //! - Device authentication is Ed25519 challenge-response with TOFU
 //!   first-connect enrollment; the private key never leaves the Gateway.
 
+pub mod bandwidth;
 pub mod driver;
 pub mod proto;
 pub mod ws_stream;

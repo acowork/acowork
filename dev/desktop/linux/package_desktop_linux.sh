@@ -146,6 +146,21 @@ else
     echo -e "${YELLOW}      Without it, /api/memory/* returns 503 (memory unavailable).${NC}"
 fi
 
+# Bundle Relay binary (cloud relay, ADR-088). Not spawned by the Gateway — it
+# is the BYO self-hosted tier on its own server, and the server bundle
+# (`acowork-core-<platform>.tar.gz`, built from this same bin/) is the artifact
+# an operator unpacks there. Shipping it here is what puts it in that bundle.
+RELAY_BIN="$WORKSPACE_ROOT/target/release/acowork-relay"
+if [ -f "$RELAY_BIN" ]; then
+    cp "$RELAY_BIN" "$BIN_DIR/acowork-relay"
+    echo -e "${GREEN}Bundled Relay binary: $RELAY_BIN${NC}"
+else
+    echo -e "${YELLOW}WARN: acowork-relay not found at $RELAY_BIN.${NC}"
+    echo -e "${YELLOW}      Run ./dev/common/build_core.sh (release) first.${NC}"
+    echo -e "${YELLOW}      Without it, the server bundle ships no relay and${NC}"
+    echo -e "${YELLOW}      the installer cannot install the relay tier.${NC}"
+fi
+
 cd "$DESKTOP_DIR"
 npm run tauri build
 

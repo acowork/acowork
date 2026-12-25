@@ -156,7 +156,7 @@ P1 does **TOFU binding only**; key rotation (mirror relay `RotateKey` semantics 
 |---|---|
 | `--gateway host:port` | **Unchanged**: MQTT broker address (LAN / direct). Still parsed by `split_gateway` (`adapter/cli.rs`). |
 | `--gateway-tunnel <ws\|wss URL>` | **Sole tunnel opt-in**. When set: MQTT dials **only** the Node-local bridge; `--gateway`'s host:port is **not** used for dialling (may remain for display/logs, or be omitted with the tunnel URL host used as the display name). |
-| `--gateway-http-base <http URL>` (Runtime) | **Gateway HTTP callback base** (env `ACOWORK_GATEWAY_HTTP_BASE`). Tunnel mode injects `http://127.0.0.1:<http_bridge_port>` from the Node; when absent (direct) no flag is appended and the Runtime derives `http://{--gateway-host}:{gateway_http_port}` exactly as before (byte-identical fallback). When set: every Gateway HTTP callback URL uses that base as its origin, and HTTP(S) URLs in `acowork/global/mcps` MCP catalog entries get their origin rewritten to that base (path/query preserved); on a direct connection the catalog URLs stay verbatim. |
+| `--gateway-http-base <http URL>` (Runtime) | **Gateway HTTP callback base** (env `ACOWORK_GATEWAY_HTTP_BASE`). **Both modes** now inject `http://127.0.0.1:<http_bridge_port>` from the Node (unconditional since §5.7; tunnel-only before that); when absent the Runtime derives `http://{--gateway-host}:{gateway_http_port}` exactly as before (byte-identical fallback). When set: every Gateway HTTP callback URL uses that base as its origin, and HTTP(S) URLs in `acowork/global/mcps` MCP catalog entries get their origin rewritten to that base (path/query preserved); on a direct connection the catalog URLs stay verbatim. |
 
 Do **not** overload `--gateway` with `wss://` — that would fork the existing `host:port` contract. In tunnel mode
 `--gateway-http` does not participate in data-plane reachability (the Gateway hits `:19900` through the tunnel); a
@@ -201,7 +201,7 @@ HTTP calls (memory migration, …) override `config.gateway_http` with that brid
   rewriting the file only if taken; the file is replaced atomically via a same-directory temp file + rename so a torn
   write cannot fall back to ephemeral ports); the bridge listeners are bound once for the supervisor lifetime and do
   not change across tunnel reconnects. Running Runtimes and orphan Runtimes re-adopted by `--mqtt-port` after a Node
-  restart (ADR-055 §6.19) therefore keep dialling the same endpoints. In tunnel mode the Node's own `config.gateway_http` is
+  restart (ADR-055 §6.19) therefore keep dialling the same endpoints. The Node's own `config.gateway_http` is
   also overridden with that local HTTP bridge address.
 - **First-boot credential ordering**: bootstrap SUBSCRIBEs (including `acowork/nodes/{id}/enroll_result`) before it
   PUBLISHes enroll (with clean session the reverse order drops the reply); a tokenless first boot waits (bounded, 5s,
@@ -268,6 +268,48 @@ policy moves to the domain layer and the entry point to a service seam, per ADR-
   registry → it calls `direct_package_download_url()` explicitly and emits an absolute URL. Installing to a tunneled node goes through the HTTP API (the Desktop's
   install path), which knows the tunnel state.
 
+### 5.7 Unconditional local bridge + swappable upstream (2026-12-24)
+
+§5.4 used to confine the local bridge to tunnel mode (a direct Runtime got the real `--gateway host:port`). The cost showed
+up on a **network change**: the Node's `--gateway` / `--gateway-tunnel` are frozen at spawn, so after moving from a LAN
+Gateway to relay (same `gw_id`, so ADR-136 says this is not a Gateway switch and the Desktop leaves the Node alone) the old
+process kept redialling the dead LAN address, and its Runtimes with it — the only way out was killing the process by hand.
+Restarting the Node also restarts its Runtimes and interrupts in-flight tasks, so "kill whenever the URL changes" is not the
+fix. The bridge is promoted from tunnel-only plumbing to the **sole data-plane entry point**:
+
+- **The bridge is permanent and upstream-agnostic**: the MQTT and Gateway HTTP bridges are bound once per supervisor lifetime
+  (ports from §5.5's `tunnel_bridge_ports.json`) and are bound in direct mode too. The Node's own MQTT client, the Runtimes it
+  spawns (`--gateway-host 127.0.0.1 --mqtt-port <bridge> --gateway-http-base http://127.0.0.1:<http_bridge>`), their Gateway
+  HTTP callbacks and the Node's own Gateway HTTP calls (`config.gateway_http` is always the bridge) only ever know the bridge
+  endpoints — never the upstream.
+- **The upstream is swappable state**: the supervisor holds `GatewayUpstream::{Direct{host,mqtt_port,http_port}, Tunnel{url}}`.
+  Direct: each bridge accept dials `host:mqtt_port` (the HTTP bridge dials `host:http_port`) and copies both ways — **both
+  ports travel with the upstream**, the bridge never guesses `mqtt + 1`, so a Gateway whose HTTP listener was moved with
+  `--gateway-http` is still dialled correctly (the fact is pinned by `NodeConfig::gateway_http_port` and the `PATCH` body's
+  `gateway_http_port`; the pairing is only the default). Tunnel: the same yamux session logic as before, with each accepted
+  local connection opened as a `STREAM_TAG_*` stream. Neither listener is ever rebound for an upstream swap, so the ports
+  never drift — which is exactly what makes §5.5's `--mqtt-port` orphan-Runtime re-adoption hold.
+- **Swap = one HTTP call, no process change**: the Node gains `PATCH /node/gateway`
+  (`{gateway, gateway_tunnel?, gateway_http_port?}`, behind the `middleware::common::auth::guard` node token, on the Node
+  proxy port `:19900`) which writes the upstream into a watch and `force_reconnect()`s its own MQTT client;
+  `validate_tunnel_url` thus moves down to `model/config.rs`, shared by the CLI and the route. **Every call is a new
+  generation** (the watch carries a monotonic generation): asking again for the upstream the link is already on means "dial
+  it again now", not a no-op — the caller may be reacting to a session stuck in backoff against a dead socket — and an
+  `A → B → A` flap is recognised by generation rather than by value. The Desktop's `set_gateway_config`, on a same-`gw_id`
+  address change (`is_gateway_switch` false), now calls this route instead of doing nothing (with `gateway_http_port` taken
+  from the address it just reached), and only after a probe confirms `:19900` is this Gateway's Node; not running never
+  blocks the config write.
+- **An orphan Runtime's ownership is its `--node-id`, not its port**: the port a Runtime dials belongs to the Node's bridge
+  and moves whenever the transport does (this section moves direct mode onto the bridges), so keying ownership on it would
+  disown the Node's own children on that very upgrade. `RuntimeCandidate` therefore parses `--node-id` and `is_own_runtime`
+  compares node ids first, falling back to the port only for a Runtime predating that flag (ADR-055 §6.19).
+- **Runtimes are carried onto the new upstream by their own MQTT keepalive**: connections under the bridge break on the swap
+  (the tunnel session is aborted, or the old direct TCP is already dead), and a Runtime reconnects to the same
+  `127.0.0.1:<bridge>` — nothing needs restarting and in-flight tasks are unaffected. Recovery costs its keepalive interval,
+  not forever.
+- **Still open**: automatic (untriggered) failover — deciding the current upstream is dead and moving to the tunnel on its
+  own — remains in §7 P2; this change is Desktop-triggered only.
+
 ## 6. Rejected
 
 | Option | Why rejected |
@@ -286,7 +328,7 @@ policy moves to the domain layer and the entry point to a service seam, per ADR-
   **P1 ships both forms**: A direct and B BYO relay; **the platform hosts no relay**. Rollback = switch it off, behaviour equals today.
 - **P1 acceptance**: one WAN-mode case (node outbound only, no inbound port) covering the `/agents` list, workspace file
   read/write and shell WS.
-- **P2**: direct↔tunnel failover, `Body::from_stream` streaming, per-node metrics, device-key rotation.
+- **P2**: direct↔tunnel failover (the Desktop-triggered upstream swap has shipped, see §5.7; the automatic decision has not), `Body::from_stream` streaming, per-node metrics, device-key rotation.
 - **P3**: per-stream-kind accounting (by tag, not just a "tunnel online" boolean), yamux tuning, fault injection + soak.
 - **P3 acceptance** (`adapter/node_tunnel/wan_e2e.rs`): 50 requests share one pooled stream and reach the totals; a
   session torn down while a request is in flight fails that request fast (not at the 30s header timeout); a silently

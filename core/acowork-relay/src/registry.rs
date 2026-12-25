@@ -7,6 +7,7 @@ use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, Semaphore};
 
 use acowork_core::relay::driver::YamuxDriverHandle;
+use acowork_core::relay::bandwidth::BandwidthGovernor;
 
 /// Frames the registry may ask a tunnel's control task to emit.
 #[derive(Debug, Clone)]
@@ -27,6 +28,10 @@ pub struct TunnelHandle {
     goaway_tx: mpsc::Sender<ControlOut>,
     /// Per-gateway concurrent client-connection cap (§5.5).
     conn_permits: Arc<Semaphore>,
+    /// Per-tunnel bandwidth governance: every device pipe opened here shares
+    /// this one tunnel socket, so they are paced against one measured capacity
+    /// (`relay::bandwidth`).
+    bandwidth: Arc<BandwidthGovernor>,
     /// Aborting the driver task drops the socket — the tunnel teardown.
     abort: tokio::task::AbortHandle,
 }
@@ -77,8 +82,15 @@ impl TunnelHandle {
             driver,
             goaway_tx,
             conn_permits,
+            bandwidth: Arc::new(BandwidthGovernor::new()),
             abort,
         }
+    }
+
+    /// This tunnel's bandwidth governor — one per tunnel, shared by every
+    /// device pipe opened through it.
+    pub fn bandwidth(&self) -> &Arc<BandwidthGovernor> {
+        &self.bandwidth
     }
 }
 

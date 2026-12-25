@@ -43,7 +43,16 @@ pub struct RuntimeCandidate {
     /// reject candidates that belong to another Gateway instance on
     /// this machine — an orphan adoptable only when it talks to OUR
     /// broker (ADR-055 §6.19 multi-instance guard).
+    ///
+    /// The port is a *transport alias*, not an identity: the Node's own
+    /// bridge changes it (ADR-134 §5.7 moved direct mode onto the bridge
+    /// ports), so it is only the fallback key. [`Self::node_id`] is the
+    /// authoritative one.
     pub mqtt_port: Option<u16>,
+    /// Hosting Node id (`--node-id`). Identifies whose Runtime this is
+    /// across transport changes — the same node keeps its Runtimes when
+    /// the broker it reaches them through moves.
+    pub node_id: Option<String>,
 }
 
 /// Parse spawn metadata out of a Runtime command line (everything AFTER
@@ -61,6 +70,7 @@ pub fn parse_runtime_args(pid: u32, args: &[String]) -> Option<RuntimeCandidate>
     let mut http_port: Option<u16> = None;
     let mut dev_mode = false;
     let mut mqtt_port: Option<u16> = None;
+    let mut node_id: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -79,6 +89,10 @@ pub fn parse_runtime_args(pid: u32, args: &[String]) -> Option<RuntimeCandidate>
             }
             "--mqtt-port" => {
                 mqtt_port = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                i += 2;
+            }
+            "--node-id" => {
+                node_id = args.get(i + 1).cloned();
                 i += 2;
             }
             "--dev-mode" => {
@@ -106,6 +120,7 @@ pub fn parse_runtime_args(pid: u32, args: &[String]) -> Option<RuntimeCandidate>
         http_port,
         dev_mode,
         mqtt_port,
+        node_id,
     })
 }
 
@@ -327,6 +342,8 @@ mod tests {
         assert_eq!(c.instance_id, "550e8400-e29b-41d4-a716-446655440000");
         assert_eq!(c.http_port, 19905);
         assert_eq!(c.mqtt_port, Some(19875));
+        // The hosting node id is what re-adoption keys on (§6.19).
+        assert_eq!(c.node_id.as_deref(), Some("gpu-server"));
         assert!(!c.dev_mode);
     }
 
@@ -468,6 +485,7 @@ mod tests {
                 http_port: 19901,
                 dev_mode: false,
                 mqtt_port: None,
+                node_id: None,
             },
             RuntimeCandidate {
                 pid: 11,
@@ -480,6 +498,7 @@ mod tests {
                 http_port: 19902,
                 dev_mode: false,
                 mqtt_port: None,
+                node_id: None,
             },
         ];
 

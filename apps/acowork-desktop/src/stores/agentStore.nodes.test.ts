@@ -45,7 +45,7 @@ vi.mock("../lib/profileStore", () => ({
   },
 }));
 
-import { useAgentStore } from "./agentStore";
+import { agentReachable, useAgentStore } from "./agentStore";
 
 const NODE_A = {
   node_id: "n-1",
@@ -100,5 +100,30 @@ describe("agentStore.markNodesOffline", () => {
   it("is a safe no-op with an empty snapshot", () => {
     useAgentStore.getState().markNodesOffline();
     expect(useAgentStore.getState().nodes).toEqual([]);
+  });
+});
+
+describe("agentReachable", () => {
+  const state = (alive: boolean, nodeId?: string, nodeOnline = false) =>
+    ({
+      agents: { a: { meta: { alive, node_id: nodeId } } },
+      nodes: [{ node_id: "n-1", online: nodeOnline }],
+    }) as never;
+
+  it("is false when the hosting node is offline", () => {
+    expect(agentReachable(state(true, "n-1"), "a")).toBe(false);
+  });
+
+  it("is false when the agent itself is not alive", () => {
+    expect(agentReachable(state(false, "n-1", true), "a")).toBe(false);
+  });
+
+  it("tracks the node coming back online", () => {
+    expect(agentReachable(state(true, "n-1", true), "a")).toBe(true);
+  });
+
+  it("does not judge an agent with no node, or a node it does not know", () => {
+    expect(agentReachable(state(true, undefined), "a")).toBe(true);
+    expect(agentReachable(state(true, "n-unknown"), "a")).toBe(true);
   });
 });

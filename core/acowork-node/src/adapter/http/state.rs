@@ -6,12 +6,11 @@
 
 use std::sync::Arc;
 
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc};
 
 use crate::model::identity::NodeIdentity;
 use crate::model::lsp_relay::LspRelayRestartRequest;
 use crate::state::SharedNodeState;
-
 
 /// The node HTTP layer's handle on the LSP relay sidecar (ADR-091 §5.5/§5.6).
 ///
@@ -49,6 +48,19 @@ impl LspRelayControl {
     }
 }
 
+/// ADR-136: the running Node's Gateway link, as the HTTP layer sees it.
+///
+/// `PATCH /node/gateway` swaps the link's upstream and redials the Node's own
+/// MQTT client — the same Gateway at another address is one Gateway, so its
+/// identity bucket and every Runtime it hosts stay up.
+#[derive(Clone)]
+pub struct GatewayLinkControl {
+    /// Stable local bridges + swappable upstream.
+    pub link: crate::adapter::node_tunnel::GatewayLinkHandle,
+    /// The Node's MQTT client, force-reconnected through the new upstream.
+    pub mqtt: crate::middleware::common::mqtt_client::NodeMqttClient,
+}
+
 /// HTTP router state shared by the node's reverse-proxy and fs_browse
 /// routers (merged onto one listener, ADR-055 §6.4).
 ///
@@ -76,4 +88,7 @@ pub struct NodeHttpState {
     /// routes; `ShellRegistry::disabled()` in tests so a helper never depends
     /// on the build machine having a shell.
     pub shell: crate::shell::SharedShellRegistry,
+    /// ADR-136: the live Gateway link, `None` in tests and in any host that
+    /// runs the router without a daemon link (the route then answers 503).
+    pub gateway_link: Option<GatewayLinkControl>,
 }

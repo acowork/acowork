@@ -3,10 +3,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { log } from "../../lib/logger";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
-import { ConnectionStatusPill } from "./ConnectionStatusPill";
 import { CraftInstallCapsule } from "./CraftInstallCapsule";
-import { StatusPill } from "./StatusPill";
-import { GatewayOutagePill } from "./GatewayOutagePill";
+import { TitleBarAlerts } from "./TitleBarAlerts";
 import { TopContextCapsule } from "./TopContextCapsule";
 import { RenderHealthCapsule } from "./RenderHealthCapsule";
 import type { NavView } from "../../lib/types";
@@ -124,10 +122,27 @@ export function TitleBar({
           `pointer-events-none`; the button opts itself back in. */}
       {zonePaint && view && (
         <div
-          className="pointer-events-none absolute inset-y-0 z-10 flex items-center justify-center"
+          className="pointer-events-none absolute inset-y-0 z-10 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center"
           style={{ left: leftZoneWidth, right: rightZoneWidth ?? 0 }}
         >
+          {/* Three columns: the two equal `minmax(0,1fr)` tracks keep the
+              capsule dead-centre whatever the alert pill says, and the third
+              column is the alert slot — it gets exactly the room left of the
+              capsule, so a long label truncates instead of painting over the
+              window buttons. `minmax(0,…)` (not plain `1fr`) is what makes the
+              tracks ignore the pill's min-content width. */}
+          <div aria-hidden="true" />
           <TopContextCapsule view={view} />
+          {/* `pr` reserves the window-button cluster, which is right-aligned
+              in the bar and therefore outside this layer (the layer stops at
+              rightZoneWidth).
+              ponytail: 8.5rem is a hard-coded guess at that cluster's width.
+              Ceiling: if the cluster grows (a second capsule joins it) the
+              pill could still reach it on a very narrow window; then measure
+              the cluster and pass the number in instead. */}
+          <div className="flex min-w-0 items-center pl-2 pr-[8.5rem]">
+            <TitleBarAlerts />
+          </div>
         </div>
       )}
 
@@ -219,38 +234,20 @@ export function TitleBar({
 
           The toggles are OUTSIDE the `!isMacOS` guard on purpose — only
           the window controls (which macOS draws natively as traffic
-          lights) are platform-conditional. The Gateway button carries
-          the outage pill, so hiding it on macOS would leave an outage
-          signal with no way to act on it, while Windows had both. */}
+          lights) are platform-conditional. */}
       <div
         className="flex items-center gap-1"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        {/* MQTT/agent liveness + its Connect/Reconnect action. It used to be a
-            full-width amber strip inside the chat composer, where it pushed the
-            text field down on every reconnect.
-            It goes FIRST in the cluster, left of the Gateway glyph, on purpose:
-            the cluster is right-anchored, so a new sibling at the left edge
-            grows the row leftward and leaves every existing icon where the eye
-            already knows it. Inserted after the glyph it would shove the whole
-            cluster sideways for as long as the pill is up. */}
-        <ConnectionStatusPill />
-        {/* Gateway unreachable — the outage signal that used to ride on the
-            gateway switcher icon. Visible on every view, gone the moment
-            the server answers again. */}
-        <GatewayOutagePill />
-        {/* Craft install running in the background — left of the Gateway
-            glyph so the cluster grows leftward and existing icons stay put. */}
+        {/* Craft install running in the background — left of the window
+            buttons so the cluster grows leftward and existing icons stay
+            put. Progress, not an alert: the alerts all live in the single
+            slot beside the bot capsule (see TitleBarAlerts). */}
         <CraftInstallCapsule />
         {/* The gateway switcher and the appearance menu are NOT here any
             more: both moved into the sidebar account menu as two nested
             pages, which keeps the window chrome down to signals and OS
             buttons. */}
-        {/* Transient status message (Gateway outage / MQTT loss / debug
-            output). It sits next to the Gateway outage pill so both read as
-            one family of "something is wrong with the connection" markers
-            in the same corner of the title bar. */}
-        <StatusPill />
         {!isMacOS && (
           <>
             <button

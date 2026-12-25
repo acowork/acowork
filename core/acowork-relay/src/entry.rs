@@ -26,7 +26,7 @@ use tokio::io::{AsyncRead as TokioAsyncRead, AsyncWrite as TokioAsyncWrite, Read
 use tokio::net::TcpStream;
 use tokio_rustls::server::TlsStream;
 
-use acowork_core::relay::driver::copy_bidirectional;
+use acowork_core::relay::driver::copy_bidirectional_limited;
 use acowork_core::relay::proto::DEVICE_OFFLINE_BODY;
 use acowork_core::relay::ws_stream::{BinarySinkWriter, WsByteStream};
 use acowork_core::relay::{PIPE_IDLE_TIMEOUT, STREAM_TAG_HTTP, TEARDOWN_GRACE};
@@ -363,7 +363,16 @@ async fn route_service_or_device(
     // stream from sitting on a half-open device connection forever.
     let started = tokio::time::Instant::now();
     let mut client = io.compat();
-    match copy_bidirectional(&mut client, &mut stream, PIPE_IDLE_TIMEOUT).await {
+    // Paced: this pipe shares the tunnel socket with every other device pipe
+    // of the same gateway (including the Desktop's MQTT keep-alive).
+    match copy_bidirectional_limited(
+        &mut client,
+        &mut stream,
+        PIPE_IDLE_TIMEOUT,
+        Some(handle.bandwidth()),
+    )
+    .await
+    {
         Ok(stats) => tracing::info!(
             gw_id = %gw_id,
             %peer,

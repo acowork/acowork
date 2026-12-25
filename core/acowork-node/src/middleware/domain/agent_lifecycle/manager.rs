@@ -323,21 +323,31 @@ impl ProcessManager {
 
         let mut adopted = Vec::new();
         for c in adopt {
-            // ADR-055 §6.19 multi-instance guard: only adopt Runtimes
-            // that talk to THIS node's broker. The scan sees every
-            // acowork-runtime on the machine; when another Gateway
-            // instance runs alongside (e.g. an isolated test home next
-            // to the real install), its Runtimes carry a different
-            // `--mqtt-port` and must not be stolen — a stolen Runtime
-            // never goes online on our broker, so the agent looks dead
-            // forever (and the other instance silently lost it).
-            if c.mqtt_port != Some(self.mqtt_port.unwrap_or_default()) {
+            // ADR-055 §6.19 multi-instance guard: only adopt Runtimes that
+            // belong to THIS node. The scan sees every acowork-runtime on the
+            // machine; when another Gateway instance runs alongside (e.g. an
+            // isolated test home next to the real install), its Runtimes must
+            // not be stolen — a stolen Runtime never goes online on our
+            // broker, so the agent looks dead forever (and the other instance
+            // silently lost it).
+            //
+            // The `--node-id` a Runtime was spawned with is that ownership
+            // fact. The broker port is only its shadow: the Node's own bridge
+            // owns the port a Runtime dials (ADR-134 §5.7), so the same
+            // Runtime's port changes when the transport does — a Node that
+            // restarted onto a new bridge port (or upgraded onto one) must
+            // still recognise its own children. Candidates with no
+            // `--node-id` (a Runtime from before that flag) fall back to the
+            // port comparison.
+            if !is_own_runtime(&c, &self.node_id, self.mqtt_port) {
                 tracing::warn!(
                     agent_id = %c.agent_id,
                     pid = c.pid,
+                    runtime_node_id = ?c.node_id,
                     runtime_mqtt_port = ?c.mqtt_port,
+                    node_id = %self.node_id,
                     node_mqtt_port = ?self.mqtt_port,
-                    "Re-adopt: skipping Runtime bound to a different broker (not this node's process)"
+                    "Re-adopt: skipping Runtime that belongs to another node"
                 );
                 continue;
             }
@@ -382,6 +392,23 @@ impl ProcessManager {
         }
         adopted
     }
+}
+
+/// Is this orphan Runtime one of *ours* (ADR-055 §6.19)?
+///
+/// Ownership is the `--node-id` the Runtime was spawned with; the broker port
+/// is only its shadow, because the port a Runtime dials belongs to the Node's
+/// own bridge (ADR-134 §5.7) and moves when the transport does. A candidate
+/// with no `--node-id` (from before that flag) falls back to the port.
+fn is_own_runtime(
+    candidate: &super::reap::RuntimeCandidate,
+    node_id: &str,
+    node_mqtt_port: Option<u16>,
+) -> bool {
+    if let Some(owner) = candidate.node_id.as_deref() {
+        return owner == node_id;
+    }
+    candidate.mqtt_port == Some(node_mqtt_port.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -439,5 +466,39 @@ mod tests {
         let state: SharedNodeState = Arc::new(crate::state::NodeState::new(16));
         let result = mgr.stop_agent("", "com.test.unknown", &state).await;
         assert!(result.is_err());
+    }
+}
+
+#[cfg(test)]
+mod own_runtime_tests {
+    use super::is_own_runtime;
+    use crate::middleware::domain::agent_lifecycle::reap::RuntimeCandidate;
+
+    fn candidate(node_id: Option<&str>, mqtt_port: Option<u16>) -> RuntimeCandidate {
+        RuntimeCandidate {
+            pid: 4242,
+            agent_id: "com.example.agent".into(),
+            instance_id: "660e8400-e29b-41d4-a716-446655440000".into(),
+            http_port: 19901,
+            dev_mode: false,
+            mqtt_port,
+            node_id: node_id.map(str::to_string),
+        }
+    }
+
+    /// ADR-055 §6.19: ownership of an orphan Runtime is the node id it was
+    /// spawned with, so a Node that came back on a new bridge port (ADR-134
+    /// §5.7 — direct mode moved onto the bridges) still adopts its own
+    /// children, while another node's Runtime on the same machine is refused.
+    #[test]
+    fn ownership_is_the_node_id_and_the_port_is_only_a_fallback() {
+        // Our Runtime, but it dials the bridge port of a previous boot (or
+        // the Gateway's own port from before the bridges existed).
+        assert!(is_own_runtime(&candidate(Some("node-a"), Some(51001)), "node-a", Some(52002)));
+        // Another node's Runtime that happens to share our broker port.
+        assert!(!is_own_runtime(&candidate(Some("node-b"), Some(52002)), "node-a", Some(52002)));
+        // A Runtime from before `--node-id` was forwarded: the port decides.
+        assert!(is_own_runtime(&candidate(None, Some(52002)), "node-a", Some(52002)));
+        assert!(!is_own_runtime(&candidate(None, Some(19875)), "node-a", Some(52002)));
     }
 }

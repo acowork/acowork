@@ -750,6 +750,32 @@ fi
 rm -f /tmp/memory_build.log
 echo ""
 
+# Step 3.12: Build Relay (cloud relay, sibling of acowork-gateway)
+#
+# Unlike the services above, the relay is not spawned by the Gateway — it is
+# the BYO self-hosted tier an operator runs on a server (`acowork-relay.service`).
+# It still ships in the server bundle (`acowork-core-<platform>.tar.gz`) so the
+# installer has one artifact to hand out and `self-update` swaps one set of
+# binaries.
+echo -e "${YELLOW}[3.12/8] Building Relay ($PROFILE mode)...${NC}"
+if [ "$PROFILE" = "release" ]; then
+    cargo_args=(cargo build --release -p acowork-relay)
+else
+    cargo_args=(cargo build -p acowork-relay)
+fi
+if "${cargo_args[@]}" 2>&1 | tee /tmp/relay_build.log; then
+    if grep -q "error\[" /tmp/relay_build.log 2>/dev/null; then
+        echo -e "${RED}  Relay build failed with errors.${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}  Relay build completed.${NC}"
+else
+    echo -e "${RED}  Relay build failed.${NC}"
+    exit 1
+fi
+rm -f /tmp/relay_build.log
+echo ""
+
 # Step 4: Copy offline_providers.json from assets to target dir
 #
 # The gateway (and embed) read this from `{exe_dir}/offline_providers.json`.

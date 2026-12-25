@@ -29,7 +29,12 @@
     "appearance": "Appearance",
     "switchGatewayServer": "Switch gateway server",
     "switchTheme": "Switch theme",
-    "gatewayUnreachableHint": "Switch server from the account menu in the sidebar footer"
+    "gatewayUnreachableHint": "Switch server from the account menu in the sidebar footer",
+    "alerts": {
+      "title": "Connection alerts",
+      "open": "Show connection alerts ({{count}})",
+      "moreHint": "{{count}} more behind this"
+    }
   },
   "accentColors": {
     "blue": "Blue",
@@ -2198,9 +2203,6 @@
     "distillerNoCandidates": "{{projected}} projected with no similar node",
     "distillerRunFailed": "Last distill failed: {{error}}"
   },
-  "statusBar": {
-    "mqttDisconnected": "Realtime connection lost{{reason}}, retrying…"
-  },
   "exploreBlock": {
     "exploring": "Exploring...",
     "explored": "Explored",
@@ -3012,7 +3014,8 @@
     "collapseDir": "Collapse directory",
     "upload": {
       "label": "Upload files",
-      "uploaded": "Uploaded {{count}} file(s)"
+      "uploaded": "Uploaded {{count}} file(s)",
+      "nameExists": "{{name}} already exists in this folder"
     },
     "filePreview": {
       "addToChatUnavailable": "Files in the document library can't be added to a chat"

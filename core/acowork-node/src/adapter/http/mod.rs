@@ -6,6 +6,7 @@
 
 pub mod agent_health;
 pub mod fs_browse;
+pub mod gateway_link;
 pub mod lsp;
 pub mod node_identity;
 pub mod package_content;

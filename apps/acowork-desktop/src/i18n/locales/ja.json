@@ -123,7 +123,12 @@
     "appearance": "外観",
     "switchGatewayServer": "Gateway サーバーを切り替え",
     "switchTheme": "テーマを切り替え",
-    "gatewayUnreachableHint": "サイドバー下部のアカウントメニューでサーバーを切り替え"
+    "gatewayUnreachableHint": "サイドバー下部のアカウントメニューでサーバーを切り替え",
+    "alerts": {
+      "title": "接続の通知",
+      "open": "接続の通知を表示（{{count}}）",
+      "moreHint": "他に {{count}} 件の通知"
+    }
   },
   "accentColors": {
     "blue": "ブルー",
@@ -1583,9 +1588,6 @@
     "importHint": "インポートするスキルの ZIP パッケージを選択してください。ZIP には YAML frontmatter 付きの SKILL.md が必要です。",
     "importDropZone": "クリックして選択、または .zip をドロップ"
   },
-  "statusBar": {
-    "mqttDisconnected": "リアルタイム接続が切断されました{{reason}}。再接続中…"
-  },
   "debugPanel": {
     "editSection": "Edit section",
     "copyContent": "Copy content",
@@ -2395,7 +2397,8 @@
     "collapseDir": "ディレクトリを折りたたむ",
     "upload": {
       "label": "ファイルをアップロード",
-      "uploaded": "{{count}} 件のファイルをアップロードしました"
+      "uploaded": "{{count}} 件のファイルをアップロードしました",
+      "nameExists": "{{name}} は既に存在します"
     },
     "filePreview": {
       "addToChatUnavailable": "ドキュメントライブラリのファイルはチャットに追加できません"

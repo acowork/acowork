@@ -18,6 +18,7 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 
@@ -37,6 +38,23 @@ const REQUIRED = [
   'acowork-user',
   'acowork-memory',
   'acowork-lsp-relay',
+  'acowork-relay',
+];
+
+/// Operator-facing files that ride along in the server bundle under `server/`:
+/// the installer, the relay deployment runbooks it points the operator at, and
+/// the systemd unit it templates. Paths are repo-relative; the staged name is
+/// the last path segment.
+///
+/// They live INSIDE a directory on purpose: `acowork-core/src/update/bundle.rs`
+/// `unpack()` moves top-level *files* only and skips directories, so a
+/// `self-update` never litters `/usr/local/bin` with documentation.
+const SERVER_FILES = [
+  'dev/deploy/server/install.sh',
+  'dev/deploy/relay/acowork-relay.service',
+  'docs/runbooks/relay-selfhost-cn-deploy.md',
+  'docs/runbooks/relay-ecs-cloudflare-deploy.md',
+  'docs/runbooks/relay-esa-dns-deploy.md',
 ];
 
 // Tauri's updater target names. Anything else and the platform is silently
@@ -118,10 +136,30 @@ function core() {
   }
   const out = path.join(OUT, `acowork-core-${platformKey()}.tar.gz`);
   fs.mkdirSync(OUT, { recursive: true });
-  // Plain flags only: the Windows runner's `tar` is bsdtar, which rejects
-  // GNU-only options like --sort/--owner.
-  execFileSync('tar', ['-czf', out, '-C', BIN, '.'], { stdio: 'inherit' });
-  console.log(`core bundle: ${out} (${members.length} files)`);
+
+  // Stage out of tree so `bin/` (a Tauri resource, bundled into every desktop
+  // installer) never grows the operator docs: the payload below rides only in
+  // the server bundle.
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'acowork-core-'));
+  try {
+    // `bin/` holds a directory too (`lsp_install/`) — the old `tar -C BIN .`
+    // carried it along, so the copy has to as well.
+    for (const name of members) {
+      fs.cpSync(path.join(BIN, name), path.join(stage, name), { recursive: true });
+    }
+    const server = path.join(stage, 'server');
+    fs.mkdirSync(server);
+    for (const src of SERVER_FILES) {
+      if (!fs.existsSync(src)) throw new Error(`${src} missing — the server bundle would ship without it`);
+      fs.copyFileSync(src, path.join(server, path.basename(src)));
+    }
+    // Plain flags only: the Windows runner's `tar` is bsdtar, which rejects
+    // GNU-only options like --sort/--owner.
+    execFileSync('tar', ['-czf', out, '-C', stage, '.'], { stdio: 'inherit' });
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+  console.log(`core bundle: ${out} (${members.length} files + ${SERVER_FILES.length} server/ files)`);
 }
 
 function signatures() {

@@ -4,7 +4,7 @@
  * The short verdict of the render-health monitor: is the UI re-rendering
  * abnormally often? The pill sits at the left edge of the title bar's middle
  * zone, so it is visible on every view without stealing content height — the
- * same family as `ConnectionStatusPill` / `GatewayOutagePill`, except this one
+ * same family as the title-bar alert slot (`TitleBarAlerts`), except this one
  * is a DEBUG-ONLY diagnostic and is therefore off by default.
  *
  * It renders nothing unless the user turned the monitor on (Settings →

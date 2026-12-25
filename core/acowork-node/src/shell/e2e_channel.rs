@@ -53,6 +53,7 @@ fn state(home: &Path, max_sessions: usize) -> NodeHttpState {
         lsp: crate::middleware::domain::lsp_registry::for_tests(home, None),
         lsp_relay: LspRelayControl::detached("127.0.0.1", 1),
         shell: std::sync::Arc::new(session::ShellRegistry::new(max_sessions)),
+        gateway_link: None,
     }
 }
 

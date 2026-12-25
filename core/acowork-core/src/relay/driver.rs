@@ -215,12 +215,34 @@ where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
+    copy_bidirectional_limited(a, b, idle, None).await
+}
+
+/// [`copy_bidirectional`] with the pipe registered on a tunnel's
+/// [`BandwidthGovernor`](super::bandwidth::BandwidthGovernor): every chunk is
+/// paced to the pipe's share of the tunnel before it is written, so one bulk
+/// stream cannot fill the socket and starve the keep-alives behind it.
+///
+/// The gateway side of a tunnel passes `None` — the relay is the single place
+/// that knows how many pipes share one link, and limiting both ends would
+/// square the limit.
+pub async fn copy_bidirectional_limited<A, B>(
+    a: &mut A,
+    b: &mut B,
+    idle: Duration,
+    governor: Option<&super::bandwidth::BandwidthGovernor>,
+) -> std::io::Result<CopyStats>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
     use futures_util::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let mut buf_a = [0u8; 16 * 1024];
     let mut buf_b = [0u8; 16 * 1024];
     let mut stats = CopyStats::default();
     let mut a_open = true;
     let mut b_open = true;
+    let mut rate = governor.map(|g| g.pipe());
     let timer = tokio::time::sleep(idle);
     tokio::pin!(timer);
     loop {
@@ -248,6 +270,9 @@ where
                     let _ = tokio::time::timeout(idle, b.close()).await;
                 }
                 Ok(n) => {
+                    if let Some(r) = rate.as_mut() {
+                        r.pace(n).await;
+                    }
                     write_bounded(b, &buf_a[..n], idle).await?;
                     stats.a_to_b += n as u64;
                 }
@@ -259,6 +284,9 @@ where
                     let _ = tokio::time::timeout(idle, a.close()).await;
                 }
                 Ok(n) => {
+                    if let Some(r) = rate.as_mut() {
+                        r.pace(n).await;
+                    }
                     write_bounded(a, &buf_b[..n], idle).await?;
                     stats.b_to_a += n as u64;
                 }

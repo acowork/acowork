@@ -145,7 +145,13 @@ describe("LibraryOverview — 上传入口", () => {
       fireEvent.change(input, { target: { files: [file] } });
     });
     await vi.waitFor(
-      () => expect(mocks.importFiles).toHaveBeenCalledWith(LIB, [file]),
+      // 第三个参数是每个文件的进度/取消钩子（上传进度 chip）。
+      () =>
+        expect(mocks.importFiles).toHaveBeenCalledWith(
+          LIB,
+          [file],
+          expect.any(Function),
+        ),
       { timeout: 3000 },
     );
   });

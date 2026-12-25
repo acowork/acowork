@@ -332,6 +332,7 @@ use crate::adapter::http::state::{NodeHttpState};
             // ADR-130: no shell in these tests — a disabled table can never
             // take a slot, so nothing depends on the build machine having a shell.
             shell: crate::shell::ShellRegistry::disabled_shared(),
+            gateway_link: None,
         }
     }
 
