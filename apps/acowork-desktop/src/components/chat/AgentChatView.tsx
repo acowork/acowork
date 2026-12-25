@@ -35,11 +35,10 @@
 //   participant (design 27 §5.5.4 "单聊无需 @").
 //
 // ADR-106: the chat stream holds conversation plus ONE bodyless reference row per
-// round of work (`execution_round`). What the run did, whether it is still going,
-// and what it is parked on are not chat rows — they are read off the round's
-// projection at render time and drawn inside that row's block
-// (`ChatExecutionBlock`), which also carries the drill into the execution view
-// (`chatStore.openSession(agentId, execSid)` + mode flip, plan 5.3).
+// round of work (`execution_round`). Whether a run is still going and what it
+// last said are not chat rows — they are read off the round's projection at
+// render time and drawn as one delegation bubble (`ChatRunBubble`, ADR-135
+// D25), whose click opens the child transcript read-only (R1 #5).
 
 import {
   useCallback,
@@ -102,19 +101,17 @@ import { defaultEffortOf } from "../../lib/modelCapabilities";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { AttachedContextChips } from "./AttachedContextChips";
-import { ChatExecutionBlock } from "./ChatExecutionBlock";
+import { ChatRunBubble } from "./ChatRunBubble";
+import { ChildSessionView } from "./ChildSessionView";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
+import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
 import { TranscriptBottomSpace } from "./TranscriptBottomSpace";
 import { TRANSCRIPT_VIEWPORT_ANCHOR_CLASS } from "./transcriptViewportClass";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
 import { useTranscriptLayout } from "./useTranscriptLayout";
 import { useChatConversation } from "../../hooks/useChatConversation";
-import {
-  ChatAddressPicker,
-  MAX_PICK_REFS,
-  type AddressPick,
-} from "./ChatAddressPicker";
+import { ChatAddressPicker, type AddressPick } from "./ChatAddressPicker";
 import {
   answerWithChoice,
   directCardAddress,
@@ -139,7 +136,6 @@ import { useChatStore } from "../../stores/chatStore";
 import { useChatBlockStore } from "../../stores/chatBlockStore";
 import type { WorkspaceRef } from "../../lib/types";
 import { useAgentStore } from "../../stores/agentStore";
-import { sessionExists } from "../../lib/session-control";
 import { showToast } from "../common/ToastProvider";
 import { useAuthStore } from "../../stores/authStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
@@ -157,27 +153,6 @@ interface RowProps {
    *  read is participation-checked against it (ADR-106 D10). */
   chatSessionId: string;
   showHeader: boolean;
-  /** Drill into the execution session behind a round. The block names the
-   *  instance that hosts it, so the handler takes it — on this surface it is
-   *  always `agentId`, but the row must not have to know that. */
-  onJumpToExec: (agentInstanceId: string, execSid: string) => void;
-  /** Address the composer at one round (ADR-106 D6 level 1): what its
-   *  `pause` card's continue button, and any follow-up on a finished round,
-   *  ride. `quote` is the question the human is answering. */
-  onReplyToRound: (rowId: string, quote: string) => void;
-  /** A pause card's Continue, delivered as a plain "Continue" message to the
-   *  execution session's own write endpoint — a control signal for that
-   *  session's loop, NOT a chat utterance: the chat send path, the Chat
-   *  Router and the transcript never see it. */
-  onContinueRound: (instanceId: string, execSessionId: string) => void;
-  /** Attach one execution session to this draft as a reference (design 27
-   *  §5.5.5) — the block's `@` action, riding the same address state the `@`
-   *  picker commits to. */
-  onReferenceRun?: (payload: {
-    instanceId: string;
-    execSessionId: string;
-    name: string;
-  }) => void;
   /** Answer an addressing card (D6 levels 3 and 5) by re-delivering the
    *  utterance it asks about, now addressed. The parent hands it only to the
    *  person the card asked (D10) — `undefined` for anyone else. */
@@ -186,9 +161,6 @@ interface RowProps {
    *  picker's "去续投") to locate that run's block in the transcript. A
    *  navigation, not an address — it never changes what a message carries. */
   onLocateRef?: (sessionId: string) => void;
-  /** Which execution session the picker just asked to continue: the matching
-   *  block reveals + focuses its in-place reply box. */
-  focusBlockSessionId?: string;
 }
 
 /**
@@ -213,10 +185,10 @@ const RowView = memo(function RowView({
   const agentName = agent?.name ?? "";
 
   if (row.kind === "execution_round") {
-    // A reference row that names no round (a missing coordinate) has no block to
+    // A reference row that names no round (a missing coordinate) has no run to
     // fold into, so it keeps its own explicit hole (ADR-106 D3). Every row that
-    // DOES name a round is drawn by `ChatExecutionBlock`, one block per execution
-    // session, and reaches that block as a `run` item — not as a row.
+    // DOES name a round is drawn as one `ChatRunBubble` per execution session,
+    // and reaches that bubble as a `run` item — not as a row.
     return (
       <ChatTurnStatusLine
         className="px-4"
@@ -481,39 +453,20 @@ const RowView = memo(function RowView({
  */
 interface ItemProps extends Omit<RowProps, "row"> {
   item: TranscriptItem;
-  /** This run's question is docked at the bottom of the surface, so the run
-   *  must not draw it at its tail as well. */
-  pendingAskDocked?: boolean;
-  /** ADR-135 D25 N3: the round whose pending card the host docks, so this
-   *  block must not draw its controls a second time. */
-  dockedCardRef?: string | null;
+  /** Every round's block read — what a run's delegation bubble names. */
+  entries: Record<string, ChatBlockEntry | undefined>;
+  /** Open a run's child transcript read-only (ADR-135 §9.10 R1 #5). */
+  onOpenExec: (agentInstanceId: string, execSessionId: string) => void;
 }
 
 const ItemView = memo(function ItemView({
   item,
-  pendingAskDocked,
-  dockedCardRef,
+  entries,
+  onOpenExec,
   ...rowProps
 }: ItemProps) {
   if (item.kind === "run") {
-    return (
-      <ChatExecutionBlock
-        block={item}
-        chatSessionId={rowProps.chatSessionId}
-        showHeader={rowProps.showHeader}
-        onJumpToExec={rowProps.onJumpToExec}
-        onReplyToRound={rowProps.onReplyToRound}
-        onContinueRound={rowProps.onContinueRound}
-        onReferenceRun={rowProps.onReferenceRun}
-        onChooseCard={rowProps.onChooseCard}
-        pendingAskDocked={pendingAskDocked}
-        dockedCardRef={dockedCardRef}
-        focusInput={
-          !!rowProps.focusBlockSessionId &&
-          item.execSessionId === rowProps.focusBlockSessionId
-        }
-      />
-    );
+    return <ChatRunBubble block={item} entries={entries} onOpen={onOpenExec} />;
   }
   return <RowView {...rowProps} row={item.row} />;
 });
@@ -568,7 +521,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     loadOlder,
     loadNewer,
     clearLocate,
-    setMode,
     saveDraft,
     upload,
     settleTurn,
@@ -594,11 +546,13 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // typing `@`. `address` is "what was chosen for this draft".
   const [addressStage, setAddressStage] = useState<"typed" | null>(null);
   const [address, setAddress] = useState<AddressPick | null>(null);
-  // ADR-106 revision 2026-11-04: the run whose block the `@` picker's "去续投"
-  // just located — that block reveals + focuses its in-place reply box. Cleared
-  // on the next commit so a stale focus never re-fires.
-  const [focusBlockSessionId, setFocusBlockSessionId] = useState<string | null>(
-    null,
+  /** ADR-135 §9.10 R1 #5: the child transcript a run's delegation bubble
+   *  opened — read-only, this surface owns the overlay's navigation. */
+  const [openExec, setOpenExec] = useState<string | null>(null);
+  const openExecSession = useCallback(
+    (_agentInstanceId: string, execSessionId: string) =>
+      setOpenExec(execSessionId),
+    [],
   );
   // The card asks the person who spoke, and in local mode there is exactly one
   // person but no id to compare against (see `mayAnswerCard`).
@@ -774,7 +728,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   const waitActivity = agentActivity(liveActivityStatus([waitRunStatus]), t);
 
   const askBlock = useMemo(() => activeAsk(items), [items]);
-  const askSeq = askBlock?.pendingAsk?.seq ?? null;
   // Optimistic exec-session title seed (ADR-099). A Router-created execute
   // session has no list row and often no open tab, so it would read "Untitled"
   // until the backend's generated title arrives over MQTT. The round's
@@ -950,7 +903,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       }
       const key = keyOfSeqRef.current.get(seq);
       if (key) listRef.current?.scrollToKey(key, "center");
-      setFocusBlockSessionId(sessionId);
     },
     [t],
   );
@@ -1050,7 +1002,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
         : undefined;
     clearComposerDraft();
     setReplyTarget(null);
-    setFocusBlockSessionId(null);
     setAddress(null);
     stickNow();
     // A pasted wall of text does not ride the message: past the threshold it
@@ -1214,96 +1165,9 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     void uploadFiles([request.file]);
   });
 
-  // Jump to the execution session behind a specific agent message — for a
-  // resolved turn (finished, failed or empty). openSession cold-loads the exec
-  // tab; the pointer stays valid because the exec JSONL remains
-  // in Agent home (§5.5.5).
-  // A DELETED session would otherwise cold-open as an empty exec tab whose
-  // every load fails into the retry banner, so probe existence first: a
-  // definitive 404 is answered with a toast and no navigation.
-  const jumpToExec = useCallback(
-    async (execSid: string) => {
-      if (!execSid) return;
-      if (!(await sessionExists(agentId, execSid))) {
-        showToast({ type: "info", message: t("chatView.execSessionGone") });
-        return;
-      }
-      await useChatStore
-        .getState()
-        .openSession(agentId, execSid, { prepend: true });
-      setMode(agentId, "exec");
-    },
-    [agentId, t, setMode],
-  );
-  // The tab bar's `+`, reachable from this surface's composer menu — one
-  // action, so no second notion of "new" (agentStore.createChatBoundSession).
   const handleCreateSession = useCallback(() => {
     useAgentStore.getState().createChatBoundSession(agentId);
   }, [agentId]);
-
-  // The void-returning stable handler handed to memoized rows. An inline arrow
-  // at the call site is a fresh identity every render and would defeat
-  // `RowView`'s memo on every keystroke. The block names the instance hosting
-  // its round; on this surface that is always this agent, so the argument is
-  // dropped — but the row must not have to know that.
-  const handleBlockJump = useCallback(
-    (_agentInstanceId: string, execSid: string) => void jumpToExec(execSid),
-    [jumpToExec],
-  );
-
-  /**
-   * The block's `@` action (design 27 §5.5.5): attach THAT run to this draft.
-   *
-   * It commits through the same `address` state the `@` picker's "引用" commits
-   * to, so this surface has one kind of reference — a removable chip carrying the
-   * coordinates the Gateway pins at send time — instead of a second, parallel
-   * way to say "use this run".
-   *
-   * Two rules it inherits rather than invents:
-   * - a level-1 reply already names its session, and the send path refuses to
-   *   carry both (see `send`). So the reply target is cleared first: the human
-   *   just asked for THIS reference, and the chip row must not be hidden behind
-   *   a reply chip they had forgotten about.
-   * - the fifth reference is the server's ceiling (`MAX_PICK_REFS`). Hitting it
-   *   says so instead of silently dropping the click.
-   */
-  const handleReferenceRun = useCallback(
-    ({
-      instanceId,
-      execSessionId,
-      name,
-    }: {
-      instanceId: string;
-      execSessionId: string;
-      name: string;
-    }) => {
-      setReplyTarget(null);
-      setAddress((prev) => {
-        const key = `${instanceId}|${execSessionId}`;
-        const refs = prev?.refs ?? [];
-        // Re-clicking a run already attached is a no-op, not a second chip for
-        // the same session.
-        if (refs.some((r) => `${r.agentInstanceId}|${r.sessionId}` === key)) {
-          return prev;
-        }
-        if (refs.length >= MAX_PICK_REFS) {
-          showToast({
-            type: "info",
-            message: t("chatView.address.refLimit", { max: MAX_PICK_REFS }),
-          });
-          return prev;
-        }
-        return {
-          refs: [...refs, { agentInstanceId: instanceId, sessionId: execSessionId }],
-          labels: { ...(prev?.labels ?? {}), [key]: name },
-          forceNew: prev?.forceNew,
-        };
-      });
-      // Land the human where the reference is going to be used.
-      textareaRef.current?.focus();
-    },
-    [t],
-  );
 
   const hasMoreOlder = win ? win.firstPos > 0 : false;
   // A locate can park the window mid-history; `!atTail` then opens the
@@ -1445,23 +1309,10 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                   (item.row.kind === "agent_message" &&
                     !isBubble(items[i - 1]))
                 }
-                onJumpToExec={handleBlockJump}
-                onReplyToRound={handleReplyToRound}
-                onContinueRound={handleContinueRound}
-                onReferenceRun={handleReferenceRun}
                 onChooseCard={cardAnswerFor(item, me, answerCard)}
-                pendingAskDocked={
-                  askSeq !== null &&
-                  item.kind === "run" &&
-                  item.pendingAsk?.seq === askSeq
-                }
-                dockedCardRef={
-                  dockedCard && item.kind === "run" && item === dockedCard.block
-                    ? dockedCard.round.ref
-                    : null
-                }
+                entries={entries}
+                onOpenExec={openExecSession}
                 onLocateRef={handleLocateRef}
-                focusBlockSessionId={focusBlockSessionId ?? undefined}
               />
             )}
           />
@@ -1549,6 +1400,17 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
           >
             <ChevronsDown className="h-4 w-4 text-text-tertiary" />
           </button>
+        )}
+        {/* ADR-135 §9.10 R1 #5: a run's bubble opens its child transcript,
+            read-only. Same view the group's citation hop lands in. */}
+        {openExec && (
+          <div className="absolute inset-0 z-20">
+            <ChildSessionView
+              agentId={agentId}
+              agentSession={openExec}
+              onClose={() => setOpenExec(null)}
+            />
+          </div>
         )}
       </div>
 

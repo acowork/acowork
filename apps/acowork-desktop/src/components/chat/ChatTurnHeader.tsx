@@ -15,8 +15,8 @@
  * ends the claim this header rides, so a wrong name cannot outlive the wait
  * line it replaced.
  *
- * Shape follows the block header it hands over to (`ChatExecutionBlock`):
- * same gutter, same avatar size (`AVATAR_CSS`), same name tier, same role tier under it —
+ * Shape follows the agent-message header it hands over to: same gutter, same
+ * avatar size (`AVATAR_CSS`), same name tier, same role tier under it —
  * the takeover happens at the same anchor, so "content overwrites the state"
  * reads as one column that stops shimmering, not as a jump. Multiple
  * responders (a fan-out) wear ONE stacked header: one send is one fact.
@@ -78,10 +78,10 @@ export function ChatTurnHeader({ identities, text, className }: ChatTurnHeaderPr
       aria-live="polite"
       className={cn("px-4 py-1", className)}
     >
-      {/* Identity row — the block header's own classes (`ChatExecutionBlock`),
-          not a lookalike: the handover at the first answering row must swap
-          NOTHING above the claim's word, so the avatar/name/role geometry has
-          to be identical before and after it. */}
+      {/* Identity row — the agent-message header's own classes, not a
+          lookalike: the handover at the first answering row must swap NOTHING
+          above the claim's word, so the avatar/name/role geometry has to be
+          identical before and after it. */}
       <div className="mb-2 mt-1 flex items-center gap-2">
         {single ? (
           <AgentAvatar

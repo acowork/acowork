@@ -92,18 +92,15 @@ import { ChatTurnStatusLine } from "./ChatTurnStatusLine";
 import { agentActivity, liveActivityStatus } from "../../lib/agentActivity";
 import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
-import { ChatExecutionBlock } from "./ChatExecutionBlock";
+import { ChatRunBubble } from "./ChatRunBubble";
 import { ChildSessionView } from "./ChildSessionView";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
+import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
 import { useTranscriptLayout } from "./useTranscriptLayout";
 import { useChatConversation } from "../../hooks/useChatConversation";
-import {
-  ChatAddressPicker,
-  MAX_PICK_REFS,
-  type AddressPick,
-} from "./ChatAddressPicker";
+import { ChatAddressPicker, type AddressPick } from "./ChatAddressPicker";
 import { detectPaste } from "./pasteDetect";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CollapsibleChatContent } from "./CollapsibleChatContent";
@@ -127,7 +124,6 @@ import {
 } from "../../stores/chatSessionStore";
 import { useChatStore } from "../../stores/chatStore";
 import { useChatBlockStore } from "../../stores/chatBlockStore";
-import { sessionExists } from "../../lib/session-control";
 import { showToast } from "../common/ToastProvider";
 import { ChatHistoryDialog } from "./ChatHistoryDialog";
 import { OutlineChatHistoryIcon } from "../common/ChatHistoryIcon";
@@ -259,21 +255,6 @@ interface RowProps {
    *  execution block's read is participation-checked against it (ADR-106 D10). */
   chatSessionId: string;
   nameOf: (id: string) => ParticipantWho;
-  /** Drill into the exec session that owns a round — jumps to that agent's 1:1
-   *  page and opens the exec tab (mirrors AgentChatView.jumpToExec). */
-  onJumpToExec: (agentId: string, execSid: string) => void;
-  /** Address the composer to one round (ADR-106 D6 level 1) — how a `pause`
-   *  card is continued and how a finished round gets a follow-up. */
-  onReplyToRound: (rowId: string, quote: string) => void;
-  /** Attach one execution session to this draft as a reference (design 27
-   *  §5.5.5) — the block's `@` action. The host performs BOTH halves of the
-   *  composer's `@` gesture (name the agent in the text, attach the run behind
-   *  it); the block itself only reports the intent. */
-  onReferenceRun?: (payload: {
-    instanceId: string;
-    execSessionId: string;
-    name: string;
-  }) => void;
   /** Admin viewing a group they never joined: runs are shown, never
    *  answered — posting into someone else's project stays forbidden. */
   readOnly?: boolean;
@@ -292,9 +273,6 @@ interface RowProps {
    *  picker's "去续投") to locate that run's block in the transcript. A
    *  navigation, not an address — it never changes what a message carries. */
   onLocateRef?: (sessionId: string) => void;
-  /** Which execution session the picker just asked to continue: the matching
-   *  block reveals + focuses its in-place reply box. */
-  focusBlockSessionId?: string;
   /** ADR-135 §9.10 R2 #7 (citation is the entry point): open the chat session
    *  row a group answer was written from, read-only, landed on that row. */
   onOpenCitation?: (agentId: string, sessionId: string, seq: number) => void;
@@ -373,9 +351,9 @@ const GroupRowView = memo(function GroupRowView({
 
   if (row.kind === "execution_round") {
     // A reference row that names no round (a missing coordinate) addresses
-    // nothing, so it has no block to fold into and keeps its own explicit hole
+    // nothing, so it has no run to fold into and keeps its own explicit hole
     // (ADR-106 D3). Every row that DOES name a round is drawn by the session's
-    // `ChatExecutionBlock` and reaches it as a `run` item — not as a row.
+    // `ChatRunBubble` and reaches it as a `run` item — not as a row.
     return (
       <ChatTurnStatusLine
         className="px-4"
@@ -703,12 +681,10 @@ const GroupRowView = memo(function GroupRowView({
 
 interface GroupItemProps extends Omit<RowProps, "row"> {
   item: TranscriptItem;
-  /** This run's question is docked at the bottom of the surface, so the run
-   *  must not draw it at its tail as well. */
-  pendingAskDocked?: boolean;
-  /** ADR-135 D25 N3: the round whose pending card the host docks, so this
-   *  block must not draw its controls a second time. */
-  dockedCardRef?: string | null;
+  /** Every round's block read — what a run's delegation bubble names. */
+  entries: Record<string, ChatBlockEntry | undefined>;
+  /** Open a run's child transcript read-only (ADR-135 §9.10 R1 #5). */
+  onOpenExec: (agentId: string, execSessionId: string) => void;
 }
 
 /**
@@ -720,54 +696,19 @@ interface GroupItemProps extends Omit<RowProps, "row"> {
  * keystroke re-paints nothing (render-perf plan L1) — the same reason `RowView`
  * is memoized.
  *
- * The block's author menu is wrapped HERE rather than passed through: the
- * wrapper closes over the block's own agent id, and building it inside the memo
- * keeps the host's per-keystroke renders from producing a new function identity
- * for a block that did not change.
+ * A run is drawn as the delegation it is (ADR-135 D25): one bubble naming the
+ * child session, state word + latest answer, and a click that opens that
+ * session read-only. Its pending decision is docked on THIS surface
+ * (`RoundCardDock`), never inside the bubble.
  */
 const GroupItemView = memo(function GroupItemView({
   item,
-  pendingAskDocked,
-  dockedCardRef,
+  entries,
+  onOpenExec,
   ...rowProps
 }: GroupItemProps) {
   if (item.kind === "run") {
-    const {
-      onMentionContextMenu,
-      nameOf,
-      chatSessionId,
-      readOnly,
-      focusBlockSessionId,
-    } = rowProps;
-    return (
-      <ChatExecutionBlock
-        block={item}
-        chatSessionId={chatSessionId}
-        // A block always starts a new turn on this surface, which shows an
-        // avatar and name above every utterance — so the run wears one too.
-        showHeader
-        authorName={nameOf(item.anchorRow.from).name}
-        canAnswer={!readOnly}
-        onJumpToExec={rowProps.onJumpToExec}
-        onReplyToRound={rowProps.onReplyToRound}
-        onReferenceRun={rowProps.onReferenceRun}
-        // The router's question about this run is drawn at the block's tail and
-        // answers through the same handler a standalone card row gets — the gate
-        // (the person the card asked, D10) already ran in `cardAnswerFor`.
-        // Unless the host docked it, in which case the tail stays empty.
-        onChooseCard={rowProps.onChooseCard}
-        pendingAskDocked={pendingAskDocked}
-        dockedCardRef={dockedCardRef}
-        focusInput={
-          !!focusBlockSessionId && item.execSessionId === focusBlockSessionId
-        }
-        onAuthorContextMenu={
-          onMentionContextMenu
-            ? (e) => onMentionContextMenu(e, item.instanceId)
-            : undefined
-        }
-      />
-    );
+    return <ChatRunBubble block={item} entries={entries} onOpen={onOpenExec} />;
   }
   return <GroupRowView {...rowProps} row={item.row} />;
 });
@@ -917,6 +858,16 @@ export function GroupChatPanel({
       setCitedChat({ agentId, sessionId, seq }),
     [],
   );
+  /** ADR-135 §9.10 R1 #5: the child transcript a run's delegation bubble
+   *  opened — read-only, the same view as the citation hop's second step. */
+  const [openExec, setOpenExec] = useState<{
+    agentId: string;
+    sessionId: string;
+  } | null>(null);
+  const openExecSession = useCallback(
+    (agentId: string, sessionId: string) => setOpenExec({ agentId, sessionId }),
+    [],
+  );
   // Scroll viewport, captured alongside `useStickToBottom`'s callback ref so
   // the locate effect can query `[data-seq]` rows within it.
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -973,12 +924,6 @@ export function GroupChatPanel({
   // continue), which is the one fact the Router is never allowed to re-decide
   // (D6: an address is an instruction).
   const [addresses, setAddresses] = useState<Record<string, AddressPick>>({});
-  // ADR-106 revision 2026-11-04: the run whose block the `@` picker's "去续投"
-  // just located — that block reveals + focuses its in-place reply box. Cleared
-  // on the next commit so a stale focus never re-fires.
-  const [focusBlockSessionId, setFocusBlockSessionId] = useState<string | null>(
-    null,
-  );
 
   // Virtualized transcript handle (see the adapters below). Declared before the
   // follow hook: the hook delegates bottom-positioning to the list's
@@ -1094,10 +1039,9 @@ export function GroupChatPanel({
     seqsByItem,
   } = useTranscriptLayout(rows, activeGroupId ?? "", layout);
   // The router's open question, and the run it asks about (ADR-106 revision
-  // 2026-11-11): it is docked at the bottom of this surface, and the run wears
-  // a badge so the question still has a subject.
+  // 2026-11-11): it is docked at the bottom of this surface, and the run stands
+  // above it as a bubble so the question still has a subject.
   const askBlock = useMemo(() => activeAsk(items), [items]);
-  const askSeq = askBlock?.pendingAsk?.seq ?? null;
   // What the agent(s) are doing while this send waits (the 1:1 view's rule,
   // same source). Candidates are the newest run block PER responder named by
   // the claim — a member's older, unrelated session is not this turn's work —
@@ -1359,7 +1303,6 @@ export function GroupChatPanel({
       }
       const key = keyOfSeqRef.current.get(seq);
       if (key) listRef.current?.scrollToKey(key, "center");
-      setFocusBlockSessionId(sessionId);
     },
     [t],
   );
@@ -1443,7 +1386,6 @@ export function GroupChatPanel({
     const sentAddresses = addresses;
     clearComposerDraft();
     setAddresses({});
-    setFocusBlockSessionId(null);
     stickNow();
     const targets = resolveMentions(body, agentParticipants);
     // A reply to a block is already level 1 — the round it points at names its
@@ -1634,124 +1576,6 @@ export function GroupChatPanel({
     setReplyTarget({ id: rowId, quote });
     textareaRef.current?.focus();
   }, []);
-
-  /**
-   * The block's `@` action (design 27 §5.5.5): address this draft to THAT run.
-   *
-   * It is the composer's `@` gesture, so it writes BOTH halves of that gesture:
-   * the `@<agent>` token into the text, and the run as that agent's
-   * second-level pick in the same `addresses` record the `@` picker's "引用"
-   * commits to. The token is not decoration — `addressRows` draws only the
-   * picks the draft mentions and `buildChatAddress` sends only those, so a
-   * click that wrote the pick alone showed nothing and sent nothing.
-   *
-   * The rules it inherits: a level-1 reply names its own session and must not
-   * ride the same send (so the reply target is released first), a run already
-   * attached is a no-op instead of a duplicate chip (and never a second token
-   * for the same agent), and the fifth reference is the server's ceiling
-   * (`MAX_PICK_REFS`) — it answers with a toast rather than dropping the click.
-   * An agent this chat cannot name is a toast too: a token `resolveMentions`
-   * cannot resolve would be a reference the human believes in and the Gateway
-   * never receives.
-   */
-  const handleReferenceRun = useCallback(
-    ({
-      instanceId,
-      execSessionId,
-      name,
-    }: {
-      instanceId: string;
-      execSessionId: string;
-      name: string;
-    }) => {
-      setReplyTarget(null);
-      const refs = addresses[instanceId]?.refs ?? [];
-      const key = `${instanceId}|${execSessionId}`;
-      const attached = refs.some(
-        (r) => `${r.agentInstanceId}|${r.sessionId}` === key,
-      );
-      if (!attached && refs.length >= MAX_PICK_REFS) {
-        showToast({
-          type: "info",
-          message: t("chatView.address.refLimit", { max: MAX_PICK_REFS }),
-        });
-        return;
-      }
-      // The name that goes in the text must be the one `resolveMentions` reads
-      // back, so it comes from the same participant list the send resolves
-      // against — never from the block's own run label.
-      const participant = agentParticipants.find((p) => p.id === instanceId);
-      if (!participant) {
-        showToast({
-          type: "info",
-          message: t("chatView.address.notAddressable"),
-        });
-        return;
-      }
-      const text = textareaRef.current?.value ?? "";
-      if (!resolveMentions(text, agentParticipants).includes(instanceId)) {
-        insertTextAtCaret(`@${participant.name} `);
-      }
-      if (!attached) {
-        setAddresses((prev) => {
-          const current = prev[instanceId];
-          const currentRefs = current?.refs ?? [];
-          // Re-checked against the live record: two clicks in one tick must
-          // still produce one chip.
-          if (
-            currentRefs.some(
-              (r) => `${r.agentInstanceId}|${r.sessionId}` === key,
-            )
-          ) {
-            return prev;
-          }
-          return {
-            ...prev,
-            [instanceId]: {
-              refs: [
-                ...currentRefs,
-                { agentInstanceId: instanceId, sessionId: execSessionId },
-              ],
-              labels: { ...(current?.labels ?? {}), [key]: name },
-              forceNew: current?.forceNew,
-            },
-          };
-        });
-      }
-      // Land the human where the reference is going to be used.
-      textareaRef.current?.focus();
-    },
-    [addresses, agentParticipants, insertTextAtCaret, t],
-  );
-
-  // Jump to the exec session behind a group agent reply: select that agent
-  // (closes the group in the middle pane, same as picking it in the sidebar),
-  // cold-load the exec tab, flip the surface to exec. Mirrors AgentChatView.
-  // A deleted exec session is answered with a toast and no navigation — the
-  // same probe AgentChatView.jumpToExec runs (the message's exec pointer
-  // outlives the session it names, §5.5.5).
-  const jumpToExec = useCallback(
-    async (agentId: string, execSid: string) => {
-      if (!agentId || !execSid) return;
-      if (!(await sessionExists(agentId, execSid))) {
-        showToast({ type: "info", message: t("chatView.execSessionGone") });
-        return;
-      }
-      useAgentStore.getState().selectAgent(agentId);
-      await useChatStore
-        .getState()
-        .openSession(agentId, execSid, { prepend: true });
-      useChatSessionStore.getState().setMode(agentId, "exec");
-    },
-    [t],
-  );
-  // Void-returning stable handler for memoized rows — an inline
-  // `(aid, sid) => void jumpToExec(aid, sid)` is a fresh identity per render
-  // and would defeat `GroupRowView`'s memo on every keystroke.
-  const handleJumpToExec = useCallback(
-    (agentId: string, execSid: string) => void jumpToExec(agentId, execSid),
-    [jumpToExec],
-  );
 
   const participants = group?.participants ?? [];
   // Admin cross-account view: the panel lists groups the admin never joined.
@@ -1957,9 +1781,6 @@ export function GroupChatPanel({
                   me={me}
                   chatSessionId={activeGroupId}
                   nameOf={nameOf}
-                  onJumpToExec={handleJumpToExec}
-                  onReplyToRound={handleReplyToRound}
-                  onReferenceRun={handleReferenceRun}
                   triggerFrom={
                     row?.meta?.in_reply_to
                       ? fromById.get(row.meta.in_reply_to)
@@ -1970,19 +1791,10 @@ export function GroupChatPanel({
                   onChooseCard={
                     canPost ? cardAnswerFor(item, me, answerCard) : undefined
                   }
-                  pendingAskDocked={
-                    askSeq !== null &&
-                    item.kind === "run" &&
-                    item.pendingAsk?.seq === askSeq
-                  }
-                  dockedCardRef={
-                    dockedCard && item.kind === "run" && item === dockedCard.block
-                      ? dockedCard.round.ref
-                      : null
-                  }
+                  entries={entries}
+                  onOpenExec={openExecSession}
                   onLocateRef={handleLocateRef}
                   onOpenCitation={openCitation}
-                  focusBlockSessionId={focusBlockSessionId ?? undefined}
                 />
               );
             }}
@@ -2083,6 +1895,17 @@ export function GroupChatPanel({
               target={{ name: "chat", sessionId: citedChat.sessionId }}
               citeSeq={citedChat.seq}
               onClose={() => setCitedChat(null)}
+            />
+          </div>
+        )}
+        {/* ADR-135 §9.10 R1 #5: the child transcript a run's bubble points at —
+            the second hop of the same reference-is-the-entry chain, read-only. */}
+        {openExec && (
+          <div className="absolute inset-0 z-20">
+            <ChildSessionView
+              agentId={openExec.agentId}
+              agentSession={openExec.sessionId}
+              onClose={() => setOpenExec(null)}
             />
           </div>
         )}

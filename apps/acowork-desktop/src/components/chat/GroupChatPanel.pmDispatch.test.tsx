@@ -13,12 +13,12 @@
  *
  * Two states have to stay readable, and this file pins both:
  *   - a paired dispatch (what every dispatch looks like from now on): the
- *     author's words stand as their own bubble, the block hangs under it wearing
- *     the task id, and the sentence is not painted twice;
+ *     author's words stand as their own bubble, the run's delegation bubble
+ *     hangs under it, and the sentence is not painted twice;
  *   - a row written before the rev (no message row, `in_reply_to` dangling): the
- *     block must still be identifiable and must never borrow the wake-up
- *     playbook — design 27 §5.4.2, that string reaches the system block and no
- *     chat surface.
+ *     run is still one bubble and must never borrow the wake-up playbook —
+ *     design 27 §5.4.2, that string reaches the system block and no chat
+ *     surface.
  *
  * And one rendering fact, which the dispatch row is the only `user_message`
  * that has: its words are the PM's generated Markdown, spoken in the author's
@@ -231,7 +231,7 @@ describe("GroupChatPanel: a PM dispatch in the project group", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no network in test")));
   });
 
-  it("stands the dispatch on the transcript, with the block under it", () => {
+  it("stands the dispatch on the transcript, with the run's bubble under it", () => {
     // The pair (D12 rev.): the author's row + the round threaded under it. This
     // is what makes the group read as "who asked whom to do what" — and what
     // puts that pair into the chat session's context, because the row is a real
@@ -242,11 +242,12 @@ describe("GroupChatPanel: a PM dispatch in the project group", () => {
     // 1. The message is a message: the author's bubble, in the transcript.
     expect(screen.getByText("You")).toBeTruthy();
     expect(screen.getAllByText(new RegExp(DESCRIPTION)).length).toBeGreaterThan(0);
-    // 2. The work hangs under it and keeps its task coordinate.
-    expect(screen.getByText(TASK)).toBeTruthy();
-    expect(screen.queryByText("chatView.block.unnamedRun")).toBeNull();
+    // 2. The work hangs under it as a delegation bubble (ADR-135 D25). The task
+    //    id used to be a chip in the retired block's header; a bubble states
+    //    the run's status and its last words, nothing else.
+    expect(screen.getByTestId("subagent-job-card")).toBeTruthy();
     // 3. One sentence, one bubble: an opener round whose words already stand on
-    //    the transcript does not repeat them inside the block.
+    //    the transcript does not repeat them inside the bubble.
     expect(
       screen.getAllByText(new RegExp(DESCRIPTION)).filter((el) => el.tagName === "PRE"),
     ).toHaveLength(0);
@@ -274,18 +275,19 @@ describe("GroupChatPanel: a PM dispatch in the project group", () => {
     expect(container.querySelector(".bg-chat-user")).toBeNull();
   });
 
-  it("still names a pre-rev dispatch block by the projection (no message row exists)", () => {
+  it("a pre-rev dispatch round (no message row) is still one run bubble", () => {
     // A dispatch sent before the rev left no `user_message` row, so the
-    // transcript holds only the reference row and the projection is the only
-    // place its words survive.
+    // transcript holds only the reference row. It is still a run: one bubble,
+    // and its last words come from the projection's answer. The projection's
+    // QUESTION no longer paints anywhere — ADR-135 D25 retired the header that
+    // quoted it, and the bubble answers "how is it going", not "what was asked".
     tail = [dispatchRound(1)];
     blocks = { [`${AGENT}|exec-1|r:pm-1`]: entryOf("r:pm-1", `${TITLE}\n${DESCRIPTION}`) };
     render(<GroupChatPanel />);
-    expect(screen.getByText(TASK)).toBeTruthy();
-    expect(screen.getAllByText(new RegExp(TITLE)).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(new RegExp(DESCRIPTION)).length).toBeGreaterThan(0);
+    expect(screen.getByTestId("subagent-job-card")).toBeTruthy();
+    expect(screen.getByText("done")).toBeTruthy();
+    expect(screen.queryByText(new RegExp(TITLE))).toBeNull();
     expect(screen.queryByText("You")).toBeNull();
-    expect(screen.queryByText("chatView.block.unnamedRun")).toBeNull();
   });
 
   it("never paints the PM playbook as the round's question", () => {
@@ -295,21 +297,8 @@ describe("GroupChatPanel: a PM dispatch in the project group", () => {
     tail = [dispatchRound(1, { legacyBrief: true })];
     blocks = { [`${AGENT}|exec-1|r:pm-1`]: entryOf("r:pm-1", null) };
     render(<GroupChatPanel />);
-    expect(screen.getByText(TASK)).toBeTruthy();
+    expect(screen.getByTestId("subagent-job-card")).toBeTruthy();
     expect(screen.queryByText(/being woken to execute/)).toBeNull();
     expect(screen.queryByText(/Claim it first/)).toBeNull();
-  });
-
-  it("keeps the block identifiable when the projection cannot name it", () => {
-    // A block whose projection read failed has no human text to be named by.
-    // It must still say WHICH piece of work it is (the durable task chip) and
-    // must not paper over the hole with the reference row's string — that
-    // string is a durable name whose meaning changed between builds, which is
-    // exactly how the playbook reached the header.
-    tail = [dispatchRound(1, { legacyBrief: true })];
-    blocks = { [`${AGENT}|exec-1|r:pm-1`]: entryOf("r:pm-1", null) };
-    render(<GroupChatPanel />);
-    expect(screen.getByText(TASK)).toBeTruthy();
-    expect(screen.queryByText(/being woken to execute/)).toBeNull();
   });
 });

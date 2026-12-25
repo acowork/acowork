@@ -306,11 +306,10 @@ export function roundRefsOf(items: readonly TranscriptItem[]): string[] {
   const refs: string[] = [];
   for (const item of items) {
     if (item.kind !== "run") continue;
-    // The session's newest rounds ({@link TAIL_ROUNDS}): what a collapsed card
+    // The session's newest rounds ({@link TAIL_ROUNDS}): what a docked card
     // draws is the newest ANSWER, and the newest round is unanswered for as long
-    // as the agent is working. Rounds older than the window live behind the
-    // card's drill-down (its execution log). Same window, same reason, in
-    // `ChatExecutionBlock`.
+    // as the agent is working. Older rounds need no read here — the run bubble
+    // keeps its last words, and the child transcript is one click away.
     for (const round of item.rounds.slice(-TAIL_ROUNDS)) refs.push(round.ref);
   }
   return refs;

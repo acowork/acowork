@@ -125,9 +125,9 @@ describe("ChatTurnHeader", () => {
     expect(identityColumn.textContent).toContain("Agent A");
     expect(identityColumn.textContent).not.toContain("working");
 
-    // 2. The word starts on the block's own content column: a row whose first
-    //    child is the avatar gutter spacer (`AVATAR_CSS` wide)
-    //    `ChatExecutionBlock` pads its body with, and the word row is a
+    // 2. The word starts on the content column: a row whose first
+    //    child is the avatar gutter spacer (`AVATAR_CSS` wide) the agent
+    //    messages pad their body with, and the word row is a
     //    SIBLING of the identity row rather than a child of it.
     const wordRow = word.parentElement!.parentElement!;
     const spacer = wordRow.firstElementChild as HTMLElement;

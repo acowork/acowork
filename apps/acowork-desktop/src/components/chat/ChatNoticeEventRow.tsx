@@ -103,9 +103,8 @@ interface ChatNoticeEventRowProps {
    *  the card honest while that happens (see `CardChooseResult`). */
   onChoose?: CardChooseHandler;
   /** The card author's display name, when the surface resolves names from a
-   *  roster instead of the agent catalog (the group panel does). Same
-   *  precedence as `ChatExecutionBlock`: this first, the catalog second, the
-   *  instance id last. */
+   *  roster instead of the agent catalog (the group panel does). Precedence:
+   *  this first, the catalog second, the instance id last. */
   authorName?: string;
   /** Who owns the identity over this card — the line it sits on, never the card
    *  itself. `"own"`: it IS a transcript line (a standalone row), so it paints
@@ -179,10 +178,10 @@ export function ChatNoticeEventRow({
     // here stated the same fact a second time, one identical line per test
     // message, floating with no subject of its own.
     //
-    // This is also what makes the card-to-block handover continuous: the moment
+    // This is also what makes the card-to-run handover continuous: the moment
     // the round threads back to this message the projection flips `answered`,
-    // the card unmounts, and `ChatExecutionBlock` takes the slot directly under
-    // the SAME avatar and name.
+    // the card unmounts, and the run's delegation bubble takes the slot
+    // directly under the SAME avatar and name.
     //
     // `!answerable` leaves by the same door and for the same reason: the card
     // names a row that is not in the conversation, so no click can ever land

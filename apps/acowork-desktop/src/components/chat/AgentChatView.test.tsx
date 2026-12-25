@@ -169,63 +169,30 @@ vi.mock("../editor/markdownLinkResolver", () => ({
   markdownUrlTransform: (x: string) => x,
 }));
 
-// ADR-106 D3/D8: what a round contains, whether it is still running, and what it
-// is parked on are the BLOCK's concern — pinned in ChatExecutionBlock.test.tsx.
-// Here it is a stub that records its wiring, so these cases stay about the
-// transcript's routing: which rows fold into which block, and what the surface
-// hands it. The stub echoes the block's own inputs back as attributes, and
-// renders the folded question lines so a case can prove the transcript is not
-// holding the same sentence twice.
-vi.mock("./ChatExecutionBlock", () => ({
-  ChatExecutionBlock: (props: {
+
+// ADR-135 D25: a run is a delegation bubble — state word + latest answer, no
+// fold, no drill, no composer. What the bubble draws is pinned in
+// DelegationBubble.test.tsx; here it is a stub that records the wiring this
+// file owns: which rows fold into which run, and what the surface hands it.
+vi.mock("./ChatRunBubble", () => ({
+  ChatRunBubble: (props: {
     block: RunBlock;
-    chatSessionId: string;
-    showHeader?: boolean;
-    onJumpToExec?: (agentInstanceId: string, execSid: string) => void;
-    onReplyToRound?: (rowId: string, quote: string) => void;
-    onChooseCard?: (card: ChatMessageRow, choice: { sessionId?: string; forceNew?: boolean }) => unknown;
-    pendingAskDocked?: boolean;
+    entries: Record<string, unknown>;
+    onOpen?: (instanceId: string, execSessionId: string) => void;
   }) => (
     <div
-      data-testid="exec-block"
-      data-chat={props.chatSessionId}
+      data-testid="run-bubble"
       data-session={`${props.block.instanceId}|${props.block.execSessionId}`}
       data-row={props.block.anchorRow.meta?.message_id}
       data-refs={props.block.rounds.map((r) => r.ref).join(",")}
-      data-header={props.showHeader ? "yes" : "no"}
-      // The card the layout handed this block as its tail question (D6 level 5).
-      data-ask={props.block.pendingAsk?.seq ?? ""}
-      // Whether the surface handed the block an answer for the question it
-      // hangs at its tail. Echoed, not clicked: the card's own behaviour is
-      // pinned in ChatExecutionBlock.test.tsx / ChatNoticeEventRow.test.tsx —
-      // what this file owns is the WIRING, and a missing handler here is a card
-      // with no button at all.
-      data-choose={props.onChooseCard ? "yes" : "no"}
-      // Whether the surface docked this run's question at the bottom of the
-      // surface (ADR-106 revision 2026-11-11) — then the tail must not draw it
-      // a second time.
-      data-docked={props.pendingAskDocked ? "yes" : "no"}
     >
-      {props.block.rounds.map((r) => (
-        <span key={r.ref} data-testid="block-question">
-          {r.showUserLine ? (r.triggerRow?.body ?? "") : ""}
-        </span>
-      ))}
       <button
-        data-testid="block-drill"
+        data-testid="bubble-open"
         onClick={() =>
-          props.onJumpToExec?.(props.block.instanceId, props.block.execSessionId)
+          props.onOpen?.(props.block.instanceId, props.block.execSessionId)
         }
       >
-        drill
-      </button>
-      <button
-        data-testid="block-reply"
-        onClick={() =>
-          props.onReplyToRound?.(props.block.anchorRow.meta?.message_id ?? "", "round quote")
-        }
-      >
-        reply
+        open
       </button>
     </div>
   ),
@@ -362,31 +329,28 @@ describe("AgentChatView event-log wiring", () => {
     );
   });
 
-  it("renders an execution_round row as the block that owns it, addressed to this chat (D3/D10)", () => {
+  it("renders an execution_round row as a run bubble, addressed to its session (D3/D10)", () => {
     windows = windowOf(userRow(1, "hello there"), roundRow(2));
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
 
-    // The pointer becomes exactly one block carrying the chat it must be
-    // participation-checked against, the session it belongs to, and the round
-    // triple it names — D10 makes the chat part of the address, not a filter.
-    const block = screen.getByTestId("exec-block");
-    expect(block.getAttribute("data-chat")).toBe(SESSION);
+    // The pointer becomes exactly one bubble carrying the session it belongs to
+    // and the round triple it names — D10 makes the chat part of the address,
+    // not a filter.
+    const block = screen.getByTestId("run-bubble");
     expect(block.getAttribute("data-session")).toBe(`${AGENT}|exec-9`);
     expect(block.getAttribute("data-refs")).toBe(`${AGENT}|exec-9|r2`);
-    // The human's row is the round's question line, so it renders exactly once —
-    // inside the block, not as a bubble standing next to it. One sentence twice
-    // is the failure mode D6's re-delivery rule already forbids.
+    // ADR-135 D25: a run is a bubble, not a container for the question. The
+    // human's row stands on the transcript in its own right — once, and NOT
+    // swallowed by the run.
     expect(screen.getAllByText("hello there")).toHaveLength(1);
     expect(
-      screen.getByText("hello there").closest('[data-testid="exec-block"]'),
-    ).toBeTruthy();
+      screen.getByText("hello there").closest('[data-testid="run-bubble"]'),
+    ).toBeNull();
   });
 
-  it("the rounds of ONE execution session fold into a single block (ADR-106 D3/D4)", () => {
+  it("the rounds of ONE execution session fold into a single bubble (D3/D4)", () => {
     // A long-lived run leaves a reference row per round in the chat. Those rows
-    // are one session's work, so they are one block: a card per row stacked
-    // near-identical boxes down the transcript, which is neither the chat's nor
-    // the execution surface's grammar.
+    // are one session's work, so they are one run.
     windows = windowOf(
       userRow(1, "first ask"),
       roundRow(2, "exec-9", "r2", "u1"),
@@ -395,23 +359,23 @@ describe("AgentChatView event-log wiring", () => {
     );
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
 
-    const blocks = screen.getAllByTestId("exec-block");
+    const blocks = screen.getAllByTestId("run-bubble");
     expect(blocks).toHaveLength(1);
-    // Both rounds are in it, oldest first, and the block sits where the session
-    // FIRST appeared: a continuation adds a round without moving the block, so
+    // Both rounds are in it, oldest first, and the bubble sits where the session
+    // FIRST appeared: a continuation adds a round without moving the bubble, so
     // the exchange keeps reading as question-then-answer.
     expect(blocks[0]!.getAttribute("data-refs")).toBe(
       `${AGENT}|exec-9|r2,${AGENT}|exec-9|r4`,
     );
     expect(blocks[0]!.getAttribute("data-row")).toBe(`round:exec-9|r2`);
-    expect(screen.getAllByTestId("block-question")).toHaveLength(2);
+    // Both questions stand on the transcript in their own right.
     expect(screen.getAllByText("first ask")).toHaveLength(1);
     expect(screen.getAllByText("second ask")).toHaveLength(1);
   });
 
-  it("two execution sessions in one chat stay two blocks, not one merged run", () => {
+  it("two execution sessions in one chat stay two bubbles, not one merged run", () => {
     // Folding is per SESSION, not per surface: two execution sessions in one chat
-    // are two runs and must not merge into one header.
+    // are two runs and must not merge into one bubble.
     windows = windowOf(
       userRow(1, "to the bug"),
       roundRow(2, "exec-9", "r2", "u1"),
@@ -420,21 +384,12 @@ describe("AgentChatView event-log wiring", () => {
     );
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
 
-    const blocks = screen.getAllByTestId("exec-block");
+    const blocks = screen.getAllByTestId("run-bubble");
     expect(blocks).toHaveLength(2);
     expect(blocks.map((b) => b.getAttribute("data-session"))).toEqual([
       `${AGENT}|exec-9`,
       `${AGENT}|exec-10`,
     ]);
-  });
-
-  it("a block reply addresses the composer to the reference row (D6 level 1)", () => {
-    windows = windowOf(userRow(1, "hello there"), roundRow(2));
-    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    fireEvent.click(screen.getByTestId("block-reply"));
-    // The chip names what is being answered; the send itself stays with the
-    // composer, so continuing a round is an ordinary turn with an address.
-    expect(screen.getByText(/round quote/)).toBeTruthy();
   });
 
   it("no chat row paints a decision card or a resolution receipt any more (D8/D12)", () => {
@@ -446,12 +401,12 @@ describe("AgentChatView event-log wiring", () => {
     );
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
 
-    // The card was the round's state, and D8 moved it into the block. A legacy
-    // transcript must not resurrect an actionable card, a quote of the question,
-    // or the two receipts that used to narrate the answer.
+    // The card belongs to the run (the dock carries it). A legacy transcript
+    // must not resurrect an actionable card, a quote of the question, or the
+    // two receipts that used to narrate the answer.
     expect(screen.queryByText("Pick one")).toBeNull();
     expect(screen.queryByText(/chatView\.(cardAnswered|cardUnanswered)/)).toBeNull();
-    expect(document.querySelectorAll('[data-testid="exec-block"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-testid="run-bubble"]')).toHaveLength(0);
     // The answer row is a plain human turn — a bubble, not an event line.
     expect(screen.getByText("B")).toBeTruthy();
   });
@@ -791,37 +746,12 @@ describe("AgentChatView event-log wiring", () => {
     }, [AGENT]);
   });
 
-  it("hands the run's tail question the same answer handler as a standalone card (D6/D10)", () => {
-    // The reported defect: the router asked "continue this task?" on a run, the
-    // card was drawn at the block's tail — and had no button at all. The block
-    // renders the card read-only unless it is handed `onChooseCard`, and this
-    // surface only ever built one for a standalone `row` item, so every
-    // block-hosted question was dead chrome. The gate is the CARD's (`to`), not
-    // the item's shape: a run item answers through the question hung on it.
-    windows = windowOf(
-      userRow(1, "继续刚才那个"),
-      roundRow(2),
-      notice(
-        3,
-        { notice_type: "confirm_continue" },
-        cardDelivery([{ session_id: "exec-9", label: "Fix the bug", status: "idle" }]),
-      ),
-    );
-    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    const block = screen.getByTestId("exec-block");
-    // The card folded into the block it asks about — not left standing as a row
-    // (the row path would reach the surface as its own `row` item instead).
-    expect(block.getAttribute("data-ask")).toBe("3");
-    expect(block.getAttribute("data-choose")).toBe("yes");
-  });
-
-  it("docks the run's question at the bottom and tells the run it is docked (ADR-106 rev 2026-11-11)", () => {
+  it("docks the run's question at the bottom, over the composer's edge (ADR-106 rev 2026-11-11)", () => {
     // The run is anchored where its exchange STARTED, so a question drawn at
     // its tail could sit hundreds of rows above the composer, in a transcript
     // that does not scroll on its own: the human typed at the bottom and saw
-    // nothing happen. The dock parks the question over the composer's edge,
-    // and the run is told so — its tail must stay empty, one question in one
-    // place.
+    // nothing happen. The dock parks the question over the composer's edge —
+    // the bubble itself never draws it (D25: a bubble is state + answer only).
     windows = windowOf(
       userRow(1, "继续刚才那个"),
       roundRow(2),
@@ -841,8 +771,6 @@ describe("AgentChatView event-log wiring", () => {
     // no 40px gutter of its own.
     expect(dock.querySelector('[data-testid="chat-card-author"]')).not.toBeNull();
     expect(dock.querySelector(GUTTER_SEL)).toBeNull();
-    // The run is the question's subject and knows the question is docked.
-    expect(screen.getByTestId("exec-block").getAttribute("data-docked")).toBe("yes");
   });
 
   it("a standalone question card stays a transcript line — the dock is for the run's own question", () => {
@@ -912,7 +840,7 @@ describe("AgentChatView event-log wiring", () => {
 
     expect(screen.getByText("here you go")).toBeTruthy();
     expect(screen.getByText("Agent A")).toBeTruthy();
-    expect(screen.queryAllByTestId("exec-block")).toHaveLength(0);
+    expect(screen.queryAllByTestId("run-bubble")).toHaveLength(0);
   });
 
   it("a bodyless Router answer still states something, not a blank bubble", () => {
@@ -932,7 +860,7 @@ describe("AgentChatView event-log wiring", () => {
     expect(screen.getByText("chatView.emptyAnswer")).toBeTruthy();
   });
 
-  it("a round is exactly one block — its content, outcome and drill all live there (D3/D8)", () => {
+  it("a run is exactly one bubble — no drill, no milestone line (D3/D8/D25)", () => {
     windows = windowOf(
       userRow(1, "fix this bug"),
       notice(2, { notice_type: "turn_started", in_reply_to: "u1", agent_session_id: "exec-9" }),
@@ -940,13 +868,24 @@ describe("AgentChatView event-log wiring", () => {
     );
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
 
-    // The answer is not a chat row any more: it is read off the projection and
-    // drawn inside the block, so the transcript carries one pointer and one
-    // drill, and no milestone line beside them.
-    expect(screen.getAllByTestId("exec-block")).toHaveLength(1);
-    expect(screen.getAllByTestId("block-drill")).toHaveLength(1);
+    // The answer is not a chat row any more: it is the bubble's summary, read
+    // off the projection. One run, one bubble — the way in is a click on the
+    // bubble itself, not an action row beside it.
+    expect(screen.getAllByTestId("run-bubble")).toHaveLength(1);
+    expect(screen.getAllByTestId("bubble-open")).toHaveLength(1);
     expect(screen.queryByText("chatView.notice.turnStarted")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("clicking a run bubble opens its child transcript read-only (R1 #5)", () => {
+    windows = windowOf(userRow(1, "fix this bug"), roundRow(2));
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+
+    expect(screen.queryByTestId("subagent-readonly-view")).toBeNull();
+    fireEvent.click(screen.getByTestId("bubble-open"));
+    // The same read-only view the execute surface opens — one way in for a run,
+    // whichever surface you are standing on.
+    expect(screen.getByTestId("subagent-readonly-view")).toBeTruthy();
   });
 
   it("seeds the optimistic exec title off the round's trigger row (ADR-099)", async () => {
@@ -957,43 +896,6 @@ describe("AgentChatView event-log wiring", () => {
     await waitFor(() =>
       expect(seedTitleMock).toHaveBeenCalledWith(AGENT, "exec-9", "fix this bug"),
     );
-  });
-
-  describe("查看执行 drill", () => {
-    beforeEach(() => {
-      windows = windowOf(userRow(1, "ping"), roundRow(2, "exec-7"));
-    });
-
-    it("toasts instead of jumping when the existence probe answers 404", async () => {
-      // A deleted exec session must not cold-open an empty exec tab with the
-      // load-error + retry banner: the drill probes `GET /sessions/{sid}`
-      // first, and a definitive 404 is answered with a toast and no navigation.
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ status: 404 }));
-      const toasts: Event[] = [];
-      const listener = (e: Event) => toasts.push(e);
-      window.addEventListener("acowork:toast", listener);
-      try {
-        render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-        fireEvent.click(screen.getByTestId("block-drill"));
-        await waitFor(() => expect(toasts.length).toBe(1));
-        expect(openSessionMock).not.toHaveBeenCalled();
-        expect(setModeMock).not.toHaveBeenCalled();
-        const detail = (toasts[0] as CustomEvent<{ message: string }>).detail;
-        expect(detail.message).toBe("chatView.execSessionGone");
-      } finally {
-        window.removeEventListener("acowork:toast", listener);
-      }
-    });
-
-    it("jumps when the probe is inconclusive (agent stopped / no network)", async () => {
-      // Non-404 outcomes (a rejected fetch here) must fall through to the
-      // existing best-effort open — a probe hiccup never blocks a live session.
-      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no network in test")));
-      render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-      fireEvent.click(screen.getByTestId("block-drill"));
-      await waitFor(() => expect(openSessionMock).toHaveBeenCalledWith(AGENT, "exec-7", { prepend: true }));
-      await waitFor(() => expect(setModeMock).toHaveBeenCalledWith(AGENT, "exec"));
-    });
   });
 });
 

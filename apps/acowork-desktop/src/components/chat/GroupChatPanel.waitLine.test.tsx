@@ -145,11 +145,11 @@ vi.mock("../editor/markdownLinkResolver", () => ({
   handleChatMarkdownLinkClick: vi.fn(),
   markdownUrlTransform: (x: string) => x,
 }));
-// What a round contains and how it is going is the block's own contract
-// (pinned in ChatExecutionBlock.test.tsx). Here it is a marker, so these cases
+// What a round contains and how it is going is the bubble's own contract
+// (pinned in DelegationBubble.test.tsx). Here it is a marker, so these cases
 // stay about one thing: does the surface still claim the turn is its own send.
-vi.mock("./ChatExecutionBlock", () => ({
-  ChatExecutionBlock: () => <div data-testid="exec-block" />,
+vi.mock("./ChatRunBubble", () => ({
+  ChatRunBubble: () => <div data-testid="run-bubble" />,
 }));
 
 function row(seq: number, over: Partial<ChatMessageRow>): ChatMessageRow {

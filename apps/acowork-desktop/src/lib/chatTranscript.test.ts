@@ -5,11 +5,13 @@
  * reported failure lived — a long-lived execution session drawn as a stack of
  * near-identical cards, because the layout emitted one item per reference row.
  * So the rules that decide grouping are pinned here, off any component:
- *   1. a block is a SESSION, and it sits at that session's newest row;
- *   2. the chat's own question rows fold with it and render exactly once;
+ *   1. a run is a SESSION, and it sits at that session's OLDEST row;
+ *   2. the chat's own question rows are never folded — a run draws only the
+ *      state word and the latest answer (ADR-135 D25), so the human's sentence
+ *      stands on the transcript as itself;
  *   3. a row that names no coordinate addresses nothing, so it stays a row and
  *      the surface draws its hole;
- *   4. every folded seq still resolves to the block's key, or a locate hit
+ *   4. every folded seq still resolves to the run's key, or a locate hit
  *      (ADR-097) would scroll to nothing.
  */
 import { describe, expect, it } from "vitest";
@@ -87,19 +89,22 @@ describe("buildTranscriptItems", () => {
       keyOf,
     );
 
-    expect(items).toHaveLength(1);
-    const block = items[0];
+    // One run item, and every human row still standing as itself (D25: the run
+    // draws no question line, so nothing may swallow the sentence).
+    expect(items.filter((i) => i.kind === "run")).toHaveLength(1);
+    expect(items.filter((i) => i.kind === "row")).toHaveLength(3);
+    const block = items.find((i) => i.kind === "run");
     expect(block?.kind).toBe("run");
     if (block?.kind !== "run") return;
     expect(block.instanceId).toBe(A);
     expect(block.execSessionId).toBe("s1");
-    // Chronological, so the block's list reads oldest → newest like the run did.
+    // Chronological, so the run's list reads oldest → newest.
     expect(block.rounds.map((r) => r.ref)).toEqual([
       `${A}|s1|r1`,
       `${A}|s1|r2`,
       `${A}|s1|r3`,
     ]);
-    // The block sits where the session FIRST appeared. Two continuations later it
+    // The run sits where the session FIRST appeared. Two continuations later it
     // has not moved: position belongs to the exchange, not to its latest round.
     expect(block.anchorRow.seq).toBe(2);
   });
@@ -143,35 +148,38 @@ describe("buildTranscriptItems", () => {
       keyOf,
     );
 
-    // A's later round joins A's own block and moves nothing: the blocks stay in
+    // A's later round joins A's own run and moves nothing: the runs stay in
     // the order the exchanges began, so each answer sits under its question.
+    const runs = items.filter((i) => i.kind === "run");
     expect(
-      items
-        .filter((i) => i.kind === "run")
-        .map((i) => (i.kind === "run" ? i.execSessionId : "")),
+      runs.map((i) => (i.kind === "run" ? i.execSessionId : "")),
     ).toEqual(["sA", "sB"]);
-    // A's second round joined its own block, so nothing extra was emitted at 5.
-    expect(items).toHaveLength(2);
-    if (items[0]?.kind !== "run") return;
-    expect(items[0].anchorRow.seq).toBe(2);
-    expect(items[0].rounds).toHaveLength(2);
+    // A's second round joined its own run, so nothing extra was emitted at 5.
+    expect(runs).toHaveLength(2);
+    if (runs[0]?.kind !== "run") return;
+    expect(runs[0].anchorRow.seq).toBe(2);
+    expect(runs[0].rounds).toHaveLength(2);
   });
 
-  it("the question row a block folds renders exactly once — inside the block", () => {
+  it("the human's row is never folded into a run — it stays a bubble of its own", () => {
+    // ADR-135 D25: the run is a delegation bubble carrying state + latest
+    // answer. It draws no question line, so claiming the row would delete the
+    // human's sentence from their own transcript.
     const { items } = buildTranscriptItems(
       [ask(1, "fix the bug", A), round(2, A, "s1", "r1", "u1")],
       keyOf,
     );
 
-    expect(items).toHaveLength(1);
-    if (items[0]?.kind !== "run") return;
-    expect(items[0].rounds[0]?.triggerRow?.body).toBe("fix the bug");
-    expect(items[0].rounds[0]?.showUserLine).toBe(true);
+    expect(items.map((i) => i.kind)).toEqual(["row", "run"]);
+    const run = items[1];
+    if (run?.kind !== "run") return;
+    expect(run.rounds[0]?.triggerRow?.body).toBe("fix the bug");
+    expect(run.rounds[0]?.questionOnTranscript).toBe(true);
   });
 
-  it("a fan-out trigger is claimed by one block, so the other shows the answer alone", () => {
-    // One human message addressed two agents: the sentence is on the transcript
-    // already, so exactly one block may repeat it as its question line.
+  it("a fan-out trigger stays one row, and both runs know where it came from", () => {
+    // One human message addressed two agents: the sentence is ONE row on the
+    // transcript, and neither run repeats it.
     const { items } = buildTranscriptItems(
       [
         ask(1, "you both", A),
@@ -181,14 +189,13 @@ describe("buildTranscriptItems", () => {
       keyOf,
     );
 
-    const first = items[0];
-    const second = items[1];
-    expect(first?.kind).toBe("run");
-    expect(second?.kind).toBe("run");
+    expect(items.map((i) => i.kind)).toEqual(["row", "run", "run"]);
+    const first = items[1];
+    const second = items[2];
     if (first?.kind !== "run" || second?.kind !== "run") return;
-    expect(first.rounds[0]?.showUserLine).toBe(true);
-    expect(second.rounds[0]?.showUserLine).toBe(false);
+    expect(first.rounds[0]?.triggerRow?.seq).toBe(1);
     expect(second.rounds[0]?.triggerRow?.seq).toBe(1);
+    expect(second.rounds[0]?.questionOnTranscript).toBe(true);
   });
 
   it("a reference row with a missing coordinate stays a row (its hole is the surface's)", () => {
@@ -207,10 +214,10 @@ describe("buildTranscriptItems", () => {
     expect(items[0]?.kind).toBe("row");
   });
 
-  /** ADR-106 presentation-contract amendment: the round that OPENED the
-   *  session pairs with its own question bubble — the exchange reads "question,
-   *  then block", and the block line leads with the brief instead. */
-  it("an opener round keeps its trigger as its own bubble", () => {
+  it("a continuation's trigger stands on the transcript too", () => {
+    // ADR-135 D25 retired the "one sentence, one bubble" claim: the run draws
+    // no question line at all, so BOTH questions stay where the human put them
+    // and the run keeps them only as its round's trigger.
     const { items, keyOfSeq } = buildTranscriptItems(
       [
         ask(1, "fix the bug", A),
@@ -221,23 +228,22 @@ describe("buildTranscriptItems", () => {
       keyOf,
     );
 
-    // The opener's question stands alone; the continuation stays folded — one
-    // bubble, then the block that answers both.
-    expect(items.map((i) => i.kind)).toEqual(["row", "run"]);
+    expect(items.map((i) => i.kind)).toEqual(["row", "run", "row"]);
     const block = items[1];
     if (block?.kind !== "run") throw new Error("expected a run block");
     const [opener, continuation] = block.rounds;
     expect(opener?.questionOnTranscript).toBe(true);
-    expect(opener?.showUserLine).toBe(false);
-    // The block still holds the trigger row for the header's title derivation.
+    expect(continuation?.questionOnTranscript).toBe(true);
+    // The run still holds the trigger rows for the message list and the title.
     expect(opener?.triggerRow?.body).toBe("fix the bug");
-    expect(continuation?.questionOnTranscript).toBeUndefined();
-    expect(continuation?.showUserLine).toBe(true);
-    // Locate: the opener's seq points at its OWN bubble, the continuation's
-    // trigger still points at the block that draws it.
+    expect(continuation?.triggerRow?.body).toBe("also add tests");
+    // Locate: each question's seq points at its OWN bubble; the rounds point at
+    // the item that draws them.
     const anchorKey = keyOf(block.anchorRow);
     expect(keyOfSeq.get(1)).toBe("k:u1");
-    expect(keyOfSeq.get(3)).toBe(anchorKey);
+    expect(keyOfSeq.get(3)).toBe("k:u3");
+    expect(keyOfSeq.get(2)).toBe(anchorKey);
+    expect(keyOfSeq.get(4)).toBe(anchorKey);
   });
 
   it("an answer that opened no run stays the agent's speech", () => {
@@ -248,21 +254,24 @@ describe("buildTranscriptItems", () => {
     expect(items.map((i) => i.kind)).toEqual(["row", "row"]);
   });
 
-  it("maps every folded seq to the block's key, so a locate lands on it", () => {
+  it("maps every folded round seq to the run's key, so a locate lands on it", () => {
     const { items, keyOfSeq } = buildTranscriptItems(
       [ask(1, "first", A), round(2, A, "s1", "r1", "u1"), ask(3, "second", A), round(4, A, "s1", "r2", "u3")],
       keyOf,
     );
-    const block = items[0];
+    const block = items.find((i) => i.kind === "run");
     if (block?.kind !== "run") throw new Error("expected a run block");
     const anchorKey = keyOf(block.anchorRow);
-    // The block's own rows and the question rows it swallowed all resolve to the
-    // ONE item that draws them — a search hit on a folded row must scroll to the
-    // block, not to a row that is no longer in the DOM.
-    for (const seq of [1, 2, 3, 4]) expect(keyOfSeq.get(seq)).toBe(anchorKey);
+    // The folded rounds resolve to the ONE item that draws them — a search hit
+    // on a folded row must scroll to the run, not to a row no longer in the
+    // DOM. The human's rows keep their own keys: they are still rows.
+    expect(keyOfSeq.get(2)).toBe(anchorKey);
+    expect(keyOfSeq.get(4)).toBe(anchorKey);
+    expect(keyOfSeq.get(1)).toBe("k:u1");
+    expect(keyOfSeq.get(3)).toBe("k:u3");
   });
 
-  it("a locate on a fan-out trigger points at the block that actually draws it", () => {
+  it("a locate on a fan-out trigger points at the row the human typed", () => {
     const { keyOfSeq } = buildTranscriptItems(
       [
         ask(1, "you both", A),
@@ -271,8 +280,8 @@ describe("buildTranscriptItems", () => {
       ],
       keyOf,
     );
-    // seq 1 is rendered by A's block (the claimant), never by B's.
-    expect(keyOfSeq.get(1)).toBe(`k:round:sA|r1`);
+    // No run draws the sentence any more, so its seq belongs to its own row.
+    expect(keyOfSeq.get(1)).toBe(`k:u1`);
   });
 
   /** ADR-106 D6 level 5: the router proposes ONE session. The question about that

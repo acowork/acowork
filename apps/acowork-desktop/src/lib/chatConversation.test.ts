@@ -97,7 +97,11 @@ describe("conversationMessages", () => {
     const rows = [round(1, "exec-1"), message(2, "user_message", ME), round(3, "exec-1", "m2", "r3")];
     const entries = { ...block("agent-1|exec-1|r1", "答一", { body: "问一" }), ...block("agent-1|exec-1|r3", "答二", { body: "问二" }) };
     const said = conv(rows, entries, { me: ME }).map((m) => m.text);
-    expect(said).toEqual(["m2", "答二"]);
+    // The run sits where the exchange STARTED (chatTranscript's anchor rule) and
+    // speaks for its newest round, so its line is listed before a question the
+    // human typed later; the row itself is said exactly once, from the row
+    // (ADR-135 D25: the run no longer narrates the question it is named by).
+    expect(said).toEqual(["答二", "m2"]);
     expect(said).not.toContain("问一");
   });
 

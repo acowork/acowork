@@ -25,8 +25,8 @@
  *      its accent border must not also lose its primary action.
  *
  * The chat-side card (`InlineInteractionCard`) is gone: ADR-106 D8 moves the
- * round's pending decision into the execution block, whose chrome is pinned in
- * `ChatExecutionBlock.test.tsx`.
+ * round's pending decision into the docked round card (`RoundCardActions.tsx`),
+ * which composes the shared card parts this file pins.
  *
  * Why rendered DOM for the card and source scanning for the button guard:
  *   The shell/header class strings are what the browser paints, so reading them
@@ -102,7 +102,7 @@ describe("interaction card chrome", () => {
     // fix would not be.
     const recipes: Record<string, string> = {
       "QuestionAnswerForm.tsx": "btn-accent",
-      "ChatExecutionBlock.tsx": "--color-accent-strong",
+      "RoundCardActions.tsx": "--color-accent-strong",
     };
     for (const [file, marker] of Object.entries(recipes)) {
       const src = readFileSync(resolve(__dirname, file), "utf8");
@@ -120,7 +120,7 @@ describe("interaction card chrome", () => {
    * parts, and the old invented chrome must not come back.
    */
   it("the chat-side cards compose the shared shell, not a copy of it", () => {
-    for (const file of ["ChatExecutionBlock.tsx", "ChatNoticeEventRow.tsx"]) {
+    for (const file of ["RoundCardActions.tsx", "ChatNoticeEventRow.tsx"]) {
       const src = readFileSync(resolve(__dirname, file), "utf8");
       expect(src, `${file} must wear the shared card shell`).toContain(
         'import { InteractionCardShell } from "./InteractionCardShell"',
@@ -133,7 +133,7 @@ describe("interaction card chrome", () => {
     }
     // The invented chrome of the old block card is gone for good: the bare
     // free-text input that read as "not an input field".
-    const block = readFileSync(resolve(__dirname, "ChatExecutionBlock.tsx"), "utf8");
+    const block = readFileSync(resolve(__dirname, "RoundCardActions.tsx"), "utf8");
     expect(block).not.toContain("bg-transparent px-1.5 py-0.5");
   });
 });

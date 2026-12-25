@@ -12,25 +12,15 @@
  *
  * So this module folds a session's reference rows into ONE item anchored at the
  * session's OLDEST row in the loaded window (a continuation adds a round without
- * moving the block), and takes with it the chat's own
- * `user_message` rows those rounds were built from: the block renders the
- * question as the round's own line, so the transcript must not hold the same
- * sentence twice (D6's re-delivery rule is the precedent).
+ * moving the block). The chat's own `user_message` rows are NOT folded: a run
+ * is a delegation bubble now (ADR-135 D25) and draws only the state word and
+ * the latest answer, so the human's sentence stands on the transcript as
+ * itself. A round that owned the row it is named by keeps it in `triggerRow`
+ * (for the message list and the title), never as something to paint twice.
  *
- * One exception, ADR-106's presentation-contract amendment: the round that
- * OPENED the session (`meta.opened_new`) keeps its trigger row as its own
- * bubble. A new session otherwise appears beside the words that created it with
- * no visible pairing at all — "a question and an answer, back and forth" is
- * what makes the block read as an exchange rather than an orphan. The block's
- * line for that round then leads with the reference row's `round_name`, which is
- * what the execution session actually received — not a second copy of the raw
- * sentence.
- *
- * Two shapes stay standalone:
- * - a reference row missing a coordinate addresses nothing, so it has no block
- *   to join and renders its own explicit hole (D3);
- * - a human row that opened a round in ANOTHER session (an `@A @B` fan-out) is
- *   claimed by the first group only, so it stays visible once instead of twice.
+ * One shape stays standalone on purpose: a reference row missing a coordinate
+ * addresses nothing, so it has no session to join and renders its own explicit
+ * hole (D3).
  */
 
 import type { ChatMessageRow } from "../stores/chatSessionStore";
@@ -45,16 +35,15 @@ export interface RoundItem {
   /** The durable reference row this round is folded from. */
   roundRow: ChatMessageRow;
   /** The chat's own row that opened the round (`in_reply_to`), when this surface
-   *  owns it. Rendered as the round's question line, not as a bubble. */
+   *  owns it. The row stands on the transcript as itself — nothing draws it a
+   *  second time. */
   triggerRow?: ChatMessageRow;
-  /** False when the same sentence is already standing on its own in the
-   *  transcript (a fan-out trigger claimed by another session's block, or the
-   *  opener round of a new session): then the block shows the answer only, so
-   *  one message never appears twice. */
-  showUserLine: boolean;
-  /** The trigger row stays a bubble of its own: this round opened the session
-   *  (`meta.opened_new`), so the transcript shows the human's words that
-   *  created it and the block must not claim them. */
+  /** The question is already on the transcript as its own row, so a surface
+   *  reading the fold for its message list must not speak it again (ADR-135
+   *  D25: the delegation bubble carries the state word and the latest answer,
+   *  never the question). Absent on an origin round — a turn composed in the
+   *  execution view wrote no `user_message` row, so its sentence is known from
+   *  the projection alone. */
   questionOnTranscript?: boolean;
 }
 
@@ -235,9 +224,6 @@ export function buildTranscriptItems(
     rounds: RoundItem[];
   }
   const groups = new Map<string, Group>();
-  // A trigger row is folded into exactly one block; the second claimant shows
-  // the answer only, because the question is already on the transcript.
-  const claimedTriggers = new Set<string>();
 
   for (const r of rows) {
     if (r.kind !== "execution_round") continue;
@@ -255,26 +241,15 @@ export function buildTranscriptItems(
 
     const triggerId = r.meta?.in_reply_to?.trim() ?? "";
     const trigger = triggerId ? byMessageId.get(triggerId) : undefined;
-    // The round that opened a NEW session is the paired half of an exchange:
-    // its question stays on the transcript as its own bubble, and the block
-    // line leads with the brief instead of repeating the sentence.
-    const opener = r.meta?.opened_new === true && !!trigger;
-    let showUserLine = true;
-    if (trigger && !opener) {
-      if (claimedTriggers.has(trigger.meta?.message_id ?? "")) {
-        showUserLine = false;
-      } else {
-        claimedTriggers.add(trigger.meta?.message_id ?? "");
-      }
-    } else if (opener) {
-      showUserLine = false;
-    }
     group.rounds.push({
       ref: `${key}|${coord.roundId}`,
       roundRow: r,
       ...(trigger ? { triggerRow: trigger } : {}),
-      showUserLine,
-      ...(opener ? { questionOnTranscript: true } : {}),
+      // ADR-135 D25 retired the block that used to draw a round's question
+      // line: a run is a delegation bubble now (state word + latest answer),
+      // so no round claims the human's row. It stays on the transcript as
+      // itself, once — claiming it is what would make the sentence vanish.
+      ...(trigger ? { questionOnTranscript: true } : {}),
     });
   }
 
@@ -373,14 +348,6 @@ export function buildTranscriptItems(
     const anchor = anchorOf.get(key)!;
     for (const round of group.rounds) {
       if (round.roundRow !== anchor) foldedInto.set(round.roundRow.seq, anchor);
-      // Only the block that OWNS the question row folds it: a fan-out trigger
-      // claimed by another session's block is not rendered by this one, and
-      // mapping its seq here would point a locate at a block that does not show
-      // the sentence. The opener's trigger is on the transcript as a bubble of
-      // its own — `showUserLine` is false for it, so it is not folded.
-      if (round.triggerRow && round.showUserLine) {
-        foldedInto.set(round.triggerRow.seq, anchor);
-      }
     }
   }
 
@@ -427,20 +394,17 @@ export function buildTranscriptItems(
   return { items, keyOfSeq };
 }
 
-/** The rows a folded block renders as its own question lines — the transcript
- *  must not paint them twice, but the locate/highlight path still needs their
- *  seq to find the block. An opener round's trigger is NOT one of them: it
- *  renders as its own bubble, and its seq belongs to that row. */
+/** The rows a run's delegation bubble answers for — the transcript must not
+ *  paint them twice, but the locate/highlight path still needs their seq to
+ *  find the item. A trigger row is NOT one of them (ADR-135 D25): no round
+ *  draws the human's sentence any more, so its seq belongs to that row. */
 export function blockSeqs(block: RunBlock): number[] {
   const seqs: number[] = [block.anchorRow.seq];
-  // The addressing question is drawn here too, so this block owns its seq —
-  // a highlight on that row belongs on this item, not on nothing.
+  // The addressing question is hung on this item too, so the highlight on
+  // that row belongs here, not on nothing.
   if (block.pendingAsk) seqs.push(block.pendingAsk.seq);
   for (const round of block.rounds) {
     seqs.push(round.roundRow.seq);
-    if (round.triggerRow && !round.questionOnTranscript) {
-      seqs.push(round.triggerRow.seq);
-    }
   }
   return [...new Set(seqs)];
 }

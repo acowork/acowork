@@ -11,8 +11,9 @@
  * It is a POSITION, not a card: the question itself is still the shared
  * `ChatNoticeEventRow`, with the same answer path and the same wording, so a
  * docked question and a card drawn in the transcript cannot drift apart. The
- * run it asks about wears a badge (`ChatExecutionBlock`), which is what keeps
- * the question's subject attached to it now that the two are apart.
+ * run it asks about stands directly above it as a delegation bubble
+ * (`ChatRunBubble`), which is what keeps the question's subject attached to it
+ * now that the two are apart.
  *
  * The host owns the position, so the host owns this component's placement: it
  * renders inside the composer's `relative` box, and `bottom-full` is what
@@ -20,7 +21,7 @@
  */
 import { memo } from "react";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
-import { BlockCardActions } from "./ChatExecutionBlock";
+import { BlockCardActions } from "./RoundCardActions";
 import type { CardChoice } from "../../lib/chatCardAnswer";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
 import type { DockedRoundCard } from "../../lib/chatTranscript";

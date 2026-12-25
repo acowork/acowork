@@ -6,8 +6,8 @@
 // every transition, ADR-049) and the tool line already carried the tool's own
 // progress label (`tools.<name>.running`). Three vocabularies for one fact,
 // and the one the user watches was the least informative. This is the single
-// map all three surfaces read: the 1:1 wait line (`AgentChatView`), the group
-// wait line (`GroupChatPanel`), the run-block head (`ChatExecutionBlock`) and
+// map all surfaces read: the 1:1 wait line (`AgentChatView`), the group
+// wait line (`GroupChatPanel`), the delegation bubble (`DelegationBubble`) and
 // the execution view's phase line (`ChatPanel`).
 //
 // The input is the Runtime's `SessionStatus` — a fact, not an inference:

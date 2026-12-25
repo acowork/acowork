@@ -8,10 +8,9 @@
  * normal, and the transcript right next to it renders that markdown: the card
  * was the only chat surface that did not.
  *
- * Both card surfaces are pinned because both had the same bare text node:
- *   - AskQuestionCard — the execution-session card;
- *   - ChatExecutionBlock — the chat-side card, which since ADR-106 D8 is the
- *     round's pending decision rendered inside the execution block.
+ * The execution-session card is pinned here. The chat-side card draws its
+ * question through the same `ChatMarkdown` path (see `RoundCardActions`), and
+ * the case that used to pin it retired with the block it lived in.
  *
  * The assertions check for the ABSENCE of raw syntax as well as the presence of
  * rendered elements: a regression that re-renders the question as text would

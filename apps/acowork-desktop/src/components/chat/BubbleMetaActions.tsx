@@ -17,9 +17,8 @@
  *    A checkmark swallowed by a mouse-move reports nothing, and the click
  *    exists to give that feedback.
  *
- * The cluster is right-styled with the transcript's own action row
- * (`RunBlockActionRow`): a round tinted-on-hover icon on the global accent,
- * no new color values.
+ * The cluster wears the transcript's own action-row recipe: a round
+ * tinted-on-hover icon on the global accent, no new color values.
  */
 import { useCallback, useState } from "react";
 import { RotateCcw } from "lucide-react";

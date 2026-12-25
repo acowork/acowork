@@ -251,9 +251,18 @@ export function ChildSessionView({ agentId, target, agentSession, citeSeq, onClo
         <span className="rounded bg-surface-muted px-1.5 py-0.5 text-10 uppercase text-fg-quiet">
           {t("subagent.readOnly")}
         </span>
-        {/* An explicit target has no capsule to go back to — the caller owns
-            the navigation, so no back button is drawn for it. */}
-        {!target ? (
+        {/* A caller-owned overlay closes through the caller's navigation; only
+            a capsule the store picked has a store to go back to. An explicit
+            target with no `onClose` gets no button — it has no way back. */}
+        {onClose ? (
+          <button
+            type="button"
+            className="ml-auto text-xs text-accent hover:underline"
+            onClick={onClose}
+          >
+            {t("common.close")}
+          </button>
+        ) : !target ? (
           <button
             type="button"
             className="ml-auto text-xs text-accent hover:underline"
@@ -262,14 +271,6 @@ export function ChildSessionView({ agentId, target, agentSession, citeSeq, onClo
             }
           >
             {t("subagent.backToParent")}
-          </button>
-        ) : onClose ? (
-          <button
-            type="button"
-            className="ml-auto text-xs text-accent hover:underline"
-            onClick={onClose}
-          >
-            {t("common.close")}
           </button>
         ) : null}
       </div>

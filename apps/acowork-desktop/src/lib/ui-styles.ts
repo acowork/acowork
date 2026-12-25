@@ -560,8 +560,8 @@ export const chatCardBody = "bg-chat-bubble px-3 py-2.5";
  * The approval pair every interaction surface uses: one side of one decision
  * sits on the accent, the other stays neutral. The recipe was written in
  * `ExploreBlock` (the execution surface's tool-approval row) and copied
- * verbatim into `ChatExecutionBlock`'s card; a third copy would drift the
- * first time the pair changes. The accent side keeps its background as an
+ * verbatim into the round card (`RoundCardActions`); a third copy would drift
+ * the first time the pair changes. The accent side keeps its background as an
  * inline `var(--color-accent-strong)` — the ONE place the highlight color is
  * allowed to paint (see `chatCardChrome.test.tsx`).
  */

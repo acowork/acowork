@@ -134,17 +134,13 @@ vi.mock("../editor/markdownLinkResolver", () => ({
   markdownUrlTransform: (x: string) => x,
 }));
 
-// The block itself is pinned in ChatExecutionBlock.test.tsx; here it only has to
-// say whether the surface docked its question.
-vi.mock("./ChatExecutionBlock", () => ({
-  ChatExecutionBlock: (props: {
-    block: RunBlock;
-    pendingAskDocked?: boolean;
-  }) => (
+// The bubble itself is pinned in DelegationBubble.test.tsx / ChatRunBubble; here
+// it only has to say which run it stands for.
+vi.mock("./ChatRunBubble", () => ({
+  ChatRunBubble: (props: { block: RunBlock }) => (
     <div
-      data-testid="exec-block"
+      data-testid="run-bubble"
       data-session={`${props.block.instanceId}|${props.block.execSessionId}`}
-      data-docked={props.pendingAskDocked ? "yes" : "no"}
     />
   ),
 }));
@@ -212,8 +208,6 @@ describe("GroupChatPanel — the router's question is docked", () => {
     const dock = screen.getByTestId("chat-ask-dock");
     expect(dock.textContent).toContain("chatView.block.confirmSession");
     expect(dock.querySelector('[data-testid="chat-card-options"]')).not.toBeNull();
-    // The run is the question's subject and knows the question is docked.
-    expect(screen.getByTestId("exec-block").getAttribute("data-docked")).toBe("yes");
   });
 
   it("shows the question to a non-participant, but lets them answer nothing", () => {
