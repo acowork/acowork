@@ -1,0 +1,52 @@
+# Codex — app-server transport (stub driver in v0; Profile schema coverage).
+
+schema_version = 1
+id = "codex"
+display_name = "Codex"
+transport = "codex_app_server"
+
+[launch]
+command = "codex"
+args = ["app-server"]
+version_args = ["--version"]
+minimum_version = "0.0.0"
+install_path_hints = []
+
+[account]
+mode = "vendor_login"
+home_env = "CODEX_HOME"
+default_home = "{home}/.codex"
+login_hint_i18n = "external.codex.login"
+
+[permissions]
+enforcement = "provider"
+full_access_answers_requests = false
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = true
+compaction = true
+session_resume = true
+rewind = true
+fork = true
+usage = true
+mcp = true
+image_prompts = true
+steering = true
+thread_goal = true
+
+[model]
+discovery = "session"
+
+[ui]
+profile = "external_provider_approval"
+show_model_picker = true
+show_reasoning_picker = true
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.codex"

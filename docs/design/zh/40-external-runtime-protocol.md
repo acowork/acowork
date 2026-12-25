@@ -1,7 +1,10 @@
 # 40-external-runtime-protocol — 第三方 Agent 胶水协议与配置驱动接入
 
 > **版本**: v0.1  
-> **状态**: 📝 待评审  
+> **状态**: 📝 待评审 · **实现（feat/ext-runtime）**: Profile Schema + 四 Transport；ACP stdio；ARP-min HTTP + MQTT T0；Node / Desktop / Gateway 降级面；CLI `detect`/`run-turn --cancel-ms`；DSH live 验证（text ✅；tool/cancel 进行中）；样例包 [`bots/dsh-external-bot`](../../../bots/dsh-external-bot/)。Hermes 验证卡跳过。待续：DSH tool/cancel 定案、样例包端到端、Codex/Claude v1 卡  
+
+> **英文对照**: [en/40-external-runtime-protocol.md](../en/40-external-runtime-protocol.md)  
+
 > **范围**: `acowork-external-runtime`（独立进程）↔ 厂商 CLI；以及它向平台暴露的 **ARP 最小子集**  
 > **参照**: Orca（`E:\projects\github\orca`）Structured Chat / ACP LaunchSpec+Dialect；内部调研 [docs/_internal/research/orca-third-party-agent-integration.md](../../_internal/research/orca-third-party-agent-integration.md)  
 > **与 design 30 的关系**: [30](./30-runtime-protocol-and-pluggable-engine.md) 约束 **builtin**（`acowork-runtime` + EIP 全量）。本文定义 **external 轨**：先接进来、厂商登录、UI 可降级、**胶水层配置化**。两轨并存，约束不互相一刀切。  
@@ -474,3 +477,4 @@ design 30 文首应交叉引用本文，避免评审时混轨。
 | 版本 | 变更 |
 |---|---|
 | v0.1 | 首版：双轨、EGP（Driver+Profile）、ARP-min、Orca 覆盖矩阵、v0 冻结 / v1 逐引擎验证 |
+| v0.2 | AgentMeta `track`/`engine_kind`/`ui_profile`/`capabilities_json`；CLI `detect`；英文对照 |

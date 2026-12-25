@@ -686,6 +686,9 @@ pub async fn connect_mqtt(app: tauri::AppHandle, state: tauri::State<'_, AppStat
                 // deprecated, always-empty field; the instance's name has
                 // exactly one carrier (the Node's retained inventory
                 // `identity`, surfaced by `GET /api/agents`).
+                // design 40: forward track / engine_kind / ui_profile /
+                // capabilities_json so Desktop can gate external UI without
+                // waiting on HTTP `/profiles`.
                 let event = serde_json::json!({
                     "type": "agent_meta",
                     "instance_id": if meta.instance_id.is_empty() {
@@ -694,6 +697,10 @@ pub async fn connect_mqtt(app: tauri::AppHandle, state: tauri::State<'_, AppStat
                         meta.instance_id.clone()
                     },
                     "version": meta.version,
+                    "track": meta.track,
+                    "engine_kind": meta.engine_kind,
+                    "ui_profile": meta.ui_profile,
+                    "capabilities_json": meta.capabilities_json,
                 });
                 let _ = app_handle.emit("agent-event", event);
             }

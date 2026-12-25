@@ -1,0 +1,26 @@
+# Pi — pi_rpc transport (v0 enum placeholder; stub driver).
+
+schema_version = 1
+id = "pi"
+display_name = "Pi"
+transport = "pi_rpc"
+
+[launch]
+command = "pi"
+args = []
+version_args = ["--version"]
+
+[account]
+mode = "none"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+
+[ui]
+profile = "external_standard"
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.pi"

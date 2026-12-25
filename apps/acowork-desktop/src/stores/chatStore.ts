@@ -5851,11 +5851,22 @@ export function handleMessageEvent(
         // This boot-time snapshot used to carry the *package* name and
         // patching it here reverted every rename on the next Runtime or
         // Desktop start. `version` is the one field only the Runtime knows.
-        const version = data.version;
-        useAgentStore.getState().patchAgentMeta(
-          aid,
-          typeof version === "string" ? { version } : {},
-        );
+        // design 40: also latch track / engine_kind / ui_profile / caps.
+        const patch: {
+          version?: string;
+          track?: string;
+          engine_kind?: string;
+          ui_profile?: string;
+          capabilities_json?: string;
+        } = {};
+        if (typeof data.version === "string") patch.version = data.version;
+        if (typeof data.track === "string") patch.track = data.track;
+        if (typeof data.engine_kind === "string") patch.engine_kind = data.engine_kind;
+        if (typeof data.ui_profile === "string") patch.ui_profile = data.ui_profile;
+        if (typeof data.capabilities_json === "string") {
+          patch.capabilities_json = data.capabilities_json;
+        }
+        useAgentStore.getState().patchAgentMeta(aid, patch);
       }
       break;
     }

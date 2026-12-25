@@ -68,6 +68,12 @@ import { useScrollController } from "./useScrollController";
 import { ContextMenu, useContextMenu } from "../common/ContextMenu";
 import { ProviderLogo } from "../common/ProviderLogo";
 import { ConfigureModelButton } from "./ConfigureModelButton";
+import { ExternalLoginCard } from "./ExternalLoginCard";
+import {
+  loadExternalUiPolicy,
+  policyFromAgentMeta,
+  type ExternalUiPolicy,
+} from "../../lib/externalUi";
 import { useToast } from "../common/ToastProvider";
 
 /**
@@ -533,6 +539,37 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   const currentProvider = sessionState?.provider ?? null;
   const currentAccountId = sessionState?.providerAccountId ?? null;
   const currentReasoningEffort = sessionState?.reasoningEffort ?? null;
+
+  // design 40: external ui_profile / capabilities degrade (null = builtin).
+  // Prefer retained AgentMeta; fall back to HTTP `/profiles` when meta is empty.
+  const [externalUi, setExternalUi] = useState<ExternalUiPolicy | null>(null);
+  const [loginCardDismissed, setLoginCardDismissed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setLoginCardDismissed(false);
+    const fromMeta = selectedAgent
+      ? policyFromAgentMeta(selectedAgent)
+      : null;
+    if (fromMeta) {
+      setExternalUi(fromMeta);
+      return;
+    }
+    setExternalUi(null);
+    if (!selectedAgentId || !selectedAgent?.alive) return;
+    void loadExternalUiPolicy(selectedAgentId).then((policy) => {
+      if (!cancelled) setExternalUi(policy);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedAgentId,
+    selectedAgent?.alive,
+    selectedAgent?.track,
+    selectedAgent?.engine_kind,
+    selectedAgent?.ui_profile,
+    selectedAgent?.capabilities_json,
+  ]);
 
   // User profile fields — subscribed at ChatPanel level and passed as props
   // to MessageBubble so React.memo can detect profile changes (name/avatar
@@ -2977,7 +3014,16 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             icon buttons. Model / reasoning / workspace sit BELOW the capsule on
             the page background, where the responsive fold still owns them.
             ADR-135 D12 U3: hidden while a subagent capsule is active. */}
-        {!subagentReadonly && <div className={COMPOSER_WRAP_CN}>
+        {!subagentReadonly && (
+          <>
+            {externalUi?.showLoginCard && !loginCardDismissed ? (
+              <ExternalLoginCard
+                engineKind={externalUi.engineKind}
+                loginHintI18n={externalUi.loginHintI18n}
+                onDismiss={() => setLoginCardDismissed(true)}
+              />
+            ) : null}
+            <div className={COMPOSER_WRAP_CN}>
           <div className={COMPOSER_SHELL_CN}>
             {/* Active skill badge */}
             {activeSkill && (
@@ -3188,6 +3234,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                     menu, plus the "Add Models" entry point. Only enabled when
                     the agent is running. */}
                 {selectedAgent?.alive &&
+                  (externalUi == null || externalUi.showModelPicker) &&
                   (availableModels.length > 0 ? (
                     <ModelMenu
                       models={availableModels}
@@ -3199,9 +3246,21 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                       btnId="model"
                       readOnly={readOnlySession}
                       drawerLabel
-                      effort={currentReasoningEffort}
-                      effortLevels={currentModelReasoningLevels}
-                      onEffortChange={(e) => selectedAgentId && setReasoningEffort(e, selectedAgentId)}
+                      effort={
+                        externalUi && !externalUi.showReasoningPicker
+                          ? null
+                          : currentReasoningEffort
+                      }
+                      effortLevels={
+                        externalUi && !externalUi.showReasoningPicker
+                          ? []
+                          : currentModelReasoningLevels
+                      }
+                      onEffortChange={
+                        externalUi && !externalUi.showReasoningPicker
+                          ? undefined
+                          : (e) => selectedAgentId && setReasoningEffort(e, selectedAgentId)
+                      }
                     />
                   ) : (
                     // No provider configured: the pill IS the way out — it
@@ -3253,7 +3312,9 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             onClose={textareaMenu.close}
           />
 
-        </div>}
+        </div>
+          </>
+        )}
       </div>
 
       {/* Image unsupported dialog */}

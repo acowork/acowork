@@ -457,6 +457,17 @@ export interface AgentInfo {
   visibility?: string;
   /** ADR-087: caller is on this agent's guest list. */
   is_guest?: boolean;
+  /**
+   * design 40: runtime track from retained AgentMeta —
+   * `builtin` | `external` (absent/empty = treat as builtin).
+   */
+  track?: string | null;
+  /** design 40: Profile `platform.engine_kind` (external only). */
+  engine_kind?: string | null;
+  /** design 40: Profile `ui.profile` id (external only). */
+  ui_profile?: string | null;
+  /** design 40: JSON string of capability bits from AgentMeta. */
+  capabilities_json?: string | null;
 }
 
 /** Agent detail response */

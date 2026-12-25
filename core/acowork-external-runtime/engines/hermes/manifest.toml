@@ -1,0 +1,64 @@
+# Hermes Agent — ACP Profile.
+# Mirrors Orca hermes-acp-launch-spec fields expressible in Schema.
+# Note: `login_detect = acp --check` verifies ACP deps only; LLM provider
+# still requires `hermes model` / `hermes setup` (see docs/v1-validation-cards.md).
+
+schema_version = 1
+id = "hermes"
+display_name = "Hermes"
+transport = "acp"
+
+[launch]
+command = "hermes"
+args = ["acp", "--accept-hooks"]
+# Prefer `hermes acp --version` (prints ACP adapter version); bare `acp` starts the server.
+version_args = ["acp", "--version"]
+# ACP surface is present since at least 0.21 (verified); bump when a hard floor is known.
+minimum_version = "0.21.0"
+install_path_hints = [
+  "{home}/.local/bin",
+  "{home}/.hermes/bin",
+  "{localappdata}/hermes/bin",
+]
+
+[env]
+scrub_keys = []
+
+[account]
+mode = "vendor_login"
+home_env = "HERMES_HOME"
+default_home = "{home}/.hermes"
+login_detect = ["hermes", "acp", "--check"]
+login_hint_i18n = "external.hermes.login"
+
+[permissions]
+mode_map = { ask = "ask", accept_edits = "workspace_session", full_access = "session" }
+full_access_answers_requests = true
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = true
+compaction = true
+session_resume = false
+ask_question = false
+rewind = false
+fork = false
+usage = false
+shared_tool_process = true
+
+[model]
+discovery = "session"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = true
+show_reasoning_picker = true
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.hermes"

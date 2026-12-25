@@ -2775,6 +2775,19 @@
     "paletteKindApp": "アプリ",
     "palettePickProject": "新しいタスクのプロジェクトを選択…"
   },
+  "external": {
+    "login": {
+      "title": "ベンダー CLI にサインイン",
+      "genericHint": "このエージェントは第三者エンジンを使います。その CLI / アプリでベンダーログインを済ませてから、ここに戻って会話を続けてください。",
+      "dismiss": "閉じる"
+    },
+    "hermes": {
+      "login": "ターミナルで Hermes にログイン（または Hermes を開く）してから、ここに戻ってください。"
+    },
+    "dsh": {
+      "login": "DeepSeek Harness の CLI でログインしてから、ここに戻ってください。"
+    }
+  },
   "screenshot": {
     "permission": {
       "title": "「画面収録」の権限が必要です",

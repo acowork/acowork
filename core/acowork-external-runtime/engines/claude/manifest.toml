@@ -1,0 +1,50 @@
+# Claude Code — stream-json transport (stub driver in v0; Profile schema coverage).
+
+schema_version = 1
+id = "claude"
+display_name = "Claude Code"
+transport = "claude_stream_json"
+
+[launch]
+command = "claude"
+args = []
+version_args = ["--version"]
+minimum_version = "0.0.0"
+install_path_hints = []
+
+[account]
+mode = "vendor_login"
+home_env = "CLAUDE_CONFIG_DIR"
+login_hint_i18n = "external.claude.login"
+
+[permissions]
+enforcement = "provider"
+full_access_answers_requests = false
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = true
+compaction = true
+session_resume = true
+rewind = true
+fork = true
+usage = true
+mcp = true
+image_prompts = true
+steering = true
+
+[model]
+discovery = "session"
+
+[ui]
+profile = "external_provider_approval"
+show_model_picker = true
+show_reasoning_picker = true
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.claude"

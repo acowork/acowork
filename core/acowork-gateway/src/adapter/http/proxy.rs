@@ -569,6 +569,10 @@ pub fn proxy_routes() -> Router<AppState> {
         // agent as offline/sleeping. Proxied verbatim so the Runtime remains
         // the source of truth for its own `status`/`degraded_reasons`.
         .route("/api/agents/{id}/health", get(proxy_get_health))
+        // design 40: external-runtime ARP-min profile catalog (ui_profile +
+        // capabilities). Builtin Runtime has no `/profiles` — clients treat
+        // 404 as "not external".
+        .route("/api/agents/{id}/profiles", get(proxy_get_profiles))
     // NOTE: the global `DefaultBodyLimit` layer is applied at
     // the merged-router level in `http::routes::api_router` so
     // every merged sub-router (agents, chat, proxy, …) shares the
@@ -1024,6 +1028,16 @@ async fn proxy_get_health(
     headers: HeaderMap,
 ) -> Response {
     proxy_to_runtime(&state, &id, "/health", "", &headers).await
+}
+
+/// Reverse-proxy `GET /api/agents/{id}/profiles` → Runtime `/profiles`
+/// (design 40 external-runtime ARP-min; builtin returns 404).
+async fn proxy_get_profiles(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    proxy_to_runtime(&state, &id, "/profiles", "", &headers).await
 }
 
 /// Reverse-proxy `GET /api/agents/{id}/sessions/{sid}/messages` to Runtime's `GET /sessions/{sid}/messages`.

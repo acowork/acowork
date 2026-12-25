@@ -3429,6 +3429,19 @@
     "paletteKindApp": "Apps",
     "palettePickProject": "Select a project for the new task…"
   },
+  "external": {
+    "login": {
+      "title": "Sign in to the vendor CLI",
+      "genericHint": "This agent uses a third-party engine. Complete vendor login in that tool’s own CLI or app, then continue chatting here.",
+      "dismiss": "Dismiss"
+    },
+    "hermes": {
+      "login": "Run Hermes login in your terminal (or open Hermes), then return here."
+    },
+    "dsh": {
+      "login": "Sign in to DeepSeek Harness in its CLI, then return here."
+    }
+  },
   "screenshot": {
     "permission": {
       "title": "Screen Recording permission is required",

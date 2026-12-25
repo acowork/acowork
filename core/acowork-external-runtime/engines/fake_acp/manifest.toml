@@ -1,0 +1,50 @@
+# Conformance / v0 exit-criteria profile (design 40 §7.1).
+# launch.command sentinel is handled in-process by the ACP driver.
+
+schema_version = 1
+id = "fake_acp"
+display_name = "Fake ACP"
+transport = "acp"
+
+[launch]
+command = "__acowork_fake_acp__"
+args = []
+version_args = []
+minimum_version = "0.0.0"
+install_path_hints = []
+
+[env]
+scrub_keys = []
+
+[account]
+mode = "none"
+
+[permissions]
+full_access_answers_requests = false
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = false
+reasoning = false
+compaction = false
+session_resume = false
+ask_question = false
+rewind = false
+fork = false
+usage = true
+
+[model]
+discovery = "none"
+
+[ui]
+profile = "external_standard"
+show_model_picker = false
+show_reasoning_picker = false
+show_login_card = false
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.fake_acp"

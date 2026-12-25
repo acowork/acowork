@@ -3440,6 +3440,19 @@
     "paletteKindApp": "应用",
     "palettePickProject": "选择要新建任务的项目…"
   },
+  "external": {
+    "login": {
+      "title": "请先完成厂商登录",
+      "genericHint": "该 Agent 使用第三方引擎。请在对应 CLI/应用中完成厂商登录，再回到此处继续对话。",
+      "dismiss": "关闭"
+    },
+    "hermes": {
+      "login": "请在终端完成 Hermes 登录（或打开 Hermes），然后回到此处。"
+    },
+    "dsh": {
+      "login": "请在 DeepSeek Harness CLI 中完成登录，然后回到此处。"
+    }
+  },
   "screenshot": {
     "permission": {
       "title": "需要「屏幕录制」权限",

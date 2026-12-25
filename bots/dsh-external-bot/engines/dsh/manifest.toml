@@ -1,0 +1,58 @@
+# DeepSeek Harness — ACP Profile.
+# Desktop install ships `resources/runtime/cli/bin/dsh.cmd` (may be off PATH);
+# resolver also reads Uninstall InstallLocation / `$env:DSH_CLI_DIR`.
+
+schema_version = 1
+id = "dsh"
+display_name = "DeepSeek Harness"
+transport = "acp"
+
+[launch]
+command = "dsh"
+args = ["--profile", "acp"]
+version_args = ["--version"]
+minimum_version = "0.2.0"
+install_path_hints = [
+  "{home}/.local/bin",
+  "{localappdata}/dsh/bin",
+]
+
+[env]
+scrub_keys = ["DSH_PERMISSION_MODE"]
+
+[account]
+mode = "vendor_login"
+home_env = "DSH_HOME"
+default_home = "{home}/.dsh"
+login_detect = []
+login_hint_i18n = "external.dsh.login"
+
+[permissions]
+full_access_answers_requests = false
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = false
+compaction = false
+session_resume = true
+ask_question = false
+rewind = false
+fork = false
+usage = false
+
+[model]
+discovery = "session"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = true
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.dsh"

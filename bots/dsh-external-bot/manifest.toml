@@ -1,0 +1,15 @@
+# Sample external-track package (design 40).
+# Spawns `acowork-external-runtime` (Node resolves via package_kind / engines/).
+# Not a full product bot — skeleton for install → serve → Desktop degrade.
+
+package_kind = "external"
+
+agent_id = "com.acowork.external.dsh"
+version = "0.1.0"
+name = "DeepSeek Harness (External)"
+role = "External ACP agent"
+description = "Sample package that drives DeepSeek Harness via acowork-external-runtime (EGP/ACP)."
+author = "ACowork"
+runtime_version = "0.1.0"
+dev = false
+labels = ["external", "dsh", "acp"]

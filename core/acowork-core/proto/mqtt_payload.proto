@@ -508,7 +508,14 @@ message AgentMeta {
   string instance_id = 6;
   /// ADR-073: current location (mutable).
   string node_id = 7;
-  // Reserved for Phase 2: full manifest fields as needed
+  /// design 40: runtime track — `builtin` | `external` (empty = legacy builtin).
+  string track = 8;
+  /// design 40: Profile `platform.engine_kind` (e.g. `external.hermes`); empty on builtin.
+  string engine_kind = 9;
+  /// design 40: Profile `ui.profile` id; empty on builtin.
+  string ui_profile = 10;
+  /// design 40: JSON object of capability bits (Profile `capabilities`); empty on builtin.
+  string capabilities_json = 11;
 }
 
 /// Agent runtime config (Runtime's current effective agent_config.json).

@@ -111,6 +111,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "acowork-external-runtime"
+version = "0.1.7"
+dependencies = [
+ "acowork-core",
+ "acowork-mqtt-session",
+ "anyhow",
+ "async-trait",
+ "axum 0.8.9",
+ "clap",
+ "futures-util",
+ "prost",
+ "reqwest",
+ "rumqttc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-stream",
+ "toml 1.1.8+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "acowork-gateway"
 version = "0.1.7"
 dependencies = [

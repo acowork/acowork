@@ -2776,6 +2776,19 @@
     "paletteKindApp": "앱",
     "palettePickProject": "새 작업의 프로젝트를 선택…"
   },
+  "external": {
+    "login": {
+      "title": "벤더 CLI에 로그인",
+      "genericHint": "이 에이전트는 타사 엔진을 사용합니다. 해당 CLI/앱에서 벤더 로그인을 완료한 뒤 여기로 돌아와 대화를 이어가세요.",
+      "dismiss": "닫기"
+    },
+    "hermes": {
+      "login": "터미널에서 Hermes 로그인을 마치거나 Hermes를 연 다음 여기로 돌아오세요."
+    },
+    "dsh": {
+      "login": "DeepSeek Harness CLI에서 로그인한 뒤 여기로 돌아오세요."
+    }
+  },
   "screenshot": {
     "permission": {
       "title": "‘화면 기록’ 권한이 필요합니다",
