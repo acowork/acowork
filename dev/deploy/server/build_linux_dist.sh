@@ -8,6 +8,8 @@
 # The release workflow's ubuntu-22.04 job builds the *desktop app* installer
 # (glibc dynamic) and has nothing to do with this bundle — do not reuse its
 # artifacts, and do not `cargo build` the default host target for the server.
+# The `build-linux-musl` job runs this same script, then `release_assets.mjs
+# core-musl`, to publish the bundle as acowork-core-linux-x86_64-musl.tar.gz.
 #
 # Run inside Linux or WSL2 (Windows: `wsl -d Ubuntu-22.04 -- bash ...`):
 #   ./dev/deploy/server/build_linux_dist.sh
