@@ -53,6 +53,18 @@ describe("ConnectionStatusPill", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("force_reconnect_mqtt"));
   });
 
+  it("stays silent while a dial is merely in flight (sleep/wake, Wi-Fi hop)", () => {
+    // A reconnect that finishes in seconds must not flash a pill: the socket
+    // dropped, rumqttc is already redialling, and the user has nothing to do.
+    // Only the watchdog's `stale` (a dial that really is stuck) is shown.
+    for (const state of ["connecting", "reconnecting"] as const) {
+      useChatStore.setState({ effectiveConnection: state, staleSince: Date.now() });
+      const { container, unmount } = render(<ConnectionStatusPill />);
+      expect(container.firstChild).toBeNull();
+      unmount();
+    }
+  });
+
   it("counts down to the watchdog's forced reconnect instead of offering a button", () => {
     useChatStore.setState({
       effectiveConnection: "stale",

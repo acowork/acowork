@@ -1606,9 +1606,6 @@
     "importHint": "インポートするスキルの ZIP パッケージを選択してください。ZIP には YAML frontmatter 付きの SKILL.md が必要です。",
     "importDropZone": "クリックして選択、または .zip をドロップ"
   },
-  "statusBar": {
-    "mqttDisconnected": "リアルタイム接続が切断されました{{reason}}。再接続中…"
-  },
   "debugPanel": {
     "editSection": "Edit section",
     "copyContent": "Copy content",

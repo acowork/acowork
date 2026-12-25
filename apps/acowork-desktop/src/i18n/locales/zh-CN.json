@@ -1913,9 +1913,6 @@
     "importHint": "选择要导入的技能 ZIP 包。ZIP 内需包含带 YAML frontmatter 的 SKILL.md 文件。",
     "importDropZone": "点击选择或拖入 .zip 文件"
   },
-  "statusBar": {
-    "mqttDisconnected": "实时连接已断开{{reason}}，正在自动重连…"
-  },
   "debugPanel": {
     "editSection": "编辑区域",
     "copyContent": "复制内容",

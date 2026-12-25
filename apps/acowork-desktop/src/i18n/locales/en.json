@@ -2214,9 +2214,6 @@
     "distillerNoCandidates": "{{projected}} projected with no similar node",
     "distillerRunFailed": "Last distill failed: {{error}}"
   },
-  "statusBar": {
-    "mqttDisconnected": "Realtime connection lost{{reason}}, retrying…"
-  },
   "exploreBlock": {
     "exploring": "Exploring...",
     "explored": "Explored",

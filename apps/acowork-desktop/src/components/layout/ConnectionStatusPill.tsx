@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, Loader } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { useChatStore, STUCK_FORCE_RECONNECT_MS } from "../../stores/chatStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -21,10 +21,17 @@ import { useToast } from "../common/ToastProvider";
  *
  * State comes straight from the watchdog (`effectiveConnection` +
  * `staleSince`), so the pill needs no props and cannot disagree with the
- * composer. Renders ONLY on a non-`connected` state:
- *   - `connecting` / `reconnecting` / `stale` — muted pill + spinner, with a
- *     countdown to the watchdog's forced reconnect
- *     (`staleSince + STUCK_FORCE_RECONNECT_MS`).
+ * composer. Renders ONLY on a state that is worth interrupting the user for:
+ *   - `connecting` / `reconnecting` — NOT shown. These mean a dial is in
+ *     flight, and after a sleep/wake or a Wi-Fi hop the next one succeeds
+ *     within seconds; the pill used to appear the instant the socket dropped
+ *     and vanished again before the user finished reading it. The watchdog
+ *     promotes a dial that really is stuck to `stale` after
+ *     `STUCK_FORCE_RECONNECT_MS`, which is where the pill takes over; below
+ *     that the Gateway's own 5 s `gatewayUnreachable` budget (and its pill)
+ *     is the surface that speaks first.
+ *   - `stale` — muted pill + spinner, with a countdown to the watchdog's
+ *     forced reconnect (`staleSince + STUCK_FORCE_RECONNECT_MS`).
  *   - `disconnected` — amber, manual `force_reconnect_mqtt` (terminal state:
  *     the Rust session will not come back on its own).
  *   - `idle` — as above, but `connect_mqtt` (no client slot exists yet;
@@ -55,9 +62,7 @@ export function ConnectionStatusPill(): React.ReactElement | null {
 
   const isBannerWorthy =
     !isBootRace &&
-    (effectiveConnection === "connecting" ||
-      effectiveConnection === "reconnecting" ||
-      effectiveConnection === "stale" ||
+    (effectiveConnection === "stale" ||
       effectiveConnection === "disconnected" ||
       effectiveConnection === "idle");
 
@@ -94,22 +99,15 @@ export function ConnectionStatusPill(): React.ReactElement | null {
 
   if (!isBannerWorthy) return null;
 
-  const stateLabel: Record<
-    "connecting" | "reconnecting" | "stale" | "disconnected" | "idle",
-    string
-  > = {
-    connecting: t("chatPanel.connectionBanner.connecting"),
-    reconnecting: t("chatPanel.connectionBanner.reconnecting"),
+  // Every state that reaches the pill is one the user has to know about:
+  // `stale` is a dial the watchdog already gave up on, `disconnected` and
+  // `idle` are terminal. `connecting` / `reconnecting` returned above.
+  const stateLabel: Record<"stale" | "disconnected" | "idle", string> = {
     stale: t("chatPanel.connectionBanner.stale"),
     disconnected: t("chatPanel.connectionBanner.disconnected"),
     idle: t("chatPanel.connectionBanner.idle"),
   };
   const label = stateLabel[effectiveConnection as keyof typeof stateLabel] ?? "";
-
-  const isWarn =
-    effectiveConnection === "stale" ||
-    effectiveConnection === "disconnected" ||
-    effectiveConnection === "idle";
 
   const deadlineAt = staleSince !== null ? staleSince + STUCK_FORCE_RECONNECT_MS : null;
   const secondsRemaining =
@@ -135,16 +133,10 @@ export function ConnectionStatusPill(): React.ReactElement | null {
       data-testid="chat-connection-banner"
       className={cn(
         "inline-flex h-6 max-w-[min(60vw,32rem)] shrink-0 items-center gap-1 rounded-md border px-2 text-xs",
-        isWarn
-          ? "border-warning-border/70 bg-warning-surface-hover text-warning-quiet"
-          : "border-border-outer/50 bg-surface/80 text-text-tertiary",
+        "border-warning-border/70 bg-warning-surface-hover text-warning-quiet",
       )}
     >
-      {isWarn ? (
-        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
-      ) : (
-        <Loader className="h-3 w-3 shrink-0 animate-spin text-info" aria-hidden="true" />
-      )}
+      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
       <span className="truncate">{label}</span>
       {retryText !== null && !action && (
         <span className="shrink-0 tabular-nums" data-testid="chat-connection-banner-countdown">

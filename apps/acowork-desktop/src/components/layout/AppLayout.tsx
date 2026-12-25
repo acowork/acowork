@@ -616,7 +616,6 @@ export function AppLayout() {
   // `mqtt-status` Tauri event.  The Rust eventloop owns reconnection —
   // we just reflect state into the UI.
   const mqttConnected = useChatStore((s) => s.mqttConnected);
-  const lastMqttError = useChatStore((s) => s.lastMqttError);
   const { t } = useTranslation();
 
   // clean-style: solid page surface — no frosted-glass / vibrancy tint.
@@ -828,37 +827,13 @@ export function AppLayout() {
     });
   }, [mqttConnected, checkHealth]);
 
-  // ADR-036: surface MQTT connection liveness in the status bar.
-  //
-  // The Rust eventloop is the source-of-truth (it observes CONNACK /
-  // DISCONNECT on `rumqttc`'s eventloop and emits `mqtt-status` events
-  // to the frontend).  We do NOT trigger any reconnect from here —
-  // reconnect is owned by `rumqttc`'s built-in retry; we only reflect
-  // the state so the user sees when input has gone disabled.
-  //
-  // Status priority: a Gateway-level warning/error takes precedence over
-  // a transient MQTT disconnect, so we only update if Gateway is healthy.
-  //
-  // **Distinguishing "never connected" from "lost connection"**: the
-  // store starts with `lastMqttError === null`, so we use it as the
-  // "have we ever observed a disconnect?" flag.  Without this guard the
-  // banner flashes for ~1s on every cold start (between Rust spawn and
-  // the first mqtt-status event reaching the frontend).
-  useEffect(() => {
-    if (gatewayStatus !== "connected") return;
-    // Auto-sleep was retired in Sept 2026 — every MQTT disconnect is a
-    // real connection problem, not the expected aftermath of an
-    // auto-slept Runtime. Surface the warning unconditionally.
-    if (!mqttConnected && lastMqttError !== null) {
-      const reason = lastMqttError ? `: ${lastMqttError}` : "";
-      setStatus(t("statusBar.mqttDisconnected", { reason }), "warning", "mqtt");
-    } else if (mqttConnected) {
-      // MQTT just reconnected - clear the MQTT-disconnected status
-      // by source rather than by fragile text matching on the
-      // displayed string (which would break if translations change).
-      clearStatus("mqtt");
-    }
-  }, [mqttConnected, lastMqttError, gatewayStatus, setStatus, clearStatus, t]);
+  // ADR-036: MQTT connection liveness is surfaced by the title-bar
+  // `ConnectionStatusPill` — one surface, one wording. The status bar used to
+  // repeat it with the raw rumqttc error text (`eventloop error: Mqtt state:
+  // Connection closed by peer abruptly`) next to the pill, so a sleep/wake
+  // blip showed the same fact twice, once in a sentence nobody can act on.
+  // Nothing for the user to do here: reconnect is owned by rumqttc + the
+  // wake-triggered force reconnect below.
 
   // Detect wake from sleep via visibility change and reconnect.
   //
