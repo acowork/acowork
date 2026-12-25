@@ -2414,7 +2414,8 @@
     "collapseDir": "디렉터리 접기",
     "upload": {
       "label": "파일 업로드",
-      "uploaded": "파일 {{count}}개를 업로드했습니다"
+      "uploaded": "파일 {{count}}개를 업로드했습니다",
+      "nameExists": "{{name}} 이(가) 이미 존재합니다"
     },
     "filePreview": {
       "addToChatUnavailable": "문서 라이브러리 파일은 대화에 추가할 수 없습니다"

@@ -9,6 +9,7 @@
 
 import { getGatewayUrl } from "./config";
 import { NOT_AUTHORIZED, permissionMessage } from "./api-error";
+import { acquire, reportRejected } from "./session/tokens";
 import type {
   Ace,
   ApproveResult,
@@ -53,6 +54,42 @@ export class DocApiError extends Error {
   }
 }
 
+/** 把一次失败的响应体翻成 `DocApiError`（`request()` 与 XHR 上传共用）。 */
+function toDocApiError(status: number, rawBody: string): DocApiError {
+  let code = "http_error";
+  let message = `HTTP ${status}`;
+  let required: string | undefined;
+  try {
+    const body = JSON.parse(rawBody) as {
+      error?: { code?: string; message?: string; required?: string } | string;
+      code?: string;
+      message?: string;
+      required?: string;
+    };
+    if (typeof body.error === "object" && body.error !== null) {
+      // acowork-doc's nested envelope {"error":{"code","message","required"}}.
+      code = body.error.code ?? code;
+      message = body.error.message ?? message;
+      required =
+        typeof body.error.required === "string" ? body.error.required : undefined;
+    } else if (typeof body.code === "string") {
+      // Gateway ACL middleware's flat envelope (403 fires here before
+      // the request ever reaches the doc service).
+      code = body.code;
+      message = body.message ?? message;
+      required = typeof body.required === "string" ? body.required : undefined;
+    }
+  } catch {
+    // 非 JSON 响应体，保留默认
+  }
+  // 权限拒绝统一换成可操作的本地化文案（ADR-087 D5.3），
+  // 服务端原文保留在 DocApiError.code / required 里供分类。
+  if (status === 403 || code === NOT_AUTHORIZED) {
+    message = permissionMessage(required);
+  }
+  return new DocApiError(status, code, message, required);
+}
+
 async function request<T>(
   path: string,
   init?: RequestInit & { actor?: string },
@@ -72,38 +109,7 @@ async function request<T>(
   });
 
   if (!res.ok) {
-    let code = "http_error";
-    let message = `HTTP ${res.status}`;
-    let required: string | undefined;
-    try {
-      const body = (await res.json()) as {
-        error?: { code?: string; message?: string; required?: string } | string;
-        code?: string;
-        message?: string;
-        required?: string;
-      };
-      if (typeof body.error === "object" && body.error !== null) {
-        // acowork-doc's nested envelope {"error":{"code","message","required"}}.
-        code = body.error.code ?? code;
-        message = body.error.message ?? message;
-        required =
-          typeof body.error.required === "string" ? body.error.required : undefined;
-      } else if (typeof body.code === "string") {
-        // Gateway ACL middleware's flat envelope (403 fires here before
-        // the request ever reaches the doc service).
-        code = body.code;
-        message = body.message ?? message;
-        required = typeof body.required === "string" ? body.required : undefined;
-      }
-    } catch {
-      // 非 JSON 响应体，保留默认
-    }
-    // 权限拒绝统一换成可操作的本地化文案（ADR-087 D5.3），
-    // 服务端原文保留在 DocApiError.code / required 里供分类。
-    if (res.status === 403 || code === NOT_AUTHORIZED) {
-      message = permissionMessage(required);
-    }
-    throw new DocApiError(res.status, code, message, required);
+    throw toDocApiError(res.status, await res.text());
   }
 
   if (res.status === 204) return undefined as T;
@@ -412,17 +418,54 @@ export function deleteDoc(docId: string): Promise<void> {
  * （pdf / docx / xlsx / pptx / 图片…）落成只读文件条目，字节由
  * `GET /api/doc/docs/{id}/file` 提供——预览走工作区同一套预览组件。
  *
- * 不走 `request()` 的 JSON 分支：FormData 时不能设 Content-Type（boundary
- * 必须由浏览器生成），`request()` 已经跳过这一步。
+ * 走 XHR 而不是 `fetch()`：`fetch` 没有上传进度（只有下载），而一个 64 MB 的
+ * 文件在慢链路上要几十秒，界面不能只有一个转圈。代价是绕过 `authFetch` 那个
+ * `window.fetch` 拦截器，所以 token 得自己取、401 自己重试一次。
+ *
+ * `onProgress(sent)` 是浏览器已写进 socket 的字节数，不是服务端已收下的字节数
+ * （multipart 没有服务端回执；两者在本地网络里差一个 RTT 的余量）。
  */
-export function importDoc(dirId: string, file: File): Promise<DocMeta> {
+export async function importDoc(
+  dirId: string,
+  file: File,
+  opts?: { onProgress?: (sent: number) => void; signal?: AbortSignal },
+): Promise<DocMeta> {
   const form = new FormData();
   // 第三个参数显式给文件名：从工作区读回来的 Blob 常常没有 name。
   form.append("file", file, file.name);
-  return request<DocMeta>(`/docs/import?dir_id=${encodeURIComponent(dirId)}`, {
-    method: "POST",
-    body: form,
-  });
+  const url = `${getGatewayUrl()}/api/doc/docs/import?dir_id=${encodeURIComponent(dirId)}`;
+
+  const send = (token: string | null) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      xhr.setRequestHeader("X-Actor", HUMAN_ACTOR);
+      if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) opts?.onProgress?.(e.loaded);
+      };
+      xhr.onload = () => resolve({ status: xhr.status, body: xhr.responseText });
+      xhr.onerror = () =>
+        reject(new DocApiError(0, "network_error", "network error during upload"));
+      xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+      const onAbort = () => xhr.abort();
+      if (opts?.signal?.aborted) return reject(new DOMException("Aborted", "AbortError"));
+      opts?.signal?.addEventListener("abort", onAbort, { once: true });
+      xhr.onloadend = () => opts?.signal?.removeEventListener("abort", onAbort);
+      xhr.send(form);
+    });
+
+  let token = await acquire();
+  let res = await send(token);
+  if (res.status === 401 && token) {
+    // 长传过程中 token 可能到期：换一张再传一次（只此一次）。
+    token = await reportRejected(token);
+    res = await send(token);
+  }
+  if (res.status < 200 || res.status >= 300) {
+    throw toDocApiError(res.status, res.body);
+  }
+  return JSON.parse(res.body) as DocMeta;
 }
 
 /**

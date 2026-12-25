@@ -3041,7 +3041,8 @@
     "collapseDir": "折叠目录",
     "upload": {
       "label": "上传文件",
-      "uploaded": "已上传 {{count}} 个文件"
+      "uploaded": "已上传 {{count}} 个文件",
+      "nameExists": "{{name}} 已存在"
     },
     "filePreview": {
       "addToChatUnavailable": "文档库文件不能加入对话"

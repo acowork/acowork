@@ -3030,7 +3030,8 @@
     "collapseDir": "Collapse directory",
     "upload": {
       "label": "Upload files",
-      "uploaded": "Uploaded {{count}} file(s)"
+      "uploaded": "Uploaded {{count}} file(s)",
+      "nameExists": "{{name}} already exists in this folder"
     },
     "filePreview": {
       "addToChatUnavailable": "Files in the document library can't be added to a chat"

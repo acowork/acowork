@@ -2413,7 +2413,8 @@
     "collapseDir": "ディレクトリを折りたたむ",
     "upload": {
       "label": "ファイルをアップロード",
-      "uploaded": "{{count}} 件のファイルをアップロードしました"
+      "uploaded": "{{count}} 件のファイルをアップロードしました",
+      "nameExists": "{{name}} は既に存在します"
     },
     "filePreview": {
       "addToChatUnavailable": "ドキュメントライブラリのファイルはチャットに追加できません"

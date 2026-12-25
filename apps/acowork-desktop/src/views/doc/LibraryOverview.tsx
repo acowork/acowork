@@ -26,6 +26,8 @@ import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { SetiIcon } from "../../components/common/SetiIcon";
 import { showToast } from "../../components/common/ToastProvider";
+import { useUploadingFiles } from "../../components/common/uploadProgress";
+import { UploadingFileChips } from "../../components/chat/uploadProgress";
 import { getFileIcon } from "../../components/workspace/FileTree/fileIcons";
 import { useTranslation } from "../../i18n/useTranslation";
 import { DOC_ROOT_DIR_ID, docFileName, docPathOf } from "../../lib/doc-types";
@@ -98,7 +100,8 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
   const [deleting, setDeleting] = useState(false);
   // 「复制路径 / 复制到… / 移动到…」：与左侧树共用一套实现（docTransfer.tsx）。
   const [transfer, setTransfer] = useState<TransferTarget | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const { uploadingFiles, begin: beginUpload, cancel: cancelUpload } = useUploadingFiles();
+  const uploading = uploadingFiles.length > 0;
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const copyPath = useCopyPath();
   // 下载进度按 docId 存在面板层（行是 map 出来的，hook 不能进循环）。
@@ -215,11 +218,10 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
    */
   const handleUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setUploading(true);
     try {
       const created = await useDocTreeStore
         .getState()
-        .importFiles(viewDirId, Array.from(files));
+        .importFiles(viewDirId, Array.from(files), (f) => beginUpload(f));
       if (created.length > 0) {
         showToast({
           type: "success",
@@ -227,7 +229,6 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
         });
       }
     } finally {
-      setUploading(false);
       // 允许重复选同一个文件（否则 change 不再触发）
       if (uploadInputRef.current) uploadInputRef.current.value = "";
     }
@@ -388,6 +389,13 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
               {t("doc.newDoc")}
             </button>
           </header>
+
+          {/* 正在上传的文件：文件名 + 已传字节 + 取消（与左侧树共用同一套）。 */}
+          {uploadingFiles.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <UploadingFileChips files={uploadingFiles} onCancel={cancelUpload} />
+            </div>
+          )}
 
           {loading && !node ? (
             <div className="flex items-center justify-center gap-2 py-10 text-xs text-text-tertiary">

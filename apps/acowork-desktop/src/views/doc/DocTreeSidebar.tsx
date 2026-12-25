@@ -37,6 +37,8 @@ import { useDocEditorStore } from "../../stores/doc/editorStore";
 import { useDocHealthStore } from "../../stores/doc/healthStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useToast } from "../../components/common/ToastProvider";
+import { useUploadingFiles } from "../../components/common/uploadProgress";
+import { UploadingFileChips } from "../../components/chat/uploadProgress";
 import { attachWorkspaceRef, useAddToChatTarget } from "../../lib/addToChat";
 import { TreeGuideBranch, TreeGuideGroup, TREE_GUIDE_ROW_CN } from "../../components/common/treeGuide";
 import { useAgentStore } from "../../stores/agentStore";
@@ -209,7 +211,8 @@ export function DocTreeSidebar({
   const openMode: DocTreeOpenMode = openInEditorPanel ? "editor-panel" : "docs-view";
 
   const [editing, setEditing] = useState<InlineEdit>(null);
-  const [uploading, setUploading] = useState(false);
+  const { uploadingFiles, begin: beginUpload, cancel: cancelUpload } = useUploadingFiles();
+  const uploading = uploadingFiles.length > 0;
   // 本机上传：隐藏的 file input 只负责弹选择框，落盘走 store.importFiles。
   const uploadInputRef = useRef<HTMLInputElement>(null);
   /** 这一次选择框是替哪一行弹的 —— 库行 / 目录行的 `⋯`「上传文件」在开框前
@@ -232,6 +235,12 @@ export function DocTreeSidebar({
   const loadUserDocs = useDocTreeStore((s) => s.loadUserDocs);
   const loadProjectDocs = useDocTreeStore((s) => s.loadProjectDocs);
   const loadWorkflowDocs = useDocTreeStore((s) => s.loadWorkflowDocs);
+  // 健康轮询的起点：这棵树挂在哪儿（左导航 / chat 右侧面板 / Docs 视图）就从
+  // 哪儿开始探，`ensurePolling` 幂等，重复挂载不会起第二个定时器。
+  const ensureHealthPolling = useDocHealthStore((s) => s.ensurePolling);
+  useEffect(() => {
+    ensureHealthPolling?.();
+  }, [ensureHealthPolling]);
   useEffect(() => {
     if (!rootReady && healthy !== false) {
       void loadDir(DOC_ROOT_DIR_ID);
@@ -266,9 +275,10 @@ export function DocTreeSidebar({
     const targetDirId = uploadTargetRef.current;
     uploadTargetRef.current = null;
     if (!files || files.length === 0 || !targetDirId) return;
-    setUploading(true);
     try {
-      const created = await useDocTreeStore.getState().importFiles(targetDirId, Array.from(files));
+      const created = await useDocTreeStore
+        .getState()
+        .importFiles(targetDirId, Array.from(files), (f) => beginUpload(f));
       if (created.length > 0) {
         toast.addToast({
           type: "success",
@@ -277,7 +287,6 @@ export function DocTreeSidebar({
       }
       // 失败原因已进 store.error（上面的 effect 会 toast）。
     } finally {
-      setUploading(false);
       // 允许重复选同一个文件（否则 change 不再触发）
       if (uploadInputRef.current) uploadInputRef.current.value = "";
     }
@@ -285,25 +294,27 @@ export function DocTreeSidebar({
 
   /** 库行 / 目录行的「上传文件」：记住目标 → 弹系统选择框。 */
   const requestUpload = (dirId: string) => {
-    if (!healthy || uploading) return;
+    // `healthy` 是 `boolean | null`（null = 还没探到）。「没探到」不等于离线：
+    // 只有明确判了离线才拦，跟同文件其它 `healthy === false` 的门一致。
+    if (healthy === false || uploading) return;
     uploadTargetRef.current = dirId;
     uploadInputRef.current?.click();
   };
 
   const handleCreate = (kind: "dir" | "doc", parentDirId: string) => {
-    if (!healthy) return;
+    if (healthy === false) return;
     setEditing({ mode: "create", kind, parentDirId });
   };
   const handleRename = (kind: "dir" | "doc", id: string, parentDirId: string, value: string) => {
-    if (!healthy) return;
+    if (healthy === false) return;
     setEditing({ mode: "rename", kind, id, parentDirId, value });
   };
   const requestDelete = (target: DeleteTarget) => {
-    if (!healthy) return;
+    if (healthy === false) return;
     setDeleteTarget(target);
   };
   const requestTransfer = (target: TransferTarget) => {
-    if (!healthy) return;
+    if (healthy === false) return;
     setTransfer(target);
   };
 
@@ -331,6 +342,12 @@ export function DocTreeSidebar({
         aria-label={t("doc.upload.label")}
         onChange={(e) => void handleUploadFiles(e.target.files)}
       />
+      {/* 正在上传的文件：文件名 + 已传字节 + 取消。大文件不能只有一个转圈。 */}
+      {uploadingFiles.length > 0 && (
+        <div className="flex flex-col gap-1 border-b border-border-divider px-3 py-2">
+          <UploadingFileChips files={uploadingFiles} onCancel={cancelUpload} />
+        </div>
+      )}
       {/* ── 头部：标题 + 刷新 ─────────────────────────────
           高度绑 --ui-list-header-h，与 pm 搜索栏 / harness、settings
           标题栏同一高度，四个列表胶囊顶边才能横向对齐。

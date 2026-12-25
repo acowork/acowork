@@ -2404,7 +2404,8 @@
     "collapseDir": "摺疊目錄",
     "upload": {
       "label": "上傳檔案",
-      "uploaded": "已上傳 {{count}} 個檔案"
+      "uploaded": "已上傳 {{count}} 個檔案",
+      "nameExists": "{{name}} 已存在"
     },
     "filePreview": {
       "addToChatUnavailable": "文件庫檔案無法加入對話"

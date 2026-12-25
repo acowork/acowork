@@ -38,6 +38,8 @@ export function DocsView({
   const loadPending = useDocRequestStore((s) => s.loadPending);
 
   useEffect(() => {
+    // 探测本身归 store（`ensurePolling` 幂等），视图只负责「探到在线后刷列表」。
+    useDocHealthStore.getState().ensurePolling();
     void check().then((ok) => {
       if (ok) {
         void loadDir(DOC_ROOT_DIR_ID);
@@ -48,16 +50,13 @@ export function DocsView({
   }, []);
 
   useEffect(() => {
+    if (healthy !== true) return;
     const timer = setInterval(() => {
-      void check().then((ok) => {
-        if (ok) {
-          void refreshVisible();
-          void loadPending();
-        }
-      });
+      void refreshVisible();
+      void loadPending();
     }, 30_000);
     return () => clearInterval(timer);
-  }, [check, refreshVisible, loadPending]);
+  }, [healthy, refreshVisible, loadPending]);
 
   const sidebar = useDragResize({
     storageKey: "acowork-doc-list-width",

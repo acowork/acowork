@@ -14,6 +14,7 @@
 import { create } from "zustand";
 import * as docApi from "../../lib/doc-api";
 import { log } from "../../lib/logger";
+import i18n from "../../i18n";
 import { mergeIfChanged } from "../../lib/identityPatch";
 import { DOC_ROOT_DIR_ID } from "../../lib/doc-types";
 import type {
@@ -44,6 +45,33 @@ export interface DocSelectedNode {
 }
 
 type PermissionKindLike = "doc" | "dir";
+
+/** 一个上传文件的进度 / 取消 / 收尾钩子（界面用来挂进度 chip） */
+export interface ImportFileHooks {
+  /** 已上传的字节数（XHR upload.onprogress 的 loaded） */
+  onProgress?: (sent: number) => void;
+  /** 取消这次上传 */
+  signal?: AbortSignal;
+  /** 这个文件处理完了（成功、失败或重名跳过都调一次） */
+  done?: () => void;
+}
+
+/** 与服务端 `parse_import_file_name` 同规则：basename 去掉最后一个扩展名。 */
+function fileStem(fileName: string): string {
+  const base = fileName.split(/[/\\]/).pop() ?? fileName;
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(0, dot) : base;
+}
+
+/**
+ * 目录里已经有同名条目了吗？镜像服务端唯一性规则：非 deleted 且 stem 相等
+ * （`document_impl.rs` 的 `create` / `create_file`）。
+ * `node` 未加载（undefined）时无从判断 → false，交给服务端兜底。
+ */
+export function isNameTaken(node: DocTreeNode | undefined, fileName: string): boolean {
+  const stem = fileStem(fileName);
+  return !!node?.files.some((f) => !f.deleted && f.name === stem);
+}
 
 interface DocTreeState {
   /** dir_id → 已加载直接子项 */
@@ -156,8 +184,18 @@ interface DocTreeState {
    * 逐个提交，单个失败不影响其余（`error` 记第一条失败原因 → sidebar toast）
    * —— 用户一次选 5 个文件时，不该有 4 个成功却因为 1 个重名整批回滚。
    * `files` 已是 `File`/`Blob`（工作区来源由调用方先取字节再包成 File）。
+   *
+   * 同名先在这里判掉（`nodes[dirId]` 就是那份索引的镜像），不然一个同名的大
+   * 文件要整包传完才被服务端拒（服务端 `import_doc` 先 `bytes()` 再查重）。
+   *
+   * `track` 每个文件调一次，拿进度回调 / 取消信号 / 收尾钩子 —— 界面用它挂
+   * 「文件名 + 已传字节」的 chip（见 `components/common/uploadProgress`）。
    */
-  importFiles: (dirId: string, files: File[]) => Promise<DocMeta[]>;
+  importFiles: (
+    dirId: string,
+    files: File[],
+    track?: (file: File) => ImportFileHooks,
+  ) => Promise<DocMeta[]>;
   renameDoc: (docId: string, parentDirId: string, baseVersion: number, newTitle: string) => Promise<boolean>;
   deleteDoc: (docId: string, parentDirId: string) => Promise<boolean>;
   /**
@@ -558,15 +596,24 @@ export const useDocTreeStore = create<DocTreeState>((set, get) => ({
     }
   },
 
-  importFiles: async (dirId, files) => {
+  importFiles: async (dirId, files, track) => {
     const created: DocMeta[] = [];
     let firstError: string | null = null;
     for (const file of files) {
+      const hooks = track?.(file);
       try {
-        created.push(await docApi.importDoc(dirId, file));
+        if (isNameTaken(get().nodes[dirId], file.name)) {
+          // 本地已有同名条目：直接报重名，不把这几十 MB 白传一遍。
+          log.warn(`[doc:tree] importFiles ${file.name} skipped: name already exists`);
+          firstError ??= i18n.t("doc.upload.nameExists", { name: file.name });
+          continue;
+        }
+        created.push(await docApi.importDoc(dirId, file, hooks));
       } catch (e) {
         log.warn(`[doc:tree] importFiles ${file.name} failed:`, e);
         firstError ??= `${file.name}: ${e instanceof Error ? e.message : String(e)}`;
+      } finally {
+        hooks?.done?.();
       }
     }
     if (created.length > 0) {
