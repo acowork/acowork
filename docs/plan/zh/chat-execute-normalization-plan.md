@@ -13,7 +13,7 @@
 
 | 决策 | 内容 | 落在 |
 |---|---|---|
-| D25 / D26 | 委托视图归一、四层同构；块退役 | **P4a**（execute 面先做，已落地）→ **P4b**（chat 面；与 P4c 合并，见 §3 P4b） |
+| D25 / D26 | 委托视图归一、四层同构；块退役 | **P4a**（execute 面先做，已落地）→ **P4b**（chat 面，已落地 `4b597223d`，见 §3 P4b） |
 | D17 / D18 | 角色三态；chat = 保留子名 `subagents/chat/` + 平台默认定义 | **P4c** |
 | D19 | chat agent 工具面（禁止面 / 固定面 / 可编辑面；只读 MCP 由包声明；+`budget ≤ 2`） | **P4c** |
 | D20 / D21 | 三值 `delivery`；拓扑四规则 R1–R4 | **P4c** |
@@ -36,7 +36,11 @@
 - 任务线不进 chat session，**不出现**在任何 chat session 的 transcript 里（回归检查项，见 §6）。
 - 唯一新增的是一句提示词：chat agent 读群历史时看到的 `task_id` 行是**任务系统通知，不是派给它的指令**。
 
-**在线改动零**：P4a/P4b 是前端渲染；P4c 起在开关 `chat_agent.enabled`（默认 **false**）后面；关掉即今天行为。
+**在线改动零**：P4a/P4b 是前端渲染；P4c 是 runtime 的 chat session 归位。
+
+> **订正（2026-12-25）**：本文档里凡是「开关 `chat_agent.enabled`」「关掉即今天行为」「回滚 = 开关
+> = false」的表述都已过期 —— C5（§3 末尾）已把该开关连同 `chat_router/` 一起删除，用户明确定调
+> **不保留**回退路径。现在**任何一片的回滚方式都是 revert 对应提交**。
 
 ---
 
@@ -67,6 +71,10 @@
 > 新的 chat session 模型上（派发即得回执、卡片挂在委托上，而不是挂在块内部的轮次上）。
 > 结论：**P4b 与 P4c 同一个 `chat_agent.enabled` 开关、同一次合并**；「留一个迭代的本地 flag」不再需要
 > （旧的块与 chat_router 一起退役，见 §3 C5）。
+>
+> **落地后的订正（2026-12-25）**：这个「必须合并」的理由最后由 **P4b 第三片**（卡片上移为父面 dock：
+> `RoundCardDock` / `ChatAskDock`）与 **C5**（开关删除）各解一半 —— P4b 于是单独先落地了（`4b597223d`），
+> 不再依赖开关。块退役后的作答入口是父面 dock，不是气泡。
 
 | 项 | 落点 |
 |---|---|
@@ -74,13 +82,13 @@
 | 父面容器 | `GroupChatPanel.tsx`（2316 行，挂载点 `:712`）、`AgentChatView.tsx`（1816 行，挂载点 `:495` 的 `ItemView`）里块的挂载点换成气泡 |
 | 卡片入口 | 轮的 `approval` / `ask_question` 卡从「块内抽屉」上移为父面条目（D25 N3 的父面 Write 入口） |
 | 引用行形状 | **换层不改形**：群日志行 → chat session 消息 seq 的引用（ADR-135 §9.7「换层保留」） |
-| 旧块 | 与 C5 一起删，不再留 flag（P4c 的 `chat_agent.enabled` 就是它的开关） |
+| 旧块 | 已随 P4b 第四片删除（再无 `chat_agent.enabled` 开关，见 §2 订正） |
 | 引用即入口（§9.10 R2 第 7 条） | 群日志行的 `(chat_session_id, seq)` 可点 → `ChildSessionView` 的 `target {name:"chat", sessionId}`，定位到 seq（**只读**，两跳都只读；入口仅 bot 所有者可见；读接口 `GET /agents/{id}/subagents/{name}/sessions/{sid}/messages` 已有，零新 API） |
 
 **验收**：ADR-135 §9.8 **#24**（chat 面一次派发 → 一个气泡；execute 面点开是同一个 `ChildSessionView`）。
-**回滚**：`chat_agent.enabled = false` → 回到今天的块 + chat_router。
+**回滚**：revert 该提交（开关已随 C5 删除；见 §2 订正）。
 
-**P4b 第一片（已落地）**：`ChildSessionView` 增加 `agentSession` 目标（`ChildSessionView.tsx`）—— 引用即入口的**第二跳**读 bot 自己的 execute 会话（`fetchAgentSessionMessages`，`GET /api/agents/{id}/sessions/{sid}/messages`，只读），与第一跳的 `target {name, sessionId}`（chat 子会话）并列；显式 target 模式下不再画「返回主会话」（导航归调用方）。仍待做：两个面板的「run 块 → `DelegationBubble`」替换、卡片上移为父面条目、`ChatExecutionBlock` 退役。
+**P4b 第一片（已落地）**：`ChildSessionView` 增加 `agentSession` 目标（`ChildSessionView.tsx`）—— 引用即入口的**第二跳**读 bot 自己的 execute 会话（`fetchAgentSessionMessages`，`GET /api/agents/{id}/sessions/{sid}/messages`，只读），与第一跳的 `target {name, sessionId}`（chat 子会话）并列；显式 target 模式下不再画「返回主会话」（导航归调用方）。（当时的「仍待做」：挂载点替换、卡片上移、块退役 —— 三件已由第三片与第四片落地。）
 
 ### P4c —— chat session 归位（开关 `chat_agent.enabled` 后面）
 
@@ -174,7 +182,7 @@ user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_to
 `core/acowork-runtime/src/middleware/domain/agent/chat_router/` 整目录退役（**7718 行**：`context.rs` 1414 / `decision.rs` 261 / `mod.rs` 628 / `prompt.rs` 668 / `runner.rs` 3903 / `tool.rs` 844）；`is_chat_turn`（`runner.rs:225`）、`router_tools`（`tool.rs:295`）、`ChatSessionManager` slot 随之消失。prompt 文本进包定义。
 
 **验收**：ADR-135 §9.8 **#15–#20、#22–#23**（默认定义 / 禁止面 / 只读 MCP 不产生执行会话 / 回执形状 / N 个 chat session / 幂等 / 移窗 / 字节不变）。
-**回滚**：`chat_agent.enabled = false` → 回到今天的 `chat_router` 路径。
+**回滚**：revert 该提交（开关已随 C5 删除；见 §2 订正）。
 
 ### P5 —— 退役与迁移
 
@@ -197,7 +205,7 @@ user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_to
 | 对象 | 行数 | 阶段 |
 |---|---|---|
 | `chat_router/`（6 个文件） | 7718 | P4c |
-| `ChatExecutionBlock.tsx` 的块折叠层 | 1244 | P4b |
+| `ChatExecutionBlock.tsx` 的块折叠层 | 1254（+ 只有它用的 `RunBlockActionRow`/`RunAnswerBubble`/`runBlockText`） | P4b（**已删**，`4b597223d`） |
 | `rounds_cache.rs` | 543 | P5 |
 | `chat_blocks.rs` | 1659 | P5 |
 
@@ -212,7 +220,7 @@ user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_to
 1. **备份**：源 = 网关机 `~/.acowork/acowork-user/chat-sessions/`（`<sid>/session.json` + `messages.jsonl` + `lines.index`）。先整目录快照到 `<备份根>/chat-sessions-<ts>/`，只读保留，**不删源**。
 2. **`--dry-run`**：输出每对话方的源行数 / 目标行数 / 按类丢弃计数。
 3. **迁移**：清洗后写入 `{bot work_dir}/subagents/chat/workspace/conversations/`。
-4. **复核**：重跑幂等（不产生第二份）；`chat_agent.enabled = false` 时行为等于今天。
+4. **复核**：重跑幂等（不产生第二份）；迁移后的 chat 面转录逐条比对新模型读出的行。
 
 **清洗规则**：每个对话方只保留「人对 bot 说」（`user_message`）与「bot 最终答复」（`agent_message`）两类行；**丢弃** `execution_round` / `system_notice` / `interaction_request`（引用行 / 通知行 / act 行 / 交付物行 / 等待行 / 轮次头）。按 D22 的会话键分桶。
 
@@ -271,7 +279,7 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
 **C3 第二片（2026-12-24 已落地）**：`AgentBootContext.subagent_host` 本来就带宿主管理器（[context.rs:328](../../../core/acowork-runtime/src/startup/context.rs)），所以只多了一个参数：`chat_host: Option<&SharedSubagentHostSlot>` 穿过 `InboundDispatchService::dispatch` / `dispatch_inbound` / `route_intent_inbound`（`gateway_loop` 在 `phase_d_run` 里建 `chat_host`，`LoopDeps` 多一个字段；`route_intent_inbound` 的 6 处测试调用传 `None`）。`route_intent_inbound` 的 chat-turn 分支：`is_chat_turn && chat_agent_enabled` → `spawn_chat_agent_turn`（spawn 出去，键 `chat:{private|group}:{peer}`）→ `wait_for_subagent_turn` → `SubagentHostManager::append_chat_answer`（内部走 `append_chat_row`，`kind = agent_message`，`meta = {message_id, in_reply_to: chat_row_id}`）。`chat_turn_text` 改成 `pub(crate)` 以便复用。**开关关闭时这条分支整条不进**（`None` / 无 chat 宿主 / flag 关）。
 
 **C3 第三片（已落地）**：R2 第 3、4 条的**程序化回执行** —— `chat_turn_row_text(reply, delegated)`（`subagents.rs`）：答复非空用模型自己的话，答复为空且本轮派发过就用 `CHAT_RECEIPT_TEXT`（「已交给执行面，正在做」，不含任何 id）；答不出也没派发就什么都不写。dispatch 层（`spawn_chat_agent_turn`）按它决定写不写行。测试 `d22_receipt_row_answers_a_delegating_turn_and_names_no_id`。
-**仍待做**：chat 宿主的 `TurnSurface` 现在是空的（中途 approval / ask_question 无落点，等 P4b 把卡片挂到委托视图上）。
+**仍待做**：chat 宿主的 `TurnSurface` 现在是空的（中途 approval / ask_question 无落点，卡片入口已由 P4b 第三片落到父面 dock（`RoundCardDock` / `ChatAskDock`）；chat 宿主侧的 TurnSurface 仍待做）。
 
 **C2 读码备忘（2026-12-24，动手前必读）**
 
@@ -301,8 +309,29 @@ D18 平台默认 chat 定义（`seed_default_chat_agent` + 内嵌 `default_chat_
   只画问题不画控件（一张卡只出现一次），**不传时行为与今天完全一致**（块内测试因此零改动）；
 - 测试 `lib/chatTranscript.roundCard.test.ts`（2 例）。
 
-**仍待做**：两个面板的「run 块 → `DelegationBubble`」挂载点替换 + `ChatExecutionBlock` 删除
-（要等 C5 与实测验证）。
+**仍待做**：无。
+
+**P4b 第四片（已落地，`4b597223d`）：两个面板的挂载点换成委托气泡，块退役** ——
+- 新增 `ChatRunBubble`（chat 面适配器，`SubagentJobCard` 的孪生）：`runState(block, entries)` +
+  `latestAnswer(block, entries)` → `<DelegationBubble callee="execute" state summary onOpen />`；
+  点开走两个面板各自的只读 `ChildSessionView`（1:1 面 `agentSession`，群面同理，`ChildSessionView`
+  的返回键改为 `onClose` 优先）；
+- `ChatExecutionBlock.tsx`（1254 行）+ `ChatExecutionBlock.test.tsx` 删除；只有它用的件一起删
+  （`RunBlockActionRow` / `RunAnswerBubble` / `lib/runBlockText` 及各自测试）；
+  `BlockCardActions` 迁到 `RoundCardActions.tsx`（唯一调用方是 `RoundCardDock`）；
+- **随块退役的入口**（记在这，免得日后当成回退）：块头的 **task 坐标 chip**（`meta.task_id`）、
+  **`@` 引用某个 run**、**查看执行 drill**（`openSession` + `setMode("exec")`）、**块内续投**。
+  一个 run 是只读的，它的子转录就是入口（`ChildSessionView`，D25 N1）；
+- **布局语义变化（隐含修复）**：run 的气泡不再画问题行，于是 `lib/chatTranscript.ts` 的「block 吞掉
+  trigger row」整段删除 —— 凡有 trigger 的行就留在转录上（`questionOnTranscript`）。此前人的那句提问
+  会从自己的转录里消失，只在块里出现一次；现在它站在转录上，气泡挂在它下面；
+- 测试：`chatTranscript.test.ts` / `chatConversation.test.ts` 重写折叠断言，`AgentChatView.test.tsx`
+  加「点气泡打开只读子转录（验收 #24）」；退役 `GroupChatPanel.blockRef` / `.exec` / `.taskChip` 三个
+  测试文件。桌面全量：`2405 passed`（chat + lib），整套 `5241 passed / 1 failed`（唯一失败是
+  `DocEditor.dirty-on-open` 的环境性超时，与本改动无关）。
+
+**仍待做（P4b 尾巴，不在本片）**：移动端有一份自己的 `apps/acowork-mobile/src/components/ChatExecutionBlock.tsx`
+（+ `RunAnswerBubble`），与桌面同构，未随本片退役。
 
 ### 引用即入口（§9.10 R2 第 7 条 / 验收 #29）—— 已落地
 
@@ -350,7 +379,7 @@ assistant 指纹）。执行轮快到在 spawn 之前就跑完时（mock，或�
   chat 会话对执行结果的答复；两行都带 `chat_session_id`，`chat_seq` 递增，且用
   `read_messages_paginated` 读转录时两个坐标都落在 chat agent 真说过的那一行。
 
-**仍待做**：`ChatExecutionBlock` 挂载点替换（见上）。
+**仍待做**：无（挂载点替换已由 P4b 第四片落地，见 §3 P4b）。
 
 ### 翻转 `chat_agent.enabled` 默认值之前的阻塞（2026-12-25 读码发现）
 
