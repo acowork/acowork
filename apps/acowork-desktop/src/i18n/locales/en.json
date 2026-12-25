@@ -1442,6 +1442,7 @@
     "resetToDefaults": "Reset",
     "setupTarget": "Bot",
     "setupTargetPrimary": "Main Bot",
+    "chatDroppedTools": "The chat bot cannot use write or execution tools, so these are ignored: {{tools}}",
     "resetAgentSetup": "Reset Bot Setup",
     "reset": "Reset",
     "temperature": "Temperature",

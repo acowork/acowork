@@ -62,6 +62,10 @@ type SubagentCatalogEntry = {
   name: string;
   display_name?: string;
   origin?: string;
+  /** ADR-135 D17: `chat` | `execute` | `worker` — derived from position. */
+  agent_role?: string;
+  /** ADR-135 D19: builtin tools this definition declares and its role drops. */
+  dropped_tools?: string[];
 };
 
 const NAV_ICONS: Partial<Record<PanelTab, ReactNode>> = {
@@ -121,6 +125,8 @@ export function AgentPanelsDialog() {
               name: e.name,
               display_name: e.display_name,
               origin: e.origin,
+              agent_role: e.agent_role,
+              dropped_tools: e.dropped_tools,
             })),
         );
       })
@@ -145,6 +151,14 @@ export function AgentPanelsDialog() {
   }, [setupTarget, tabs, activeTab, setActiveTab]);
 
   if (!open || !selectedAgentId) return null;
+
+  // ADR-135 D19: a chat agent's forbidden face wins over its own manifest
+  // silently, so a chat target configured with `shell` reads as merely broken.
+  // The list the runtime dropped is the only honest thing to show, and it is
+  // shown where the target is picked because that is where it was picked.
+  const targetEntry = subagents.find((s) => s.name === setupTarget);
+  const droppedTools =
+    targetEntry?.agent_role === "chat" ? targetEntry.dropped_tools ?? [] : [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -253,6 +267,16 @@ export function AgentPanelsDialog() {
           >
             <X className="h-[18px] w-[18px]" />
           </button>
+
+          {droppedTools.length > 0 && (
+            <div
+              role="note"
+              data-testid="chat-dropped-tools"
+              className="mx-7 mb-4 rounded-[14px] border border-[var(--color-warning)]/40 bg-[var(--color-warning)]/10 px-4 py-3 text-[length:var(--ui-text-chrome)] text-text-secondary"
+            >
+              {t("agentSetup.chatDroppedTools", { tools: droppedTools.join(", ") })}
+            </div>
+          )}
 
           {/* `debug` is its own surface, not a `RightPanel` page: the body
               moved out of that component with the pane it used to live in

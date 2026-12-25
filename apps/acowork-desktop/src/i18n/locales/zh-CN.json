@@ -1056,6 +1056,7 @@
     "resetToDefaults": "恢复默认",
     "setupTarget": "Bot",
     "setupTargetPrimary": "主 Bot",
+    "chatDroppedTools": "聊天 Bot 不能用写或执行类工具，这些声明会被忽略：{{tools}}",
     "resetAgentSetup": "重置 Bot 设置",
     "reset": "重置",
     "temperature": "温度",

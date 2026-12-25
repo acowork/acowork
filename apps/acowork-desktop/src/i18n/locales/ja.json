@@ -768,6 +768,7 @@
     "resetToDefaults": "デフォルトに戻す",
     "setupTarget": "Bot",
     "setupTargetPrimary": "メイン Bot",
+    "chatDroppedTools": "チャット Bot は書き込み・実行系ツールを使えないため、これらは無視されます: {{tools}}",
     "resetAgentSetup": "Bot設定をリセット",
     "reset": "リセット",
     "compressionRatioThreshold": "圧縮率しきい値",

@@ -766,6 +766,7 @@
     "resetToDefaults": "기본값으로 초기화",
     "setupTarget": "Bot",
     "setupTargetPrimary": "기본 Bot",
+    "chatDroppedTools": "채팅 Bot은 쓰기·실행 도구를 쓸 수 없으므로 다음은 무시됩니다: {{tools}}",
     "resetAgentSetup": "Bot 설정 초기화",
     "reset": "초기화",
     "compressionRatioThreshold": "압축 비율 임계값",

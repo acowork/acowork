@@ -122,6 +122,13 @@ pub struct SubagentEntry {
     pub agent_role: AgentRole,
     pub description: String,
     pub capabilities: Vec<SubagentCapabilitySummary>,
+    /// ADR-135 D19: builtin tools this definition DECLARES and its role drops.
+    ///
+    /// The drop itself is silent by design (the forbidden face wins over any
+    /// source), which is exactly why it needs a surface: a chat agent whose
+    /// manifest asks for `shell` looks configured and behaves as if it never
+    /// asked. Setup reads this list to say so.
+    pub dropped_tools: Vec<String>,
 }
 
 /// A directory that could not become a registry entry.
@@ -651,6 +658,12 @@ fn entry_from_manifest(
     package_dir: PathBuf,
     origin: SubagentOrigin,
 ) -> SubagentEntry {
+    let agent_role = AgentRole::of_subagent(name);
+    let dropped_tools: Vec<String> = manifest
+        .builtin_tool_names()
+        .into_iter()
+        .filter(|n| super::subagent_host::is_role_forbidden_tool(agent_role, n))
+        .collect();
     let mut capabilities: Vec<SubagentCapabilitySummary> = manifest
         .capabilities
         .iter()
@@ -673,9 +686,10 @@ fn entry_from_manifest(
         agent_id: manifest.agent_id,
         display_name: manifest.name,
         role: manifest.role,
-        agent_role: AgentRole::of_subagent(name),
+        agent_role,
         description: manifest.description,
         capabilities,
+        dropped_tools,
     }
 }
 
@@ -769,6 +783,7 @@ description = "Look things up"
                     }
                 })),
             }],
+            dropped_tools: vec![],
         };
         assert!(validate_subagent_params(
             &entry,
@@ -1038,6 +1053,32 @@ description = "Look things up"
             .find(|e| e.name == "researcher")
             .expect("researcher");
         assert_eq!(worker.agent_role, AgentRole::Worker);
+    }
+
+    #[test]
+    fn d19_a_declared_tool_the_role_drops_is_named_on_the_entry() {
+        // ADR-135 D19: the forbidden face wins over every source, silently. A
+        // chat definition that declares `shell` runs without it; the entry says
+        // so, which is the only thing Setup has to warn from.
+        let pkg = temp_pkg();
+        let chat = format!(
+            "{}\n[[tools]]\nname = \"shell\"\n\n[[tools]]\nname = \"file_write\"\n\n[[tools]]\nname = \"chat_history_read\"\n",
+            minimal_manifest("com.test.chat", "Chat")
+        );
+        write_child(&pkg, "chat", &chat);
+        write_child(&pkg, "researcher", &minimal_manifest("com.test.r", "R"));
+        let scan = scan_subagents(&pkg);
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        let chat = scan.entries.iter().find(|e| e.name == "chat").expect("chat");
+        assert_eq!(chat.dropped_tools, vec!["shell", "file_write"]);
+        // A definition that declares only what its role keeps has nothing to
+        // report — the list is what was LOST, not the tool list.
+        let worker = scan
+            .entries
+            .iter()
+            .find(|e| e.name == "researcher")
+            .expect("researcher");
+        assert!(worker.dropped_tools.is_empty());
     }
 
     #[test]

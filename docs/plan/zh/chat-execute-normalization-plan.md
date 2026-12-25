@@ -192,7 +192,7 @@ user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_to
 |---|---|---|
 | 轮次侧表缓存 | `core/acowork-user/src/rounds_cache.rs` | 543 —— **已删** |
 | 轮次投影读接口 | `core/acowork-gateway/src/adapter/http/chat_blocks.rs` | 1659 —— **已删** |
-| 等待行 / `round_state` 门铃 / claim 窗口 / pending 重读 | ADR-106 各修订落点（Desktop + Gateway + user 服务） | — （仍在） |
+| 等待行 / `round_state` 门铃 / claim 窗口 / pending 重读 | ADR-106 各修订落点（Desktop + Gateway + user 服务） | 等待行已无实现；门铃 + pending 重读**留着**（无替代信号，见下） |
 | D28 迁移脚本 | **临时目录，不入库**；见 §5 | — （#26，阻塞在网关机数据） |
 
 **已落地的两片（2026-12-25）**：
@@ -206,8 +206,23 @@ user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_to
    （连带 14 个只测这套缓存的用例）。**移动端同构跟改**：`apps/acowork-mobile/src/lib/api.ts` 的 `fetchChatBlocks` 走同一
    条代理路径（本机缺 `vite`，移动端测试跑不了，只做了 `npm run typecheck`）。
 
-**还没做**：等待行 / `round_state` 门铃 / claim 窗口 / pending 重读的退役（`chatBlockStore` 那套 `noteRoundState` 重读逻辑仍在，只是喂它的
-不再是侧表命中），以及 D28 迁移脚本。**#27 的「无回归」需要实机开一次 chat 面确认**（桌面单测与 clippy 都过了，没有真的看渲染）。
+**还没做**：D28 迁移脚本。**#27 的「无回归」需要实机开一次 chat 面确认**（桌面单测与 clippy 都过了，没有真的看渲染）。
+
+**结论：`round_state` 门铃 + pending 重读留着，不退役（2026-12-25 核）**。ADR-135 §9.5 把它们列进退役名单，但没有给出替代信号，
+而代码里它们仍然是唯一的那条：chat 面的 run 气泡（`ChatRunBubble`）的状态词与「最新答复」读的是轮次投影
+（`runState` / `latestAnswer` 都只看 `entries[ref].projection`），而一轮跑完**不写任何 chat 行**（D3 零写）——
+转录的行集不变 → `useChatBlocks` 的 `ensure` 不会被再叫 → 没有门铃的话气泡只能等 `PENDING_POLL_MS`（15s）兜底。
+execute 面那套实时信号（`subagentCapsuleStore` 的 `liveStatus`）喂的是父会话自己的工具调用流（`SubagentJobCard`
+的 `isPending` / `isError`），chat 面这半没有对应的流。所以「退役」不是删代码，是**先给 chat 面一条实时信号**
+（比如让气泡改读 capsule 的 liveStatus，或让 runtime 在答复回群那一行上带状态），那是设计决策，不在 P5 的删代码范围里。
+「等待行」在代码里已经找不到实现（只剩 docs 里的词），无需退役。
+
+**#16 后半（chat 角色的写工具告警）已落**：runtime 的 subagent 目录（`GET /agents/{id}/subagents`）加了
+`agent_role` 与 `dropped_tools`（被角色禁止面默默丢掉的内置工具，`subagents.rs` 的 `entry_from_manifest` 算、
+`catalog_snapshot` 透出）；桌面 `AgentPanelsDialog` 在 Setup 目标选中 `chat` 且 `dropped_tools` 非空时出一条告警
+（`agentSetup.chatDroppedTools`，5 个 locale）。断言：runtime
+`d19_a_declared_tool_the_role_drops_is_named_on_the_entry` + `catalog_snapshot_lists_entries_and_errors`，
+桌面 `AgentPanelsDialog.test.tsx` 「warns about the tools the chat role dropped」。
 
 **验收**：ADR-135 §9.8 **#21、#26、#27**。
 **回滚**：P4b/P4c 的 flag **不能**回滚这一阶段（侧表删了）—— 所以 P5 必须排在 P4c 验证通过之后，单独一次发布。
@@ -511,7 +526,7 @@ redlines 通过。
 | # | 验收点 | 状态 | 证据 / 缺什么 |
 |---|---|---|---|
 | 15 | 不声明 `subagents/chat/` → 平台默认顶替 | 通过 | runtime `d18_default_chat_agent_is_seeded_only_when_absent`（`subagents.rs`） |
-| 16 | `role=chat` 工具面无写/执行内置；配了写工具 Setup 有告警 | **部分** | 前半：runtime `d19_chat_forbidden_face_drops_the_write_and_exec_builtins` / `d19_role_face_selects_the_right_forbidden_list`。**后半没做**：桌面 `AgentSetupTab` 没有任何 chat-role 告警，五个 locale 里也没有对应键 |
+| 16 | `role=chat` 工具面无写/执行内置；配了写工具 Setup 有告警 | 通过 | 前半：runtime `d19_chat_forbidden_face_drops_the_write_and_exec_builtins` / `d19_role_face_selects_the_right_forbidden_list`。后半：runtime 目录带 `agent_role` + `dropped_tools`（`d19_a_declared_tool_the_role_drops_is_named_on_the_entry`、`catalog_snapshot_lists_entries_and_errors`），桌面 `AgentPanelsDialog` 在 chat 目标上出告警（`warns about the tools the chat role dropped, and only for the chat target`，5 个 locale 的 `agentSetup.chatDroppedTools`） |
 | 17 | 只读 MCP 提问不产生执行会话 | **部分** | 已钉住「答完不产生执行」那半：runtime `a_chat_turn_that_answers_alone_mints_no_execution`（chat 自己答完 → `chat_delegated == false`、gateway 一条 `chat-append` 都没收到，即不写 `execution_round`）。**MCP 那半仍缺夹具**：只有 `ensure_setup_workspace_seeds_tools_and_mirrors_parent_mcp`（子宿主 MCP 种子为空 → 连接面为零），真跑一轮「chat 用某个只读 MCP 工具答出」还需要一个 MCP server 夹具 |
 | 18 | `intent_send` chat→execute 回执 `{session_id, round_id}`；跨 bot 被拒 | 通过 | `d20_execute_target_is_refused_without_a_chat_link`（`intent_send.rs`）+ 委派半圈 e2e `r2_a_delegated_chat_turn_writes_a_receipt_and_a_result_row`（回执形状在这一例里断言） |
 | 19 | 群 N bot → N chat session；botA 看不到 `@botB` 的行但能读群日志 | 通过 | `d22_chat_turn_keeps_one_session_per_counterparty`（一会话一对话方）+ user `an_agent_reads_the_group_log_it_belongs_to_and_a_stranger_reads_nothing`（`/internal/chat-sessions/{sid}/messages?who=ag-1` 读得到点名 ag-2 的那行；`who=ag-3` 被拒）+ 既有的 `non_participant_cannot_read_or_write`。**订正**：D23 写 `source=self` 走「进程内 RoundReadService，不经 Gateway」，实现是经 Gateway 代理到 runtime 的 `/agents/{id}/subagents/chat/sessions/{sid}/messages`（`chat_history_read.rs` + `proxy.rs`），只读、按会话分页，语义一致 |
@@ -526,8 +541,8 @@ redlines 通过。
 | 28 | 任务派发链路零变化 | **部分** | `TurnOrigin::PmTask.policy().router_eligible == false`（`intent.rs` 有断言）+ 任务线整条没被改动。「任务执行 session 不出现任何 chat transcript 里」没有专门断言 |
 | 29 | 引用即入口两跳只读；普通群成员看不到入口 | **部分** | runtime `r2_a_group_row_cites_the_newest_row_of_the_chat_session` + user `a_group_rows_chat_citation_is_a_declared_key` + 桌面出处 chip → `ChildSessionView(citeSeq)`。「只对 bot 所有者可见」没做（等账号域给 owner 判定），文档已记 |
 
-**结论**：15/18/19/20/21/22/23/24/25 通过；16/17/27/28/29 部分；26 未做（阻塞在数据）。
-（2026-12-25 补：#22/#23 原先「部分/未覆盖」，补了两例断言后转通过；#19 补了 user 侧的群日志读作用域一例后转通过；#17 从「未覆盖」到「部分」——「答完不产生执行」那半有了断言，MCP 夹具仍缺。）
+**结论**：15/16/18/19/20/21/22/23/24/25 通过；17/27/28/29 部分；26 未做（阻塞在数据）。
+（2026-12-25 补：#22/#23 原先「部分/未覆盖」，补了两例断言后转通过；#19 补了 user 侧的群日志读作用域一例后转通过；#17 从「未覆盖」到「部分」——「答完不产生执行」那半有了断言，MCP 夹具仍缺；#16 后半补齐后转通过。）
 
 **顺带修掉的一处**：跑基线时 `test_http_server_token_stats_endpoint` 约 50% 失败（`500`）。根因不是
 超时 —— 是 `session_meta_store` / `session_sqlite_store` 的 check-then-open：两个线程同时错过注册表，

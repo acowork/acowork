@@ -767,6 +767,7 @@
     "resetToDefaults": "恢復預設",
     "setupTarget": "Bot",
     "setupTargetPrimary": "主 Bot",
+    "chatDroppedTools": "聊天 Bot 不能用寫或執行類工具，這些宣告會被忽略：{{tools}}",
     "resetAgentSetup": "重設 Bot 設定",
     "reset": "重設",
     "compressionRatioThreshold": "壓縮比閾值",

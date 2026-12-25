@@ -133,6 +133,46 @@ describe("AgentPanelsDialog", () => {
     expect(useLayoutStore.getState().activePanelTab).toBe("setup");
   });
 
+  // ADR-135 D19: the chat agent's forbidden face wins over its own manifest
+  // silently — a chat definition asking for `shell` runs without it and looks
+  // merely broken. The catalog carries what the role took away; the dialog is
+  // where the target was picked, so the warning lives there.
+  it("warns about the tools the chat role dropped, and only for the chat target", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          enabled: true,
+          subagents: [
+            {
+              name: "chat",
+              display_name: "Chat",
+              origin: "package",
+              agent_role: "chat",
+              dropped_tools: ["shell", "file_write"],
+            },
+            { name: "researcher", origin: "package", agent_role: "worker" },
+          ],
+          errors: [],
+        }),
+      }),
+    );
+    useLayoutStore.setState({ setupTarget: "chat" });
+    await act(async () => {
+      render(<AgentPanelsDialog />);
+    });
+    await act(async () => {});
+    expect(screen.getByTestId("chat-dropped-tools").textContent).toContain("shell, file_write");
+
+    // A target the role takes nothing from says nothing.
+    await act(async () => {
+      useLayoutStore.setState({ setupTarget: "researcher" });
+    });
+    expect(screen.queryByTestId("chat-dropped-tools")).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
   // The panel bodies are RightPanel's own and paint themselves
   // `bg-right-panel` — one step BELOW page-bg, which is the wrong reading
   // inside a dialog (Settings' pane is `modal-surface`, one step above). The

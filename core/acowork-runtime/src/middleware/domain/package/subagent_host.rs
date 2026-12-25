@@ -742,6 +742,11 @@ impl SubagentHostManager {
                     "capabilities": caps,
                     "origin": e.origin.as_str(),
                     "live": self.hosts.contains_key(&e.name),
+                    // ADR-135 D17/D19: the orchestration role and what its
+                    // forbidden face silently took away — Setup warns on the
+                    // chat agent's dropped write / exec tools.
+                    "agent_role": e.agent_role.as_str(),
+                    "dropped_tools": e.dropped_tools,
                 })
             })
             .collect();
@@ -1687,7 +1692,7 @@ impl SubagentHostManager {
 /// (D20 R4) — its `ChatExecuteLink` makes `target = "execute"` the only thing
 /// it can reach; every other role keeps the worker face, where the tool is
 /// absent.
-fn is_role_forbidden_tool(role: AgentRole, name: &str) -> bool {
+pub(crate) fn is_role_forbidden_tool(role: AgentRole, name: &str) -> bool {
     if role == AgentRole::Chat {
         return is_chat_forbidden_builtin_tool(name)
             || (is_child_forbidden_tool(name) && name != "intent_send");
@@ -3173,6 +3178,10 @@ type = "Shell"
         assert_eq!(snap["subagents"][0]["name"], "researcher");
         assert_eq!(snap["subagents"][0]["origin"], "package");
         assert_eq!(snap["subagents"][0]["live"], false);
+        // ADR-135 D17/D19: Setup reads the role off this list — a target's
+        // forbidden-face losses travel with it.
+        assert_eq!(snap["subagents"][0]["agent_role"], "worker");
+        assert_eq!(snap["subagents"][0]["dropped_tools"], serde_json::json!([]));
         assert!(
             snap["errors"].as_array().map(|a| !a.is_empty()).unwrap_or(false),
             "errors={}",
