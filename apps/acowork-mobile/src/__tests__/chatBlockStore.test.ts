@@ -79,7 +79,7 @@ describe('batching', () => {
     // Only an explicit reload re-reads what is held.
     reload('cs-1', [A])
     await vi.waitFor(() => expect(api.fetchChatBlocks).toHaveBeenCalledTimes(3))
-    expect(api.fetchChatBlocks.mock.calls[2]![1]).toEqual([A])
+    expect(api.fetchChatBlocks.mock.calls[2]![0]).toEqual([A])
   })
 
   it('an empty ref list or an empty chat issues nothing', () => {
