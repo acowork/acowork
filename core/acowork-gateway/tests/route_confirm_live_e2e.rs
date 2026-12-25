@@ -419,6 +419,8 @@ runtime_version = "0.1.0"
             // Let the CONNECT handshake settle before the publishes.
             tokio::time::sleep(Duration::from_millis(300)).await;
             let installed = acowork_core::mqtt_proto::DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(
                     acowork_core::mqtt_proto::data_envelope::Payload::InstalledAgentInfo(
@@ -448,6 +450,8 @@ runtime_version = "0.1.0"
                 .await
                 .expect("publish installed");
             let online = acowork_core::mqtt_proto::DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(
                     acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(

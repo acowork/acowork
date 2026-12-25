@@ -76,6 +76,8 @@ fn test_available_providers_roundtrip() {
     };
 
     let env = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(Payload::AvailableProviders(providers)),
     };
@@ -109,6 +111,8 @@ fn test_session_opened_event_roundtrip() {
         last_active_at: "2026-07-17T12:34:56Z".into(),
     };
     let env = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(Payload::SessionOpened(evt)),
     };
@@ -134,6 +138,8 @@ fn test_session_not_opened_event_roundtrip() {
         reason: "session_closed".into(),
     };
     let env = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(Payload::SessionNotOpened(evt)),
     };

@@ -433,6 +433,8 @@ mod tests {
         use acowork_core::mqtt_proto::{AvailableLsps, DataEnvelope, data_envelope};
         use prost::Message as _;
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AvailableLsps(AvailableLsps {
                 version: 1,

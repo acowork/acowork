@@ -80,15 +80,14 @@ fn compute(
         return LlmAvailability::Loading;
     }
     // `bootstrap=Ready` but `providers=None` is a retained re-delivery
-    // race, not a real misconfiguration. After a (remote) Gateway
-    // restart the Runtime's cache layer clears old-generation resource
-    // snapshots the moment a new `acowork/global/bootstrap` arrives
-    // (see `AvailableResourceCache::update_from_mqtt` → generation
-    // switch); `acowork/global/providers` is a separate retained topic
-    // and the broker does not guarantee cross-topic ordering, so we can
-    // observe `providers=None` for tens of milliseconds before its
-    // retained payload lands. Reporting Missing here would surface a
-    // false yellow "LLM 未配置" banner on the Desktop for that window.
+    // race, not a real misconfiguration: `acowork/global/providers` is a
+    // separate retained topic and the broker does not guarantee
+    // cross-topic ordering, so we can observe `providers=None` for tens
+    // of milliseconds after a Gateway switch before its retained payload
+    // lands. Reporting Missing here would surface a false yellow
+    // "LLM 未配置" banner on the Desktop for that window. (A restart of
+    // the *same* Gateway no longer clears anything — see
+    // `AvailableResourceCache::adopt_generation`.)
     // Per ADR-059 §5.3 (single-snapshot atomicity) the bootstrap phase
     // is the only authoritative cross-topic signal — so Loading is the
     // honest verdict until the providers snapshot itself arrives.
@@ -127,7 +126,7 @@ impl LlmAvailabilityRegistry {
     /// Build a registry seeded with the cache's current state.
     pub fn new(cache: SharedAvailableCache) -> Self {
         let initial = match cache.try_read() {
-            Ok(g) => compute(g.bootstrap.as_ref(), g.providers.as_ref()),
+            Ok(g) => compute(g.bootstrap.as_ref(), g.providers.as_ref().map(|c| &c.value)),
             Err(_) => LlmAvailability::Unspecified,
         };
         let (state, _) = watch::channel(initial);
@@ -157,7 +156,7 @@ impl LlmAvailabilityRegistry {
             loop {
                 ticker.tick().await;
                 let next = match self.cache.try_read() {
-                    Ok(g) => compute(g.bootstrap.as_ref(), g.providers.as_ref()),
+                    Ok(g) => compute(g.bootstrap.as_ref(), g.providers.as_ref().map(|c| &c.value)),
                     Err(_) => continue,
                 };
                 if next != *self.state.borrow() {
@@ -316,7 +315,10 @@ mod tests {
         // Add a usable provider → Configured.
         {
             let mut g = cache.write().await;
-            g.providers = Some(providers(vec![provider("p1", "sk-x", "https://api.test")]));
+            g.providers = Some(crate::adapter::mqtt::available_cache::Cached {
+                stamp: Default::default(),
+                value: providers(vec![provider("p1", "sk-x", "https://api.test")]),
+            });
         }
         assert!(wait_for_change(&mut rx, LlmAvailability::Configured, POLL_INTERVAL * 5).await);
     }

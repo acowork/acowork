@@ -490,6 +490,8 @@ mod tests {
         // desync the user observed.
         let reg = crate::mqtt::agent_registry::new_shared_registry();
         let envelope = acowork_core::mqtt_proto::DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(
@@ -607,6 +609,8 @@ mod tests {
         let state = test_state();
         let reg = crate::mqtt::agent_registry::new_shared_registry();
         let envelope = acowork_core::mqtt_proto::DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(

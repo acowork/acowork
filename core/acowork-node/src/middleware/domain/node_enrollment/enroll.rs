@@ -57,6 +57,8 @@ pub(crate) fn build_enroll_payload(identity: &NodeIdentity, config: &NodeConfig)
         device_pubkey: identity.device_pubkey_b64().unwrap_or_default(),
     };
     DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::NodeEnroll(enroll)),
     }
@@ -225,6 +227,8 @@ mod tests {
             message: "test reply".to_string(),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeEnrollResult(result)),
         };

@@ -59,6 +59,8 @@ fn current() -> Option<Arc<AsyncMutex<AsyncClient>>> {
 
 pub async fn publish(topic: String, event: NodeEvent) -> Result<(), crate::model::error::NodeError> {
     let envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::NodeEvent(event)),
     };
@@ -71,6 +73,8 @@ pub async fn publish_installed_info(
     info: InstalledAgentInfo,
 ) -> Result<(), crate::model::error::NodeError> {
     let envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::InstalledAgentInfo(info)),
     };

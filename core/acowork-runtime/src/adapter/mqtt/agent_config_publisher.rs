@@ -81,6 +81,8 @@ impl MqttAgentConfigPublisher {
     /// subsequent reader that re-fetches.
     pub async fn publish(&self, config_json: String) {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AgentConfig(AgentConfig {
                 agent_id: self.agent_id.clone(),
@@ -144,6 +146,8 @@ mod tests {
         use prost::Message as _;
         let config_json = r#"{"temperature":0.7,"max_iterations":42}"#.to_string();
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AgentConfig(AgentConfig {
                 agent_id: "com.test.agent".to_string(),

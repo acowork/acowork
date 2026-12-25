@@ -15,6 +15,8 @@ use prost::Message;
 
 fn envelope_with(payload: data_envelope::Payload) -> DataEnvelope {
     DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(payload),
     }

@@ -421,6 +421,8 @@ mod tests {
 
     fn envelope(payload: Payload) -> String {
         let msg = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(payload),
         };

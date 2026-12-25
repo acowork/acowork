@@ -2703,6 +2703,8 @@ pub async fn stop_agent(
     let status_topic = format!("acowork/agents/{instance_id}/status");
     let node_id_owned = node_id.clone();
     let offline_envelope = acowork_core::mqtt_proto::DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(
             acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(
@@ -3672,6 +3674,8 @@ mod tests {
             );
         }
         let envelope = acowork_core::mqtt_proto::DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::AgentStatus(

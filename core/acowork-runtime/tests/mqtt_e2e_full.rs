@@ -727,6 +727,8 @@ fn integration_catalog_retained_persists_to_agent_mcp_json() {
             ],
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(Payload::AvailableMcps(payload)),
         };
@@ -896,6 +898,8 @@ fn integration_providers_retained_persists_to_agent_provider_json() {
             ],
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(Payload::AvailableProviders(payload)),
         };
@@ -1057,6 +1061,8 @@ fn integration_mcp_template_instance_id_substituted_at_runtime() {
             }],
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(Payload::AvailableMcps(payload)),
         };
@@ -1217,6 +1223,8 @@ fn record_complete_metadata_json_round_trips() {
         let metadata_json = format!(r#"{{"tool_name":"file_write","tool_call_id":"c1","produced":{},"doc":{}}}"#, produced, doc);
 
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(Payload::SessionMessage(SessionMessage {
                 agent_id: "com.test.agent".into(),

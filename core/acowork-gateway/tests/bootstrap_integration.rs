@@ -125,6 +125,8 @@ async fn node_publisher(port: u16, client_id: &str) -> AsyncClient {
 
 fn ready_envelope(node_id: &str) -> Vec<u8> {
     let envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::NodeReady(
             acowork_core::mqtt_proto::NodeReady {
@@ -747,6 +749,8 @@ async fn early_install_returns_dependency_not_ready_then_succeeds() {
         QoS::AtLeastOnce,
         false,
         DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeEvent(event)),
         }
@@ -896,6 +900,8 @@ async fn concurrent_installs_unique_ids_and_aggregate_inventory() {
             QoS::AtLeastOnce,
             true,
             DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(data_envelope::Payload::InstalledAgentInfo(info)),
             }

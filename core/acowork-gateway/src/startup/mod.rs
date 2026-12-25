@@ -73,7 +73,13 @@ impl Gateway {
         // distinguish the current Gateway from a retained snapshot
         // emitted by a previous one. NOT persisted across restarts:
         // "重启后换发" is the entire point.
-        state.set_instance_id(uuid::Uuid::new_v4().to_string());
+        //
+        // The value comes from `process_epoch()` (the process-wide OnceLock)
+        // rather than a fresh `uuid::Uuid::new_v4()` here, because
+        // `stamp_envelope` stamps the same epoch on every outgoing
+        // `DataEnvelope` — bootstrap `instance_id` and envelope `epoch` are
+        // one fact with two readers.
+        state.set_instance_id(crate::model::gateway_identity::process_epoch().to_string());
 
         // ADR-055 §6.5: installed agents are no longer restored by an
         // on-disk packages scan (L2-9). The local node publishes its

@@ -207,6 +207,8 @@ fn envelope_from_snapshot(snapshot: &BootstrapSnapshot) -> DataEnvelope {
         issued_at_ms: snapshot.issued_at_ms,
     };
     DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::BootstrapState(proto)),
     }

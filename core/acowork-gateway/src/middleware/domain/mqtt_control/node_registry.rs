@@ -472,6 +472,8 @@ mod tests {
             ..Default::default()
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeInfo(info)),
         };
@@ -590,6 +592,8 @@ mod tests {
             ready,
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AvailableLsps(lsps)),
         };

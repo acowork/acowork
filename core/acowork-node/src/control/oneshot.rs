@@ -84,6 +84,8 @@ impl NodeControlPlane {
                 let live_host = refresh_live_advertise_host(&state, &config);
                 let info = build_node_info(&id, &config, &live_host, 0);
                 let envelope = DataEnvelope {
+                    gateway_id: String::new(),
+                    epoch: String::new(),
                     version: 1,
                     payload: Some(data_envelope::Payload::NodeInfo(info)),
                 };

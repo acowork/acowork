@@ -25,7 +25,7 @@ use prost::Message;
 use tauri::Emitter;
 
 use acowork_core::mqtt_proto::{
-    AgentLifecycleState, BootstrapState, DataEnvelope,
+    AgentLifecycleState, DataEnvelope,
     data_envelope, session_message,
 };
 use crate::mqtt_client::{DesktopMqttClient, MqttCredentials, MqttEndpoint, MqttMessage, MqttStatus};
@@ -279,27 +279,37 @@ pub async fn connect_mqtt(app: tauri::AppHandle, state: tauri::State<'_, AppStat
 
         // ── ADR-059: Gateway bootstrap snapshot ──
         //
-        // The Gateway publishes its aggregated `BootstrapState` (proto,
-        // NOT a DataEnvelope) as a retained QoS-1 message on
-        // `acowork/global/bootstrap`. Every push — including retained
-        // re-delivery after a (re)connect — replaces the cached snapshot
-        // in AppState so `get_bootstrap()` returns the freshest data
-        // without an HTTP roundtrip. Also re-emitted on the
+        // The Gateway publishes its aggregated `BootstrapState` as a
+        // `DataEnvelope<BootstrapState>` retained QoS-1 message on
+        // `acowork/global/bootstrap` (every global-resource topic carries
+        // the envelope — see `publish_envelope`). Every push — including
+        // retained re-delivery after a (re)connect — replaces the cached
+        // snapshot in AppState so `get_bootstrap()` returns the freshest
+        // data without an HTTP roundtrip. Also re-emitted on the
         // `bootstrap-state` Tauri channel for real-time UI updates.
         if msg.topic == "acowork/global/bootstrap" {
-            match BootstrapState::decode(&msg.payload[..]) {
-                Ok(state_proto) => {
-                    let view = BootstrapStateView::from_proto(&state_proto);
-                    tracing::debug!(
-                        "[MQTT] bootstrap snapshot received phase={} version={} instance_id={}",
-                        view.phase,
-                        view.version,
-                        view.instance_id
-                    );
-                    if let Ok(mut cache) = bootstrap_state.try_write() {
-                        *cache = Some(view.clone());
+            match DataEnvelope::decode(&msg.payload[..]) {
+                Ok(envelope) => {
+                    if let Some(data_envelope::Payload::BootstrapState(state_proto)) =
+                        envelope.payload
+                    {
+                        let view = BootstrapStateView::from_proto(&state_proto);
+                        tracing::debug!(
+                            "[MQTT] bootstrap snapshot received phase={} version={} instance_id={}",
+                            view.phase,
+                            view.version,
+                            view.instance_id
+                        );
+                        if let Ok(mut cache) = bootstrap_state.try_write() {
+                            *cache = Some(view.clone());
+                        }
+                        let _ = app_handle.emit("bootstrap-state", view);
+                    } else {
+                        tracing::warn!(
+                            "[MQTT] bootstrap envelope carries no BootstrapState payload ({} bytes)",
+                            msg.payload.len()
+                        );
                     }
-                    let _ = app_handle.emit("bootstrap-state", view);
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -309,7 +319,7 @@ pub async fn connect_mqtt(app: tauri::AppHandle, state: tauri::State<'_, AppStat
                     );
                 }
             }
-            return; // Not a DataEnvelope; do not fall through
+            return; // Handled here; do not fall through
         }
 
         // ── Inventory-change signal ──
@@ -1957,6 +1967,8 @@ mod tests {
         use acowork_core::mqtt_proto::AgentStatus;
 
         let env = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(Payload::AgentStatus(AgentStatus {
                 agent_id: "com.acowork.weather".to_string(),
@@ -1985,6 +1997,8 @@ mod tests {
         use acowork_core::mqtt_proto::AgentStatus;
 
         let env = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(Payload::AgentStatus(AgentStatus {
                 agent_id: "com.acowork.weather".to_string(),
@@ -2017,6 +2031,8 @@ mod tests {
         use acowork_core::mqtt_proto::AgentStatus;
 
         let env = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(Payload::AgentStatus(AgentStatus {
                 agent_id: "com.acowork.x".to_string(),
@@ -2060,6 +2076,8 @@ mod tests {
         use acowork_core::mqtt_proto::BootstrapState;
 
         let env = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(Payload::BootstrapState(BootstrapState::default())),
         };

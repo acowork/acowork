@@ -918,6 +918,8 @@ mod tests {
             let mut reg = state.node_registry.as_ref().unwrap().write().await;
             reg.update_status_from_mqtt("acowork/nodes/gpu-1/status", b"online");
             let envelope = acowork_core::mqtt_proto::DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::NodeInfo(
                     info("gpu-1"),
@@ -956,6 +958,8 @@ mod tests {
             plain.os_version = String::new();
             plain.device_model = String::new();
             let envelope = acowork_core::mqtt_proto::DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::NodeInfo(
                     plain,
@@ -982,6 +986,8 @@ mod tests {
             ready: true,
         };
         let envelope = acowork_core::mqtt_proto::DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::AvailableLsps(lsps)),
         };
@@ -1000,6 +1006,8 @@ mod tests {
             let mut reg = state.node_registry.as_ref().unwrap().write().await;
             reg.update_status_from_mqtt("acowork/nodes/gpu-1/status", b"online");
             let envelope = acowork_core::mqtt_proto::DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::NodeInfo(
                     info("gpu-1"),
@@ -1069,6 +1077,8 @@ mod tests {
             let mut reg = state.node_registry.as_ref().unwrap().write().await;
             reg.update_status_from_mqtt("acowork/nodes/gpu-1/status", b"online");
             let envelope = acowork_core::mqtt_proto::DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::NodeInfo(
                     info("gpu-1"),
@@ -1279,6 +1289,8 @@ mod tests {
             let mut reg = state.node_registry.as_ref().unwrap().write().await;
             reg.update_status_from_mqtt("acowork/nodes/gpu-1/status", b"online");
             let envelope = acowork_core::mqtt_proto::DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::NodeInfo(
                     info("gpu-1"),

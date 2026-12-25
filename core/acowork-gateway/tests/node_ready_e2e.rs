@@ -206,6 +206,8 @@ async fn fast_node_publisher(port: u16, client_id: &str) -> AsyncClient {
 
 fn ready_envelope(node_id: &str) -> Vec<u8> {
     let envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::NodeReady(
             acowork_core::mqtt_proto::NodeReady {

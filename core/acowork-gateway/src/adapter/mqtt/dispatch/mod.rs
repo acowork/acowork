@@ -1034,6 +1034,8 @@ mod tests {
             boot_epoch: 1,
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeReady(ready)),
         };
@@ -1045,6 +1047,8 @@ mod tests {
         state: acowork_core::mqtt_proto::AgentLifecycleState,
     ) -> Vec<u8> {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AgentStatus(
                 acowork_core::mqtt_proto::AgentStatus {
@@ -1363,6 +1367,8 @@ mod tests {
         // `state = 99` — a discriminant outside AgentLifecycleState
         // (simulates an encoder from a newer protocol version).
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AgentStatus(
                 acowork_core::mqtt_proto::AgentStatus {
@@ -1463,6 +1469,8 @@ mod tests {
             ..Default::default()
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeInfo(info)),
         };
@@ -1499,6 +1507,8 @@ mod tests {
             ready: true,
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AvailableLsps(lsps)),
         };
@@ -1540,6 +1550,8 @@ mod tests {
             device_pubkey: String::new(),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeEnroll(enroll)),
         };
@@ -1812,6 +1824,8 @@ mod tests {
             identity: None,
         };
         let envelope = acowork_core::mqtt_proto::DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::InstalledAgentInfo(info),
@@ -2063,6 +2077,8 @@ mod tests {
             identity: None,
         };
         let envelope = acowork_core::mqtt_proto::DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::InstalledAgentInfo(info),
@@ -2115,6 +2131,8 @@ mod tests {
             identity: None,
         };
         let envelope = acowork_core::mqtt_proto::DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::InstalledAgentInfo(info),
@@ -2174,6 +2192,8 @@ mod tests {
             identity: None,
         };
         let envelope = acowork_core::mqtt_proto::DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::InstalledAgentInfo(info),

@@ -199,6 +199,8 @@ fn decode_envelope(bytes: &[u8]) -> DataEnvelope {
 
 fn status_bytes(instance: &str, node: &str) -> Vec<u8> {
     DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::AgentStatus(AgentStatus {
             instance_id: instance.into(),
@@ -246,6 +248,8 @@ async fn wake_then_deliver_end_to_end() {
                 _ => continue,
             };
             let reply = DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(data_envelope::Payload::NodeEvent(NodeEvent {
                     node_id: NODE.into(),
@@ -412,6 +416,8 @@ async fn spawn_ok_without_status_flip_refuses_delivery() {
             };
             // Reply ok, but NO AgentStatus flip — the D2 race.
             let reply = DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(data_envelope::Payload::NodeEvent(NodeEvent {
                     node_id: NODE.into(),
@@ -704,6 +710,8 @@ fn intent_wire_fields_roundtrip() {
         )),
     };
     let env = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::ControlCommand(cmd)),
     };
