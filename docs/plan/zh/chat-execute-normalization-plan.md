@@ -402,3 +402,25 @@ session turn）→ 需要的时候 `intent_send` 派给 execute → 结果回流
 
 验证：`cargo test -p acowork-runtime --lib` = 2407 passed / 0 failed / 4 ignored（无测试依赖「默认关」）。
 **本机没有真实网关数据**，端到端由 crate 内 e2e 顶上（委派半圈、附件-only、引用即入口三例）。
+
+### C5 第一片：把「一轮带什么」搬出 `chat_router`（2026-12-25，`3c616012e`）
+
+新模块 `middleware/domain/agent/chat_turn.rs`（404 行，纯搬家、零行为变化）：
+`is_group_surface`（原 `chat_router::prompt`）、`chat_turn_text` / `chat_turn_prompt`、
+`turn_attachments` / `turn_refs`、`pinned_chat_refs(_from_params)` / `PinnedChatRef` /
+`render_pinned_rounds` / `REFS_TOTAL_MAX_BYTES`、`turn_has_content` / `is_attachment_only` /
+`attachments_line` / `join_capped`，以及它们用的 `human_size` / `sanitize_inline` /
+`truncate_body` / `truncate_utf8` / `ATTACHMENT_META_MAX_BYTES` / `TRUNCATION_SUFFIX` /
+`ATTACHMENT_ONLY_PLACEHOLDER`。`chat_router` 的三个文件改成 import；`inbound_dispatch.rs`
+的 5 处调用改指新路径。
+
+搬家前后 `cargo test -p acowork-runtime --lib` 都是 2407 passed / 0 failed；clippy 无新警告；
+redlines 通过。
+
+**仍待做（C5 剩下的）**：`ChatSessionManager` slot + `handle_intent` / `RouteAnswer` /
+`PendingTurn` / `router_enabled` 一整条 chat_router 队列（`gateway_loop.rs`、`service/inbound_dispatch.rs`、
+`adapter/http/server.rs`）、`chat_router::tool::Target`（新的 `session_manager::chat_dispatch` 还在用，
+得先给它换个家）、`ChatRouterConfig` 的配置面（`config_impl.rs` / `service/agent_config.rs` /
+桌面 `AgentSetupTab`）。约 145 处引用、17 个文件 —— 分片做，每片一次 `cargo test --lib`。
+另外：`chat_turn_prompt_appends_uploads_and_pinned_rounds...` 与 `pinned_chat_refs_reads_the_quadruples...`
+两例测试现在还在 `runner.rs` 的 `mod tests` 里（借它的 fixture 辅助），C5 删目录时一起搬。
