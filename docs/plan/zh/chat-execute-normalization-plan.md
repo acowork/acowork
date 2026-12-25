@@ -486,3 +486,36 @@ redlines 通过。
    验收 §9.8 里要覆盖。
 3. 卸载了开关之后，`[subagents] enabled` 仍是逐包 opt-in：没开 subagent 的包 `chat_host` 为 `None`，
    走 legacy 确定性路由（行为回到 ADR-106 的规则路由）。
+
+---
+
+### 验收台账（ADR-135 §9.8 #15–#29，2026-12-25 核对）
+
+逐条对着代码与测试名核过一遍。状态口径：**通过** = 有会红的测试断言；**部分** = 有断言但不是该条
+的全部；**未做** = 功能没落地或阻塞；**未覆盖** = 功能在、没有断言。
+
+| # | 验收点 | 状态 | 证据 / 缺什么 |
+|---|---|---|---|
+| 15 | 不声明 `subagents/chat/` → 平台默认顶替 | 通过 | runtime `d18_default_chat_agent_is_seeded_only_when_absent`（`subagents.rs`） |
+| 16 | `role=chat` 工具面无写/执行内置；配了写工具 Setup 有告警 | **部分** | 前半：runtime `d19_chat_forbidden_face_drops_the_write_and_exec_builtins` / `d19_role_face_selects_the_right_forbidden_list`。**后半没做**：桌面 `AgentSetupTab` 没有任何 chat-role 告警，五个 locale 里也没有对应键 |
+| 17 | 只读 MCP 提问不产生执行会话 | **未覆盖** | 只有 `ensure_setup_workspace_seeds_tools_and_mirrors_parent_mcp`（子宿主 MCP 种子为空 → 连接面为零）。真跑一轮「chat 用某个只读 MCP 工具答出、且不写 `execution_round`」缺一个 MCP 夹具 |
+| 18 | `intent_send` chat→execute 回执 `{session_id, round_id}`；跨 bot 被拒 | 通过 | `d20_execute_target_is_refused_without_a_chat_link`（`intent_send.rs`）+ 委派半圈 e2e `r2_a_delegated_chat_turn_writes_a_receipt_and_a_result_row`（回执形状在这一例里断言） |
+| 19 | 群 N bot → N chat session；botA 看不到 `@botB` 的行但能读群日志 | **部分** | `d22_chat_turn_keeps_one_session_per_counterparty`（一会话一对话方）。D23 的读作用域（`chat_history_read` 的 group 路径）没有测试 |
+| 20 | 同 `message_id` 重投只有一份入站行 | 通过 | user `intent_message_id_is_idempotent`（`chat_sessions.rs`） |
+| 21 | 群日志行 = 答复行 + 引用；中间过程不进群；回执行无 id；空答复程序化回执 | 通过 | `d22_receipt_row_answers_a_delegating_turn_and_names_no_id`（`subagents.rs`）+ 委派半圈 e2e（群里恰好两行）+ `r2_a_group_row_cites_the_newest_row_of_the_chat_session` |
+| 22 | 90% 前移窗口、落盘不减少、`chat_history_read(source=self)` 读回 | **部分** | `shift_window_tests`（2 例：切点落在轮边界、当前轮永不丢）+ `source_self_is_refused_on_a_host_without_a_chat_link`。**读回没端到端测**：没有一例「移窗之后从文件里把被移出的行读回来」。链路本身是通的（tool → Gateway `/api/agents/{id}/subagents/chat/sessions/{sid}/messages` → `read_messages_paginated` 读文件，参数 `offset/limit/from_tail` 两侧一致） |
+| 23 | 落盘内容在移窗前后的字节不变 | **未覆盖** | 结构上成立（`shift_window` 只改内存窗口，不持文件句柄），但没有任何断言挡住「顺手把它落盘」这一步 |
+| 24 | chat 面一次派发 = 一个气泡；续投更新同一气泡；execute 面点开同一个 `ChildSessionView` | 通过（渲染侧） | 桌面 `AgentChatView.test.tsx`（一个 run 一个气泡 / 两个 session 两个气泡 / 点气泡打开只读子转录）+ `ChatRunBubble` + `DelegationBubble.test.tsx`。**execute 面那一半只有单测**，没有跨面的端到端 |
+| 25 | 子 agent 气泡没有折叠 / 续投 / 交付物行 | 通过 | `DelegationBubble.test.tsx`（3 例）；D25 反向纪律写在组件文件头 |
+| 26 | 迁移脚本 `--dry-run` + 重跑幂等 | **未做（阻塞）** | 脚本要放临时目录，且数据在网关机 `192.168.3.67` 的 user 服务 chat-sessions 目录（见 §5） |
+| 27 | `GET /api/chat-blocks` 与 `rounds_cache.rs` 在 P5 后不存在，chat 面无回归 | **未做** | 就是 P5 本身：桌面 `chatBlockStore` / `fetchChatBlocks` / `ChatRunBubble` 的状态与答复、`activeRoundCard` 的卡片都还在读投影，删接口前得先决定它们改从哪读 |
+| 28 | 任务派发链路零变化 | **部分** | `TurnOrigin::PmTask.policy().router_eligible == false`（`intent.rs` 有断言）+ 任务线整条没被改动。「任务执行 session 不出现任何 chat transcript 里」没有专门断言 |
+| 29 | 引用即入口两跳只读；普通群成员看不到入口 | **部分** | runtime `r2_a_group_row_cites_the_newest_row_of_the_chat_session` + user `a_group_rows_chat_citation_is_a_declared_key` + 桌面出处 chip → `ChildSessionView(citeSeq)`。「只对 bot 所有者可见」没做（等账号域给 owner 判定），文档已记 |
+
+**结论**：15/18/20/21/24/25 通过；16/19/22/28/29 部分；17/23 未覆盖；26/27 未做（26 阻塞在数据、27 是 P5）。
+
+**顺带修掉的一处**：跑基线时 `test_http_server_token_stats_endpoint` 约 50% 失败（`500`）。根因不是
+超时 —— 是 `session_meta_store` / `session_sqlite_store` 的 check-then-open：两个线程同时错过注册表，
+各自 `open_dim_agnostic` 同一个 `private.sqlite` 并各跑一次 schema 迁移，输的那个报
+`database is locked` / `duplicate column name: version`。注册表锁现在跨住整个 open（两处都改），
+`concurrent_first_opens_share_one_store` 在旧代码下 3/3 失败、新代码下 3/3 通过（`6e47d783c`）。
