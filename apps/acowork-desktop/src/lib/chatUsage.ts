@@ -51,7 +51,7 @@ export interface ChatUsageRow {
   model_usage: Record<string, ChatUsageModelEntry> | null;
   /**
    * 路由器投影历史窗口（Block B）最近一轮占用的 tokens ——
-   * `chat_router.history_max_tokens` 预算的占用量。
+   * chat 历史窗口的占用量（该预算随 chat_router 一起退役，见 ADR-135 §9 C5）。
    *
    * `null` = 未测量（v10 之前写的行，或从未投影过历史窗口的轮次）：
    * 界面渲染破折号，绝不伪造 0（ADR-027「宁可 miss 也不估计」）。

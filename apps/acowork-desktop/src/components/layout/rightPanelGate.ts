@@ -113,7 +113,6 @@ const DIALOG_PANEL_TABS_DEBUG: readonly PanelTab[] = [...DIALOG_PANEL_TABS, "deb
 export const PRIMARY_ONLY_SETUP_TABS: readonly PanelTab[] = [
   "permissions",
   "schedules",
-  "chatRouter",
   "memory",
 ];
 

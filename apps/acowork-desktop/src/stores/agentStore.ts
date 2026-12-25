@@ -79,22 +79,6 @@ export interface AgentProfileSettings {
    *  Empty string from the dropdown also means "no opinion" and is
    *  cleared on save. */
   sessionLanguage?: string | null;
-  /** ADR-099: explicit router model id (`chat_router.model`).
-   *  Undefined / empty = the session's current chat model, with the global
-   *  fallback chain appended as last resort. */
-  chatRouterModel?: string;
-  /** ADR-099: explicit router provider id (`chat_router.provider`).
-   *  Undefined / empty = whichever provider serves `chatRouterModel`. */
-  chatRouterProvider?: string;
-  /** ADR-099: router call timeout in ms (`chat_router.timeout_ms`).
-   *  Undefined = built-in default (8000); clamped 1000–60000. */
-  chatRouterTimeoutMs?: number;
-  /** ADR-099: chat-history context budget for a router turn
-   *  (`chat_router.history_max_tokens`), in estimated tokens.
-   *  This is how much of the conversation the router may read back —
-   *  the window is sized by context cost, not by a message count.
-   *  Undefined = built-in default (8000); clamped 1000–64000. */
-  chatRouterHistoryMaxTokens?: number;
   /** ADR-110: model a NEW session starts on (`agent_config.json`
    *  `default_model`). Undefined = no opinion — a new session inherits
    *  the most recently active session's model. Always paired with
@@ -222,37 +206,6 @@ function normalizeProfile(s: Partial<AgentProfileSettings>): AgentProfileSetting
       s.compressionRatioThreshold >= 0.05 &&
       s.compressionRatioThreshold <= 0.95
         ? s.compressionRatioThreshold
-        : undefined,
-    // ADR-099 Chat Session Router knobs. `chatRouterModel` /
-    // `chatRouterProvider` keep non-empty strings only — "" is the UI
-    // "auto" marker and normalizes to undefined (same display, same
-    // server semantics). The router's kill switch
-    // (`chat_router.enabled`) is deliberately NOT part of the profile:
-    // the router is always on, so there is no user-facing setting to
-    // hold, and a stale local copy could only ever contradict the
-    // runtime.
-    chatRouterModel:
-      typeof s.chatRouterModel === "string" && s.chatRouterModel
-        ? s.chatRouterModel
-        : undefined,
-    chatRouterProvider:
-      typeof s.chatRouterProvider === "string" && s.chatRouterProvider
-        ? s.chatRouterProvider
-        : undefined,
-    chatRouterTimeoutMs:
-      typeof s.chatRouterTimeoutMs === "number" &&
-      s.chatRouterTimeoutMs >= 1000 &&
-      s.chatRouterTimeoutMs <= 60000
-        ? Math.floor(s.chatRouterTimeoutMs)
-        : undefined,
-    // Range mirrors `ChatRouterConfig::history_max_tokens` (1,000–64,000) so
-    // a value the runtime would clamp is never silently dropped by the local
-    // normalizer — the panel shows what the runtime will actually use.
-    chatRouterHistoryMaxTokens:
-      typeof s.chatRouterHistoryMaxTokens === "number" &&
-      s.chatRouterHistoryMaxTokens >= 1000 &&
-      s.chatRouterHistoryMaxTokens <= 64000
-        ? Math.floor(s.chatRouterHistoryMaxTokens)
         : undefined,
     // ADR-110 new-session defaults. Non-empty strings only — "" is the
     // dropdown's "no default" marker and must normalize to undefined so the

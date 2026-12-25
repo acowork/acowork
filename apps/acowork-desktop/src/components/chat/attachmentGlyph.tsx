@@ -53,10 +53,9 @@ export function attachmentGlyph(kind?: string): AttachmentGlyph {
 /**
  * `L12-L25` / `L12` — the line range of a selection reference.
  *
- * The one spelling across every surface and the router prompt: the Chat row's
- * chip, the execution session's chip, the composer tray and the
- * `[attached refs]` line (`chat_router::context::refs_line`) all render
- * `L{start}-L{end}`, so one selection never reads two ways.
+ * The one spelling across every surface: the Chat row's chip, the execution
+ * session's chip and the composer tray all render `L{start}-L{end}`, so one
+ * selection never reads two ways.
  */
 export function selectionRange(startLine?: number, endLine?: number): string | undefined {
   if (startLine === undefined) return undefined;

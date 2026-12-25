@@ -43,17 +43,6 @@ export interface ServerConfigEnvelope {
     default_model?: string | null;
     default_provider?: string | null;
     default_reasoning_effort?: string | null;
-    /** ADR-099 Chat Router block. The same skip-serializing rule
-     *  applies per sub-field — absent (or the whole block absent)
-     *  means "no opinion", not "cleared". */
-    chat_router?: {
-      enabled?: boolean | null;
-      model?: string | null;
-      provider?: string | null;
-      timeout_ms?: number | null;
-      /** Chat-history token budget for a router turn. */
-      history_max_tokens?: number | null;
-    } | null;
   } | null;
   model?: string | null;
   provider?: string | null;
@@ -151,34 +140,6 @@ export function buildProfilePatchFromServerConfig(
     cfg.default_reasoning_effort
   ) {
     patch.defaultReasoningEffort = cfg.default_reasoning_effort;
-  }
-  // ADR-099 Chat Session Router sub-fields. Race-safe like every other
-  // field: only overwrite when the server returned a concrete value. An
-  // explicit clear (`""` on the PUT wire → `None` on disk) drops the
-  // key from the GET response, and the local `""`/undefined optimistic
-  // value already renders the "auto" option — so no clobbering is
-  // needed to keep the two in agreement.
-  //
-  // `enabled` is deliberately NOT read back: the router is always on
-  // (ADR-099 D1) and the kill switch is not a product control, so the
-  // panel has no field to fill.
-  const router = cfg.chat_router;
-  if (router) {
-    if (typeof router.model === "string" && router.model) {
-      patch.chatRouterModel = router.model;
-    }
-    if (typeof router.provider === "string" && router.provider) {
-      patch.chatRouterProvider = router.provider;
-    }
-    if (typeof router.timeout_ms === "number") {
-      patch.chatRouterTimeoutMs = router.timeout_ms;
-    }
-    // A cleared budget comes back as an absent key, so absence simply means
-    // "keep the local value" — the number input already renders the default
-    // placeholder for `undefined`.
-    if (typeof router.history_max_tokens === "number") {
-      patch.chatRouterHistoryMaxTokens = router.history_max_tokens;
-    }
   }
   return patch;
 }

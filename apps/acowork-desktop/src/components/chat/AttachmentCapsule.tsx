@@ -86,7 +86,7 @@ export function AttachmentCapsule({
  * the same file weighs.
  *
  * Deliberately the desktop rendering and not the router's: the Chat Router and
- * mobile both write `12KB` for the same file (`chat_router::context::human_size`,
+ * mobile both write `12KB` for the same file (`runtime `chat_turn::human_size``,
  * `mobile/lib/chatAttachment.humanSize`), because that line has to stay short.
  * Two spellings of one size is a cosmetic split, not a bug — but it is why this
  * is a local helper rather than a shared one, and why `user-chat-api.ts`'s

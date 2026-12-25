@@ -21,31 +21,21 @@
  *     out of this menu (the agent-level donut remains the place where
  *     spend is discussed).
  *
- * **What the headline means.** The Chat Session Router reads at most
- * `chat_router.history_max_tokens` tokens of history per turn (default
- * 8,000). The headline therefore reads:
- *
- *   - the big number = `history_tokens / window` — how much of the
- *     router's history budget the most recent turn actually consumed.
- *     This is the Chat-side analogue of the exec surface's
- *     `used / window`.
- *   - the small `Used this turn X / Y` = the same two numbers in absolute
- *     tokens. "this turn" is stated because the popover carries a SECOND
- *     measure that is cumulative — see below.
- *   - the pencil edits `Y` — the SAME field the Agent Setup panel's
- *     "Chat Session Router" card edits
- *     (`chat_router.history_max_tokens`, see `lib/chatRouterConfig.ts`).
- *     One value, two surfaces, one wire field.
+ * **What the headline means.** It is `Used this turn X` — the projected
+ * history window the most recent turn actually cost (`history_tokens`), in
+ * absolute tokens. "this turn" is stated because the popover carries a SECOND
+ * measure that is cumulative — see below. There is no percentage and no
+ * pencil any more: the denominator was `chat_router.history_max_tokens`, and
+ * the router is gone (ADR-135 §9 / C5).
  *
  * **Two different measures live in this one card** (the reason each section
- * header names its own measure): the headline is a PER-TURN snapshot (the
- * latest router turn's projected history window, `history_tokens`), while the
- * `By model` / `By agent` rows are WHOLE-CHAT cumulative `total_input +
- * total_output`. A chat with one turn shows the same tokens in both; after
- * that the cumulative figure keeps growing past the per-turn one — a mismatch
- * by design, not a miscomputation. The model share percentage only renders
- * when more than one model appears: a lone `100%` carries no information and
- * reads like it belongs to the headline's percent.
+ * header names its own measure): the headline is a PER-TURN snapshot
+ * (`history_tokens`), while the `By model` / `By agent` rows are WHOLE-CHAT
+ * cumulative `total_input + total_output`. A chat with one turn shows the
+ * same tokens in both; after that the cumulative figure keeps growing past
+ * the per-turn one — a mismatch by design, not a miscomputation. The model
+ * share percentage only renders when more than one model appears: a lone
+ * `100%` carries no information.
  *
  * **One type scale, four steps** (borrowed wholesale from the exec surface so
  * the two popovers cannot drift): `text-sm` for the popover title and every
@@ -65,29 +55,18 @@
  *
  * **`history_tokens` is a snapshot, not a running total.** The column was
  * added after the ledger had already been in service (schema v10), so a
- * row written before it carries `NULL` until that chat's next router turn
- * — and `NULL` renders as `—`, never as a fabricated `0%`. Aggregate
- * counters (input/output/cache) do NOT have this gap, so a legacy row can
- * show a cache block and a dash side by side; that is the honest reading,
- * not a rendering bug.
+ * row written before it carries `NULL` — and `NULL` renders as `—`, never as
+ * a fabricated `0`. Aggregate counters (input/output/cache) do NOT have this
+ * gap, so a legacy row can show a cache block and a dash side by side; that
+ * is the honest reading, not a rendering bug.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pencil, X } from "lucide-react";
-import { CircularProgressIcon } from "./CircularProgressIcon";
+import { Gauge, X } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { fetchChatUsage, type ChatUsageSummary } from "../../lib/chatUsage";
 import { computeTokenSegments } from "../../lib/tokenStats";
 import { computeCacheHitStats, formatCacheHitRate } from "../../lib/cacheHitRate";
-import { formatDetailedPercent } from "../../lib/contextUsageBreakdown";
-import {
-  fetchRouterWindow,
-  ROUTER_WINDOW_CEILING,
-  ROUTER_WINDOW_DEFAULT,
-  ROUTER_WINDOW_FLOOR,
-  ROUTER_WINDOW_PRESETS,
-  saveRouterWindow,
-} from "../../lib/chatRouterConfig";
 import { cn } from "../../lib/utils";
 import { toolbarIconButton } from "../../lib/ui-styles";
 
@@ -106,17 +85,15 @@ export function ChatUsageIcon({
   agentIds,
   chatSessionId,
   resolveName,
-  /** The single agent whose router config this menu edits. Omitted on
-   *  multi-agent surfaces (a group's participants each own their own
-   *  router config, so "the" window would be ambiguous) — the menu then
-   *  shows the budget read-only. */
+  /** The single agent this menu's "details" link opens. Omitted on a
+   *  group surface (there is no selected bot to open a Status page for). */
   editableAgentId,
 }: {
   agentIds: string[];
   chatSessionId: string;
   /** Agent display names for the per-agent split (group rosters). */
   resolveName?: (id: string) => string;
-  /** Agent whose `chat_router.history_max_tokens` the pencil edits. */
+  /** Agent whose Status page the "details" link opens. */
   editableAgentId?: string;
 }) {
   const { t } = useTranslation();
@@ -127,15 +104,6 @@ export function ChatUsageIcon({
   // Stable fan-out key: re-pull when the chat switches or the roster's
   // agent set changes (sorted join — order alone must not re-trigger).
   const rosterKey = [...agentIds].sort().join(",");
-
-  // ── The router's history budget (the popover's denominator) ───────
-  // `null` = no override on disk → the runtime default applies. Read
-  // once per popover open: the value changes only through a PUT, and
-  // this component is the only chat-side writer.
-  const [windowTokens, setWindowTokens] = useState<number | null>(null);
-  const [editingWindow, setEditingWindow] = useState(false);
-  const [windowDraft, setWindowDraft] = useState<string>("");
-  const [windowError, setWindowError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     const ids = rosterKey ? rosterKey.split(",") : [];
@@ -163,9 +131,6 @@ export function ChatUsageIcon({
     // Re-pull on every open: the ledger grows while the chat lives, and
     // hover is the moment the user is about to read the numbers.
     load();
-    if (editableAgentId) {
-      void fetchRouterWindow(editableAgentId).then(setWindowTokens);
-    }
   };
   const handleMouseLeave = () => {
     closeTimerRef.current = setTimeout(() => setOpen(false), 150);
@@ -179,25 +144,17 @@ export function ChatUsageIcon({
   const segments = summary ? computeTokenSegments(summary.modelItems) : [];
   const multiAgent = (summary?.perAgent.length ?? 0) > 1;
 
-  // The effective budget: the on-disk override, else the runtime default.
-  const effectiveWindow = windowTokens ?? ROUTER_WINDOW_DEFAULT;
-  // The honest "used" figure: how many tokens the router's projected
-  // history window actually cost on the most recent turn.
+  // The honest "used" figure: how many tokens the projected history window
+  // actually cost on the most recent turn.
   //
   // This is NOT `last_input` — the provider-reported prompt count also
-  // carries the system prompt and the tool schemas, so it routinely
-  // exceeds the history budget and would render as >100%. The ledger's
-  // `history_tokens` is the only number comparable with the budget.
+  // carries the system prompt and the tool schemas, so it is a different
+  // measure. The ledger's `history_tokens` is the history window alone.
   //
   // `null` = never measured (a row written before the column existed, or a
-  // turn that projected no history). The headline then shows a dash
-  // rather than a fabricated 0% — "宁可 miss 也不估计" (ADR-027).
+  // turn that projected no history). The headline then shows a dash rather
+  // than a fabricated 0 — "宁可 miss 也不估计" (ADR-027).
   const usedTokens = summary?.historyTokens ?? null;
-  const usagePercent =
-    usedTokens != null && effectiveWindow > 0
-      ? Math.min(100, (usedTokens / effectiveWindow) * 100)
-      : null;
-
   // ADR-066 §6 cache-hit ratio, cumulative window. The Chat ledger
   // records the same cache buckets the execution session does, so the
   // SAME helper computes the ratio — the denominator choice (Anthropic
@@ -218,66 +175,6 @@ export function ChatUsageIcon({
   // rather than showing a meaningless "—%".
   const hasCache = summary != null && (summary.totalCacheRead > 0 || summary.totalCacheWrite > 0);
 
-  const openWindowEditor = () => {
-    // Existing override → prefill in K units; no override → leave empty
-    // with the placeholder showing the effective default (same rule as
-    // the exec surface's editor: the editor never introduces a second
-    // data source).
-    setWindowDraft(windowTokens != null ? String(windowTokens / 1000) : "");
-    setWindowError(null);
-    setEditingWindow(true);
-  };
-
-  const saveWindow = async () => {
-    if (!editableAgentId) return;
-    const trimmed = windowDraft.trim();
-    // Empty input = don't send the field = don't write an override (the
-    // inherited default must never be pinned as an override).
-    if (trimmed === "") {
-      const ok = await saveRouterWindow(editableAgentId, null);
-      if (!ok) {
-        setWindowError(
-          t("agentSetup.saveFailed", {
-            field: "chat_router_history_max_tokens",
-            status: "network",
-          }),
-        );
-        return;
-      }
-      setWindowError(null);
-      setWindowTokens(null);
-      setEditingWindow(false);
-      return;
-    }
-    const abs = Math.round(parseFloat(trimmed) * 1000);
-    if (
-      !Number.isFinite(abs) ||
-      abs < ROUTER_WINDOW_FLOOR ||
-      abs > ROUTER_WINDOW_CEILING
-    ) {
-      setWindowError(
-        t("contextUsage.windowRangeError", {
-          floor: ROUTER_WINDOW_FLOOR / 1000,
-          ceiling: ROUTER_WINDOW_CEILING / 1000,
-        }),
-      );
-      return;
-    }
-    const ok = await saveRouterWindow(editableAgentId, abs);
-    if (!ok) {
-      setWindowError(
-        t("agentSetup.saveFailed", {
-          field: "chat_router_history_max_tokens",
-          status: "network",
-        }),
-      );
-      return;
-    }
-    setWindowError(null);
-    setWindowTokens(abs);
-    setEditingWindow(false);
-  };
-
   return (
     <div
       className="relative"
@@ -289,12 +186,10 @@ export function ChatUsageIcon({
         className={cn(toolbarIconButton, loading && "opacity-50")}
         aria-label={t("chatUsage.ariaLabel")}
       >
-        {/* The SAME glyph the execution composer uses — one control
-            family across both surfaces. A `null` percentage draws an
-            empty ring rather than hiding the button: the affordance
-            (open the menu) must still be there before the first turn
-            has been measured. */}
-        <CircularProgressIcon usagePercent={usagePercent ?? 0} />
+        {/* A plain gauge, not the exec surface's usage ring: the ring draws a
+            percentage, and the Chat card has no denominator since the router
+            (and its history budget) went away (ADR-135 §9 / C5). */}
+        <Gauge size={16} strokeWidth={2} />
       </button>
 
       {open && (
@@ -313,9 +208,7 @@ export function ChatUsageIcon({
               {/* Only on a single-bot surface: the dialog is about ONE bot
                   (its Status page reads that bot's chat ledger), and a group
                   chat has no selected bot at all — there the button would
-                  close this menu and open nothing. Same gate as the window
-                  pencil above, which is the "this chat names one agent"
-                  signal. */}
+                  close this menu and open nothing. */}
               {editableAgentId && (
                 <button
                   type="button"
@@ -344,12 +237,9 @@ export function ChatUsageIcon({
             </div>
           </div>
 
-          {/* ── Headline block (exec surface's layout, verbatim) ────── */}
+          {/* ── Headline block ─────────────────────────────────────── */}
           <div className="px-3 pt-2">
             <div className="flex items-center gap-2 whitespace-nowrap">
-              <span className="text-[clamp(1.125rem,4.5vw,1.375rem)] font-medium leading-none tracking-[-0.01em] text-text-secondary tabular-nums ">
-                {usagePercent != null ? `${formatDetailedPercent(usagePercent)}%` : "—"}
-              </span>
               <span
                 className="text-xs text-text-tertiary"
                 title={
@@ -359,107 +249,16 @@ export function ChatUsageIcon({
                 }
               >
                 {/* "this turn" is load-bearing: the headline's `used` is the
-                    LATEST router turn's history-window occupancy, while the
-                    by-model rows below are whole-chat cumulative. Two
-                    different measures in one card, so each one says which
-                    it is. */}
+                    LATEST turn's history-window occupancy, while the by-model
+                    rows below are whole-chat cumulative. Two different
+                    measures in one card, so each one says which it is. */}
                 {t("chatUsage.usedThisTurn")} {" "}
                 <span className="font-mono text-text-secondary ">
                   {formatTokens(usedTokens ?? undefined)}
                 </span>
-                <span className="text-text-tertiary "> / </span>
-                <span className="font-mono text-text-secondary ">
-                  {formatTokens(effectiveWindow)}
-                </span>
               </span>
-              {/* The same field the Agent Setup panel's Chat Session
-                  Router card edits — one value, two surfaces. */}
-              {editableAgentId && (
-                <button
-                  type="button"
-                  onClick={openWindowEditor}
-                  aria-label={t("contextUsage.editWindow")}
-                  title={t("contextUsage.editWindow")}
-                  className="ml-1 rounded p-0.5 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary  dark:hover:bg-[var(--color-accent)]/15"
-                >
-                  <Pencil size={11} strokeWidth={2.25} />
-                </button>
-              )}
             </div>
-
-            {/* History-budget editor (inline, same popover). */}
-            {editingWindow && (
-              <div className="mt-2.5 rounded-md border border-border-outer p-2">
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min={ROUTER_WINDOW_FLOOR / 1000}
-                    max={ROUTER_WINDOW_CEILING / 1000}
-                    step="any"
-                    value={windowDraft}
-                    onChange={(e) => {
-                      setWindowDraft(e.target.value);
-                      setWindowError(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void saveWindow();
-                      if (e.key === "Escape") setEditingWindow(false);
-                    }}
-                    placeholder={String(ROUTER_WINDOW_DEFAULT / 1000)}
-                    aria-label={t("contextUsage.editWindow")}
-                    className="w-full min-w-0 rounded border border-input-border bg-input-bg px-1.5 py-1 text-xs tabular-nums text-text-secondary outline-none focus:border-indigo-400 "
-                  />
-                  <span className="shrink-0 text-10 text-text-tertiary">
-                    {t("contextUsage.windowUnitK")}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex flex-wrap gap-1">
-                  {ROUTER_WINDOW_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => {
-                        setWindowDraft(String(preset / 1000));
-                        setWindowError(null);
-                      }}
-                      className={cn(
-                        "rounded border border-border-outer px-1.5 py-0.5 text-10 text-text-secondary transition-colors",
-                        // Hover was a hardcoded indigo BORDER (not even the
-                        // accent token) — now the shared accent wash, same as
-                        // every other button.
-                        "hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
-                        "dark:border-zinc-700",
-                      )}
-                    >
-                      {preset / 1000}K
-                    </button>
-                  ))}
-                </div>
-                {windowError != null && (
-                  <p className="mt-1.5 text-10 leading-snug text-danger-text">
-                    {windowError}
-                  </p>
-                )}
-                <div className="mt-2 flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void saveWindow()}
-                    className="rounded bg-accent-strong px-2 py-1 text-11 font-medium text-white transition-[filter] hover:brightness-90"
-                  >
-                    {t("contextUsage.save")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingWindow(false)}
-                    className="rounded px-2 py-1 text-11 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10  dark:hover:bg-[var(--color-accent)]/15"
-                  >
-                    {t("contextUsage.cancel")}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            </div>
+          </div>
 
           {/* ── Cache hit rate block (exec surface's layout) ───────── */}
           {hasCache && (

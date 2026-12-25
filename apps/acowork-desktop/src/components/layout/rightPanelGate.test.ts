@@ -157,7 +157,7 @@ describe("workspacePanelVisible", () => {
 });
 
 describe("panelsDialogTabsForTarget (ADR-135 D15)", () => {
-    it("primary target keeps memory / permissions / schedules / chatRouter", () => {
+    it("primary target keeps memory / permissions / schedules", () => {
         const tabs = panelsDialogTabsForTarget(false, null);
         for (const id of PRIMARY_ONLY_SETUP_TABS) {
             expect(tabs).toContain(id);

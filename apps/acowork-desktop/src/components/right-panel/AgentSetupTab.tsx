@@ -17,7 +17,6 @@ import { reasoningLevelsFor } from "../../lib/reasoningEfforts";
 import { StyledInput } from "../common/StyledInput";
 import { Dropdown } from "../common/Dropdown";
 import { fetchProviders } from "../../lib/gateway-api";
-import type { VaultKeyEntry } from "../../lib/types";
 import {
   fetchAvatarAssets,
   fetchAvatarConfig,
@@ -52,7 +51,6 @@ const CONFIG_SECTIONS: readonly AgentSetupSection[] = [
   "setup",
   "sessionParams",
   "modelParams",
-  "chatRouter",
 ];
 
 /** Right-rail row control — fills the SettingsRow controlGrow column. */
@@ -113,18 +111,9 @@ type WiredField =
   // Agent Setup panel. Skill mode (Progressive vs Manual) is now
   // driven entirely by the `load_skill` tool switch in the Tools
   // panel — see ADR-094 §4 (single source of truth, no drift).
-  // ADR-099: Chat Session Router knobs. `chatRouterModel` /
-  // `chatRouterProvider` are written together from the model dropdown;
-  // empty string clears (fall back to the session's current model).
-  // The router's kill switch (`chat_router_enabled`) is NOT wired here:
-  // the router is always on, so there is no field to write.
-  | "chatRouterModel"
-  | "chatRouterProvider"
-  | "chatRouterTimeoutMs"
-  | "chatRouterHistoryMaxTokens"
   // ADR-110: per-agent NEW-session defaults (Model Parameters card).
   // `defaultModel` / `defaultProvider` are written together from the model
-  // dropdown, exactly like the router pair above; empty string clears.
+  // dropdown; empty string clears.
   | "defaultModel"
   | "defaultProvider"
   | "defaultReasoningEffort";
@@ -139,10 +128,6 @@ const WIRE_FIELD: Record<WiredField, string> = {
   approvalTimeoutSecs: "approval_timeout_secs",
   compressionRatioThreshold: "compression_ratio_threshold",
   sessionLanguage: "session_language",
-  chatRouterModel: "chat_router_model",
-  chatRouterProvider: "chat_router_provider",
-  chatRouterTimeoutMs: "chat_router_timeout_ms",
-  chatRouterHistoryMaxTokens: "chat_router_history_max_tokens",
   defaultModel: "default_model",
   defaultProvider: "default_provider",
   defaultReasoningEffort: "default_reasoning_effort",
@@ -165,10 +150,6 @@ const DEBOUNCE_BY_FIELD: Record<WiredField, number> = {
   maxSessions: FIELD_DEBOUNCE_MS,
   compressionRatioThreshold: FIELD_DEBOUNCE_MS,
   sessionLanguage: FIELD_DEBOUNCE_MS,
-  chatRouterModel: FIELD_DEBOUNCE_MS,
-  chatRouterProvider: FIELD_DEBOUNCE_MS,
-  chatRouterTimeoutMs: FIELD_DEBOUNCE_MS,
-  chatRouterHistoryMaxTokens: FIELD_DEBOUNCE_MS,
   defaultModel: FIELD_DEBOUNCE_MS,
   defaultProvider: FIELD_DEBOUNCE_MS,
   defaultReasoningEffort: FIELD_DEBOUNCE_MS,
@@ -327,21 +308,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
     };
   }, [avatarPopupOpen, computeAvatarPopupPos]);
 
-  // Draft text of the router's history-budget input while it is focused.
-  // Committing per keystroke would clamp "8" into "1000" and turn the next
-  // digit into "10000"; the field therefore keeps the raw text and commits
-  // the clamped value on blur (same pattern as the agent-name input).
-  const [routerHistoryDraft, setRouterHistoryDraft] = useState<string | null>(
-    null,
-  );
-
-  // ADR-099: (provider, model) options for the router-model dropdown.
-  // Same source as the Harness fallback-model card and the distiller
-  // model picker: vault keys define the selectable pairs, `/api/models`
-  // supplies human-readable provider names.
-  const [routerModelOptions, setRouterModelOptions] = useState<
-    { key: string; providerId: string; modelId: string }[]
-  >([]);
+  // `/api/models` provider id → display name, for the model dropdowns.
   const [routerProviderNames, setRouterProviderNames] = useState<
     Map<string, string>
   >(new Map());
@@ -357,31 +324,6 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         setRouterProviderNames(nameMap);
       } catch {
         // Gateway unreachable — fall back to raw provider ids in labels.
-      }
-      try {
-        const keys = await invoke<VaultKeyEntry[]>("list_keys");
-        if (cancelled) return;
-        const opts: { key: string; providerId: string; modelId: string }[] =
-          [];
-        const seen = new Set<string>();
-        for (const k of keys) {
-          const modelIds =
-            k.models && k.models.length > 0
-              ? k.models
-              : k.default_model
-                ? [k.default_model]
-                : [];
-          for (const modelId of modelIds) {
-            const key = `${k.provider}::${modelId}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            opts.push({ key, providerId: k.provider, modelId });
-          }
-        }
-        setRouterModelOptions(opts);
-      } catch {
-        // Tauri bridge unavailable (web preview) — dropdown stays empty;
-        // any persisted router model still shows via the stale fallback.
       }
     })();
     return () => {
@@ -439,12 +381,6 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
       .finally(() => { if (!cancelled) setConfigLoading(false); });
     return () => { cancelled = true; };
   }, [selectedAgentId, setupTarget]);
-
-  // The router-budget draft belongs to one agent: switching agents must not
-  // carry a half-typed number into the next agent's field.
-  useEffect(() => {
-    setRouterHistoryDraft(null);
-  }, [selectedAgentId]);
 
   // Listen for global resource refresh events
   useEffect(() => {
@@ -914,62 +850,6 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
   // config omitted `compression_ratio_threshold` showed thumb-at-90%
   // with a "—" badge until the user dragged — see ADR-061 §16).
   const ratioPct = Math.round((profile.compressionRatioThreshold ?? 0.9) * 100);
-
-  // ADR-099: Chat Router model dropdown option list. `""` is the "auto"
-  // entry (fall back to the session's current model). A persisted
-  // model that is not (yet) in the vault-derived list is added as a
-  // synthetic option so the current selection never renders blank.
-  const routerModelDropdownOptions = useMemo(() => {
-    const opts: { value: string; label: string }[] = [
-      { value: "", label: t("agentSetup.chatRouterModelAuto") },
-    ];
-    const seen = new Set<string>();
-    for (const o of routerModelOptions) {
-      const providerName = routerProviderNames.get(o.providerId) ?? o.providerId;
-      opts.push({
-        value: o.key,
-        label: `${providerName} · ${o.modelId}`,
-      });
-      seen.add(o.key);
-    }
-    // Show a configured-but-unlisted model (stale vault entry, or the
-    // list is still loading) so the select reflects the real value.
-    const cur = profile.chatRouterModel;
-    if (cur) {
-      const curKey = `${profile.chatRouterProvider ?? ""}::${cur}`;
-      if (!seen.has(curKey)) {
-        opts.unshift({ value: curKey, label: cur });
-      }
-    }
-    return opts;
-  }, [routerModelOptions, routerProviderNames, profile.chatRouterModel, profile.chatRouterProvider, t]);
-
-  // ADR-099: selected model value — prefer an exact provider+model match,
-  // else fall back to a model-id-only match (provider-agnostic entries).
-  const routerModelValue = useMemo(() => {
-    const m = profile.chatRouterModel;
-    if (!m) return "";
-    const p = profile.chatRouterProvider;
-    const exact = routerModelOptions.find(
-      (o) => o.modelId === m && (!p || o.providerId === p),
-    );
-    if (exact) return exact.key;
-    return p ? `${p}::${m}` : m;
-  }, [routerModelOptions, profile.chatRouterModel, profile.chatRouterProvider]);
-
-  const handleRouterModelChange = (value: string) => {
-    if (value === "") {
-      // Auto: clear both model and provider → session's current model.
-      saveField("chatRouterModel", "");
-      saveField("chatRouterProvider", "");
-      return;
-    }
-    const opt = routerModelOptions.find((o) => o.key === value);
-    if (opt) {
-      saveField("chatRouterModel", opt.modelId);
-      saveField("chatRouterProvider", opt.providerId);
-    }
-  };
 
   // ── ADR-110: per-agent NEW-session defaults ────────────────────────
   //
@@ -1607,87 +1487,6 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
                 {profile.temperature !== undefined ? profile.temperature.toFixed(2) : "—"}
               </span>
             </div>
-          }
-        />
-      </SettingsSection>
-      </div>
-
-      <div style={{ display: section === "chatRouter" ? undefined : "none" }}>
-      <SettingsSection
-        title={t("agentSetup.sectionChatRouter")}
-      >
-        <SettingsRow
-          controlGrow
-          title={t("agentSetup.chatRouterModel")}
-          description={t("agentSetup.chatRouterModelDesc")}
-          control={
-            <Dropdown
-              value={routerModelValue}
-              onChange={handleRouterModelChange}
-              className={ROW_DROPDOWN}
-              options={routerModelDropdownOptions}
-            />
-          }
-        />
-        <SettingsRow
-          controlGrow
-          title={t("agentSetup.chatRouterTimeoutMs")}
-          description={t("agentSetup.chatRouterTimeoutMsDesc")}
-          control={
-            <StyledInput
-              type="number"
-              min={1000}
-              max={300000}
-              step={500}
-              value={profile.chatRouterTimeoutMs && profile.chatRouterTimeoutMs > 0 ? profile.chatRouterTimeoutMs : ""}
-              onChange={(e) => {
-                const v = e.target.value;
-                saveField(
-                  "chatRouterTimeoutMs",
-                  v === "" ? undefined : Math.min(300000, Math.max(1000, parseInt(v, 10) || 0)),
-                );
-              }}
-              placeholder="60000 (default)"
-              className={ROW_CONTROL}
-            />
-          }
-        />
-        <SettingsRow
-          controlGrow
-          title={t("agentSetup.chatRouterHistoryMaxTokens")}
-          description={t("agentSetup.chatRouterHistoryMaxTokensDesc")}
-          control={
-            <StyledInput
-              type="number"
-              min={1000}
-              max={64000}
-              step={1000}
-              value={routerHistoryDraft ?? (profile.chatRouterHistoryMaxTokens ?? "")}
-              onFocus={() =>
-                setRouterHistoryDraft(
-                  String(profile.chatRouterHistoryMaxTokens ?? ""),
-                )
-              }
-              onChange={(e) => setRouterHistoryDraft(e.target.value)}
-              onBlur={() => {
-                const raw = routerHistoryDraft;
-                setRouterHistoryDraft(null);
-                if (raw === null) return;
-                const trimmed = raw.trim();
-                const next =
-                  trimmed === ""
-                    ? undefined
-                    : Math.min(
-                        64000,
-                        Math.max(1000, parseInt(trimmed, 10) || 1000),
-                      );
-                if (next !== profile.chatRouterHistoryMaxTokens) {
-                  saveField("chatRouterHistoryMaxTokens", next);
-                }
-              }}
-              placeholder="8000"
-              className={ROW_CONTROL}
-            />
           }
         />
       </SettingsSection>

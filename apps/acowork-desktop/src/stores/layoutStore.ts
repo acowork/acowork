@@ -37,7 +37,6 @@ export const SETUP_SECTION_TABS = [
     "schedules",
     "sessionParams",
     "modelParams",
-    "chatRouter",
     "promptsSkills",
     "builtinTools",
     // Recommendations and the server switch list are two cards of ONE page —
