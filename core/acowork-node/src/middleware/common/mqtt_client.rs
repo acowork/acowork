@@ -246,6 +246,16 @@ impl NodeMqttClient {
     pub fn shared_handle(&self) -> Arc<Mutex<AsyncClient>> {
         self.inner.shared_handle()
     }
+
+    /// Whether the session is up RIGHT NOW.
+    ///
+    /// Distinct from `NodeState::connected`, which is a boot-scoped
+    /// snapshot (set on the first ConnAck, cleared only at shutdown):
+    /// that one answers "has this node ever talked to the Gateway",
+    /// this one answers "would a publish leave the machine".
+    pub fn is_connected(&self) -> bool {
+        self.inner.current_state().is_connected()
+    }
 }
 
 #[cfg(test)]

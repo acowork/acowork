@@ -69,7 +69,13 @@ impl NodeControlPlane {
                         let st = std::sync::Arc::clone(&self.state);
                         (st.snapshot().connected, st.boot_epoch())
                     };
-                    if connected {
+                    // `snapshot().connected` is boot-scoped (cleared only at
+                    // shutdown), so it cannot tell an outage from a session:
+                    // ask the session. Two publishes every 5 s with nobody
+                    // draining them fill rumqttc's 50-slot request channel in
+                    // ~2 minutes, and the publishers then park on it — the
+                    // daemon loop with them.
+                    if connected && self.client.is_connected() {
                         reassert_presence(&self.client, &self.identity.node_id, boot_epoch)
                             .await;
                     }
@@ -105,10 +111,15 @@ impl NodeControlPlane {
                         payload: Some(data_envelope::Payload::NodeInfo(info)),
                     };
                     let topic = node_info_topic(&self.identity.node_id);
-                    if let Err(e) = self
-                        .client
-                        .publish_envelope(&topic, &envelope, QoS::AtLeastOnce, true)
-                        .await
+                    // Same rule as the presence re-assert: the ConnAck
+                    // bootstrap republishes the retained `info`, so a
+                    // heartbeat published into a down session is only a
+                    // slot in a queue nobody drains.
+                    if self.client.is_connected()
+                        && let Err(e) = self
+                            .client
+                            .publish_envelope(&topic, &envelope, QoS::AtLeastOnce, true)
+                            .await
                     {
                         tracing::warn!(error = %e, "Info heartbeat publish failed");
                     }

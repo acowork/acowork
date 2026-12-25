@@ -502,10 +502,11 @@ impl DesktopMqttClient {
     /// parity with the pre-Step-4 `subscribe` helper.
     #[allow(dead_code)]
     pub async fn subscribe(&self, filter: &str, qos: MqttQoS) -> Result<(), String> {
-        self.inner
-            .shared_handle()
-            .lock()
-            .await
+        // Clone out of the guard before awaiting — see
+        // `MqttClient::publish_raw`: awaiting a bounded-channel request under
+        // the shared-handle mutex blocks the poll task that drains it.
+        let client = self.inner.shared_handle().lock().await.clone();
+        client
             .subscribe(filter, qos.into())
             .await
             .map_err(|e| format!("subscribe '{filter}': {e}"))
