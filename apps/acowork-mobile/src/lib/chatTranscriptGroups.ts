@@ -34,7 +34,7 @@
  *   claimed by the first group only, so it stays visible once instead of twice.
  */
 
-import type { ChatMessageRow } from './types'
+import type { BlockCard, ChatBlockEntry, ChatMessageRow } from './types'
 
 /** One round as the block sees it. */
 export interface RoundItem {
@@ -228,4 +228,44 @@ export function blockSeqs(block: RunBlock): number[] {
     if (round.triggerRow && !round.questionOnTranscript) seqs.push(round.triggerRow.seq)
   }
   return [...new Set(seqs)]
+}
+
+/** The round whose decision the chat surface is parked on, and what it asks
+ *  (ADR-135 D25 N3: the card is docked by the surface that owns the write
+ *  entry, not inside a bubble a delegation may no longer have). */
+export interface DockedRoundCard {
+  block: RunBlock
+  round: RoundItem
+  card: BlockCard
+  entry: ChatBlockEntry
+}
+
+/**
+ * The newest round still parked on a decision, or `null`.
+ *
+ * The NEWEST one wins because a run's older rounds are history: a card from
+ * one of them is a stale read the execution side has already moved past. A
+ * `pending` read with a card is waiting on the human; a settled read whose
+ * projection still says `waiting` is too (that is the runtime's word for the
+ * same state). The mobile twin of Desktop's `activeRoundCard`.
+ */
+export function activeRoundCard(
+  items: TranscriptItem[],
+  entries: Record<string, ChatBlockEntry | undefined>,
+): DockedRoundCard | null {
+  let active: DockedRoundCard | null = null
+  let seq = -1
+  for (const item of items) {
+    if (item.kind !== 'run') continue
+    for (const round of item.rounds) {
+      const entry = entries[round.ref]
+      const card = entry?.projection?.card
+      if (!entry || !card) continue
+      if (entry.status !== 'pending' && entry.projection?.status !== 'waiting') continue
+      if (round.roundRow.seq <= seq) continue
+      active = { block: item, round, card, entry }
+      seq = round.roundRow.seq
+    }
+  }
+  return active
 }

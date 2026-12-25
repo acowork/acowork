@@ -54,6 +54,7 @@ import { useNavStore } from '../../stores/navStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useAgentStore } from '../../stores/agentStore'
 import { useChatStore } from '../../stores/chatStore'
+import { useChatBlocks } from '../../stores/chatBlockStore'
 import { useProjectGroupStore } from '../../stores/projectGroupStore'
 import {
   useChatSessionStore,
@@ -67,7 +68,8 @@ import { Banner } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
 import { AttachmentViewer } from '../../components/AttachmentViewer'
 import { MessageAttachments } from '../../components/MessageAttachments'
-import { ChatExecutionBlock } from '../../components/ChatExecutionBlock'
+import { ChatRunBubble } from '../../components/ChatRunBubble'
+import { RoundCardDock } from '../../components/RoundCardDock'
 import { ChatNoticeRow } from '../../components/ChatNoticeRow'
 import { DeliveryAlertLine } from '../../components/DeliveryAlertLine'
 import { ChatAddressSheet, type AddressPick } from '../../components/ChatAddressSheet'
@@ -79,7 +81,7 @@ import {
 } from '../../lib/chatCardAnswer'
 import { fetchCardAnswer } from '../../lib/api'
 import { turnInflight, resolveExpectedResponders } from '../../lib/chatTurnInflight'
-import { buildTranscriptItems, type TranscriptItem } from '../../lib/chatTranscriptGroups'
+import { activeRoundCard, buildTranscriptItems, type TranscriptItem } from '../../lib/chatTranscriptGroups'
 import {
   applyMention,
   buildChatAddress,
@@ -92,7 +94,7 @@ import {
 } from '../../lib/groupMentions'
 import { renderMarkdown } from '../../lib/markdown'
 import { chatSessionSource, type ChatAttachment } from '../../lib/chatAttachment'
-import type { ChatMessageRow } from '../../lib/types'
+import type { ChatBlockEntry, ChatMessageRow } from '../../lib/types'
 
 function pickIconId(seed: string): string | null {
   if (BUILTIN_ICON_IDS.length === 0 || !seed) return null
@@ -158,7 +160,6 @@ export function GroupChatScreen() {
   const [addresses, setAddresses] = useState<Record<string, GroupAddressPick>>({})
   /** The agent whose run list the second-level sheet is open for. */
   const [addressStage, setAddressStage] = useState<{ instanceId: string; name: string } | null>(null)
-  const [focusBlockSessionId, setFocusBlockSessionId] = useState<string | null>(null)
   const [transientHint, setTransientHint] = useState<string | null>(null)
   /** The panel menu behind the navbar action, and the panel it opened.
    *  Two states, not one: picking a row closes the menu and the panel owns
@@ -281,6 +282,14 @@ export function GroupChatScreen() {
 
   const layout = useMemo(() => buildTranscriptItems(rows, rowKeyOf), [rows])
   const items = layout.items
+  // Every run round's block read in ONE batched hook: the bubbles need it for
+  // their state word, the dock for any round parked on a decision (ADR-135 D25).
+  const runRefs = useMemo(
+    () => items.flatMap((i) => (i.kind === 'run' ? i.rounds.map((r) => r.ref) : [])),
+    [items],
+  )
+  const entries = useChatBlocks(activeGroupId ?? '', runRefs)
+  const dockedCard = useMemo(() => activeRoundCard(items, entries), [items, entries])
   const { ref: scrollRef, stickNow, atBottom } = useStickToBottom([rows.length, activeGroupId], activeGroupId, () => {
     if (activeGroupId) void useChatSessionStore.getState().loadOlder(activeGroupId)
   })
@@ -322,7 +331,6 @@ export function GroupChatScreen() {
     setReplyTo(null)
     setAddresses({})
     setPicker(null)
-    setFocusBlockSessionId(null)
     // The tray belongs to the utterance that just went out (the store clears
     // the reference chips the same way) — but only that one: a reply that
     // carried nothing leaves the pending files where they were.
@@ -397,11 +405,6 @@ export function GroupChatScreen() {
     setAddresses({})
   }
 
-  const handleReplyInPlace = (rowId: string, text: string) => {
-    const repliedRow = rows.find((r) => r.meta?.message_id === rowId) ?? null
-    deliver(text, { inReplyTo: rowId, repliedRow })
-  }
-
   const handleLocateRef = (execSessionId: string) => {
     setAddressStage(null)
     const scope = containerRef.current
@@ -415,7 +418,6 @@ export function GroupChatScreen() {
       return
     }
     el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    setFocusBlockSessionId(execSessionId)
   }
 
   useEffect(() => {
@@ -516,14 +518,13 @@ export function GroupChatScreen() {
                 {sep ? <div className="time-sep">{sep}</div> : null}
                 <GroupItemView
                   item={item}
-                  hasFollowUp={i < items.length - 1}
+                  entries={entries}
                   chatSessionId={activeGroupId}
                   meId={me?.user_id ?? ''}
                   nameOf={nameOf}
                   avatarOf={participantAvatar}
                   senderById={senderById}
                   onJumpToExec={openExec}
-                  onReplyToRound={replyToRound}
                   onChooseCard={
                     item.kind === 'row' && mayAnswerCard(item.row, me?.user_id ?? '')
                       ? answerCard
@@ -531,8 +532,6 @@ export function GroupChatScreen() {
                   }
                   onOpenAttachment={setViewing}
                   onLocateRef={handleLocateRef}
-                  focusBlockSessionId={focusBlockSessionId ?? undefined}
-                  onReplyInPlace={handleReplyInPlace}
                 />
               </Fragment>
             )
@@ -595,6 +594,14 @@ export function GroupChatScreen() {
         ) : null}
 
         {transientHint ? <div className="composer-locate-hint" role="status">{transientHint}</div> : null}
+
+        {/* ADR-135 D25 N3: the round's pending decision, docked above the
+            composer — the bubble that named the run may be far up the scroll. */}
+        <RoundCardDock
+          docked={dockedCard}
+          chatSessionId={activeGroupId}
+          onReplyToRound={replyToRound}
+        />
 
         {picker && pickerRows.length > 0 ? (
           <div className="group-mention-picker" role="listbox" aria-label={tr('选择提及对象')}>
@@ -730,12 +737,9 @@ interface GroupRowProps {
   avatarOf: (id: string) => ReactNode
   senderById: Map<string, string>
   onJumpToExec: (agentInstanceId: string, execSid: string) => void
-  onReplyToRound: (rowId: string, quote: string) => void
   onChooseCard?: (card: ChatMessageRow, choice: CardChoice) => void
   onOpenAttachment: (attachment: ChatAttachment) => void
   onLocateRef?: (sessionId: string) => void
-  focusBlockSessionId?: string
-  onReplyInPlace?: (rowId: string, text: string) => void
 }
 
 function GroupRowView(props: GroupRowProps) {
@@ -865,24 +869,21 @@ function ArrowTo() {
 
 interface GroupItemProps extends Omit<GroupRowProps, 'row'> {
   item: TranscriptItem
-  hasFollowUp: boolean
+  /** Every run round's block read — the bubble's state word and latest answer. */
+  entries: Record<string, ChatBlockEntry | undefined>
 }
 
-export function GroupItemView({ item, hasFollowUp, ...rowProps }: GroupItemProps) {
+export function GroupItemView({ item, entries, ...rowProps }: GroupItemProps) {
   if (item.kind === 'run') {
     const who = rowProps.nameOf(item.instanceId)
     return (
-      <ChatExecutionBlock
+      <ChatRunBubble
         block={item}
-        chatSessionId={rowProps.chatSessionId}
+        entries={entries}
         showHeader
-        hasFollowUp={hasFollowUp}
-        agentAvatar={rowProps.avatarOf(item.instanceId)}
+        showHeaderAvatar={rowProps.avatarOf(item.instanceId)}
         agentName={who.name}
-        onJumpToExec={rowProps.onJumpToExec}
-        onReplyToRound={rowProps.onReplyToRound}
-        focusInput={!!rowProps.focusBlockSessionId && item.execSessionId === rowProps.focusBlockSessionId}
-        onReplyInPlace={rowProps.onReplyInPlace}
+        onOpen={rowProps.onJumpToExec}
       />
     )
   }

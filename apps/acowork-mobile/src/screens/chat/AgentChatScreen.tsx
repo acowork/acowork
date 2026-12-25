@@ -4,18 +4,18 @@
  * log of four row kinds (ADR-106 D1) where a run is a POINTER row
  * (`execution_round`) whose content is read from the execution side at render
  * time (D3/D4) — the Chat keeps no copy of the work, and a pending decision is
- * shown inside the round's block, never as a chat row (D8). The storage is per
- * round, the RENDERING is per execution SESSION: the layout layer
- * (`lib/chatTranscriptGroups`) folds a session's rows into one block, the same
- * way one run's tool calls fold into a single `ExploreBlock`. The differences
- * here are presentation-only, per §6.5:
+ * docked above the composer, never a chat row (D8). The storage is per round,
+ * the RENDERING is per execution SESSION: the layout layer
+ * (`lib/chatTranscriptGroups`) folds a session's rows into one item, drawn as a
+ * DELEGATION BUBBLE (ADR-135 D25 — the retired run block's fold, action row and
+ * in-place reply box are gone). The differences here are presentation-only, per
+ * §6.5:
  *
- *  - the block's header line is the compact shape, its answer stays inline: a
- *    reply folded behind a tap here would cost more to read than on the surface
- *    that owns the same transcript;
- *  - a decision card collapses to one line and its buttons live in a BOTTOM
- *    SHEET (mis-tap safety on a 390pt screen), and the second level of the `@`
- *    is a sheet too, not a popup anchored to the composer;
+ *  - the bubble carries the state word and the run's latest answer; the work
+ *    itself opens by tapping it (the execution session view);
+ *  - a decision card is docked above the composer and its buttons live in a
+ *    BOTTOM SHEET (mis-tap safety on a 390pt screen), and the second level of
+ *    the `@` is a sheet too, not a popup anchored to the composer;
  *  - answering an addressing card RE-DELIVERS the human's own words, now
  *    addressed (D6) — the same channel, the same row id, so the transcript
  *    keeps one message.
@@ -27,12 +27,12 @@
  * ("the newest human row has no answer") is still not evidence, so a dead node
  * never keeps looking busy; and the same flag that shows the line locks the
  * composer, because this Chat has no queue to absorb a second send racing a
- * router still deciding the first. A round's liveness rides inside its block,
- * off the `pending` projection read — a transcript shape must never stand in
- * for liveness.
+ * router still deciding the first. A round's liveness rides on the bubble, off
+ * the `pending` projection read — a transcript shape must never stand in for
+ * liveness.
  *
  * Deliberately NOT here: agent thinking, tool calls, execution process — those
- * live behind the block's drill into the execution session view, not in the
+ * live behind the bubble's drill into the execution session view, not in the
  * chat stream (§6).
  *
  * Freshness: the `chat/changed` doorbell (content-free) fans out into
@@ -48,6 +48,7 @@ import { useNavStore } from '../../stores/navStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useAgentStore } from '../../stores/agentStore'
 import { useChatStore } from '../../stores/chatStore'
+import { useChatBlocks } from '../../stores/chatBlockStore'
 import { useChatSessionStore, type ChatAddress } from '../../stores/chatSessionStore'
 import { AuthImage } from '../../components/AuthImage'
 import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from '../../lib/builtinIcons'
@@ -57,17 +58,18 @@ import { Banner } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
 import { AttachmentViewer } from '../../components/AttachmentViewer'
 import { MessageAttachments } from '../../components/MessageAttachments'
-import { ChatExecutionBlock } from '../../components/ChatExecutionBlock'
+import { ChatRunBubble } from '../../components/ChatRunBubble'
+import { RoundCardDock } from '../../components/RoundCardDock'
 import { ChatNoticeRow } from '../../components/ChatNoticeRow'
 import { DeliveryAlertLine } from '../../components/DeliveryAlertLine'
-import { ChatAddressSheet, MAX_PICK_REFS, type AddressPick } from '../../components/ChatAddressSheet'
+import { ChatAddressSheet, type AddressPick } from '../../components/ChatAddressSheet'
 import { answerWithChoice, directCardAddress, mayAnswerCard, type CardChoice } from '../../lib/chatCardAnswer'
 import { fetchCardAnswer } from '../../lib/api'
 import { turnInflight, resolveExpectedResponders } from '../../lib/chatTurnInflight'
-import { buildTranscriptItems, type TranscriptItem } from '../../lib/chatTranscriptGroups'
+import { activeRoundCard, buildTranscriptItems, type TranscriptItem } from '../../lib/chatTranscriptGroups'
 import { renderMarkdown } from '../../lib/markdown'
 import { chatSessionSource, type ChatAttachment } from '../../lib/chatAttachment'
-import type { ChatMessageRow } from '../../lib/types'
+import type { ChatBlockEntry, ChatMessageRow } from '../../lib/types'
 
 function pickIconId(seed: string): string | null {
   if (BUILTIN_ICON_IDS.length === 0 || !seed) return null
@@ -122,10 +124,6 @@ export function AgentChatScreen() {
    *  is "the sheet is open", `address` is "what was chosen for this draft". */
   const [addressStage, setAddressStage] = useState(false)
   const [address, setAddress] = useState<AddressPick | null>(null)
-  /** ADR-106 revision 2026-11-04: the run whose block the `@` sheet's "去续投"
-   *  (or a source chip) just located — that block opens + focuses its in-place
-   *  reply row. Cleared on the next send so a stale focus never re-fires. */
-  const [focusBlockSessionId, setFocusBlockSessionId] = useState<string | null>(null)
   /** A best-effort action that could not be carried out says so once, briefly
    *  (a locate that found no block in the loaded window; a card that can never
    *  be answered again). No toast primitive exists on mobile, so it rides a
@@ -171,6 +169,16 @@ export function AgentChatScreen() {
   // that `ItemView`'s memo needs.
   const layout = useMemo(() => buildTranscriptItems(rows, rowKeyOf), [rows])
   const items = layout.items
+  // Every round's block read, in ONE batched hook: the bubbles need the newest
+  // read for their state word, the dock needs any round parked on a decision
+  // (ADR-135 D25 N3). The store dedupes the refs, so this is the same single
+  // request the blocks used to make.
+  const runRefs = useMemo(
+    () => items.flatMap((i) => (i.kind === 'run' ? i.rounds.map((r) => r.ref) : [])),
+    [items],
+  )
+  const entries = useChatBlocks(sessionId ?? '', runRefs)
+  const dockedCard = useMemo(() => activeRoundCard(items, entries), [items, entries])
   const { ref: scrollRef, stickNow, atBottom } = useStickToBottom([rows.length, sessionId], sessionId, () => {
     if (sessionId) void useChatSessionStore.getState().loadOlder(sessionId)
   })
@@ -182,7 +190,6 @@ export function AgentChatScreen() {
     setDraft('')
     setReplyTo(null)
     setAddress(null)
-    setFocusBlockSessionId(null)
     // Sending re-claims the follow (the IM convention), before the echo lands.
     stickNow()
     void useChatSessionStore
@@ -234,31 +241,10 @@ export function AgentChatScreen() {
     setAddress(null)
   }
 
-  /** The block's `@` action: quote this run into the draft as material —
-   *  the same `AddressPick.refs` channel the `@` sheet commits through
-   *  (ADR-106 D7), so the chip row and the send wire already speak it. The
-   *  sheet's ceiling applies here too: the fifth pick answers at the tap,
-   *  not at a Gateway 400. */
-  const referenceRun = (ref: { instanceId: string; execSessionId: string; name: string }) => {
-    const key = `${ref.instanceId}|${ref.execSessionId}`
-    const refs = address?.refs ?? []
-    if (refs.some((r) => `${r.agentInstanceId}|${r.sessionId}` === key)) return
-    if (refs.length >= MAX_PICK_REFS) {
-      setTransientHint(tr('一条消息最多引用 {{max}} 个任务', { max: MAX_PICK_REFS }))
-      return
-    }
-    setAddress({
-      refs: [...refs, { agentInstanceId: ref.instanceId, sessionId: ref.execSessionId }],
-      labels: { ...(address?.labels ?? {}), [key]: ref.name },
-      forceNew: address?.forceNew,
-    })
-  }
-
   /** ADR-106 revision 2026-11-04: "去续投" / a source-chip click locate the run's
-   *  block. Mobile is not virtualized, so the block's DOM node is found by the
-   *  execution session it names and scrolled into view; the block then opens +
-   *  focuses its in-place reply row. A run with no block in the loaded window
-   *  answers with a transient hint and no auto-paging (v1). */
+   *  bubble. Mobile is not virtualized, so the bubble's DOM node is found by the
+   *  execution session it names and scrolled into view. A run with no bubble in
+   *  the loaded window answers with a transient hint and no auto-paging (v1). */
   const handleLocateRef = (execSessionId: string) => {
     setAddressStage(false)
     const scope = containerRef.current
@@ -274,7 +260,6 @@ export function AgentChatScreen() {
       return
     }
     el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    setFocusBlockSessionId(execSessionId)
   }
 
   // Auto-dismiss the pill; the action already parked wherever it could.
@@ -284,16 +269,9 @@ export function AgentChatScreen() {
     return () => clearTimeout(id)
   }, [transientHint])
 
-  /** The block's in-place reply sends straight down the level-1 branch: the
-   *  text continues the freshest round the block names, exactly as a card
-   *  answer does — the claim and the wait line fall out of `deliver`. */
-  const handleReplyInPlace = (rowId: string, text: string) => {
-    deliver(text, rowId)
-  }
-
-  /** §6.5: the block's drill — the existing execution-session screen, reached
+  /** §6.5: the bubble's drill — the existing execution-session screen, reached
    *  the same way the inbox reached it before the primary surface moved to the
-   *  Chat session. The block names the instance that hosts the round, so this
+   *  Chat session. The run names the instance that hosts the round, so this
    *  takes it rather than assuming it is the agent on screen. */
   const openExec = (instanceId: string, execSid: string) => {
     if (!instanceId || !execSid) return
@@ -395,9 +373,8 @@ export function AgentChatScreen() {
                 {sep ? <div className="time-sep">{sep}</div> : null}
                 <ItemView
                   item={item}
+                  entries={entries}
                   showHeader={showHeader}
-                  onReferenceRun={referenceRun}
-                  hasFollowUp={i < items.length - 1}
                   chatSessionId={sessionId ?? ''}
                   isSelf={row.from === me?.user_id}
                   selfAvatar={meAvatar}
@@ -405,7 +382,6 @@ export function AgentChatScreen() {
                   agentAvatar={agentAvatar}
                   agentName={agent?.name ?? 'Agent'}
                   onJumpToExec={openExec}
-                  onReplyToRound={replyToRound}
                   // The card asks the person who spoke, and in local mode there
                   // is exactly one person but no id to compare against.
                   onChooseCard={
@@ -415,8 +391,6 @@ export function AgentChatScreen() {
                   }
                   onOpenAttachment={setViewing}
                   onLocateRef={handleLocateRef}
-                  focusBlockSessionId={focusBlockSessionId ?? undefined}
-                  onReplyInPlace={handleReplyInPlace}
                 />
               </Fragment>
             )
@@ -562,6 +536,15 @@ export function AgentChatScreen() {
           </div>
         ) : null}
 
+        {/* ADR-135 D25 N3: the round's pending decision, parked at the bottom of
+            the surface that owns the write entry — the bubble that named the run
+            may be hundreds of rows up. */}
+        <RoundCardDock
+          docked={dockedCard}
+          chatSessionId={sessionId ?? ''}
+          onReplyToRound={replyToRound}
+        />
+
         <div className="composer">
           <button
             type="button"
@@ -651,9 +634,6 @@ export interface RowProps {
   agentAvatar: ReactNode
   agentName: string
   onJumpToExec: (agentInstanceId: string, execSid: string) => void
-  /** The block row's `@`: quote the run into the draft (see `referenceRun`). */
-  onReferenceRun?: (ref: { instanceId: string; execSessionId: string; name: string }) => void
-  onReplyToRound: (rowId: string, quote: string) => void
   /** Answer an addressing card (D6 levels 3 and 5) by re-delivering the
    *  utterance it asks about, now addressed. Handed only to the person the card
    *  asked (D10) — `undefined` for anyone else. */
@@ -662,14 +642,9 @@ export interface RowProps {
    *  overlay serves every row in the list (and outlives re-renders of it). */
   onOpenAttachment: (attachment: ChatAttachment) => void
   /** ADR-106 revision 2026-11-04: click a reference source chip (or the `@`
-   *  sheet's "去续投") to locate that run's block. A navigation, not an address —
-   *  it never changes what a message carries. */
+   *  sheet's "去续投") to locate that run's bubble. A navigation, not an
+   *  address — it never changes what a message carries. */
   onLocateRef?: (sessionId: string) => void
-  /** Which execution session the sheet just asked to continue: the matching
-   *  block opens + focuses its in-place reply row. */
-  focusBlockSessionId?: string
-  /** The block's in-place reply sends straight down the level-1 branch. */
-  onReplyInPlace?: (rowId: string, text: string) => void
 }
 
 export function RowView(props: RowProps) {
@@ -689,9 +664,9 @@ export function RowView(props: RowProps) {
 
   if (row.kind === 'execution_round') {
     // A reference row that names no round (a missing coordinate) addresses
-    // nothing, so it has no block to fold into and keeps its own explicit hole
+    // nothing, so it has no run to fold into and keeps its own explicit hole
     // (ADR-106 D3). Every row that DOES name a round is drawn by the session's
-    // `ChatExecutionBlock` and reaches it as a `run` item — not as a row.
+    // `ChatRunBubble` and reaches it as a `run` item — not as a row.
     return <div className="chat-notice"><span className="chat-notice-pill">{tr('本轮执行已不可用')}</span></div>
   }
 
@@ -709,18 +684,18 @@ export function RowView(props: RowProps) {
   }
 
   if (row.kind === 'interaction_request') {
-    // A run's pending decision is no longer a chat row (ADR-106 D8): it shows
-    // inside the round's block, where answering it also belongs. Old transcripts
-    // still carry these rows and the log keeps recording them — neither may
-    // resurrect a decision that is answered somewhere else now, so this paints
-    // nothing.
+    // A run's pending decision is no longer a chat row (ADR-106 D8): it is
+    // docked above the composer (`RoundCardDock`), where answering it also
+    // belongs. Old transcripts still carry these rows and the log keeps
+    // recording them — neither may resurrect a decision that is answered
+    // somewhere else now, so this paints nothing.
     return null
   }
 
   if (row.kind === 'user_message' || row.kind === 'agent_message') {
     const fromAgent = row.kind === 'agent_message'
     // A message that continues a round (`in_reply_to` = the reference row) needs
-    // no quote above it: the block it answers is the row directly beneath.
+    // no quote above it: the bubble it answers is the row directly beneath.
     return (
       <div className={`msg-group${isSelf ? ' msg-group-self' : ' msg-group-peer'}${showHeader ? '' : ' msg-group-cont'}`}>
         {showHeader ? (
@@ -822,35 +797,27 @@ export function RowView(props: RowProps) {
 
 export interface ItemProps extends Omit<RowProps, 'row'> {
   item: TranscriptItem
-  /** Something follows this block in the transcript — `ExploreBlock`'s
-   *  follow-up condition, the one that auto-collapses a settled run. */
-  hasFollowUp: boolean
+  /** Every run round's block read — the bubble's state word and latest answer. */
+  entries: Record<string, ChatBlockEntry | undefined>
 }
 
-/** One item of the folded transcript: an execution session's block, or a row.
+/** One item of the folded transcript: a run's delegation bubble, or a row.
  *  The layout layer (`lib/chatTranscriptGroups`) decides the fold; this is where
  *  it becomes a component. */
-export function ItemView({ item, hasFollowUp, ...rowProps }: ItemProps) {
+export function ItemView({ item, entries, ...rowProps }: ItemProps) {
   if (item.kind === 'run') {
     return (
-      <ChatExecutionBlock
+      <ChatRunBubble
         block={item}
-        chatSessionId={rowProps.chatSessionId}
-        // A block wears the avatar and name a bubble wears — the run speaks as
-        // the agent — unless it continues a speaker run that already showed
-        // its header (consecutive-message grouping, same rule as RowView).
+        entries={entries}
+        // A bubble wears the avatar and name a message bubble wears — the run
+        // speaks as the agent — unless it continues a speaker run that already
+        // showed its header (consecutive-message grouping, same rule as
+        // RowView).
         showHeader={rowProps.showHeader ?? true}
-        hasFollowUp={hasFollowUp}
-        agentAvatar={rowProps.agentAvatar}
+        showHeaderAvatar={rowProps.agentAvatar}
         agentName={rowProps.agentName}
-        onJumpToExec={rowProps.onJumpToExec}
-        onReferenceRun={rowProps.onReferenceRun}
-        onReplyToRound={rowProps.onReplyToRound}
-        focusInput={
-          !!rowProps.focusBlockSessionId &&
-          item.execSessionId === rowProps.focusBlockSessionId
-        }
-        onReplyInPlace={rowProps.onReplyInPlace}
+        onOpen={rowProps.onJumpToExec}
       />
     )
   }

@@ -144,7 +144,6 @@ describe('chat row wiring', () => {
       agentAvatar: 'ag',
       agentName: 'agent',
       onJumpToExec: () => {},
-      onReplyToRound: () => {},
       onOpenAttachment,
     }
   }

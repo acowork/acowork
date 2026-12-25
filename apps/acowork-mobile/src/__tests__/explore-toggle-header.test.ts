@@ -1,13 +1,13 @@
 /**
- * The execution card's header is ONE line, always.
+ * An explore run's header is ONE line, always.
  *
  * jsdom applies no stylesheet, so the CSS source IS the spec here (same
  * reason as `button-vocabulary.test.ts`).
  *
  * Why: the header row is a flex row whose items were sized by their content.
  * A flex item without `min-width: 0` shrinks to its MIN-content width, so a
- * long run name wrapped onto several lines — the card then grew TALLER as the
- * window got NARROWER. The fix is the same one the desktop card got: the
+ * long run name wrapped onto several lines — the header then grew TALLER as
+ * the window got NARROWER. The fix is the same one the desktop card got: the
  * items may shrink past their content (`min-width: 0`) and the text shortens
  * with an ellipsis (`text-overflow: ellipsis` + `white-space: nowrap`)
  * instead of wrapping.
@@ -26,7 +26,7 @@ function rule(selector: string): string {
   return m![0]
 }
 
-describe('the execution card header never wraps', () => {
+describe('an explore run header never wraps', () => {
   it('the header is a flex row', () => {
     expect(rule('.explore-toggle')).toContain('display: flex')
   })
@@ -35,11 +35,8 @@ describe('the execution card header never wraps', () => {
   // + a hover wash), never as a filled card. Mobile had given it a filled
   // surface, which made one tool run read as a separate message; these three
   // rules keep it flat, and `:active` is this platform's stand-in for hover.
-  it('paints no surface of its own, in the transcript or inside a run card', () => {
+  it('paints no surface of its own', () => {
     expect(rule('.explore-toggle')).toContain('background: transparent')
-    const inCard = appCss.match(/\.chat-run \.chat-run-card > \.explore-toggle\s*\{[^}]*\}/)
-    expect(inCard, 'the run card header rule exists').not.toBeNull()
-    expect(inCard![0]).toContain('background: transparent')
     expect(rule('.explore-body')).toContain('background: transparent')
     expect(appCss).toContain('.explore-toggle:active')
   })
@@ -60,27 +57,5 @@ describe('the execution card header never wraps', () => {
     expect(summary).toContain('overflow: hidden')
     expect(summary).toContain('text-overflow: ellipsis')
     expect(summary).toContain('white-space: nowrap')
-  })
-
-  /** The desktop card's rule, copied: a run with positive evidence it is still
-   *  going wears the round count + live state word as a FILLED capsule, so the
-   *  shape itself says "working". An idle run keeps the bare gray text. */
-  it('the working capsule is a filled pill with white text', () => {
-    const capsule = rule('.explore-toggle-live')
-    expect(capsule).toContain('background: var(--color-tint-strong)')
-    expect(capsule).toContain('color: var(--color-on-accent)')
-    expect(capsule).toContain('border-radius: 999px')
-    // It shrinks and shortens like the rest of the header — a capsule that
-    // cannot shrink would wrap the header onto two lines.
-    expect(capsule).toContain('min-width: 0')
-    expect(capsule).not.toMatch(/flex:\s*none/)
-  })
-
-  it("the capsule's own text truncates instead of wrapping", () => {
-    const text = rule('.explore-toggle-live-text')
-    expect(text).toContain('min-width: 0')
-    expect(text).toContain('overflow: hidden')
-    expect(text).toContain('text-overflow: ellipsis')
-    expect(text).toContain('white-space: nowrap')
   })
 })

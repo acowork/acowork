@@ -236,6 +236,7 @@ execute 面那套实时信号（`subagentCapsuleStore` 的 `liveStatus`）喂的
 |---|---|---|
 | `chat_router/`（6 个文件） | 7718 | P4c |
 | `ChatExecutionBlock.tsx` 的块折叠层 | 1254（+ 只有它用的 `RunBlockActionRow`/`RunAnswerBubble`/`runBlockText`） | P4b（**已删**，`4b597223d`） |
+| 移动端同构的 `ChatExecutionBlock.tsx` | 移动端那份 + `RunAnswerBubble` + 只有它用的 `CollapsibleChatContent` + 十段死 CSS | P4b 第五片（**已删**，2026-12-26） |
 | `rounds_cache.rs` | 543 | P5（**已删**）+ user 侧 `/internal/chat-sessions/{id}/rounds` GET/PUT 与 `chat_sessions::rounds_read/rounds_write` |
 | `chat_blocks.rs` | 1659 | P5（**已删**）+ gateway `chat_client::rounds_read/rounds_write` + 路由 merge |
 
@@ -380,16 +381,31 @@ Chat 之内」单列成 `TurnSurface::in_chat`（[intent_turn.rs:90](../../../co
   测试文件。桌面全量：`2405 passed`（chat + lib），整套 `5241 passed / 1 failed`（唯一失败是
   `DocEditor.dirty-on-open` 的环境性超时，与本改动无关）。
 
-**仍待做（P4b 尾巴，不在本片）**：移动端有一份自己的 `apps/acowork-mobile/src/components/ChatExecutionBlock.tsx`
-（+ `RunAnswerBubble`），与桌面同构，未随本片退役。
-
-> **2026-12-25 量过：这不是「删文件」，是一次移植，动手前要定范围。** 移动端缺三样桌面用来顶替它的东西：
-> (1) 没有子转录视图（桌面 `ChildSessionView`）也没有子会话读 API（`lib/api.ts` 里 `subagent` 一个字都没有）；
-> (2) 没有 dock 卡片面（桌面 `ChatAskDock` / `RoundCardDock` 挂在 `AgentChatView`），而移动端**唯一**能答
-> approval / ask_question 的地方就是 `ChatExecutionBlock` 的底部 sheet（`sendApproval` / `sendAnswer` 只有它在调）
-> —— 直接删掉会让移动端丧失答卡能力；
-> (3) 它同时扛着 live state、hole（读不到的轮次画成洞）、`@` 引用 / 续投。桌面那份 1254 行是删了，因为那些
-> 能力搬去了 dock + ChildSessionView；移动端还没有这两个落点。所以顺序只能是先有落点再退役。
+**P4b 第五片（已落地，2026-12-26）：移动端移植** —— 移动端那份 `ChatExecutionBlock.tsx`（+ `RunAnswerBubble`）
+与桌面同构，本片把它换成同一对组件后删除。
+- `ChatRunBubble.tsx`（新）：`runState` / `latestAnswer` 与桌面 `ChatRunBubble` 同构，状态词经
+  `lib/chatBlocks` 的 `blockStatusText` 复用转录已有的词（运行中 / 等待你回复 / 本轮执行失败 / 已完成），
+  **零新增 i18n key**；DOM 是 `.chat-run` + `.delegation-bubble`（标题/状态行 + 三行答案预览）。
+- `RoundCardDock.tsx`（新）：原 `ChatExecutionBlock` 的底部 sheet 应答逻辑整体搬出来（`sendApproval` /
+  `sendAnswer` / `dismissAnsweredCard` / `reload`），挂在两个 chat 面的 composer 之上，卡片由
+  `lib/chatTranscriptGroups.activeRoundCard(items, entries)` 选出「最新且仍 pending/waiting」的那一张。
+  卡片**不再画在气泡里**（D25 N1 的反向纪律）——写入口只有这一个落点。
+- **点气泡去哪儿（决策）**：移动端**不**新建子转录视图，也不加子会话读 API；点气泡走的是移动端**本来就有**的
+  执行会话页 `chat/detail`（`onJumpToExec` → `openSession` → `push('chat/detail')`）。桌面那套内嵌只读
+  `ChildSessionView` 不在移动端实现 —— 移动端一次只做一件事，整页看执行会话比在对话里嵌一层滚动面更合它的形态；
+  返回走导航栈。
+- 删除：`ChatExecutionBlock.tsx`、`RunAnswerBubble.tsx`，以及只有 `RunAnswerBubble` 用到的
+  `CollapsibleChatContent.tsx`（+ 它的测试）；随块退役的入口与桌面一致（折叠、旧轮列表、操作行、就地续投、
+  `@` 引用某个 run、task chip）。
+- CSS：新增 `.delegation-bubble` / `-head` / `-icon` / `-callee` / `-state`（`.is-attention` 为待人类决断）/
+  `-body`；删除块时代留下的十段死规则（`.chat-run-actions*`、`.chat-run-round*` / `-row*` / `-glyph*`、
+  `.chat-run-older`、`.chat-run-detail`、`.chat-run-question`、`.chat-run-note.is-danger`、
+  `.chat-block-answer`、`.chat-block-hole-action`、`.chat-block-reply*`、`.run-answer-*`、
+  `.explore-toggle-live*` / `-spinner` / `-task`、`.chat-fold-*`）。
+- 测试：`chat-block.test.tsx` 重写 21 例（4 折叠层 / 8 气泡 / 6 dock 拥有决断 / 1 截断 / 2 退役形状）；
+  `chat-block-row-metrics` / `explore-toggle-header` / `button-vocabulary` 跟着删掉已不存在的选择器引用。
+  移动端全量 `67 files / 605 tests passed`，4 个文件在 transform 阶段因本机缺 `jsqr` 失败（**与本次改动无关**，
+  改动前就是这 4 个）；`npm run typecheck` 只剩同样两条 `jsqr` 报错。
 
 ### 引用即入口（§9.10 R2 第 7 条 / 验收 #29）—— 已落地
 
@@ -563,10 +579,10 @@ redlines 通过。
 | 21 | 群日志行 = 答复行 + 引用；中间过程不进群；回执行无 id；空答复程序化回执 | 通过 | `d22_receipt_row_answers_a_delegating_turn_and_names_no_id`（`subagents.rs`）+ 委派半圈 e2e（群里恰好两行）+ `r2_a_group_row_cites_the_newest_row_of_the_chat_session` |
 | 22 | 90% 前移窗口、落盘不减少、`chat_history_read(source=self)` 读回 | 通过 | `shift_window_tests`（2 例：切点落在轮边界、当前轮永不丢）+ loop 级 `a_chat_session_shifts_its_window_and_never_rewrites_the_log`（真会话文件：窗口前移后行数不减，最旧一行仍能 `read_messages_paginated` 读回；把 `chat_session` 置 false 该例立刻红在 5 级压缩上）+ `source_self_reads_the_own_transcript_back_from_the_gateway`（`source=self` 打到 `/api/agents/{id}/subagents/chat/sessions/{sid}/messages`，带回 `from_tail=true` / 调用方的 `limit`）+ `source_self_is_refused_on_a_host_without_a_chat_link` |
 | 23 | 落盘内容在移窗前后的字节不变 | 通过 | 同上的 loop 级用例：移窗前后 `std::fs::read(session.jsonl)` 逐字节相等（既挡住「顺手落盘」，也挡住「把摘要写回」） |
-| 24 | chat 面一次派发 = 一个气泡；续投更新同一气泡；execute 面点开同一个 `ChildSessionView` | 通过（渲染侧） | 桌面 `AgentChatView.test.tsx`（一个 run 一个气泡 / 两个 session 两个气泡 / 点气泡打开只读子转录）+ `ChatRunBubble` + `DelegationBubble.test.tsx`。**execute 面那一半只有单测**，没有跨面的端到端 |
-| 25 | 子 agent 气泡没有折叠 / 续投 / 交付物行 | 通过 | `DelegationBubble.test.tsx`（3 例）；D25 反向纪律写在组件文件头 |
+| 24 | chat 面一次派发 = 一个气泡；续投更新同一气泡；execute 面点开同一个 `ChildSessionView` | 通过（渲染侧） | 桌面 `AgentChatView.test.tsx`（一个 run 一个气泡 / 两个 session 两个气泡 / 点气泡打开只读子转录）+ `ChatRunBubble` + `DelegationBubble.test.tsx`。移动端 `chat-block.test.tsx` 的「the bubble」那组（一个 run 一个气泡；`data-session` 带 instance+session；点 `.delegation-bubble` 调 `onJumpToExec('ag','s1')` → `chat/detail`，**移动端不嵌子转录视图**，见 §3 P4b 第五片）。**execute 面那一半只有单测**，没有跨面的端到端 |
+| 25 | 子 agent 气泡没有折叠 / 续投 / 交付物行 | 通过 | `DelegationBubble.test.tsx`（3 例）；移动端 `chat-block.test.tsx` 断言气泡里没有 `explore-toggle` / `chat-run-actions` / `chat-block-reply`（`data-status` 也不许凭空给 idle）；D25 反向纪律写在组件文件头 |
 | 26 | 迁移脚本 `--dry-run` + 重跑幂等 | **未做（阻塞）** | 脚本要放临时目录，且数据在网关机 `192.168.3.67` 的 user 服务 chat-sessions 目录（见 §5） |
-| 27 | `GET /api/chat-blocks` 与 `rounds_cache.rs` 在 P5 后不存在，chat 面无回归 | **部分** | 前半已做：`chat_blocks.rs` + `rounds_cache.rs` + user 的 `/internal/chat-sessions/{id}/rounds` 已删，桌面与移动端的 `fetchChatBlocks` 改走 `/api/agents/{id}/sessions/{sid}/rounds?ids=`（`3bfcbb667` + 后续删除提交）。后半「无回归」在单测层：桌面 `chatBlocks.test`/`chatBlockStore.test`/`chat+lib+stores` 344 文件全绿、gateway 1101 例、user 242 例通过；**移动端套件现在跑得起来**（本机原本没有 `apps/acowork-mobile/node_modules`，用 `mklink /J node_modules ..\acowork-desktop\node_modules` 接一份即可，已被 gitignore）：**68 文件 / 642 例通过**，4 个文件挂在缺 `jsqr` 上（transform 阶段就失败，与本次改动无关）。顺手补掉最后一处过期断言 `chatBlockStore.test.ts:82`（`mock.calls[2]![1]` → `[0]`，`41ee01e2e`）。**实机渲染仍未验** |
+| 27 | `GET /api/chat-blocks` 与 `rounds_cache.rs` 在 P5 后不存在，chat 面无回归 | **部分** | 前半已做：`chat_blocks.rs` + `rounds_cache.rs` + user 的 `/internal/chat-sessions/{id}/rounds` 已删，桌面与移动端的 `fetchChatBlocks` 改走 `/api/agents/{id}/sessions/{sid}/rounds?ids=`（`3bfcbb667` + 后续删除提交）。后半「无回归」在单测层：桌面 `chatBlocks.test`/`chatBlockStore.test`/`chat+lib+stores` 344 文件全绿、gateway 1101 例、user 242 例通过；**移动端套件现在跑得起来**（本机原本没有 `apps/acowork-mobile/node_modules`，用 `mklink /J node_modules ..\acowork-desktop\node_modules` 接一份即可，已被 gitignore）：**68 文件 / 642 例通过**，4 个文件挂在缺 `jsqr` 上（transform 阶段就失败，与本次改动无关）。**2026-12-26 复测**（P4b 第五片之后）：67 文件 / 605 例通过 —— 少一个文件是删掉的 `collapsible-chat-content.test.tsx`，少的例数是随死 CSS 一起退休的断言，4 个 `jsqr` 文件照旧。顺手补掉最后一处过期断言 `chatBlockStore.test.ts:82`（`mock.calls[2]![1]` → `[0]`，`41ee01e2e`）。**实机渲染仍未验** |
 | 28 | 任务派发链路零变化 | 通过 | 前半：`TurnOrigin::PmTask.policy().router_eligible == false`（`intent.rs` 有断言）+ 任务线整条没被改动。后半（「任务执行 session 不出现在任何 chat session 的 transcript 里」）钉在 `d22_chat_turn_keeps_one_session_per_counterparty`（`subagent_host.rs`）：拿 `task:p1:T1` 走同一个 chat 宿主跑一轮 → 会话与两条 chat 会话都不同，且 chat 工作区 `conversations/*.jsonl` 里除它自己那份之外再没有一行含任务文本（= 任务会话是独立 transcript，chat 日志吸收不了它）。**口径**：这里的「chat session 的 transcript」= chat 自己那份会话日志（P4b 后 chat 面读的就是它）；D30 明说保留的「群日志任务通知行 + `execution_round` 行」不在本条的排除范围（那是行，不是 transcript 内容）。真实链路上任务会话落在 execute agent 的 `{work_dir}/conversations/`，与 chat 的 `subagents/chat/workspace/conversations/` 本来就不同目录；这一例防的是「键被合并 / 会话被复用」 |
 | 29 | 引用即入口两跳只读；普通群成员看不到入口 | 通过 | runtime `r2_a_group_row_cites_the_newest_row_of_the_chat_session` + user `a_group_rows_chat_citation_is_a_declared_key` + 桌面出处 chip → `ChildSessionView(citeSeq)`（两跳都只读）。**「只对 bot 所有者可见」已收口**（`19709f683` + `c800cbb51`）：Gateway 的权限分类器把 `subagents/chat/sessions/{sid}/messages` 判成 `manage`（= owner ∨ admin，`ownership::can_manage`），其他子转录（execute 会话、委派气泡第二跳）仍是 `view`，分类器加了断言（`subagents/chat/…` → Manage、`subagents/researcher/…` → View）；桌面按 `/api/agents` 的 `can_manage` 收出口 chip（`GroupChatPanel`：`agentsMap[row.from]?.meta.can_manage !== false`，`undefined` = 本地单机仍显示），新用例 `GroupChatPanel.chatCitation.test.tsx`（能管理 → 有 chip；普通群成员 → 没有）。**走过的弯路**：先怀疑是 runtime 的 `is_readable_by` 放行（chat session 以 bot instance id 为 initiator、`visibility` 留空），读码后发现 `initiator.is_some()` 会让新会话**默认 Private**（`session_manager.rs:1398`），真正的口子是这个子转录读端点**完全不做 scope 检查**（`adapter/http/server.rs:4577` 直接读盘），挡它的只有 Gateway 的 ACL —— 所以修在 ACL，不在 runtime |
 | 30 | chat 宿主轮有自己的 `TurnSurface`：不写引用行、不打卡片、会话绑住 Chat log | 通过 | runtime `a_chat_host_turn_asks_no_card_even_with_an_intervener_roster`（`loop_interaction.rs`：`interactive_human() == Some(false)`、`ask_user_question` 被隐藏、`echo_chat()`/`card_target()` 均 `None`）+ `d23_a_chat_turn_is_bound_to_its_chat_log_and_still_writes_no_row`（`subagent_host.rs`：会话 `chat_session_id == 群 chat id`、visibility 不是 `Members`、`chat-append` 仍空） |

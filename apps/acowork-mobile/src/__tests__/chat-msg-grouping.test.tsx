@@ -31,7 +31,6 @@ function render(r: ChatMessageRow, showHeader?: boolean): string {
     agentAvatar: 'ag',
     agentName: 'agent',
     onJumpToExec: () => {},
-    onReplyToRound: () => {},
     onOpenAttachment: () => {},
   }
   return renderToStaticMarkup(<RowView {...props} />)
