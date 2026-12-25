@@ -592,8 +592,8 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   // ChatPanel no longer reads it directly — `effectiveConnection` is the
   // single source of truth for the input box state.
   const effectiveConnection = useChatStore((s) => s.effectiveConnection);
-  // The non-connected-state countdown lives in the title bar's
-  // ConnectionStatusPill, which reads `staleSince` itself.
+  // The non-connected-state countdown lives in the title bar's alert slot
+  // (TitleBarAlerts), which reads `staleSince` itself.
   const availableModels = useChatStore((s) => s.availableModels);
   // The depth levels the current model declares (models.dev
   // `reasoning_options`). Undefined = unknown (custom model) -> the generic

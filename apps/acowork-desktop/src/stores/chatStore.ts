@@ -427,7 +427,7 @@ const WATCHDOG_INTERVAL_MS = 5_000;
  *  `connecting` / `reconnecting` older than this is promoted to
  *  `stale` and gets one `force_reconnect_mqtt`; the episode clock is
  *  then restarted so a still-stuck session retries every window.
- *  Exported so the title-bar connection pill (ConnectionStatusPill) can
+ *  Exported so the title-bar alert slot (TitleBarAlerts) can
  *  compute the "X seconds until auto-recovery" countdown without
  *  hardcoding 30s in two places. */
 export const STUCK_FORCE_RECONNECT_MS = 30_000;

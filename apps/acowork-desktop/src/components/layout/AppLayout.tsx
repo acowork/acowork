@@ -827,8 +827,8 @@ export function AppLayout() {
     });
   }, [mqttConnected, checkHealth]);
 
-  // ADR-036: MQTT connection liveness is surfaced by the title-bar
-  // `ConnectionStatusPill` — one surface, one wording. The status bar used to
+  // ADR-036: MQTT connection liveness is surfaced by the title-bar alert
+  // slot (`TitleBarAlerts`) — one surface, one wording. The status bar used to
   // repeat it with the raw rumqttc error text (`eventloop error: Mqtt state:
   // Connection closed by peer abruptly`) next to the pill, so a sleep/wake
   // blip showed the same fact twice, once in a sentence nobody can act on.

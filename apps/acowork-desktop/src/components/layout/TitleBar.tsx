@@ -3,10 +3,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { log } from "../../lib/logger";
 import { useLayoutStore } from "../../stores/layoutStore";
 import { useTranslation } from "../../i18n/useTranslation";
-import { ConnectionStatusPill } from "./ConnectionStatusPill";
 import { CraftInstallCapsule } from "./CraftInstallCapsule";
-import { StatusPill } from "./StatusPill";
-import { GatewayOutagePill } from "./GatewayOutagePill";
+import { TitleBarAlerts } from "./TitleBarAlerts";
 import { TopContextCapsule } from "./TopContextCapsule";
 import { RenderHealthCapsule } from "./RenderHealthCapsule";
 import type { NavView } from "../../lib/types";
@@ -127,7 +125,16 @@ export function TitleBar({
           className="pointer-events-none absolute inset-y-0 z-10 flex items-center justify-center"
           style={{ left: leftZoneWidth, right: rightZoneWidth ?? 0 }}
         >
-          <TopContextCapsule view={view} />
+          {/* `relative` so the alert slot can hang off the capsule's right
+              edge (`left-full`) and still be positioned by the centred flex
+              container — the capsule itself stays centred because the alert
+              is absolutely positioned out of the flow. */}
+          <div className="relative">
+            <TopContextCapsule view={view} />
+            <div className="absolute left-full top-1/2 z-20 -translate-y-1/2 pl-2">
+              <TitleBarAlerts />
+            </div>
+          </div>
         </div>
       )}
 
@@ -219,38 +226,20 @@ export function TitleBar({
 
           The toggles are OUTSIDE the `!isMacOS` guard on purpose — only
           the window controls (which macOS draws natively as traffic
-          lights) are platform-conditional. The Gateway button carries
-          the outage pill, so hiding it on macOS would leave an outage
-          signal with no way to act on it, while Windows had both. */}
+          lights) are platform-conditional. */}
       <div
         className="flex items-center gap-1"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        {/* MQTT/agent liveness + its Connect/Reconnect action. It used to be a
-            full-width amber strip inside the chat composer, where it pushed the
-            text field down on every reconnect.
-            It goes FIRST in the cluster, left of the Gateway glyph, on purpose:
-            the cluster is right-anchored, so a new sibling at the left edge
-            grows the row leftward and leaves every existing icon where the eye
-            already knows it. Inserted after the glyph it would shove the whole
-            cluster sideways for as long as the pill is up. */}
-        <ConnectionStatusPill />
-        {/* Gateway unreachable — the outage signal that used to ride on the
-            gateway switcher icon. Visible on every view, gone the moment
-            the server answers again. */}
-        <GatewayOutagePill />
-        {/* Craft install running in the background — left of the Gateway
-            glyph so the cluster grows leftward and existing icons stay put. */}
+        {/* Craft install running in the background — left of the window
+            buttons so the cluster grows leftward and existing icons stay
+            put. Progress, not an alert: the alerts all live in the single
+            slot beside the bot capsule (see TitleBarAlerts). */}
         <CraftInstallCapsule />
         {/* The gateway switcher and the appearance menu are NOT here any
             more: both moved into the sidebar account menu as two nested
             pages, which keeps the window chrome down to signals and OS
             buttons. */}
-        {/* Transient status message (Gateway outage / MQTT loss / debug
-            output). It sits next to the Gateway outage pill so both read as
-            one family of "something is wrong with the connection" markers
-            in the same corner of the title bar. */}
-        <StatusPill />
         {!isMacOS && (
           <>
             <button

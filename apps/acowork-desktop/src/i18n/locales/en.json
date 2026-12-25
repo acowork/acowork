@@ -29,7 +29,12 @@
     "appearance": "Appearance",
     "switchGatewayServer": "Switch gateway server",
     "switchTheme": "Switch theme",
-    "gatewayUnreachableHint": "Switch server from the account menu in the sidebar footer"
+    "gatewayUnreachableHint": "Switch server from the account menu in the sidebar footer",
+    "alerts": {
+      "title": "Connection alerts",
+      "open": "Show connection alerts ({{count}})",
+      "moreHint": "{{count}} more behind this"
+    }
   },
   "accentColors": {
     "blue": "Blue",

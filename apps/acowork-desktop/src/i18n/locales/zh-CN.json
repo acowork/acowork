@@ -124,7 +124,12 @@
     "appearance": "外观",
     "switchGatewayServer": "切换 Gateway 服务器",
     "switchTheme": "切换主题",
-    "gatewayUnreachableHint": "在侧栏底部的账号菜单里切换服务器"
+    "gatewayUnreachableHint": "在侧栏底部的账号菜单里切换服务器",
+    "alerts": {
+      "title": "连接提示",
+      "open": "查看连接提示（{{count}}）",
+      "moreHint": "还有 {{count}} 条提示"
+    }
   },
   "accentColors": {
     "blue": "蓝色",

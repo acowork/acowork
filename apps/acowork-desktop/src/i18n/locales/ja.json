@@ -123,7 +123,12 @@
     "appearance": "外観",
     "switchGatewayServer": "Gateway サーバーを切り替え",
     "switchTheme": "テーマを切り替え",
-    "gatewayUnreachableHint": "サイドバー下部のアカウントメニューでサーバーを切り替え"
+    "gatewayUnreachableHint": "サイドバー下部のアカウントメニューでサーバーを切り替え",
+    "alerts": {
+      "title": "接続の通知",
+      "open": "接続の通知を表示（{{count}}）",
+      "moreHint": "他に {{count}} 件の通知"
+    }
   },
   "accentColors": {
     "blue": "ブルー",

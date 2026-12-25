@@ -123,7 +123,12 @@
     "appearance": "外觀",
     "switchGatewayServer": "切換 Gateway 伺服器",
     "switchTheme": "切換主題",
-    "gatewayUnreachableHint": "在側欄底部的帳號選單裡切換伺服器"
+    "gatewayUnreachableHint": "在側欄底部的帳號選單裡切換伺服器",
+    "alerts": {
+      "title": "連線提示",
+      "open": "查看連線提示（{{count}}）",
+      "moreHint": "還有 {{count}} 條提示"
+    }
   },
   "accentColors": {
     "blue": "藍色",

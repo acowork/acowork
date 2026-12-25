@@ -123,7 +123,12 @@
     "appearance": "외관",
     "switchGatewayServer": "Gateway 서버 전환",
     "switchTheme": "테마 전환",
-    "gatewayUnreachableHint": "사이드바 하단의 계정 메뉴에서 서버 전환"
+    "gatewayUnreachableHint": "사이드바 하단의 계정 메뉴에서 서버 전환",
+    "alerts": {
+      "title": "연결 알림",
+      "open": "연결 알림 보기 ({{count}})",
+      "moreHint": "알림 {{count}}건 더 있음"
+    }
   },
   "accentColors": {
     "blue": "블루",
