@@ -204,7 +204,8 @@ user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_to
 2. **第二片（同一提交之后）删服务端**：gateway `chat_blocks.rs`（1659 行）+ `chat_client::rounds_read/rounds_write`，
    user `rounds_cache.rs`（543 行）+ `/internal/chat-sessions/{id}/rounds` 的 GET/PUT + `chat_sessions::rounds_read/rounds_write`
    （连带 14 个只测这套缓存的用例）。**移动端同构跟改**：`apps/acowork-mobile/src/lib/api.ts` 的 `fetchChatBlocks` 走同一
-   条代理路径（本机缺 `vite`，移动端测试跑不了，只做了 `npm run typecheck`）。
+   条代理路径（本机原本缺 `node_modules`，接一份 junction 到 desktop 的之后跑起来了：68 文件 / 642 例通过，
+  4 个文件缺 `jsqr`，见 #27）。
 
 **还没做**：D28 迁移脚本。**#27 的「无回归」需要实机开一次 chat 面确认**（桌面单测与 clippy 都过了，没有真的看渲染）。
 
@@ -537,7 +538,7 @@ redlines 通过。
 | 24 | chat 面一次派发 = 一个气泡；续投更新同一气泡；execute 面点开同一个 `ChildSessionView` | 通过（渲染侧） | 桌面 `AgentChatView.test.tsx`（一个 run 一个气泡 / 两个 session 两个气泡 / 点气泡打开只读子转录）+ `ChatRunBubble` + `DelegationBubble.test.tsx`。**execute 面那一半只有单测**，没有跨面的端到端 |
 | 25 | 子 agent 气泡没有折叠 / 续投 / 交付物行 | 通过 | `DelegationBubble.test.tsx`（3 例）；D25 反向纪律写在组件文件头 |
 | 26 | 迁移脚本 `--dry-run` + 重跑幂等 | **未做（阻塞）** | 脚本要放临时目录，且数据在网关机 `192.168.3.67` 的 user 服务 chat-sessions 目录（见 §5） |
-| 27 | `GET /api/chat-blocks` 与 `rounds_cache.rs` 在 P5 后不存在，chat 面无回归 | **部分** | 前半已做：`chat_blocks.rs` + `rounds_cache.rs` + user 的 `/internal/chat-sessions/{id}/rounds` 已删，桌面与移动端的 `fetchChatBlocks` 改走 `/api/agents/{id}/sessions/{sid}/rounds?ids=`（`3bfcbb667` + 后续删除提交）。后半「无回归」只在单测层：桌面 `chatBlocks.test`/`chatBlockStore.test`/`chat+lib+stores` 344 文件全绿、gateway 1101 例、user 242 例通过；**移动端测试在本机跑不了**（根 `node_modules` 未装），只过了 `npm run typecheck`；实机渲染未验 |
+| 27 | `GET /api/chat-blocks` 与 `rounds_cache.rs` 在 P5 后不存在，chat 面无回归 | **部分** | 前半已做：`chat_blocks.rs` + `rounds_cache.rs` + user 的 `/internal/chat-sessions/{id}/rounds` 已删，桌面与移动端的 `fetchChatBlocks` 改走 `/api/agents/{id}/sessions/{sid}/rounds?ids=`（`3bfcbb667` + 后续删除提交）。后半「无回归」在单测层：桌面 `chatBlocks.test`/`chatBlockStore.test`/`chat+lib+stores` 344 文件全绿、gateway 1101 例、user 242 例通过；**移动端套件现在跑得起来**（本机原本没有 `apps/acowork-mobile/node_modules`，用 `mklink /J node_modules ..\acowork-desktop\node_modules` 接一份即可，已被 gitignore）：**68 文件 / 642 例通过**，4 个文件挂在缺 `jsqr` 上（transform 阶段就失败，与本次改动无关）。顺手补掉最后一处过期断言 `chatBlockStore.test.ts:82`（`mock.calls[2]![1]` → `[0]`，`41ee01e2e`）。**实机渲染仍未验** |
 | 28 | 任务派发链路零变化 | 通过 | 前半：`TurnOrigin::PmTask.policy().router_eligible == false`（`intent.rs` 有断言）+ 任务线整条没被改动。后半（「任务执行 session 不出现在任何 chat session 的 transcript 里」）钉在 `d22_chat_turn_keeps_one_session_per_counterparty`（`subagent_host.rs`）：拿 `task:p1:T1` 走同一个 chat 宿主跑一轮 → 会话与两条 chat 会话都不同，且 chat 工作区 `conversations/*.jsonl` 里除它自己那份之外再没有一行含任务文本（= 任务会话是独立 transcript，chat 日志吸收不了它）。**口径**：这里的「chat session 的 transcript」= chat 自己那份会话日志（P4b 后 chat 面读的就是它）；D30 明说保留的「群日志任务通知行 + `execution_round` 行」不在本条的排除范围（那是行，不是 transcript 内容）。真实链路上任务会话落在 execute agent 的 `{work_dir}/conversations/`，与 chat 的 `subagents/chat/workspace/conversations/` 本来就不同目录；这一例防的是「键被合并 / 会话被复用」 |
 | 29 | 引用即入口两跳只读；普通群成员看不到入口 | **部分** | runtime `r2_a_group_row_cites_the_newest_row_of_the_chat_session` + user `a_group_rows_chat_citation_is_a_declared_key` + 桌面出处 chip → `ChildSessionView(citeSeq)`。「只对 bot 所有者可见」没做（等账号域给 owner 判定），文档已记 |
 
