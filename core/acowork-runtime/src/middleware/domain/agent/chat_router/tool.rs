@@ -304,21 +304,6 @@ pub fn router_tools(memory_tool: Option<&str>, http_enabled: bool) -> Vec<Value>
     tools
 }
 
-/// The delivery vocabulary of `SessionManager::chat_dispatch`.
-///
-/// It outlives the router's own `dispatch` tool: the addressing ladder uses it
-/// (levels 1–3 address an existing session from a durable fact), and the
-/// dispatcher needs both arms to stamp the chat binding correctly. A router
-/// model may only ever cause `New`; `Existing` arrives through an address a
-/// human supplied, never through a tool call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Target {
-    /// Continue the execution session a human addressed.
-    Existing(String),
-    /// Start a fresh execution session.
-    New,
-}
-
 /// The act a router turn decided on. `Not calling either tool` is the third
 /// arm of the decision (`Answer`, in the runner's `Outcome`).
 #[derive(Debug, Clone, PartialEq)]

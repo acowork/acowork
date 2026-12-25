@@ -211,7 +211,7 @@ impl IntentSendTool {
         params: &Value,
         ctx: &ToolContext,
     ) -> ToolResult {
-        use crate::middleware::domain::agent::chat_router::tool::Target;
+        use crate::middleware::domain::agent::session::intent_routing::Target;
         use crate::middleware::domain::agent::session::SessionMessage;
 
         let Some(coords) = link.coords.read().await.get(ctx.session_id.as_deref().unwrap_or_default()).cloned() else {

@@ -48,7 +48,7 @@ use super::tool::{
     memory_recall_tool_name, parse_exec_session_create, parse_exec_session_route_confirm,
     parse_exec_session_read_round, router_tools, Act, ActError, AliasTable,
     EXEC_SESSION_CREATE_TOOL, EXEC_SESSION_READ_ROUND_TOOL, EXEC_SESSION_ROUTE_CONFIRM_TOOL,
-    HTTP_REQUEST_TOOL, Target,
+    HTTP_REQUEST_TOOL,
 };
 use super::{ChatSessionManager, ChatSlot, RouteAnswer};
 use crate::middleware::domain::agent::agent_core::AgentCore;
@@ -62,6 +62,7 @@ use crate::middleware::domain::agent::chat_turn::{
     chat_turn_text, pinned_chat_refs, render_pinned_rounds, turn_attachments, turn_refs,
 };
 use crate::middleware::domain::agent::config::ChatRouterConfig;
+use crate::middleware::domain::agent::session::intent_routing::Target;
 
 /// Per-result ceiling for an information tool fed back to the model. Generous
 /// (a whole page of search hits or recalled memories), yet bounded: one

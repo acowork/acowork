@@ -1083,7 +1083,7 @@ mod tests {
     /// continuation — the suppression must not widen into disabling level 3.
     #[tokio::test]
     async fn quoted_material_takes_the_level_three_branch_away() {
-        use crate::middleware::domain::agent::chat_router::tool::Target;
+        use crate::middleware::domain::agent::session::intent_routing::Target;
         let dir = tempfile::TempDir::new().expect("temp work dir");
         let (sm, chat_sessions) = chat_router_test_pair(dir.path());
         // Exactly one continuation candidate: a session bound to this chat and

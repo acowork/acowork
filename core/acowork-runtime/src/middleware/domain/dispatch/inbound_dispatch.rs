@@ -1163,7 +1163,7 @@ async fn route_intent_addressed(
         guard
             .chat_dispatch(
                 &chat_session_id,
-                crate::middleware::domain::agent::chat_router::tool::Target::Existing(session_id.to_string()),
+                crate::middleware::domain::agent::session::intent_routing::Target::Existing(session_id.to_string()),
                 crate::middleware::domain::agent::session::intent_routing::SessionSeed::from_json(
                     &env.session_config_json,
                 ),
@@ -1230,8 +1230,8 @@ async fn resolve_legacy_route(
             )
         };
         let target = match continuation {
-            Some(session_id) => crate::middleware::domain::agent::chat_router::tool::Target::Existing(session_id),
-            None => crate::middleware::domain::agent::chat_router::tool::Target::New,
+            Some(session_id) => crate::middleware::domain::agent::session::intent_routing::Target::Existing(session_id),
+            None => crate::middleware::domain::agent::session::intent_routing::Target::New,
         };
         guard
             .chat_dispatch(

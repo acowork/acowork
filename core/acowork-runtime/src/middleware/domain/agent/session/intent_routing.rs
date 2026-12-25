@@ -34,6 +34,22 @@
 //! always an explicit decision: the router's `target="new"`, the PM task
 //! lifecycle, or the user.
 
+/// The delivery vocabulary of `SessionManager::chat_dispatch`.
+///
+/// It outlives the router (ADR-135 §9.10 R2 #3: the chat host dispatches into an
+/// execution session through the same call the router used): the addressing
+/// ladder uses it (levels 1-3 address an existing session from a durable fact),
+/// and the dispatcher needs both arms to stamp the chat binding correctly. A
+/// model may only ever cause `New`; `Existing` arrives through an address a
+/// human supplied, never through a tool call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// Continue the execution session a human addressed.
+    Existing(String),
+    /// Start a fresh execution session.
+    New,
+}
+
 /// Derive the routing key from an inbound intent envelope.
 ///
 /// A turn that names its conversation continues that conversation; a turn that

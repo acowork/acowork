@@ -910,11 +910,11 @@ impl SessionManager {
     pub async fn chat_dispatch(
         &mut self,
         chat_session_id: &str,
-        target: crate::middleware::domain::agent::chat_router::tool::Target,
+        target: crate::middleware::domain::agent::session::intent_routing::Target,
         seed: Option<super::intent_routing::SessionSeed>,
         initiator: Option<&str>,
     ) -> Result<(String, bool)> {
-        use crate::middleware::domain::agent::chat_router::tool::Target;
+        use crate::middleware::domain::agent::session::intent_routing::Target;
 
         let seed = self.clamp_seed(seed);
 
@@ -6667,7 +6667,7 @@ mod tests {
         // group chat are two pieces of work, so each dispatch owns its session —
         // nobody types into somebody else's conversation, and an admin cannot
         // write either of them.
-        use crate::middleware::domain::agent::chat_router::tool::Target;
+        use crate::middleware::domain::agent::session::intent_routing::Target;
         let (alice_sid, alice_new) = manager
             .chat_dispatch("cs-group-1", Target::New, None, Some("u-alice"))
             .await
@@ -6954,7 +6954,7 @@ mod tests {
     /// watching. Nothing is ever re-pointed: a Chat has no "current session".
     #[tokio::test]
     async fn chat_dispatch_applies_the_seed_only_when_it_opens_a_session() {
-        use crate::middleware::domain::agent::chat_router::tool::Target;
+        use crate::middleware::domain::agent::session::intent_routing::Target;
         use crate::middleware::domain::agent::session::intent_routing::SessionSeed;
 
         let (mut manager, work_dir) = seed_test_manager("seed_dispatch");
@@ -7046,7 +7046,7 @@ mod tests {
     /// when a physical session was created, and `false` on every reuse path.
     #[tokio::test]
     async fn opened_new_tracks_physical_creation_not_dispatch_intent() {
-        use crate::middleware::domain::agent::chat_router::tool::Target;
+        use crate::middleware::domain::agent::session::intent_routing::Target;
 
         let (mut manager, work_dir) = seed_test_manager("opened_new");
 
