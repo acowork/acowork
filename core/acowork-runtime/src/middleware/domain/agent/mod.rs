@@ -12,6 +12,7 @@ pub mod avatar_config_impl;
 pub mod bootstrap_autobio;
 pub mod budget_guard;
 pub mod chat_router;
+pub mod chat_turn;
 pub mod compression_constants;
 pub mod context;
 

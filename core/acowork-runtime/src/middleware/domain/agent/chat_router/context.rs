@@ -27,7 +27,10 @@ use acowork_core::providers::traits::ChatMessage;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::prompt::truncate_utf8;
+use crate::middleware::domain::agent::chat_turn::{
+    attachments_line, is_attachment_only, join_capped, sanitize_inline, truncate_body,
+    ATTACHMENT_ONLY_PLACEHOLDER,
+};
 
 /// Rows that fit one Gateway page minus the current message and the anchor
 /// row — the hard ceiling on any window, enforced by the transport rather
@@ -37,15 +40,7 @@ pub const PAGE_ROWS: usize = GATEWAY_MAX_PAGE - 2;
 pub const GATEWAY_MAX_PAGE: usize = 50;
 /// Per-row body cap (`max_message_bytes`).
 pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 2048;
-/// Attachment metadata cap per row.
-pub const ATTACHMENT_META_MAX_BYTES: usize = 512;
-/// Fixed truncation marker.
-pub const TRUNCATION_SUFFIX: &str = "…[truncated]";
 
-/// Stands in for an empty body when the turn carried files instead of words.
-/// Fixed bytes on purpose: the decision log and the tests must be able to name
-/// the exact shape a degenerate turn was routed with.
-pub const ATTACHMENT_ONLY_PLACEHOLDER: &str = "(no text — the message is its attachments)";
 
 // ── Wire rows ─────────────────────────────────────────────────────────
 
@@ -424,68 +419,8 @@ fn prefix_body(
     out
 }
 
-/// The one answer to "does this turn carry anything at all?".
-///
-/// Words, an uploaded file, or a named reference. Two consumers ask it — the
-/// routing gate (a turn with no content is not worth a router call) and Block C
-/// (a turn with content and no words is a normal turn, not a blank one) — and
-/// they must not answer separately, or the gate can wave through a turn the
-/// prompt then renders as an empty message.
-pub(crate) fn turn_has_content(
-    user_message: &str,
-    uploads: &[ChatAttachmentMeta],
-    refs: &[AttachmentLabel],
-) -> bool {
-    !user_message.trim().is_empty() || !uploads.is_empty() || !refs.is_empty()
-}
 
-/// `true` when the turn carries files or references and no words.
-///
-/// One predicate for two surfaces — the Block C body and the decision log —
-/// so the prompt and the log can never disagree about what a turn was. A
-/// whitespace-only body counts as no words: the human attached and did not type.
-pub(crate) fn is_attachment_only(
-    user_message: &str,
-    uploads: &[ChatAttachmentMeta],
-    refs: &[AttachmentLabel],
-) -> bool {
-    user_message.trim().is_empty() && turn_has_content(user_message, uploads, refs)
-}
 
-/// Entries joined by `, ` and capped at [`ATTACHMENT_META_MAX_BYTES`]. An
-/// entry that does not fit is dropped whole, so a line never ends mid-entry.
-///
-/// One loop for both attachment lists: the cap is a prompt-budget rule, not a
-/// property of either arm, and two copies of it start disagreeing the moment
-/// one of them is retuned.
-fn join_capped(entries: impl Iterator<Item = String>) -> Option<String> {
-    let mut out = String::new();
-    for entry in entries {
-        let entry = if out.is_empty() {
-            entry
-        } else {
-            format!(", {entry}")
-        };
-        if out.len() + entry.len() > ATTACHMENT_META_MAX_BYTES {
-            break;
-        }
-        out.push_str(&entry);
-    }
-    (!out.is_empty()).then_some(out)
-}
-
-/// `report.pdf (application/pdf, 12KB), screenshot.png (image/png, 340KB)` —
-/// the files this turn's human uploaded into the conversation.
-pub(crate) fn attachments_line(attachments: &[ChatAttachmentMeta]) -> Option<String> {
-    join_capped(attachments.iter().map(|att| {
-        format!(
-            "{} ({}, {})",
-            sanitize_inline(&att.filename),
-            sanitize_inline(&att.mime),
-            human_size(att.size)
-        )
-    }))
-}
 
 /// `chat_prompt.rs, src/lib.rs (L12-L25)` — what the turn names without
 /// holding. A reference is not a copy (ADR-046): the Agent that receives it
@@ -527,37 +462,8 @@ fn attachment_lines(uploads: &[ChatAttachmentMeta], refs: &[AttachmentLabel]) ->
     out
 }
 
-/// `900B` / `12KB` / `3.4MB` — deterministic, no locale.
-pub fn human_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes}B")
-    } else if bytes < 1024 * 1024 {
-        format!("{}KB", bytes / 1024)
-    } else {
-        format!("{:.1}MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
 
-/// Replace newlines/tabs inside a one-line field so a filename cannot forge
-/// a second logical line.
-fn sanitize_inline(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
 
-/// Truncate a body to `max` bytes on a UTF-8 boundary, appending
-/// [`TRUNCATION_SUFFIX`] when anything was cut. Returns the input unchanged
-/// (no allocation) when it fits.
-pub fn truncate_body(body: &str, max: usize) -> String {
-    if body.len() <= max {
-        return body.to_string();
-    }
-    let keep = max.saturating_sub(TRUNCATION_SUFFIX.len());
-    format!("{}{TRUNCATION_SUFFIX}", truncate_utf8(body, keep))
-}
 
 // ── Block C ───────────────────────────────────────────────────────────
 
@@ -746,6 +652,7 @@ pub fn prefix_hash(block_a: &str, tools_json: &str, history: &[ChatMessage]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::middleware::domain::agent::chat_turn::TRUNCATION_SUFFIX;
 
     fn row(seq: u64, kind: &str, from: &str, body: &str) -> ChatRow {
         ChatRow {

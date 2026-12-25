@@ -797,7 +797,7 @@ pub(crate) async fn route_intent_inbound(
         && !env.source_chat_session_id.is_empty()
         && crate::middleware::domain::agent::chat_router::runner::explicit_mention(&env)
         && !crate::middleware::domain::agent::chat_router::runner::force_new(&env)
-        && crate::middleware::domain::agent::chat_router::runner::pinned_chat_refs(&env).is_empty()
+        && crate::middleware::domain::agent::chat_turn::pinned_chat_refs(&env).is_empty()
     {
         let chat = env.source_chat_session_id.clone();
         let initiator = Some(env.from.as_str()).filter(|s| !s.is_empty());
@@ -934,7 +934,7 @@ fn spawn_chat_agent_turn(
         };
 
         let Some(text) =
-            crate::middleware::domain::agent::chat_router::runner::chat_turn_prompt(&env, &work_dir)
+            crate::middleware::domain::agent::chat_turn::chat_turn_prompt(&env, &work_dir)
         else {
             return;
         };
@@ -947,7 +947,7 @@ fn spawn_chat_agent_turn(
             .get("chat_kind")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
-        let (surface, peer) = if crate::middleware::domain::agent::chat_router::prompt::is_group_surface(kind) {
+        let (surface, peer) = if crate::middleware::domain::agent::chat_turn::is_group_surface(kind) {
             ("group", env.source_chat_session_id.clone())
         } else {
             ("private", env.from.clone())
@@ -1282,7 +1282,7 @@ fn chat_surface(
         .get("chat_kind")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
-    if crate::middleware::domain::agent::chat_router::prompt::is_group_surface(kind) {
+    if crate::middleware::domain::agent::chat_turn::is_group_surface(kind) {
         CandidateSurface::Group
     } else {
         CandidateSurface::Direct
@@ -1305,10 +1305,10 @@ pub(crate) fn context_refs_with_material(
     work_dir: &std::path::Path,
 ) -> Vec<acowork_core::MessageRef> {
     let mut context_refs = crate::middleware::domain::agent::intent_turn::context_refs_from_params(params);
-    let pinned = crate::middleware::domain::agent::chat_router::runner::pinned_chat_refs_from_params(params);
+    let pinned = crate::middleware::domain::agent::chat_turn::pinned_chat_refs_from_params(params);
     if !pinned.is_empty() {
         context_refs.extend(
-            crate::middleware::domain::agent::chat_router::runner::render_pinned_rounds(
+            crate::middleware::domain::agent::chat_turn::render_pinned_rounds(
                 &work_dir.join("conversations"),
                 &pinned,
             )

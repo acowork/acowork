@@ -36,6 +36,8 @@
 //! Everything here must stay byte-stable for a fixed (prompt, surface,
 //! identity) triple: no timestamps, no candidate lists, no message ids.
 
+use crate::middleware::domain::agent::chat_turn::{is_group_surface, truncate_utf8};
+
 pub use acowork_core::chat_prompt::{
     CHAT_PROMPT_TAIL, CHAT_PROMPT_TAIL_MARKER, CHAT_PROMPT_TAIL_RESERVE_BYTES,
     CHAT_ROUTER_BASE_PROMPT, DEFAULT_CHAT_PERSONA, MAX_CHAT_PROMPT_BYTES, SCENARIO_DM,
@@ -69,11 +71,6 @@ pub fn default_persona(source: &SelfIdentity) -> String {
     )
 }
 
-/// True when the surface is a group (`user_group`, `project_group`, or an
-/// unknown kind).
-pub fn is_group_surface(chat_kind: &str) -> bool {
-    !chat_kind.trim().eq_ignore_ascii_case("user_agent")
-}
 
 /// Label used in the `[runtime context]` block (`surface: dm|group`).
 pub fn surface_label(chat_kind: &str) -> &'static str {
@@ -309,17 +306,6 @@ pub fn build_block_a(
     out
 }
 
-/// Truncate to at most `max` bytes without splitting a UTF-8 character.
-pub fn truncate_utf8(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut end = max;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
 
 #[cfg(test)]
 mod tests {
