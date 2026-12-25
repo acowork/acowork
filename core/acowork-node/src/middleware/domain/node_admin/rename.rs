@@ -119,6 +119,8 @@ pub async fn rename(config: NodeConfig, new_name: &str) -> Result<(), NodeError>
             info.node_id = node_id.clone();
             info.node_name = new_name.to_string();
             let envelope = DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(data_envelope::Payload::NodeInfo(info)),
             };

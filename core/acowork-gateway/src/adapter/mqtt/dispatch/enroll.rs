@@ -388,6 +388,8 @@ pub(super) async fn publish_enroll_result(
     let node_id = result.node_id.clone();
     let topic = acowork_core::node::node_enroll_result_topic(&node_id);
     let envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::NodeEnrollResult(result)),
     };
@@ -424,6 +426,8 @@ mod tests {
             device_pubkey: String::new(),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeEnroll(enroll)),
         };
@@ -461,6 +465,8 @@ mod tests {
             ..Default::default()
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeInfo(info)),
         };

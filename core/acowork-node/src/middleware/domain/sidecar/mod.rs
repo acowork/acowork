@@ -65,6 +65,8 @@ pub(crate) async fn publish_lsps_state(
 ) -> Result<(), crate::model::error::NodeError> {
     let payload = build_lsps_payload(advertise_host, port, ready);
     let envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::AvailableLsps(payload)),
     };

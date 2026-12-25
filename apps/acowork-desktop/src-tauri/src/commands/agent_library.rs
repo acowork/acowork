@@ -1505,16 +1505,28 @@ builtin_avatar = \"icon-15\"",
             eprintln!("skipped: {} is not present in this checkout", bundled.display());
             return;
         }
+        // The two hosted-app operator bots (FigCraft / VectorCraft) declare no
+        // capabilities and ship no skills on purpose — their only working
+        // surface is the app's MCP, so there is nothing of their own to list
+        // (see `bots/figcraft-bot/manifest.toml`). Every platform agent must
+        // carry the whole card.
+        const HOSTED_APP_OPERATORS: &[&str] = &[
+            "com.acowork.figcraft.bot",
+            "com.acowork.vectorcraft.bot",
+        ];
         for row in &list_rows(&bundled).rows {
             assert_eq!(row.error, None, "{} reported an error", row.file_name);
             assert!(row.role.is_some(), "{} has no role", row.file_name);
             assert!(!row.labels.is_empty(), "{} has no labels", row.file_name);
-            assert!(
-                !row.capabilities.is_empty(),
-                "{} has no capability keys",
-                row.file_name
-            );
-            assert!(!row.skills.is_empty(), "{} has no skills", row.file_name);
+            let is_operator = HOSTED_APP_OPERATORS.contains(&row.file_name.as_str());
+            if !is_operator {
+                assert!(
+                    !row.capabilities.is_empty(),
+                    "{} has no capability keys",
+                    row.file_name
+                );
+                assert!(!row.skills.is_empty(), "{} has no skills", row.file_name);
+            }
             let Some(LocalAvatar::Packaged { data_url }) = row.avatar.as_ref() else {
                 panic!("{} has no packaged avatar", row.file_name)
             };

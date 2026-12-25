@@ -400,34 +400,9 @@ async fn apply_pull_body(
     // decision and the new payload application.
     let mut cache_guard = cache.write().await;
 
-    // ADR-059 §5.3: pre-emptive generation switch.
-    let local_instance = cache_guard
-        .bootstrap_instance_id()
-        .unwrap_or("")
-        .to_string();
-    if !remote_instance_id.is_empty()
-        && !local_instance.is_empty()
-        && remote_instance_id != local_instance
-    {
-        info!(
-            old = %local_instance,
-            new = %remote_instance_id,
-            "Generation switch detected during active pull; clearing old resource snapshots"
-        );
-        cache_guard.providers = None;
-        cache_guard.mcps = None;
-        cache_guard.embedding_models = None;
-        cache_guard.lsps = None;
-        cache_guard.user_profile = None;
-        // `bootstrap` will be overwritten by the bootstrap_state
-        // payload via `update_from_mqtt` below, which also clears
-        // every resource snapshot under a bootstrap-driven switch.
-        // We therefore also reset `bootstrap` here so the bootstrap's
-        // own switch logic can fire on the first `update_from_mqtt`
-        // call below without being confused by a stale snapshot.
-        cache_guard.bootstrap = None;
-    }
-
+    // No pre-emptive clearing here: each pulled envelope carries the
+    // Gateway identity, so `update_from_mqtt` drops the previous Gateway's
+    // snapshots on its own when (and only when) the identity changed.
     let mut applied = 0usize;
     let mut skipped = 0usize;
     for (topic, value) in topics {
@@ -483,9 +458,19 @@ async fn apply_pull_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::mqtt::available_cache::{Cached, GatewayStamp};
     use crate::adapter::mqtt::new_shared_cache;
     use acowork_core::mqtt_proto::{BootstrapState, LlmProtocol, ProviderRef};
     use mockito::Server;
+
+    /// Wrap a snapshot as an unstamped (identity-less) cache entry, the way
+    /// a pre-ADR-136 Gateway's payload would arrive.
+    fn unstamped<T>(value: T) -> Cached<T> {
+        Cached {
+            stamp: GatewayStamp::default(),
+            value,
+        }
+    }
 
     #[test]
     fn backoff_grows_then_caps() {
@@ -516,8 +501,10 @@ mod tests {
 
     /// Encode an AvailableProviders envelope and base64 it the way the
     /// Gateway's `GlobalResourcesView.topics` does.
-    fn providers_topic_payload(version: u64) -> String {
+    fn providers_topic_payload(gateway_id: &str, version: u64) -> String {
         let envelope = DataEnvelope {
+            gateway_id: gateway_id.to_string(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
@@ -542,8 +529,15 @@ mod tests {
 
     /// Encode a BootstrapState envelope (ADR-059 §5.3 generation
     /// snapshot) and base64 it.
-    fn bootstrap_topic_payload(instance_id: &str, version: u64, phase: i32) -> String {
+    fn bootstrap_topic_payload(
+        gateway_id: &str,
+        instance_id: &str,
+        version: u64,
+        phase: i32,
+    ) -> String {
         let envelope = DataEnvelope {
+            gateway_id: gateway_id.to_string(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::BootstrapState(BootstrapState {
@@ -579,11 +573,11 @@ mod tests {
         // have delivered while the active pull was still pending.
         {
             let mut guard = cache.write().await;
-            guard.providers = Some(acowork_core::mqtt_proto::AvailableProviders {
+            guard.providers = Some(unstamped(acowork_core::mqtt_proto::AvailableProviders {
                 version: 9,
                 default_fallback_models: vec![],
                 providers: vec![],
-            });
+            }));
         }
 
         let client = reqwest::Client::new();
@@ -674,7 +668,7 @@ mod tests {
         let body = serde_json::json!({
             "instance_id": "gen-A",
             "topics": {
-                "acowork/global/providers": providers_topic_payload(3),
+                "acowork/global/providers": providers_topic_payload("gw-test", 3),
             }
         })
         .to_string();
@@ -698,19 +692,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn try_pull_once_generation_switch_clears_old_snapshots() {
-        // ADR-059 §5.3: a different remote instance_id must drop the
-        // old generation's resource snapshots BEFORE the new payload is
-        // applied — otherwise the new (lower-version) snapshot would be
-        // rejected as "stale" by update_from_mqtt and the old
-        // generation's providers would linger.
+    async fn try_pull_once_gateway_switch_drops_previous_gateway_snapshots() {
+        // ADR-136: a pull from a *different* Gateway (`gw_id` changed) drops
+        // the previous Gateway's snapshots before the new payload lands —
+        // its provider keys, catalogs and user profile are unrelated. The
+        // pulled snapshot carries a lower version (3 < 9) and is still
+        // accepted, because versions of two Gateways are not comparable.
         let mut server = Server::new_async().await;
         let body = serde_json::json!({
             "instance_id": "gen-B",
             "topics": {
-                "acowork/global/providers": providers_topic_payload(3),
+                "acowork/global/providers": providers_topic_payload("gw-B", 3),
                 "acowork/global/bootstrap": bootstrap_topic_payload(
-                    "gen-B", 1, acowork_core::mqtt_proto::BootstrapPhase::Ready as i32,
+                    "gw-B",
+                    "gen-B",
+                    1, acowork_core::mqtt_proto::BootstrapPhase::Ready as i32,
                 ),
             }
         })
@@ -725,18 +721,25 @@ mod tests {
         let cache = new_shared_cache();
         {
             let mut guard = cache.write().await;
+            guard.gateway_id = Some("gw-A".to_string());
             guard.bootstrap = Some(BootstrapState {
                 protocol_version: 1,
                 instance_id: "9d0e1f2a-3b4c-4025-8465-157f8a9b0c1d".to_string(),
                 version: 7,
                 phase: acowork_core::mqtt_proto::BootstrapPhase::Ready as i32,
-                phase_detail: "old generation".to_string(),
+                phase_detail: "old gateway".to_string(),
                 issued_at_ms: 0,
             });
-            guard.providers = Some(acowork_core::mqtt_proto::AvailableProviders {
-                version: 9,
-                default_fallback_models: vec![],
-                providers: vec![],
+            guard.providers = Some(Cached {
+                stamp: GatewayStamp {
+                    gateway_id: "gw-A".to_string(),
+                    epoch: "e1".to_string(),
+                },
+                value: acowork_core::mqtt_proto::AvailableProviders {
+                    version: 9,
+                    default_fallback_models: vec![],
+                    providers: vec![],
+                },
             });
         }
 
@@ -746,9 +749,8 @@ mod tests {
 
         assert!(matches!(outcome, PullOutcome::Applied));
         let guard = cache.read().await;
+        assert_eq!(guard.gateway_id.as_deref(), Some("gw-B"));
         assert_eq!(guard.bootstrap.as_ref().unwrap().instance_id, "gen-B");
-        // v3 came from gen-B; had the switch not cleared gen-A's v9
-        // first, update_from_mqtt would have rejected it as stale.
         assert_eq!(guard.providers.as_ref().unwrap().version, 3);
     }
 
@@ -783,7 +785,7 @@ mod tests {
         let body = serde_json::json!({
             "instance_id": "gen-A",
             "topics": {
-                "acowork/global/providers": providers_topic_payload(3),
+                "acowork/global/providers": providers_topic_payload("gw-test", 3),
             }
         })
         .to_string();

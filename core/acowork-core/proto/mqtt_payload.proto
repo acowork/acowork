@@ -32,6 +32,25 @@ message DataEnvelope {
   // module (web search is now served exclusively through standard MCP
   // servers). Never reused; the gap is intentional.
   reserved 4;
+
+  // ── Gateway identity (ADR-136) ──
+  // Empty for publishers that are not a Gateway (Runtime / Node / Desktop)
+  // and for Gateways older than this field — consumers MUST treat the empty
+  // string as "unknown", never as a value that differs from a known one.
+  //
+  // `gateway_id` — the Gateway's machine id (`/api/status` → `gw_id`),
+  // minted once and persisted in `relay_identity.json`. Stable across
+  // Gateway restarts: it names the Gateway, not the process. A *different*
+  // `gateway_id` means the client is now talking to a different Gateway and
+  // every cached resource snapshot of the previous one is void.
+  string gateway_id = 37;
+  // `epoch` — the emitting Gateway *process*: the same value as
+  // `BootstrapState.instance_id`, fresh on every Gateway start. A different
+  // `epoch` under an unchanged `gateway_id` is a restart, which resets
+  // in-memory counters, so `version`s from two epochs are not comparable
+  // and a newer epoch must be accepted whatever its version says.
+  string epoch = 38;
+
   oneof payload {
     // ── Global resources (Gateway → all Runtimes, Retained) ──
     AvailableProviders       available_providers       = 2;

@@ -347,16 +347,21 @@ pub async fn get_global_resources(State(state): State<AppState>) -> Response {
 }
 
 /// Wrap a protobuf message into a `DataEnvelope` and return the
-/// base64-encoded wire bytes.
+/// base64-encoded wire bytes. Stamped with the Gateway identity, exactly like
+/// the MQTT publisher's envelopes, so a Runtime that pulls over HTTP sees the
+/// same `gateway_id` / `epoch` its MQTT path would have given it.
 fn encode_envelope_b64<P, F>(payload: &P, into: F) -> String
 where
     P: prost::Message + Clone,
     F: FnOnce(P) -> Payload,
 {
-    let envelope = DataEnvelope {
+    let mut envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(into(payload.clone())),
     };
+    crate::model::gateway_identity::stamp_envelope(&mut envelope);
     let bytes = prost::Message::encode_to_vec(&envelope);
     BASE64.encode(&bytes)
 }

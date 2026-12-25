@@ -418,7 +418,9 @@ impl GatewayMqttClient {
 
     /// Publish a `DataEnvelope` payload to a topic.
     ///
-    /// The envelope is protobuf-encoded and published as binary.
+    /// The envelope is protobuf-encoded and published as binary. This is the
+    /// single MQTT chokepoint, so the Gateway identity (`gateway_id` +
+    /// `epoch`, ADR-136) is stamped here rather than at every call site.
     pub async fn publish_envelope(
         &self,
         topic: &str,
@@ -426,7 +428,9 @@ impl GatewayMqttClient {
         qos: MqttQoS,
         retain: bool,
     ) -> Result<(), GatewayMqttClientError> {
-        let payload = prost::Message::encode_to_vec(envelope);
+        let mut envelope = envelope.clone();
+        crate::model::gateway_identity::stamp_envelope(&mut envelope);
+        let payload = prost::Message::encode_to_vec(&envelope);
         self.client()
             .await
             .publish(topic, qos.into(), retain, payload)
@@ -462,6 +466,8 @@ impl GatewayMqttClient {
             }
         );
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::ControlCommand(command),
@@ -592,6 +598,8 @@ mod tests {
 
         // Build and publish a DataEnvelope
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(

@@ -20,7 +20,7 @@ fn encode_session_config_runtime_realistic() {
         context_window: None,
     };
     
-    let enc = |cfg| DataEnvelope { version: 1, payload: Some(data_envelope::Payload::SessionConfig(cfg)) };
+    let enc = |cfg| DataEnvelope { gateway_id: String::new(), epoch: String::new(), version: 1, payload: Some(data_envelope::Payload::SessionConfig(cfg)) };
     
     let b_unspec = prost::Message::encode_to_vec(&enc(cfg_real(LlmAvailability::Unspecified)));
     let b_configured = prost::Message::encode_to_vec(&enc(cfg_real(LlmAvailability::Configured)));

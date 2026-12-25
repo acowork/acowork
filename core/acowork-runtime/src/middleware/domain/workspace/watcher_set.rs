@@ -73,6 +73,8 @@ impl WorkspaceFsEventSink for MqttFsEventSink {
     async fn publish(&self, event: WorkspaceFsChangeEvent) {
         let workspace_id = event.workspace_id.clone();
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::WorkspaceFsChangeEvent(event)),
         };
@@ -129,6 +131,8 @@ pub(crate) async fn publish_git_status_changed(
 ) {
     let event = crate::middleware::domain::security::git_mutate::changed_event(agent_id, workspace_id);
     let envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::GitStatusChanged(event)),
     };

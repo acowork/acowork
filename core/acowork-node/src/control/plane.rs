@@ -256,6 +256,8 @@ impl NodeControlPlane {
                     agent_count,
                 );
                 let envelope = DataEnvelope {
+                    gateway_id: String::new(),
+                    epoch: String::new(),
                     version: 1,
                     payload: Some(data_envelope::Payload::NodeInfo(info)),
                 };
@@ -285,6 +287,8 @@ impl NodeControlPlane {
                     };
                     let installed_topic = node_agent_installed_topic(&node_id, &entry.instance_id);
                     let envelope = DataEnvelope {
+                        gateway_id: String::new(),
+                        epoch: String::new(),
                         version: 1,
                         payload: Some(data_envelope::Payload::InstalledAgentInfo(info)),
                     };
@@ -450,6 +454,8 @@ impl NodeControlPlane {
                         result_json: None,
                     };
                     let envelope = DataEnvelope {
+                        gateway_id: String::new(),
+                        epoch: String::new(),
                         version: 1,
                         payload: Some(data_envelope::Payload::NodeEvent(event)),
                     };

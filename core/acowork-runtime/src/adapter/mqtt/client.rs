@@ -78,6 +78,8 @@ pub(crate) fn encode_agent_status_payload(
         detail: detail.to_string(),
     };
     prost::Message::encode_to_vec(&DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::AgentStatus(status)),
     })
@@ -1308,6 +1310,8 @@ impl RuntimeMqttClient {
             capabilities_json: String::new(),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AgentMeta(meta)),
         };
@@ -1326,6 +1330,8 @@ impl RuntimeMqttClient {
             node_id: data.node_id.clone().unwrap_or_default(),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AgentConfig(config)),
         };
@@ -1949,6 +1955,8 @@ impl MqttChunkPublisher {
             last_active_at: last_active_at.unwrap_or_default(),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::SessionOpened(payload)),
         };
@@ -1978,6 +1986,8 @@ impl MqttChunkPublisher {
             reason: reason.to_string(),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::SessionNotOpened(payload),
@@ -2031,6 +2041,8 @@ impl MqttChunkPublisher {
             self.instance_id, session_id
         );
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::SessionConfig(config.clone()),
@@ -2068,6 +2080,8 @@ impl MqttChunkPublisher {
             self.instance_id, session_id
         );
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::SessionState(state.clone()),
@@ -2149,6 +2163,8 @@ impl MqttChunkPublisher {
             })),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2169,6 +2185,8 @@ impl MqttChunkPublisher {
             })),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2197,6 +2215,8 @@ impl MqttChunkPublisher {
             })),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2217,6 +2237,8 @@ impl MqttChunkPublisher {
             })),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2249,6 +2271,8 @@ impl MqttChunkPublisher {
             })),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2281,6 +2305,8 @@ impl MqttChunkPublisher {
             )),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2322,6 +2348,8 @@ impl MqttChunkPublisher {
             })),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2347,6 +2375,8 @@ impl MqttChunkPublisher {
             session_message::Event::CompactingEnded(payload)
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(SessionMessage {
                 agent_id,
@@ -2383,6 +2413,8 @@ impl MqttChunkPublisher {
         };
         let event = session_message::Event::CompactionCancelled(payload);
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(SessionMessage {
                 agent_id,
@@ -2419,6 +2451,8 @@ impl MqttChunkPublisher {
             })),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2440,6 +2474,8 @@ impl MqttChunkPublisher {
             })),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2470,6 +2506,8 @@ impl MqttChunkPublisher {
             )),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2493,6 +2531,8 @@ impl MqttChunkPublisher {
             )),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2529,6 +2569,8 @@ impl MqttChunkPublisher {
             )),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2559,6 +2601,8 @@ impl MqttChunkPublisher {
             )),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2600,6 +2644,8 @@ impl MqttChunkPublisher {
             })),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2690,6 +2736,8 @@ impl MqttChunkPublisher {
             )),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2884,6 +2932,8 @@ mod tests {
             })),
         };
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::SessionMessage(event)),
         };
@@ -2953,6 +3003,8 @@ mod tests {
 
     fn encode_available_lsps(endpoint: &str, ready: bool) -> Vec<u8> {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AvailableLsps(
                 acowork_core::mqtt_proto::AvailableLsps {
@@ -2998,6 +3050,8 @@ mod tests {
 
     fn encode_node_info(http_endpoint: &str) -> Vec<u8> {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeInfo(NodeInfo {
                 node_id: "0f0e0d0c-0b0a-4009-8007-060504030201".to_string(),

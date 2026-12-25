@@ -23,7 +23,7 @@ use acowork_core::mqtt_proto::{
 ///
 /// Implemented for every `Available*` proto message that has a `version`
 /// field. The `bootstrap` snapshot is handled separately — its staleness
-/// check also involves `instance_id` (a Gateway generation switch).
+/// check also involves `instance_id` (the Gateway process epoch).
 trait Versioned {
     fn version(&self) -> u64;
 }
@@ -46,35 +46,73 @@ impl_versioned!(
     AvailableUsers,
 );
 
+/// Identity the Gateway stamps on every envelope it publishes (ADR-136).
+///
+/// `gateway_id` names the Gateway — stable across restarts, so a different
+/// one means the client is now talking to a *different* Gateway. `epoch`
+/// names the Gateway process and changes on every restart. Both empty =
+/// unknown (older Gateway, or a non-Gateway publisher): never a switch.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GatewayStamp {
+    pub gateway_id: String,
+    pub epoch: String,
+}
+
+impl GatewayStamp {
+    /// Whether the publisher identified itself at all.
+    fn is_known(&self) -> bool {
+        !self.gateway_id.is_empty()
+    }
+}
+
+/// A cached snapshot paired with the identity of the Gateway that published
+/// it — the two facts the staleness check compares.
+#[derive(Debug, Clone)]
+pub struct Cached<T> {
+    pub stamp: GatewayStamp,
+    pub value: T,
+}
+
+impl<T> std::ops::Deref for Cached<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
 /// In-memory snapshot of all global resource available states.
 ///
 /// Updated atomically when new Retained messages arrive on `acowork/global/#`.
 #[derive(Debug, Clone, Default)]
 pub struct AvailableResourceCache {
+    /// ADR-136: `gateway_id` of the Gateway currently talking to us. `None`
+    /// until a stamped envelope arrives. Only a *change* of this value drops
+    /// the snapshots below — a restart of the same Gateway keeps them.
+    pub gateway_id: Option<String>,
     /// The provider set consumers read: the per-instance snapshot when the
     /// Gateway published one for this Runtime
     /// (`acowork/agents/{instance_id}/providers` — 公共 ∪ this agent owner's
     /// private rows/keys), otherwise the 公共 snapshot. Kept as one field so
     /// every existing reader stays correct.
-    pub providers: Option<AvailableProviders>,
+    pub providers: Option<Cached<AvailableProviders>>,
     /// Last `acowork/global/providers` (公共) snapshot. Read only to rebuild
     /// `providers` when the per-instance publication is absent or cleared.
-    pub global_providers: Option<AvailableProviders>,
+    pub global_providers: Option<Cached<AvailableProviders>>,
     /// Last per-instance snapshot. A complete set, not a delta.
-    pub agent_providers: Option<AvailableProviders>,
-    pub mcps: Option<AvailableMcps>,
-    pub embedding_models: Option<AvailableEmbeddingModels>,
-    pub lsps: Option<AvailableLsps>,
+    pub agent_providers: Option<Cached<AvailableProviders>>,
+    pub mcps: Option<Cached<AvailableMcps>>,
+    pub embedding_models: Option<Cached<AvailableEmbeddingModels>>,
+    pub lsps: Option<Cached<AvailableLsps>>,
     /// ADR-042: Active user profile (Gateway-authoritative). None until
     /// the first `acowork/global/user_profile` retained is received, or
     /// when no user has been created yet.
-    pub user_profile: Option<AvailableUsers>,
+    pub user_profile: Option<Cached<AvailableUsers>>,
     /// ADR-059 Phase 5.3: latest accepted Gateway bootstrap snapshot
     /// (`acowork/global/bootstrap` retained). None until the first
     /// snapshot arrives. Stale retained re-delivery (same `instance_id`
     /// with a lower `version`) is rejected in [`Self::update_from_mqtt`];
-    /// a different `instance_id` switches the Gateway generation and
-    /// drops every old-generation resource snapshot above.
+    /// a different `instance_id` is a Gateway *restart*, not a new Gateway —
+    /// nothing is dropped (see [`Self::adopt_generation`]).
     pub bootstrap: Option<BootstrapState>,
 }
 
@@ -84,20 +122,61 @@ impl AvailableResourceCache {
         Self::default()
     }
 
-    /// Whether `incoming` should replace the currently cached snapshot
-    /// for a resource slot.
+    /// Whether `incoming` should replace the slot's cached snapshot.
     ///
-    /// Returns `true` when no snapshot is cached yet (first delivery)
-    /// or when the incoming `version` has not gone backwards. Returns
-    /// `false` for a stale retained re-delivery — the broker may
-    /// re-deliver an older retained payload after a reconnect, and a
-    /// `version` that went backwards is never a newer snapshot, so the
-    /// caller must keep the cached one.
-    fn is_newer_or_first<T: Versioned>(&self, current: &Option<T>, incoming: &T) -> bool {
+    /// Accepts a first delivery, any snapshot from another Gateway
+    /// generation (its `version` is not comparable — see [`GatewayStamp`]),
+    /// and a same-generation snapshot whose `version` has not gone
+    /// backwards. Rejects only a stale retained re-delivery *within* one
+    /// generation, where a lower `version` is genuinely an older snapshot.
+    fn is_newer_or_first<T: Versioned>(
+        current: &Option<Cached<T>>,
+        incoming: &T,
+        stamp: &GatewayStamp,
+    ) -> bool {
         match current {
-            Some(cur) => incoming.version() >= cur.version(),
             None => true,
+            Some(cur) => {
+                (stamp.is_known() && &cur.stamp != stamp)
+                    || incoming.version() >= cur.value.version()
+            }
         }
+    }
+
+    /// Drop every global-resource snapshot, plus the bootstrap one. Called
+    /// ONLY when the client is now talking to a *different* Gateway
+    /// (`gateway_id` changed) — its provider keys, catalogs and user profile
+    /// have nothing to do with the previous one. A restart of the same
+    /// Gateway never lands here.
+    fn clear_generation(&mut self) {
+        self.providers = None;
+        self.global_providers = None;
+        self.agent_providers = None;
+        self.mcps = None;
+        self.embedding_models = None;
+        self.lsps = None;
+        self.user_profile = None;
+        self.bootstrap = None;
+    }
+
+    /// Fold the envelope's Gateway identity into the cache's generation:
+    /// adopt it on first sight, and drop every old-generation snapshot when
+    /// a stamped envelope names a different Gateway.
+    fn adopt_generation(&mut self, stamp: &GatewayStamp) {
+        if !stamp.is_known() {
+            return;
+        }
+        if let Some(cur) = self.gateway_id.as_deref()
+            && cur != stamp.gateway_id
+        {
+            tracing::info!(
+                old_gateway_id = cur,
+                new_gateway_id = %stamp.gateway_id,
+                "Gateway identity changed — dropped every snapshot of the previous Gateway"
+            );
+            self.clear_generation();
+        }
+        self.gateway_id = Some(stamp.gateway_id.clone());
     }
 
     /// Update the cache from an incoming MQTT message.
@@ -117,6 +196,16 @@ impl AvailableResourceCache {
             }
         };
 
+        // ADR-136: the Gateway stamps its identity on every envelope it
+        // publishes. `gateway_id` names the Gateway (stable across
+        // restarts), `epoch` names the process. Both empty = unknown (an
+        // older Gateway, or a non-Gateway publisher): never a switch.
+        let stamp = GatewayStamp {
+            gateway_id: envelope.gateway_id,
+            epoch: envelope.epoch,
+        };
+        self.adopt_generation(&stamp);
+
         let payload = match envelope.payload {
             Some(p) => p,
             None => return,
@@ -126,11 +215,14 @@ impl AvailableResourceCache {
             acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(p) => {
                 // ADR-059 §5.3: reject stale retained re-delivery (see
                 // `is_newer_or_first`).
-                if !self.is_newer_or_first(&self.global_providers, &p) {
+                if !Self::is_newer_or_first(&self.global_providers, &p, &stamp) {
                     tracing::warn!(
                         stale_version = p.version,
-                        current_version =
-                            self.global_providers.as_ref().map(|c| c.version).unwrap_or(0),
+                        current_version = self
+                            .global_providers
+                            .as_ref()
+                            .map(|c| c.value.version)
+                            .unwrap_or(0),
                         "Rejected stale AvailableProviders retained re-delivery"
                     );
                     return;
@@ -140,16 +232,20 @@ impl AvailableResourceCache {
                     count = p.providers.len(),
                     "Cached AvailableProviders"
                 );
-                self.global_providers = Some(p);
+                self.global_providers = Some(Cached { stamp, value: p });
                 self.recompute_effective_providers();
             }
             acowork_core::mqtt_proto::data_envelope::Payload::AvailableMcps(p) => {
                 // ADR-059 §5.3: reject stale retained re-delivery (see
                 // `is_newer_or_first`).
-                if !self.is_newer_or_first(&self.mcps, &p) {
+                if !Self::is_newer_or_first(&self.mcps, &p, &stamp) {
                     tracing::warn!(
                         stale_version = p.version,
-                        current_version = self.mcps.as_ref().map(|c| c.version).unwrap_or(0),
+                        current_version = self
+                            .mcps
+                            .as_ref()
+                            .map(|c| c.value.version)
+                            .unwrap_or(0),
                         "Rejected stale AvailableMcps retained re-delivery"
                     );
                     return;
@@ -159,18 +255,18 @@ impl AvailableResourceCache {
                     count = p.servers.len(),
                     "Cached AvailableMcps"
                 );
-                self.mcps = Some(p);
+                self.mcps = Some(Cached { stamp, value: p });
             }
             acowork_core::mqtt_proto::data_envelope::Payload::AvailableEmbeddingModels(p) => {
                 // ADR-059 §5.3: reject stale retained re-delivery (see
                 // `is_newer_or_first`).
-                if !self.is_newer_or_first(&self.embedding_models, &p) {
+                if !Self::is_newer_or_first(&self.embedding_models, &p, &stamp) {
                     tracing::warn!(
                         stale_version = p.version,
                         current_version = self
                             .embedding_models
                             .as_ref()
-                            .map(|c| c.version)
+                            .map(|c| c.value.version)
                             .unwrap_or(0),
                         "Rejected stale AvailableEmbeddingModels retained re-delivery"
                     );
@@ -185,15 +281,19 @@ impl AvailableResourceCache {
                     unavailable_reason = %p.unavailable_reason,
                     "Cached AvailableEmbeddingModels"
                 );
-                self.embedding_models = Some(p);
+                self.embedding_models = Some(Cached { stamp, value: p });
             }
             acowork_core::mqtt_proto::data_envelope::Payload::AvailableLsps(p) => {
                 // ADR-059 §5.3: reject stale retained re-delivery (see
                 // `is_newer_or_first`).
-                if !self.is_newer_or_first(&self.lsps, &p) {
+                if !Self::is_newer_or_first(&self.lsps, &p, &stamp) {
                     tracing::warn!(
                         stale_version = p.version,
-                        current_version = self.lsps.as_ref().map(|c| c.version).unwrap_or(0),
+                        current_version = self
+                            .lsps
+                            .as_ref()
+                            .map(|c| c.value.version)
+                            .unwrap_or(0),
                         "Rejected stale AvailableLsps retained re-delivery"
                     );
                     return;
@@ -203,7 +303,7 @@ impl AvailableResourceCache {
                     endpoint = %p.endpoint,
                     "Cached AvailableLsps"
                 );
-                self.lsps = Some(p);
+                self.lsps = Some(Cached { stamp, value: p });
             }
             acowork_core::mqtt_proto::data_envelope::Payload::AvailableUsers(p) => {
                 // Note: an empty `active_user` (no user created yet) is a
@@ -211,11 +311,11 @@ impl AvailableResourceCache {
                 // rejected here — never the payload content.
                 // ADR-059 §5.3: reject stale retained re-delivery (see
                 // `is_newer_or_first`).
-                if !self.is_newer_or_first(&self.user_profile, &p) {
+                if !Self::is_newer_or_first(&self.user_profile, &p, &stamp) {
                     tracing::warn!(
                         stale_version = p.version,
                         current_version =
-                            self.user_profile.as_ref().map(|c| c.version).unwrap_or(0),
+                            self.user_profile.as_ref().map(|c| c.value.version).unwrap_or(0),
                         "Rejected stale AvailableUsers retained re-delivery"
                     );
                     return;
@@ -230,52 +330,32 @@ impl AvailableResourceCache {
                     active_user_id = %active,
                     "Cached AvailableUsers"
                 );
-                self.user_profile = Some(p);
+                self.user_profile = Some(Cached { stamp, value: p });
             }
             acowork_core::mqtt_proto::data_envelope::Payload::BootstrapState(bs) => {
                 // ADR-059 §5.3 / Phase 5.3: single-snapshot atomicity.
-                // Reject stale retained re-delivery by `instance_id` +
-                // `version`, and treat a different `instance_id` as a
-                // Gateway generation switch: the old generation's
-                // resource snapshots may still linger on the broker, so
-                // they must NOT keep being used as if they belonged to
-                // the current instance.
+                // `instance_id` is the Gateway *process* epoch: a different
+                // one is a Gateway restart, NOT a new Gateway — nothing is
+                // cleared here. Dropping the other snapshots is keyed on
+                // `gateway_id` (see `adopt_generation`), because a restart
+                // keeps the same provider keys, catalogs and user profile.
                 if bs.instance_id.is_empty() {
                     tracing::warn!(
                         "Rejected BootstrapState with empty instance_id (protocol violation)"
                     );
                     return;
                 }
-                if let Some(cur) = &self.bootstrap {
-                    if cur.instance_id == bs.instance_id {
-                        if bs.version < cur.version {
-                            tracing::warn!(
-                                instance_id = %bs.instance_id,
-                                stale_version = bs.version,
-                                current_version = cur.version,
-                                "Rejected stale BootstrapState retained re-delivery (version went backwards)"
-                            );
-                            return;
-                        }
-                    } else {
-                        // New Gateway generation — drop every resource
-                        // snapshot cached from the previous instance so
-                        // nothing downstream uses old-generation keys /
-                        // catalogs (cold start, hot restart and reconnect
-                        // share this single path).
-                        tracing::info!(
-                            old_instance_id = %cur.instance_id,
-                            new_instance_id = %bs.instance_id,
-                            "BootstrapState generation switch - cleared old-generation resource snapshots"
-                        );
-                        self.providers = None;
-                        self.global_providers = None;
-                        self.agent_providers = None;
-                        self.mcps = None;
-                        self.embedding_models = None;
-                        self.lsps = None;
-                        self.user_profile = None;
-                    }
+                if let Some(cur) = &self.bootstrap
+                    && cur.instance_id == bs.instance_id
+                    && bs.version < cur.version
+                {
+                    tracing::warn!(
+                        instance_id = %bs.instance_id,
+                        stale_version = bs.version,
+                        current_version = cur.version,
+                        "Rejected stale BootstrapState retained re-delivery (version went backwards)"
+                    );
+                    return;
                 }
                 tracing::info!(
                     instance_id = %bs.instance_id,
@@ -309,12 +389,17 @@ impl AvailableResourceCache {
                 return;
             }
         };
+        let stamp = GatewayStamp {
+            gateway_id: envelope.gateway_id,
+            epoch: envelope.epoch,
+        };
+        self.adopt_generation(&stamp);
         let Some(acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(p)) =
             envelope.payload
         else {
             return;
         };
-        if !self.is_newer_or_first(&self.agent_providers, &p) {
+        if !Self::is_newer_or_first(&self.agent_providers, &p, &stamp) {
             tracing::warn!(
                 stale_version = p.version,
                 "Rejected stale per-instance AvailableProviders retained re-delivery"
@@ -326,7 +411,7 @@ impl AvailableResourceCache {
             count = p.providers.len(),
             "Cached per-instance AvailableProviders"
         );
-        self.agent_providers = Some(p);
+        self.agent_providers = Some(Cached { stamp, value: p });
         self.recompute_effective_providers();
     }
 
@@ -413,13 +498,6 @@ impl AvailableResourceCache {
             .unwrap_or(false)
     }
 
-    /// ADR-059 Phase 5.3: `instance_id` of the latest accepted
-    /// snapshot — the Gateway generation currently considered
-    /// authoritative. `None` before the first snapshot arrives.
-    pub fn bootstrap_instance_id(&self) -> Option<&str> {
-        self.bootstrap.as_ref().map(|b| b.instance_id.as_str())
-    }
-
     /// ADR-042: Get the active user profile as the full
     /// `acowork_core::protocol::UserProfile` struct (used by
     /// `format_user_profile_context` to build identity_context).
@@ -476,11 +554,14 @@ pub fn new_shared_cache() -> SharedAvailableCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acowork_core::mqtt_proto::data_envelope;
 
     #[test]
     fn test_update_from_mqtt_providers() {
         let mut cache = AvailableResourceCache::new();
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
@@ -529,6 +610,8 @@ mod tests {
         // counts as available — distillation can target it without a key.
         let mut cache = AvailableResourceCache::new();
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
@@ -561,6 +644,8 @@ mod tests {
         // (key revoked / never configured) → distillation falls back.
         let mut cache = AvailableResourceCache::new();
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
@@ -592,6 +677,8 @@ mod tests {
         // ADR-056 §9.1 ③: provider absent from the available list → not available.
         let mut cache = AvailableResourceCache::new();
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
@@ -628,7 +715,9 @@ mod tests {
         assert!(cache.embed_endpoint().is_none());
 
         // With active model
-        cache.embedding_models = Some(AvailableEmbeddingModels {
+        cache.embedding_models = Some(Cached {
+            stamp: GatewayStamp::default(),
+            value: AvailableEmbeddingModels {
             version: 1,
             effective: Some(acowork_core::mqtt_proto::EffectiveEmbedding {
                 source: acowork_core::mqtt_proto::EmbeddingSource::Local as i32,
@@ -638,7 +727,8 @@ mod tests {
                 api_key: String::new(),
                 provider_id: String::new(),
             }),
-            unavailable_reason: String::new(),
+                unavailable_reason: String::new(),
+            },
         });
         assert_eq!(
             cache.embed_endpoint().as_deref(),
@@ -654,18 +744,24 @@ mod tests {
         assert!(cache.lsp_endpoint().is_none());
 
         // LSP not ready
-        cache.lsps = Some(AvailableLsps {
-            version: 1,
-            endpoint: "http://127.0.0.1:19878".to_string(),
-            ready: false,
+        cache.lsps = Some(Cached {
+            stamp: GatewayStamp::default(),
+            value: AvailableLsps {
+                version: 1,
+                endpoint: "http://127.0.0.1:19878".to_string(),
+                ready: false,
+            },
         });
         assert!(cache.lsp_endpoint().is_none());
 
         // LSP ready
-        cache.lsps = Some(AvailableLsps {
-            version: 1,
-            endpoint: "http://127.0.0.1:19878".to_string(),
-            ready: true,
+        cache.lsps = Some(Cached {
+            stamp: GatewayStamp::default(),
+            value: AvailableLsps {
+                version: 1,
+                endpoint: "http://127.0.0.1:19878".to_string(),
+                ready: true,
+            },
         });
         assert_eq!(
             cache.lsp_endpoint().as_deref(),
@@ -681,6 +777,8 @@ mod tests {
         let mut cache = AvailableResourceCache::new();
 
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::AvailableUsers(AvailableUsers {
@@ -727,6 +825,8 @@ mod tests {
         cache.update_from_mqtt(
             "acowork/global/user_profile",
             &prost::Message::encode_to_vec(&DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(
                     acowork_core::mqtt_proto::data_envelope::Payload::AvailableUsers(
@@ -754,6 +854,8 @@ mod tests {
         cache.update_from_mqtt(
             "acowork/global/user_profile",
             &prost::Message::encode_to_vec(&DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 3,
                 payload: Some(
                     acowork_core::mqtt_proto::data_envelope::Payload::AvailableUsers(
@@ -781,6 +883,8 @@ mod tests {
         cache.update_from_mqtt(
             "acowork/global/user_profile",
             &prost::Message::encode_to_vec(&DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(
                     acowork_core::mqtt_proto::data_envelope::Payload::AvailableUsers(
@@ -813,6 +917,8 @@ mod tests {
     /// Encode a BootstrapState fixture into a DataEnvelope payload.
     fn bootstrap_envelope(instance_id: &str, version: u64, phase: i32) -> Vec<u8> {
         prost::Message::encode_to_vec(&DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(
                 acowork_core::mqtt_proto::data_envelope::Payload::BootstrapState(BootstrapState {
@@ -845,7 +951,6 @@ mod tests {
         let bs = cache.bootstrap_snapshot().expect("first snapshot accepted");
         assert_eq!(bs.instance_id, "gen-A");
         assert_eq!(bs.version, 1);
-        assert_eq!(cache.bootstrap_instance_id(), Some("gen-A"));
         assert!(!cache.is_bootstrap_ready());
     }
 
@@ -923,118 +1028,167 @@ mod tests {
         assert!(cache.is_bootstrap_ready());
     }
 
+    /// Build a DataEnvelope stamped the way the Gateway does (ADR-136).
+    fn stamped(gateway_id: &str, epoch: &str, payload: data_envelope::Payload) -> Vec<u8> {
+        prost::Message::encode_to_vec(&DataEnvelope {
+            gateway_id: gateway_id.to_string(),
+            epoch: epoch.to_string(),
+            version: 1,
+            payload: Some(payload),
+        })
+    }
+
+    fn providers_payload(version: u64) -> data_envelope::Payload {
+        data_envelope::Payload::AvailableProviders(AvailableProviders {
+            version,
+            default_fallback_models: vec![],
+            providers: vec![acowork_core::mqtt_proto::ProviderRef {
+                id: "openai".to_string(),
+                base_url: "https://api.openai.com/v1".to_string(),
+                protocol_type: acowork_core::mqtt_proto::LlmProtocol::Openai as i32,
+                models: vec![],
+                custom: false,
+                api_key: "sk-x".to_string(),
+                account_id: String::new(),
+            }],
+        })
+    }
+
+    fn user_payload(version: u64) -> data_envelope::Payload {
+        data_envelope::Payload::AvailableUsers(AvailableUsers {
+            version,
+            active_user: Some(acowork_core::mqtt_proto::UserProfileRef {
+                user_id: "u-1".into(),
+                display_name: "Test".into(),
+                language: "en".into(),
+                timezone: "UTC".into(),
+                city: None,
+                country: None,
+                occupation: None,
+                communication_style: None,
+                custom_json: "{}".into(),
+            }),
+        })
+    }
+
+    /// A restart of the SAME Gateway (`gateway_id` unchanged, `epoch` new)
+    /// keeps every resource snapshot: its provider keys, catalogs and user
+    /// profile are the same facts, and clearing them left the Desktop stuck
+    /// on "Syncing LLM configuration…" until the next retained delivery.
     #[test]
-    fn test_bootstrap_generation_switch_clears_old_resources() {
+    fn test_same_gateway_restart_keeps_resources() {
         let mut cache = AvailableResourceCache::new();
-        // Seed old-generation resources + READY snapshot.
         cache.update_from_mqtt(
             "acowork/global/providers",
-            &prost::Message::encode_to_vec(&DataEnvelope {
-                version: 1,
-                payload: Some(
-                    acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
-                        AvailableProviders {
-                            version: 9,
-                            default_fallback_models: vec![],
-                            providers: vec![acowork_core::mqtt_proto::ProviderRef {
-                                id: "openai".to_string(),
-                                base_url: "https://api.openai.com/v1".to_string(),
-                                protocol_type: acowork_core::mqtt_proto::LlmProtocol::Openai as i32,
-                                models: vec![],
-                                custom: false,
-                                api_key: "sk-old-generation".to_string(),
-                                account_id: String::new(),
-                            }],
-                        },
-                    ),
-                ),
-            }),
+            &stamped("gw-A", "epoch-1", providers_payload(9)),
         );
         cache.update_from_mqtt(
             "acowork/global/user_profile",
-            &prost::Message::encode_to_vec(&DataEnvelope {
-                version: 1,
-                payload: Some(
-                    acowork_core::mqtt_proto::data_envelope::Payload::AvailableUsers(
-                        AvailableUsers {
-                            version: 4,
-                            active_user: Some(acowork_core::mqtt_proto::UserProfileRef {
-                                user_id: "u-old".into(),
-                                display_name: "Old".into(),
-                                language: "en".into(),
-                                timezone: "UTC".into(),
-                                city: None,
-                                country: None,
-                                occupation: None,
-                                communication_style: None,
-                                custom_json: "{}".into(),
-                            }),
-                        },
-                    ),
-                ),
-            }),
+            &stamped("gw-A", "epoch-1", user_payload(4)),
         );
         cache.update_from_mqtt(
             "acowork/global/bootstrap",
-            &bootstrap_envelope(
-                "gen-A",
-                6,
-                acowork_core::mqtt_proto::BootstrapPhase::Ready as i32,
+            &stamped(
+                "gw-A",
+                "epoch-1",
+                data_envelope::Payload::BootstrapState(BootstrapState {
+                    protocol_version: 1,
+                    instance_id: "gen-A".to_string(),
+                    version: 6,
+                    phase: acowork_core::mqtt_proto::BootstrapPhase::Ready as i32,
+                    phase_detail: "test".to_string(),
+                    issued_at_ms: 0,
+                }),
             ),
         );
-        assert!(cache.providers.is_some());
-        assert!(cache.user_profile.is_some());
+        assert_eq!(cache.gateway_id.as_deref(), Some("gw-A"));
 
-        // New generation BOOTING snapshot → accepted; old resources cleared.
+        // Restarted Gateway: same gw_id, new epoch, BOOTING phase.
         cache.update_from_mqtt(
             "acowork/global/bootstrap",
-            &bootstrap_envelope(
-                "gen-B",
-                1,
-                acowork_core::mqtt_proto::BootstrapPhase::Booting as i32,
+            &stamped(
+                "gw-A",
+                "epoch-2",
+                data_envelope::Payload::BootstrapState(BootstrapState {
+                    protocol_version: 1,
+                    instance_id: "gen-B".to_string(),
+                    version: 1,
+                    phase: acowork_core::mqtt_proto::BootstrapPhase::Booting as i32,
+                    phase_detail: "test".to_string(),
+                    issued_at_ms: 0,
+                }),
             ),
         );
-        assert_eq!(cache.bootstrap_instance_id(), Some("gen-B"));
-        assert!(
-            cache.providers.is_none(),
-            "old-generation providers must be cleared"
+        assert_eq!(cache.bootstrap_snapshot().unwrap().instance_id, "gen-B");
+        assert_eq!(
+            cache.providers.as_ref().map(|c| c.version),
+            Some(9),
+            "a restart keeps providers — it is the same Gateway"
+        );
+        assert_eq!(
+            cache.user_profile.as_ref().map(|c| c.version),
+            Some(4),
+            "a restart keeps the user profile"
+        );
+    }
+
+    /// A DIFFERENT Gateway (`gateway_id` changed) drops every snapshot of
+    /// the previous one, and the new Gateway's versions are accepted even
+    /// when they are lower — two Gateways' counters are not comparable.
+    #[test]
+    fn test_gateway_identity_change_clears_resources() {
+        let mut cache = AvailableResourceCache::new();
+        cache.update_from_mqtt(
+            "acowork/global/providers",
+            &stamped("gw-A", "epoch-1", providers_payload(9)),
+        );
+        cache.update_from_mqtt(
+            "acowork/global/user_profile",
+            &stamped("gw-A", "epoch-1", user_payload(4)),
+        );
+
+        // A different Gateway, with a lower version on both topics.
+        cache.update_from_mqtt(
+            "acowork/global/providers",
+            &stamped("gw-B", "epoch-9", providers_payload(3)),
+        );
+        assert_eq!(cache.gateway_id.as_deref(), Some("gw-B"));
+        assert_eq!(
+            cache.providers.as_ref().map(|c| c.version),
+            Some(3),
+            "the new Gateway's snapshot wins even though its version is lower"
         );
         assert!(
             cache.user_profile.is_none(),
-            "old-generation user profile must be cleared"
+            "the previous Gateway's user profile must be dropped"
         );
-        assert!(!cache.is_bootstrap_ready());
+    }
 
-        // New generation reaches READY.
+    /// Same Gateway, new process epoch: the version counter may have been
+    /// rolled back (restored database, fresh data dir), so a lower version
+    /// from the new epoch is accepted rather than rejected as stale.
+    #[test]
+    fn test_epoch_change_accepts_lower_version() {
+        let mut cache = AvailableResourceCache::new();
         cache.update_from_mqtt(
-            "acowork/global/bootstrap",
-            &bootstrap_envelope(
-                "gen-B",
-                2,
-                acowork_core::mqtt_proto::BootstrapPhase::Ready as i32,
-            ),
+            "acowork/global/providers",
+            &stamped("gw-A", "epoch-1", providers_payload(9)),
         );
-        assert!(cache.is_bootstrap_ready());
-        // A further generation switch (another Gateway restart) follows
-        // the same rule: accept the new instance_id and drop every
-        // resource snapshot cached from the previous generation. A
-        // stale same-topic re-delivery cannot resurrect the old
-        // generation because the broker keeps only the latest retained
-        // payload per topic (old snapshots are overwritten, not
-        // re-delivered alongside the new one).
         cache.update_from_mqtt(
-            "acowork/global/bootstrap",
-            &bootstrap_envelope(
-                "gen-C",
-                1,
-                acowork_core::mqtt_proto::BootstrapPhase::Booting as i32,
-            ),
+            "acowork/global/providers",
+            &stamped("gw-A", "epoch-2", providers_payload(2)),
         );
-        assert_eq!(cache.bootstrap_instance_id(), Some("gen-C"));
-        assert!(
-            cache.providers.is_none() && cache.user_profile.is_none(),
-            "generation switch must clear previous-generation resources"
+        assert_eq!(
+            cache.providers.as_ref().map(|c| c.version),
+            Some(2),
+            "versions across process epochs are not comparable"
         );
+        // Within the SAME epoch a lower version is still stale.
+        cache.update_from_mqtt(
+            "acowork/global/providers",
+            &stamped("gw-A", "epoch-2", providers_payload(1)),
+        );
+        assert_eq!(cache.providers.as_ref().map(|c| c.version), Some(2));
     }
 
     #[test]
@@ -1059,6 +1213,8 @@ mod tests {
         let mut cache = AvailableResourceCache::new();
         let providers = |version: u64| {
             prost::Message::encode_to_vec(&DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(
                     acowork_core::mqtt_proto::data_envelope::Payload::AvailableProviders(
@@ -1092,6 +1248,8 @@ mod tests {
         cache.update_from_mqtt(
             "acowork/global/user_profile",
             &prost::Message::encode_to_vec(&DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(
                     acowork_core::mqtt_proto::data_envelope::Payload::AvailableUsers(
@@ -1116,6 +1274,8 @@ mod tests {
         cache.update_from_mqtt(
             "acowork/global/user_profile",
             &prost::Message::encode_to_vec(&DataEnvelope {
+                gateway_id: String::new(),
+                epoch: String::new(),
                 version: 1,
                 payload: Some(
                     acowork_core::mqtt_proto::data_envelope::Payload::AvailableUsers(

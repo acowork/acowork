@@ -546,9 +546,13 @@ impl<B: MqttClientHandler> MqttClient<B> {
         qos: QoS,
         retain: bool,
     ) -> Result<(), MqttClientError> {
-        self.shared_handle
-            .lock()
-            .await
+        // Clone out of the guard BEFORE awaiting: rumqttc's request channel
+        // is bounded, so a publish issued while the broker is away parks
+        // until the poll task drains it. Awaiting under the shared-handle
+        // mutex would block the poll task's own `lock()` on the next error
+        // — no retry, no drain, no recovery until the process restarts.
+        let client = self.shared_handle.lock().await.clone();
+        client
             .publish(topic, qos, retain, payload)
             .await
             .map_err(|e| MqttClientError::Publish(format!("'{topic}': {e}")))?;
@@ -825,6 +829,54 @@ mod completeness_tests {
         assert!(
             matches!(outcome, StateWait::Matched(_)),
             "the connection stopped retrying after a wait expired: {outcome:?}"
+        );
+    }
+
+    /// A publish parked on a full request queue must not take the poll
+    /// task down with it.
+    ///
+    /// The bounded rumqttc request channel fills while the broker is
+    /// away — the Node's presence re-assert alone publishes twice every
+    /// 5 s, so ~2 minutes of outage fills its 50 slots — and the next
+    /// publisher then parks inside `AsyncClient::publish`. Held under
+    /// the shared-handle mutex, that park blocked the poll task's own
+    /// `lock()` on the very next error, so the session stopped retrying
+    /// and the queue could never drain: a node whose Gateway was down
+    /// long enough stayed disconnected for ever and only a process
+    /// restart brought it back (2026-10 field report, both the LAN-direct
+    /// and the relay node).
+    #[tokio::test]
+    async fn a_publish_parked_on_a_full_queue_does_not_wedge_the_poll_task() {
+        let mut config = MqttClientConfig::new("parked-publish-test", "127.0.0.1", dead_port());
+        config.queue_capacity = 1; // the first publish fills the channel
+        let client = MqttClient::connect(config, Noop, None)
+            .await
+            .expect("connect must not fail just because the broker is absent");
+
+        // The first publish takes the slot, the second parks on the full
+        // channel — holding the shared handle if the caller awaits under
+        // the guard.
+        let publisher = {
+            let client = client.clone();
+            tokio::spawn(async move {
+                loop {
+                    let _ = client
+                        .publish_raw("t", vec![0], QoS::AtMostOnce, false)
+                        .await;
+                }
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        // Retrying must continue: that is what drains the queue once the
+        // broker returns.
+        let outcome = client
+            .wait_for_state(|s| s.attempt().unwrap_or(0) >= 3, Duration::from_secs(10))
+            .await;
+        publisher.abort();
+        assert!(
+            matches!(outcome, StateWait::Matched(_)),
+            "the poll task wedged behind a parked publish: {outcome:?}"
         );
     }
 

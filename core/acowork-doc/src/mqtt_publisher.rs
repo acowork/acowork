@@ -108,6 +108,8 @@ impl DocMqttPublisher {
     /// Encode and publish a `DocTreeChangedEvent` (QoS 1, non-retained).
     pub async fn publish_tree_changed(&self, changed_dirs: Vec<String>) {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::DocTreeChanged(
                 DocTreeChangedEvent { changed_dirs },
@@ -143,6 +145,8 @@ mod tests {
     #[test]
     fn envelope_roundtrip_preserves_changed_dirs() {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::DocTreeChanged(
                 DocTreeChangedEvent {

@@ -4787,6 +4787,8 @@ fn session_created_envelope(
 ) -> acowork_core::mqtt_proto::DataEnvelope {
     use acowork_core::mqtt_proto::{data_envelope::Payload, DataEnvelope, SessionCreated};
     DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(Payload::SessionCreated(SessionCreated {
             agent_id: agent_id.to_string(),
