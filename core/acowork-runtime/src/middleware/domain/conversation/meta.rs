@@ -136,7 +136,9 @@ pub(crate) fn session_sqlite_store(
     conversations_dir: &Path,
 ) -> std::io::Result<Arc<acowork_sqlite::SqliteStore>> {
     let db_path = session_meta_db_path(conversations_dir);
-    if let Some(store) = session_sqlite_registry().lock().unwrap().get(&db_path) {
+    // Lock held across the open — same race as [`session_meta_store`].
+    let mut registry = session_sqlite_registry().lock().unwrap();
+    if let Some(store) = registry.get(&db_path) {
         return Ok(store.clone());
     }
     let db = Arc::new(
@@ -144,10 +146,7 @@ pub(crate) fn session_sqlite_store(
             std::io::Error::other(format!("open sqlite store {}: {e}", db_path.display()))
         })?,
     );
-    session_sqlite_registry()
-        .lock()
-        .unwrap()
-        .insert(db_path, db.clone());
+    registry.insert(db_path, db.clone());
     Ok(db)
 }
 
@@ -201,7 +200,18 @@ pub fn install_session_meta_backend(
 /// only in [`install_session_meta_backend`].
 pub(crate) fn session_meta_store(conversations_dir: &Path) -> std::io::Result<Arc<dyn SessionMetaStore>> {
     let db_path = session_meta_db_path(conversations_dir);
-    if let Some(store) = session_meta_registry().lock().unwrap().get(&db_path) {
+    // The registry lock is held ACROSS the open, not just around the two map
+    // operations: `open_dim_agnostic` runs the schema migrations, so two
+    // threads that both miss the registry open the same `private.sqlite` and
+    // both migrate a fresh file — the loser reports `database is locked` or
+    // `duplicate column name: version`. Measured on a fresh workspace: a
+    // session scan on the blocking pool racing the first HTTP read.
+    // ponytail: process-local serialization only. Two PROCESSES opening one
+    // workspace would still race the migrations — that needs a busy_timeout +
+    // a migration lock in `acowork-sqlite`, which no current caller requires
+    // (one Runtime owns a bot's work_dir).
+    let mut registry = session_meta_registry().lock().unwrap();
+    if let Some(store) = registry.get(&db_path) {
         return Ok(store.clone());
     }
     let db = acowork_sqlite::SqliteStore::open_dim_agnostic(&db_path).map_err(|e| {
@@ -210,10 +220,7 @@ pub(crate) fn session_meta_store(conversations_dir: &Path) -> std::io::Result<Ar
     let store: Arc<dyn SessionMetaStore> =
         Arc::new(acowork_sqlite::SqliteSessionMetaStore::new(Arc::new(db)));
 
-    session_meta_registry()
-        .lock()
-        .unwrap()
-        .insert(db_path, store.clone());
+    registry.insert(db_path, store.clone());
     Ok(store)
 }
 
@@ -382,4 +389,40 @@ pub(crate) fn prune_excess_sessions(conversations_dir: &Path, max_sessions: usiz
     }
 
     pruned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Concurrent FIRST opens of one fresh workspace must yield one store.
+    ///
+    /// The registry lookup used to be a check-then-open: two callers that both
+    /// missed opened the same `private.sqlite` and both ran the schema
+    /// migrations on it, and the loser either hung on the write lock
+    /// (`database is locked`) or re-added a column (`duplicate column name`).
+    /// Seen in the wild as a ~50% flaky `GET /sessions/token-stats` 500: the
+    /// session scan on the blocking pool races the first HTTP read.
+    #[test]
+    fn concurrent_first_opens_share_one_store() {
+        let dir = std::env::temp_dir().join(format!("acowork-test-meta-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conversations = dir.join("conversations");
+        std::fs::create_dir_all(&conversations).unwrap();
+
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let conversations = conversations.clone();
+                std::thread::spawn(move || {
+                    session_meta_store(&conversations)
+                        .expect("every opener must succeed")
+                        .as_ref() as *const dyn SessionMetaStore as *const () as usize
+                })
+            })
+            .collect();
+        let stores: Vec<usize> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+
+        assert!(stores.iter().all(|s| *s == stores[0]), "one workspace, one store");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
