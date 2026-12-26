@@ -35,7 +35,7 @@ export function RenderHealthRow() {
   return (
     <SettingsRow
       title={t("settings.renderHealth")}
-      description={t("settings.renderHealthHint", {
+      hint={t("settings.renderHealthHint", {
         threshold: RENDER_RATE_THRESHOLD,
       })}
       control={

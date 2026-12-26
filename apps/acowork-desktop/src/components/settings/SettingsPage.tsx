@@ -20,13 +20,13 @@ import { cn } from "../../lib/utils";
 import { DIALOG_FRAME_CLASS } from "../../lib/dialogChrome";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { ExpandableRow, ListBox, ListRow } from "../common/list";
-import { SettingsBlock, SettingsRow, SettingsSection } from "./SettingsSection";
+import { HelpHint, SettingsBlock, SettingsRow, SettingsSection } from "./SettingsSection";
 import { RenderHealthRow } from "./RenderHealthRow";
 import { RadioGroup } from "../common/RadioGroup";
 import { Switch } from "../common/Switch";
 import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_ACCENT_COLOR, DEFAULT_CONTROL_RADIUS } from "../../lib/config";
 import { AccentSwatches } from "../common/AccentSwatches";
-import { Bug, HelpCircle, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces, X } from "lucide-react";
+import { Bug, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces, X } from "lucide-react";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
 import { inputReadonly, interactiveHover, listRowSelectedTint } from "../../lib/ui-styles";
 import { StyledInput } from "../common/StyledInput";
@@ -41,7 +41,6 @@ import { ServicesPanel } from "./ServicesPanel";
 import { CacheStorageCard } from "./CacheStorageCard";
 import { SectionPane } from "../common/SectionPane";
 import { OutlineSettingsIcon as SettingsIcon } from "../common/SettingsIcon";
-import { Tooltip } from "../common/Tooltip";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { log } from "../../lib/logger";
 import {
@@ -640,31 +639,6 @@ export function GatewayTab() {
         </SettingsBlock>
       </SettingsSection>
     </div>
-  );
-}
-
-/** A "?" affordance that explains the row it sits next to, on hover.
- *
- *  Stock [`Tooltip`] on a focusable trigger: hover (or keyboard focus) opens
- *  it, positioned and styled by the component every other hint in the app
- *  already uses. Lives here rather than in `common/` because the only two
- *  callers are the two label/value pairs in the mode card.
- *
- *  `label` is the accessible name and defaults to the hint text, which reads
- *  fine to a screen reader ("? In Local mode, Desktop probes this address
- *  first...") and saves a second i18n key per call site. Pass a short `label`
- *  when the content is long or already says something else. */
-function HelpHint({ content, label }: { content: string; label?: string }) {
-  return (
-    <Tooltip content={content} maxWidth="320px">
-      <button
-        type="button"
-        aria-label={label ?? content}
-        className="shrink-0 rounded p-0.5 text-text-tertiary hover:text-text-secondary"
-      >
-        <HelpCircle size={12} />
-      </button>
-    </Tooltip>
   );
 }
 
@@ -1331,7 +1305,7 @@ function GeneralTab() {
         />
         <SettingsRow
           title={t("settings.frontendLogLevel")}
-          description={t("settings.frontendLogLevelHint")}
+          hint={t("settings.frontendLogLevelHint")}
           control={
             <Dropdown
               className="w-[5.5rem]"
@@ -1354,7 +1328,7 @@ function GeneralTab() {
         {import.meta.env.DEV ? <RenderHealthRow /> : null}
         <SettingsRow
           title={t("settings.logFileSize")}
-          description={t("settings.logFileSizeHint")}
+          hint={t("settings.logFileSizeHint")}
           control={
             <div className="flex items-center gap-2">
               <StyledInput
@@ -1376,15 +1350,12 @@ function GeneralTab() {
                 }}
                 className="w-16"
               />
-              <span className="text-xs text-text-tertiary">
-                {currentLogFileSize === 0 ? t("settings.noSplit") : t("settings.autoSplit", { size: currentLogFileSize })}
-              </span>
             </div>
           }
         />
         <SettingsRow
           title={t("settings.maxLogFiles")}
-          description={t("settings.maxLogFilesHint")}
+          hint={t("settings.maxLogFilesHint")}
           control={
             <div className="flex items-center gap-2">
               <StyledInput
@@ -1406,9 +1377,6 @@ function GeneralTab() {
                 }}
                 className="w-16"
               />
-              <span className="text-xs text-text-tertiary">
-                {currentLogFileCount === 0 ? t("settings.unlimited") : t("settings.keepFiles", { count: currentLogFileCount })}
-              </span>
             </div>
           }
         />
@@ -1467,7 +1435,7 @@ function GeneralTab() {
         />
         <SettingsRow
           title={t("settings.maxUploadSize")}
-          description={t("settings.maxUploadSizeHint")}
+          hint={t("settings.maxUploadSizeHint")}
           control={
             <div className="flex items-center gap-2">
               <StyledInput
@@ -1550,7 +1518,7 @@ function GeneralTab() {
       <SettingsSection title={t("settings.resetOnboarding")}>
         <SettingsRow
           title={t("settings.resetOnboarding")}
-          description={t("settings.resetOnboardingDesc")}
+          hint={t("settings.resetOnboardingDesc")}
           control={
             <button
               type="button"
