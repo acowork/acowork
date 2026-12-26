@@ -383,6 +383,8 @@ async fn publish_lifecycle(
         return;
     };
     let envelope = acowork_core::mqtt_proto::DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(payload),
     };

@@ -82,6 +82,8 @@ impl NodeIdentityService for DaemonNodeIdentityService {
             .unwrap_or_default();
         let info = build_node_info(&identity, &self.config, &live_host, agent_count);
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeInfo(info)),
         };

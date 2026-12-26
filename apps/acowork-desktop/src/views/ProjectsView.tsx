@@ -33,6 +33,7 @@ import { TaskEditDialog } from "./pm/TaskEditDialog";
 import { ServiceOfflineBanner } from "./pm/ServiceOfflineBanner";
 import { useTranslation } from "../i18n/useTranslation";
 import { usePmWorkflowStore } from "../stores/pm/workflowStore";
+import { parseBoardPageSize } from "../lib/pm-board-settings";
 
 export function ProjectsView({ hideSidebar = false }: { hideSidebar?: boolean } = {}) {
   const { t } = useTranslation();
@@ -149,7 +150,7 @@ export function ProjectsView({ hideSidebar = false }: { hideSidebar?: boolean } 
   useEffect(() => {
     if (activePane !== "projects") return;
     if (selected) {
-      loadTasks(selected.id, { silent: true });
+      loadTasks(selected.id, { silent: true, pageSize: parseBoardPageSize(selected.metadata) });
     } else {
       clearBoard();
     }
@@ -158,7 +159,7 @@ export function ProjectsView({ hideSidebar = false }: { hideSidebar?: boolean } 
 
   const handleRetry = useCallback(() => {
     loadProjects({ silent: false });
-    if (selected) loadTasks(selected.id, { silent: false });
+    if (selected) loadTasks(selected.id, { silent: false, pageSize: parseBoardPageSize(selected.metadata) });
     checkHealth();
   }, [loadProjects, loadTasks, selected, checkHealth]);
 

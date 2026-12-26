@@ -19,6 +19,8 @@ use crate::middleware::common::mqtt_client::NodeMqttClient;
 /// work (autostart) key on the value, not on the message count.
 pub(crate) fn node_ready_envelope(node_id: &str, boot_epoch: u64) -> DataEnvelope {
     DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::NodeReady(
             acowork_core::mqtt_proto::NodeReady {

@@ -2,11 +2,11 @@
 //! 公开路径为 `/api/pm/tasks/*`（见 [`routes::pm_router`]）。
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 
 use crate::types::{
-    AttachmentId, CreateTask, MemberKind, ProjectId, ReparentTask, ReviewStatus, Task,
-    TaskActivity, TaskFilter, TaskId, TaskStatus, UpdateTask,
+    AttachmentId, CreateTask, MemberKind, ProjectId, ReparentTask, ReviewStatus, Task, TaskActivity,
+    TaskFilter, TaskId, TaskStatus, UpdateTask,
 };
 
 use super::ApiState;
@@ -24,7 +24,7 @@ use super::ApiState;
 async fn respond(
     state: &ApiState,
     tasks: Vec<Task>,
-) -> Result<Json<Vec<crate::types::TaskResponse>>, crate::error::PmError> {
+) -> Result<Vec<crate::types::TaskResponse>, crate::error::PmError> {
     let mut out = Vec::with_capacity(tasks.len());
     for task in tasks {
         let tid = task.id.clone();
@@ -41,32 +41,31 @@ async fn respond(
             reviewer,
         });
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
-/// 单页上限。客户端说什么都不能一次要回一份全量列表 —— 那是分页要挡的
-/// 同一个坑换个入口（`limit=100000` 就是"没有分页"）。
-const MAX_TASK_PAGE: usize = 200;
-
-/// 把 `limit`/`offset` 落到查询结果上。
+/// 一次查询 → 一页信封。两个列表口子（项目内 / 跨项目）共用，没有第二份分页。
 ///
-/// 必须在 [`respond`] **之前**调用：派生字段逐条算 `compute_blocked_by` 与生效
-/// 审批人（每条还要读一次容器），500 条就是 500 轮；先切再算，30 条就只有 30 轮。
-/// 不传 `limit` → 原样返回，行为与分页之前一致。
-///
-/// ponytail: 切片在 adapter 层，`find_tasks` 仍然整表读 + 逐行反序列化再把
-/// 499 条丢掉 —— 省掉的是最贵的那一段（respond 的逐条派生），不是全部。
-/// 天花板 = 大项目的整表 JSON 解析仍随请求走；升级路径 = 把 limit/offset 下沉
-/// 到 `store::contract::find_tasks`，SQLite 侧直接用 `LIMIT/OFFSET`。
-fn page(filter: &TaskFilter, tasks: Vec<Task>) -> Vec<Task> {
-    let Some(limit) = filter.limit else {
-        return tasks;
-    };
-    tasks
-        .into_iter()
-        .skip(filter.offset)
-        .take(limit.min(MAX_TASK_PAGE))
-        .collect()
+/// 过滤 / 排序 / 切页的语义在 [`crate::store::task_query`]（业务层，MCP 用的是
+/// 同一份）；这里只把这一页的行拼成响应 —— 派生字段要逐条算 `compute_blocked_by`
+/// 与生效审批人（每条还要读一次容器），500 条就是 500 轮，所以切页必须在
+/// [`respond`] **之前**。
+async fn paginate(
+    state: &ApiState,
+    filter: &TaskFilter,
+    tasks: Vec<Task>,
+) -> Result<Json<crate::api::page::ListPage<crate::types::TaskResponse>>, crate::error::PmError> {
+    let store = state.store.as_ref();
+    let tasks = crate::store::task_query::refine(store, filter, tasks).await?;
+    let (rows, total, has_more) = crate::store::task_query::page(store, filter, tasks);
+    let items = respond(state, rows).await?;
+    Ok(Json(crate::api::page::ListPage::with_has_more(
+        items,
+        total,
+        filter.offset,
+        crate::api::page::resolve_limit(filter.limit),
+        has_more,
+    )))
 }
 
 #[tracing::instrument(skip(state))]
@@ -74,12 +73,13 @@ pub async fn list(
     State(state): State<ApiState>,
     Path(pid): Path<String>,
     query: axum::extract::Query<TaskFilter>,
-) -> Result<Json<Vec<crate::types::TaskResponse>>, crate::error::PmError> {
+) -> Result<Json<crate::api::page::ListPage<crate::types::TaskResponse>>, crate::error::PmError>
+{
     let pid = pid.parse::<ProjectId>()?;
     let mut filter = query.0;
     filter.project_id = Some(pid);
     let tasks = state.store.find_tasks(&filter).await?;
-    respond(&state, page(&filter, tasks)).await
+    paginate(&state, &filter, tasks).await
 }
 
 /// 跨项目任务列表。`?assignee=<instance_id>` 是主用法（单聊右侧的
@@ -95,7 +95,8 @@ pub async fn list(
 pub async fn list_all(
     State(state): State<ApiState>,
     query: axum::extract::Query<TaskFilter>,
-) -> Result<Json<Vec<crate::types::TaskResponse>>, crate::error::PmError> {
+) -> Result<Json<crate::api::page::ListPage<crate::types::TaskResponse>>, crate::error::PmError>
+{
     let filter = query.0;
     if !filter.has_container_scope() && !filter.is_narrowed() {
         return Err(crate::error::PmError::BadRequest(
@@ -103,7 +104,7 @@ pub async fn list_all(
         ));
     }
     let tasks = state.store.find_tasks(&filter).await?;
-    respond(&state, page(&filter, tasks)).await
+    paginate(&state, &filter, tasks).await
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -410,10 +411,15 @@ pub struct ReviewTaskRequest {
 pub async fn list_activity(
     State(state): State<ApiState>,
     Path(tid): Path<String>,
-) -> Result<Json<Vec<TaskActivity>>, crate::error::PmError> {
+    Query(page): Query<crate::api::page::PageQuery>,
+) -> Result<Json<crate::api::page::ListPage<TaskActivity>>, crate::error::PmError> {
     let tid = tid.parse::<TaskId>()?;
     let entries = state.store.list_activity(&tid).await?;
-    Ok(Json(entries))
+    Ok(Json(crate::api::page::ListPage::of(
+        entries,
+        page.offset,
+        page.limit,
+    )))
 }
 
 /// 追加一条回复（人类在任务面上回复 Agent 的提交）。
@@ -452,10 +458,15 @@ pub struct AddActivityRequest {
 pub async fn list_children(
     State(state): State<ApiState>,
     Path(tid): Path<String>,
-) -> Result<Json<Vec<Task>>, crate::error::PmError> {
+    Query(page): Query<crate::api::page::PageQuery>,
+) -> Result<Json<crate::api::page::ListPage<Task>>, crate::error::PmError> {
     let tid = tid.parse::<TaskId>()?;
     let children = state.store.list_children(&tid).await?;
-    Ok(Json(children))
+    Ok(Json(crate::api::page::ListPage::of(
+        children,
+        page.offset,
+        page.limit,
+    )))
 }
 
 /// 待导出辅助：review_status 类型别名（避免 handler 引用未使用项）。
@@ -529,7 +540,7 @@ mod tests {
     use crate::mcp::NoopAgentDirectory;
     use crate::store::contract::PmStore;
     use crate::store::sqlite::SqlitePmStore;
-    use crate::types::{CreateProject, Priority, TaskType};
+    use crate::types::{CreateProject, Priority, SortOrder, TaskSort, TaskType};
     use std::sync::Arc;
     use tempfile::tempdir;
 
@@ -631,10 +642,10 @@ mod tests {
         assert_eq!(tasks[0].task.title, "task for agent-1");
     }
 
-    /// `limit`/`offset` 是移动端信息流的翻页口子；**不传 = 全量**是桌面端与
-    /// 群聊面板至今的调用方式，必须一字不差地保持。
+    /// 两个列表口子都按 `limit`/`offset` 切片，且**不传也有默认页** —— 一页
+    /// 之外的东西由 `total`/`has_more` 交代，不再靠"不传就全量"。
     #[tokio::test]
-    async fn project_list_pages_and_defaults_to_everything() {
+    async fn project_list_pages_and_reports_the_envelope() {
         let store = Arc::new(SqlitePmStore::open(test_config()).unwrap());
         let p = store
             .create_project(
@@ -696,9 +707,15 @@ mod tests {
             }
         };
 
-        assert_eq!(page(None, 0).await.len(), 5, "no limit = the whole list");
+        let all = page(None, 0).await;
+        assert_eq!(
+            (all.returned, all.total, all.offset, all.limit, all.has_more),
+            (5, 5, 0, crate::api::page::DEFAULT_LIST_PAGE, false),
+            "默认页够用时就是一页，total 仍是全集"
+        );
 
         let first = page(Some(2), 0).await;
+        assert_eq!((first.total, first.has_more), (5, true), "total 是切页前的全集");
         assert_eq!(first.len(), 2);
         let second = page(Some(2), 2).await;
         assert_eq!(second.len(), 2);
@@ -709,6 +726,323 @@ mod tests {
             "offset must move past the first page, not repeat it"
         );
         assert_eq!(page(Some(2), 4).await.len(), 1, "the tail page is short");
+        assert!(!page(Some(2), 4).await.has_more);
         assert!(page(Some(2), 5).await.is_empty());
+    }
+
+    /// `with_subtasks`：`limit`/`offset` 数的是列根，子任务跟着父根整棵走 ——
+    /// 桌面看板按列翻页后卡片的子任务计数与展开不能变成 0。
+    #[tokio::test]
+    async fn with_subtasks_pages_roots_and_carries_the_whole_subtree() {
+        let store = Arc::new(SqlitePmStore::open(test_config()).unwrap());
+        let p = store
+            .create_project(
+                CreateProject {
+                    title: "P".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+            )
+            .await
+            .unwrap();
+        let mut parent = None;
+        for i in 0..3 {
+            let parent_id = if i == 0 {
+                None
+            } else {
+                parent.as_ref().map(|t: &Task| t.id.clone())
+            };
+            let t = store
+                .create_task(
+                    &p.id,
+                    CreateTask {
+                        title: format!("t-{i}"),
+                        description: String::new(),
+                        task_type: TaskType::Task,
+                        priority: Priority::Normal,
+                        parent_task_id: parent_id,
+                        depends_on: vec![],
+                        attachment_ids: vec![],
+                        assignee: None,
+                        reviewer_id: None,
+                        due_at: None,
+                        start_at: None,
+                        source_session_id: None,
+                    },
+                    "human",
+                )
+                .await
+                .unwrap();
+            if i == 0 {
+                parent = Some(t);
+            }
+        }
+
+        let pid = p.id.as_str().to_string();
+        let state = || ApiState {
+            store: store.clone(),
+            config: test_config(),
+            agent_dir: Arc::new(NoopAgentDirectory),
+            gateway: None,
+        };
+        let pid2 = pid.clone();
+        let state2 = state();
+        let Json(page) = list(
+            State(state2),
+            Path(pid2),
+            axum::extract::Query(TaskFilter {
+                limit: Some(1),
+                with_subtasks: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(page.total, 1, "三个任务只有一个是列根");
+        assert_eq!(page.returned, 3, "整棵子树都在这一页里（不计入分页计数）");
+        assert_eq!(page.items[0].task.title, "t-0");
+        assert_eq!(
+            page.items.iter().filter(|t| t.parent_id.is_some()).count(),
+            2,
+            "两个子任务跟着父根一起回来"
+        );
+        let _ = pid;
+    }
+
+    /// 桌面 `pm-api.ts::listProjectTaskPage` 拼出来的那条 query（`URLSearchParams`
+    /// 把逗号编成 `%2C`，这里照抄）必须原样落进 `TaskFilter` —— 字段名或枚举
+    /// 拼写一改这里就红。`TaskFilter` 是 `deny_unknown_fields`：客户端写错名字
+    /// 在线上是 400，不会被当成"没筛"。
+    #[test]
+    fn desktop_list_query_maps_onto_task_filter() {
+        let uri: axum::http::Uri = "http://x/tasks?limit=20&offset=40&with_subtasks=true\
+&q=relay&statuses=pending%2Cin_progress&priorities=high%2Curgent&task_types=task%2Cbug\
+&assignees=unassigned%2Ci-1&sort=task_type&order=desc&group_by=status&review_status=pending"
+            .parse()
+            .unwrap();
+        let axum::extract::Query(f) =
+            axum::extract::Query::<TaskFilter>::try_from_uri(&uri).unwrap();
+        assert_eq!(f.limit, Some(20));
+        assert_eq!(f.offset, 40);
+        assert!(f.with_subtasks);
+        assert_eq!(f.q.as_deref(), Some("relay"));
+        assert_eq!(f.statuses.as_deref(), Some("pending,in_progress"));
+        assert_eq!(f.priorities.as_deref(), Some("high,urgent"));
+        assert_eq!(f.task_types.as_deref(), Some("task,bug"));
+        assert_eq!(f.assignees.as_deref(), Some("unassigned,i-1"));
+        assert_eq!(f.sort, Some(crate::types::TaskSort::TaskType));
+        assert_eq!(f.order, Some(crate::types::SortOrder::Desc));
+        assert_eq!(f.group_by, Some(crate::types::TaskSort::Status));
+        assert_eq!(f.review_status, Some(ReviewStatus::Pending));
+    }
+
+    /// `with_subtasks` 的 `total` / `has_more` 必须数**列根**：本页 `returned`
+    /// 是列根 + 子树，比列根总数大，拿它算 `has_more` 会得出「没有下一页」——
+    /// 看板于是只能停在第 1 页，列头计数恒等于页大小。
+    #[tokio::test]
+    async fn with_subtasks_total_and_has_more_count_roots_not_rows() {
+        let store = Arc::new(SqlitePmStore::open(test_config()).unwrap());
+        let p = store
+            .create_project(
+                CreateProject {
+                    title: "P".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+            )
+            .await
+            .unwrap();
+        let mk = |title: String, parent: Option<TaskId>| CreateTask {
+            title,
+            description: String::new(),
+            task_type: TaskType::Task,
+            priority: Priority::Normal,
+            parent_task_id: parent,
+            depends_on: vec![],
+            attachment_ids: vec![],
+            assignee: None,
+            reviewer_id: None,
+            due_at: None,
+            start_at: None,
+            source_session_id: None,
+        };
+        // 3 个列根，第 1 个带一个子任务 → 4 行，列根只有 3 个。
+        let root0 = store
+            .create_task(&p.id, mk("r0".into(), None), "human")
+            .await
+            .unwrap();
+        store
+            .create_task(&p.id, mk("r0-child".into(), Some(root0.id.clone())), "human")
+            .await
+            .unwrap();
+        for i in 1..3 {
+            store
+                .create_task(&p.id, mk(format!("r{i}"), None), "human")
+                .await
+                .unwrap();
+        }
+
+        let pid = p.id.as_str().to_string();
+        let page = |offset: usize| {
+            let pid = pid.clone();
+            let store = store.clone();
+            async move {
+                let Json(page) = list(
+                    State(ApiState {
+                        store,
+                        config: test_config(),
+                        agent_dir: Arc::new(NoopAgentDirectory),
+                        gateway: None,
+                    }),
+                    Path(pid),
+                    axum::extract::Query(TaskFilter {
+                        limit: Some(2),
+                        offset,
+                        with_subtasks: true,
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap();
+                page
+            }
+        };
+
+        // store 默认时间降序 → r0（带子任务）落在第 2 页，所以两页的 `returned`
+        // 都是 2 但含义不同：第 1 页是两个光列根，第 2 页是一个列根 + 它的子树。
+        let first = page(0).await;
+        assert_eq!(first.total, 3, "total 是列根数，不是本页行数（3 根 + 1 子）");
+        assert!(first.has_more, "3 个列根取 2 个，还有下一页");
+
+        let second = page(2).await;
+        assert_eq!(second.total, 3);
+        assert!(!second.has_more, "列根取完了 —— 虽然 returned=2 > 剩下的 1 个根");
+        let mut ids: Vec<String> = first
+            .items
+            .iter()
+            .chain(second.items.iter())
+            .map(|t| t.task.id.as_str().to_string())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 4, "两页合起来正好是 3 根 + 1 子，没有漏也没有重");
+    }
+
+    /// 过滤/排序在**切页之前**发生：`total` 是过滤后的条数，排序键任意一列，
+    /// 分组键把同组排到一起（分页因此不会把一组劈成两页）。
+    #[tokio::test]
+    async fn refine_filters_and_sorts_before_slicing() {
+        let store = Arc::new(SqlitePmStore::open(test_config()).unwrap());
+        let p = store
+            .create_project(
+                CreateProject {
+                    title: "P".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+            )
+            .await
+            .unwrap();
+        // 标题序（alpha < beta < gamma）与优先级序（Low < High < Urgent）刻意错开，
+        // 否则"按标题排"与"按优先级分组"看起来一样，测不出是哪一条在起作用。
+        for (title, description, priority) in [
+            ("alpha", "needle in the body", Priority::Low),
+            ("beta", "", Priority::Urgent),
+            ("gamma", "", Priority::High),
+        ] {
+            store
+                .create_task(
+                    &p.id,
+                    CreateTask {
+                        title: title.into(),
+                        description: description.into(),
+                        task_type: TaskType::Task,
+                        priority,
+                        parent_task_id: None,
+                        depends_on: vec![],
+                        attachment_ids: vec![],
+                        assignee: None,
+                        reviewer_id: None,
+                        due_at: None,
+                        start_at: None,
+                        source_session_id: None,
+                    },
+                    "human",
+                )
+                .await
+                .unwrap();
+        }
+
+        let state = || ApiState {
+            store: store.clone(),
+            config: test_config(),
+            agent_dir: Arc::new(NoopAgentDirectory),
+            gateway: None,
+        };
+        let query = |filter: TaskFilter| {
+            let pid = p.id.as_str().to_string();
+            let state = state();
+            async move {
+                let Json(page) = list(State(state), Path(pid), axum::extract::Query(filter))
+                    .await
+                    .unwrap();
+                page
+            }
+        };
+        let titles = |page: &crate::api::page::ListPage<crate::types::TaskResponse>| {
+            page.items
+                .iter()
+                .map(|t| t.task.title.clone())
+                .collect::<Vec<_>>()
+        };
+
+        // 1) 自由文本打描述（不只是标题）：total 跟着过滤后的集合走。
+        let page = query(TaskFilter {
+            q: Some("needle".into()),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(titles(&page), vec!["alpha"]);
+        assert_eq!(page.total, 1, "total 是过滤之后的条数");
+
+        // 2) 多选过滤（逗号分隔）。
+        let page = query(TaskFilter {
+            priorities: Some("high,urgent".into()),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(page.total, 2);
+        assert_eq!(
+            titles(&page).len(),
+            2,
+            "high + urgent 两条，Low 那条不在里面"
+        );
+
+        // 3) 任意列排序 + 方向。
+        let page = query(TaskFilter {
+            sort: Some(TaskSort::Title),
+            order: Some(SortOrder::Desc),
+            limit: Some(2),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(titles(&page), vec!["gamma", "beta"], "标题降序的前两页");
+        assert_eq!(page.total, 3);
+        assert!(page.has_more);
+
+        // 4) 分组键先排：不传 order 时优先级沿用缺省方向（高的在前），于是
+        //    beta(Urgent) → gamma(High) → alpha(Low) —— 与纯标题序
+        //    alpha/beta/gamma 不同，说明分组键真的排在 `sort` 前面。
+        let page = query(TaskFilter {
+            group_by: Some(TaskSort::Priority),
+            sort: Some(TaskSort::Title),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(titles(&page), vec!["beta", "gamma", "alpha"]);
     }
 }

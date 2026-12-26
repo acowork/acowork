@@ -11,6 +11,7 @@
 //   rename   — give every collected installer a platform-prefixed name, so the
 //              release page says which OS an artifact is for
 //   core     — tar.gz the staged sidecars (release job, after `package_desktop_*`)
+//   core-musl — the static-pie server bundle for the 2.28-class servers
 //   fragment — one `latest-fragment-<platform>.json` per updater `.sig` (.sig
 //              content, not its URL — the single most common mistake)
 //   merge    — fold the fragments into `latest.json` and delete them, so the
@@ -126,26 +127,28 @@ function rename() {
   console.log(`renamed ${renamed} installer(s) for ${key} ${version}`);
 }
 
-function core() {
-  if (!fs.existsSync(BIN)) throw new Error(`${BIN} missing — run the packaging script first`);
-  const members = fs.readdirSync(BIN);
-  const missing = REQUIRED.filter((n) => !members.includes(n) && !members.includes(`${n}.exe`));
-  if (missing.length) throw new Error(`${BIN} is missing ${missing.join(', ')} (found: ${members.join(', ')})`);
-  if (!members.some((n) => /^(lib)?onnxruntime\.(dll|so|dylib)$/.test(n))) {
-    throw new Error(`${BIN} has no ONNX Runtime library — embedding would break after unpacking`);
+/// Tar `bin` (every member, dirs included) plus the `server/` operator files.
+///
+/// Stage out of tree so `bin/` (a Tauri resource, bundled into every desktop
+/// installer) never grows the operator docs: they ride only in the server
+/// bundle. `requireOrt` is false for the musl bundle, which ships no
+/// `acowork-embed` at all.
+function packCore(bin, out, required, requireOrt) {
+  if (!fs.existsSync(bin)) throw new Error(`${bin} missing — run the packaging script first`);
+  const members = fs.readdirSync(bin);
+  const missing = required.filter((n) => !members.includes(n) && !members.includes(`${n}.exe`));
+  if (missing.length) throw new Error(`${bin} is missing ${missing.join(', ')} (found: ${members.join(', ')})`);
+  if (requireOrt && !members.some((n) => /^(lib)?onnxruntime\.(dll|so|dylib)$/.test(n))) {
+    throw new Error(`${bin} has no ONNX Runtime library — embedding would break after unpacking`);
   }
-  const out = path.join(OUT, `acowork-core-${platformKey()}.tar.gz`);
   fs.mkdirSync(OUT, { recursive: true });
 
-  // Stage out of tree so `bin/` (a Tauri resource, bundled into every desktop
-  // installer) never grows the operator docs: the payload below rides only in
-  // the server bundle.
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'acowork-core-'));
   try {
     // `bin/` holds a directory too (`lsp_install/`) — the old `tar -C BIN .`
     // carried it along, so the copy has to as well.
     for (const name of members) {
-      fs.cpSync(path.join(BIN, name), path.join(stage, name), { recursive: true });
+      fs.cpSync(path.join(bin, name), path.join(stage, name), { recursive: true });
     }
     const server = path.join(stage, 'server');
     fs.mkdirSync(server);
@@ -160,6 +163,42 @@ function core() {
     fs.rmSync(stage, { recursive: true, force: true });
   }
   console.log(`core bundle: ${out} (${members.length} files + ${SERVER_FILES.length} server/ files)`);
+}
+
+function core() {
+  packCore(BIN, path.join(OUT, `acowork-core-${platformKey()}.tar.gz`), REQUIRED, true);
+}
+
+/// The musl static server bundle: same tarball shape, built from
+/// `dist/linux-x86_64/bin` (musl static-pie, for the 2.28-class servers — see
+/// `dev/deploy/server/build_linux_dist.sh`). Deliberately no `acowork-embed` /
+/// ONNX Runtime, and no `.sig`: the in-app self-update always fetches the
+/// glibc `acowork-core-<platform>.tar.gz`, so an operator installs this one by
+/// hand from the release page.
+const MUSL_BIN = 'dist/linux-x86_64/bin';
+const MUSL_REQUIRED = [
+  'acowork-gateway',
+  'acowork-node',
+  'acowork-runtime',
+  'acowork-relay',
+  'acowork-pm',
+  'acowork-doc',
+  'acowork-user',
+  'acowork-memory',
+  'acowork-lsp-relay',
+  'acowork-sign',
+  'acowork-verify',
+  'acowork-keygen',
+  'acowork-pack',
+  'acowork-pack-app',
+];
+
+function coreMusl() {
+  const key = platformKey();
+  // Linux-only artifact: a musl bundle named `…-windows-x86_64-musl` would be a
+  // release asset nobody can use.
+  if (!key.startsWith('linux-')) throw new Error(`core-musl is Linux-only, got ${key}`);
+  packCore(MUSL_BIN, path.join(OUT, `acowork-core-${key}-musl.tar.gz`), MUSL_REQUIRED, false);
 }
 
 function signatures() {
@@ -249,9 +288,10 @@ function merge() {
 const mode = process.argv[2];
 if (mode === 'rename') rename();
 else if (mode === 'core') core();
+else if (mode === 'core-musl') coreMusl();
 else if (mode === 'fragment') fragment();
 else if (mode === 'merge') merge();
 else {
-  console.error('usage: release_assets.mjs rename|core|fragment|merge');
+  console.error('usage: release_assets.mjs rename|core|core-musl|fragment|merge');
   process.exit(2);
 }

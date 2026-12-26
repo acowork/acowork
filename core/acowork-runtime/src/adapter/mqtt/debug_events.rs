@@ -130,6 +130,8 @@ impl DebugEventMqttPublisher {
     ) -> Result<(), crate::adapter::mqtt::client::RuntimeMqttClientError> {
         let (suffix, payload) = encode_event(session_id, event);
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(payload),
         };

@@ -1626,51 +1626,20 @@ impl PmStore for SqlitePmStore {
     }
 
     async fn find_tasks(&self, filter: &TaskFilter) -> Result<Vec<Task>> {
+        // 收窄发生在 SQL 里（`project_id` / `workflow_id` / `status` / `assignee`
+        // / `parent_id` 都有等值列，`idx_tasks_project`、`idx_tasks_status`、
+        // `idx_tasks_parent` 能用上）：整表 `props` 反序列化是这条路径唯一的天花板，
+        // 一个有上万条任务的项目每条列表请求都要付一次。
+        // 只有列条件（等值 / IS NULL）进 WHERE —— 一个必然比行内过滤更松或更紧的
+        // 谓词都不能写在这里，否则语义就分成了两份。
+        let (sql, args) = super::task_column_where(filter)?;
         let mut result: Vec<Task> = self
-            .every_task_with_parent()?
+            .tasks_with_parent(&sql, &args)?
             .into_iter()
-            .filter(|(task, parent)| {
-                if let Some(pid) = &filter.project_id
-                    && task.project_id.as_ref() != Some(pid)
-                {
-                    return false;
-                }
-                if let Some(wid) = &filter.workflow_id
-                    && task.workflow_id.as_ref() != Some(wid)
-                {
-                    return false;
-                }
-                if let Some(st) = filter.status
-                    && task.status != st
-                {
-                    return false;
-                }
-                if let Some(a) = &filter.assignee
-                    && task.assignee.as_deref() != Some(a.as_str())
-                {
-                    return false;
-                }
-                if let Some(rs) = filter.review_status
-                    && task.review_status != rs
-                {
-                    return false;
-                }
-                if let Some(tt) = filter.task_type
-                    && task.task_type != tt
-                {
-                    return false;
-                }
+            .filter(|(task, _)| {
                 if let Some(q) = &filter.query
                     && !task.title.to_lowercase().contains(&q.to_lowercase())
                 {
-                    return false;
-                }
-                if let Some(want) = &filter.parent_task_id
-                    && parent.as_ref() != Some(want)
-                {
-                    return false;
-                }
-                if filter.only_roots && parent.is_some() {
                     return false;
                 }
                 if let Some(since) = filter.updated_since
@@ -1698,6 +1667,10 @@ impl PmStore for SqlitePmStore {
             TaskSort::UpdatedAt => result.sort_by_key(|t| Reverse(t.updated_at)),
             TaskSort::DueAt => result.sort_by_key(|t| t.due_at.unwrap_or(DateTime::<Utc>::MAX_UTC)),
             TaskSort::Priority => result.sort_by_key(|t| priority_rank(t.priority)),
+            // 其余排序键（桌面列表视图的任意列）由 `store::task_query::refine` 对结果集排序：
+            // 它们要读描述/派生字段，不属于索引层能便宜回答的那一类
+            // （见 `store::task_query::refine`）。
+            _ => {}
         }
         Ok(result)
     }
@@ -2657,6 +2630,179 @@ mod tests {
             height: None,
             uploaded_by: "human".into(),
             uploaded_at: Utc::now(),
+        }
+    }
+
+    /// `find_tasks` 的 SQL 收窄（`task_column_where`）与原来那套行内过滤必须逐
+    /// 条等价：拿 `TaskFilter::default()` 的全集当基准，每个收窄维度单独收起时
+    /// 结果集必须完全一致。任何一条谓词写歪（比行内更严）都会在这里掉行。
+    #[tokio::test]
+    async fn find_tasks_column_pushdown_equals_a_full_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = new_store(tmp.path());
+        let project = db
+            .create_project_as(
+                CreateProject {
+                    title: "narrow".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        for agent in ["agent-a", "agent-b"] {
+            db.add_project_member(&project.id, agent, MemberKind::Agent)
+                .await
+                .unwrap();
+        }
+
+        let mut root = None;
+        for (i, (kind, priority, assignee)) in [
+            (TaskType::Task, Priority::Normal, Some("agent-a")),
+            (TaskType::Bug, Priority::High, Some("agent-b")),
+            (TaskType::Task, Priority::Urgent, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut input = task_input(&format!("T{i}"), None);
+            input.task_type = kind;
+            input.priority = priority;
+            input.assignee = assignee.map(str::to_string);
+            let task = db
+                .create_task_as(&project.id, input, "human", MemberKind::User)
+                .await
+                .unwrap();
+            root.get_or_insert(task.id.clone());
+        }
+        // 一个子任务 + 一个换了状态的任务，把 parent / status 两维也铺开
+        let child = db
+            .create_task_as(
+                &project.id,
+                task_input("child", root.clone()),
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        db.update_task(
+            &child.id,
+            UpdateTask {
+                title: None,
+                description: None,
+                task_type: None,
+                status: Some(TaskStatus::InProgress),
+                priority: None,
+                assignee: None,
+                reviewer_id: None,
+                due_at: None,
+                start_at: None,
+                depends_on: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        // 另一个项目里的一条：让「按 project 收窄」这一步真的有东西可掉
+        let other = db
+            .create_project_as(
+                CreateProject {
+                    title: "other".into(),
+                    description: String::new(),
+                    metadata: Default::default(),
+                },
+                "human",
+                MemberKind::User,
+            )
+            .await
+            .unwrap();
+        db.create_task_as(
+            &other.id,
+            task_input("elsewhere", None),
+            "human",
+            MemberKind::User,
+        )
+        .await
+        .unwrap();
+
+        let all = db.find_tasks(&TaskFilter::default()).await.unwrap();
+        assert_eq!(all.len(), 5);
+        let ids = |tasks: Vec<Task>| -> Vec<String> {
+            let mut v: Vec<String> = tasks.into_iter().map(|t| t.id.to_string()).collect();
+            v.sort();
+            v
+        };
+        let baseline = ids(all.clone());
+
+        let cases: Vec<(&str, TaskFilter)> = vec![
+            (
+                "project",
+                TaskFilter {
+                    project_id: Some(project.id.clone()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "status",
+                TaskFilter {
+                    status: Some(TaskStatus::InProgress),
+                    ..Default::default()
+                },
+            ),
+            (
+                "task_type",
+                TaskFilter {
+                    task_type: Some(TaskType::Bug),
+                    ..Default::default()
+                },
+            ),
+            (
+                "assignee",
+                TaskFilter {
+                    assignee: Some("agent-b".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "parent",
+                TaskFilter {
+                    parent_task_id: Some(root.clone().unwrap()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "only_roots",
+                TaskFilter {
+                    only_roots: true,
+                    ..Default::default()
+                },
+            ),
+        ];
+
+        for (name, filter) in cases {
+            let got = ids(db.find_tasks(&filter).await.unwrap());
+            let want: Vec<String> = all
+                .iter()
+                .filter(|t| match name {
+                    "project" => t.project_id.as_ref() == Some(&project.id),
+                    "status" => t.status == TaskStatus::InProgress,
+                    "task_type" => t.task_type == TaskType::Bug,
+                    "assignee" => t.assignee.as_deref() == Some("agent-b"),
+                    "parent" => db.parent_of(&t.id).as_ref() == root.as_ref(),
+                    "only_roots" => db.parent_of(&t.id).is_none(),
+                    other => panic!("unhandled case {other}"),
+                })
+                .map(|t| t.id.to_string())
+                .collect::<Vec<_>>();
+            let mut want = want;
+            want.sort();
+            assert_eq!(got, want, "{name} narrowed differently from a full scan");
+            assert!(
+                !got.is_empty() && got.len() < baseline.len(),
+                "{name} must actually narrow something: {got:?}"
+            );
         }
     }
 

@@ -180,6 +180,8 @@ impl NodeControlClient {
         self.pending.lock().await.insert(request_id.clone(), tx);
 
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeControlCommand(command)),
         };
@@ -416,6 +418,8 @@ impl NodeControlClient {
         };
         let topic = node_agent_control_topic(&node_id, &instance_id, "install");
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeControlCommand(command)),
         };
@@ -502,6 +506,8 @@ impl NodeControlClient {
         };
         let topic = node_agent_control_topic(node_id, instance_id, "upgrade");
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeControlCommand(command)),
         };

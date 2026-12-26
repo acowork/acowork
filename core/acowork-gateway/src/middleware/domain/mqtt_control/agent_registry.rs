@@ -227,6 +227,8 @@ mod tests {
         };
         use prost::Message as _;
         DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AgentStatus(AgentStatusProto {
                 agent_id: String::new(),

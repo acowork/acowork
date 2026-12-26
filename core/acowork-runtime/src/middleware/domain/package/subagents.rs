@@ -948,8 +948,10 @@ description = "Look things up"
         )
         .unwrap();
 
-        let mut cfg = acowork_core::SubagentsConfig::default();
-        cfg.enabled = true;
+        let cfg = acowork_core::SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
         let prep = prepare_subagents_for_boot(&pkg, Some(&work), &cfg);
         assert_eq!(prep.scan.entries.len(), 1);
         let e = &prep.scan.entries[0];
@@ -976,8 +978,10 @@ description = "Look things up"
         )
         .unwrap();
 
-        let mut cfg = acowork_core::SubagentsConfig::default();
-        cfg.enabled = true;
+        let cfg = acowork_core::SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
         let prep = prepare_subagents_for_boot(&pkg, Some(&work), &cfg);
         let names: Vec<_> = prep.scan.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "beta"]);
@@ -1023,8 +1027,10 @@ description = "Look things up"
             "researcher",
             &minimal_with_cap("com.test.researcher", "Researcher"),
         );
-        let mut cfg = acowork_core::SubagentsConfig::default();
-        cfg.enabled = true;
+        let cfg = acowork_core::SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
         let prep = prepare_subagents_for_boot(&pkg, None, &cfg);
         assert_eq!(prep.scan.entries.len(), 1);
         let block = prep.prompt_block.expect("prompt block");
@@ -1115,8 +1121,10 @@ description = "Look things up"
         let work = temp_pkg();
         assert!(seed_default_chat_agent(&pkg, &work).unwrap());
 
-        let mut cfg = acowork_core::SubagentsConfig::default();
-        cfg.enabled = true;
+        let cfg = acowork_core::SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
         let prep = prepare_subagents_for_boot(&pkg, Some(&work), &cfg);
         let chats: Vec<_> = prep
             .scan

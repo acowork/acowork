@@ -64,6 +64,30 @@ pub struct RelayIdentity {
     key: SigningKey,
 }
 
+static PROCESS_EPOCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// This Gateway process's epoch — the same value `BootstrapState.instance_id`
+/// carries, fresh on every Gateway start (ADR-059 §5.1).
+///
+/// One value, two readers: the bootstrap orchestrator stamps it on its
+/// snapshot, and [`stamp_envelope`] stamps it on every outgoing
+/// `DataEnvelope` so a consumer can tell a Gateway *restart* (new epoch, same
+/// `gw_id`) from a *different Gateway* (new `gw_id`).
+pub fn process_epoch() -> &'static str {
+    PROCESS_EPOCH.get_or_init(|| uuid::Uuid::new_v4().to_string())
+}
+
+/// Stamp this Gateway's identity onto an outgoing `DataEnvelope`.
+///
+/// Both fields the consumer keys its cache generations on: `gateway_id`
+/// (stable, ADR-136) and `epoch` (per process). Applied at the two envelope
+/// construction chokepoints — the MQTT publisher and the HTTP
+/// `/api/global-resources` projection — so both delivery channels carry it.
+pub fn stamp_envelope(envelope: &mut acowork_core::mqtt_proto::DataEnvelope) {
+    envelope.gateway_id = machine_gw_id().to_string();
+    envelope.epoch = process_epoch().to_string();
+}
+
 impl RelayIdentity {
     /// Load the identity from `path`, creating it on first use.
     ///

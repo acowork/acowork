@@ -33,7 +33,7 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { DOC_ROOT_DIR_ID, docFileName, docPathOf } from "../../lib/doc-types";
 import { dirLabel, libraryLabelsFrom, realPathOf } from "../../lib/userDocs";
 import type { DirMeta, DocMeta, LibraryMeta } from "../../lib/doc-types";
-import { docTopBarRow, listRowHover } from "../../lib/ui-styles";
+import { cardSurface, docTopBarRow, listRowHover } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
 import { useAuthStore } from "../../stores/authStore";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
@@ -428,8 +428,13 @@ export function LibraryOverview({ libraryId }: { libraryId: string }) {
                 </span>
               </div>
 
-              <div className="overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]">
-              <ul className="divide-y divide-black/[0.04] dark:divide-white/[0.06]">
+              {/* The pane's only content block: it floats on the panel the way
+                  the home cards float on the page, so it wears the SAME card
+                  face + lift (`cardSurface`) instead of a concave grey slab.
+                  Rows stay hairline-separated INSIDE the card — a 13-row list
+                  is one surface, not 13 cards. */}
+              <div className={cardSurface}>
+              <ul className="divide-y divide-border-divider">
                 {pageEntries.map((entry) => {
                   if (entry.kind === "dir") {
                     const { dir } = entry;

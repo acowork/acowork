@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::api::body::DocJson;
 use crate::limit;
+use acowork_core::list_page::ListPage;
 use serde::Deserialize;
 
 use crate::api::dto::{
@@ -34,6 +35,12 @@ use crate::types::{AclRole, DocMeta};
 #[derive(Debug, Deserialize)]
 pub struct ListQuery {
     pub dir_id: String,
+    /// 一页多少个条目（缺省 `DEFAULT_LIST_PAGE`，封顶 `MAX_LIST_PAGE`）——
+    /// 统一的 REST 列表信封，见 `acowork_core::list_page`。
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: usize,
 }
 
 /// `POST /api/docs` — create a document.
@@ -316,7 +323,7 @@ pub async fn list_docs(
     state: ApiState,
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
-) -> ApiResult<Json<Vec<DocMetaDto>>> {
+) -> ApiResult<Json<ListPage<DocMetaDto>>> {
     let actor = actor_from(&headers);
     state
         .acl
@@ -325,7 +332,12 @@ pub async fn list_docs(
         .map_err(ApiError::from)?;
     let mut list = state.docs.list(&q.dir_id).await.map_err(ApiError::from)?;
     state.acl.filter_docs(&actor, &q.dir_id, &mut list).await;
-    Ok(Json(list.into_iter().map(DocMetaDto::from).collect()))
+    // 目录条目本来就在内存里：切页在这里做，信封与其它服务同一个类型。
+    Ok(Json(ListPage::of(
+        list.into_iter().map(DocMetaDto::from).collect(),
+        q.offset,
+        q.limit,
+    )))
 }
 
 // ── file import / raw bytes ───────────────────────────────────────────────

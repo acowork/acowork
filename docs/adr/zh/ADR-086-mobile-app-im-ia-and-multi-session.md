@@ -331,7 +331,7 @@ function isReadOnly(canWrite: boolean | undefined): boolean {
 
 ### 6.5 验证记录
 
-交互原型 [`docs/prototypes/mobile-im-v1.html`](../../prototypes/mobile-im-v1.html) 经双层自动化验证：
+交互原型 [`docs/prototypes/mobile.html`](../../prototypes/mobile.html)（原 `mobile-im-v1.html`，已并入当前单文件原型）经双层自动化验证：
 
 | 层 | 工具 | 用例 | 结果 |
 |----|------|------|------|

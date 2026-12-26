@@ -17,6 +17,10 @@ const h = vi.hoisted(() => {
   const state = {
     scope: { kind: "project", id: "p-1" } as unknown,
     tasks: [] as Array<{ status: string; review_status: string }>,
+    // 红点数的是**服务端计数**（服务端分页后 `tasks` 只有每列一页）：
+    // `submitted` 整列读列总数，待批准开工读单独数回来的那份。
+    columnTotals: {} as Record<string, number>,
+    reviewAwaitingStart: 0,
     loadTasks: vi.fn(() => Promise.resolve()),
     loadAssigned: vi.fn(() => Promise.resolve()),
     reload: vi.fn(() => Promise.resolve()),
@@ -59,13 +63,11 @@ describe("useTaskReviewBadge", () => {
   afterEach(() => vi.useRealTimers());
 
   it("loads the session's list once, counts review items, and schedules nothing", () => {
-    h.state.tasks = [
-      { status: "submitted", review_status: "pending" },
-      // ADR-125 修订 2026-12 把创建审批闸门恢复了：`pending + 待批准开工` 又
-      // 是要人裁决的一张卡，所以它计数；`pending + 已批准` 已经放行，不计数。
-      { status: "pending", review_status: "pending" },
-      { status: "pending", review_status: "approved" },
-    ];
+    // ADR-125 修订 2026-12 把创建审批闸门恢复了，所以待裁决的是两批：
+    // `submitted` 整列（列总数）+ `pending` 里待批准开工的那些（单独数）。
+    // `pending + 已批准` 已经放行，不计数 —— 它在服务端那次计数里就被排除了。
+    h.state.columnTotals = { pending: 5, submitted: 1 };
+    h.state.reviewAwaitingStart = 1;
     const { result } = renderHook(() => useTaskReviewBadge(groupChat));
 
     expect(h.state.loadTasks).toHaveBeenCalledTimes(1);
@@ -83,7 +85,8 @@ describe("useTaskReviewBadge", () => {
   });
 
   it("touches nothing while no chat task list is on screen", () => {
-    h.state.tasks = [{ status: "submitted", review_status: "pending" }];
+    h.state.columnTotals = { submitted: 3 };
+    h.state.reviewAwaitingStart = 2;
     const { result } = renderHook(() => useTaskReviewBadge({ agentId: null, projectId: null }));
 
     expect(h.state.loadTasks).not.toHaveBeenCalled();

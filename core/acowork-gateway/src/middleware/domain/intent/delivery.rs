@@ -521,6 +521,8 @@ mod tests {
 
     fn status_envelope(instance: &str, online: bool) -> Vec<u8> {
         let env = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::AgentStatus(AgentStatus {
                 instance_id: instance.into(),

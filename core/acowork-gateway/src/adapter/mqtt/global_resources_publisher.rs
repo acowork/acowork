@@ -351,6 +351,8 @@ impl LoopHelper {
     /// one.
     async fn publish_agent_providers(&self, instance_id: &str, payload: AvailableProviders) {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(mqtt_proto::data_envelope::Payload::AvailableProviders(
                 payload,
@@ -362,6 +364,8 @@ impl LoopHelper {
 
     async fn publish_providers(&self, payload: AvailableProviders) {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(mqtt_proto::data_envelope::Payload::AvailableProviders(
                 payload,
@@ -373,6 +377,8 @@ impl LoopHelper {
 
     async fn publish_mcps(&self, payload: AvailableMcps) {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(mqtt_proto::data_envelope::Payload::AvailableMcps(payload)),
         };
@@ -381,6 +387,8 @@ impl LoopHelper {
 
     async fn publish_embedding_models(&self, payload: AvailableEmbeddingModels) {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(mqtt_proto::data_envelope::Payload::AvailableEmbeddingModels(payload)),
         };
@@ -395,6 +403,8 @@ impl LoopHelper {
     /// "no identity, fall back to detection-based heuristics".
     async fn publish_user_profiles(&self, payload: AvailableUsers) {
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(mqtt_proto::data_envelope::Payload::AvailableUsers(payload)),
         };

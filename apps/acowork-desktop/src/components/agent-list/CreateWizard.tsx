@@ -1623,7 +1623,7 @@ export function CreateWizard({ open, onCreated, onClose, initialNodeId = null }:
                 disabled={busy}
                 aria-label={t("agentHub.targetNode")}
                 size="small"
-                className="w-auto rounded-md px-2 py-1 text-xs text-text"
+                className="w-auto rounded-md py-1 text-xs text-text"
                 options={usableNodes.map((node) => ({
                   value: node.node_id,
                   label: node.node_name ?? node.hostname ?? node.node_id,

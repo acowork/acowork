@@ -46,7 +46,16 @@ vi.mock("../lib/pm-api", () => ({
   PmApiError: MockPmApiError,
   listProjects: () => listProjectsImpl(),
   listProjectCounts: () => Promise.resolve([]),
-  listProjectTasks: () => listProjectTasksImpl(),
+  // 看板按列分页取（服务端分页）；这个用例只关心首屏的加载/错误分支。
+  listProjectTaskColumn: () =>
+    listProjectTasksImpl().then(() => ({
+      items: [],
+      total: 0,
+      offset: 0,
+      limit: 20,
+      returned: 0,
+      has_more: false,
+    })),
 }));
 
 // Keys are asserted verbatim; the point is which branch rendered, not the copy.

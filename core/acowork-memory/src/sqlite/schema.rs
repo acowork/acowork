@@ -769,7 +769,7 @@ fn is_in_place(conn: &rusqlite::Connection, object: &SchemaObject) -> rusqlite::
         // target does not; both-present is not a shape this chain can produce,
         // and renaming over an existing column would hard-fail `open`.
         SchemaObject::Renamed { table, from, to } => {
-            !(has_column(conn, table, from)? && !has_column(conn, table, to)?)
+            !has_column(conn, table, from)? || has_column(conn, table, to)?
         }
         SchemaObject::Table { name, .. } => has_object(conn, "table", name)?,
         SchemaObject::Index { name, .. } => has_object(conn, "index", name)?,

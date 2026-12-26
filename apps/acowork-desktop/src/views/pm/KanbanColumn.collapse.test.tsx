@@ -80,6 +80,7 @@ function FoldHost({
       status="pending"
       i18nKey="pm.board.pending"
       tasks={rows}
+      total={rows.length}
       onOpenTask={() => {}}
       pageSize={20}
       page={1}

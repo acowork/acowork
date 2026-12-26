@@ -474,7 +474,11 @@ export const MSGIDS: MsgDict = {
     '发送失败': 'Failed to send',
     '发送失败 · 重试': 'Send failed · Retry',
     '发送消息': 'Send a message',
-    '发送消息（@ 提及成员）': 'Send a message (@ to mention a member)',
+    /* One line, by measurement: the composer's input is 38px tall (one 16px
+     * line) and a textarea's placeholder WRAPS rather than ellipsizes, so a
+     * longer English string is clipped mid-glyph on a 360dp phone — the `@`
+     * affordance is spelled out by the chips row under the input anyway. */
+    '发送消息（@ 提及成员）': 'Send a message (@ mention)',
     '发送第一条消息将自动新建会话': 'Sending the first message creates a session automatically',
     '取消回复': 'Cancel reply',
     '只有发话的人可以回答': 'Only the person who asked can answer',

@@ -653,7 +653,7 @@ Desktop 内嵌/管理本地 Gateway 进程，因此设置里有"启动/停止/�
 
 | 阶段 | 交付物 | 状态 |
 |------|--------|------|
-| 交互设计 | [`docs/prototypes/mobile-im-v1.html`](../../prototypes/mobile-im-v1.html) | ✅ v1.1（含首启/连接/登录/断连/发送失败屏）；v1.2 待补：WS 通道完整审批卡、问答卡、"实时已降级"状态行 |
+| 交互设计 | [`docs/prototypes/mobile.html`](../../prototypes/mobile.html) | ✅ 当前唯一原型文件（聊天列表 / 聊天详情 / 群聊 / 两种弹出菜单 / 抽屉 / 项目 / 看板 / 任务 / 文档 / 设置 / 配对）；版本由 Git 维护，不用文件名维护版本 |
 | 架构决策 | [ADR-086](../../adr/zh/ADR-086-mobile-app-im-ia-and-multi-session.md) | ✅ 已完成 |
 | 工程骨架 | [`apps/acowork-mobile`](../../../apps/acowork-mobile) | ✅ 已完成（Vite + React 19 + Tauri v2） |
 | 协议层复用 | 共享类型定义 crate | 计划中 |

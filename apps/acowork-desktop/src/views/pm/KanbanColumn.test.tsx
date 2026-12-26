@@ -1,11 +1,12 @@
 /**
- * KanbanColumn — 每列分页。
+ * KanbanColumn — 每列分页（**服务端**分页）。
  *
- * 看板列原来只有虚拟滚动、没有单页上限，任务一多就变成一条无限长的列表。
+ * 切页由服务端做（`?status=&limit=&offset=&with_subtasks=true`），列只认两样
+ * 东西：这一页的列根（`tasks`）与该列列根总数（`total`，信封里的 `total`）。
  * 这些断言钉住分页的三件事：
- *   1. 单页只切出该页的列根任务（子任务随父任务整棵走）；
- *   2. 列底区间 / 页码 / 上下页按钮随页码更新，首末页按钮禁用；
- *   3. 任务数或单页数量变化后页码自动收敛，分页条在不需要时消失。
+ *   1. 列只画拿到的这一页，列底区间 / 页码 / 上下页按钮由 `total` 算；
+ *   2. 首末页按钮禁用、翻页只上报页码（请求由 store 发）；
+ *   3. 页码越界（列变空 / 单页数量变大）时收敛并上报。
  */
 import { describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -77,11 +78,14 @@ function tasks(count: number): PmTaskResponse[] {
 // 并把页码重置回 1，页码收敛类断言就失去意义。
 function ColumnHost({ rows, size }: { rows: PmTaskResponse[]; size: number }) {
   const [page, setPage] = useState(1);
+  // 宿主扮演服务端：只把当前页的列根交下去，总数单独给（信封里的 `total`）。
+  const start = (page - 1) * size;
   return (
     <KanbanColumn
       status="pending"
       i18nKey="pm.board.pending"
-      tasks={rows}
+      tasks={rows.slice(start, start + size)}
+      total={rows.length}
       onOpenTask={() => {}}
       pageSize={size}
       page={page}

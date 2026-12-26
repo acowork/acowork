@@ -259,6 +259,54 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The server bundle for the 2.28-class hosts (Anolis 8 / CentOS 7). The
+  # desktop matrix above builds glibc-dynamic sidecars, which do not load
+  # there, so this job builds the same tarball shape again as
+  # x86_64-unknown-linux-musl static-pie — minus acowork-embed (ORT's
+  # libonnxruntime.so is glibc and cannot be dlopened from a static binary).
+  # No .sig: the in-app self-update only ever fetches the glibc
+  # `acowork-core-linux-x86_64.tar.gz`, so an operator installs this one by
+  # hand from the release page.
+  build-linux-musl:
+    name: Server bundle (Linux musl static)
+    needs: verify
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: musl toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools file
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: release-registry-linux-musl-${{ hashFiles('core/Cargo.lock') }}
+      # build_linux_dist.sh is the only entry point that builds these: it
+      # refuses a binary that is not `static-pie`, which is what catches a
+      # host-target build sneaking into the bundle.
+      - name: Build and pack the static bundle
+        env:
+          ACOWORK_MUSL_TARGET_DIR: ${{ github.workspace }}/target-musl
+        run: |
+          set -euo pipefail
+          ./dev/deploy/server/build_linux_dist.sh
+          node dev/common/release_assets.mjs core-musl
+          ls -lh release-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-musl-linux
+          path: release-assets/acowork-core-linux-x86_64-musl.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
   # Android is the one mobile target that can ship outside a store: the APK is
   # a release asset like the desktop installers, and the landing page links to
   # it. iOS has no such option — it only reaches a device through the App Store
@@ -387,7 +435,7 @@ jobs:
 
   publish:
     name: Draft GitHub Release
-    needs: [verify, build, build-android]
+    needs: [verify, build, build-android, build-linux-musl]
     # Drafts are cut from tags only. A dispatch run must never leave a release
     # behind unless someone explicitly asked for one.
     if: github.event_name == 'push' || inputs.publish

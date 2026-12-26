@@ -48,9 +48,6 @@ interface TasksColumnFlowProps {
   onNewTask?: (anchor: HTMLElement) => void;
 }
 
-/** 页码表为空时的稳定引用（selector 契约 / memo 依赖都吃这一套）。 */
-const EMPTY_PAGES: Partial<Record<TaskStatus, number>> = {};
-
 /** 空折叠表：稳定引用，别让 `useState({})` 每帧产生新对象。 */
 const NO_PINS: Partial<Record<TaskStatus, boolean>> = {};
 
@@ -98,21 +95,16 @@ export function TasksColumnFlow({ ready, pageSize, scopeKey, onNewTask }: TasksC
     });
   };
 
-  // 页码归流程持有（列内部重置会在数据变化后丢掉"翻到某页"的能力），
-  // 换作用域时归零。
-  const [pageState, setPageState] = useState<{
-    scopeKey: string;
-    pages: Partial<Record<TaskStatus, number>>;
-  }>(() => ({ scopeKey, pages: EMPTY_PAGES }));
-  const pages = pageState.scopeKey === scopeKey ? pageState.pages : EMPTY_PAGES;
+  // 页码与列根总数都在 store 里（服务端分页：换页要发请求）。换作用域时
+  // `load` 会把页码归零。
+  const pages = usePmBoardStore((s) => s.columnPages);
+  const columnTotals = usePmBoardStore((s) => s.columnTotals);
+  const setColumnPage = usePmBoardStore((s) => s.setColumnPage);
   const handlePageChange = useCallback(
     (status: TaskStatus, page: number) => {
-      setPageState((prev) => ({
-        scopeKey,
-        pages: { ...(prev.scopeKey === scopeKey ? prev.pages : EMPTY_PAGES), [status]: page },
-      }));
+      void setColumnPage(status, page);
     },
-    [scopeKey],
+    [setColumnPage],
   );
 
   const rootsByStatus = useMemo(() => {
@@ -167,7 +159,8 @@ export function TasksColumnFlow({ ready, pageSize, scopeKey, onNewTask }: TasksC
               tasks={rootsByStatus.get(col.status) ?? EMPTY_TASKS}
               onOpenTask={handleOpenTask}
               pageSize={pageSize}
-              page={pages[col.status] ?? 1}
+              total={columnTotals?.[col.status] ?? 0}
+              page={pages?.[col.status] ?? 1}
               onPageChange={(next) => handlePageChange(col.status, next)}
               blastRadiusById={blastRadiusById}
               collapsed={isCollapsed(col.status)}

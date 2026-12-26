@@ -41,8 +41,12 @@ export function DocTreeRows({ rows, onToggle, onOpenDoc, onAddToChat, emptyLabel
   if (rows.length === 0) {
     return emptyLabel ? <ListRow label={emptyLabel} hint={tr('在桌面端创建')} /> : null
   }
+  /* One card for the whole tree. A per-row card would fight the indentation:
+   * inside a library the structure IS the indent, so the rows stay lines of one
+   * object and the object is the card (`--card-inset` / `--shadow-1` in
+   * `app.css`). */
   return (
-    <>
+    <div className="list-section">
       {rows.map((r) =>
         r.kind === 'dir' ? (
           r.depth === 0 ? (
@@ -114,6 +118,6 @@ export function DocTreeRows({ rows, onToggle, onOpenDoc, onAddToChat, emptyLabel
           </div>
         ),
       )}
-    </>
+    </div>
   )
 }

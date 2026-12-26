@@ -299,6 +299,8 @@ async fn send_ping(node_id: &str, request_id: &str) {
         command: Some(node_control_command::Command::Ping(Default::default())),
     };
     let envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::NodeControlCommand(cmd)),
     };
@@ -564,6 +566,8 @@ async fn node_enrolls_and_reconnects_with_node_token_under_auth() {
         message: String::new(),
     };
     let envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::NodeEnrollResult(result)),
     };
@@ -669,6 +673,8 @@ async fn send_start_command(port: u16, node_id: String, instance_id: &str, reque
         )),
     };
     let envelope = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::NodeControlCommand(cmd)),
     };

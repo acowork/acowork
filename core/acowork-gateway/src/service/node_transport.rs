@@ -530,6 +530,8 @@ mod tests {
     /// MQTT dispatch does (the registry has no direct insert on purpose).
     async fn publish(registry: &crate::adapter::mqtt::SharedNodeRegistry, endpoint: &str, online: bool) {
         let envelope = acowork_core::mqtt_proto::DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(Payload::NodeInfo(NodeInfo {
                 node_id: "n1".to_string(),

@@ -542,6 +542,8 @@ runtime_version = "0.1.0"
         &[&control_topic, &status_topic],
     );
     let installed = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::InstalledAgentInfo(
             InstalledAgentInfo {
@@ -561,6 +563,8 @@ runtime_version = "0.1.0"
     };
     wire.publish(installed_topic.as_str(), installed.encode_to_vec(), true);
     let online = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::AgentStatus(AgentStatus {
             agent_id: package.to_string(),

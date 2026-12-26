@@ -178,6 +178,8 @@ async fn rename_persists_the_name_and_republishes_the_retained_info() {
     let (daemon, mut daemon_loop) = peer(&broker, "node-daemon").await;
     let info = acowork_node::model::node_info::build_node_info(&identity, &config, "127.0.0.1", 2);
     let envelope = acowork_core::mqtt_proto::DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::NodeInfo(info)),
     };
@@ -282,6 +284,8 @@ async fn leave_clears_the_retained_topics() {
     let (daemon, mut daemon_loop) = peer(&broker, "node-daemon-leaving").await;
     let info = acowork_node::model::node_info::build_node_info(&identity, &config, "127.0.0.1", 0);
     let envelope = acowork_core::mqtt_proto::DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(acowork_core::mqtt_proto::data_envelope::Payload::NodeInfo(info)),
     };
@@ -376,6 +380,8 @@ async fn enroll_persists_the_token_issued_by_the_gateway() {
         .expect("the node must publish an enroll request");
         assert!(!request.payload.is_empty(), "enroll request carries a payload");
         let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
             version: 1,
             payload: Some(data_envelope::Payload::NodeEnrollResult(NodeEnrollResult {
                 node_id: reply_node_id.clone(),
@@ -486,6 +492,8 @@ async fn daemon_answers_a_ping_command_over_mqtt() {
 
     // 3. A control command gets an answer with the same request_id.
     let command = DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::NodeControlCommand(
             NodeControlCommand {

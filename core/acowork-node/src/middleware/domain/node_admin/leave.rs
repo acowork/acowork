@@ -73,9 +73,11 @@ pub async fn leave(config: NodeConfig, force: bool) -> Result<(), NodeError> {
     // offline, instead of disappearing (ADR-055 §6.13.2: "drop the node
     // from the Gateway's view"). Found by the end-to-end leave test.
     {
-        let handle = client.shared_handle();
-        let guard = handle.lock().await;
-        if let Err(e) = guard.disconnect().await {
+        // Clone out of the guard before awaiting: `disconnect` is a request
+        // on rumqttc's bounded channel, and holding the shared handle across
+        // it would block the poll task that drains that channel.
+        let inner = client.shared_handle().lock().await.clone();
+        if let Err(e) = inner.disconnect().await {
             tracing::warn!(error = %e, "leave: graceful disconnect failed");
         }
     }
