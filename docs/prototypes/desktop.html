@@ -1,604 +1,978 @@
-<!doctype html>
-<html lang="zh-CN" data-theme="light">
+<!DOCTYPE html>
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>ACowork Desktop · 视觉原型</title>
+<title>ACowork Desktop · 设计稿</title>
+<!--
+  ACowork Desktop 设计稿（单文件）
+  ---------------------------------------------------------------------------
+  维护约定：一个端 = 一个文件（mobile.html / desktop.html），版本由 Git 维护。
+
+  本稿的每一屏都按【真机截图】复刻，不是想象出来的布局：
+    · 左侧树栏（Chats / Bots & Users / Dashboard / Projects / Workflows /
+      Docs / Apps + 底部账号行）
+    · 中间对话区（顶部胶囊条 "Normal" + 右上 Agent 胶囊 + 会话标签条 +
+      消息卡 + TO DOS 条 + 胶囊输入框）
+    · 右侧 Workspace 面板（Workspace / Doc library / Tasks 三段切换 + 文件树）
+
+  令牌取自 apps/acowork-desktop/src/styles/globals.css 与 themes/*.css。
+-->
 <style>
-/* ============================================================================
-   ACowork Desktop · 视觉原型（单文件，维护入口：docs/prototypes/desktop.html）
-   ----------------------------------------------------------------------------
-   基于**现有 UI**（apps/acowork-desktop 的 globals.css / themes/default.css）
-   复刻的桌面端设计稿：布局分区、表面层级、排版节奏都取自真机 token，不另起一套
-   视觉语言。用途是"改设计前先看稿"，确认后再落到组件。
-   迭代方式：只改本文件；版本由 Git 管理，不用文件名管理版本。
-   ========================================================================== */
+  /* ══ 令牌（对齐 apps/acowork-desktop/src/styles/globals.css + themes/default.css） ══ */
+  :root {
+    --bg: hsl(0 0% 100%);
+    --page-bg: hsl(0 0% 100%);
+    --panel-block: hsl(0 0% 98%);
+    --panel-inset: hsl(0 0% 100%);
+    --modal-surface: hsl(0 0% 100%);
+    --nav-surface: hsl(0 0% 95%);
+    --nav-item-hover: hsl(240 6% 90%);
+    --nav-divider: hsl(0 0% 78%);
+    --right-panel: hsl(0 0% 95%);
+    --chat-body: hsl(0 0% 99%);
+    --chat-bubble: hsl(240 4.8% 95.9% / 0.6);
+    --chat-input-bg: hsl(0 0% 97%);
+    --border-outer: hsl(240 5.9% 93%);
+    --border-divider: hsl(240 5.9% 88%);
+    --text: hsl(240 10% 10%);
+    --text-secondary: hsl(0 0% 25%);
+    --text-tertiary: hsl(0 0% 40%);
+    --text-disabled: hsl(0 0% 70%);
+    --accent: #3B82F6;
+    --accent-strong: color-mix(in srgb, var(--accent) 62%, black);
+    --chat-user: color-mix(in srgb, var(--accent-strong) 90%, transparent);
+    --chat-user-text: hsl(240 100% 100% / 1);
+    --muted: hsl(210 40% 96.1%);
+    --muted-fg: hsl(215.4 16.3% 46.9%);
+    --danger: hsl(0 72% 51%);
+    --warning: hsl(32 95% 44%);
 
-:root {
-  /* —— 表面（themes/default.css 浅色作用域） —— */
-  --d-page: #ffffff;              /* --color-page-bg */
-  --d-nav: hsl(0 0% 95%);          /* --color-nav-surface：左侧树 */
-  --d-chat: hsl(0 0% 99%);         /* --color-chat-body */
-  --d-right: hsl(0 0% 95%);        /* --color-right-panel */
-  --d-panel: hsl(0 0% 98%);        /* --color-panel-block */
-  --d-inset: hsl(0 0% 98%);        /* --color-panel-inset-2 */
-  --d-field: hsl(0 0% 98%);        /* --color-input-bg */
-  --d-modal: #ffffff;
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-xl: 12px;
+    --radius-2xl: 16px;
+    --radius-dialog: 18px;
+    --radius-pill: 9999px;
 
-  /* —— 墨色 —— */
-  --d-fg: hsl(240 10% 10%);        /* --color-text */
-  --d-fg-2: hsl(0 0% 25%);         /* --color-text-secondary */
-  --d-fg-3: hsl(0 0% 40%);         /* --color-text-tertiary */
-  --d-fg-4: hsl(0 0% 70%);         /* --color-text-disabled */
+    --spacing-agent-list: 240px;
+    --spacing-right-panel: 320px;
+    --avatar-size: 32px;
 
-  /* —— 线 —— */
-  --d-line: hsl(240 5.9% 93%);     /* --color-border-outer */
-  --d-line-2: hsl(240 5.9% 88%);   /* --color-border-divider */
+    --font: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
 
-  /* —— 强调 —— */
-  --d-accent: #3b82f6;             /* --color-accent */
-  --d-accent-strong: color-mix(in srgb, var(--d-accent) 90%, black);
-  --d-accent-wash: color-mix(in srgb, var(--d-accent) 10%, transparent);
-  --d-ok: hsl(142 76% 36%);
-  --d-warn: hsl(32 95% 44%);
-  --d-danger: hsl(0 72% 51%);
+  /* ══ 页面外壳（原型自身的说明页，不是产品的一部分） ══ */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #ececee;
+    color: #171719;
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+  .page-head {
+    padding: 28px 40px 8px;
+  }
+  .page-head h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; }
+  .page-head p { margin: 0; font-size: 13px; color: #6e6e76; line-height: 1.7; }
+  .page-head code {
+    background: #fff; border: 1px solid #dcdce1; border-radius: 4px;
+    padding: 1px 5px; font-size: 12px;
+  }
+  .frames { padding: 20px 40px 60px; display: flex; flex-direction: column; gap: 40px; }
+  .frame { background: #fff; border: 1px solid #d8d8dd; border-radius: 10px; overflow: hidden;
+           box-shadow: 0 10px 30px rgba(0,0,0,.10); }
+  .frame > figcaption {
+    display: flex; align-items: baseline; gap: 12px;
+    padding: 12px 18px; border-bottom: 1px solid #e6e6ea; background: #fafafa;
+    font-size: 13px; font-weight: 600;
+  }
+  .frame > figcaption .n { font-weight: 400; font-size: 12px; color: #6e6e76; }
+  .frame > figcaption .badge {
+    margin-left: auto; font-weight: 400; font-size: 11px; color: #8a8a92;
+    border: 1px solid #dcdce1; border-radius: 999px; padding: 2px 9px;
+  }
+  .viewport { overflow: auto; padding: 24px; background: #e9e9ec; }
 
-  /* —— 圆角（globals.css 的 5 档 + dialog） —— */
-  --d-r-sm: 4px;
-  --d-r-md: 6px;
-  --d-r-lg: 8px;
-  --d-r-xl: 12px;
-  --d-r-2xl: 16px;
-  --d-r-dialog: 18px;
-  --d-r-pill: 9999px;
+  /* ══ 应用窗口 ══ */
+  .win {
+    width: 1380px; height: 880px; margin: 0 auto;
+    display: grid;
+    grid-template-columns: var(--spacing-agent-list) 1fr var(--spacing-right-panel);
+    background: var(--chat-body);
+    color: var(--text);
+    border-radius: 8px; overflow: hidden;
+    font-size: 13px; line-height: 1.5;
+  }
+  .win.no-right { grid-template-columns: var(--spacing-agent-list) 1fr; }
+  .win.full { grid-template-columns: 1fr; }
 
-  /* —— 影 —— */
-  --d-shadow-menu: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
-  --d-shadow-dialog: 0 12px 40px rgb(0 0 0 / 0.16), 0 2px 8px rgb(0 0 0 / 0.08);
+  /* ── 左侧树栏 ── */
+  .rail {
+    background: var(--nav-surface);
+    border-right: 1px solid var(--border-outer);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .rail-top {
+    display: flex; align-items: center; justify-content: flex-end; gap: 4px;
+    padding: 8px 10px 4px;
+  }
+  .icon-btn {
+    width: 30px; height: 30px; border-radius: var(--radius-md);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--text-secondary); cursor: default;
+  }
+  .icon-btn.sm { width: 24px; height: 24px; }
+  .icon-btn:hover { background: var(--nav-item-hover); }
+  .icon-btn.ghost { color: var(--text-tertiary); }
 
-  --d-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
-    'Helvetica Neue', Roboto, sans-serif;
-  --d-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  .rail-scroll { flex: 1; overflow: hidden; padding: 0 6px 8px; }
+  .rail-section {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 8px; border-radius: var(--radius-lg);
+    color: var(--text-secondary); font-weight: 500;
+  }
+  .rail-section .cnt {
+    margin-left: auto; font-size: 11px; color: var(--text-tertiary);
+    background: rgba(0,0,0,.05); border-radius: 999px; padding: 1px 7px; font-weight: 400;
+  }
+  .rail-section.sel { background: var(--nav-item-hover); color: var(--text); font-weight: 600; }
+  .rail-section.sel .cnt { background: rgba(0,0,0,.08); color: var(--text-secondary); }
+  .rail-account { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }
+  .rail-account .name { font-weight: 600; color: var(--text); }
+  .rail-account .handle { font-size: 11px; color: var(--text-tertiary); }
+  .rail-foot {
+    border-top: 1px solid var(--border-outer);
+    padding: 8px 10px; display: flex; align-items: center; gap: 8px;
+  }
+  .rail-foot .spacer { margin-left: auto; }
 
-  --d-avatar: 32px;
-  --d-nav-w: 240px;
-  --d-right-w: 320px;
-}
-html[data-theme='dark'] {
-  --d-page: hsl(240 3.8% 8%);
-  --d-nav: hsl(0 0% 11.7%);
-  --d-chat: hsl(240 3.8% 8%);
-  --d-right: hsl(0 0% 11.7%);
-  --d-panel: hsl(240 3.8% 16.7%);
-  --d-inset: hsl(240 3.8% 4%);
-  --d-field: hsl(240 3.8% 16.7%);
-  --d-modal: hsl(240 5% 10%);
-  --d-fg: hsl(0 0% 95%);
-  --d-fg-2: hsl(0 0% 80%);
-  --d-fg-3: hsl(0 0% 60%);
-  --d-fg-4: hsl(0 0% 45%);
-  --d-line: hsl(240 4% 22%);
-  --d-line-2: hsl(240 4% 35%);
-  --d-accent: hsl(210 40% 96.1%);
-  --d-accent-strong: color-mix(in srgb, var(--d-accent) 62%, black);
-  --d-accent-wash: color-mix(in srgb, var(--d-accent) 15%, transparent);
-  --d-shadow-dialog: 0 12px 40px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.4);
-}
+  /* 树节点（机器 → Agent） */
+  .node-row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px 6px 26px; color: var(--text-secondary);
+  }
+  .node-row .spacer { margin-left: auto; }
+  .tree { margin-left: 16px; border-left: 1px solid var(--border-divider); padding-left: 4px; }
+  .agent-row {
+    display: flex; align-items: center; gap: 9px;
+    padding: 6px 8px; border-radius: var(--radius-lg); margin: 1px 0;
+  }
+  .agent-row.sel { background: var(--nav-item-hover); }
+  .agent-row .meta { min-width: 0; }
+  .agent-row .nm { font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+  .agent-row .sub {
+    font-size: 11.5px; color: var(--text-tertiary);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #16a34a; flex: none; }
+  .dot.idle { background: transparent; }
+  .avatar {
+    width: var(--avatar-size); height: var(--avatar-size); border-radius: 50%;
+    flex: none; display: grid; place-items: center;
+    background: #d9d9de; color: #52525b; font-size: 12px; font-weight: 600;
+    overflow: hidden;
+  }
+  .avatar.lg { width: 40px; height: 40px; }
+  .avatar.sm { width: 24px; height: 24px; font-size: 10px; }
+  .avatar.sq { border-radius: 10px; }
 
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  background: #dfe1e6;
-  font-family: var(--d-font);
-  color: var(--d-fg);
-  -webkit-font-smoothing: antialiased;
-}
-html[data-theme='dark'] body { background: #08080a; }
+  /* ── 中间列 ── */
+  .mid { display: flex; flex-direction: column; min-width: 0; background: var(--chat-body); }
+  .titlebar {
+    height: 40px; display: flex; align-items: center; gap: 8px;
+    padding: 0 10px; border-bottom: 1px solid var(--border-outer);
+    background: var(--panel-inset);
+  }
+  .capsule {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 26px; padding: 0 10px; border-radius: var(--radius-pill);
+    background: var(--muted); color: var(--text-secondary);
+    font-size: 12px; font-weight: 500; white-space: nowrap;
+  }
+  .capsule.ghost { background: transparent; border: 1px solid var(--border-divider); }
+  .capsule.solid { background: var(--nav-item-hover); color: var(--text); }
+  .titlebar .spacer { margin-left: auto; }
+  .win-ctrls { display: flex; gap: 2px; margin-left: 8px; }
+  .win-ctrls i {
+    width: 26px; height: 26px; display: grid; place-items: center;
+    color: var(--text-secondary); font-style: normal; border-radius: var(--radius-sm);
+  }
 
-/* —— 评审台 —— */
-.preview-head {
-  position: sticky; top: 0; z-index: 50;
-  display: flex; align-items: center; gap: 16px;
-  padding: 14px 24px;
-  background: rgba(255,255,255,.86);
-  backdrop-filter: saturate(180%) blur(20px);
-  border-bottom: 1px solid rgba(0,0,0,.08);
-}
-html[data-theme='dark'] .preview-head { background: rgba(22,22,26,.86); border-color: rgba(255,255,255,.1); }
-.preview-head h1 { margin: 0; font-size: 15px; font-weight: 600; }
-.preview-head .tag { font-size: 12px; color: #6c6c76; background: rgba(0,0,0,.06); padding: 3px 10px; border-radius: var(--d-r-pill); }
-.preview-head .spacer { flex: 1; }
-.preview-head button {
-  font: inherit; font-size: 13px; color: var(--d-fg);
-  background: #fff; border: 1px solid rgba(0,0,0,.12);
-  border-radius: var(--d-r-pill); padding: 6px 14px; cursor: pointer;
-}
-html[data-theme='dark'] .preview-head button { background: #23232a; border-color: rgba(255,255,255,.14); }
+  /* 会话标签条 */
+  .tabstrip {
+    display: flex; align-items: center; gap: 2px;
+    height: 34px; padding: 0 8px;
+    border-bottom: 1px solid var(--border-outer); background: var(--panel-inset);
+  }
+  .stab {
+    display: inline-flex; align-items: center; gap: 7px;
+    height: 100%; padding: 0 10px; font-size: 12.5px; color: var(--text-secondary);
+    border-bottom: 2px solid transparent; white-space: nowrap;
+  }
+  .stab.on { color: var(--text); font-weight: 600; border-bottom-color: var(--text); }
+  .tabstrip .spacer { margin-left: auto; }
 
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(1280px, 1fr)); gap: 28px; padding: 28px; align-items: start; }
-.frame { display: flex; flex-direction: column; gap: 10px; }
-.frame > figcaption { font-size: 13px; font-weight: 600; color: #41414b; display: flex; align-items: baseline; gap: 8px; }
-.frame > figcaption .n { font-size: 11px; color: #8a8a94; font-weight: 500; }
+  /* ── 消息区 ── */
+  .transcript { flex: 1; overflow: hidden; padding: 20px 26px 12px; }
+  .turn { display: flex; gap: 11px; margin-bottom: 18px; }
+  .turn-body { min-width: 0; flex: 1; }
+  .turn-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+  .turn-head .nm { font-weight: 600; }
+  .turn-head .role { font-size: 11.5px; color: var(--text-tertiary); }
+  .msg-card {
+    background: var(--panel-inset); border: 1px solid var(--border-outer);
+    border-radius: var(--radius-2xl); padding: 13px 16px; margin-top: 8px;
+    color: var(--text-secondary); max-width: 78%;
+  }
+  .msg-card p { margin: 0 0 8px; }
+  .msg-card p:last-child { margin: 0; }
+  .explored {
+    display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px;
+    color: var(--text-tertiary);
+  }
+  .explored b { color: var(--text-secondary); font-weight: 600; }
+  .user-row { display: flex; flex-direction: row-reverse; align-items: flex-start; gap: 11px; }
+  .bubble-user {
+    background: var(--chat-user); color: var(--chat-user-text);
+    border-radius: var(--radius-2xl); padding: 10px 14px; max-width: 70%;
+  }
+  .bubble-user img { display: block; max-width: 260px; border-radius: var(--radius-lg); }
+  .attachment {
+    display: inline-flex; align-items: center; gap: 6px; margin-top: 6px;
+    font-size: 11.5px; opacity: .85;
+  }
+  .analyzing { display: flex; align-items: center; gap: 8px; color: var(--text-tertiary); font-size: 12.5px; }
+  .analyzing i { width: 6px; height: 6px; border-radius: 50%; background: #8b5cf6; }
 
-/* —— 机身（Desktop 窗口） —— */
-.win {
-  position: relative;
-  width: 1280px; height: 800px;
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--d-page);
-  box-shadow: 0 8px 32px rgba(16,24,40,.18), 0 0 0 1px rgba(0,0,0,.08);
-  display: flex; flex-direction: column;
-  font-size: 13px;
-}
+  /* TO DOS 条 */
+  .todos {
+    margin: 0 26px 6px; border: 1px solid var(--border-outer); border-radius: var(--radius-xl);
+    background: var(--panel-inset); padding: 7px 12px;
+    display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--text-secondary);
+  }
+  .todos b { color: var(--text); }
+  .todos .cur { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* —— 标题栏（h-9 = 36px，clean-style 无 vibrancy） —— */
-.titlebar {
-  flex: none; height: 36px;
-  display: grid; grid-template-columns: var(--d-nav-w) 1fr var(--d-right-w);
-  align-items: center;
-  border-bottom: 1px solid var(--d-line);
-  background: var(--d-page);
-  position: relative; z-index: 20;
-}
-.tb-left { display: flex; align-items: center; gap: 4px; padding-left: 8px; background: var(--d-nav); height: 100%; }
-.tb-center { display: flex; align-items: center; gap: 8px; justify-content: center; }
-.tb-right { display: flex; align-items: center; gap: 4px; justify-content: flex-end; padding-right: 8px; }
-.tb-glyph { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; border-radius: var(--d-r-sm); color: var(--d-fg-2); font-size: 13px; }
-.tb-glyph:hover { background: var(--d-accent-wash); }
-.tb-capsule {
-  display: flex; align-items: center; gap: 6px;
-  height: 26px; padding: 0 10px;
-  border-radius: var(--d-r-pill);
-  background: var(--d-panel); color: var(--d-fg-2);
-  font-size: 12px; font-weight: 500;
-}
-.tb-capsule b { color: var(--d-fg); font-weight: 600; }
-.win-ctrls { display: flex; gap: 2px; margin-left: 10px; }
-.win-ctrls i { width: 26px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: var(--d-r-sm); font-style: normal; font-size: 11px; color: var(--d-fg-2); }
+  /* 胶囊输入框 */
+  .composer {
+    margin: 0 26px 18px; border: 1px solid var(--border-outer); border-radius: var(--radius-pill);
+    background: var(--panel-inset); display: flex; align-items: center; gap: 10px;
+    padding: 6px 8px 6px 6px;
+  }
+  .composer .plus {
+    width: 34px; height: 34px; border-radius: 50%; background: var(--muted);
+    display: grid; place-items: center; color: var(--text-secondary); flex: none;
+  }
+  .composer .ph { flex: 1; color: var(--text-tertiary); font-size: 13px; }
+  .composer .act { color: var(--text-tertiary); }
+  .composer .stop {
+    width: 30px; height: 30px; border-radius: 50%; background: var(--text-secondary);
+    display: grid; place-items: center; color: #fff; flex: none;
+  }
 
-/* —— 主区三栏 —— */
-.shell { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--d-nav-w) 1fr var(--d-right-w); }
-
-/* 左侧树 */
-.tree { background: var(--d-nav); border-right: 1px solid var(--d-line); display: flex; flex-direction: column; min-height: 0; }
-.tree-top { padding: 8px; display: flex; gap: 6px; align-items: center; }
-.tree-search {
-  flex: 1; height: 28px; display: flex; align-items: center; gap: 6px;
-  padding: 0 10px; border-radius: var(--d-r-pill);
-  background: var(--d-field); color: var(--d-fg-3); font-size: 12px;
-}
-.tree-btn { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border-radius: var(--d-r-sm); color: var(--d-fg-2); font-size: 14px; }
-.tree-btn:hover { background: var(--d-accent-wash); }
-.tree-body { flex: 1; overflow: hidden; padding: 4px 6px 12px; }
-.tree-l1 {
-  display: flex; align-items: center; gap: 6px;
-  height: 28px; padding: 0 8px; border-radius: var(--d-r-sm);
-  color: var(--d-fg-3); font-size: 11px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase;
-}
-.tree-group {
-  display: flex; align-items: center; gap: 6px;
-  height: 28px; padding: 0 8px; border-radius: var(--d-r-sm);
-  color: var(--d-fg-2); font-size: 12px; font-weight: 600;
-}
-.tree-group:hover { background: rgba(0,0,0,.045); }
-.tree-group .caret { color: var(--d-fg-3); font-size: 10px; }
-.tree-row {
-  display: flex; align-items: center; gap: 8px;
-  height: 30px; padding: 0 8px 0 26px; border-radius: var(--d-r-md);
-  color: var(--d-fg); font-size: 13px;
-}
-.tree-row:hover { background: var(--d-accent-wash); }
-.tree-row.sel { background: rgba(0,0,0,.12); color: var(--d-fg); }
-html[data-theme='dark'] .tree-row.sel { background: rgba(255,255,255,.14); }
-.tree-row .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tree-row .meta { font-size: 11px; color: var(--d-fg-3); }
-.avatar {
-  width: var(--d-avatar); height: var(--d-avatar); flex: none;
-  border-radius: var(--d-r-lg); display: flex; align-items: center; justify-content: center;
-  font-size: 12px; font-weight: 700; color: #fff;
-}
-.avatar.sm { width: 20px; height: 20px; border-radius: var(--d-r-md); font-size: 9px; }
-.avatar.blue { background: linear-gradient(140deg,#60a5fa,#2563eb); }
-.avatar.green { background: linear-gradient(140deg,#34d399,#059669); }
-.avatar.purple { background: linear-gradient(140deg,#a78bfa,#7c3aed); }
-.avatar.amber { background: linear-gradient(140deg,#fbbf24,#d97706); }
-.avatar.ink { background: linear-gradient(140deg,#52525b,#18181b); }
-.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-.dot.on { background: var(--d-ok); }
-.dot.idle { background: var(--d-fg-4); }
-
-/* 中间：会话 */
-.chat { background: var(--d-chat); display: flex; flex-direction: column; min-width: 0; }
-.chat-head {
-  flex: none; height: 44px; display: flex; align-items: center; gap: 10px;
-  padding: 0 16px; border-bottom: 1px solid var(--d-line);
-}
-.chat-head .name { font-size: 13px; font-weight: 600; }
-.chat-head .sub { font-size: 11px; color: var(--d-fg-3); }
-.chat-head .spacer { flex: 1; }
-.icon-btn {
-  width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;
-  border-radius: var(--d-r-sm); color: var(--d-fg-2); font-size: 13px;
-}
-.icon-btn:hover { background: var(--d-accent-wash); }
-.btn-sm {
-  height: 26px; padding: 0 10px; border-radius: var(--d-r-pill);
-  border: none; background: var(--d-panel); color: var(--d-fg);
-  font: inherit; font-size: 12px; font-weight: 500;
-}
-.btn-solid { background: var(--d-accent-strong); color: #fff; }
-.btn-ghost { background: transparent; }
-
-.transcript { flex: 1; min-height: 0; padding: 16px 0 8px; overflow: hidden; }
-.turn { display: flex; gap: 10px; padding: 8px 16px; }
-.turn-body { flex: 1; min-width: 0; }
-.turn-name { font-size: 11px; color: var(--d-fg-3); margin-bottom: 4px; display: flex; gap: 6px; align-items: center; }
-.bubble {
-  max-width: 560px; padding: 7px 11px; border-radius: var(--d-r-xl);
-  background: hsl(240 4.8% 95.9% / .6); color: var(--d-fg);
-  font-size: 13px; line-height: 1.55;
-}
-.bubble.own { background: var(--d-accent-wash); }
-.bubble p { margin: 0 0 6px; }
-.bubble p:last-child { margin: 0; }
-.bubble code { font-family: var(--d-mono); font-size: 11.5px; background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: var(--d-r-sm); }
-.exec-card {
-  border-radius: var(--d-r-xl); background: hsl(240 4.8% 95.9% / .6);
-  padding: 10px 12px; max-width: 560px;
-}
-.exec-head { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--d-fg-3); margin-bottom: 6px; }
-.exec-head .ok { color: var(--d-ok); font-weight: 700; }
-.exec-line { font-size: 12px; color: var(--d-fg-2); padding: 3px 0; }
-.exec-line code { font-family: var(--d-mono); font-size: 11px; background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: var(--d-r-sm); }
-
-.composer {
-  flex: none; margin: 0 16px 12px; padding: 8px;
-  border: 1px solid var(--d-line); border-radius: var(--d-r-xl);
-  background: var(--d-panel);
-  display: flex; flex-direction: column; gap: 8px;
-}
-.composer-chips { display: flex; gap: 6px; }
-.composer-chip {
-  display: inline-flex; align-items: center; gap: 5px;
-  height: 22px; padding: 0 8px; border-radius: var(--d-r-pill);
-  background: var(--d-inset); color: var(--d-fg-2); font-size: 11px;
-}
-.composer-row { display: flex; align-items: flex-end; gap: 8px; }
-.composer-input { flex: 1; min-height: 34px; padding: 7px 8px; font-size: 13px; color: var(--d-fg-3); }
-.composer-actions { display: flex; gap: 6px; align-items: center; }
-.send-btn {
-  width: 30px; height: 30px; border-radius: 50%; border: none;
-  background: var(--d-fg); color: var(--d-page); font-size: 14px;
-  display: flex; align-items: center; justify-content: center;
-}
-
-/* 右侧面板 */
-.right { background: var(--d-right); border-left: 1px solid var(--d-line); display: flex; flex-direction: column; min-height: 0; }
-.right-tabs { flex: none; height: 36px; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--d-line); }
-.right-tab {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  padding: 0 10px; color: var(--d-fg-3); font-size: 10px; font-weight: 600;
-  border-bottom: 2px solid transparent;
-}
-.right-tab.on { color: var(--d-fg); border-bottom-color: var(--d-accent); }
-.right-body { flex: 1; min-height: 0; padding: 12px; overflow: hidden; }
-.panel-title { font-size: 11px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--d-fg-3); margin: 0 0 8px; }
-.panel-card { border: 1px solid var(--d-line); border-radius: var(--d-r-xl); background: var(--d-panel); padding: 10px 12px; }
-.panel-card + .panel-card { margin-top: 8px; }
-.kv { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; padding: 3px 0; }
-.kv .k { color: var(--d-fg-3); }
-.kv .v { color: var(--d-fg); font-weight: 500; }
-.status-line { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--d-fg-2); padding: 3px 0; }
-.status-line .ok { color: var(--d-ok); }
-.meter { height: 4px; border-radius: 2px; background: var(--d-line); overflow: hidden; margin-top: 6px; }
-.meter > i { display: block; height: 100%; background: var(--d-accent); border-radius: 2px; }
-
-/* 看板（项目） */
-.board { flex: 1; display: flex; gap: 12px; padding: 14px; min-height: 0; }
-.board-col { flex: 1; background: var(--d-inset); border-radius: var(--d-r-xl); padding: 10px; min-width: 0; }
-.board-col-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 10px; font-size: 12px; font-weight: 700; color: var(--d-fg-2); }
-.board-count { font-size: 10px; font-weight: 700; color: var(--d-fg-3); background: var(--d-panel); border-radius: var(--d-r-pill); padding: 1px 7px; }
-.task-card { background: var(--d-panel); border: 1px solid var(--d-line); border-radius: var(--d-r-lg); padding: 9px 10px; }
-.task-card + .task-card { margin-top: 8px; }
-.task-title { font-size: 12.5px; font-weight: 600; line-height: 1.4; }
-.task-foot { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
-.pill { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: var(--d-r-pill); font-size: 10px; font-weight: 600; background: var(--d-inset); color: var(--d-fg-2); }
-.pill.blue { background: var(--d-accent-wash); color: var(--d-accent-strong); }
-.pill.green { background: color-mix(in srgb, var(--d-ok) 14%, transparent); color: var(--d-ok); }
-
-/* 文档 */
-.doc { flex: 1; padding: 18px 24px; overflow: hidden; }
-.doc-title { font-size: 18px; font-weight: 700; margin: 0 0 4px; }
-.doc-meta { font-size: 11.5px; color: var(--d-fg-3); margin-bottom: 14px; }
-.doc h4 { font-size: 13px; font-weight: 700; margin: 16px 0 6px; }
-.doc p { font-size: 13px; line-height: 1.65; margin: 0 0 8px; color: var(--d-fg-2); }
-.doc code { font-family: var(--d-mono); font-size: 11.5px; background: var(--d-inset); padding: 1px 5px; border-radius: var(--d-r-sm); }
-
-/* 对话框 */
-.dialog-wrap { position: absolute; inset: 0; background: rgba(0,0,0,.28); display: flex; align-items: center; justify-content: center; z-index: 60; }
-.dialog {
-  width: 520px; background: var(--d-modal); border-radius: var(--d-r-dialog);
-  box-shadow: var(--d-shadow-dialog); overflow: hidden;
-}
-.dialog-head { padding: 16px 18px 12px; border-bottom: 1px solid var(--d-line); }
-.dialog-head h3 { margin: 0 0 2px; font-size: 14px; font-weight: 700; }
-.dialog-head p { margin: 0; font-size: 11.5px; color: var(--d-fg-3); }
-.dialog-body { padding: 12px 18px; max-height: 380px; overflow: hidden; }
-.dialog-foot { padding: 12px 18px; border-top: 1px solid var(--d-line); display: flex; justify-content: flex-end; gap: 8px; }
-.set-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--d-line); }
-.set-row:last-child { border-bottom: none; }
-.set-row .label { flex: 1; font-size: 13px; }
-.set-row .value { font-size: 12px; color: var(--d-fg-3); }
-.switch { width: 34px; height: 20px; border-radius: var(--d-r-pill); background: var(--d-line-2); position: relative; flex: none; }
-.switch.on { background: var(--d-accent); }
-.switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
-.switch.on::after { left: 16px; }
+  /* ── 右侧面板 ── */
+  .right {
+    background: var(--right-panel); border-left: 1px solid var(--border-outer);
+    display: flex; flex-direction: column; min-width: 0;
+  }
+  .right-tabs {
+    display: flex; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--border-outer);
+  }
+  .rtab {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 11px; border-radius: var(--radius-pill);
+    font-size: 12.5px; color: var(--text-secondary);
+  }
+  .rtab.on { background: var(--panel-inset); color: var(--text); font-weight: 600;
+             box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .right-head {
+    display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px;
+    font-weight: 600; color: var(--text);
+  }
+  .right-head .spacer { margin-left: auto; }
+  .right-sub { padding: 0 12px 8px; font-size: 12px; color: var(--text-tertiary); }
+  .field {
+    margin: 4px 12px 10px; height: 30px; border-radius: var(--radius-pill);
+    background: var(--panel-inset); border: 1px solid var(--border-outer);
+    display: flex; align-items: center; gap: 8px; padding: 0 12px;
+    color: var(--text-tertiary); font-size: 12.5px;
+  }
+  .field .spacer { margin-left: auto; }
+  .tree-file { padding: 0 8px 12px; }
+  .file-row {
+    display: flex; align-items: center; gap: 6px; height: 22px;
+    padding: 0 6px; border-radius: var(--radius-sm); color: var(--text-secondary); font-size: 12.5px;
+  }
+  .file-row .caret { color: var(--text-tertiary); width: 12px; }
+  .file-row.indent { padding-left: 22px; }
+  .file-row .spacer { margin-left: auto; }
+  .kchip {
+    font-size: 10.5px; padding: 1px 6px; border-radius: 4px;
+    background: var(--muted); color: var(--muted-fg);
+  }
+  .pill-btn {
+    height: 26px; padding: 0 12px; border-radius: var(--radius-pill);
+    background: var(--text); color: #fff; font-size: 12px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .pill-btn.ghost { background: var(--panel-inset); color: var(--text-secondary);
+                    border: 1px solid var(--border-outer); font-weight: 500; }
 </style>
 </head>
 <body>
-<div class="preview-head">
-  <h1>ACowork Desktop · 视觉原型</h1>
-  <span class="tag">docs/prototypes/desktop.html</span>
-  <span class="spacer"></span>
-  <button onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'">切换深色</button>
+
+<div class="page-head">
+  <h1>ACowork Desktop · 设计稿</h1>
+  <p>
+    单文件设计稿，版本由 Git 维护。本稿按<b>真机截图逐屏复刻</b>当前桌面端：左侧树栏 / 中间对话 / 右侧 Workspace 面板三段结构。<br />
+    令牌取自 <code>apps/acowork-desktop/src/styles/globals.css</code> 与 <code>themes/default.css</code>；改动请直接改本文件，评审看 diff。
+  </p>
 </div>
 
-<div class="grid">
+<div class="frames">
 
-  <!-- 1. 聊天主界面 -->
-  <figure class="frame">
-    <figcaption>聊天主界面 <span class="n">Agent 会话 · 左树 / 会话 / 右面板</span></figcaption>
+<!-- ══════════ 帧 1：聊天主界面 ══════════ -->
+<figure class="frame">
+  <figcaption>
+    聊天主界面
+    <span class="n">左树栏 · 顶部胶囊条 · 会话标签条 · 消息卡 · TO DOS · 胶囊输入框 · 右侧 Workspace 面板</span>
+    <span class="badge">1549×933 真机</span>
+  </figcaption>
+  <div class="viewport">
     <div class="win">
-      <div class="titlebar">
-        <div class="tb-left">
-          <span class="tb-glyph">⌕</span><span class="tb-glyph">＋</span>
+      <!-- 左侧树栏 -->
+      <aside class="rail">
+        <div class="rail-top">
+          <span class="icon-btn ghost" title="搜索">⌕</span>
+          <span class="icon-btn ghost" title="新建">＋</span>
         </div>
-        <div class="tb-center"><span class="tb-capsule">架构评审 Agent <b>·</b> 本地节点</span></div>
-        <div class="tb-right">
-          <span class="tb-glyph">◐</span><span class="tb-glyph">⚙</span>
-          <span class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></span>
+        <div class="rail-scroll">
+          <div class="rail-section">◫ <span>Chats</span> <span class="cnt">1</span></div>
+          <div class="rail-account"><span class="avatar lg">鱼</span></div>
+
+          <div class="rail-section sel">⧉ <span>Bots &amp; Users</span> <span class="cnt">28</span></div>
+          <div class="node-row">
+            <span>🖥</span><span>nicholas-th…</span>
+            <span class="dot"></span>
+            <span class="spacer"></span>
+            <span class="icon-btn sm ghost">▤</span>
+            <span class="icon-btn sm ghost">⚙</span>
+          </div>
+          <div class="tree">
+            <div class="agent-row sel">
+              <span class="avatar lg">PM</span>
+              <span class="meta">
+                <span class="nm">PRD.TB.Lucy <span class="dot idle"></span></span>
+                <span class="sub">优化移动端界面设计提升专…</span>
+              </span>
+            </div>
+            <div class="agent-row">
+              <span class="avatar lg">▲</span>
+              <span class="meta">
+                <span class="nm">Ponytail.TB.Dev <span class="dot"></span></span>
+                <span class="sub">Untitled</span>
+              </span>
+            </div>
+            <div class="agent-row">
+              <span class="avatar lg">▲</span>
+              <span class="meta">
+                <span class="nm">Ponytail.TB.Rel <span class="dot"></span></span>
+                <span class="sub">将推理强度设置改为一级菜…</span>
+              </span>
+            </div>
+            <div class="agent-row">
+              <span class="avatar lg">DS</span>
+              <span class="meta">
+                <span class="nm">DeepSeek Harness <span class="dot"></span></span>
+                <span class="sub">hi</span>
+              </span>
+            </div>
+            <div class="agent-row">
+              <span class="avatar lg">A</span>
+              <span class="meta">
+                <span class="nm">Architect.TB <span class="dot"></span></span>
+                <span class="sub">文档审阅与意见反馈</span>
+              </span>
+            </div>
+            <div class="agent-row">
+              <span class="avatar lg">SS</span>
+              <span class="meta">
+                <span class="nm">SSE.TB.Rel <span class="dot"></span></span>
+                <span class="sub">mobile还有几个性能问题要…</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="rail-section" style="margin-top:8px">▦ <span>Dashboard</span></div>
+          <div class="rail-section">▤ <span>Projects</span> <span class="cnt">5</span></div>
+          <div class="rail-section">⑂ <span>Workflows</span> <span class="cnt">4</span></div>
+          <div class="rail-section">▥ <span>Docs</span></div>
+          <div class="rail-section">▦ <span>Apps</span></div>
         </div>
-      </div>
-      <div class="shell">
-        <aside class="tree">
-          <div class="tree-top">
-            <div class="tree-search">⌕ 搜索 Bot / 群聊</div>
-            <span class="tree-btn">＋</span>
-          </div>
-          <div class="tree-body">
-            <div class="tree-l1">节点</div>
-            <div class="tree-group"><span class="caret">▾</span> office-desktop <span class="meta" style="margin-left:auto;font-size:11px;color:var(--d-fg-3)">3</span></div>
-            <div class="tree-row sel"><span class="avatar blue">架</span><span class="grow">架构评审 Agent</span><span class="dot on"></span></div>
-            <div class="tree-row"><span class="avatar green">运</span><span class="grow">运维机器人</span><span class="dot on"></span></div>
-            <div class="tree-row"><span class="avatar amber">CI</span><span class="grow">CI 报告</span><span class="dot idle"></span></div>
-            <div class="tree-l1" style="margin-top:8px">群组</div>
-            <div class="tree-group"><span class="caret">▸</span> 移动端改版</div>
-            <div class="tree-l1" style="margin-top:8px">联系人</div>
-            <div class="tree-row"><span class="avatar purple">大</span><span class="grow">大鱼</span><span class="dot on"></span></div>
-            <div class="tree-row"><span class="avatar ink">林</span><span class="grow">林工</span></div>
-          </div>
-        </aside>
+        <div class="rail-foot">
+          <span class="avatar">鱼</span>
+          <span>
+            <div class="name">大鱼</div>
+            <div class="handle">@nicholas · admin</div>
+          </span>
+          <span class="spacer"></span>
+          <span class="icon-btn sm ghost">⚙</span>
+        </div>
+      </aside>
 
-        <section class="chat">
-          <div class="chat-head">
-            <span class="avatar blue">架</span>
-            <div><div class="name">架构评审 Agent</div><div class="sub">本地 · 运行中 · 第 3 步</div></div>
+      <!-- 中间对话 -->
+      <section class="mid">
+        <div class="titlebar">
+          <span class="capsule">∿ Normal</span>
+          <span class="spacer"></span>
+          <span class="capsule ghost">👤 PRD.TB.Lucy ⤢</span>
+          <div class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></div>
+        </div>
+
+        <div class="tabstrip">
+          <span class="stab">○ Chats</span>
+          <span class="stab on">◍ 优化移动端界面… ✕</span>
+          <span class="spacer"></span>
+          <span class="icon-btn sm ghost">＋</span>
+          <span class="icon-btn sm ghost">◷</span>
+          <span class="icon-btn sm ghost">▥</span>
+        </div>
+
+        <div class="transcript">
+          <div class="turn">
+            <span class="avatar lg">PM</span>
+            <div class="turn-body">
+              <div class="turn-head"><span class="nm">PRD.TB.Lucy</span><span class="role">Product Manager</span></div>
+              <div class="explored">⌕ <b>Explored</b> (11 steps) · image_read, bash, powershell ›</div>
+              <div class="msg-card">
+                <p>抓到真机了——我这版 desktop.html 确实是凭想象画的，跟真实布局（左侧树栏 + 中间对话 + 右侧 Workspace 面板）完全不同。先把真实界面逐屏抓下来。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="turn">
+            <span class="avatar lg">PM</span>
+            <div class="turn-body">
+              <div class="explored">⌕ <b>Explored</b> (10 steps) ›</div>
+              <div class="msg-card">
+                <p>抓到真机了（浅色主题 + 真实布局）。我之前的 desktop.html 是凭想象画的，结构完全错了——真实桌面端是「左侧树栏 → 中间对话（顶部胶囊条 + 会话标签条）→ 右侧 Workspace 文件面板」。先从真机图取色，再重画。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="turn user-row">
+            <span class="avatar lg">鱼</span>
+            <div class="turn-body">
+              <div class="turn-head" style="justify-content:flex-end">
+                <span class="nm">大鱼</span><span class="role">12:24</span>
+              </div>
+              <div class="bubble-user">
+                <p style="margin:0 0 6px">左侧树栏 / 顶部胶囊 / 会话标签条 / 右侧 Workspace 面板——真实结构和我画的不一样。继续把 Projects、Docs、设置也抓下来。</p>
+                <div class="attachment">▣ screenshot-2026-12-26.png</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="turn">
+            <span class="avatar lg">PM</span>
+            <div class="turn-body">
+              <div class="explored">⌕ <b>Explored</b> (2 steps) ›</div>
+              <div class="msg-card">
+                <p>Projects、Docs、设置也抓下来了。现在按真机结构重画 desktop.html。</p>
+              </div>
+              <div class="analyzing"><i></i>Analyzing</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="todos">
+          <span>› <b>TO DOS</b> (2/11)</span>
+          <span class="cur">Current: 在 docs/prototypes 建完整 mobile 全页面预览原型 mobile-v2.html（聊天/聊天详情/弹出菜单/项目/看板/任务/文档/设置/登录）</span>
+        </div>
+        <div class="composer">
+          <span class="plus">＋</span>
+          <span class="ph">Type a message… (sends now and interrupts the running turn)</span>
+          <span class="act">◍</span>
+          <span class="act">◎</span>
+          <span class="stop">■</span>
+        </div>
+      </section>
+
+      <!-- 右侧 Workspace 面板 -->
+      <aside class="right">
+        <div class="right-tabs">
+          <span class="rtab on">🗀 Workspace</span>
+          <span class="rtab">📖 Doc library</span>
+          <span class="rtab">☰ Tasks</span>
+        </div>
+        <div class="right-head">🗀 ACowork <span style="color:var(--text-tertiary)">⌄</span>
+          <span class="spacer"></span>
+          <span class="icon-btn sm ghost">▤</span>
+          <span class="icon-btn sm ghost">⟳</span>
+        </div>
+        <div class="right-sub">⑂ rel/v0.1.7 · 0 changes
+          <span class="spacer" style="display:inline-block"></span>
+          <span class="icon-btn sm ghost">◷</span>
+          <span class="icon-btn sm ghost">⟳</span>
+          <span class="icon-btn sm ghost">›</span>
+        </div>
+        <div class="field">⌕ Search files…
+          <span class="spacer"></span>
+          <span class="icon-btn sm ghost">▤</span>
+          <span class="icon-btn sm ghost">≡</span>
+          <span class="icon-btn sm ghost">Aa</span>
+          <span class="icon-btn sm ghost">ab</span>
+        </div>
+        <div class="tree-file">
+          <div class="file-row"><span class="caret">›</span> .cache</div>
+          <div class="file-row"><span class="caret">›</span> .cargo</div>
+          <div class="file-row"><span class="caret">›</span> .github</div>
+          <div class="file-row"><span class="caret">›</span> .ort</div>
+          <div class="file-row"><span class="caret">›</span> .tmp</div>
+          <div class="file-row"><span class="caret">›</span> .workbuddy</div>
+          <div class="file-row"><span class="caret">›</span> apps</div>
+          <div class="file-row"><span class="caret">›</span> assets</div>
+          <div class="file-row"><span class="caret">›</span> bots</div>
+          <div class="file-row"><span class="caret">›</span> build</div>
+          <div class="file-row"><span class="caret">›</span> core</div>
+          <div class="file-row"><span class="caret">›</span> dev</div>
+          <div class="file-row"><span class="caret">›</span> dev-tmp</div>
+          <div class="file-row"><span class="caret">›</span> dist</div>
+          <div class="file-row"><span class="caret">⌄</span> docs</div>
+          <div class="file-row indent"><span class="caret">›</span> _internal</div>
+          <div class="file-row indent"><span class="caret">›</span> adr</div>
+          <div class="file-row indent"><span class="caret">›</span> design</div>
+          <div class="file-row indent"><span class="caret">›</span> module-design</div>
+          <div class="file-row indent"><span class="caret">›</span> plan</div>
+          <div class="file-row indent"><span class="caret">›</span> prd</div>
+          <div class="file-row indent"><span class="caret">›</span> prompt-audit</div>
+          <div class="file-row indent"><span class="caret">›</span> protocols</div>
+          <div class="file-row indent"><span class="caret">›</span> prototypes</div>
+          <div class="file-row indent"><span class="caret"></span> .gitignore</div>
+          <div class="file-row indent"><span class="caret"></span> desktop.html</div>
+          <div class="file-row indent"><span class="caret"></span> mobile.html</div>
+          <div class="file-row indent"><span class="caret"></span> pm-list-view.html</div>
+          <div class="file-row indent"><span class="caret"></span> pm-workflow.html</div>
+          <div class="file-row indent"><span class="caret"></span> README.md</div>
+          <div class="file-row indent"><span class="caret"></span> review</div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</figure>
+
+<!-- ══════════ 帧 2：项目看板 ══════════ -->
+<figure class="frame">
+  <figcaption>
+    项目看板
+    <span class="n">左树栏 Projects 展开 · 项目头 + 计数 · Board/List 切换 · 四列看板</span>
+    <span class="badge">真机</span>
+  </figcaption>
+  <div class="viewport">
+    <div class="win no-right">
+      <aside class="rail">
+        <div class="rail-top">
+          <span class="icon-btn ghost">⌕</span>
+          <span class="icon-btn ghost">＋</span>
+        </div>
+        <div class="rail-scroll">
+          <div class="rail-section">◫ <span>Chats</span> <span class="cnt">1</span></div>
+          <div class="rail-account"><span class="avatar lg">鱼</span></div>
+          <div class="rail-section">⧉ <span>Bots &amp; Users</span> <span class="cnt">28</span></div>
+          <div class="rail-section">▦ <span>Dashboard</span></div>
+          <div class="rail-section sel">▤ <span>Projects</span> <span class="cnt">5</span></div>
+          <div class="tree">
+            <div class="agent-row sel">
+              <span class="avatar lg sq">▤</span>
+              <span class="meta"><span class="nm">ACowork</span><span class="sub">ACowork core project</span></span>
+            </div>
+            <div class="agent-row">
+              <span class="avatar lg sq">◈</span>
+              <span class="meta"><span class="nm">ACoworkWebSite</span><span class="sub">acowork.ai website</span></span>
+            </div>
+            <div class="agent-row">
+              <span class="avatar lg sq">▣</span>
+              <span class="meta"><span class="nm">ACoworkBotHub</span><span class="sub">acowork.ai bot hub</span></span>
+            </div>
+            <div class="agent-row">
+              <span class="avatar lg sq">◈</span>
+              <span class="meta"><span class="nm">ACoworkCloud</span><span class="sub">acowork cloud</span></span>
+            </div>
+            <div class="agent-row">
+              <span class="avatar lg sq">▦</span>
+              <span class="meta"><span class="nm">设备运维</span><span class="sub">手机/外部的开关、配对、诊…</span></span>
+            </div>
+          </div>
+          <div class="rail-section" style="margin-top:8px">⑂ <span>Workflows</span> <span class="cnt">4</span></div>
+          <div class="rail-section">▥ <span>Docs</span></div>
+          <div class="rail-section">▦ <span>Apps</span></div>
+        </div>
+        <div class="rail-foot">
+          <span class="avatar">鱼</span>
+          <span><div class="name">大鱼</div><div class="handle">@nicholas · admin</div></span>
+          <span class="spacer"></span>
+          <span class="icon-btn sm ghost">⚙</span>
+        </div>
+      </aside>
+
+      <section class="mid">
+        <div class="titlebar">
+          <span class="capsule">∿ Normal</span>
+          <span class="spacer"></span>
+          <span class="capsule ghost">▤ Projects ⤢</span>
+          <div class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></div>
+        </div>
+
+        <div class="pm-head">
+          <div class="pm-title">
+            <span class="avatar lg sq">▤</span>
+            <div>
+              <div class="nm">ACowork</div>
+              <div class="sub">ACowork core project ✎</div>
+            </div>
+          </div>
+          <div class="pm-stats">
+            <span>Total: <b>161</b></span>
+            <span>In Progress: <b>3</b></span>
+            <span class="warn">Submitted: <b>1</b></span>
+            <span>Done: <b>147</b></span>
+          </div>
+          <span class="spacer"></span>
+          <span class="rtab on">▥ Board</span>
+          <span class="rtab">≡ List</span>
+          <span class="pill-btn">＋ New task</span>
+          <span class="icon-btn ghost">⚙</span>
+        </div>
+
+        <div class="kanban">
+          <div class="col">
+            <div class="col-head">Pending <span class="cnt">9</span></div>
+            <div class="tcard">
+              <div class="t">右侧文档库打开的文件，缺少定位图标按钮，无法定位到文档所在位置</div>
+              <div class="tmeta"><span class="badge blue">MEDIUM</span></div>
+            </div>
+            <div class="tcard">
+              <div class="t">执行 session 轮次结束的时候如果还有后台 shell在执行，应该显示一个正在等待终端的状态</div>
+              <div class="tmeta"><span class="badge blue">MEDIUM</span></div>
+            </div>
+            <div class="tcard">
+              <div class="t">三方app的desktop的frame缓存策略</div>
+              <div class="tmeta"><span class="badge blue">MEDIUM</span></div>
+            </div>
+            <div class="tcard">
+              <div class="t">T9 提示词层术语（agents/**/prompts + skills）——需独立 A/B 评审，未排期</div>
+              <div class="tmeta"><span class="badge grey">LOW</span></div>
+            </div>
+          </div>
+
+          <div class="col">
+            <div class="col-head">In Progress <span class="cnt">3</span></div>
+            <div class="tcard">
+              <div class="t">Projects/p-66e68dda/技术方案/Runtime-domain-目录整理-逻辑间隐藏态.md</div>
+              <div class="tmeta"><span class="badge blue">MEDIUM</span><span class="who">🐟 大鱼</span><span class="run">▶ View run</span></div>
+            </div>
+            <div class="tcard">
+              <div class="t">拍给nicholas的测试任务</div>
+              <div class="tmeta"><span class="badge blue">MEDIUM</span><span class="who">🐟 大鱼</span><span class="run">▶ View run</span></div>
+            </div>
+            <div class="tcard">
+              <div class="t">T8 EPIC 收尾验收门：全量扫描 + 护栏归零 + 白名单审计 + 跨仓一致性（checkpoint）</div>
+              <div class="tmeta"><span class="badge amber">HIGH</span><span class="who">👤 QA.Tom</span><span class="run">▶ View run</span></div>
+            </div>
+          </div>
+
+          <div class="col">
+            <div class="col-head">Submitted <span class="cnt">1</span></div>
+            <div class="tcard review">
+              <div class="t"><span class="flag">🔧</span>群聊的右上角聊天记录dialog翻几页之后点击记录，定位不到正确的消息位置</div>
+              <div class="tmeta"><span class="badge blue">MEDIUM</span><span class="who">👤 SSE.TB.Rel</span><span class="run">▶ View run</span></div>
+              <div class="review-line">Created by <b>大鱼</b></div>
+              <div class="review-actions">
+                <span class="pill-btn ok">✓ Approve</span>
+                <span class="pill-btn no">✕ Reject</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="col">
+            <div class="col-head">Done <span class="cnt">129</span></div>
+            <div class="tcard">
+              <div class="t">当模型请求超时，前端显示retry的时候，点了retry，会出现渲染风暴，线上后端的healthy显示100+commit/s</div>
+              <div class="tmeta"><span class="badge blue">MEDIUM</span><span class="who">▲ Ponytail.TB.Rel</span><span class="run">▶ View run</span></div>
+            </div>
+            <div class="tcard">
+              <div class="t">gh auth login在powershell里可以用token成功，在我们的node节点shell窗口里登录总是失败</div>
+              <div class="tmeta"><span class="badge blue">MEDIUM</span><span class="who">▲ Ponytail.TB.Rel</span><span class="run">▶ View run</span></div>
+            </div>
+            <div class="tcard">
+              <div class="t">重新调整聊天输入框的界面布局</div>
+              <div class="tmeta"><span class="badge blue">MEDIUM</span><span class="who">▲ Ponytail.TB.Rel</span><span class="run">▶ View run</span></div>
+            </div>
+            <div class="tcard">
+              <div class="t">Chat聊天界面现在是一个Bot独占整屏幕的方式，改成支持多卡多Bot同时显示</div>
+              <div class="tmeta"><span class="badge blue">MEDIUM</span><span class="who">PM PRD.TB.Lucy</span><span class="run">▶ View run</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pm-foot">Drag cards between columns to change status · p-66e68d1da</div>
+      </section>
+    </div>
+  </div>
+</figure>
+
+<!-- ══════════ 帧 3：文档库 ══════════ -->
+<figure class="frame">
+  <figcaption>
+    文档库
+    <span class="n">左树栏 Docs 展开 + 搜索行 · 中间文档列表 · 右侧 Doc Settings 面板</span>
+    <span class="badge">真机</span>
+  </figcaption>
+  <div class="viewport">
+    <div class="win">
+      <aside class="rail">
+        <div class="rail-top">
+          <span class="icon-btn ghost">⌕</span>
+          <span class="icon-btn ghost">＋</span>
+        </div>
+        <div class="rail-scroll">
+          <div class="rail-section">◫ <span>Chats</span> <span class="cnt">1</span></div>
+          <div class="rail-account"><span class="avatar lg">鱼</span></div>
+          <div class="rail-section">⧉ <span>Bots &amp; Users</span> <span class="cnt">28</span></div>
+          <div class="rail-section">▦ <span>Dashboard</span></div>
+          <div class="rail-section">▤ <span>Projects</span> <span class="cnt">5</span></div>
+          <div class="rail-section">⑂ <span>Workflows</span> <span class="cnt">4</span></div>
+          <div class="rail-section sel">▥ <span>Docs</span></div>
+          <div class="field" style="margin:6px 4px 8px">⌕ Search
             <span class="spacer"></span>
-            <button class="btn-sm">历史</button>
-            <span class="icon-btn">⋯</span>
+            <span class="icon-btn sm ghost">▤</span>
+            <span class="icon-btn sm ghost">≡</span>
+            <span class="icon-btn sm ghost">✧</span>
+            <span class="icon-btn sm ghost">Aa</span>
+            <span class="icon-btn sm ghost">ab</span>
           </div>
-          <div class="transcript">
-            <div class="turn">
-              <span class="avatar blue">架</span>
-              <div class="turn-body">
-                <div class="turn-name">架构评审 Agent <span>10:24</span></div>
-                <div class="bubble">
-                  <p>这条改版方案的验收标准我整理好了，看看还差什么。</p>
-                </div>
-              </div>
+          <div class="tree">
+            <div class="agent-row sel">
+              <span class="avatar lg sq">▥</span>
+              <span class="meta"><span class="nm">My Docume…</span></span>
+              <span class="kchip">40</span>
+              <span class="icon-btn sm ghost">⌄</span>
             </div>
-            <div class="turn" style="flex-direction:row-reverse">
-              <span class="avatar ink">我</span>
-              <div class="turn-body" style="display:flex;flex-direction:column;align-items:flex-end">
-                <div class="turn-name">我 10:25</div>
-                <div class="bubble own"><p>主要改导航和卡片层，浮动的胶囊导航。</p></div>
-              </div>
-            </div>
-            <div class="turn">
-              <span class="avatar blue">架</span>
-              <div class="turn-body">
-                <div class="exec-card">
-                  <div class="exec-head"><span class="ok">✓</span> 正在执行 · 第 3 步</div>
-                  <div class="exec-line">✓ 读取 <code>docs/design/zh/25-mobile-app.md</code></div>
-                  <div class="exec-line">✓ 检索 <code>tokens.css</code> 中的 elevation token</div>
-                  <div class="exec-line">◌ 正在生成卡片化改写…</div>
-                </div>
-              </div>
-            </div>
+            <div class="file-row indent"><span class="caret">›</span> 🗀 doc</div>
+            <div class="file-row indent"><span class="caret">›</span> ♡ Favorites</div>
+            <div class="file-row indent"><span class="caret">›</span> ↓ README</div>
+            <div class="file-row indent"><span class="caret"></span> 📗 Household Bud… XLSX</div>
+            <div class="file-row indent"><span class="caret"></span> 📗 Book1 XLSX</div>
+            <div class="file-row indent"><span class="caret"></span> 📗 Book1 (2) XLSX</div>
+            <div class="file-row indent"><span class="caret"></span> 📘 abc DOCX</div>
+            <div class="file-row indent"><span class="caret"></span> 📗 Gradebook XLSX</div>
+            <div class="file-row indent"><span class="caret"></span> 📗 Quarterly Sales… XLSX</div>
           </div>
-          <div class="composer">
-            <div class="composer-chips">
-              <span class="composer-chip">📎 视觉规范 v2</span>
-              <span class="composer-chip">@大鱼</span>
-            </div>
-            <div class="composer-row">
-              <div class="composer-input">发消息…</div>
-              <div class="composer-actions">
-                <span class="icon-btn">＋</span>
-                <span class="icon-btn">⚙</span>
-                <span class="send-btn">↑</span>
-              </div>
-            </div>
-          </div>
-        </section>
+          <div class="rail-section" style="margin-top:8px">▦ <span>Apps</span></div>
+        </div>
+        <div class="rail-foot">
+          <span class="avatar">鱼</span>
+          <span><div class="name">大鱼</div><div class="handle">@nicholas · admin</div></span>
+          <span class="spacer"></span>
+          <span class="icon-btn sm ghost">⚙</span>
+        </div>
+      </aside>
 
-        <aside class="right">
-          <div class="right-tabs">
-            <div class="right-tab on">◉<span>状态</span></div>
-            <div class="right-tab">◫<span>记忆</span></div>
-            <div class="right-tab">⚒<span>调试</span></div>
-            <div class="right-tab">☰<span>任务</span></div>
-            <div class="right-tab">⚙<span>通道</span></div>
-          </div>
-          <div class="right-body">
-            <div class="panel-title">运行状态</div>
-            <div class="panel-card">
-              <div class="kv"><span class="k">会话</span><span class="v">分层改造评审</span></div>
-              <div class="kv"><span class="k">模型</span><span class="v">claude-sonnet-4</span></div>
-              <div class="kv"><span class="k">本轮用时</span><span class="v">2.4 s</span></div>
-            </div>
-            <div class="panel-title" style="margin-top:14px">上下文</div>
-            <div class="panel-card">
-              <div class="kv"><span class="k">已用</span><span class="v">18.2k / 200k</span></div>
-              <div class="meter"><i style="width:9%"></i></div>
-              <div class="status-line" style="margin-top:8px"><span class="ok">✓</span> 检索工具已就绪</div>
-              <div class="status-line"><span class="ok">✓</span> 文档库已连接</div>
-              <div class="status-line">◌ 记忆写入排队中</div>
-            </div>
-            <div class="panel-title" style="margin-top:14px">最近动作</div>
-            <div class="panel-card">
-              <div class="status-line"><span class="ok">✓</span> read_file <span style="margin-left:auto;color:var(--d-fg-3)">10:26</span></div>
-              <div class="status-line"><span class="ok">✓</span> search <span style="margin-left:auto;color:var(--d-fg-3)">10:26</span></div>
-              <div class="status-line">◌ write_file <span style="margin-left:auto;color:var(--d-fg-3)">—</span></div>
-            </div>
-          </div>
-        </aside>
-      </div>
-    </div>
-  </figure>
+      <section class="mid">
+        <div class="titlebar">
+          <span class="capsule">∿ Normal</span>
+          <span class="spacer"></span>
+          <span class="capsule ghost">▥ Docs ⤢</span>
+          <div class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></div>
+        </div>
+        <div class="tabstrip">
+          <span class="stab on">Docs</span>
+          <span class="stab">Apps</span>
+          <span class="spacer"></span>
+          <span class="icon-btn sm ghost">⚙</span>
+        </div>
 
-  <!-- 2. 项目看板 -->
-  <figure class="frame">
-    <figcaption>项目看板 <span class="n">Projects · PM</span></figcaption>
-    <div class="win">
-      <div class="titlebar">
-        <div class="tb-left"><span class="tb-glyph">⌕</span><span class="tb-glyph">＋</span></div>
-        <div class="tb-center"><span class="tb-capsule">项目 <b>/</b> 移动端改版</span></div>
-        <div class="tb-right"><span class="tb-glyph">◐</span><span class="tb-glyph">⚙</span><span class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></span></div>
-      </div>
-      <div class="shell" style="grid-template-columns: var(--d-nav-w) 1fr">
-        <aside class="tree">
-          <div class="tree-top"><div class="tree-search">⌕ 搜索项目</div><span class="tree-btn">＋</span></div>
-          <div class="tree-body">
-            <div class="tree-l1">项目</div>
-            <div class="tree-row sel"><span class="avatar purple">移</span><span class="grow">移动端改版</span><span class="meta">12</span></div>
-            <div class="tree-row"><span class="avatar blue">G</span><span class="grow">Gateway 灰度</span><span class="meta">4</span></div>
-            <div class="tree-row"><span class="avatar ink">D</span><span class="grow">桌面端 2.4</span><span class="meta">28</span></div>
-            <div class="tree-l1" style="margin-top:8px">工作流</div>
-            <div class="tree-group"><span class="caret">▸</span> 每日构建</div>
-          </div>
-        </aside>
-        <section style="display:flex;flex-direction:column;min-width:0;background:var(--d-page)">
-          <div class="chat-head">
-            <div><div class="name" style="font-size:14px">移动端改版</div><div class="sub">12 个任务 · 3 人协作</div></div>
+        <div class="docs-body">
+          <div class="crumbs">All libraries › <b>My Documents</b></div>
+          <div class="docs-head">
+            <span class="avatar lg sq">▥</span>
+            <div class="dh-meta">
+              <div class="nm">My Documents</div>
+              <div class="sub">No description</div>
+              <div class="owner">Owner: Unknown · 40 document(s), 2 folder(s)</div>
+            </div>
             <span class="spacer"></span>
-            <span class="pill blue">卡片 / 列表</span>
-            <button class="btn-sm">筛选</button>
-            <button class="btn-sm btn-solid">＋ 新建任务</button>
+            <span class="pill-btn ghost">⤒ Upload files</span>
+            <span class="pill-btn">↻ New document</span>
           </div>
-          <div class="board">
-            <div class="board-col">
-              <div class="board-col-head"><span>待办</span><span class="board-count">4</span></div>
-              <div class="task-card"><div class="task-title">卡片化列表：设计 token</div><div class="task-foot"><span class="avatar sm purple">PM</span><span class="pill">视觉</span></div></div>
-              <div class="task-card"><div class="task-title">TabBar 浮动胶囊方案</div><div class="task-foot"><span class="avatar sm blue">大</span></div></div>
-              <div class="task-card"><div class="task-title">深色模式对比校验</div><div class="task-foot"><span class="avatar sm green">设</span></div></div>
-            </div>
-            <div class="board-col">
-              <div class="board-col-head"><span>进行中</span><span class="board-count">3</span></div>
-              <div class="task-card"><div class="task-title">Navbar 毛玻璃 + 圆形按钮</div><div class="task-foot"><span class="avatar sm amber">CI</span><span class="pill blue">前端</span></div></div>
-              <div class="task-card"><div class="task-title">强调数字排版层级</div><div class="task-foot"><span class="avatar sm purple">PM</span></div></div>
-            </div>
-            <div class="board-col">
-              <div class="board-col-head"><span>已完成</span><span class="board-count">5</span></div>
-              <div class="task-card"><div class="task-title">视觉语言拆解</div><div class="task-foot"><span class="avatar sm green">设</span><span class="pill green">已通过</span></div></div>
-              <div class="task-card"><div class="task-title">移动端信息架构</div><div class="task-foot"><span class="avatar sm ink">大</span></div></div>
-            </div>
+          <div class="docs-list">
+            <div class="docs-list-head"><span>Contents</span><span class="spacer"></span><span class="muted">1-20 of 42</span></div>
+            <div class="drow"><span class="ic">🗀</span><span class="nm">doc</span><span class="spacer"></span></div>
+            <div class="drow"><span class="ic">🗀</span><span class="nm">Favorites</span><span class="spacer"></span></div>
+            <div class="drow"><span class="ic">≡</span><span class="nm">test</span><span class="spacer"></span><span class="muted">2026-12-21</span></div>
+            <div class="drow"><span class="ic">📗</span><span class="nm">阿道夫</span><span class="spacer"></span><span class="muted">2026-12-13</span></div>
+            <div class="drow"><span class="ic">📙</span><span class="nm">Presentation1 (4)</span><span class="spacer"></span><span class="muted">2026-12-10</span></div>
+            <div class="drow"><span class="ic">📘</span><span class="nm">The Open Studio Handbook (4)</span><span class="spacer"></span><span class="muted">2026-12-10</span></div>
+            <div class="drow hover"><span class="ic">≡</span><span class="nm">Untitled-1 (2)</span><span class="spacer"></span><span class="muted">2026-12-09</span><span class="icon-btn sm ghost">♡</span><span class="icon-btn sm ghost">⋯</span></div>
+            <div class="drow"><span class="ic">📘</span><span class="nm">The Open Studio Handbook (3)</span><span class="spacer"></span><span class="muted">2026-12-09</span></div>
+            <div class="drow"><span class="ic">📘</span><span class="nm">abc DOCX</span><span class="spacer"></span><span class="muted">2026-12-09</span></div>
+            <div class="drow"><span class="ic">📙</span><span class="nm">Presentation1 (3)</span><span class="spacer"></span><span class="muted">2026-12-09</span></div>
           </div>
-        </section>
-      </div>
-    </div>
-  </figure>
+        </div>
+      </section>
 
-  <!-- 3. 文档 -->
-  <figure class="frame">
-    <figcaption>文档视图 <span class="n">Docs · 库 + 阅读</span></figcaption>
-    <div class="win">
-      <div class="titlebar">
-        <div class="tb-left"><span class="tb-glyph">⌕</span><span class="tb-glyph">＋</span></div>
-        <div class="tb-center"><span class="tb-capsule">文档 <b>/</b> 研发</span></div>
-        <div class="tb-right"><span class="tb-glyph">◐</span><span class="tb-glyph">⚙</span><span class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></span></div>
-      </div>
-      <div class="shell" style="grid-template-columns: var(--d-nav-w) 1fr">
-        <aside class="tree">
-          <div class="tree-top"><div class="tree-search">⌕ 搜索文档</div><span class="tree-btn">＋</span></div>
-          <div class="tree-body">
-            <div class="tree-l1">目录</div>
-            <div class="tree-group"><span class="caret">▾</span> 研发</div>
-            <div class="tree-row" style="padding-left:34px"><span class="grow">移动端视觉规范 v2</span><span class="pill blue">待评审</span></div>
-            <div class="tree-row" style="padding-left:34px"><span class="grow">ADR-133 分层改造</span></div>
-            <div class="tree-group"><span class="caret">▸</span> 设计</div>
-            <div class="tree-group"><span class="caret">▸</span> 产品</div>
-          </div>
-        </aside>
-        <section class="doc">
-          <div class="doc-title">移动端视觉规范 v2</div>
-          <div class="doc-meta">设计 · 更新于 10:24 · 大鱼</div>
-          <h4>1. 表面与层级</h4>
-          <p>页面底与卡片的区分靠表面而非发丝线：卡片为纯白，页面底为浅灰，圆角 22px，投影使用「贴近一层 + 扩散一层」的双层阴影。</p>
-          <h4>2. 导航</h4>
-          <p>顶部导航为毛玻璃背景配圆形图标按钮；底部导航为离底悬浮的白色胶囊，激活项图标进入浅色胶囊底。</p>
-          <h4>3. 排版</h4>
-          <p>标题 15–17px/600，正文 14.5px/1.65，副标题 12–12.5px 且使用三级墨色；强调数字 28px/700。</p>
-        </section>
-      </div>
-    </div>
-  </figure>
-
-  <!-- 4. 设置对话框 -->
-  <figure class="frame">
-    <figcaption>设置对话框 <span class="n">Settings · 通用</span></figcaption>
-    <div class="win">
-      <div class="titlebar">
-        <div class="tb-left"><span class="tb-glyph">⌕</span></div>
-        <div class="tb-center"><span class="tb-capsule">设置</span></div>
-        <div class="tb-right"><span class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></span></div>
-      </div>
-      <div class="shell" style="grid-template-columns: 200px 1fr">
-        <aside class="tree" style="padding-top:12px">
-          <div class="tree-body">
-            <div class="tree-l1">设置</div>
-            <div class="tree-row sel"><span class="grow">通用</span></div>
-            <div class="tree-row"><span class="grow">外观</span></div>
-            <div class="tree-row"><span class="grow">账户</span></div>
-            <div class="tree-row"><span class="grow">节点与网关</span></div>
-            <div class="tree-row"><span class="grow">模型与供应商</span></div>
-            <div class="tree-row"><span class="grow">快捷键</span></div>
-          </div>
-        </aside>
-        <section style="position:relative;background:var(--d-page)">
-          <div class="dialog-wrap">
-            <div class="dialog">
-              <div class="dialog-head"><h3>通用</h3><p>语言、启动行为与通知。</p></div>
-              <div class="dialog-body">
-                <div class="set-row"><span class="label">界面语言</span><span class="value">简体中文</span></div>
-                <div class="set-row"><span class="label">启动时打开上次会话</span><span class="switch on"></span></div>
-                <div class="set-row"><span class="label">关闭窗口时最小化到托盘</span><span class="switch on"></span></div>
-                <div class="set-row"><span class="label">有新消息时通知</span><span class="switch"></span></div>
-                <div class="set-row"><span class="label">全局字体大小</span><span class="value">默认</span></div>
-                <div class="set-row"><span class="label">控制圆角</span><span class="value">胶囊</span></div>
-              </div>
-              <div class="dialog-foot">
-                <button class="btn-sm btn-ghost">取消</button>
-                <button class="btn-sm btn-solid">保存</button>
-              </div>
+      <aside class="right">
+        <div class="right-head" style="border-bottom:1px solid var(--border-outer); padding-bottom:10px">
+          Doc Settings
+          <span class="spacer"></span>
+          <span class="icon-btn sm ghost">🗑</span>
+          <span class="icon-btn sm ghost" style="color:#16a34a">●</span>
+          <span class="icon-btn sm ghost">✕</span>
+        </div>
+        <div class="right-scroll">
+          <div class="rp-label">Details</div>
+          <div class="rp-card">
+            <div class="rp-doc">
+              <span class="avatar lg sq">▥</span>
+              <div><div class="nm">我的文档</div><div class="sub">No description</div></div>
+              <span class="spacer"></span>
+              <span class="icon-btn sm ghost">✎</span>
             </div>
+            <div class="kv"><span>Owner</span><b>Shared</b></div>
+            <div class="kv"><span>Contents</span><b>40 document(s), 2 folder(s)</b></div>
+            <div class="kv"><span>Updated</span><b>2026-12-02 14:13</b></div>
           </div>
-        </section>
-      </div>
+
+          <div class="rp-label">Vector index</div>
+          <div class="rp-card">
+            <div class="rp-doc">
+              <span class="icon-btn ghost">✧</span>
+              <div><div class="nm">Index idle</div><div class="sub">Scoped to the focused library</div></div>
+              <span class="spacer"></span>
+              <span class="icon-btn sm ghost">⟳</span>
+            </div>
+            <div class="kv"><span>Documents indexed</span><b>0</b></div>
+            <div class="kv"><span>Chunks</span><b>0</b></div>
+            <div class="kv"><span>ONNX runtime</span><b>Embed offline</b></div>
+            <div class="meter"><i style="width:100%"></i></div>
+          </div>
+
+          <div class="rp-label">Permissions</div>
+          <div class="rp-card">
+            <div class="rp-doc"><div><div class="nm">My Documents</div><div class="sub">Folder</div></div></div>
+            <div class="kv col"><span>Creator</span><span>Effective: 大鱼 (Edit)</span></div>
+            <div class="kv col"><span>Owner</span><b>Not set</b></div>
+            <div class="rp-seg"><span>Private</span><span class="on">Custom</span></div>
+            <div class="perm-row"><span class="cb on">✓</span><span>admin</span></div>
+            <div class="perm-row"><span class="cb on">✓</span><span>大鱼</span><span class="kchip">Me</span><span class="spacer"></span><span class="pill-btn ghost">View</span><span class="pill-btn ghost">Edit</span></div>
+            <div class="perm-row"><span class="cb"></span><span>Nancy</span></div>
+            <div class="perm-row"><span class="cb"></span><span>Mobile E2E</span></div>
+            <div class="perm-row"><span class="cb"></span><span>Architect.TB</span><span class="kchip">Bot</span></div>
+            <div class="pill-btn ghost full" style="width:100%; justify-content:center">Save permissions</div>
+          </div>
+        </div>
+      </aside>
     </div>
-  </figure>
+  </div>
+</figure>
 
 </div>
+
+<style>
+  /* ══ 帧 2 / 帧 3 补充样式 ══ */
+  .pm-head {
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 22px 10px; border-bottom: 1px solid var(--border-outer);
+  }
+  .pm-head .spacer { margin-left: auto; }
+  .pm-title { display: flex; align-items: center; gap: 10px; }
+  .pm-title .nm { font-size: 15px; font-weight: 700; }
+  .pm-title .sub { font-size: 12px; color: var(--text-tertiary); }
+  .pm-stats { display: flex; gap: 14px; font-size: 12px; color: var(--text-secondary); }
+  .pm-stats b { color: var(--text); }
+  .pm-stats .warn { color: var(--warning); }
+  .pm-stats .warn b { color: var(--warning); }
+
+  .kanban {
+    flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;
+    padding: 14px 18px; overflow: hidden;
+  }
+  .col { background: var(--panel-block); border-radius: var(--radius-xl); padding: 10px; min-width: 0; }
+  .col-head {
+    display: flex; align-items: center; gap: 8px; font-weight: 600;
+    color: var(--text-secondary); padding: 2px 4px 10px;
+  }
+  .col-head .cnt {
+    margin-left: auto; font-size: 11px; font-weight: 600; color: var(--text-secondary);
+    background: rgba(0,0,0,.08); border-radius: 999px; padding: 1px 8px;
+  }
+  .tcard {
+    background: var(--panel-inset); border: 1px solid var(--border-outer);
+    border-radius: var(--radius-xl); padding: 10px 11px; margin-bottom: 8px;
+  }
+  .tcard .t { font-size: 12.5px; color: var(--text); line-height: 1.45; }
+  .tcard .flag { color: var(--danger); margin-right: 4px; }
+  .tmeta { display: flex; align-items: center; gap: 7px; margin-top: 8px; }
+  .tmeta .who { font-size: 11.5px; color: var(--text-secondary); }
+  .tmeta .run { margin-left: auto; font-size: 11px; color: var(--text-tertiary); }
+  .badge { font-size: 10px; font-weight: 700; letter-spacing: .3px; padding: 2px 6px; border-radius: 4px; }
+  .badge.blue { background: #2563EB; color: #fff; }
+  .badge.amber { background: #F59E0B; color: #fff; }
+  .badge.grey { background: #8A8A92; color: #fff; }
+  .tcard.review { border-color: var(--warning); }
+  .review-line { font-size: 11.5px; color: var(--text-secondary); margin-top: 8px; }
+  .review-actions { display: flex; gap: 8px; margin-top: 8px; }
+  .pill-btn.ok { background: #16A34A; }
+  .pill-btn.no { background: var(--danger); }
+  .pm-foot { padding: 6px 20px 12px; font-size: 11.5px; color: var(--text-tertiary); }
+
+  .docs-body { flex: 1; overflow: hidden; padding: 14px 26px; }
+  .crumbs { font-size: 12.5px; color: var(--text-tertiary); margin-bottom: 14px; }
+  .docs-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
+  .docs-head .spacer { margin-left: auto; }
+  .dh-meta .nm { font-size: 16px; font-weight: 700; }
+  .dh-meta .sub { font-size: 12px; color: var(--text-tertiary); }
+  .dh-meta .owner { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+  .docs-list { border-top: 1px solid var(--border-outer); }
+  .docs-list-head {
+    display: flex; align-items: center; padding: 10px 8px; font-weight: 600;
+    font-size: 12.5px; color: var(--text-secondary);
+  }
+  .docs-list-head .spacer { margin-left: auto; }
+  .muted { color: var(--text-tertiary); font-weight: 400; }
+  .drow {
+    display: flex; align-items: center; gap: 9px; height: 26px; padding: 0 8px;
+    border-radius: var(--radius-sm); font-size: 12.5px; color: var(--text);
+  }
+  .drow .spacer { margin-left: auto; }
+  .drow .ic { width: 16px; text-align: center; }
+  .drow.hover { background: var(--panel-block); }
+
+  .right-scroll { flex: 1; overflow: hidden; padding: 10px 12px 16px; }
+  .rp-label { font-size: 12px; font-weight: 600; color: var(--text-secondary); margin: 10px 2px 6px; }
+  .rp-card {
+    background: var(--panel-inset); border: 1px solid var(--border-outer);
+    border-radius: var(--radius-xl); padding: 10px 12px; margin-bottom: 8px;
+  }
+  .rp-doc { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; }
+  .rp-doc .spacer { margin-left: auto; }
+  .rp-doc .nm { font-weight: 600; }
+  .rp-doc .sub { font-size: 11.5px; color: var(--text-tertiary); font-style: italic; }
+  .kv { display: flex; gap: 10px; font-size: 12px; color: var(--text-secondary); padding: 2px 0; }
+  .kv b { margin-left: auto; color: var(--text); font-weight: 500; }
+  .kv.col { flex-direction: column; gap: 2px; }
+  .meter { height: 3px; border-radius: 2px; background: var(--border-divider); margin-top: 8px; }
+  .meter i { display: block; height: 100%; background: var(--text-secondary); border-radius: 2px; }
+  .rp-seg { display: inline-flex; gap: 2px; background: var(--muted); border-radius: var(--radius-pill); padding: 2px; margin: 6px 0; }
+  .rp-seg span { font-size: 11.5px; padding: 3px 10px; border-radius: var(--radius-pill); color: var(--text-secondary); }
+  .rp-seg span.on { background: var(--panel-inset); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .perm-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); padding: 3px 0; }
+  .perm-row .spacer { margin-left: auto; }
+  .cb { width: 15px; height: 15px; border: 1px solid var(--border-divider); border-radius: 3px; display: grid; place-items: center; font-size: 10px; color: #fff; }
+  .cb.on { background: var(--text-secondary); border-color: var(--text-secondary); }
+</style>
 </body>
 </html>

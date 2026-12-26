@@ -125,16 +125,21 @@ start docs/prototypes/mobile.html
 
 ## 3. Desktop App — `desktop.html`
 
-单文件视觉原型，**基于现有 UI** 复刻：布局分区、表面层级与排版节奏都取自真机
-token（`apps/acowork-desktop/src/styles/globals.css` 与 `themes/default.css`），
-不另起一套视觉语言。用途是"改设计前先看稿"。
+单文件设计稿，**按真机截图逐屏复刻**当前桌面端（不是凭想象画的布局）：左侧
+树栏 → 中间对话（顶部胶囊条 + 会话标签条 + 消息卡 + TO DOS + 胶囊输入框）→
+右侧 Workspace 面板三段结构。令牌取自 `apps/acowork-desktop/src/styles/globals.css`
+与 `themes/default.css`，不另起一套视觉语言。用途是"改设计前先看稿"。
 
 ```bash
 start docs/prototypes/desktop.html
 ```
 
-覆盖：聊天主界面（左树 / 会话 / 右侧面板）、项目看板、文档视图、设置对话框。
+覆盖：①聊天主界面 ②项目看板（Projects 四列 Board）③文档库 + Doc Settings 面板。
 维护约定同 `mobile.html`：一个端一个文件，版本走 Git。
+
+> 复刻纪律：桌面端任何一屏的改动，都要先有真机截图作为依据。历史上这份稿子
+> 曾整页凭想象绘制（左侧 Agent 树 + 中间聊天 + 右侧 tab 面板），与真实实现完全
+> 不符，已按真机重画。
 
 ---
 
