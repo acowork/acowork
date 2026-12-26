@@ -230,9 +230,12 @@ export const composerModelPillDrawer =
   `${COMPOSER_PILL_FRAME} w-auto justify-start px-1.5 bg-surface-hover text-text-secondary`;
 
 /**
- * Composer chrome — keep the pre-clean-style capsule exactly (border +
- * `mx-6`). Visual retunes of this surface are out of scope for the shell
- * polish; the field's + / send alignment depends on this geometry.
+ * Composer chrome — the capsule is a raised CARD, not an outlined field: no
+ * border, the shared `--shadow-card` elevation step (`.card-lift`, which in
+ * dark mode also carries the inset ring that draws the edge) over the
+ * `chat-input-top` face. The `+` / send alignment below depends on this
+ * geometry: with no border the content box starts at `mx-6` exactly, so the
+ * `+` circle's centre is `24 + 5 + 16 = 45` from the pane edge.
  */
 /** The bar every surface ends on — the composer shell and the sidebar's
  *  account row are read as ONE line across the window.
@@ -244,7 +247,7 @@ export const composerModelPillDrawer =
  *  `pb-3.5` + `py-1` account row derived its centre from the *avatar's* size,
  *  which is why that avatar drifted up when the avatar token grew. */
 export const COMPOSER_SHELL_CN =
-  "min-h-[44px] rounded-[22px] border border-chat-input-border bg-chat-input-top px-[5px] py-[6px]";
+  "min-h-[44px] rounded-[22px] bg-chat-input-top card-lift px-[5px] py-[6px]";
 
 /** Outer composer column — same inset as the execution / chat surfaces. */
 export const COMPOSER_WRAP_CN = "relative mx-6 mb-2";
