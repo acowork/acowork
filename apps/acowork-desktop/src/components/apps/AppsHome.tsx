@@ -11,7 +11,7 @@ import { StyledInput } from "../common/StyledInput";
 import { useTranslation } from "../../i18n/useTranslation";
 import type { AppDto, InstallJobDto } from "../../lib/apps-api";
 import { filterGalleryCards, type GalleryCard } from "../../lib/appGallery";
-import { cardSurface } from "../../lib/ui-styles";
+import { cardSurface, interactiveHover } from "../../lib/ui-styles";
 import { badgeClass, installBadgeLabel, statusDot, statusLabelKey } from "./appBadge";
 import { InstallProgress } from "./InstallProgress";
 
@@ -24,8 +24,16 @@ export const GALLERY_PAGE_COLS = 5;
 export const GALLERY_PAGE_ROWS = 2;
 export const GALLERY_PAGE_SIZE = GALLERY_PAGE_COLS * GALLERY_PAGE_ROWS;
 
-/** clean-style soft surface — SettingsSection body grammar (`cardSurface`). */
-const SOFT_SURFACE_CN = cardSurface;
+/**
+ * The shelf is a GROUP, not a surface.
+ *
+ * It used to wrap its tiles in `cardSurface` — but the tiles are `cardSurface`
+ * too, so a white card sat inside a white capsule and neither had an edge.
+ * The title above and the footer below already say "these belong together";
+ * the other homes (Projects / Workflows / Docs) group exactly that way, so the
+ * shelf now carries no fill and no lift, and only the payload floats.
+ */
+const SHELF_BODY_CN = "px-0.5";
 
 /** Open / select / install / local — verbs the home offers. */
 export interface AppsHomeActions {
@@ -78,7 +86,7 @@ function CapsuleShelf({
         </div>
         {headerRight ? <div className="flex shrink-0 items-center gap-2">{headerRight}</div> : null}
       </header>
-      <div className={cn(SOFT_SURFACE_CN, "px-3 py-3")}>{children}</div>
+      <div className={SHELF_BODY_CN}>{children}</div>
       {footer ? (
         <div className="mt-2 px-0.5">{footer}</div>
       ) : null}
@@ -110,7 +118,7 @@ function AppIcon({ card }: { card: GalleryCard }) {
 
 const TILE_CN = cn(
   cardSurface,
-  "flex min-h-[108px] flex-col gap-2 p-3 transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.09]",
+  "flex min-h-[108px] flex-col gap-2 p-3 transition-colors " + interactiveHover,
 );
 
 function CompactAppTile({

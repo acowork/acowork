@@ -33,7 +33,7 @@ import { PriorityBadge } from "./PriorityBadge";
 import { TaskTypeIcon } from "./TaskTypeIcon";
 import { RejectDialog } from "./RejectDialog";
 import { cn } from "../../lib/utils";
-import { cardSurfaceQuiet } from "../../lib/ui-styles";
+import { cardSurfaceQuiet, interactiveHover } from "../../lib/ui-styles";
 import { needsHumanReview } from "../../lib/pm-types";
 import { taskOrigin } from "../../lib/pm-my-todo";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
@@ -181,7 +181,7 @@ export function TaskCard({
                 // darkening it: a raised card answers the pointer by rising,
                 // and the darker rungs are the wash vocabulary this card just
                 // left.
-                "dialog-radius group w-full text-left transition-colors hover:bg-panel-inset dark:hover:bg-white/[0.06]",
+                "dialog-radius group w-full text-left transition-colors " + interactiveHover,
               ),
           "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]",
           // Inset ring so overflow parents never clip the review outline.

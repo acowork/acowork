@@ -21,6 +21,7 @@ import { ContextMenu, useContextMenu } from "../../../components/common/ContextM
 import { OverlayScrollbar } from "../../../components/common/OverlayScrollbar";
 import { showToast } from "../../../components/common/ToastProvider";
 import { cn } from "../../../lib/utils";
+import { interactiveHover } from "../../../lib/ui-styles";
 import { log } from "../../../lib/logger";
 import * as pmApi from "../../../lib/pm-api";
 import type {
@@ -663,7 +664,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
   return (
     <div className="absolute inset-0 flex bg-page-bg">
       {/* ── Shared template palette ──────────────────────────────── */}
-      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-black/[0.04] bg-right-panel dark:border-white/[0.06]">
+      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-black/[0.04] bg-page-bg dark:border-white/[0.06]">
         <div className="flex shrink-0 items-center gap-1 px-3 py-2.5">
           <span className="min-w-0 flex-1 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
             节点库
@@ -697,7 +698,15 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
               key={tpl.id}
               onPointerDown={(e) => onPalettePointerDown(e, tpl)}
               onDoubleClick={() => addInstanceFromTemplate(tpl)}
-              className="group mb-1.5 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-[12px] bg-panel-block card-lift px-2 py-1.5 transition-colors active:cursor-grabbing hover:bg-panel-inset dark:hover:bg-white/[0.06]"
+              className={cn(
+                // The palette rows are the objects you drop onto the canvas, so
+                // they wear the SAME face as a canvas node (100 + lift) on the
+                // SAME plane (page-bg 96) — the rail is a pane of the editor,
+                // not a second copy of the app nav (92), which is why it must
+                // not use `right-panel`.
+                "group mb-1.5 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-[12px] bg-panel-inset card-lift px-2 py-1.5 transition-colors active:cursor-grabbing",
+                interactiveHover,
+              )}
               title="拖入画布或双击添加；用右侧图标编辑 / 删除模板"
             >
               <span

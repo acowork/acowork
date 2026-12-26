@@ -121,12 +121,25 @@ describe('the card elevation step', () => {
       'inset-0 flex bg-page-bg',
     )
     expect(canvas, 'editor node floats').toContain('bg-panel-inset dark:bg-panel-block card-lift')
-    // The palette is a repeated source list on a 92% rail — the quieter rung,
-    // exactly like the task rail's cards.
-    expect(canvas, 'palette rail recedes').toContain('bg-right-panel')
-    expect(canvas, 'palette rows float').toContain('bg-panel-block card-lift')
+    // The palette is a PANE of the editor, not a second nav rail: it sits on
+    // the page plane (96%) and its rows float on the node face (100%) — at
+    // `right-panel` (92%) it welded into the app nav and read as one field.
+    expect(canvas, 'palette rail is a pane, not the nav').toContain('bg-page-bg')
+    expect(canvas, 'palette rows float').toContain('bg-panel-inset card-lift')
     expect(run, 'run plane is the page').toContain('inset-0 flex flex-col bg-page-bg')
     expect(run, 'run node floats').toContain('bg-panel-inset text-text dark:bg-panel-block card-lift')
+  })
+
+  it('never nests a float inside a float', () => {
+    // The Apps home shipped exactly this: the shelf wrapped its tiles in
+    // `cardSurface` while the tiles wore `cardSurface` too, so a white card sat
+    // in a white capsule and neither had an edge. A group is a title + a
+    // footer, not a second surface.
+    const apps = read('components', 'apps', 'AppsHome.tsx')
+    expect(apps, 'tiles still float').toContain('cardSurface')
+    expect(apps, 'the shelf carries no surface of its own').not.toMatch(
+      /SOFT_SURFACE_CN|cn\(cardSurface, "px-3 py-3"\)/,
+    )
   })
 
   it('leaves the nested sub-surfaces as washes', () => {
