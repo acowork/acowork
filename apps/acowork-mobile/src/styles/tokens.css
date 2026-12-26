@@ -8,7 +8,14 @@
  * Values are the desktop `themes/default.css` ladder re-mapped to mobile
  * (see 项目管理/p-66e68d1a/调研/t-7ad7639a-mobile-clean-style视觉原型.md). */
 :root {
+  /* The CARD face. clean-style kept the page itself white; the v2 polish moves
+   * the page down one step (iOS `systemGroupedBackground`) and lets the card
+   * keep the white, so a card is an object on a surface rather than "the
+   * screen, slightly whiter". `--color-bg` stays the CARD face. */
   --color-bg: #ffffff;
+  /* The page under the cards. Light: iOS grouped gray, one step below
+   * desktop's nav surface. */
+  --color-page-bg: #f1f1f4;
   --color-bg-elevated: #fafafa;
   --color-bg-grouped: #fcfcfc;
   /* Navigation bar / TabBar: the one surface deliberately DARKER than the
@@ -56,7 +63,9 @@
    * sits under the reader's own bubble and is seen every turn, so it must not
    * glare like a destructive action. */
   --color-warning-quiet: #b45309;
-  --color-bubble-peer: #f1f1f3;
+  /* The peer's bubble is a card, so it is the card face: on a gray page a
+   * gray bubble would sink into it. */
+  --color-bubble-peer: #ffffff;
   /* The composer capsule and the search field: desktop's chat-input surface
    * (hsl(0 0% 97%)) — one step off the bubble fill so the input row is its
    * own object rather than a second bubble. */
@@ -82,6 +91,120 @@
   --radius-card: 18px;
   --radius-bubble: 14px;
 
+  /* Elevation. A grouped page gives a card somewhere to land, and the shadow —
+   * not a hairline — is what states the edge. Two layers per step: one tight
+   * (the contact shadow that stops the card looking detached) and one wide and
+   * faint (the ambient). A single `0 2px 4px` reads as a smudge. */
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.04), 0 2px 8px rgba(16, 24, 40, 0.05);
+  --shadow-2: 0 2px 6px rgba(16, 24, 40, 0.06), 0 12px 28px rgba(16, 24, 40, 0.1);
+  --shadow-3: 0 6px 16px rgba(16, 24, 40, 0.1), 0 24px 56px rgba(16, 24, 40, 0.16);
+  /* A control that sits ON content — the unread badge, the scroll-to-bottom
+   * pill, a switch knob, the segmented thumb — needs a tighter, darker lift
+   * than a card does, because its background is a card, not the page. */
+  --shadow-float: 0 2px 6px rgba(16, 24, 40, 0.14), 0 1px 2px rgba(16, 24, 40, 0.1);
+  /* The drawer is the one overlay whose lift must read directional: it slides
+   * in from the left edge, so the shadow leaves only that side. */
+  --shadow-drawer: -8px 0 24px rgba(16, 24, 40, 0.18);
+
+  /* Grouped-list card geometry. A card is inset from the page edge and the next
+   * card is separated from it by a GAP, not by a hairline — the hairline only
+   * survives INSIDE a card, where it divides two rows of one object. */
+  --card-inset: 12px;
+  --card-gap: 12px;
+
+  /* The TabBar floats: a capsule lifted off the page edge rather than a bar
+   * welded to the bottom. Its inset from the sides and the gap under it are
+   * design numbers, so they are tokens. */
+  --tabbar-float-inset: 12px;
+  --tabbar-float-gap: 10px;
+  /* Inner breathing room between the capsule edge and the first/last glyph. */
+  --tabbar-pad-x: 4px;
+  /* The selected tab's icon pill — the icon's own box, not the whole tab. */
+  --tabbar-pill-w: 44px;
+  --tabbar-pill-h: 28px;
+
+  /* Chrome translucency. The navbar and the floating TabBar are the page's own
+   * colour at less than full opacity plus a blur, so content scrolling under
+   * them dissolves instead of slamming into an opaque bar. One percentage per
+   * surface, in the open, because "how translucent is the chrome" is a design
+   * decision and not a per-rule judgement. */
+  --navbar-alpha: 82%;
+  --tabbar-alpha: 92%;
+  --chrome-blur: 20px;
+
+  /* The selected tab's pill, derived from the accent the user picked
+   * (`lib/theme.ts` overwrites `--color-tint`), so it follows the accent. */
+  /* The quiet-fill ladder: the grey an interface element wears when it is a
+   * control or a chip rather than a surface. Four steps, one alpha apart by
+   * design — a fifth value (0.1/0.14/0.18/0.2/0.25 all existed here) is a
+   * difference nobody sees and everybody has to re-guess. Light-on-dark stays
+   * the same ink in dark on purpose: these sit over cards, not over the page. */
+  --color-fill-faint: rgba(120, 120, 128, 0.08);
+  --color-fill-quiet: rgba(120, 120, 128, 0.12);
+  --color-fill: rgba(120, 120, 128, 0.16);
+  --color-fill-pressed: rgba(120, 120, 128, 0.26);
+
+  /* Ink, lines and fills that live on a NON-theme surface — the accent-filled
+   * bubble, the black lightbox, a photo. They stay put across themes because the
+   * surface under them does: `--color-tint-strong` is the same blue in dark, so
+   * white ink on it needs no second value. */
+  --color-on-accent: #ffffff;
+  --color-on-accent-soft: rgba(255, 255, 255, 0.85);
+  --color-on-accent-dim: rgba(255, 255, 255, 0.7);
+  --color-on-accent-faint: rgba(255, 255, 255, 0.6);
+  --color-line-on-accent: rgba(255, 255, 255, 0.45);
+  --color-fill-on-accent: rgba(255, 255, 255, 0.16);
+  --color-fill-on-accent-strong: rgba(255, 255, 255, 0.26);
+  --color-fill-on-accent-faint: rgba(255, 255, 255, 0.08);
+
+  /* Scrims and inverse ink: the veil an overlay dims the page behind, the ink
+   * the lightbox itself is painted with, the badge that sits on a photo. */
+  --color-scrim: rgba(0, 0, 0, 0.4);
+  --color-ink-inverse: rgba(0, 0, 0, 0.92);
+  --color-badge-inverse: rgba(0, 0, 0, 0.55);
+  --color-press-inverse: rgba(0, 0, 0, 0.1);
+  /* A dashed outline that says "a name, not a link" — and the selected row's
+   * accent wash. Both had a `prefers-color-scheme` override, which is the wrong
+   * mechanism here: the shell resolves 跟随系统 in JS and writes `data-theme`
+   * (see `lib/theme.ts`), so a media query fires for a user who explicitly
+   * picked the other theme. As tokens, dark is one line in the dark block. */
+  --color-outline-quiet: rgba(0, 0, 0, 0.18);
+  --color-selected: color-mix(in srgb, var(--color-tint) 15%, transparent);
+
+  /* A switch knob is white in both themes — iOS keeps it there, and a dark knob
+   * on a dark track reads as "off" whatever the state. */
+  --color-knob: #ffffff;
+
+  /* A status wash is the status colour at ~15%, never a second hue typed in.
+   * (`--color-warning` IS rgb(255,149,0), so the banner keeps its exact look.) */
+  --color-warning-wash: color-mix(in srgb, var(--color-warning) 15%, transparent);
+  --color-danger-wash: color-mix(in srgb, var(--color-destructive) 14%, transparent);
+  --color-danger-line: color-mix(in srgb, var(--color-destructive) 40%, transparent);
+
+  /* The agent-state dots in the "send this to whom" sheet, and the library's
+   * folder glyph: one palette, named by what it means. */
+  --color-state-idle: #10b981;
+  --color-state-working: #f59e0b;
+  --color-state-errored: #ef4444;
+  --color-folder-icon: #0ea5e9;
+
+  /* The identity palette — a hash of the name picks one so the same bot keeps
+   * its colour across screens. Eight is the whole set; it lives here because a
+   * palette is a spec, not a per-selector accident. */
+  --color-identity-0: #5b8def;
+  --color-identity-1: #43b87c;
+  --color-identity-2: #f5a623;
+  --color-identity-3: #e85d75;
+  --color-identity-4: #9b6ef3;
+  --color-identity-5: #38b2ac;
+  --color-identity-6: #ed8936;
+  --color-identity-7: #667eea;
+  /* A colour swatch needs an edge that survives being the same lightness as
+   * the card behind it — a hairline the swatch carries itself. */
+  --ring-swatch: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+
+  --color-tint-soft: color-mix(in srgb, var(--color-tint) 14%, transparent);
+
   /* The chat transcript's own avatar (the one beside a speaker's name). The
    * bubbles are bounded by the OTHER side's avatar, so this is the number the
    * gutter is derived from — a bubble that starts at the near avatar's edge
@@ -101,6 +224,11 @@
   --tabbar-icon: 26px;
   --tabbar-label: 11px;
   --navbar-height: 44px;
+  /* The navbar's icon buttons. The FINGER keeps the 44 floor (the circle
+   * carries an invisible expander, the same bargain as the pill family); the
+   * EYE gets a 36px disc, because a 44px filled circle on a 44px bar is all
+   * button and no page. */
+  --nav-icon-size: 36px;
 
   /* WeChat-style list metrics */
   --avatar-size: 48px;
@@ -155,6 +283,10 @@
   --font-sm: 13px;
   --font-md: 15px;
   --font-lg: 17px;
+  /* The tab-root title. A screen's own name is the one line the reader does not
+   * have to earn, and at 18px/500 it was the same size as the menu rows under
+   * it — the hierarchy the v2 pass is about. */
+  --font-xl: 22px;
 
   --weight-regular: 400;
   --weight-medium: 500;
@@ -175,6 +307,9 @@
  * duplicating this whole block. */
 :root[data-theme='dark'] {
   --color-bg: #0d0d0e;
+  /* Dark keeps the same relationship, just inverted: the page is the darkest
+   * surface and a card is one step up. iOS grouped dark. */
+  --color-page-bg: #0a0a0c;
   --color-bg-elevated: #141415;
   --color-bg-grouped: #141415;
   --color-chrome: #1e1e1e;
@@ -211,6 +346,24 @@
   /* Dark: the banner is one step LIGHTER than the card (#141415), the same
    * direction the desktop card's title takes in dark. */
   --color-chat-title: #26262c;
+
+  /* Dark elevation: a black shadow on a near-black page buys nothing, so the
+   * card's separation comes from a hairline the shadow carries. Same three
+   * steps, one inset ring each. */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --shadow-2: 0 2px 10px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --shadow-3: 0 10px 30px rgba(0, 0, 0, 0.7), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-float: 0 2px 6px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  /* The drawer opts out of the inset ring the other dark steps carry: its far
+   * edge IS the screen edge, so the directional shadow states it and a ring
+   * would outline an open side. */
+  --shadow-drawer: -8px 0 24px rgba(0, 0, 0, 0.65);
+
+  /* Dark keeps the ink-on-colour family as-is (the surfaces are the same) and
+   * changes only what sits on the page: the selected row's wash goes up one
+   * step, because a 15% blue tint over near-black is barely visible. */
+  --color-selected: color-mix(in srgb, var(--color-tint) 20%, transparent);
+  --color-outline-quiet: rgba(255, 255, 255, 0.22);
   color-scheme: dark;
 }
 :root[data-theme='light'] {
@@ -235,7 +388,9 @@ body {
   font-size: 17px;
   line-height: 1.4;
   color: var(--color-label);
-  background: var(--color-bg);
+  /* The page, not the card: a surface that is not a card (the boot screens)
+   * still sits on the grouped ground everything else is lifted off. */
+  background: var(--color-page-bg);
   /* The IM shell manages its own scrolling regions; the document must not
      rubber-band, or a pull-down reveals a white gap under the TabBar. */
   overflow: hidden;
