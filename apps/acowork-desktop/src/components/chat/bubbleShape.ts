@@ -31,12 +31,12 @@ export const BUBBLE_RADIUS_CLASS = "rounded-[14px]";
 
 /**
  * The lift every bubble carries, from the same family as the list cards:
- * a token pair (`--shadow-bubble` / `--shadow-bubble-dark`) so each theme
+ * a token pair (`--shadow-card` / `--shadow-card-dark`) so each theme
  * pack tints it, and `.dark` flips it in `globals.css`. It lives here rather
  * than at the nine call sites because a bubble is one object: its corner
  * grammar and its elevation are decided together, or they drift apart.
  */
-export const BUBBLE_SHADOW_CLASS = "bubble-lift";
+export const BUBBLE_SHADOW_CLASS = "card-lift";
 
 /** Tailwind classes for a bubble on the given side of the transcript. */
 export function bubbleShapeClass(side: BubbleSide): string {

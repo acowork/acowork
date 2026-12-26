@@ -60,15 +60,15 @@ describe('bubble shape', () => {
     // remembering to write a shadow.
     const styles = readFileSync(resolve(__dirname, '../../styles/globals.css'), 'utf8').replace(/\r\n/g, '\n')
     expect(bubbleShapeClass('peer')).toContain(BUBBLE_SHADOW_CLASS)
-    expect(styles).toMatch(/\.bubble-lift\s*\{[^}]*box-shadow: var\(--shadow-bubble\)/)
-    expect(styles).toMatch(/\.dark \.bubble-lift\s*\{[^}]*box-shadow: var\(--shadow-bubble-dark\)/)
+    expect(styles).toMatch(/\.card-lift\s*\{[^}]*box-shadow: var\(--shadow-card\)/)
+    expect(styles).toMatch(/\.dark \.card-lift\s*\{[^}]*box-shadow: var\(--shadow-card-dark\)/)
     // Every pack has to answer for both scopes, or a theme ships an unlifted
     // bubble (`themePacks.test.ts` enforces the same coverage for the rest).
     const themesDir = resolve(__dirname, '../../styles/themes')
     for (const file of readdirSync(themesDir).filter((f) => f.endsWith('.css'))) {
       const css = readFileSync(resolve(themesDir, file), 'utf8')
-      expect(css, `${file} light lift`).toContain('--shadow-bubble:')
-      expect(css, `${file} dark lift`).toContain('--shadow-bubble-dark:')
+      expect(css, `${file} light lift`).toContain('--shadow-card:')
+      expect(css, `${file} dark lift`).toContain('--shadow-card-dark:')
     }
   })
 })

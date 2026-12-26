@@ -57,8 +57,8 @@
   --color-muted: hsl(22 12% 89%);
   --color-muted-foreground: hsl(18 12% 45%);
   --shadow-menu: 0 4px 6px -1px hsl(20 12% 30% / 0.12), 0 2px 4px -2px hsl(20 20% 30% / 0.12);
-  /* Chat bubble lift — see globals.css `.bubble-lift`. */
-  --shadow-bubble: 0 1px 2px hsl(20 12% 30% / 0.05), 0 2px 8px hsl(20 20% 30% / 0.07);
+  /* The card elevation step — see globals.css `.card-lift`. */
+  --shadow-card: 0 1px 2px hsl(20 12% 30% / 0.05), 0 2px 8px hsl(20 20% 30% / 0.07);
 }
 
 :root.theme-clay.dark {
@@ -110,5 +110,5 @@
   --color-muted: hsl(20 47.4% 15%);
   --color-muted-foreground: hsl(28 16.3% 65%);
   --shadow-menu-dark: 0 4px 6px -1px hsl(15 20% 2% / 0.55), 0 2px 4px -2px hsl(15 20% 2% / 0.55);
-  --shadow-bubble-dark: 0 1px 2px hsl(15 20% 2% / 0.55), inset 0 0 0 1px hsl(15 20% 90% / 0.06);
+  --shadow-card-dark: 0 1px 2px hsl(15 20% 2% / 0.55), inset 0 0 0 1px hsl(15 20% 90% / 0.06);
 }

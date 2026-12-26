@@ -108,8 +108,10 @@ function AppIcon({ card }: { card: GalleryCard }) {
   );
 }
 
-const TILE_CN =
-  "flex min-h-[108px] flex-col gap-2 rounded-[12px] bg-black/[0.04] p-3 transition-colors hover:bg-black/[0.06] dark:bg-white/[0.07] dark:hover:bg-white/[0.09]";
+const TILE_CN = cn(
+  cardSurface,
+  "flex min-h-[108px] flex-col gap-2 p-3 transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.09]",
+);
 
 function CompactAppTile({
   card,

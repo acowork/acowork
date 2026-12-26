@@ -10,7 +10,7 @@ import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { CAPSULE_PANE_CN } from "../../components/common/capsule";
 import { DefaultIcon, ProjectAvatar } from "../../components/common/ProjectAvatar";
 import { useTranslation } from "../../i18n/useTranslation";
-import { docTopBarAction, docTopBarRow } from "../../lib/ui-styles";
+import { cardSurface, docTopBarAction, docTopBarRow } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 
@@ -70,7 +70,10 @@ export function ProjectsHome() {
                   type="button"
                   onClick={() => selectProject(p.id)}
                   data-testid={`projects-home-card-${p.id}`}
-                  className="list-row group flex min-h-[104px] flex-col gap-2 rounded-[14px] bg-black/[0.04] p-3.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:bg-white/[0.07] dark:hover:bg-[var(--color-accent)]/15"
+                  className={cn(
+                  cardSurface,
+                  "list-row group flex min-h-[104px] flex-col gap-2 p-3.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
+                )}
                 >
                   <span className="flex items-center gap-2">
                     <ProjectAvatar project={p} size={28} />
