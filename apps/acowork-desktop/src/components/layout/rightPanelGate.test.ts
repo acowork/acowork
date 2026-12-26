@@ -102,6 +102,19 @@ describe("panelsDialogTabs", () => {
     it("hands back the same array per mode (hook dependency arrays)", () => {
         expect(panelsDialogTabs(false)).toBe(panelsDialogTabs(false));
         expect(panelsDialogTabs(true)).toBe(panelsDialogTabs(true));
+        // The memory gate adds a second axis; all four combinations stay stable.
+        expect(panelsDialogTabs(false, false)).toBe(panelsDialogTabs(false, false));
+        expect(panelsDialogTabs(true, false)).toBe(panelsDialogTabs(true, false));
+        expect(panelsDialogTabs(false, true)).toBe(panelsDialogTabs(false));
+    });
+
+    it("hides the memory page when the gate is closed", () => {
+        // The nav must not offer a page that falls back the moment it is
+        // selected — that is what made the Memory row look dead.
+        expect(panelsDialogTabs(false, false)).toEqual([...SETUP_SECTION_TABS, "status"]);
+        const debugTabs = panelsDialogTabs(true, false);
+        expect(debugTabs).not.toContain("memory");
+        expect(debugTabs[debugTabs.length - 1]).toBe("debug");
     });
 });
 

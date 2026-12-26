@@ -94,23 +94,47 @@ export const PINNED_PANEL_TABS: readonly PanelTab[] = ["workspace"];
  * a rare, deliberate mode — the page is a session inspector, not a setting — so
  * an entry that is useless 99% of the time does not earn a permanent slot.
  *
+ * `memory` is the other conditional entry, and it is hidden by the SAME rule the
+ * old rail tile used (`memoryTabAvailable`), passed in as `memoryAvailable`.
+ *
  * The consequence is deliberate: the entry appears only once the agent IS in
  * DevMode, so the page itself is not the way IN. DevMode is turned on where it
  * belongs — the runtime's `--dev-mode` flag / `POST /api/agents/{id}/debug/enable`
  * — and the page serves the session from then on (its switch still turns it off).
- *
- * Identity is stable per mode because the dialog feeds this list into hook
- * dependency arrays; a fresh array every render would re-run them all.
  */
+/** The pages every agent has, memory aside. `memory` is appended by
+ *  `panelsDialogTabs` only when the memory gate is open — see below. */
 const DIALOG_PANEL_TABS: readonly PanelTab[] = [
-    ...SETUP_SECTION_TABS,
-    "status",
-    "memory",
+  ...SETUP_SECTION_TABS,
+  "status",
 ];
-const DIALOG_PANEL_TABS_DEBUG: readonly PanelTab[] = [...DIALOG_PANEL_TABS, "debug"];
 
-export function panelsDialogTabs(debugMode: boolean): readonly PanelTab[] {
-  return debugMode ? DIALOG_PANEL_TABS_DEBUG : DIALOG_PANEL_TABS;
+/**
+ * Identity cache keyed by the two booleans. The dialog feeds the result into
+ * hook dependency arrays, so a fresh array per render would re-run them all —
+ * the same reason the lists used to be module constants.
+ */
+const dialogTabsCache = new Map<string, readonly PanelTab[]>();
+
+/**
+ * `memoryAvailable` is `memoryTabAvailable(...)` for the selected agent: the
+ * Memory page needs the memory service AND the agent's memory MCP switch. When
+ * it is closed the entry must not be drawn at all — the nav used to list it
+ * unconditionally, and `AppLayout`'s fall-back effect bounced the tab straight
+ * back to Status, so the row looked dead.
+ */
+export function panelsDialogTabs(
+  debugMode: boolean,
+  memoryAvailable = true,
+): readonly PanelTab[] {
+  const key = `${debugMode}:${memoryAvailable}`;
+  const cached = dialogTabsCache.get(key);
+  if (cached) return cached;
+  const tabs: PanelTab[] = [...DIALOG_PANEL_TABS];
+  if (memoryAvailable) tabs.push("memory");
+  if (debugMode) tabs.push("debug");
+  dialogTabsCache.set(key, tabs);
+  return tabs;
 }
 
 /**

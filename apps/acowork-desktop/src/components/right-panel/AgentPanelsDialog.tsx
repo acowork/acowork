@@ -48,8 +48,11 @@ import {
 import { cn } from "../../lib/utils";
 import { interactiveHover, listRowSelectedTint } from "../../lib/ui-styles";
 import { useAgentStore } from "../../stores/agentStore";
+import { useGatewayStore } from "../../stores/gatewayStore";
+import { useMcpStore } from "../../stores/mcpStore";
+import { MEMORY_MCP_SERVER } from "../../lib/toolInventory";
 import { useLayoutStore, type PanelTab } from "../../stores/layoutStore";
-import { panelsDialogTabs } from "../layout/rightPanelGate";
+import { memoryTabAvailable, panelsDialogTabs } from "../layout/rightPanelGate";
 import { OutlineSettingsIcon } from "../common/SettingsIcon";
 import { OutlineGaugeIcon } from "../common/GaugeIcon";
 import { OutlineDatabaseIcon } from "../common/DatabaseIcon";
@@ -89,7 +92,31 @@ export function AgentPanelsDialog() {
   const debugMode = useAgentStore((s) =>
     s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta.debug_state === "enabled" : false,
   );
-  const tabs = panelsDialogTabs(debugMode);
+  // Whether the Memory page may be offered. Same gate the rail tile used
+  // (`memoryTabAvailable`): the memory service is up and this agent's memory
+  // MCP switch is on. It was missing here, so the nav listed Memory for an
+  // agent with the switch off and clicking it bounced straight back to Status
+  // (AppLayout's fall-back effect) — a dead row.
+  const agentAlive = useAgentStore((s) =>
+    s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta.alive === true : false,
+  );
+  const memoryServiceReady = useGatewayStore((s) => s.memoryService?.ready ?? false);
+  // `undefined` = `active_names` not read yet → `null`, which the gate reads as
+  // "leave the entry alone" instead of blinking it out on every agent switch.
+  // The read itself is AppLayout's (it owns the same fact for the fall-back).
+  const activeMcpServers = useMcpStore((s) =>
+    selectedAgentId ? s.activeServers[selectedAgentId] : undefined,
+  );
+  const tabs = panelsDialogTabs(
+    debugMode,
+    memoryTabAvailable({
+      agentRunning: agentAlive,
+      memoryServiceReady,
+      memoryMcpActive: activeMcpServers
+        ? activeMcpServers.includes(MEMORY_MCP_SERVER)
+        : null,
+    }),
+  );
   const current = tabs.includes(activeTab) ? activeTab : tabs[0];
 
   // The remembered tab can be one this dialog does not carry (`workspace`,
