@@ -33,6 +33,7 @@ import { PriorityBadge } from "./PriorityBadge";
 import { TaskTypeIcon } from "./TaskTypeIcon";
 import { RejectDialog } from "./RejectDialog";
 import { cn } from "../../lib/utils";
+import { cardSurfaceQuiet } from "../../lib/ui-styles";
 import { needsHumanReview } from "../../lib/pm-types";
 import { taskOrigin } from "../../lib/pm-my-todo";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
@@ -165,11 +166,23 @@ export function TaskCard({
           }
         }}
         className={cn(
-          // clean-style soft card — one fill, no hairline shell / two-tone bands.
+          // A task is the payload of its column, so it wears the same raised
+          // face as the home cards and the active pill of the rail switcher
+          // above: white face + `card-lift`, one fill, no hairline shell.
           // `dialog-radius`: a card is a frame, so capsule mode steps its corner
           // with the column it sits in (14 → 18px, styles/globals.css).
-          "dialog-radius group w-full overflow-hidden rounded-[14px] bg-black/[0.04] text-left transition-colors dark:bg-white/[0.07]",
-          "hover:bg-black/[0.06] dark:hover:bg-white/[0.09]",
+          // Subtasks (depth > 0) stay a wash — a white card inside a white card
+          // is two floats stacked and the ladder stops saying anything.
+          depth > 0
+            ? "dialog-radius group w-full overflow-hidden rounded-[14px] bg-black/[0.04] text-left transition-colors dark:bg-white/[0.07] hover:bg-black/[0.06] dark:hover:bg-white/[0.09]"
+            : cn(
+                cardSurfaceQuiet,
+                // Hover steps the face UP the ladder (98 → 100) rather than
+                // darkening it: a raised card answers the pointer by rising,
+                // and the darker rungs are the wash vocabulary this card just
+                // left.
+                "dialog-radius group w-full text-left transition-colors hover:bg-panel-inset dark:hover:bg-white/[0.06]",
+              ),
           "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]",
           // Inset ring so overflow parents never clip the review outline.
           needsReview && "ring-1 ring-inset ring-warning-border/80",

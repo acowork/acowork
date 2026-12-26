@@ -74,7 +74,7 @@ function task(over: Partial<PmTaskResponse> = {}): PmTaskResponse {
 
 function renderCard(
   over: Partial<PmTaskResponse> = {},
-  props: { blastRadius?: number } = {},
+  props: { blastRadius?: number; depth?: number } = {},
 ) {
   return render(
     <DndContext>
@@ -84,20 +84,34 @@ function renderCard(
 }
 
 describe("TaskCard card grammar", () => {
-  it("uses a single soft clean-style surface", () => {
+  it("uses the shared raised card face at the top level", () => {
     renderCard();
     const card = screen.getByLabelText("Task 1");
 
     expect(card.className).toContain("overflow-hidden");
     expect(card.className).toContain("rounded-[14px]");
-    expect(card.className).toContain("bg-black/[0.04]");
-    expect(card.className).not.toContain("bg-panel-block");
+    // A repeated card on a 92% panel takes the quieter rung (98%) — the same
+    // face the rail switcher's active pill wears, so the two agree.
+    expect(card.className).toContain("bg-panel-block");
+    expect(card.className).toContain("card-lift");
+    expect(card.className).not.toContain("bg-black/[0.04]");
 
     // Title + meta (review adds a third soft strip).
     expect(card.children).toHaveLength(2);
     const body = card.children[1] as HTMLElement;
     expect(body.className).toContain("border-t");
+    // The meta strip stays a hairline inside the card — a second face inside a
+    // floating card is two floats stacked.
     expect(body.className).not.toContain("bg-panel-inset");
+    expect(body.className).not.toContain("card-lift");
+  });
+
+  it("keeps a subtask a wash inside its floating parent", () => {
+    renderCard({}, { depth: 1 });
+    const card = screen.getByLabelText("Task 1");
+
+    expect(card.className).toContain("bg-black/[0.04]");
+    expect(card.className).not.toContain("card-lift");
   });
 
   it("adds the review band as a third soft segment with pill CTAs", () => {

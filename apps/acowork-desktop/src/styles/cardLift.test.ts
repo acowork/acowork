@@ -81,10 +81,52 @@ describe('the card elevation step', () => {
     ]) {
       const src = read(...file)
       expect(src, `${file[file.length - 1]} uses the shared card`).toContain('cardSurface')
+    }
+    // A task is the payload of its column and the rail's switch pill already
+    // floats — but it is a REPEATED card inside a 92% panel, so it takes the
+    // quieter rung (98%, the pill's own face) rather than the 100% home face.
+    expect(read('views', 'pm', 'TaskCard.tsx'), 'task card floats').toContain(
+      'cardSurfaceQuiet',
+    )
+    // None of them may hand-roll the old wash as its TOP level.
+    for (const file of [
+      ['views', 'doc', 'LibraryLanding.tsx'],
+      ['views', 'pm', 'ProjectsHome.tsx'],
+      ['views', 'pm', 'WorkflowsHome.tsx'],
+      ['components', 'apps', 'AppsHome.tsx'],
+      ['views', 'pm', 'PmDashboard.tsx'],
+      ['views', 'doc', 'LibraryOverview.tsx'],
+    ]) {
+      const src = read(...file)
       expect(src, `${file[file.length - 1]} states a wash card`).not.toMatch(
         /rounded-\[14px\] bg-black\/\[0\.04\]/,
       )
     }
+    // TaskCard is the one file allowed to keep a wash: it is the SUBTASK
+    // level (`depth > 0`), which must not float inside a floating parent.
+    const taskCard = read('views', 'pm', 'TaskCard.tsx')
+    expect(taskCard, 'subtask level stays a wash').toContain('depth > 0')
+    expect(taskCard, 'subtask level keeps the soft fill').toContain('bg-black/[0.04]')
+  })
+
+  it('floats the workflow nodes off their plane', () => {
+    // The Bug: both workflow canvases painted their nodes as `bg-black/[0.06]`
+    // over a `chat-body` (99%) plane — a wash sitting ON a near-white page is
+    // DARKER than the page, so the node read as a hole, and the node library
+    // rows matched it. The fix is two-sided: the plane drops to `page-bg`
+    // (96%), and the node takes the raised face.
+    const canvas = read('views', 'pm', 'workflow', 'WorkflowCanvas.tsx')
+    const run = read('views', 'pm', 'workflow', 'WorkflowRunView.tsx')
+    expect(canvas, 'editor plane is the page, not the chat body').toContain(
+      'inset-0 flex bg-page-bg',
+    )
+    expect(canvas, 'editor node floats').toContain('bg-panel-inset dark:bg-panel-block card-lift')
+    // The palette is a repeated source list on a 92% rail — the quieter rung,
+    // exactly like the task rail's cards.
+    expect(canvas, 'palette rail recedes').toContain('bg-right-panel')
+    expect(canvas, 'palette rows float').toContain('bg-panel-block card-lift')
+    expect(run, 'run plane is the page').toContain('inset-0 flex flex-col bg-page-bg')
+    expect(run, 'run node floats').toContain('bg-panel-inset text-text dark:bg-panel-block card-lift')
   })
 
   it('leaves the nested sub-surfaces as washes', () => {

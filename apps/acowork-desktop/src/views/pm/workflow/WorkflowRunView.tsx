@@ -325,7 +325,7 @@ export function WorkflowRunView({ workflow }: { workflow: PmWorkflow }) {
   }, [selectedRid, workflow.id, refresh]);
 
   return (
-    <div ref={rootRef} className="absolute inset-0 flex flex-col bg-chat-body">
+    <div ref={rootRef} className="absolute inset-0 flex flex-col bg-page-bg">
       <div className="flex shrink-0 items-center gap-2 border-b border-border-divider px-3 py-2">
         <div className="relative">
           <button
@@ -744,9 +744,12 @@ function RunNodeCard({
   };
 
   return (
+    // Same rule as the editor canvas: the node is the payload of the run
+    // plane, so it floats on the shared card face instead of being a wash
+    // punched into the grid.
     <div
       data-wf-run-node
-      className="absolute rounded-[14px] bg-black/[0.06] text-text dark:bg-white/[0.09]"
+      className="absolute rounded-[14px] bg-panel-inset text-text dark:bg-panel-block card-lift"
       style={{ left: node.x, top: node.y, width: NODE_W, minHeight: NODE_H }}
     >
       <div className="space-y-1.5 p-3">

@@ -661,9 +661,9 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
             : "";
 
   return (
-    <div className="absolute inset-0 flex bg-chat-body">
+    <div className="absolute inset-0 flex bg-page-bg">
       {/* ── Shared template palette ──────────────────────────────── */}
-      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-black/[0.04] bg-chat-body dark:border-white/[0.06]">
+      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-black/[0.04] bg-right-panel dark:border-white/[0.06]">
         <div className="flex shrink-0 items-center gap-1 px-3 py-2.5">
           <span className="min-w-0 flex-1 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
             节点库
@@ -697,7 +697,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
               key={tpl.id}
               onPointerDown={(e) => onPalettePointerDown(e, tpl)}
               onDoubleClick={() => addInstanceFromTemplate(tpl)}
-              className="group mb-1.5 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-[12px] bg-black/[0.04] px-2 py-1.5 transition-colors active:cursor-grabbing hover:bg-black/[0.06] dark:bg-white/[0.07] dark:hover:bg-white/[0.09]"
+              className="group mb-1.5 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-[12px] bg-panel-block card-lift px-2 py-1.5 transition-colors active:cursor-grabbing hover:bg-panel-inset dark:hover:bg-white/[0.06]"
               title="拖入画布或双击添加；用右侧图标编辑 / 删除模板"
             >
               <span
@@ -851,10 +851,16 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                   className={cn(
                     // No overflow-hidden on the card: ports must sit half outside
                     // as full rings. Clip only the inner face.
-                    "absolute flex flex-col select-none rounded-[14px] bg-black/[0.06] dark:bg-white/[0.09]",
+                    // The node IS the canvas payload, so it floats: the plane
+                    // under it is `page-bg` (96%) and a translucent wash over it
+                    // read as a well, not a card. Same face as the home cards
+                    // (`cardSurface` rungs), one fill, no hairline shell.
+                    "absolute flex flex-col select-none rounded-[14px] bg-panel-inset dark:bg-panel-block card-lift",
                     selected
                       ? "ring-2 ring-[var(--color-accent)]/60"
-                      : "hover:bg-black/[0.08] dark:hover:bg-white/[0.12]",
+                      : // The face is already the top rung — hover cannot rise
+                        // further, so it previews the selection ring instead.
+                        "hover:ring-2 hover:ring-[var(--color-accent)]/30",
                   )}
                   style={{
                     left: node.x,
@@ -905,7 +911,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                     type="button"
                     data-wf-port="in"
                     data-wf-node-id={node.id}
-                    className="absolute left-0 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-border-strong bg-chat-body hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
+                    className="absolute left-0 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-border-strong bg-panel-inset dark:bg-panel-block hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
                     style={{ width: PORT_R * 2, height: PORT_R * 2 }}
                     title="输入桩"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -915,7 +921,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                     type="button"
                     data-wf-port="out"
                     data-wf-node-id={node.id}
-                    className="absolute right-0 top-1/2 z-10 -translate-y-1/2 translate-x-1/2 rounded-full border-2 border-border-strong bg-chat-body hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
+                    className="absolute right-0 top-1/2 z-10 -translate-y-1/2 translate-x-1/2 rounded-full border-2 border-border-strong bg-panel-inset dark:bg-panel-block hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
                     style={{ width: PORT_R * 2, height: PORT_R * 2 }}
                     title="拖出连线"
                     onPointerDown={(e) => onOutPortDown(e, node)}
@@ -951,7 +957,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
 
       {drag?.kind === "palette" && drag.active && (
         <div
-          className="pointer-events-none fixed z-50 w-[200px] overflow-hidden rounded-[14px] bg-black/[0.08] opacity-95 ring-2 ring-[var(--color-accent)]/50 dark:bg-white/[0.12]"
+          className="pointer-events-none fixed z-50 w-[200px] overflow-hidden rounded-[14px] bg-panel-inset opacity-95 ring-2 ring-[var(--color-accent)]/50 dark:bg-panel-block card-lift"
           style={{ left: drag.clientX + 12, top: drag.clientY + 12 }}
         >
           <div className="px-3 py-2">

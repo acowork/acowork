@@ -344,6 +344,23 @@ export const listRowSelectedInset =
 export const cardSurface =
   "overflow-hidden rounded-[14px] bg-panel-inset dark:bg-panel-block card-lift";
 
+/**
+ * The same lift, one rung lower in light.
+ *
+ * `cardSurface` is the brightest face the ladder owns (100%) and it is meant
+ * for the few cards that sit directly on a page plane (96%): a 4-point step.
+ * A list of many cards inside a panel (92%) gets an 8-point step instead, and
+ * repeated at that brightness the shadows stop reading as depth and start
+ * reading as noise — plus the rail's own raised control (the segmented switch
+ * pill, `panel-block`) ends up DIMMER than the content under it.
+ *
+ * So a repeated card takes `panel-block` (98%): a 6-point step, and the exact
+ * face the switch pill above it already wears. Dark is unchanged — `panel-block`
+ * is already the dark card face.
+ */
+export const cardSurfaceQuiet =
+  "overflow-hidden rounded-[14px] bg-panel-block dark:bg-panel-block card-lift";
+
 // ── Capsule segmented control ────────────────────────────────────────
 /**
  * The ONE capsule segmented control (`components/common/CapsuleSegmented`):
