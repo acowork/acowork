@@ -39,7 +39,7 @@ const read = (rel: string) => readFileSync(resolve(__dirname, "..", "..", rel), 
  */
 const MENUS = [
   // [file, selected rows it owns, label-foreground expressions that must not come back]
-  ["components/chat/ChatPanel.tsx", 3, [
+  ["components/chat/ChatPanel.tsx", 2, [
     'style={isActive ? { color: "var(--color-accent)" } : undefined}',
     'isActive && "text-[var(--color-accent)]"',
   ]],

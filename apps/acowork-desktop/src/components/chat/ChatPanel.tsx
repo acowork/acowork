@@ -3383,18 +3383,6 @@ export function groupModelsByProvider<
     .sort(([a], [b]) => cmp(a, b));
 }
 
-/** Dot colour per declared depth level, so the same level keeps the same dot
- *  wherever it is shown. Values are lowercase to match the backend
- *  `ReasoningEffort` serde serialization. */
-const LEVEL_COLORS: Record<string, string> = {
-  minimal: "#0ea5e9",
-  low: "#3b82f6",
-  medium: "#8b5cf6",
-  high: "#ef4444",
-  xhigh: "#f97316",
-  max: "#dc2626",
-};
-
 /**
  * Model selector popup. Models are grouped by provider (sticky header);
  * when a provider holds more than one API key, picking a model drills into
@@ -3438,9 +3426,9 @@ export function ModelMenu({
    *  of the agent's config, not shared-session locks), so it passes its
    *  own wording here. */
   readOnlyTip?: string;
-  /** Current reasoning depth. Non-null = the model reasons, so the menu opens
-   *  with a "reasoning depth" row whose fly-out lists the levels. Null/absent
-   *  = the menu is a plain model list. */
+  /** Current reasoning depth. Non-null = the model reasons, so the menu carries
+   *  a depth slider right under its title. Null/absent = the menu is a plain
+   *  model list. */
   effort?: string | null;
   /** The depth levels the current model declares (models.dev
    *  `reasoning_options`). Undefined = unknown -> the generic level set. */
@@ -3456,31 +3444,45 @@ export function ModelMenu({
   // valid for every model; the rest are the levels the model declares. `Off`
   // means "do not control reasoning" — the parameter is omitted from the
   // request (the backend never sends `none`, which some vendors reject).
-  const effortOptions: { value: string; label: string; color: string }[] =
+  const effortOptions: { value: string; label: string }[] =
     effort == null
       ? []
       : [
-          { value: "auto", label: t("chatPanel.reasoningAuto"), color: "#22c55e" },
-          { value: "off", label: t("chatPanel.reasoningOff"), color: "#9ca3af" },
+          { value: "auto", label: t("chatPanel.reasoningAuto") },
+          { value: "off", label: t("chatPanel.reasoningOff") },
           ...reasoningLevelsFor(effortLevels).map((level) => ({
             value: level,
             label: t(`chatPanel.reasoning${level[0].toUpperCase()}${level.slice(1)}`),
-            color: LEVEL_COLORS[level] ?? "#3b82f6",
           })),
         ];
   // An effort the current model does not declare (an older session, a model
   // swapped under it) falls back to the "auto" label rather than a hard-coded
   // English one that would then disagree with the menu.
   const currentEffort = effortOptions.find((o) => o.value === effort) ?? effortOptions[0];
+  /** Thumb position while a drag is in flight; the pick is committed on
+   *  release, so one gesture does not write a config per level it crosses. */
+  const [draftEffort, setDraftEffort] = useState<number | null>(null);
+  const effortIdx = draftEffort ?? Math.max(0, effortOptions.findIndex((o) => o.value === effort));
+  /** What the slider *shows*: the drag in progress, not the last committed pick. */
+  const shownEffort = effortOptions[effortIdx] ?? currentEffort;
+  /** Thumb centre, as a % of the track — each level owns the middle of its
+   *  segment, so the thumb never hangs over the track's rounded ends. */
+  const effortPct = ((effortIdx + 0.5) / Math.max(1, effortOptions.length)) * 100;
+  useEffect(() => setDraftEffort(null), [effort]);
+  /** Commit a slider release. `effort` may be a level the model no longer
+   *  declares, so compare against the option we resolved, not the raw prop. */
+  const commitEffort = (i: number) => {
+    const opt = effortOptions[i];
+    if (opt && opt.value !== currentEffort?.value) onEffortChange?.(opt.value);
+  };
   const [open, setOpen] = useState(false);
   /** Drawer (composer pill): the capsule shows its label only while the
    *  pointer is inside, or while the menu is open (see `drawerLabel`). */
   const [labelOpen, setLabelOpen] = useState(false);
   const [showAddDialog, setShowAddDialog] = useState(false);
-  /** Which fly-out is open: a multi-key model's accounts, or the reasoning
-   *  levels. One slot, because only one can be open at a time. */
+  /** The multi-key model whose account fly-out is open. */
   const [pending, setPending] = useState<
-    { kind: "accounts"; name: string; provider: string } | { kind: "effort" } | null
+    { kind: "accounts"; name: string; provider: string } | null
   >(null);
   const internalRef = useRef<HTMLDivElement>(null);
   const ref = useMergedRef(internalRef, externalRef);
@@ -3513,6 +3515,7 @@ export function ModelMenu({
     cancelClose();
     setOpen(false);
     setPending(null);
+    setDraftEffort(null);
   };
 
   // Hover-to-open plumbing for the account fly-out. A short delay gives
@@ -3550,11 +3553,6 @@ export function ModelMenu({
   // by provider first, then by model name within each provider. See
   // `groupModelsByProvider` for why stable ordering is required here.
   const groups = useMemo(() => groupModelsByProvider(models, ""), [models]);
-
-  // The reasoning level replaces the panel body instead of flying out — a
-  // second-level *view* of the same box, so nothing can be clipped or painted
-  // over by a neighbouring pane.
-  const effortView = pending?.kind === "effort";
 
   // ── Portal placement ──────────────────────────────────────────────
   // The panel is rendered through a `document.body` portal with fixed
@@ -3787,67 +3785,23 @@ export function ModelMenu({
             visibility: panelPos ? "visible" : "hidden",
           }}
         >
-          {/* Title — swaps to a back header on the reasoning level, so the
-              panel is one box at one depth at any moment. */}
-          {effortView ? (
-            <div className="flex items-center gap-1 px-3 pt-2.5 pb-1">
-              <button
-                type="button"
-                onClick={() => setPending(null)}
-                aria-label={t("chatPanel.modelMenuBack")}
-                className="mr-0.5 inline-flex h-4 w-4 items-center justify-center rounded-sm text-text-tertiary transition-colors hover:text-text"
-              >
-                <ChevronLeft size={14} />
-              </button>
-              <h2 className="text-sm font-normal text-text-secondary">
-                {t("chatPanel.reasoningMenuTitle")}
-              </h2>
-            </div>
-          ) : (
-            <div className="px-3 pt-2.5 pb-1">
-              <h2 className="text-sm font-normal text-text-secondary ">
-                {t("chatPanel.modelMenuTitle")}
-              </h2>
-            </div>
-          )}
+          <div className="px-3 pt-2.5 pb-1">
+            <h2 className="text-sm font-normal text-text-secondary ">
+              {t("chatPanel.modelMenuTitle")}
+            </h2>
+          </div>
+
           {/* Title / content divider — same token as the provider-section
               dividers below so the menu reads as one visual surface. */}
-          {!effortView && <div className="border-t border-border-divider" />}
+          <div className="border-t border-border-divider" />
 
-          {effortView ? (
-            <div className="py-1" data-testid="effort-levels">
-              {effortOptions.map((opt) => {
-                const isActive = opt.value === effort;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      onEffortChange?.(opt.value);
-                      closeMenu();
-                    }}
-                    className={cn(
-                      "flex w-full items-center gap-2 px-3 py-1.5 text-xs font-medium transition-colors",
-                      isActive ? menuItemSelected : menuItemHover,
-                    )}
-                  >
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: opt.color }}
-                    />
-                    <span className="font-medium">{opt.label}</span>
-                    {isActive && (
-                      <Check size={12} className="ml-auto text-[var(--color-accent)]" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-          <>
-          {/* Level 1: grouped model list (level 2 — accounts / levels — flies
-              out on the right; this panel never swaps to show it). */}
-          <OverlayScrollbar maxHeight={420} className="py-1">
+          {/* Level 1: grouped model list (level 2 — a multi-key model's accounts
+              fly out on the right; this panel never swaps to show it). */}
+          {/* No top padding on the viewport: a sticky `top-0` header sticks to
+              the scroller's padding edge, so a `pt-*` here left a 4px slit above
+              the provider name that scrolled rows peeked through. The breathing
+              room moved onto the header itself (`pt-2`). */}
+          <OverlayScrollbar maxHeight={420} className="pb-1">
             {groups.length === 0 ? (
               <div className="px-3 py-2 text-xs text-text-tertiary">{t("chatPanel.modelMenuNoMatch")}</div>
             ) : (
@@ -3857,7 +3811,7 @@ export function ModelMenu({
                       Suppressed for the first group so the menu top edge stays flush. */}
                   {groupIdx > 0 && <div className="border-t border-border-divider" />}
                   {/* Sticky so the provider stays visible while its models scroll */}
-                  <div className="sticky top-0 z-10 flex items-center gap-1.5 bg-modal-surface px-3 py-1 text-10 font-semibold uppercase tracking-wide text-text-tertiary">
+                  <div className="sticky top-0 z-10 flex items-center gap-1.5 bg-modal-surface px-3 pt-2 pb-1 text-10 font-semibold uppercase tracking-wide text-text-tertiary">
                     {/* Provider section header — no modelId on purpose: the
                         header names the *provider*, so it shows the provider's
                         own mark (or nothing). Only the trigger, which shows a
@@ -3993,31 +3947,68 @@ export function ModelMenu({
           {/* Divider */}
           <div className="border-t border-border-divider" />
 
-          {/* Reasoning depth — in the footer, above "Add Model": it configures
-              the model selected in the list above, so it reads as an action on
-              the current pick, not part of the list. Clicking it swaps this
-              panel to the level list (see `effortView`); absent for a model
-              that does not reason. */}
-          {effort != null && onEffortChange && (
-            <button
-              type="button"
-              onClick={() => setPending({ kind: "effort" })}
-              className={cn(
-                "flex w-full items-center justify-between px-3 py-1.5 text-xs font-medium transition-colors",
-                menuItemHover,
-              )}
-            >
-              <span className="flex min-w-0 items-center gap-1.5">
-                <Brain size={12} style={{ color: currentEffort?.color }} />
-                <span className="truncate">{t("chatPanel.reasoningMenuTitle")}</span>
-              </span>
-              <span className="ml-2 flex shrink-0 items-center gap-1">
-                <span className="text-10 text-text-tertiary">{currentEffort?.label}</span>
-                <ChevronRight size={12} className="text-text-tertiary" />
-              </span>
-            </button>
+          {/* Reasoning depth — a slider on ONE level, in the footer above "Add Model", where it
+              always lived: it configures the model picked in the list above, so
+              it reads as an action on the current pick. A slider replaces the
+              old second-level list (a whole panel swap for four to seven
+              options, with the current depth hidden behind one more click); the
+              native range input carries the keyboard and screen-reader shape,
+              the pill track, dots and thumb are its painting. */}
+          {effort != null && onEffortChange && effortOptions.length > 0 && (
+            <div className="px-3 pb-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-10 text-text-tertiary">
+                  {t("chatPanel.reasoningMenuTitle")}
+                </span>
+                <span className="text-10 font-medium text-text">{shownEffort?.label}</span>
+              </div>
+              <div className="relative mt-1.5 h-5 overflow-hidden rounded-full bg-surface">
+                {/* Fill carries the thumb: it runs past the thumb's centre by the
+                    thumb's radius + a hair, so the thumb sits INSIDE the capsule
+                    instead of straddling its edge. The dots mark the levels the
+                    model declares, so a drag snaps to one of them. */}
+                <div
+                  className="absolute inset-y-0 left-0 rounded-full bg-text"
+                  style={{ width: `calc(${effortPct}% + 9px)` }}
+                />
+                <div className="absolute inset-0 flex items-center">
+                  {effortOptions.map((opt, i) => (
+                    <span key={opt.value} className="flex flex-1 justify-center">
+                      <span
+                        className={cn(
+                          "h-1 w-1 rounded-full",
+                          i <= effortIdx ? "bg-modal-surface/70" : "bg-text/25",
+                        )}
+                      />
+                    </span>
+                  ))}
+                </div>
+                <span
+                  className="absolute top-1 bottom-1 rounded-full bg-modal-surface"
+                  style={{
+                    left: `${effortPct}%`,
+                    transform: "translateX(-50%)",
+                    aspectRatio: "1",
+                  }}
+                />
+                <input
+                  type="range"
+                  min={0}
+                  max={effortOptions.length - 1}
+                  step={1}
+                  value={effortIdx}
+                  aria-label={t("chatPanel.reasoningMenuTitle")}
+                  aria-valuetext={shownEffort?.label}
+                  onChange={(e) => setDraftEffort(Number(e.target.value))}
+                  // Committed on release, not per step: dragging across the
+                  // track must not write a config per level it passes.
+                  onPointerUp={(e) => commitEffort(Number((e.target as HTMLInputElement).value))}
+                  onKeyUp={(e) => commitEffort(Number((e.target as HTMLInputElement).value))}
+                  className="absolute inset-0 h-full w-full cursor-pointer appearance-none bg-transparent opacity-0"
+                />
+              </div>
+            </div>
           )}
-
           {/* Add Models button — same style as Install Agent */}
           <button
             type="button"
@@ -4030,8 +4021,6 @@ export function ModelMenu({
             <Plus className="h-3.5 w-3.5" />
             {t("chatPanel.addModel")}
           </button>
-          </>
-          )}
         </div>
 
         {/* Account fly-out — the keys of the multi-key model the user drilled
@@ -4039,8 +4028,7 @@ export function ModelMenu({
             so the two top edges align without manual offset. Rendered as a
             sibling (not a child) so the main panel's `overflow-hidden` doesn't
             clip it. No back button: the main panel stays visible and hovering
-            another multi-key row swaps this fly-out. (The reasoning level is
-            NOT a fly-out — see `effortView`; it swaps the panel body.) */}
+            another multi-key row swaps this fly-out. */}
         {pending?.kind === "accounts" && (
           <div
             ref={flyoutRef}
