@@ -23,7 +23,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { TINTED_PACKS } from "./themePacks";
+import { THEME_PACKS, TINTED_PACKS } from "./themePacks";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const THEMES_DIR = resolve(__dirname, "themes");
@@ -158,6 +158,44 @@ describe("theme pack chat bubble", () => {
       // 1.05 keeps a 4-point margin over the bug and still fails anything that
       // lands close enough to the plane to disappear.
       expect(contrast(painted, plane), `${pack.id} light bubble vs plane`).toBeGreaterThan(1.05);
+    }
+  });
+
+  it("keeps the light bubble on or above the card face, from its own token", () => {
+    // Same NUMBER as a card (the transcript and the rail must not read as two
+    // materials), but a SEPARATE token: `--color-chat-bubble` is tuned by the
+    // reading surface, `--color-card-face` by the objects, and the last pass
+    // proved that tying them together removes the one knob that keeps the chat
+    // legible when the cards move.
+    //
+    // `parseHsl` above only reads the packs' `var(--theme-chroma)` saturation
+    // slot; the default writes a literal `0%`. This rule is about the last
+    // number and the alpha, so match those directly and stay syntax-agnostic.
+    const faceOf = (scope: string, name: string) => {
+      const raw = token(scope, name);
+      const m = /hsl\([^;]*?([\d.]+)%\s*(?:\/\s*([\d.]+)\s*)?\)/.exec(raw);
+      expect(m, `${name} is not an hsl() colour: ${raw}`).not.toBeNull();
+      return { l: Number(m![1]), a: m![2] ? Number(m![2]) : 1 };
+    };
+    for (const pack of THEME_PACKS) {
+      const css = readFileSync(resolve(THEMES_DIR, `${pack.id}.css`), "utf8");
+      const scope = scopeBody(css, `:root.theme-${pack.id} {`);
+      const bubble = faceOf(scope, "--color-chat-bubble");
+      const card = faceOf(scope, "--color-card-face");
+      const plane = faceOf(scope, "--color-chat-body");
+      const page = faceOf(scope, "--color-page-bg");
+      expect(bubble.a, `${pack.id} light bubble is a card, not a wash`).toBe(1);
+      // The bubble may lead the card by a step (it is the surface you read for
+      // an hour, the card you scan for a second) — it may never TRAIL it, which
+      // is the defect that started this: a 97.1 blend under 98% cards.
+      expect(bubble.l, `${pack.id} bubble must not sit under the card face`).toBeGreaterThanOrEqual(
+        card.l,
+      );
+      expect(bubble.l, `${pack.id} bubble must stay on the ladder`).toBeLessThanOrEqual(
+        faceOf(scope, '--color-panel-inset').l,
+      );
+      expect(plane.l, `${pack.id} chat plane is the page plane`).toBe(page.l);
+      expect(bubble.l - plane.l, `${pack.id} bubble step over its plane`).toBeGreaterThanOrEqual(3);
     }
   });
 

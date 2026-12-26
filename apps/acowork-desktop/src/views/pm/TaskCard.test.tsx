@@ -92,7 +92,7 @@ describe("TaskCard card grammar", () => {
     expect(card.className).toContain("rounded-[14px]");
     // A repeated card on a 92% panel takes the quieter rung (98%) — the same
     // face the rail switcher's active pill wears, so the two agree.
-    expect(card.className).toContain("bg-panel-block");
+    expect(card.className).toContain("bg-card-face");
     expect(card.className).toContain("card-lift");
     expect(card.className).not.toContain("bg-black/[0.04]");
 

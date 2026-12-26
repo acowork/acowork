@@ -749,7 +749,7 @@ function RunNodeCard({
     // punched into the grid.
     <div
       data-wf-run-node
-      className="absolute rounded-[14px] bg-panel-inset text-text dark:bg-panel-block card-lift"
+      className="absolute rounded-[14px] bg-card-face text-text card-lift"
       style={{ left: node.x, top: node.y, width: NODE_W, minHeight: NODE_H }}
     >
       <div className="space-y-1.5 p-3">

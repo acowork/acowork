@@ -44,13 +44,23 @@ describe('the card elevation step', () => {
   })
 
   it('gives the content card a face, not the plane colour', () => {
-    // `--color-panel-inset` is the brightest step of every pack's ladder, which
-    // is what a lifted face has to be; `--color-bg` looked right in the default
-    // pack and was 1 point under the plane in the tinted ones.
+    // The face is its OWN token (`--color-card-face`), so "how bright is a
+    // card" is one number per pack. It deliberately is not `panel-inset` (the
+    // brightest step, which the chat bubble keeps) and not `panel-block` (which
+    // also paints header bands and embedded blocks, so tuning it moves chrome).
     expect(cardSurface).toContain('card-lift')
-    expect(cardSurface).toContain('bg-panel-inset')
-    expect(cardSurface).toContain('dark:bg-panel-block')
-    expect(cardSurface).not.toContain('bg-black/[0.04]')
+    expect(cardSurface).toContain('bg-card-face')
+    expect(cardSurface).not.toMatch(/bg-panel-inset|bg-black\/\[0\.04\]/)
+  })
+
+  it('declares the card face in both scopes of every pack', () => {
+    for (const file of readdirSync(THEMES_DIR).filter((f) => f.endsWith('.css'))) {
+      const css = readFileSync(resolve(THEMES_DIR, file), 'utf8')
+      const light = css.slice(css.indexOf(`:root.theme-${file.slice(0, -4)} {`))
+      const dark = css.slice(css.indexOf(`:root.theme-${file.slice(0, -4)}.dark {`))
+      expect(light, `${file}: light --color-card-face`).toMatch(/--color-card-face:\s*hsl/)
+      expect(dark, `${file}: dark --color-card-face`).toMatch(/--color-card-face:\s*hsl/)
+    }
   })
 
   it('keeps every pack plane one step under that face', () => {
@@ -58,12 +68,17 @@ describe('the card elevation step', () => {
     // on a white home plane, 0 points of fill contrast, and a 4% shadow with
     // nothing to fall onto. The relation is the design decision, so it is pinned
     // per pack rather than trusted to one file.
+    // The floor is 2, not 3: at 3 the card face had to stay at 98% while the
+    // plane sat at 95%, and the transcript cards beside it read as a different
+    // material. Two points of fill plus the `card-lift` drop is what actually
+    // reads on a matte screen; 0–1 is the "invisible card" bug this test exists
+    // for, so that stays banned.
     for (const file of readdirSync(THEMES_DIR).filter((f) => f.endsWith('.css'))) {
       const css = readFileSync(resolve(THEMES_DIR, file), 'utf8')
-      const face = lightness(firstValue(css, '--color-panel-inset'))
+      const face = lightness(firstValue(css, '--color-card-face'))
       const plane = lightness(firstValue(css, '--color-page-bg'))
       expect(plane, `${file}: page plane (${plane}%) must sit under the card face (${face}%)`)
-        .toBeLessThanOrEqual(face - 3)
+        .toBeLessThanOrEqual(face - 2)
     }
   })
 
@@ -82,11 +97,11 @@ describe('the card elevation step', () => {
       const src = read(...file)
       expect(src, `${file[file.length - 1]} uses the shared card`).toContain('cardSurface')
     }
-    // A task is the payload of its column and the rail's switch pill already
-    // floats — but it is a REPEATED card inside a 92% panel, so it takes the
-    // quieter rung (98%, the pill's own face) rather than the 100% home face.
+    // A task is the payload of its column, so it wears the same face as every
+    // other raised object — the earlier "quieter rung" for repeated cards is
+    // what made a task card and a chat bubble look like two materials.
     expect(read('views', 'pm', 'TaskCard.tsx'), 'task card floats').toContain(
-      'cardSurfaceQuiet',
+      'cardSurface',
     )
     // None of them may hand-roll the old wash as its TOP level.
     for (const file of [
@@ -120,22 +135,22 @@ describe('the card elevation step', () => {
     expect(canvas, 'editor plane is the page, not the chat body').toContain(
       'inset-0 flex bg-page-bg',
     )
-    expect(canvas, 'editor node floats').toContain('bg-panel-inset dark:bg-panel-block card-lift')
+    expect(canvas, 'editor node floats').toContain('bg-card-face card-lift')
     // The palette is a PANE of the editor, not a second nav rail: it sits on
     // the page plane (96%) and its rows float on the node face (100%) — at
     // `right-panel` (92%) it welded into the app nav and read as one field.
     expect(canvas, 'palette rail is a pane, not the nav').toContain('bg-page-bg')
     expect(canvas, 'palette rows float').toContain(
-      'bg-panel-inset dark:bg-panel-block card-lift',
+      'bg-card-face card-lift',
     )
     // A palette row and a canvas node are the SAME object before and after the
     // drop, so they must agree on face AND corner — the row used to be 12px
     // while the node (and the drag ghost) were 14px, so the card visibly
     // changed shape mid-drag.
-    const raised = canvas.match(/rounded-\[14px\] bg-panel-inset dark:bg-panel-block card-lift/g) ?? []
+    const raised = canvas.match(/rounded-\[14px\] bg-card-face card-lift/g) ?? []
     expect(raised.length, 'node face + corner shared by palette row and node').toBeGreaterThanOrEqual(2)
     expect(run, 'run plane is the page').toContain('inset-0 flex flex-col bg-page-bg')
-    expect(run, 'run node floats').toContain('bg-panel-inset text-text dark:bg-panel-block card-lift')
+    expect(run, 'run node floats').toContain("bg-card-face text-text card-lift")
   })
 
   it('never nests a float inside a float', () => {
@@ -150,16 +165,49 @@ describe('the card elevation step', () => {
     )
   })
 
-  it('leaves the nested sub-surfaces as washes', () => {
-    // The line is payload vs chrome: a block that GROUPS controls stays a
-    // well, because lifting it would stack two floats and the ladder would
-    // say nothing. Rows inside a lifted card are hairlines, never cards.
-    for (const file of [
-      ['components', 'settings', 'SettingsSection.tsx'],
-    ]) {
-      const src = read(...file)
-      expect(src, `${file[file.length - 1]} stays a well`).toContain('bg-black/[0.04]')
-      expect(src, `${file[file.length - 1]} floats nowhere`).not.toContain('card-lift')
+  it('lifts the settings card and keeps its rows flat', () => {
+    // Settings / Bot Setup carry the same ladder as the main window: the
+    // section body is the shared card (face + shadow), and what stays inside
+    // it is chrome — rows separated by hairlines, never a second float.
+    // Two stacked lifts would say nothing, which is why the nested blocks
+    // (`SettingsRow` / `SettingsBlock`) paint no surface at all.
+    const section = read('components', 'settings', 'SettingsSection.tsx')
+    expect(section, 'the section body is the shared card').toContain(
+      'bg-card-face card-lift',
+    )
+    expect(section, 'the section body is not a wash any more').not.toContain(
+      'rounded-[14px] bg-black/[0.04]',
+    )
+    // Rows/blocks: hairline separators only, no fill of their own.
+    const rows = section.match(/border-t border-black\/\[0\.04\]/g) ?? []
+    expect(rows.length, 'two chrome rows keep their hairline').toBe(2)
+    expect(section, 'no nested fill inside the card').not.toMatch(
+      /className=\{cn\(\s*"border-t[^"]*bg-/,
+    )
+  })
+
+  it('puts the settings dialogs on the same ladder as the window', () => {
+    // The Bug: both dialogs painted their content column `bg-modal-surface`
+    // (100, the brightest rung in the pack) and their section card a 4% wash —
+    // so the card was DARKER than the plane it floated on and the ladder was
+    // inverted inside the very surfaces that carry the app's card grammar.
+    // Now the dialogs read rail → plane → face, like the main window.
+    const dialogs = [
+      ['SettingsPage', read('components', 'settings', 'SettingsPage.tsx')],
+      ['AgentPanelsDialog', read('components', 'right-panel', 'AgentPanelsDialog.tsx')],
+    ] as const
+    for (const [name, src] of dialogs) {
+      expect(src, `${name}: content column sits on the plane`).toContain(
+        'flex-1 flex-col overflow-hidden bg-page-bg',
+      )
+      expect(src, `${name}: the nav stays the rail`).toContain('bg-nav-surface')
+      expect(src, `${name}: no white wall behind the cards`).not.toContain('bg-modal-surface')
     }
+    // The setup dialog re-hosts panels that paint themselves `bg-right-panel`
+    // (the rail tone). Inside a dialog that body is content, so the token must
+    // land on the plane — otherwise the cards sit on 92 and float 5 points.
+    expect(STYLES).toMatch(
+      /\.dialog-panel-surface\s*\{\s*--color-right-panel:\s*var\(--color-page-bg\);\s*\}/,
+    )
   })
 })

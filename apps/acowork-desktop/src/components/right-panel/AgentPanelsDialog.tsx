@@ -115,7 +115,7 @@ export function AgentPanelsDialog() {
         )}
       >
         <nav
-          className="flex w-[200px] shrink-0 flex-col gap-0.5 bg-black/[0.035] px-2.5 py-4 dark:bg-white/[0.06]"
+          className="flex w-[200px] shrink-0 flex-col gap-0.5 bg-nav-surface px-2.5 py-4"
           aria-label={t("rightPanel.panelsDialog")}
         >
           {tabs.map((id) => {
@@ -164,7 +164,13 @@ export function AgentPanelsDialog() {
           </button>
         </nav>
 
-        <div className="dialog-panel-surface relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-modal-surface">
+        {/* The dialog's content column is a PLANE, not the sheet's brightest
+            surface: its cards wear `bg-card-face` + `card-lift` (97 in the
+            default light pack), and a 97 card on a 100 `modal-surface` is a
+            well, not a lift. 95 = the same plane the chat body and the
+            workflow canvas sit on, so the settings ladder (rail / plane /
+            face) matches the main window instead of inverting it. */}
+        <div className="dialog-panel-surface relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-page-bg">
           <div className="flex shrink-0 items-center justify-between gap-2 px-7 pb-4 pt-[22px] pr-14">
             <h2 className="min-w-0 truncate text-xl font-bold tracking-tight text-text-primary">
               {t(`rightPanel.${current}`)}

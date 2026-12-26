@@ -10,8 +10,10 @@
 
 :root.theme-rosewater {
   --color-bg: hsl(340 var(--theme-chroma) 96%);
-  --color-page-bg: hsl(340 var(--theme-chroma) 94%);
+  --color-page-bg: hsl(340 var(--theme-chroma) 93%);
   --color-panel-block: hsl(340 var(--theme-chroma) 96%);
+  /* The card colour — see globals.css `--color-card-face`. */
+  --color-card-face: hsl(340 var(--theme-chroma) 96%);
   --color-panel-inset: hsl(340 var(--theme-chroma) 98%);
   --color-panel-inset-2: hsl(340 var(--theme-chroma) 96%);
   --color-modal-surface: hsl(340 var(--theme-chroma) 98%);
@@ -20,12 +22,12 @@
   --color-nav-item-hover: hsl(340 var(--theme-chroma) 83%);
   --color-nav-divider: hsl(340 calc(var(--theme-chroma) * 0.85) 79%);
   --color-right-panel: hsl(340 var(--theme-chroma) 90%);
-  --color-chat-body: hsl(340 var(--theme-chroma) 95%);
+  --color-chat-body: hsl(340 var(--theme-chroma) 93%);
   /* The assistant bubble is a WHITE card on the pack's tinted chat plane.
      Without this the bubble keeps the default palette's translucent
      near-white, which composites into the tinted plane and vanishes
      (plane/bubble contrast 1.01 — the bubble is invisible). */
-  --color-chat-bubble: hsl(340 var(--theme-chroma) 98%);
+  --color-chat-bubble: hsl(340 var(--theme-chroma) 96%);
   --color-chat-title: hsl(340 var(--theme-chroma) 87%);
   --color-chat-input-bg: hsl(339 var(--theme-chroma) 94%);
   --color-chat-input-top: hsl(339 var(--theme-chroma) 100%);
@@ -65,6 +67,8 @@
   --color-bg: hsl(335 var(--theme-chroma) 3.9%);
   --color-page-bg: hsl(335 var(--theme-chroma) 8%);
   --color-panel-block: hsl(335 var(--theme-chroma) 16.7%);
+  /* The card colour — see globals.css `--color-card-face`. */
+  --color-card-face: hsl(335 var(--theme-chroma) 16.7%);
   --color-panel-inset: hsl(335 var(--theme-chroma) 8%);
   --color-panel-inset-2: hsl(335 var(--theme-chroma) 4%);
   --color-modal-surface: hsl(335 var(--theme-chroma) 10%);

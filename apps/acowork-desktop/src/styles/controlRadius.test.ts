@@ -157,7 +157,7 @@ describe("control radius pill mode", () => {
     expect(node).toContain("rounded-[14px]");
     // The node is the canvas payload — it floats on the shared card face, it
     // is no longer a wash punched into the grid.
-    expect(node).toContain("bg-panel-inset dark:bg-panel-block card-lift");
+    expect(node).toContain("bg-card-face card-lift");
     expect(node).not.toContain("rounded-[5px]");
     // A menu's footer action ("Add Model" / "Add Workspace" / compress
     // summary) KEEPS the capsule: it is a full-width button, and the pill is

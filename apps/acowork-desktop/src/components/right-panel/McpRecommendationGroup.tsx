@@ -57,7 +57,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { EmptyState } from "../common/list";
-import { SettingsBlock, SettingsRow } from "../settings/SettingsSection";
+import { SettingsBlock, SETTINGS_SECTION_BODY_CLASS, SettingsRow } from "../settings/SettingsSection";
 import {
   DIALOG_GHOST_BTN_CLASS,
   DIALOG_PRIMARY_BTN_CLASS,
@@ -220,7 +220,11 @@ function RecommendationCard({ agentId, recommendations, onReload }: Props) {
         ) : null}
       </h3>
 
-      <div className="overflow-hidden rounded-[14px] bg-black/[0.04] py-1 dark:bg-white/[0.07]">
+      {/* The same section card the settings pages use — this group is a
+          top-level section of the Tools page, not a well inside one, so it
+          takes `SETTINGS_SECTION_BODY_CLASS` instead of hand-rolling the
+          (now stale) 4% wash. */}
+      <div className={SETTINGS_SECTION_BODY_CLASS}>
           {visible.length === 0 ? (
             <SettingsBlock>
               <EmptyState message={t("agentSetup.mcpRecommendedAllHandled")} />

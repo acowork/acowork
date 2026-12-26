@@ -134,21 +134,22 @@ describe("AgentPanelsDialog", () => {
   });
 
   // The panel bodies are RightPanel's own and paint themselves
-  // `bg-right-panel` — one step BELOW page-bg, which is the wrong reading
-  // inside a dialog (Settings' pane is `modal-surface`, one step above). The
-  // body re-points the token so the same card grammar lands on the same
-  // colour in both dialogs; without it every panel card is a shade bright.
+  // `bg-right-panel` — the rail tone, one step BELOW the plane a dialog's
+  // content column sits on. Inside a dialog that body is content, so the
+  // token is re-pointed at `page-bg`: the same plane Settings uses, so the
+  // shared card (`bg-card-face` + `card-lift`) lifts the same two points in
+  // both dialogs instead of sinking into the sheet.
   it("re-points the right-panel surface on the dialog body", () => {
     render(<AgentPanelsDialog />);
     const pane = body().parentElement!;
     expect(pane.className).toContain("dialog-panel-surface");
-    expect(pane.className).toContain("bg-modal-surface");
+    expect(pane.className).toContain("bg-page-bg");
 
     const css = readFileSync(resolve(__dirname, "../../styles/globals.css"), "utf8");
     // Read the rule itself: the class on the div is only paint if the token
     // re-point ships with it.
     expect(css).toMatch(
-      /\.dialog-panel-surface\s*\{\s*--color-right-panel:\s*var\(--color-modal-surface\);\s*\}/,
+      /\.dialog-panel-surface\s*\{\s*--color-right-panel:\s*var\(--color-page-bg\);\s*\}/,
     );
   });
 });

@@ -222,6 +222,18 @@
   /* = #FFFFFF — right-panel embedded card/list/block base (light).
      Formerly scattered across modal-surface / bg-zinc-* fills inside
      the right-side tabs; this one token now drives them all. */
+  /* THE card colour. Every raised object — home card, task card, workflow
+     node, node-library row, library contents block — reads its fill from
+     here and nowhere else, so "how bright is a card" is one number per
+     theme pack instead of a scavenger hunt through `panel-inset` /
+     `panel-block` / `bg-black/[0.04]` literals. It is deliberately NOT an
+     alias of `panel-block`: that token also paints header bands and
+     embedded blocks, so tuning the card would move chrome with it.
+     Light is one rung under the brightest surface (`panel-inset`, which is
+     now reserved for the document canvas); the chat bubble matches this value but
+     keeps its own token, so the reading surface can still be tuned apart. Dark reuses the 16.7% step
+     that already read on an 8% plane. */
+  --color-card-face: var(--color-card-face);
   --color-panel-inset: var(--color-panel-inset);
   /* = #e4e4e7, zinc-200 — the EXPANDED list sub-surface (light), one
      step below `panel-block`: the body revealed by an ExpandableRow
@@ -2124,16 +2136,16 @@ input[type="radio"]:checked {
 
 /* A dialog that re-hosts the right-side panels (AgentPanelsDialog) paints
  * its body with `bg-right-panel`, because that is what the panel tabs paint
- * themselves — but `right-panel` is the tone one step BELOW page-bg, while a
- * dialog's own surface is `modal-surface`, one step above it. The same card
- * grammar therefore landed on a different colour than Settings (dark:
- * right-panel 11.7% + 7% white = #2e2e2e, modal-surface 10% + 7% = #28282b),
- * and the nav, which is an overlay on `modal-surface`, read as one flat
- * plane. Re-pointing the token on the dialog's body repaints the whole
- * subtree — each tab's full-bleed root included — instead of threading a
- * surface prop through every panel that can be shown here. */
+ * themselves — but `right-panel` is the rail tone (92), one step BELOW the
+ * plane a dialog's content column sits on. Inside a dialog the panel body is
+ * content, not a rail, so the token is re-pointed at `page-bg`: the same
+ * plane Settings uses, so the same card grammar (`bg-card-face` + `card-lift`)
+ * lifts the same two points in both dialogs. Re-pointing the token on the
+ * dialog's body repaints the whole subtree — each tab's full-bleed root
+ * included — instead of threading a surface prop through every panel that can
+ * be shown here. */
 .dialog-panel-surface {
-  --color-right-panel: var(--color-modal-surface);
+  --color-right-panel: var(--color-page-bg);
 }
 
 /* Dialog frames use the clean-style sheet radius in pill mode. The

@@ -43,12 +43,20 @@ export function HelpHint({ content, label }: { content: string; label?: string }
 }
 
 /**
- * The soft rounded body a section's content sits in. Exported so a surface
+ * The rounded body a section's content sits in. Exported so a surface
  * that renders the same card OUTSIDE a `SettingsSection` (the phone-pairing
  * dialog) looks identical to the settings page.
+ *
+ * It is the shared card, not a wash: `bg-black/[0.04]` over the dialog's
+ * `modal-surface` composited to ~96% — the same fill as the plane it sat on in
+ * the main window, and DARKER than it once the plane moved to `page-bg` (95) —
+ * so every settings card read as a painted band with no edge. Settings and Bot
+ * Setup now carry the main window's ladder (rail 92 / plane 95 / face 97 +
+ * `--shadow-card`), so the card takes `cardSurface` and the container steps
+ * down to the plane.
  */
 export const SETTINGS_SECTION_BODY_CLASS =
-  "overflow-hidden rounded-[14px] bg-black/[0.04] py-1 dark:bg-white/[0.07]";
+  "overflow-hidden rounded-[14px] bg-card-face card-lift py-1";
 
 export function SettingsSection({
   title,

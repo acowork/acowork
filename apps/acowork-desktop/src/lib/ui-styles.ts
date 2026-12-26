@@ -340,26 +340,22 @@ export const listRowSelectedInset =
  * A card that needs to stand out gets it from its content and spacing, not from
  * a second border vocabulary. Nested sub-surfaces (a settings section body, a
  * list well inside a card) stay washes — see globals.css `.card-lift`.
+ *
+ * The fill is the dedicated `--color-card-face` token, not `panel-inset` or
+ * `panel-block`: one number per theme pack answers "how bright is a card", and
+ * every raised object (home card, task card, workflow node, node-library row,
+ * library contents block) reads it through this constant. Two rungs used to be
+ * in play — 100% for page-level cards and 98% for cards repeated inside a panel,
+ * on the theory that an 8-point step reads as noise — but a task card and a chat
+ * bubble share one screen, and the user read the two fills as two materials.
+ * The step is the PLANE's job (nav 92 / page 95), never the face's — and the
+ * chat bubble matches this value but keeps its own `--color-chat-bubble`,
+ * so the transcript can be tuned apart from the objects — see the pins in
+ * styles/chatBubbleContrast.ts.
  */
 export const cardSurface =
-  "overflow-hidden rounded-[14px] bg-panel-inset dark:bg-panel-block card-lift";
+  "overflow-hidden rounded-[14px] bg-card-face card-lift";
 
-/**
- * The same lift, one rung lower in light.
- *
- * `cardSurface` is the brightest face the ladder owns (100%) and it is meant
- * for the few cards that sit directly on a page plane (96%): a 4-point step.
- * A list of many cards inside a panel (92%) gets an 8-point step instead, and
- * repeated at that brightness the shadows stop reading as depth and start
- * reading as noise — plus the rail's own raised control (the segmented switch
- * pill, `panel-block`) ends up DIMMER than the content under it.
- *
- * So a repeated card takes `panel-block` (98%): a 6-point step, and the exact
- * face the switch pill above it already wears. Dark is unchanged — `panel-block`
- * is already the dark card face.
- */
-export const cardSurfaceQuiet =
-  "overflow-hidden rounded-[14px] bg-panel-block dark:bg-panel-block card-lift";
 
 // ── Capsule segmented control ────────────────────────────────────────
 /**
@@ -392,14 +388,17 @@ export const SEGMENTED_SIZE_CN: Record<SegmentedSize, string> = {
 };
 
 /**
- * The pill = the current option. Light: near-white on the tinted track. Dark:
+ * The pill = the current option. Light: the card face (`--color-card-face`) on
+ * the tinted track — the pill and the cards under it are the same raised
+ * material, which is the whole reason the rail's task cards were moved onto that
+ * token. Dark:
  * `panel-block` (16.7% L) sat at the same lightness the `white/8` track lands on
  * (15–23% over any dark panel), so the selection had no contrast — the dark pill
  * goes one step DOWN to `panel-inset` (8%, near-black in every pack) instead of
  * up, mirroring the light scope's white-on-grey.
  */
 export const SEGMENTED_OPTION_ACTIVE_CN =
-  "bg-panel-block dark:bg-panel-inset text-text-primary shadow-sm";
+  "bg-card-face dark:bg-panel-inset text-text-primary shadow-sm";
 
 /** An option that is not current: plain text on the track. */
 export const SEGMENTED_OPTION_IDLE_CN =

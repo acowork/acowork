@@ -20,8 +20,10 @@
    stays hidden until it has rendered. */
 :root.theme-default {
   --color-bg: white;
-  --color-page-bg: hsl(240 5% 96%);
+  --color-page-bg: hsl(240 5% 95%);
   --color-panel-block: hsl(0 0% 98%);
+  /* The card colour — see globals.css `--color-card-face`. */
+  --color-card-face: hsl(0 0% 97%);
   --color-panel-inset: hsl(0 0% 100%);
   --color-panel-inset-2: hsl(0 0% 98%);
   --color-modal-surface: hsl(0 0% 100%);
@@ -30,8 +32,17 @@
   --color-nav-item-hover: hsl(240 6% 90%);
   --color-nav-divider: hsl(0 0% 78%);
   --color-right-panel: hsl(0 0% 92%);
-  --color-chat-body: hsl(0 0% 99%);
-  --color-chat-bubble: hsl(240 4.8% 95.9% / 0.6);
+  --color-chat-body: hsl(0 0% 95%);
+  /* The bubble is a floating object, so it wears a card face too — one point
+     above `--color-card-face` (98 vs 97), the value the hand-tuning settled on
+     for the transcript. It used to be a translucent 95.9%/0.6, which composited
+     to ~97.1 over the then-99% chat plane: 3 points DIMMER than the cards beside
+     it, so the two surfaces read as two materials in one window. The tinted
+     packs already set their bubble to their own `panel-inset`; the default was
+     the odd one out. It keeps its OWN token rather than aliasing the card, so
+     the reading surface can still be tuned apart from the objects on it — see
+     styles/chatBubbleContrast.test.ts. */
+  --color-chat-bubble: hsl(0 0% 98%);
   --color-chat-title: hsl(240 4.8% 86.1% / 0.3);
   --color-chat-input-bg: hsl(0 0% 97%);
   /* The composer's TOP layer — the raised card that holds the text field.
@@ -87,6 +98,8 @@
   --color-bg: hsl(240 10% 3.9%);
   --color-page-bg: hsl(240 3.8% 8%);
   --color-panel-block: hsl(240 3.8% 16.7%);
+  /* The card colour — see globals.css `--color-card-face`. */
+  --color-card-face: hsl(240 3.8% 16.7%);
   --color-panel-inset: hsl(240 3.8% 8%);
   --color-panel-inset-2: hsl(240 3.8% 4%);
   --color-modal-surface: hsl(240 5% 10%);

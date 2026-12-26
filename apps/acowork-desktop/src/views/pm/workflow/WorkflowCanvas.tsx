@@ -704,7 +704,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                 // SAME plane (page-bg 96) — the rail is a pane of the editor,
                 // not a second copy of the app nav (92), which is why it must
                 // not use `right-panel`.
-                "group mb-1.5 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-[14px] bg-panel-inset dark:bg-panel-block card-lift px-2 py-1.5 transition-colors active:cursor-grabbing",
+                "group mb-1.5 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-[14px] bg-card-face card-lift px-2 py-1.5 transition-colors active:cursor-grabbing",
                 interactiveHover,
               )}
               title="拖入画布或双击添加；用右侧图标编辑 / 删除模板"
@@ -864,7 +864,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                     // under it is `page-bg` (96%) and a translucent wash over it
                     // read as a well, not a card. Same face as the home cards
                     // (`cardSurface` rungs), one fill, no hairline shell.
-                    "absolute flex flex-col select-none rounded-[14px] bg-panel-inset dark:bg-panel-block card-lift",
+                    "absolute flex flex-col select-none rounded-[14px] bg-card-face card-lift",
                     selected
                       ? "ring-2 ring-[var(--color-accent)]/60"
                       : // The face is already the top rung — hover cannot rise
@@ -920,7 +920,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                     type="button"
                     data-wf-port="in"
                     data-wf-node-id={node.id}
-                    className="absolute left-0 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-border-strong bg-panel-inset dark:bg-panel-block hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
+                    className="absolute left-0 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-border-strong bg-card-face hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
                     style={{ width: PORT_R * 2, height: PORT_R * 2 }}
                     title="输入桩"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -930,7 +930,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                     type="button"
                     data-wf-port="out"
                     data-wf-node-id={node.id}
-                    className="absolute right-0 top-1/2 z-10 -translate-y-1/2 translate-x-1/2 rounded-full border-2 border-border-strong bg-panel-inset dark:bg-panel-block hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
+                    className="absolute right-0 top-1/2 z-10 -translate-y-1/2 translate-x-1/2 rounded-full border-2 border-border-strong bg-card-face hover:border-[var(--color-accent)] hover:bg-[var(--color-accent)]"
                     style={{ width: PORT_R * 2, height: PORT_R * 2 }}
                     title="拖出连线"
                     onPointerDown={(e) => onOutPortDown(e, node)}
@@ -966,7 +966,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
 
       {drag?.kind === "palette" && drag.active && (
         <div
-          className="pointer-events-none fixed z-50 w-[200px] overflow-hidden rounded-[14px] bg-panel-inset opacity-95 ring-2 ring-[var(--color-accent)]/50 dark:bg-panel-block card-lift"
+          className="pointer-events-none fixed z-50 w-[200px] overflow-hidden rounded-[14px] bg-card-face opacity-95 ring-2 ring-[var(--color-accent)]/50 card-lift"
           style={{ left: drag.clientX + 12, top: drag.clientY + 12 }}
         >
           <div className="px-3 py-2">

@@ -33,7 +33,7 @@ import { PriorityBadge } from "./PriorityBadge";
 import { TaskTypeIcon } from "./TaskTypeIcon";
 import { RejectDialog } from "./RejectDialog";
 import { cn } from "../../lib/utils";
-import { cardSurfaceQuiet, interactiveHover } from "../../lib/ui-styles";
+import { cardSurface, interactiveHover } from "../../lib/ui-styles";
 import { needsHumanReview } from "../../lib/pm-types";
 import { taskOrigin } from "../../lib/pm-my-todo";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
@@ -176,7 +176,7 @@ export function TaskCard({
           depth > 0
             ? "dialog-radius group w-full overflow-hidden rounded-[14px] bg-black/[0.04] text-left transition-colors dark:bg-white/[0.07] hover:bg-black/[0.06] dark:hover:bg-white/[0.09]"
             : cn(
-                cardSurfaceQuiet,
+                cardSurface,
                 // Hover steps the face UP the ladder (98 → 100) rather than
                 // darkening it: a raised card answers the pointer by rising,
                 // and the darker rungs are the wash vocabulary this card just
