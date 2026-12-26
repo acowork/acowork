@@ -62,9 +62,9 @@ export function SettingsRootScreen() {
   const push = useNavStore((s) => s.push)
   return (
     <div className="screen">
-      <header className="navbar navbar-large">
-        <h1 className="navbar-title">{t('settings.title')}</h1>
-      </header>
+      {/* No headline: the TabBar names this tab, and 52dp of title was 52dp of
+          list lost. The band only reserves the status bar and keeps the frost. */}
+      <div className="navbar navbar--safe" aria-hidden="true" />
       <div className="scroll">
         <div className="list-section list-section--settings">
           <ListRow arrow icon={<User size={22} />} iconColor="var(--color-icon-blue)" onClick={() => push('settings/profile')} label={t('settings.profile')} hint={t('settings.profileHint')} value={me?.display_name} />

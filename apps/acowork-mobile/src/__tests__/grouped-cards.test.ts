@@ -283,6 +283,19 @@ describe('the chrome floats and frosts', () => {
       expect(src, `${file} heads with the field`).toContain('className="navbar navbar--search"')
       expect(src, `${file} keeps no headline`).not.toContain('navbar-large')
     }
+    // Settings has no field to promote, so it keeps only the safe-area band —
+    // and no tab root anywhere still spends 52dp on a headline.
+    expect(read('screens/settings/Screens.tsx')).toContain('className="navbar navbar--safe"')
+    expect(rule(APP_CSS, '.navbar--safe')).toContain('min-height: 0')
+    for (const file of [
+      'screens/chat/ChatListScreen.tsx',
+      'screens/projects/ProjectListScreen.tsx',
+      'screens/docs/DocListScreen.tsx',
+      'screens/settings/Screens.tsx',
+    ]) {
+      expect(read(file), `${file} has no headline`).not.toContain('navbar-large')
+    }
+    expect(APP_CSS).not.toContain('.navbar-large')
     // The shorthand has to keep folding the status bar in: the first cut of this
     // rule read `padding: var(--space-2) var(--space-4)` and the field landed
     // under the clock on the device.

@@ -290,10 +290,6 @@
   --font-sm: 13px;
   --font-md: 15px;
   --font-lg: 17px;
-  /* The tab-root title. A screen's own name is the one line the reader does not
-   * have to earn, and at 18px/500 it was the same size as the menu rows under
-   * it — the hierarchy the v2 pass is about. */
-  --font-xl: 22px;
 
   --weight-regular: 400;
   --weight-medium: 500;

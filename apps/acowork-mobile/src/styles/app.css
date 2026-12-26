@@ -150,18 +150,12 @@ button {
   white-space: nowrap;
 }
 
-.navbar-large {
-  grid-template-columns: 1fr;
-  justify-items: start;
-  min-height: 52px;
-  padding-left: var(--space-4);
-}
-.navbar-large .navbar-title {
-  /* Tab-root titles (聊天/项目/文档/设置): the page's one headline. It used to
-   * sit at menu-row size, which is why a tab looked like a list with no head. */
-  font-size: var(--font-xl);
-  font-weight: var(--weight-semibold);
-  text-align: left;
+/* A tab root with no field of its own (Settings) still has to reserve the
+ * status bar and keep the frost, so cards dissolve under the head rather than
+ * colliding with the clock — and nothing more. The TabBar already says which
+ * tab this is; the headline above it cost 52dp of list. */
+.navbar--safe {
+  min-height: 0;
 }
 
 .navbar-title-button {
