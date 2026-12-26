@@ -67,13 +67,17 @@ describe('the card elevation step', () => {
     }
   })
 
-  it('is worn by every home card through cardSurface, never re-declared', () => {
+  it('is worn by every content block that IS the pane, through cardSurface', () => {
     for (const file of [
       ['views', 'doc', 'LibraryLanding.tsx'],
       ['views', 'pm', 'ProjectsHome.tsx'],
       ['views', 'pm', 'WorkflowsHome.tsx'],
       ['components', 'apps', 'AppsHome.tsx'],
       ['views', 'pm', 'PmDashboard.tsx'],
+      // The library overview's Contents block is the payload the user opened
+      // the pane for — it floats exactly like a home card, on the panel
+      // instead of on the page.
+      ['views', 'doc', 'LibraryOverview.tsx'],
     ]) {
       const src = read(...file)
       expect(src, `${file[file.length - 1]} uses the shared card`).toContain('cardSurface')
@@ -84,11 +88,11 @@ describe('the card elevation step', () => {
   })
 
   it('leaves the nested sub-surfaces as washes', () => {
-    // Inside a pane these are the second level; lifting them would put two
-    // floats on top of each other and the ladder would say nothing.
+    // The line is payload vs chrome: a block that GROUPS controls stays a
+    // well, because lifting it would stack two floats and the ladder would
+    // say nothing. Rows inside a lifted card are hairlines, never cards.
     for (const file of [
       ['components', 'settings', 'SettingsSection.tsx'],
-      ['views', 'doc', 'LibraryOverview.tsx'],
     ]) {
       const src = read(...file)
       expect(src, `${file[file.length - 1]} stays a well`).toContain('bg-black/[0.04]')

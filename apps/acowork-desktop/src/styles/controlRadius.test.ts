@@ -116,11 +116,12 @@ describe("control radius pill mode", () => {
     expect(read("views", "pm", "TaskActivity.tsx")).toContain(
       '"dialog-radius rounded-md border border-border-outer"',
     );
-    // clean-style: doc CONTENTS list uses Settings soft surface (title
-    // outside, soft body) — not a bordered dialog-radius card.
-    expect(read("views", "doc", "LibraryOverview.tsx")).toContain(
-      'rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]',
-    );
+    // clean-style: doc CONTENTS list is a borderless soft-faced card (title
+    // outside, `cardSurface` body) — never a dialog-radius bordered shell.
+    expect(read("views", "doc", "LibraryOverview.tsx")).toContain("cardSurface");
+    // The clean-style alarm this pin existed for: a bordered dialog-radius
+    // shell. The empty state's dashed frame is not that.
+    expect(read("views", "doc", "LibraryOverview.tsx")).not.toContain("dialog-radius");
     // Doc info migrated to SettingsSection; permissions still keep a
     // dialog-radius member frame for pill-mode step-up.
     expect(read("views", "doc", "DocInfoCard.tsx")).toContain("SettingsSection");
