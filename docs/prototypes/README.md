@@ -100,6 +100,12 @@ start docs/prototypes/mobile.html
 | 设置首页 | `settings/root` |
 | 外观设置 | `settings/appearance` |
 | 节点配对 | `boot/scan` |
+| 加载中（骨架屏） | `state/loading` |
+| 空态 | `state/empty` |
+| 错误态 | `state/error` |
+| 断线（节点离线） | `state/offline` |
+| 长文本截断 | `state/truncation` |
+| 暗色版对照 | `theme/dark` |
 
 ### 视觉口径（v2 方向）
 
@@ -108,6 +114,24 @@ start docs/prototypes/mobile.html
 - 底部导航：**离底悬浮的白色胶囊**，激活项图标进入浅色胶囊底
 - 排版：强调数字 28px/700 + 小号灰色副标题 12px，卡片化分组
 - 暗色版同源（`data-theme="dark"`），不是简单反色
+
+### 打磨项 → 设计稿 → 代码落点
+
+设计稿已把打磨清单全部画进去（状态稿在第 15–20 屏）。落代码时按下表推进，
+顺序为 **1 → 3 → 5 → 4 → 2**：先加 token，再改容器，最后动 TabBar 这种结构改动。
+
+| # | 打磨项 | 设计稿中的体现 | 代码落点 | 风险 |
+| --- | --- | --- | --- | --- |
+| 1 | elevation token | `--v2-shadow-1/2/3`（贴近 + 扩散双层） | `styles/tokens.css` | 低（纯新增） |
+| 2 | 页面底色改浅灰 | `--v2-bg #f1f1f4` + 白卡浮起 | `tokens.css` + `app.css` | 高：`.list-section`/`.segmented`/`.composer` 都引用 `--color-bg`，需逐处核对 |
+| 3 | 列表卡片化 | `.v2-card` 白卡 + 卡间隙 | `app.css` 的 `.list-section` / `.list-row` | 高：`entity-list-rows.test.ts` 已 pin 头像圆角/描边/尺寸，只改容器不改头像 |
+| 4 | TabBar 浮动胶囊 | `.v2-tabbar` 离底悬浮白胶囊 | `App.tsx` TabBar + `app.css` | 高：改安全区处理，`safe-area.test.ts` 已 pin |
+| 5 | NavBar 毛玻璃 | `.v2-nav` 毛玻璃 + 圆形图标按钮 | `app.css` 的 `.navbar` + `NavBar.tsx` | 低-中：`navbar-back/icon/trail` 三槽位类名不能动 |
+| 6 | 强调层级 | `--v2-metric` 28px/700 + 12px 灰副标题 | 各 screen 的 `.list-row-label` 等 | 低 |
+| 7 | 补画状态 | 第 15–20 屏（骨架/空/错误/断线/截断/暗色） | 仅设计稿，先不落代码 | 无 |
+
+未决问题（落代码前需拍板）：①TabBar 浮动胶囊是否接受（会改安全区处理）
+②列表卡片化后是否彻底去掉发丝分隔线（改为卡片间隙）③暗色版是否随本轮一起出。
 
 ### 与 Desktop 的映射
 

@@ -57,7 +57,8 @@
   --v2-safe-bottom: 24px;
 }
 
-html[data-theme='dark'] {
+html[data-theme='dark'],
+.phone.dark {
   --v2-bg: #0c0c0e;
   --v2-bg-2: #131316;
   --v2-card: #1b1b1f;
@@ -595,15 +596,69 @@ html[data-theme='dark'] .preview-head button { background: #23232a; border-color
 .v2-themeopt.on { border-color: var(--v2-accent); color: var(--v2-accent-2); background: var(--v2-accent-soft); }
 .v2-themeopt .preview { height: 46px; border-radius: 10px; background: var(--v2-field); margin-bottom: 6px; }
 
+/* --- 11. 状态：骨架 / 空 / 错误 / 断线 / 截断 ----------------------------- */
+.v2-skel {
+  background: linear-gradient(90deg, var(--v2-field) 25%, var(--v2-bg-2) 37%, var(--v2-field) 63%);
+  background-size: 400% 100%;
+  animation: v2-shimmer 1.4s ease infinite;
+  border-radius: 6px;
+}
+@keyframes v2-shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+.v2-skel-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
+.v2-skel-row .sq { width: 44px; height: 44px; border-radius: 14px; flex: none; }
+.v2-skel-row .lines { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.v2-skel-row .lines i { display: block; height: 11px; border-radius: 6px; }
+.v2-skel-block { height: 14px; border-radius: 7px; margin: 10px 14px; }
+
+/* 空态：图标 + 主副文案 + 主行动 */
+.v2-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; padding: 0 36px; gap: 0;
+}
+.v2-empty .glyph {
+  width: 76px; height: 76px; border-radius: 24px;
+  background: var(--v2-card); box-shadow: var(--v2-shadow-1);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 30px; color: var(--v2-ink-3);
+  margin-bottom: 16px;
+}
+.v2-empty h4 { margin: 0 0 6px; font-size: 17px; font-weight: 700; }
+.v2-empty p { margin: 0; font-size: 13.5px; color: var(--v2-ink-2); line-height: 1.6; }
+.v2-empty .v2-btn { margin-top: 18px; width: auto; padding: 0 22px; }
+
+/* 错误态：与空态同骨架，只换色与文案 */
+.v2-empty.error .glyph { color: var(--v2-red); background: rgba(229,72,77,.10); box-shadow: none; }
+.v2-empty.error h4 { color: var(--v2-red); }
+
+/* 断线横幅 */
+.v2-banner {
+  display: flex; align-items: center; gap: 8px;
+  margin: 8px 14px 0; padding: 9px 12px;
+  border-radius: var(--v2-r-sm);
+  font-size: 12.5px; font-weight: 600;
+  background: rgba(240,160,32,.14); color: #b67407;
+}
+.v2-banner .ico { font-size: 14px; }
+.v2-banner.err { background: rgba(229,72,77,.12); color: var(--v2-red); }
+.v2-banner .act { margin-left: auto; font-weight: 700; text-decoration: underline; }
+
+/* 长文本截断演示 */
+.v2-trunc-note {
+  font-size: 12px; color: var(--v2-ink-3); line-height: 1.6;
+  margin: 0 4px 10px;
+}
+.v2-clamp-1 { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.v2-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
 </style>
 <style>
-  /* 每一屏 = 一个 390×844 机身。内容用 .v2-* 类，样式全部在 mobile-v2.css。 */
+  /* 每一屏 = 一个 390×844 机身。内容用 .v2-* 类，样式全部内联在本文件的第一个 <style> 里。 */
 </style>
 </head>
 <body>
 <div class="preview-head">
   <h1>ACowork Mobile · 全页面视觉原型 v2</h1>
-  <span class="tag">docs/prototypes/mobile-v2.css</span>
+  <span class="tag">20 屏 · 含加载/空/错误/断线/截断/暗色</span>
   <span class="spacer"></span>
   <button onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'">切换深色</button>
 </div>
@@ -1290,6 +1345,263 @@ html[data-theme='dark'] .preview-head button { background: #23232a; border-color
       <div class="v2-actionbar">
         <button class="v2-btn ghost">稍后再说</button>
       </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+  <!-- 15. 状态：加载中（骨架屏） -->
+  <figure class="frame">
+    <figcaption>加载中 · 骨架屏 <span class="n">state/loading</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <span class="v2-iconbtn left ghost" style="visibility:hidden">‹</span>
+        <span class="v2-nav-title left">聊天</span>
+        <button class="v2-iconbtn right">✎</button>
+      </header>
+      <div class="v2-scroll">
+        <div class="v2-search"><span class="ico">⌕</span><span style="opacity:.5">搜索群聊、Bot 或联系人</span></div>
+        <div class="v2-section-label">最近会话</div>
+        <div class="v2-card">
+          <div class="v2-skel-row">
+            <span class="sq v2-skel"></span>
+            <span class="lines"><i class="v2-skel" style="width:58%"></i><i class="v2-skel" style="width:84%"></i></span>
+          </div>
+          <div class="v2-skel-row">
+            <span class="sq v2-skel"></span>
+            <span class="lines"><i class="v2-skel" style="width:44%"></i><i class="v2-skel" style="width:76%"></i></span>
+          </div>
+          <div class="v2-skel-row">
+            <span class="sq v2-skel"></span>
+            <span class="lines"><i class="v2-skel" style="width:66%"></i><i class="v2-skel" style="width:52%"></i></span>
+          </div>
+        </div>
+        <div class="v2-section-label">节点 · office-desktop</div>
+        <div class="v2-card">
+          <div class="v2-skel-row">
+            <span class="sq v2-skel"></span>
+            <span class="lines"><i class="v2-skel" style="width:40%"></i></span>
+          </div>
+        </div>
+      </div>
+      <nav class="v2-tabbar">
+        <button class="v2-tab is-active"><span class="v2-tab-ico">◉</span><span class="v2-tab-label">聊天</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▤</span><span class="v2-tab-label">项目</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▣</span><span class="v2-tab-label">文档</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">⚙</span><span class="v2-tab-label">设置</span></button>
+      </nav>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 16. 状态：空态 -->
+  <figure class="frame">
+    <figcaption>空态 · 还没有会话 <span class="n">state/empty</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <span class="v2-iconbtn left ghost" style="visibility:hidden">‹</span>
+        <span class="v2-nav-title left">聊天</span>
+        <button class="v2-iconbtn right">✎</button>
+      </header>
+      <div class="v2-scroll" style="display:flex;align-items:center;justify-content:center">
+        <div class="v2-empty">
+          <div class="glyph">◌</div>
+          <h4>还没有会话</h4>
+          <p>选择一位 Agent 或同事开始对话，<br />所有会话会按时间排在这里。</p>
+          <button class="v2-btn accent">新建会话</button>
+        </div>
+      </div>
+      <nav class="v2-tabbar">
+        <button class="v2-tab is-active"><span class="v2-tab-ico">◉</span><span class="v2-tab-label">聊天</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▤</span><span class="v2-tab-label">项目</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▣</span><span class="v2-tab-label">文档</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">⚙</span><span class="v2-tab-label">设置</span></button>
+      </nav>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 17. 状态：错误 -->
+  <figure class="frame">
+    <figcaption>错误 · 加载失败 <span class="n">state/error</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <span class="v2-iconbtn left ghost" style="visibility:hidden">‹</span>
+        <span class="v2-nav-title left">聊天</span>
+        <button class="v2-iconbtn right">✎</button>
+      </header>
+      <div class="v2-scroll" style="display:flex;align-items:center;justify-content:center">
+        <div class="v2-empty error">
+          <div class="glyph">!</div>
+          <h4>会话加载失败</h4>
+          <p>无法连接本地节点（192.168.5.46:19876）。<br />检查节点是否在线后重试。</p>
+          <button class="v2-btn accent">重新加载</button>
+        </div>
+      </div>
+      <nav class="v2-tabbar">
+        <button class="v2-tab is-active"><span class="v2-tab-ico">◉</span><span class="v2-tab-label">聊天</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▤</span><span class="v2-tab-label">项目</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▣</span><span class="v2-tab-label">文档</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">⚙</span><span class="v2-tab-label">设置</span></button>
+      </nav>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 18. 状态：断线 -->
+  <figure class="frame">
+    <figcaption>断线 · 节点离线 <span class="n">state/offline</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <span class="v2-iconbtn left ghost" style="visibility:hidden">‹</span>
+        <span class="v2-nav-title left">聊天</span>
+        <button class="v2-iconbtn right">✎</button>
+      </header>
+      <div class="v2-banner">
+        <span class="ico">⚠</span><span>节点 office-desktop 已离线，展示的是最后一次同步的内容</span>
+      </div>
+      <div class="v2-scroll">
+        <div class="v2-search"><span class="ico">⌕</span><span>搜索群聊、Bot 或联系人</span></div>
+        <div class="v2-section-label">最近会话</div>
+        <div class="v2-card">
+          <div class="v2-row tap">
+            <span class="v2-avatar-wrap"><span class="v2-avatar b-blue">架</span></span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">架构评审 Agent</span>
+              <span class="v2-row-sub">已完成 ADR-133 分层改造，等待确认</span>
+            </span>
+            <span class="v2-row-trail">10:24</span>
+          </div>
+          <div class="v2-row tap">
+            <span class="v2-avatar-wrap"><span class="v2-avatar b-purple">PM</span></span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">产品经理</span>
+              <span class="v2-row-sub">移动端改版方案的验收标准还差一条</span>
+            </span>
+            <span class="v2-row-trail">09:12</span>
+          </div>
+        </div>
+        <div class="v2-card" style="padding:14px;display:flex;align-items:center;gap:12px">
+          <span class="v2-avatar b-ink">⌬</span>
+          <span class="v2-row-main">
+            <span class="v2-row-title">运维机器人</span>
+            <span class="v2-row-sub">节点离线，指令暂不可用</span>
+          </span>
+          <span class="v2-row-trail"><span class="v2-chip red">离线</span></span>
+        </div>
+      </div>
+      <nav class="v2-tabbar">
+        <button class="v2-tab is-active"><span class="v2-tab-ico">◉</span><span class="v2-tab-label">聊天</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▤</span><span class="v2-tab-label">项目</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▣</span><span class="v2-tab-label">文档</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">⚙</span><span class="v2-tab-label">设置</span></button>
+      </nav>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 19. 状态：长文本截断 -->
+  <figure class="frame">
+    <figcaption>长文本截断 <span class="n">state/truncation</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <button class="v2-iconbtn left ghost">‹</button>
+        <span class="v2-nav-title">架构评审 Agent（Runtime 层改造专项）</span>
+        <button class="v2-iconbtn right">⋯</button>
+      </header>
+      <div class="v2-scroll chat">
+        <div class="v2-msg">
+          <span class="v2-avatar b-blue">架</span>
+          <div>
+            <div class="v2-msg-meta">架构评审 Agent · 10:24</div>
+            <div class="v2-bubble you">
+              已完成 ADR-133 的分层改造：adapter 层不再直接调用 domain 内部实现，
+              service trait 统一收敛入口，middleware 层负责横切关注点。
+            </div>
+          </div>
+        </div>
+        <div class="v2-msg me">
+          <div style="text-align:right">
+            <div class="v2-msg-meta" style="text-align:right">大鱼 · 10:26</div>
+            <div class="v2-bubble me">
+              好的，那我们把迁移清单也列一下，按 crate 标注剩余债务和负责人，我下午要给团队同步。
+            </div>
+          </div>
+          <span class="v2-avatar round b-ink">大</span>
+        </div>
+        <div class="v2-trunc-note">
+          规则：会话标题单行省略；摘要两行省略（此处为 1 行示例）；聊天气泡最多 6 行，
+          超出显示「展开」；卡片行标题与副标题各 1 行省略。
+        </div>
+        <div class="v2-card">
+          <div class="v2-row tap" style="align-items:flex-start">
+            <span class="v2-avatar b-purple">PM</span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">移动端改版方案的验收标准还差一条：请补充暗色模式下的对比度实测值与断线重连的退避策略</span>
+              <span class="v2-row-sub">产品经理 · 这条已经阻塞了发布检查清单的整体推进，需要在本周内给出结论，否则后续的回归测试排期都会受影响</span>
+            </span>
+            <span class="v2-row-trail"><span class="v2-chip accent">2</span></span>
+          </div>
+        </div>
+      </div>
+      <div class="v2-composer">
+        <button class="circle">＋</button>
+        <span class="input">输入消息…</span>
+        <button class="circle send">↑</button>
+      </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 20. 暗色版（同一屏对照） -->
+  <figure class="frame">
+    <figcaption>暗色版对照 · 聊天列表 <span class="n">theme/dark</span></figcaption>
+    <div class="phone dark is-dark-frame">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <span class="v2-iconbtn left ghost" style="visibility:hidden">‹</span>
+        <span class="v2-nav-title left">聊天</span>
+        <button class="v2-iconbtn right">✎</button>
+      </header>
+      <div class="v2-scroll">
+        <div class="v2-search"><span class="ico">⌕</span><span>搜索群聊、Bot 或联系人</span></div>
+        <div class="v2-section-label">最近会话</div>
+        <div class="v2-card">
+          <div class="v2-row tap">
+            <span class="v2-avatar-wrap"><span class="v2-avatar b-blue">架</span><span class="dot-live"></span></span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">架构评审 Agent</span>
+              <span class="v2-row-sub">已完成 ADR-133 分层改造，等待确认</span>
+            </span>
+            <span class="v2-row-trail">10:24</span>
+          </div>
+          <div class="v2-row tap">
+            <span class="v2-avatar-wrap"><span class="v2-avatar b-purple">PM</span></span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">产品经理</span>
+              <span class="v2-row-sub">移动端改版方案的验收标准还差一条</span>
+            </span>
+            <span class="v2-row-trail">09:12</span>
+          </div>
+        </div>
+        <div class="v2-section-label">节点 · office-desktop</div>
+        <div class="v2-card">
+          <div class="v2-row tap">
+            <span class="v2-avatar b-ink">⌬</span>
+            <span class="v2-row-main"><span class="v2-row-title">运维机器人</span></span>
+            <span class="v2-row-trail"><span class="v2-chip green">工作中</span></span>
+          </div>
+        </div>
+      </div>
+      <nav class="v2-tabbar">
+        <button class="v2-tab is-active"><span class="v2-tab-ico">◉</span><span class="v2-tab-label">聊天</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▤</span><span class="v2-tab-label">项目</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▣</span><span class="v2-tab-label">文档</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">⚙</span><span class="v2-tab-label">设置</span></button>
+      </nav>
       <div class="home-indicator"></div>
     </div>
   </figure>
