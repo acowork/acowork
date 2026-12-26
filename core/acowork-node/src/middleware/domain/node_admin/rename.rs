@@ -103,6 +103,13 @@ pub async fn rename(config: NodeConfig, new_name: &str) -> Result<(), NodeError>
     }
 
     // Persist the new display name; node_id untouched.
+    // Re-read first: the snapshot above is up to 5 s old (the retained
+    // status wait), and a whole-record write would revert whatever the
+    // daemon persisted meanwhile (ADR-075 D4 — identity.json is the
+    // source of truth).
+    if let Some(fresh) = NodeIdentity::load_for(&config.home, &config.identity_key())? {
+        identity = fresh;
+    }
     let old_name = identity.node_name.clone();
     identity.node_name = new_name.to_string();
     identity.save(&config.home)?;

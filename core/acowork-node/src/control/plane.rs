@@ -425,6 +425,16 @@ impl NodeControlPlane {
                 // Mark enrolled (idempotent) + persist.
                 {
                     let mut id = identity.write().await;
+                    // ADR-075 D4: identity.json is the source of truth — a
+                    // rename may have landed while we waited for the enroll
+                    // result, and saving the boot-time name back would
+                    // clobber it (same re-read the heartbeat and the
+                    // shutdown path do).
+                    if let Ok(Some(disk)) =
+                        NodeIdentity::load_for(&home, &config.identity_key())
+                    {
+                        id.node_name = disk.node_name;
+                    }
                     id.mark_enrolled(&gateway_addr);
                     let _ = id.save(&home);
                 }
