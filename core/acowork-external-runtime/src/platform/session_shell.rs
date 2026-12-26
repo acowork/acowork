@@ -1657,7 +1657,15 @@ async fn latest_session(State(state): State<SessionHttpState>) -> impl IntoRespo
         }))
         .into_response()
     } else {
-        StatusCode::NO_CONTENT.into_response()
+        // Match builtin ADR-085 D4: empty → 404 `no_session`, not 204.
+        // Desktop `fetchLatestSession` does `resp.json()` on 2xx; a 204 body
+        // throws "Unexpected end of JSON input" → `unavailable` → ChatPanel
+        // hangs on "Loading session…" forever (never falls through to create).
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "no_session" })),
+        )
+            .into_response()
     }
 }
 
