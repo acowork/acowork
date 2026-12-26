@@ -100,10 +100,12 @@ pub type SharedBootInflight =
 /// auto-spawn; the frontend must call [`init_local_gateway`] to start a
 /// new local instance.
 ///
-/// Switching to a different Gateway URL also stops this machine's local
-/// node: it is bound to the previous Gateway's identity bucket and holds
-/// the shared proxy port. The first sync after launch only records the
-/// persisted URL — it is not a switch.
+/// Switching to a different Gateway machine (`gw_id`, ADR-136) also stops the
+/// local stack this Desktop owns — the spawned Gateway, its Node/Runtime
+/// sidecars and the Desktop-created Node — because all of it is bound to the
+/// previous Gateway's identity bucket and holds the shared proxy port. The
+/// first sync after launch only records the persisted URL — it is not a
+/// switch.
 #[tauri::command]
 pub async fn set_gateway_config(
     state: tauri::State<'_, AppState>,
@@ -137,33 +139,13 @@ pub async fn set_gateway_config(
         *m = mode;
     }
 
-    // If switching away from local (to remote OR relay), stop any
-    // locally-spawned Gateway to free the port — neither remote nor
-    // relay mode ever uses the child, and an orphan on the shared port
-    // would shadow a user-configured remote/relay Gateway.
-    //
-    // Use the pid-only stop (no sidecar name sweep): local-node ownership is
-    // keyed by Gateway URL and handled by the URL-change block below, which
-    // runs only when the Gateway address actually changed. In remote/relay
-    // mode there is no child, so this block never runs.
-    if mode != GatewayMode::Local {
-        let mut proc = state.gateway_process.lock().await;
-        if let Some(child) = proc.take() {
-            tracing::info!(
-                "[CFG] Switching to {}: stopping local Gateway (pid: {:?})",
-                mode.as_str(),
-                child.id()
-            );
-            let pid = child.id();
-            crate::process_stop::stop_gateway_pid(pid);
-            let mut child = child; // Child::wait needs &mut
-            let _ = child.wait();
-        }
-    }
-
-    // Switching to a different Gateway: the running local node belongs to
-    // the previous Gateway's identity bucket and holds the shared proxy
-    // port, so stop it before anything can spawn a node for the new one.
+    // Switching to a different Gateway: everything this machine runs for the
+    // OLD Gateway — the locally-spawned Gateway and its Node/Runtime sidecars,
+    // plus the Desktop-created Node — belongs to the previous Gateway's
+    // identity bucket. All of it has to go before anything spawns a node for
+    // the new one: two nodes fight over the shared proxy port and MQTT client
+    // id, and a surviving old Gateway respawns its own node for the old gw_id
+    // 60 s after we kill one (ADR-055 §6.11).
     //
     // "Different" means a different Gateway *machine id* (ADR-136), not a
     // different address: the same Gateway reached over loopback / LAN / relay
@@ -175,6 +157,7 @@ pub async fn set_gateway_config(
         let mut last = state.configured_gateway_url.lock().await;
         last.replace(base_url.clone())
     };
+    let mut switching = false;
     if previous_url.as_deref() != Some(base_url.as_str()) {
         let previous_id = state.connected_gateway_id.lock().await.clone();
         let status = state.gateway.read().await.system_status().await.ok();
@@ -183,32 +166,46 @@ pub async fn set_gateway_config(
             .map(|s| s.gw_id.clone())
             .filter(|id| !id.is_empty());
         *state.connected_gateway_id.lock().await = current_id.clone();
-        if is_gateway_switch(
+        switching = is_gateway_switch(
             previous_url.as_deref(),
             &base_url,
             previous_id.as_deref(),
             current_id.as_deref(),
-        ) {
-            match terminate_local_node_pids() {
-                Ok(pids) if !pids.is_empty() => tracing::info!(
-                    "[CFG] Gateway changed ({:?} -> {:?}): stopped local node (pids: {:?})",
-                    previous_url,
-                    base_url,
-                    pids
-                ),
-                Ok(_) => {}
-                Err(e) => tracing::warn!(
-                    "[CFG] Gateway changed ({:?} -> {:?}): could not stop local node: {e}",
-                    previous_url,
-                    base_url
-                ),
-            }
-        } else if let Some(status) = status.as_ref() {
+        );
+        if !switching && let Some(status) = status.as_ref() {
             // ADR-136: the SAME Gateway at another address (LAN → relay after
             // a Wi-Fi change, a new DHCP lease) — the node keeps running and
             // is re-pointed instead of restarted, because a restart takes
             // every Runtime it hosts down with it.
             switch_local_node_gateway(&base_url, status).await;
+        }
+    }
+
+    // Drop the Desktop-owned local Gateway child. Leaving local mode needs it
+    // gone in every case (neither remote nor relay mode ever uses the child,
+    // and an orphan on the shared port would shadow the configured Gateway);
+    // a Gateway *switch* needs it gone even while staying local, because that
+    // child serves the old gw_id and will respawn a node for it. Only a
+    // switch reaps the detached sidecars too — same Gateway at another
+    // address keeps the node it hosts.
+    if mode != GatewayMode::Local || switching {
+        stop_owned_local_gateway(&state, switching).await;
+    }
+
+    if switching {
+        match terminate_local_node_pids() {
+            Ok(pids) if !pids.is_empty() => tracing::info!(
+                "[CFG] Gateway changed ({:?} -> {:?}): stopped local node (pids: {:?})",
+                previous_url,
+                base_url,
+                pids
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                "[CFG] Gateway changed ({:?} -> {:?}): could not stop local node: {e}",
+                previous_url,
+                base_url
+            ),
         }
     }
 
@@ -238,6 +235,31 @@ fn is_gateway_switch(
         return false;
     }
     !matches!((previous_id, current_id), (Some(a), Some(b)) if a == b)
+}
+
+/// Stop the Desktop-owned local Gateway child, if this Desktop owns one.
+///
+/// `reap` also sweeps the detached sidecar family (Node / Runtime / LSP relay
+/// / embed / PM / doc / user), which is what a Gateway *switch* needs: those
+/// processes are bound to the old Gateway's identity bucket and the old
+/// Gateway respawns its own Node for it, so leaving any of them alive starts
+/// a second Node for the same machine. A mode change for the SAME Gateway
+/// passes `reap = false` — a Desktop-created node may be re-pointed at the
+/// new address instead of restarted.
+async fn stop_owned_local_gateway(state: &AppState, reap: bool) {
+    let mut proc = state.gateway_process.lock().await;
+    let Some(child) = proc.take() else {
+        return;
+    };
+    let pid = child.id();
+    tracing::info!("[CFG] Stopping local Gateway (pid: {pid}, reap_sidecars: {reap})");
+    if reap {
+        crate::process_stop::stop_gateway_process(pid);
+    } else {
+        crate::process_stop::stop_gateway_pid(pid);
+    }
+    let mut child = child; // Child::wait needs &mut
+    let _ = child.wait();
 }
 
 /// The `PATCH /node/gateway` body for a Gateway address (ADR-136).
