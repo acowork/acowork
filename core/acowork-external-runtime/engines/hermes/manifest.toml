@@ -13,8 +13,8 @@ command = "hermes"
 args = ["acp", "--accept-hooks"]
 # Prefer `hermes acp --version` (prints ACP adapter version); bare `acp` starts the server.
 version_args = ["acp", "--version"]
-# ACP surface is present since at least 0.21 (verified); bump when a hard floor is known.
-minimum_version = "0.21.0"
+# Orca HERMES_LAUNCH_SPEC minimumVersions floor.
+minimum_version = "0.23.0"
 install_path_hints = [
   "{home}/.local/bin",
   "{home}/.hermes/bin",

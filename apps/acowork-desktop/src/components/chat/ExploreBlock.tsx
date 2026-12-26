@@ -85,7 +85,7 @@ interface ExploreBlockProps {
   detailError?: boolean;
 }
 
-const SHELL_TOOLS = ["bash", "powershell", "shell"];
+const SHELL_TOOLS = ["bash", "powershell", "pwsh", "shell"];
 
 /** Font size for ExploreBlock content: 90% of app font size */
 const EXPLORE_FONT_SIZE = "calc(var(--ui-font-size, 0.875rem) * 0.9)";

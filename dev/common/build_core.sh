@@ -298,9 +298,12 @@ fi
 
 # Step 1: Stop running processes (only when we are about to start a new one)
 if [ "$START_GATEWAY" = "true" ] || [ "$STOP_GATEWAY" = "true" ]; then
-    echo -e "${YELLOW}[1/8] Stopping running Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, and Memory processes...${NC}"
+    echo -e "${YELLOW}[1/8] Stopping running Gateway, Runtime, External Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, and Memory processes...${NC}"
     stop_process "acowork-gateway" "Gateway"
     stop_process "acowork-runtime" "Runtime"
+    # design 40: Node spawns `acowork-external-runtime` for package_kind=external;
+    # name is distinct from `acowork-runtime`, so it needs its own stop.
+    stop_process "acowork-external-runtime" "External Runtime"
     stop_process "acowork-embed"  "Embed"
     # The LSP Relay runs in its own process group (see
     # core/acowork-gateway/src/lifecycle/lsp_relay.rs: cmd.process_group(0)),
@@ -457,6 +460,31 @@ else
     echo -e "${RED}  Runtime build failed.${NC}"
     exit 1
 fi
+echo ""
+
+# Step 3.05: Build External Runtime (design 40 — sibling of acowork-runtime)
+#
+# Node resolves `acowork-external-runtime` via
+# `current_exe().parent().join("acowork-external-runtime")` when
+# `package_kind = "external"`. Without this binary next to acowork-node /
+# acowork-gateway, external agents cannot spawn.
+echo -e "${YELLOW}[3.05/8] Building External Runtime ($PROFILE mode)...${NC}"
+if [ "$PROFILE" = "release" ]; then
+    cargo_args=(cargo build --release -p acowork-external-runtime)
+else
+    cargo_args=(cargo build -p acowork-external-runtime)
+fi
+if "${cargo_args[@]}" 2>&1 | tee /tmp/external_runtime_build.log; then
+    if grep -q "error\[" /tmp/external_runtime_build.log 2>/dev/null; then
+        echo -e "${RED}  External Runtime build failed with errors.${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}  External Runtime build completed.${NC}"
+else
+    echo -e "${RED}  External Runtime build failed.${NC}"
+    exit 1
+fi
+rm -f /tmp/external_runtime_build.log
 echo ""
 
 # Step 3.5: Build Embedding Runtime

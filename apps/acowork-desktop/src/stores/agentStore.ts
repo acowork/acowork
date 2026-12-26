@@ -952,7 +952,23 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             // needed. The MQTT `agent_status` handler
             // (updateAgentLiveness) provides the realtime path; this
             // poll is the reconcile fallback that converges any gap.
-            next[id] = { ...existing, meta };
+            //
+            // design 40: `track` / `engine_kind` / `ui_profile` /
+            // `capabilities_json` arrive on retained AgentMeta MQTT, not
+            // on `GET /api/agents`. A blind `meta = raw` wipe would drop
+            // them on every poll and the Desktop would keep showing the
+            // intent Chat surface for external agents.
+            const preserved = {
+              track: raw.track ?? existing.meta.track,
+              engine_kind: raw.engine_kind ?? existing.meta.engine_kind,
+              ui_profile: raw.ui_profile ?? existing.meta.ui_profile,
+              capabilities_json:
+                raw.capabilities_json ?? existing.meta.capabilities_json,
+            };
+            next[id] = {
+              ...existing,
+              meta: { ...meta, ...preserved },
+            };
           } else {
             // ADR-073: profiles persisted pre-multi-instance are keyed by
             // package id — fall back so existing customisations survive

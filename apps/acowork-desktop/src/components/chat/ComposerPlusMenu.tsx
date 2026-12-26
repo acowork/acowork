@@ -53,6 +53,7 @@ import {
 import { useMcpStore } from "../../stores/mcpStore";
 import { useTranslation } from "../../i18n/useTranslation";
 import { SkillMenuList } from "../skills/SkillMenuList";
+import type { ExternalUiSurfaces } from "../../lib/externalUi";
 
 /**
  * The composer's `+` menu — one trigger, four things the input can carry.
@@ -185,6 +186,7 @@ export function ComposerPlusMenu({
   buttonClassName,
   openClassName,
   portal = false,
+  surfaces = null,
 }: {
   /** ADR-076: a session shared with us is read-only — attachments are
    *  session-write input and tool switches are session writes, so the whole
@@ -254,6 +256,11 @@ export function ComposerPlusMenu({
    *  `WorkspaceSelector`/`ContextUsageIcon` document); a surface inside one
    *  sets this. */
   portal?: boolean;
+  /**
+   * design 40: external-track surface map. `null` / omitted = builtin (show
+   * everything the scope already allows). Prefer hide over disable.
+   */
+  surfaces?: ExternalUiSurfaces | null;
 }) {
   const { t } = useTranslation();
   // Selector form, not a bare destructure: the bare call subscribes to the
@@ -525,6 +532,13 @@ export function ComposerPlusMenu({
     ? agentSaving || inventory === undefined
     : policyEntry.saving || !policyReady;
 
+  // Builtin: surfaces null → all rows. External: Profile capabilities only.
+  const showPlusSkills = surfaces == null || surfaces.skills;
+  const showPlusMcp = surfaces == null || surfaces.mcp;
+  const showPlusBuiltin = surfaces == null || surfaces.builtinTools;
+  const showPlusShell = surfaces == null || surfaces.shellApproval;
+  const showPlusAttachments = surfaces == null || surfaces.attachments;
+
   const counts = useMemo(() => {
     const builtinOn = inventory
       ? inventory.builtin.filter((x) => deriveBuiltinState(x, policy).effective)
@@ -610,7 +624,7 @@ export function ComposerPlusMenu({
               {/* Emphatically not `showSkills` alone: the agent scope has no
                   skill setting to write, so a caller that forgets to pass
                   `showSkills={false}` must not get a row that writes nothing. */}
-              {configRows && showSkills && !agentScope && (
+              {configRows && showSkills && showPlusSkills && !agentScope && (
                 <RootRow
                   icon={<Sparkles className="h-3.5 w-3.5" />}
                   label={t("chatPanel.plusSkills")}
@@ -618,7 +632,7 @@ export function ComposerPlusMenu({
                   onClick={() => setView({ kind: "skills" })}
                 />
               )}
-              {configRows && (
+              {configRows && showPlusMcp && (
                 <RootRow
                   icon={<Plug className="h-3.5 w-3.5" />}
                   label={t("chatPanel.plusMcp")}
@@ -629,7 +643,7 @@ export function ComposerPlusMenu({
                   onClick={() => setView({ kind: "mcp" })}
                 />
               )}
-              {configRows && (
+              {configRows && showPlusBuiltin && (
                 <RootRow
                   icon={<Wrench className="h-3.5 w-3.5" />}
                   label={t("chatPanel.plusBuiltinTools")}
@@ -643,7 +657,7 @@ export function ComposerPlusMenu({
               {/* Session-only: the agent layer already has this setting in the
                   Bot Setup panel, and a Chat surface has no session config row
                   to write. */}
-              {configRows && !agentScope && (
+              {configRows && showPlusShell && !agentScope && (
                 <RootRow
                   icon={<ShieldCheck className="h-3.5 w-3.5" />}
                   label={t("agentSetup.shellCommandApproval")}
@@ -652,15 +666,17 @@ export function ComposerPlusMenu({
                   onClick={() => setView({ kind: "shellApproval" })}
                 />
               )}
-              <RootRow
-                icon={<Paperclip className="h-3.5 w-3.5" />}
-                label={t("chatPanel.plusAttachments")}
-                onClick={() => {
-                  setOpen(false);
-                  onPickAttachments();
-                }}
-              />
-              {onPickScreenshot && (
+              {showPlusAttachments && (
+                <RootRow
+                  icon={<Paperclip className="h-3.5 w-3.5" />}
+                  label={t("chatPanel.plusAttachments")}
+                  onClick={() => {
+                    setOpen(false);
+                    onPickAttachments();
+                  }}
+                />
+              )}
+              {showPlusAttachments && onPickScreenshot && (
                 <RootRow
                   icon={<Crop className="h-3.5 w-3.5" />}
                   label={t("chatPanel.plusScreenshot")}

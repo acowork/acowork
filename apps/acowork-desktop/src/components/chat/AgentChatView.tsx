@@ -99,6 +99,7 @@ import {
 import { ModelMenu } from "./ChatPanel";
 import { ConfigureModelButton } from "./ConfigureModelButton";
 import { defaultEffortOf } from "../../lib/modelCapabilities";
+import { policyFromAgentMeta } from "../../lib/externalUi";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { AttachedContextChips } from "./AttachedContextChips";
@@ -571,6 +572,12 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // The agent's own name, for the line that says it is working on this turn.
   const agentMeta = useAgentStore((s) => s.agents[agentId]?.meta);
   const agentName = agentMeta?.name ?? "";
+  // design 40: hide Host model/reasoning when this agent is on the external track.
+  const externalUi = useMemo(
+    () => (agentMeta ? policyFromAgentMeta(agentMeta) : null),
+    [agentMeta],
+  );
+  const showHostModelPicker = externalUi == null || externalUi.showModelPicker;
 
   // Text + finished attachment chips survive leaving this Chat session
   // (switch bot / exec tab / remount) via composerDraftCache.
@@ -1679,6 +1686,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
             <ComposerPlusMenu
               scope="agent"
               agentId={agentId}
+              surfaces={externalUi?.surfaces ?? null}
               onPickAttachments={() => {
                 if (!uploading) fileInputRef.current?.click();
               }}
@@ -1748,38 +1756,54 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                   execution session on send (design 27 §4.5). The depth lives
                   inside this menu as a second-level row, so the composer row
                   carries one control instead of two. */}
-              {availableModels.length === 0 ? (
-                // Nothing to pick means no provider is configured — say so
-                // instead of leaving the slot empty (same reason as the
-                // execution composer's pill).
-                <ConfigureModelButton />
-              ) : (
-                <ModelMenu
-                  models={availableModels}
-                  accountsByProvider={providerAccounts}
-                  currentModel={currentModelId}
-                  currentProvider={currentProviderId}
-                  currentAccountId={null}
-                  onSelect={(m, p) =>
-                    // Whole-draft replace: picking a model keeps the rest of
-                    // the draft but resets the effort (the previous level may
-                    // not exist on the new model). Persisted to the session row.
-                    void saveDraft(agentId, {
-                      ...draft,
-                      model: m,
-                      provider: p,
-                      reasoning_effort: undefined,
-                    })
-                  }
-                  btnId="model"
-                  drawerLabel
-                  effort={reasoningEffort}
-                  effortLevels={reasoningLevels}
-                  onEffortChange={(e) =>
-                    void saveDraft(agentId, { ...draft, reasoning_effort: e })
-                  }
-                />
-              )}
+              {showHostModelPicker ? (
+                availableModels.length === 0 ? (
+                  // Nothing to pick means no provider is configured — say so
+                  // instead of leaving the slot empty (same reason as the
+                  // execution composer's pill).
+                  <ConfigureModelButton />
+                ) : (
+                  <ModelMenu
+                    models={availableModels}
+                    accountsByProvider={providerAccounts}
+                    currentModel={currentModelId}
+                    currentProvider={currentProviderId}
+                    currentAccountId={null}
+                    onSelect={(m, p) =>
+                      // Whole-draft replace: picking a model keeps the rest of
+                      // the draft but resets the effort (the previous level may
+                      // not exist on the new model). Persisted to the session row.
+                      void saveDraft(agentId, {
+                        ...draft,
+                        model: m,
+                        provider: p,
+                        reasoning_effort: undefined,
+                      })
+                    }
+                    btnId="model"
+                    drawerLabel
+                    effort={
+                      externalUi && !externalUi.showReasoningPicker
+                        ? null
+                        : reasoningEffort
+                    }
+                    effortLevels={
+                      externalUi && !externalUi.showReasoningPicker
+                        ? []
+                        : reasoningLevels
+                    }
+                    onEffortChange={
+                      externalUi && !externalUi.showReasoningPicker
+                        ? undefined
+                        : (e) =>
+                            void saveDraft(agentId, {
+                              ...draft,
+                              reasoning_effort: e,
+                            })
+                    }
+                  />
+                )
+              ) : null}
               {/* Icons never shrink — see the cluster header. */}
               <div className="flex shrink-0 items-center gap-1">
               {/* Per-chat ledger read (plan §4.6 phase two): the pair's

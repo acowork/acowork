@@ -103,6 +103,42 @@ describe("panelsDialogTabs", () => {
         expect(panelsDialogTabs(false)).toBe(panelsDialogTabs(false));
         expect(panelsDialogTabs(true)).toBe(panelsDialogTabs(true));
     });
+
+    it("hides Host product tabs for external-track agents until surfaces land", () => {
+        const tabs = panelsDialogTabs(false, { externalTrack: true });
+        expect(tabs).not.toContain("modelParams");
+        expect(tabs).not.toContain("sessionParams");
+        expect(tabs).not.toContain("chatRouter");
+        expect(tabs).not.toContain("mcpServers");
+        expect(tabs).not.toContain("builtinTools");
+        expect(tabs).not.toContain("schedules");
+        expect(tabs).not.toContain("promptsSkills");
+        expect(tabs).toContain("setup");
+        expect(tabs).toContain("status");
+        expect(tabs).toContain("permissions");
+    });
+
+    it("filters Bot Setup tabs from Profile surfaces (no engine hardcode)", () => {
+        const tabs = panelsDialogTabs(false, {
+            externalTrack: true,
+            surfaces: {
+                skills: false,
+                mcp: true,
+                builtinTools: false,
+                shellApproval: true,
+                attachments: false,
+                usage: true,
+                schedules: false,
+                hostLlm: false,
+                promptsSkills: false,
+            },
+        });
+        expect(tabs).toContain("mcpServers");
+        expect(tabs).not.toContain("builtinTools");
+        expect(tabs).not.toContain("modelParams");
+        expect(tabs).not.toContain("schedules");
+        expect(tabs).toContain("setup");
+    });
 });
 
 describe("panelsDialogTab", () => {

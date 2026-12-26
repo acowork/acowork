@@ -1,0 +1,70 @@
+# OpenCode — ACP Profile.
+# Derived from Orca OPENCODE_LAUNCH_SPEC (acp-launch-registry.ts).
+# Not migrated: managed accounts, scrub overlay restore, reactive dialect, listing parse, transcript.
+
+schema_version = 1
+id = "opencode"
+display_name = "OpenCode"
+transport = "acp"
+
+[launch]
+command = "opencode"
+args = ["acp"]
+version_args = ["--version"]
+minimum_version = "1.18.31"
+install_path_hints = [
+  "{home}/.opencode/bin",
+]
+
+[env]
+vars = { OPENCODE_CLIENT = "acp", OPENCODE_ENABLE_QUESTION_TOOL = "false" }
+scrub_keys = [
+  "OPENCODE_CONFIG_DIR",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "OPENCODE_DB",
+  "OPENCODE_AUTH_CONTENT",
+]
+
+[account]
+mode = "vendor_login"
+# Orca uses managed accountLocatorKind "opencode"; unmanaged data dir fallback:
+default_home = "{home}/.local/share/opencode"
+login_detect = []
+login_hint_i18n = "external.opencode.login"
+
+[permissions]
+mode_map = {}
+full_access_answers_requests = true
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = false
+compaction = true
+session_resume = true
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "command"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = true
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.opencode"

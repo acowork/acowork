@@ -130,10 +130,10 @@ if ($NetworkMode -eq "local") {
 
 $targetDir = Join-Path $WorkspaceRoot "target\$Profile"
 # Step count:
-#   -Start : Stop, Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Relay, Copy resources, Start (13)
-#   -Stop  : Stop, Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Relay, Copy resources      (12)
-#   else   :            Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Relay, Copy resources (11)
-$totalSteps = if ($Start) { 13 } elseif ($Stop) { 12 } else { 11 }
+#   -Start : Stop, Gateway, Runtime, External Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Relay, Copy resources, Start (14)
+#   -Stop  : Stop, Gateway, Runtime, External Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Relay, Copy resources      (13)
+#   else   :            Gateway, Runtime, External Runtime, Embed, LSP Relay, Node Agent, PM, Doc, User, Memory, Relay, Copy resources (12)
+$totalSteps = if ($Start) { 14 } elseif ($Stop) { 13 } else { 12 }
 
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host "ACowork Core Build Script" -ForegroundColor Cyan
@@ -153,10 +153,14 @@ $step = 0
 if ($Start -or $Stop) {
     # Step: Stop running processes
     $step++
-    Write-Host "[$step/$totalSteps] Stopping running Desktop, Gateway, Runtime, Embed, LSP Relay, Node Agent, PM, Doc, and User processes..." -ForegroundColor Yellow
+    Write-Host "[$step/$totalSteps] Stopping running Desktop, Gateway, Runtime, External Runtime, Embed, LSP Relay, Node Agent, PM, Doc, and User processes..." -ForegroundColor Yellow
 
     $gatewayProcs = Get-Process -Name "acowork-gateway" -ErrorAction SilentlyContinue
     $runtimeProcs = Get-Process -Name "acowork-runtime" -ErrorAction SilentlyContinue
+    # design 40: Node spawns `acowork-external-runtime` for package_kind=external;
+    # name is distinct from `acowork-runtime`, so it needs its own stop (Windows
+    # holds the .exe lock otherwise and cargo build fails with os error 5).
+    $extRuntimeProcs = Get-Process -Name "acowork-external-runtime" -ErrorAction SilentlyContinue
     $embedProcs   = Get-Process -Name "acowork-embed"   -ErrorAction SilentlyContinue
     # The LSP Relay runs in its own process group (see
     # core/acowork-gateway/src/lifecycle/lsp_relay.rs: cmd.process_group(0)),
@@ -203,6 +207,14 @@ if ($Start -or $Stop) {
         Write-Host "  Runtime stopped." -ForegroundColor Green
     } else {
         Write-Host "  No Runtime process running." -ForegroundColor Gray
+    }
+
+    if ($extRuntimeProcs) {
+        Write-Host "  Found External Runtime processes: $($extRuntimeProcs.Id -join ', ')" -ForegroundColor Gray
+        Stop-Process -Name "acowork-external-runtime" -Force -ErrorAction SilentlyContinue
+        Write-Host "  External Runtime stopped." -ForegroundColor Green
+    } else {
+        Write-Host "  No External Runtime process running." -ForegroundColor Gray
     }
 
     if ($embedProcs) {
@@ -438,6 +450,34 @@ try {
     Write-Host "  Runtime build completed." -ForegroundColor Green
 } catch {
     Write-Host "  Runtime build failed: $_" -ForegroundColor Red
+    exit 1
+}
+
+Write-Host ""
+
+# Step: Build External Runtime (design 40 — sibling of acowork-runtime.exe)
+#
+# Node resolves `acowork-external-runtime` via
+# `current_exe().parent().join("acowork-external-runtime.exe")` when
+# `package_kind = "external"`. Without this binary next to acowork-node /
+# acowork-gateway, external agents cannot spawn.
+$step++
+Write-Host "[$step/$totalSteps] Building External Runtime ($Profile mode)..." -ForegroundColor Yellow
+try {
+    $cargoArgs = @("build")
+    if ($Profile -eq "release") { $cargoArgs += "--release" }
+    $cargoArgs += @("-p", "acowork-external-runtime")
+    & cmd /c "cargo $($cargoArgs -join ' ')" 2>&1 | ForEach-Object {
+        if ($_ -match "error" -or $_ -match "Compiling") {
+            Write-Host "  $_" -ForegroundColor Gray
+        }
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build failed with exit code $LASTEXITCODE"
+    }
+    Write-Host "  External Runtime build completed." -ForegroundColor Green
+} catch {
+    Write-Host "  External Runtime build failed: $_" -ForegroundColor Red
     exit 1
 }
 

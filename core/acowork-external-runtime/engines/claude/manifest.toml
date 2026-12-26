@@ -1,4 +1,5 @@
 # Claude Code — stream-json transport (stub driver in v0; Profile schema coverage).
+# Derived from Orca CLAUDE_STRUCTURED_AGENT. Launch argv owned by SDK/Driver.
 
 schema_version = 1
 id = "claude"
@@ -9,15 +10,19 @@ transport = "claude_stream_json"
 command = "claude"
 args = []
 version_args = ["--version"]
-minimum_version = "0.0.0"
-install_path_hints = []
+install_path_hints = [
+  "{home}/.local/bin",
+]
 
 [account]
 mode = "vendor_login"
 home_env = "CLAUDE_CONFIG_DIR"
+default_home = "{home}/.claude"
+login_detect = []
 login_hint_i18n = "external.claude.login"
 
 [permissions]
+mode_map = { ask = "default", accept_edits = "acceptEdits", auto = "auto", full_access = "bypassPermissions" }
 enforcement = "provider"
 full_access_answers_requests = false
 
@@ -35,6 +40,12 @@ usage = true
 mcp = true
 image_prompts = true
 steering = true
+skills = false
+builtin_tools = false
+shell_approval = false
+schedules = false
+host_llm = false
+host_prompts = false
 
 [model]
 discovery = "session"

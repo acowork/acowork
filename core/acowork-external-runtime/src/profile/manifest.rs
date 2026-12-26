@@ -183,6 +183,25 @@ pub struct Capabilities {
     pub thread_goal: bool,
     #[serde(default)]
     pub shared_tool_process: bool,
+    /// Host skill pick / inject (composer `+` → Skills). Not vendor skills UI.
+    #[serde(default)]
+    pub skills: bool,
+    /// Host builtin-tool inventory switches (`agent-tools.json`).
+    #[serde(default)]
+    pub builtin_tools: bool,
+    /// Host shell-approval thresholds (session / setup). Prefer with
+    /// `permissions.enforcement = host_mediated`.
+    #[serde(default)]
+    pub shell_approval: bool,
+    /// Host cron / schedules card.
+    #[serde(default)]
+    pub schedules: bool,
+    /// Host LLM session/model/router parameter pages.
+    #[serde(default)]
+    pub host_llm: bool,
+    /// Host prompts & skills package editor (Setup → Prompts & Skills).
+    #[serde(default)]
+    pub host_prompts: bool,
 }
 
 impl Capabilities {

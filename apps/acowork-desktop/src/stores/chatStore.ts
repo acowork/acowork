@@ -3260,9 +3260,28 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     if (!sessionId) return;
 
     const previous = getAgentState(get(), agentId).sessionStates[sessionId]?.sessionContextWindow ?? null;
+    const previousUsage =
+      getAgentState(get(), agentId).sessionStates[sessionId]?.contextUsage ?? null;
 
     // Optimistically update frontend state. `null` = no override.
-    set((state) => updateSessionState(state, agentId, sessionId, { sessionContextWindow: window }));
+    // Also rebase the visible gauge denominator (`contextUsage.context_window`)
+    // so the popover header does not keep showing the vendor size until MQTT.
+    set((state) => {
+      const cu = getAgentState(state, agentId).sessionStates[sessionId]?.contextUsage;
+      if (cu && window != null && window > 0) {
+        const total = cu.total_tokens ?? 0;
+        return updateSessionState(state, agentId, sessionId, {
+          sessionContextWindow: window,
+          contextUsage: {
+            ...cu,
+            context_window: window,
+            usage_percent: Math.min(100, Math.round((total / window) * 100)),
+            usable_context: Math.max(0, window - total),
+          },
+        });
+      }
+      return updateSessionState(state, agentId, sessionId, { sessionContextWindow: window });
+    });
 
     // ADR-074 D3: write through the existing HTTP `PUT /sessions/{sid}/config`
     // (Gateway transparently proxies to Runtime) using `SessionConfigDelta`.
@@ -3281,12 +3300,22 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           log.warn(`[ChatStore] setSessionContextWindow HTTP ${resp.status}: ${detail}`);
           // Roll back the optimistic update on failure (the MQTT retained
           // snapshot never arrives for a rejected PUT).
-          set((state) => updateSessionState(state, agentId, sessionId, { sessionContextWindow: previous }));
+          set((state) =>
+            updateSessionState(state, agentId, sessionId, {
+              sessionContextWindow: previous,
+              ...(previousUsage ? { contextUsage: previousUsage } : {}),
+            }),
+          );
         }
       })
       .catch((err: unknown) => {
         log.warn("[ChatStore] setSessionContextWindow failed:", err);
-        set((state) => updateSessionState(state, agentId, sessionId, { sessionContextWindow: previous }));
+        set((state) =>
+          updateSessionState(state, agentId, sessionId, {
+            sessionContextWindow: previous,
+            ...(previousUsage ? { contextUsage: previousUsage } : {}),
+          }),
+        );
       });
   },
   loadAvailableModels: () => {

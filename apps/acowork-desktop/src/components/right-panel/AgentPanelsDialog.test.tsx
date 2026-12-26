@@ -88,6 +88,40 @@ describe("AgentPanelsDialog", () => {
     );
   });
 
+  it("hides Host product pages for external agents via capabilities", () => {
+    useAgentStore.setState({
+      selectedAgentId: "ext-1",
+      agents: {
+        "ext-1": {
+          meta: {
+            instance_id: "inst-ext",
+            agent_id: "com.acowork.external.dsh",
+            name: "DSH",
+            alive: true,
+            track: "external",
+            capabilities_json: JSON.stringify({
+              shell_approval: true,
+              usage: true,
+              mcp: false,
+              host_llm: false,
+            }),
+          },
+          profile: {},
+          sessions: [],
+        },
+      },
+    } as never);
+    render(<AgentPanelsDialog />);
+    const tabs = body().getAttribute("data-tabs") ?? "";
+    expect(tabs).toContain("setup");
+    expect(tabs).toContain("permissions");
+    expect(tabs).toContain("status");
+    expect(tabs).not.toContain("modelParams");
+    expect(tabs).not.toContain("mcpServers");
+    expect(tabs).not.toContain("builtinTools");
+    expect(tabs).not.toContain("schedules");
+  });
+
   it("renders the store's tab and follows a nav click", () => {
     render(<AgentPanelsDialog />);
     expect(body().getAttribute("data-active")).toBe("status");

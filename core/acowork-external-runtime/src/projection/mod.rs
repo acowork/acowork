@@ -12,6 +12,7 @@ fn default_named_map() -> HashMap<&'static str, &'static str> {
         ("tool_call", "tool_call_begin"),
         ("tool_call_update", "tool_call_end"),
         ("usage_update", "usage"),
+        ("token_usage", "usage"),
         ("permission_request", "permission_request"),
     ])
 }
@@ -55,9 +56,17 @@ impl Projector {
             VendorEvent::Usage {
                 input_tokens,
                 output_tokens,
+                context_used,
+                context_size,
+                cache_read_tokens,
+                cache_write_tokens,
             } => Some(PlatformEvent::Usage {
                 input_tokens,
                 output_tokens,
+                context_used,
+                context_size,
+                cache_read_tokens,
+                cache_write_tokens,
             }),
             VendorEvent::PermissionRequest { request_id, detail } => {
                 Some(PlatformEvent::PermissionRequest { request_id, detail })
@@ -98,10 +107,32 @@ impl Projector {
                     .map(|v| v.to_string())
                     .unwrap_or_default(),
             }),
-            "usage" => Some(PlatformEvent::Usage {
-                input_tokens: payload_u64(&payload, &["input_tokens", "inputTokens"]),
-                output_tokens: payload_u64(&payload, &["output_tokens", "outputTokens"]),
-            }),
+            "usage" => {
+                let nested = payload
+                    .get("usage")
+                    .or_else(|| payload.get("cumulativeUsage"))
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                Some(PlatformEvent::Usage {
+                    input_tokens: payload_u64(&nested, &["input_tokens", "inputTokens", "promptTokens"])
+                        .or_else(|| payload_u64(&payload, &["input_tokens", "inputTokens"])),
+                    output_tokens: payload_u64(
+                        &nested,
+                        &["output_tokens", "outputTokens", "completionTokens"],
+                    )
+                    .or_else(|| payload_u64(&payload, &["output_tokens", "outputTokens"])),
+                    context_used: payload_u64(&payload, &["used"]),
+                    context_size: payload_u64(&payload, &["size"]),
+                    cache_read_tokens: payload_u64(
+                        &nested,
+                        &["cachedReadTokens", "cache_read_tokens"],
+                    ),
+                    cache_write_tokens: payload_u64(
+                        &nested,
+                        &["cachedWriteTokens", "cache_write_tokens"],
+                    ),
+                })
+            }
             "permission_request" => Some(PlatformEvent::PermissionRequest {
                 request_id: payload_str(&payload, &["request_id", "id"])
                     .unwrap_or_else(|| "unknown".into()),

@@ -258,10 +258,16 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
         if (response.ok) {
           addToast({ type: "success", message: "Workspace added" });
           void fetchWorkspaces(selectedAgentId);
+        } else {
+          const err = await response.json().catch(() => null);
+          addToast({
+            type: "error",
+            message: err?.error || `Failed to add workspace (HTTP ${response.status})`,
+          });
         }
       }
     } catch {
-      // User cancelled
+      // User cancelled the OS folder dialog — not an error.
     }
   };
 

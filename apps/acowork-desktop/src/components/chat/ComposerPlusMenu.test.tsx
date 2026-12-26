@@ -172,6 +172,35 @@ describe("ComposerPlusMenu", () => {
     expect(screen.getByText("chatPanel.plusScreenshot")).toBeTruthy();
   });
 
+  it("hides unsupported Host surfaces from external Profile capabilities", () => {
+    stubFetch();
+    render(
+      <ComposerPlusMenu
+        readOnly={false}
+        onPickAttachments={vi.fn()}
+        onPickScreenshot={vi.fn()}
+        surfaces={{
+          skills: false,
+          mcp: false,
+          builtinTools: false,
+          shellApproval: true,
+          attachments: false,
+          usage: true,
+          schedules: false,
+          hostLlm: false,
+          promptsSkills: false,
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText("chatPanel.plusMenu"));
+    expect(screen.queryByText("chatPanel.plusSkills")).toBeNull();
+    expect(screen.queryByText("chatPanel.plusMcp")).toBeNull();
+    expect(screen.queryByText("chatPanel.plusBuiltinTools")).toBeNull();
+    expect(screen.queryByText("chatPanel.plusAttachments")).toBeNull();
+    expect(screen.queryByText("chatPanel.plusScreenshot")).toBeNull();
+    expect(screen.getByText("agentSetup.shellCommandApproval")).toBeTruthy();
+  });
+
   it("offers the new-session row only when the caller supplies it", () => {
     stubFetch();
     renderMenu();

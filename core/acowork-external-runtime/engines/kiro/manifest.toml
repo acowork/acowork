@@ -1,0 +1,63 @@
+# Kiro — ACP Profile.
+# Derived from Orca KIRO_LAUNCH_SPEC.
+
+schema_version = 1
+id = "kiro"
+display_name = "Kiro"
+transport = "acp"
+
+[launch]
+command = "kiro-cli"
+args = ["acp", "--agent-engine", "v3", "--auth-method", "cli"]
+version_args = ["--version"]
+minimum_version = "3.1.0"
+install_path_hints = [
+  "{home}/.local/bin",
+  "{localappdata}/Kiro-Cli",
+]
+
+[env]
+scrub_keys = []
+
+[account]
+mode = "vendor_login"
+home_env = "KIRO_HOME"
+default_home = "{home}/.kiro"
+login_detect = []
+login_hint_i18n = "external.kiro.login"
+
+[permissions]
+mode_map = {}
+full_access_answers_requests = true
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = false
+compaction = false
+session_resume = true
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "command"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = true
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.kiro"

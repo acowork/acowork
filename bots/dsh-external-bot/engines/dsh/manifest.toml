@@ -1,6 +1,9 @@
 # DeepSeek Harness — ACP Profile.
 # Desktop install ships `resources/runtime/cli/bin/dsh.cmd` (may be off PATH);
 # resolver also reads Uninstall InstallLocation / `$env:DSH_CLI_DIR`.
+#
+# Capabilities drive Desktop degrade (design 40). Flip booleans here for Codex-
+# style adapters — do not add engine_kind branches in React.
 
 schema_version = 1
 id = "dsh"
@@ -13,8 +16,9 @@ args = ["--profile", "acp"]
 version_args = ["--version"]
 minimum_version = "0.2.0"
 install_path_hints = [
+  "{localappdata}/Programs/DeepSeek Harness/resources/runtime/cli/bin",
   "{home}/.local/bin",
-  "{localappdata}/dsh/bin",
+  "/usr/local/bin",
 ]
 
 [env]
@@ -24,7 +28,8 @@ scrub_keys = ["DSH_PERMISSION_MODE"]
 mode = "vendor_login"
 home_env = "DSH_HOME"
 default_home = "{home}/.dsh"
-login_detect = []
+# Portable probe — no DSH CLI subcommand required (external-runtime `@exists`).
+login_detect = ["@exists", "{home}/.dsh/.credentials.yaml"]
 login_hint_i18n = "external.dsh.login"
 
 [permissions]
@@ -35,21 +40,31 @@ enforcement = "host_mediated"
 turn_stream = true
 tool_calls = true
 cancel = true
-model_list = true
+# Hide Host model picker until vendor model discovery is wired.
+model_list = false
 reasoning = false
 compaction = false
 session_resume = true
 ask_question = false
 rewind = false
 fork = false
-usage = false
+usage = true
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+# Host workspace access → DSH_PERMISSION_MODE; shell thresholds still Host-side.
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
 
 [model]
-discovery = "session"
+discovery = "none"
 
 [ui]
 profile = "external_vendor_auth"
-show_model_picker = true
+show_model_picker = false
 show_reasoning_picker = false
 show_login_card = true
 

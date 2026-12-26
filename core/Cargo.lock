@@ -116,9 +116,13 @@ version = "0.1.7"
 dependencies = [
  "acowork-core",
  "acowork-mqtt-session",
+ "acowork-runtime",
+ "acowork-sqlite",
  "anyhow",
  "async-trait",
  "axum 0.8.9",
+ "base64 0.22.1",
+ "chrono",
  "clap",
  "futures-util",
  "prost",

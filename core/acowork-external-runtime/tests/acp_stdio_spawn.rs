@@ -48,6 +48,7 @@ engine_kind = "external.stdio_fake"
             workspace: tmp.path().to_path_buf(),
             message: "ping".into(),
             full_access: false,
+            workspace_access: "read-write".into(),
             model: None,
         })
         .await

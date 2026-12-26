@@ -7,6 +7,7 @@ use crate::event::PlatformEvent;
 use crate::profile::ProfileCatalog;
 use crate::projection::Projector;
 use futures_util::StreamExt;
+use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ pub struct TurnRequest {
     pub workspace: PathBuf,
     pub message: String,
     pub full_access: bool,
+    /// Host workspace access: `"read-only"` | `"read-write"`.
+    pub workspace_access: String,
     pub model: Option<String>,
 }
 
@@ -40,8 +43,18 @@ impl SessionSupervisor {
         &self.catalog
     }
 
-    /// Run one turn end-to-end for conformance / CLI.
-    pub async fn run_turn(&self, req: TurnRequest) -> Result<TurnOutcome> {
+    /// Run one turn, invoking `on_event` as each platform event is projected
+    /// (live MQTT / UI). Buffering until TurnEnd leaves Desktop stuck on
+    /// "working" with no tool/think updates for long ACP turns.
+    pub async fn run_turn_streaming<F, Fut>(
+        &self,
+        req: TurnRequest,
+        mut on_event: F,
+    ) -> Result<TurnOutcome>
+    where
+        F: FnMut(PlatformEvent) -> Fut,
+        Fut: Future<Output = ()>,
+    {
         let profile = self
             .catalog
             .get(&req.profile_id)
@@ -61,6 +74,7 @@ impl SessionSupervisor {
                 &SessionRequest {
                     workspace: req.workspace.clone(),
                     full_access: req.full_access,
+                    workspace_access: req.workspace_access.clone(),
                     model: req.model.clone(),
                 },
             )
@@ -77,6 +91,7 @@ impl SessionSupervisor {
                     platform,
                     PlatformEvent::TurnEnd | PlatformEvent::TurnError { .. }
                 );
+                on_event(platform.clone()).await;
                 events.push(platform);
                 if is_end {
                     break;
@@ -91,6 +106,11 @@ impl SessionSupervisor {
             transport: profile.manifest.transport.to_string(),
             events,
         })
+    }
+
+    /// Run one turn end-to-end for conformance / CLI (collects then returns).
+    pub async fn run_turn(&self, req: TurnRequest) -> Result<TurnOutcome> {
+        self.run_turn_streaming(req, |_ev| async {}).await
     }
 
     /// Start a turn, cancel after `after`, then drain remaining events (design 40 cancel card).
@@ -111,6 +131,7 @@ impl SessionSupervisor {
                 &SessionRequest {
                     workspace: req.workspace.clone(),
                     full_access: req.full_access,
+                    workspace_access: req.workspace_access.clone(),
                     model: req.model.clone(),
                 },
             )

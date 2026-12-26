@@ -70,6 +70,8 @@ import { ProviderLogo } from "../common/ProviderLogo";
 import { ConfigureModelButton } from "./ConfigureModelButton";
 import { ExternalLoginCard } from "./ExternalLoginCard";
 import {
+  dismissExternalLoginCard,
+  isExternalLoginCardDismissed,
   loadExternalUiPolicy,
   policyFromAgentMeta,
   type ExternalUiPolicy,
@@ -546,18 +548,28 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   const [loginCardDismissed, setLoginCardDismissed] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    setLoginCardDismissed(false);
+    if (selectedAgentId) {
+      setLoginCardDismissed(isExternalLoginCardDismissed(selectedAgentId));
+    } else {
+      setLoginCardDismissed(false);
+    }
     const fromMeta = selectedAgent
       ? policyFromAgentMeta(selectedAgent)
       : null;
     if (fromMeta) {
+      // Meta has no live detect — paint pickers immediately, then refresh
+      // showLoginCard from `/profiles` (detect-gated).
       setExternalUi(fromMeta);
-      return;
+    } else {
+      setExternalUi(null);
     }
-    setExternalUi(null);
-    if (!selectedAgentId || !selectedAgent?.alive) return;
+    if (!selectedAgentId || !selectedAgent?.alive) {
+      return () => {
+        cancelled = true;
+      };
+    }
     void loadExternalUiPolicy(selectedAgentId).then((policy) => {
-      if (!cancelled) setExternalUi(policy);
+      if (!cancelled && policy) setExternalUi(policy);
     });
     return () => {
       cancelled = true;
@@ -3020,7 +3032,10 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               <ExternalLoginCard
                 engineKind={externalUi.engineKind}
                 loginHintI18n={externalUi.loginHintI18n}
-                onDismiss={() => setLoginCardDismissed(true)}
+                onDismiss={() => {
+                  if (selectedAgentId) dismissExternalLoginCard(selectedAgentId);
+                  setLoginCardDismissed(true);
+                }}
               />
             ) : null}
             <div className={COMPOSER_WRAP_CN}>
@@ -3157,6 +3172,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               <ComposerPlusMenu
                 readOnly={readOnlySession}
                 disabled={!selectedAgentId || !currentSessionId}
+                surfaces={externalUi?.surfaces ?? null}
                 onPickAttachments={() => void handleFileUpload()}
                 onPickScreenshot={() => {
                   void startScreenshot();

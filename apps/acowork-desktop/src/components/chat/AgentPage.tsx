@@ -29,6 +29,7 @@ import { SubagentCapsuleBar } from "./SubagentCapsuleBar";
 import { AgentChatView } from "./AgentChatView";
 import { ChatHistoryDialog } from "./ChatHistoryDialog";
 import { useTranslation } from "../../i18n/useTranslation";
+import { isExternalAgent } from "../../lib/externalUi";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
 
@@ -49,6 +50,8 @@ export function AgentPage({
     selectedAgentId ? s.byAgent[selectedAgentId] : undefined,
   );
   const alive = !!agentMeta?.alive;
+  // design 40: external track is execution-only — no intent Chat surface.
+  const externalExecOnly = isExternalAgent(agentMeta);
   // In-conversation history dialog (ADR-097): state lives here so the trigger
   // can render in `SessionTabBar`'s title cluster while `AgentChatView` keeps
   // the locate/scroll effect. Declared before the early returns (rules of hooks).
@@ -60,8 +63,11 @@ export function AgentPage({
     // pair cannot have a session yet (creating one needs the Runtime),
     // so no fetch is issued. `openAgent` short-circuits when already
     // resolved, so alive flips never refetch.
-    if (selectedAgentId && alive) void useChatSessionStore.getState().openAgent(selectedAgentId);
-  }, [selectedAgentId, alive]);
+    // External track (design 40): no intent Chat — skip ensure_pair entirely.
+    if (selectedAgentId && alive && !externalExecOnly) {
+      void useChatSessionStore.getState().openAgent(selectedAgentId);
+    }
+  }, [selectedAgentId, alive, externalExecOnly]);
 
   if (!selectedAgentId) return null;
 
@@ -71,6 +77,15 @@ export function AgentPage({
   // need a live Runtime to answer. The tab strip returns as soon as the
   // agent comes up.
   if (!alive) {
+    return (
+      <div className="flex min-w-0 flex-1">
+        <ChatPanel />
+      </div>
+    );
+  }
+
+  // External runtime: Host exec sessions only — hide the pinned Chat tab.
+  if (externalExecOnly) {
     return (
       <div className="flex min-w-0 flex-1">
         <ChatPanel />

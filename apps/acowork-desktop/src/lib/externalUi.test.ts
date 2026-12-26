@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  isExternalAgent,
   isRegisteredUiProfile,
+  normalizeExternalCapabilities,
   pickExternalProfile,
   policyFromAgentMeta,
   resolveExternalUiPolicy,
+  surfacesFromCapabilities,
   type ExternalProfileRow,
 } from "./externalUi";
 
@@ -66,8 +69,45 @@ describe("externalUi", () => {
     expect(policy.showLoginCard).toBe(false);
   });
 
-  it("vendor_auth profile defaults showLoginCard when ui flag is off", () => {
+  it("maps capabilities onto composer / setup surfaces", () => {
     const policy = resolveExternalUiPolicy(
+      row({
+        capabilities: {
+          mcp: true,
+          image_prompts: true,
+          skills: false,
+          builtin_tools: false,
+          shell_approval: true,
+          schedules: false,
+          host_llm: false,
+          host_prompts: false,
+          usage: true,
+        },
+      }),
+    );
+    expect(policy.surfaces).toEqual({
+      skills: false,
+      mcp: true,
+      builtinTools: false,
+      shellApproval: true,
+      attachments: true,
+      usage: true,
+      schedules: false,
+      hostLlm: false,
+      promptsSkills: false,
+    });
+  });
+
+  it("defaults missing capability keys to false", () => {
+    const caps = normalizeExternalCapabilities({ turn_stream: true });
+    expect(caps.turn_stream).toBe(true);
+    expect(caps.mcp).toBe(false);
+    expect(caps.host_llm).toBe(false);
+    expect(surfacesFromCapabilities(caps).mcp).toBe(false);
+  });
+
+  it("login card follows /profiles show_login_card (detect-gated server-side)", () => {
+    const hidden = resolveExternalUiPolicy(
       row({
         ui: {
           profile: "external_vendor_auth",
@@ -77,8 +117,19 @@ describe("externalUi", () => {
         },
       }),
     );
-    expect(policy.showLoginCard).toBe(true);
-    expect(policy.uiProfile).toBe("external_vendor_auth");
+    expect(hidden.showLoginCard).toBe(false);
+    expect(hidden.uiProfile).toBe("external_vendor_auth");
+    const shown = resolveExternalUiPolicy(
+      row({
+        ui: {
+          profile: "external_vendor_auth",
+          show_model_picker: false,
+          show_reasoning_picker: false,
+          show_login_card: true,
+        },
+      }),
+    );
+    expect(shown.showLoginCard).toBe(true);
   });
 
   it("picks preferred profile by id or engine_kind", () => {
@@ -96,11 +147,27 @@ describe("externalUi", () => {
       track: "external",
       engine_kind: "external.hermes",
       ui_profile: "external_vendor_auth",
-      capabilities_json: JSON.stringify({ model_list: true, reasoning: false }),
+      capabilities_json: JSON.stringify({
+        model_list: true,
+        reasoning: false,
+        mcp: true,
+        shell_approval: true,
+      }),
     });
     expect(policy?.showModelPicker).toBe(true);
     expect(policy?.showReasoningPicker).toBe(false);
-    expect(policy?.showLoginCard).toBe(true);
+    expect(policy?.surfaces.mcp).toBe(true);
+    expect(policy?.surfaces.shellApproval).toBe(true);
+    expect(policy?.surfaces.hostLlm).toBe(false);
+    // Meta has no live detect — card stays off until `/profiles` lands.
+    expect(policy?.showLoginCard).toBe(false);
     expect(policyFromAgentMeta({ track: "builtin" })).toBeNull();
+  });
+
+  it("detects external via agent_id when track fields were wiped", () => {
+    expect(isExternalAgent({ agent_id: "com.acowork.external.dsh" })).toBe(true);
+    expect(isExternalAgent({ agent_id: "com.acowork.operator" })).toBe(false);
+    expect(isExternalAgent({ track: "external" })).toBe(true);
+    expect(policyFromAgentMeta({ agent_id: "com.acowork.external.dsh" })).not.toBeNull();
   });
 });

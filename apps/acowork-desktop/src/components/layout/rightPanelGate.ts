@@ -27,6 +27,7 @@
  * an invisible panel, and `lib/workspaceFsWatch.ts` needs the difference (see
  * `layoutStore.hoverPanelTab`).
  */
+import type { ExternalUiSurfaces } from "../../lib/externalUi";
 import { SETUP_SECTION_TABS, type PanelTab } from "../../stores/layoutStore";
 
 export interface RightPanelFlags {
@@ -109,8 +110,57 @@ const DIALOG_PANEL_TABS: readonly PanelTab[] = [
 ];
 const DIALOG_PANEL_TABS_DEBUG: readonly PanelTab[] = [...DIALOG_PANEL_TABS, "debug"];
 
-export function panelsDialogTabs(debugMode: boolean): readonly PanelTab[] {
-  return debugMode ? DIALOG_PANEL_TABS_DEBUG : DIALOG_PANEL_TABS;
+/**
+ * Filter Bot Setup / panels-dialog nav from Profile surfaces (design 40).
+ * Builtin agents pass no surfaces → full list. External agents pass the
+ * degrade map from `externalUi.surfaces` — never `if (engine === "dsh")`.
+ *
+ * When `externalTrack` is set but surfaces are not yet known (meta wiped /
+ * `/profiles` pending), hide Host-product pages that almost never apply
+ * until capabilities land (conservative blank rather than a misleading Host
+ * LLM / MCP editor).
+ */
+const EXTERNAL_PENDING_HIDE: ReadonlySet<PanelTab> = new Set([
+  "sessionParams",
+  "modelParams",
+  "chatRouter",
+  "schedules",
+  "builtinTools",
+  "mcpServers",
+  "promptsSkills",
+]);
+
+export function panelsDialogTabs(
+  debugMode: boolean,
+  opts?: {
+    externalTrack?: boolean;
+    surfaces?: ExternalUiSurfaces | null;
+  },
+): readonly PanelTab[] {
+  const base = debugMode ? DIALOG_PANEL_TABS_DEBUG : DIALOG_PANEL_TABS;
+  if (!opts?.externalTrack) return base;
+  const surfaces = opts.surfaces;
+  if (!surfaces) {
+    return base.filter((id) => !EXTERNAL_PENDING_HIDE.has(id));
+  }
+  return base.filter((id) => {
+    switch (id) {
+      case "sessionParams":
+      case "modelParams":
+      case "chatRouter":
+        return surfaces.hostLlm;
+      case "schedules":
+        return surfaces.schedules;
+      case "builtinTools":
+        return surfaces.builtinTools;
+      case "mcpServers":
+        return surfaces.mcp;
+      case "promptsSkills":
+        return surfaces.promptsSkills;
+      default:
+        return true;
+    }
+  });
 }
 
 /**

@@ -25,7 +25,7 @@
  * `debug` is the exception — it renders `AgentDebugPanel` directly, because
  * that code left `RightPanel` with the pane's debug tab.
  */
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import {
   CalendarClock,
   Cpu,
@@ -47,6 +47,10 @@ import {
 } from "../../lib/dialogChrome";
 import { cn } from "../../lib/utils";
 import { interactiveHover, listRowSelectedTint } from "../../lib/ui-styles";
+import {
+  isExternalAgent,
+  policyFromAgentMeta,
+} from "../../lib/externalUi";
 import { useAgentStore } from "../../stores/agentStore";
 import { useLayoutStore, type PanelTab } from "../../stores/layoutStore";
 import { panelsDialogTabs } from "../layout/rightPanelGate";
@@ -89,7 +93,18 @@ export function AgentPanelsDialog() {
   const debugMode = useAgentStore((s) =>
     s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta.debug_state === "enabled" : false,
   );
-  const tabs = panelsDialogTabs(debugMode);
+  const selectedMeta = useAgentStore((s) =>
+    s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta : undefined,
+  );
+  const externalPolicy = useMemo(
+    () => (selectedMeta ? policyFromAgentMeta(selectedMeta) : null),
+    [selectedMeta],
+  );
+  const externalTrack = isExternalAgent(selectedMeta);
+  const tabs = panelsDialogTabs(debugMode, {
+    externalTrack,
+    surfaces: externalPolicy?.surfaces ?? null,
+  });
   const current = tabs.includes(activeTab) ? activeTab : tabs[0];
 
   // The remembered tab can be one this dialog does not carry (`workspace`,

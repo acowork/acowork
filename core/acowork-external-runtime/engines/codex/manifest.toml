@@ -1,4 +1,5 @@
 # Codex — app-server transport (stub driver in v0; Profile schema coverage).
+# Derived from Orca CODEX_STRUCTURED_AGENT (+ app-server launch). Driver still stub.
 
 schema_version = 1
 id = "codex"
@@ -9,16 +10,21 @@ transport = "codex_app_server"
 command = "codex"
 args = ["app-server"]
 version_args = ["--version"]
-minimum_version = "0.0.0"
-install_path_hints = []
+minimum_version = "0.136.0"
+install_path_hints = [
+  "{home}/.local/bin",
+]
 
 [account]
 mode = "vendor_login"
 home_env = "CODEX_HOME"
 default_home = "{home}/.codex"
+login_detect = []
 login_hint_i18n = "external.codex.login"
 
 [permissions]
+# Orca approvalEnforcement: provider — Host does not answer permission RPC.
+mode_map = { ask = "approval=on-request;sandbox=read-only;reviewer=user", auto = "approval=on-request;sandbox=workspace-write;reviewer=auto_review", full_access = "approval=never;sandbox=danger-full-access" }
 enforcement = "provider"
 full_access_answers_requests = false
 
@@ -37,6 +43,12 @@ mcp = true
 image_prompts = true
 steering = true
 thread_goal = true
+skills = false
+builtin_tools = false
+shell_approval = false
+schedules = false
+host_llm = false
+host_prompts = false
 
 [model]
 discovery = "session"

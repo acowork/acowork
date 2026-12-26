@@ -234,6 +234,7 @@ async fn main() -> Result<()> {
                         workspace,
                         message,
                         full_access,
+                        workspace_access: "read-write".into(),
                         model: None,
                     };
                     let outcome = if let Some(ms) = cancel_ms {
@@ -259,6 +260,8 @@ async fn main() -> Result<()> {
                     agent_instance_id,
                     agent_id,
                     profile,
+                    package_path,
+                    work_dir,
                     gateway_host,
                     node_id,
                     mqtt_port,
@@ -272,9 +275,14 @@ async fn main() -> Result<()> {
                     } else {
                         listen
                     };
+                    let instance_id = agent_instance_id
+                        .clone()
+                        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                    let agent_id_s = agent_id
+                        .clone()
+                        .unwrap_or_else(|| "external.unknown".into());
                     let http_endpoint = if let Some(base) = http_advertise_endpoint.as_deref() {
-                        let iid = agent_instance_id.as_deref().unwrap_or("unknown");
-                        format!("{}/agents/{}", base.trim_end_matches('/'), iid)
+                        format!("{}/agents/{}", base.trim_end_matches('/'), instance_id)
                     } else {
                         format!("http://{addr}")
                     };
@@ -295,9 +303,8 @@ async fn main() -> Result<()> {
                             mqtt_username,
                             mqtt_password,
                             identity: acowork_external_runtime::mqtt::ArpMinIdentity {
-                                agent_id: agent_id.unwrap_or_else(|| "external.unknown".into()),
-                                instance_id: agent_instance_id
-                                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                                agent_id: agent_id_s.clone(),
+                                instance_id: instance_id.clone(),
                                 node_id: node_id.unwrap_or_default(),
                                 version: env!("CARGO_PKG_VERSION").into(),
                                 http_endpoint,
@@ -308,11 +315,24 @@ async fn main() -> Result<()> {
                             },
                         }
                     });
+                    let work_dir = work_dir.unwrap_or_else(|| {
+                        package_path
+                            .as_ref()
+                            .map(|p| p.join("workspace"))
+                            .unwrap_or_else(|| PathBuf::from("."))
+                    });
                     acowork_external_runtime::http::serve(
-                        addr,
-                        catalog,
-                        DriverRegistry::v0(),
-                        mqtt,
+                        acowork_external_runtime::http::ServeArgs {
+                            addr,
+                            catalog,
+                            drivers: DriverRegistry::v0(),
+                            mqtt,
+                            agent_id: agent_id_s,
+                            instance_id,
+                            work_dir,
+                            package_dir: package_path,
+                            primary_profile: profile,
+                        },
                     )
                     .await?;
                 }

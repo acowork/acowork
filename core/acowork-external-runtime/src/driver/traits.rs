@@ -19,7 +19,10 @@ pub enum InstallState {
 #[derive(Debug, Clone)]
 pub struct SessionRequest {
     pub workspace: std::path::PathBuf,
+    /// Host "full access" / YOLO — maps to DSH `danger-full-access`.
     pub full_access: bool,
+    /// Host workspace access: `"read-only"` | `"read-write"` (default write).
+    pub workspace_access: String,
     pub model: Option<String>,
 }
 

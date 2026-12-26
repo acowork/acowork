@@ -24,6 +24,16 @@ pub enum PlatformEvent {
         input_tokens: Option<u64>,
         #[serde(default)]
         output_tokens: Option<u64>,
+        /// ACP `usage_update.used` — tokens currently in the context window.
+        #[serde(default)]
+        context_used: Option<u64>,
+        /// ACP `usage_update.size` — context window limit.
+        #[serde(default)]
+        context_size: Option<u64>,
+        #[serde(default)]
+        cache_read_tokens: Option<u64>,
+        #[serde(default)]
+        cache_write_tokens: Option<u64>,
     },
     PermissionRequest {
         request_id: String,
@@ -60,6 +70,14 @@ pub enum VendorEvent {
     Usage {
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
+        #[serde(default)]
+        context_used: Option<u64>,
+        #[serde(default)]
+        context_size: Option<u64>,
+        #[serde(default)]
+        cache_read_tokens: Option<u64>,
+        #[serde(default)]
+        cache_write_tokens: Option<u64>,
     },
     PermissionRequest {
         request_id: String,

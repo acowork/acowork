@@ -5,11 +5,15 @@
 package_kind = "external"
 
 agent_id = "com.acowork.external.dsh"
-version = "0.1.0"
+version = "0.1.5"
 name = "DeepSeek Harness (External)"
 role = "External ACP agent"
 description = "Sample package that drives DeepSeek Harness via acowork-external-runtime (EGP/ACP)."
 author = "ACowork"
-runtime_version = "0.1.0"
+runtime_version = "0.1.2"
 dev = false
 labels = ["external", "dsh", "acp"]
+avatar = "assets/avatar.png"
+
+[[permissions]]
+type = "Network"

@@ -108,6 +108,7 @@ async fn fake_acp_turn_emits_projected_events() {
             workspace: std::env::temp_dir(),
             message: "ping".into(),
             full_access: false,
+            workspace_access: "read-write".into(),
             model: None,
         })
         .await
@@ -160,6 +161,7 @@ async fn codex_stub_acquire_fails_closed() {
             workspace: std::env::temp_dir(),
             message: "hi".into(),
             full_access: false,
+            workspace_access: "read-write".into(),
             model: None,
         })
         .await

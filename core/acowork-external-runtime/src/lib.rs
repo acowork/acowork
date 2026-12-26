@@ -8,6 +8,7 @@ pub mod error;
 pub mod event;
 pub mod http;
 pub mod mqtt;
+pub mod platform;
 pub mod profile;
 pub mod projection;
 pub mod session;

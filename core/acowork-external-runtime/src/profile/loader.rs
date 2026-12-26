@@ -45,10 +45,10 @@ impl ProfileCatalog {
     ///
     /// Prefer an explicit id; else the sole profile; else the first non-`fake_acp`.
     pub fn primary(&self, prefer: Option<&str>) -> Option<&EngineProfile> {
-        if let Some(id) = prefer {
-            if let Some(p) = self.get(id) {
-                return Some(p);
-            }
+        if let Some(id) = prefer
+            && let Some(p) = self.get(id)
+        {
+            return Some(p);
         }
         if self.profiles.len() == 1 {
             return self.profiles.values().next();

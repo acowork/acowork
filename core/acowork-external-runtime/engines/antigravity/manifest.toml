@@ -1,0 +1,68 @@
+# Antigravity (agy) — ACP Profile.
+# Derived from Orca ANTIGRAVITY_LAUNCH_SPEC. Heavily hook-driven; TOML is launch/account floor only.
+
+schema_version = 1
+id = "antigravity"
+display_name = "Antigravity"
+transport = "acp"
+
+[launch]
+command = "agy"
+args = ["acp"]
+version_args = ["--version"]
+minimum_version = "1.5.5"
+install_path_hints = [
+  "{localappdata}/agy/bin",
+  "{home}/.local/bin",
+]
+
+[env]
+vars = { AGY_CLI_DISABLE_AUTO_UPDATE = "true" }
+scrub_keys = [
+  "GEMINI_API_KEY",
+  "GCLOUD_PROJECT",
+  "CLOUDSDK_CORE_PROJECT",
+]
+
+[account]
+mode = "vendor_login"
+home_env = "GEMINI_HOME"
+default_home = "{home}/.gemini"
+login_detect = []
+login_hint_i18n = "external.antigravity.login"
+
+[permissions]
+mode_map = { ask = "default", accept_edits = "accept-edits", auto = "auto", full_access = "default" }
+full_access_answers_requests = true
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = false
+compaction = true
+session_resume = true
+usage = false
+mcp = true
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "session"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = true
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.antigravity"

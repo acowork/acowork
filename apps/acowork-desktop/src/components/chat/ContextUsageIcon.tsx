@@ -106,7 +106,13 @@ export function ContextUsageIcon({
   // (which is gated by DevMode and only fires on the debug snapshot path).
   // The popover is global UI; reading from chatStore ensures the
   // breakdown is populated even when the Debug Panel is closed.
+  // External / ACP runtimes only report aggregate used/size — no Host
+  // ContextBuilder sections — so an empty list must not render five
+  // fake 0.0% rows under a non-zero header total.
   const sectionList = contextUsage?.sections ?? [];
+  const hasSectionBreakdown = sectionList.some(
+    (s) => Number.isFinite(s.size_bytes) && s.size_bytes > 0,
+  );
 
   // ADR-066 §6: cache hit rate, provider-aware.  `null` means "no
   // signal" — either the provider doesn't report cache tokens, no LLM
@@ -579,43 +585,57 @@ const handleCompressSummary = () => {
               aria-valuemax={100}
               aria-valuenow={Math.floor(usagePercent)}
             >
-              {usageBreakdown.map((category) => {
-                if (category.percentage <= 0) return null;
-                const meta = CATEGORY_META[category.key];
-                return (
-                  <span
-                    key={category.key}
-                    className="h-full transition-[width] duration-300"
-                    style={{ width: `${category.percentage}%`, backgroundColor: meta.color }}
-                  />
-                );
-              })}
+              {hasSectionBreakdown ? (
+                usageBreakdown.map((category) => {
+                  if (category.percentage <= 0) return null;
+                  const meta = CATEGORY_META[category.key];
+                  return (
+                    <span
+                      key={category.key}
+                      className="h-full transition-[width] duration-300"
+                      style={{ width: `${category.percentage}%`, backgroundColor: meta.color }}
+                    />
+                  );
+                })
+              ) : usagePercent > 0 ? (
+                // Aggregate-only usage (external ACP): single fill matching
+                // the header total — no invented category split.
+                <span
+                  className="h-full transition-[width] duration-300"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, usagePercent))}%`,
+                    backgroundColor: CATEGORY_META.messages.color,
+                  }}
+                />
+              ) : null}
             </div>
           </div>
 
-          <div className="px-3 py-1">
-            {usageBreakdown.map((category) => {
-              const meta = CATEGORY_META[category.key];
-              return (
-                <div
-                  key={category.key}
-                  className="flex min-h-7 items-center gap-2 px-1 text-xs"
-                  title={t(meta.labelKey)}
-                >
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: meta.color }}
-                  />
-                  <span className="font-normal text-text-secondary ">
-                    {t(meta.labelKey)}
-                  </span>
-                  <span className="ml-auto font-mono tabular-nums text-text-secondary ">
-                    {category.percentage.toFixed(1)}%
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+          {hasSectionBreakdown ? (
+            <div className="px-3 py-1">
+              {usageBreakdown.map((category) => {
+                const meta = CATEGORY_META[category.key];
+                return (
+                  <div
+                    key={category.key}
+                    className="flex min-h-7 items-center gap-2 px-1 text-xs"
+                    title={t(meta.labelKey)}
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: meta.color }}
+                    />
+                    <span className="font-normal text-text-secondary ">
+                      {t(meta.labelKey)}
+                    </span>
+                    <span className="ml-auto font-mono tabular-nums text-text-secondary ">
+                      {category.percentage.toFixed(1)}%
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
 
           {hasCacheData(contextUsage, "cumulative") ? (
             <>

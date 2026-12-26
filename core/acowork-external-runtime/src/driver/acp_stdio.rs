@@ -52,7 +52,10 @@ impl VendorSession for AcpStdioSession {
                 }
             });
 
-            match peer.request("session/prompt", params).await {
+            // ACP `session/prompt` stays open for the whole turn; tool work
+            // streams via `session/update` notifications. Do not apply the
+            // short setup timeout — that aborted live explores at 60s.
+            match peer.request_timeout("session/prompt", params, None).await {
                 Ok(_result) => {
                     let _ = tx.send(Ok(VendorEvent::TurnEnd));
                 }
@@ -197,41 +200,259 @@ fn map_session_update(params: &Value) -> Vec<VendorEvent> {
             vec![VendorEvent::ReasoningDelta { text }]
         }
         "tool_call" => vec![VendorEvent::ToolCallBegin {
-            call_id: update
-                .get("toolCallId")
-                .or_else(|| update.get("call_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string(),
-            name: update
-                .get("title")
-                .or_else(|| update.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("tool")
-                .to_string(),
-            input_json: update
-                .get("rawInput")
-                .or_else(|| update.get("input"))
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "{}".into()),
+            call_id: tool_call_id(&update),
+            name: tool_call_name(&update),
+            input_json: extract_tool_input(&update),
         }],
-        "tool_call_update" => vec![VendorEvent::ToolCallEnd {
-            call_id: update
-                .get("toolCallId")
-                .or_else(|| update.get("call_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string(),
-            output_json: update
-                .get("rawOutput")
-                .or_else(|| update.get("output"))
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "{}".into()),
-        }],
+        "tool_call_update" => map_tool_call_update(&update),
+        // ACP v1: context-window fill (`used`/`size`) + optional cost.
+        "usage_update" => vec![parse_usage_update(&update)],
+        // ACP token-usage RFD: per-model-call Usage object.
+        "token_usage" => vec![parse_token_usage(&update)],
         other if !other.is_empty() => vec![VendorEvent::Named {
             name: other.into(),
             payload: update,
         }],
         _ => Vec::new(),
+    }
+}
+
+fn tool_call_id(update: &Value) -> String {
+    update
+        .get("toolCallId")
+        .or_else(|| update.get("call_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+/// Prefer programmatic `name`, then human `title` (DSH puts the tool id in `title`).
+fn tool_call_name(update: &Value) -> String {
+    update
+        .get("name")
+        .or_else(|| update.get("title"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("tool")
+        .to_string()
+}
+
+/// Host ExploreBlock parses `content` as JSON args. Strings become plain text
+/// (summary via clipSummary); objects/arrays stay JSON.
+fn value_as_tool_content(v: &Value) -> String {
+    match v {
+        Value::Null => "{}".into(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn extract_tool_input(update: &Value) -> String {
+    update
+        .get("rawInput")
+        .or_else(|| update.get("input"))
+        .filter(|v| !v.is_null())
+        .map(value_as_tool_content)
+        .unwrap_or_else(|| "{}".into())
+}
+
+/// DSH completes tools with `content: [{type:content, content:{type:text,text}}]`,
+/// not `rawOutput`. Prefer rawOutput when present; else join text blocks.
+fn extract_tool_output(update: &Value) -> String {
+    if let Some(v) = update
+        .get("rawOutput")
+        .or_else(|| update.get("output"))
+        .filter(|v| !v.is_null())
+    {
+        return value_as_tool_content(v);
+    }
+    let Some(items) = update.get("content").and_then(|c| c.as_array()) else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for item in items {
+        if let Some(text) = item.pointer("/content/text").and_then(|t| t.as_str())
+            && !text.is_empty()
+        {
+            parts.push(text.to_string());
+            continue;
+        }
+        if let Some(text) = item.get("text").and_then(|t| t.as_str())
+            && !text.is_empty()
+        {
+            parts.push(text.to_string());
+        }
+    }
+    parts.join("\n")
+}
+
+fn map_tool_call_update(update: &Value) -> Vec<VendorEvent> {
+    let call_id = tool_call_id(update);
+    let status = update
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let mut events = Vec::new();
+
+    // Upsert: a later update may carry rawInput that the initial report omitted.
+    let has_input = update
+        .get("rawInput")
+        .or_else(|| update.get("input"))
+        .is_some_and(|v| !v.is_null());
+    if has_input {
+        events.push(VendorEvent::ToolCallBegin {
+            call_id: call_id.clone(),
+            name: tool_call_name(update),
+            input_json: extract_tool_input(update),
+        });
+    }
+
+    let terminal = matches!(status, "completed" | "failed");
+    let has_output = update
+        .get("rawOutput")
+        .or_else(|| update.get("output"))
+        .is_some_and(|v| !v.is_null())
+        || update
+            .get("content")
+            .and_then(|c| c.as_array())
+            .is_some_and(|a| !a.is_empty());
+    if terminal || has_output {
+        events.push(VendorEvent::ToolCallEnd {
+            call_id: call_id.clone(),
+            output_json: extract_tool_output(update),
+        });
+    }
+
+    // In-progress status-only patches: still surface a named begin so the UI
+    // is not stuck on the generic "tool" label when title/name arrives late.
+    if events.is_empty() {
+        let name = tool_call_name(update);
+        if name != "tool" {
+            events.push(VendorEvent::ToolCallBegin {
+                call_id,
+                name,
+                input_json: extract_tool_input(update),
+            });
+        }
+    }
+
+    events
+}
+
+fn json_u64(v: &Value, keys: &[&str]) -> Option<u64> {
+    for key in keys {
+        if let Some(n) = v.get(*key).and_then(|x| x.as_u64()) {
+            return Some(n);
+        }
+        // Some agents send floats.
+        if let Some(n) = v.get(*key).and_then(|x| x.as_f64()) {
+            return Some(n as u64);
+        }
+    }
+    None
+}
+
+fn parse_usage_update(update: &Value) -> VendorEvent {
+    // Nested `usage` / `cumulativeUsage` may carry input/output when present.
+    let nested = update
+        .get("usage")
+        .or_else(|| update.get("cumulativeUsage"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    VendorEvent::Usage {
+        input_tokens: json_u64(&nested, &["inputTokens", "input_tokens", "promptTokens"])
+            .or_else(|| json_u64(update, &["inputTokens", "input_tokens"])),
+        output_tokens: json_u64(&nested, &["outputTokens", "output_tokens", "completionTokens"])
+            .or_else(|| json_u64(update, &["outputTokens", "output_tokens"])),
+        context_used: json_u64(update, &["used"]),
+        context_size: json_u64(update, &["size"]),
+        cache_read_tokens: json_u64(
+            &nested,
+            &["cachedReadTokens", "cache_read_tokens", "cacheReadTokens"],
+        ),
+        cache_write_tokens: json_u64(
+            &nested,
+            &["cachedWriteTokens", "cache_write_tokens", "cacheWriteTokens"],
+        ),
+    }
+}
+
+fn parse_token_usage(update: &Value) -> VendorEvent {
+    let usage = update.get("usage").cloned().unwrap_or_else(|| update.clone());
+    VendorEvent::Usage {
+        input_tokens: json_u64(&usage, &["inputTokens", "input_tokens", "promptTokens"]),
+        output_tokens: json_u64(&usage, &["outputTokens", "output_tokens", "completionTokens"]),
+        context_used: json_u64(update, &["used"]).or_else(|| json_u64(&usage, &["totalTokens", "total_tokens"])),
+        context_size: json_u64(update, &["size"]),
+        cache_read_tokens: json_u64(
+            &usage,
+            &["cachedReadTokens", "cache_read_tokens", "cacheReadTokens"],
+        ),
+        cache_write_tokens: json_u64(
+            &usage,
+            &["cachedWriteTokens", "cache_write_tokens", "cacheWriteTokens"],
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tool_call_maps_raw_input_object() {
+        let evs = map_session_update(&json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c1",
+                "title": "pwsh",
+                "rawInput": { "command": "Get-Date", "description": "Show time" }
+            }
+        }));
+        match &evs[..] {
+            [VendorEvent::ToolCallBegin {
+                call_id,
+                name,
+                input_json,
+            }] => {
+                assert_eq!(call_id, "c1");
+                assert_eq!(name, "pwsh");
+                let parsed: Value = serde_json::from_str(input_json).unwrap();
+                assert_eq!(parsed["command"], "Get-Date");
+                assert_eq!(parsed["description"], "Show time");
+            }
+            other => panic!("unexpected events: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tool_call_update_reads_content_text_not_empty_object() {
+        let evs = map_session_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "completed",
+            "content": [{
+                "type": "content",
+                "content": { "type": "text", "text": "tool result body" }
+            }]
+        }));
+        assert_eq!(
+            evs,
+            vec![VendorEvent::ToolCallEnd {
+                call_id: "c1".into(),
+                output_json: "tool result body".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn tool_call_update_in_progress_without_payload_is_silent() {
+        let evs = map_session_update(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "in_progress"
+        }));
+        assert!(evs.is_empty());
     }
 }

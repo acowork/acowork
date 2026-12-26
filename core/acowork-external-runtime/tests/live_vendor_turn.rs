@@ -71,6 +71,7 @@ async fn dsh_live_one_turn_when_ready() {
             workspace: workspace.path().to_path_buf(),
             message: "Reply with exactly: pong".into(),
             full_access: false,
+            workspace_access: "read-write".into(),
             model: None,
         }),
     )
@@ -116,6 +117,7 @@ async fn dsh_live_tool_call_when_ready() {
             workspace: workspace.path().to_path_buf(),
             message: "You must use a tool to read the file marker.txt in the workspace and reply with only its contents. Do not guess.".into(),
             full_access: true,
+            workspace_access: "read-write".into(),
             model: None,
         }),
     )
@@ -159,6 +161,7 @@ async fn dsh_live_cancel_when_ready() {
                 workspace: workspace.path().to_path_buf(),
                 message: "Count slowly from 1 to 1000 in words. Do not stop early.".into(),
                 full_access: false,
+            workspace_access: "read-write".into(),
                 model: None,
             },
             Duration::from_millis(800),

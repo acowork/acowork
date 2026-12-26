@@ -50,6 +50,10 @@ impl VendorSession for FakeSession {
             Ok(VendorEvent::Usage {
                 input_tokens: Some(3),
                 output_tokens: Some(5),
+                context_used: Some(8),
+                context_size: Some(128_000),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
             }),
             Ok(VendorEvent::TurnEnd),
         ];

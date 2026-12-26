@@ -4,6 +4,10 @@
  * Builtin agents stay on the full chat surface. External agents pick a
  * registered `ui_profile` id; interactive branches go through this table +
  * Profile capabilities — never `if (agentId === "codex")`.
+ *
+ * Engines declare booleans in `engines/<id>/manifest.toml` only. Desktop maps
+ * those bits onto composer / Bot Setup surfaces here once; Codex and peers
+ * should not need React changes.
  */
 
 import { getGatewayUrl } from "./config";
@@ -14,6 +18,10 @@ export type ExternalUiProfileId =
   | "external_vendor_auth"
   | "external_provider_approval";
 
+/**
+ * Full Profile capability map. Missing keys from JSON / older runtimes
+ * default to `false` (design 40).
+ */
 export interface ExternalCapabilities {
   model_list: boolean;
   reasoning: boolean;
@@ -21,6 +29,66 @@ export interface ExternalCapabilities {
   compaction: boolean;
   turn_stream: boolean;
   tool_calls: boolean;
+  session_resume: boolean;
+  ask_question: boolean;
+  rewind: boolean;
+  fork: boolean;
+  usage: boolean;
+  mcp: boolean;
+  image_prompts: boolean;
+  steering: boolean;
+  thread_goal: boolean;
+  shared_tool_process: boolean;
+  skills: boolean;
+  builtin_tools: boolean;
+  shell_approval: boolean;
+  schedules: boolean;
+  host_llm: boolean;
+  host_prompts: boolean;
+}
+
+export const EMPTY_EXTERNAL_CAPABILITIES: ExternalCapabilities = {
+  model_list: false,
+  reasoning: false,
+  cancel: false,
+  compaction: false,
+  turn_stream: false,
+  tool_calls: false,
+  session_resume: false,
+  ask_question: false,
+  rewind: false,
+  fork: false,
+  usage: false,
+  mcp: false,
+  image_prompts: false,
+  steering: false,
+  thread_goal: false,
+  shared_tool_process: false,
+  skills: false,
+  builtin_tools: false,
+  shell_approval: false,
+  schedules: false,
+  host_llm: false,
+  host_prompts: false,
+};
+
+/**
+ * Composer `+` / Bot Setup surface gates derived from capabilities.
+ * `true` = show; `false` = hide (prefer hide over disable for unsupported
+ * Host product surfaces — a grayed switch implies the Host write would work).
+ */
+export interface ExternalUiSurfaces {
+  skills: boolean;
+  mcp: boolean;
+  builtinTools: boolean;
+  shellApproval: boolean;
+  attachments: boolean;
+  usage: boolean;
+  schedules: boolean;
+  /** Session / model / chat-router Host LLM pages. */
+  hostLlm: boolean;
+  /** Setup → Prompts & Skills package editor. */
+  promptsSkills: boolean;
 }
 
 export interface ExternalUiFlags {
@@ -38,12 +106,12 @@ export interface ExternalProfileRow {
   engine_kind: string;
   ui_profile: string;
   track?: string;
-  capabilities: ExternalCapabilities;
+  capabilities: Partial<ExternalCapabilities>;
   ui: ExternalUiFlags;
   login_hint_i18n?: string | null;
 }
 
-/** Resolved gates the Chat surface consults. */
+/** Resolved gates the Chat / Setup surfaces consult. */
 export interface ExternalUiPolicy {
   track: "external";
   profileId: string;
@@ -54,14 +122,21 @@ export interface ExternalUiPolicy {
   showLoginCard: boolean;
   loginHintI18n: string | null;
   capabilities: ExternalCapabilities;
+  surfaces: ExternalUiSurfaces;
 }
 
+/**
+ * Profile defaults for *picker* gates only. Login card is never defaulted
+ * on here — design 40 §6 shows it only when vendor `login_detect` fails,
+ * which `GET /profiles` already folds into `ui.show_login_card`.
+ */
 const PROFILE_DEFAULTS: Record<
   ExternalUiProfileId,
   Pick<ExternalUiPolicy, "showLoginCard">
 > = {
   external_standard: { showLoginCard: false },
-  external_vendor_auth: { showLoginCard: true },
+  // Optimistic hide until `/profiles` reports NeedsLogin.
+  external_vendor_auth: { showLoginCard: false },
   external_provider_approval: { showLoginCard: false },
 };
 
@@ -69,6 +144,29 @@ export function isRegisteredUiProfile(
   id: string,
 ): id is ExternalUiProfileId {
   return id in PROFILE_DEFAULTS;
+}
+
+export function normalizeExternalCapabilities(
+  partial?: Partial<ExternalCapabilities> | null,
+): ExternalCapabilities {
+  return { ...EMPTY_EXTERNAL_CAPABILITIES, ...(partial ?? {}) };
+}
+
+/** Map Profile capabilities → UI surface visibility. */
+export function surfacesFromCapabilities(
+  caps: ExternalCapabilities,
+): ExternalUiSurfaces {
+  return {
+    skills: caps.skills,
+    mcp: caps.mcp,
+    builtinTools: caps.builtin_tools,
+    shellApproval: caps.shell_approval,
+    attachments: caps.image_prompts,
+    usage: caps.usage,
+    schedules: caps.schedules,
+    hostLlm: caps.host_llm,
+    promptsSkills: caps.host_prompts,
+  };
 }
 
 /**
@@ -83,8 +181,7 @@ export function resolveExternalUiPolicy(
     : isRegisteredUiProfile(row.ui_profile)
       ? row.ui_profile
       : "external_standard";
-  const profileDefaults = PROFILE_DEFAULTS[uiProfile] ?? PROFILE_DEFAULTS.external_standard;
-  const caps = row.capabilities;
+  const caps = normalizeExternalCapabilities(row.capabilities);
 
   return {
     track: "external",
@@ -93,9 +190,11 @@ export function resolveExternalUiPolicy(
     engineKind: row.engine_kind,
     showModelPicker: row.ui.show_model_picker && caps.model_list,
     showReasoningPicker: row.ui.show_reasoning_picker && caps.reasoning,
-    showLoginCard: row.ui.show_login_card || profileDefaults.showLoginCard,
+    // Trust `/profiles`: runtime already ANDs applicability with live detect.
+    showLoginCard: row.ui.show_login_card,
     loginHintI18n: row.login_hint_i18n ?? null,
-    capabilities: { ...caps },
+    capabilities: caps,
+    surfaces: surfacesFromCapabilities(caps),
   };
 }
 
@@ -147,34 +246,77 @@ export async function loadExternalUiPolicy(
   return resolveExternalUiPolicy(row);
 }
 
+const loginDismissKey = (agentId: string) =>
+  `acowork.externalLoginDismissed.${agentId}`;
+
+/** Persist vendor-login card dismiss for this Desktop process session. */
+export function isExternalLoginCardDismissed(agentId: string): boolean {
+  try {
+    return sessionStorage.getItem(loginDismissKey(agentId)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function dismissExternalLoginCard(agentId: string): void {
+  try {
+    sessionStorage.setItem(loginDismissKey(agentId), "1");
+  } catch {
+    // ignore quota / private mode
+  }
+}
+
+/**
+ * design 40: is this agent on the external track?
+ * Prefer MQTT `track` / engine_kind / ui_profile; fall back to package
+ * `agent_id` (e.g. `com.acowork.external.dsh`) when list polls wiped the
+ * meta fields before the next retain.
+ */
+export function isExternalAgent(meta: {
+  track?: string | null;
+  engine_kind?: string | null;
+  ui_profile?: string | null;
+  agent_id?: string | null;
+} | null | undefined): boolean {
+  if (!meta) return false;
+  if (meta.track === "external") return true;
+  if (meta.engine_kind?.startsWith("external.")) return true;
+  if (meta.ui_profile?.startsWith("external_")) return true;
+  if (meta.agent_id?.includes(".external.")) return true;
+  return false;
+}
+
+/** Optimistic caps before `/profiles` lands — stream/cancel/tools on, Host product surfaces off. */
+const META_DEFAULT_CAPS: ExternalCapabilities = {
+  ...EMPTY_EXTERNAL_CAPABILITIES,
+  cancel: true,
+  turn_stream: true,
+  tool_calls: true,
+};
+
 /** Build a policy from retained AgentMeta fields when track=external. */
 export function policyFromAgentMeta(meta: {
   track?: string | null;
   engine_kind?: string | null;
   ui_profile?: string | null;
   capabilities_json?: string | null;
+  agent_id?: string | null;
 }): ExternalUiPolicy | null {
-  if (meta.track !== "external") return null;
-  let caps: ExternalCapabilities = {
-    model_list: false,
-    reasoning: false,
-    cancel: true,
-    compaction: false,
-    turn_stream: true,
-    tool_calls: true,
-  };
+  if (!isExternalAgent(meta)) return null;
+  let caps = { ...META_DEFAULT_CAPS };
   if (meta.capabilities_json) {
     try {
       const parsed = JSON.parse(meta.capabilities_json) as Partial<ExternalCapabilities>;
-      caps = { ...caps, ...parsed };
+      caps = normalizeExternalCapabilities({ ...META_DEFAULT_CAPS, ...parsed });
     } catch {
       // keep defaults
     }
   }
   const uiProfile = meta.ui_profile || "external_standard";
+  // Meta has no live detect — keep the card off until `/profiles` lands.
   const showLoginCard = isRegisteredUiProfile(uiProfile)
     ? PROFILE_DEFAULTS[uiProfile].showLoginCard
-    : uiProfile === "external_vendor_auth";
+    : false;
   return {
     track: "external",
     profileId: meta.engine_kind || "external",
@@ -185,5 +327,6 @@ export function policyFromAgentMeta(meta: {
     showLoginCard,
     loginHintI18n: null,
     capabilities: caps,
+    surfaces: surfacesFromCapabilities(caps),
   };
 }

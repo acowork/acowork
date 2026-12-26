@@ -1,0 +1,62 @@
+# Kilo — ACP Profile.
+# Derived from Orca KILO_LAUNCH_SPEC.
+
+schema_version = 1
+id = "kilo"
+display_name = "Kilo"
+transport = "acp"
+
+[launch]
+command = "kilo"
+args = ["acp"]
+version_args = ["--version"]
+install_path_hints = [
+  "{home}/.kilo/bin",
+]
+
+[env]
+vars = { KILO_ENABLE_QUESTION_TOOL = "false" }
+scrub_keys = []
+
+[account]
+mode = "vendor_login"
+home_env = "XDG_DATA_HOME"
+default_home = "{home}/.local/share"
+login_detect = []
+login_hint_i18n = "external.kilo.login"
+
+[permissions]
+mode_map = {}
+full_access_answers_requests = true
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = false
+compaction = true
+session_resume = true
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "command"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = true
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.kilo"

@@ -14,9 +14,13 @@ path = "src/main.rs"
 [dependencies]
 acowork-core = { workspace = true }
 acowork-mqtt-session = { workspace = true }
+# Platform shell (workspace FS + session meta) — reuse Host wheels, not reinvent.
+acowork-runtime = { workspace = true }
+acowork-sqlite = { workspace = true }
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true
+chrono.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 prost.workspace = true
@@ -30,6 +34,9 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+# Host workspace query/mutation need these transitively via traits; keep
+# explicit so platform HTTP compiles without guessing feature sets.
+base64.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

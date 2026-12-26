@@ -1,0 +1,69 @@
+# Cursor — ACP Profile.
+# Derived from Orca CURSOR_LAUNCH_SPEC (src/main/cursor/cursor-acp-launch-spec.ts).
+#
+# Migrated (declarative): command/args, install dirs, account home, model discovery kind.
+# Not migrated (Driver / projection): CURSOR_ACP_DIALECT, readCursorModelCatalog(connection),
+# deliverCursorInstructions, keepsEverySession, dual minimumVersions policy
+# (unified >= 2.0.13 vs calendar builds >= 2026.10.21 — schema has one floor).
+
+schema_version = 1
+id = "cursor"
+display_name = "Cursor"
+transport = "acp"
+
+[launch]
+command = "cursor-agent"
+args = ["--disable-auto-update", "acp"]
+version_args = ["--version"]
+minimum_version = "2.0.13"
+install_path_hints = [
+  "{home}/.local/bin",
+]
+
+[env]
+scrub_keys = []
+
+[account]
+mode = "vendor_login"
+home_env = "CURSOR_CONFIG_DIR"
+# Orca also resolves $XDG_CONFIG_HOME/cursor when set — default_home is the common case.
+default_home = "{home}/.cursor"
+login_detect = []
+login_hint_i18n = "external.cursor.login"
+
+[permissions]
+# Orca: no permissionModeConfig — host answers each request.
+mode_map = {}
+full_access_answers_requests = true
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = false
+compaction = false
+session_resume = false
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "initialize"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = true
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.cursor"

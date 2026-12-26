@@ -46,6 +46,8 @@ fn encode_status(id: &ArpMinIdentity, online: bool, state: AgentLifecycleState) 
         detail: String::new(),
     };
     DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::AgentStatus(status)),
     }
@@ -67,6 +69,8 @@ fn encode_meta(id: &ArpMinIdentity) -> Vec<u8> {
         capabilities_json: id.capabilities_json.clone(),
     };
     DataEnvelope {
+        gateway_id: String::new(),
+        epoch: String::new(),
         version: 1,
         payload: Some(data_envelope::Payload::AgentMeta(meta)),
     }
@@ -75,12 +79,22 @@ fn encode_meta(id: &ArpMinIdentity) -> Vec<u8> {
 
 struct ExtMqttHandler {
     id: ArpMinIdentity,
+    bus: Option<Arc<crate::platform::SessionEventBus>>,
 }
 
 #[async_trait]
 impl MqttClientHandler for ExtMqttHandler {
     async fn on_connack(&self, client: &AsyncClient) -> Result<(), String> {
-        let status = encode_status(&self.id, true, AgentLifecycleState::HttpReady);
+        if let Some(bus) = &self.bus {
+            bus.attach_client(client.clone()).await;
+        }
+
+        // ADR-085: Desktop `waitForAgentReady` gates on `sessions_ready`.
+        // External ARP-min exposes Host session/workspace HTTP in the same
+        // process, so once MQTT is up the agent is already sessions-capable —
+        // publishing only `HttpReady` left the Desktop polling for 15s then
+        // toasting "Agent did not become ready".
+        let status = encode_status(&self.id, true, AgentLifecycleState::SessionsReady);
         client
             .publish(self.id.status_topic(), QoS::AtLeastOnce, true, status)
             .await
@@ -126,7 +140,10 @@ pub struct ArpMinMqttHandle {
 }
 
 /// Connect and keep the MQTT session alive (ConnAck re-runs T0 bootstrap).
-pub async fn start_arp_min_mqtt(args: MqttBootstrapArgs) -> anyhow::Result<ArpMinMqttHandle> {
+pub async fn start_arp_min_mqtt(
+    args: MqttBootstrapArgs,
+    bus: Option<Arc<crate::platform::SessionEventBus>>,
+) -> anyhow::Result<ArpMinMqttHandle> {
     let id = args.identity;
     let will = LastWill::new(
         id.status_topic(),
@@ -148,7 +165,7 @@ pub async fn start_arp_min_mqtt(args: MqttBootstrapArgs) -> anyhow::Result<ArpMi
     config.last_will = Some(will);
     config.max_packet_size = GATEWAY_MQTT_MAX_PACKET_SIZE;
 
-    let handler = ExtMqttHandler { id };
+    let handler = ExtMqttHandler { id, bus };
     let client = MqttClient::connect(config, handler, None).await?;
     Ok(ArpMinMqttHandle {
         _client: Arc::new(client),
@@ -176,14 +193,14 @@ mod tests {
     #[test]
     fn encode_status_roundtrips_envelope() {
         let id = sample_id();
-        let bytes = encode_status(&id, true, AgentLifecycleState::HttpReady);
+        let bytes = encode_status(&id, true, AgentLifecycleState::SessionsReady);
         let env = DataEnvelope::decode(bytes.as_slice()).expect("decode");
         match env.payload {
             Some(data_envelope::Payload::AgentStatus(s)) => {
                 assert!(s.online);
                 assert_eq!(s.agent_id, "external.hermes");
                 assert_eq!(s.instance_id, id.instance_id);
-                assert_eq!(s.state, AgentLifecycleState::HttpReady as i32);
+                assert_eq!(s.state, AgentLifecycleState::SessionsReady as i32);
             }
             other => panic!("unexpected payload: {other:?}"),
         }
