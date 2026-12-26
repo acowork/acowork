@@ -125,7 +125,9 @@ describe('the card elevation step', () => {
     // the page plane (96%) and its rows float on the node face (100%) — at
     // `right-panel` (92%) it welded into the app nav and read as one field.
     expect(canvas, 'palette rail is a pane, not the nav').toContain('bg-page-bg')
-    expect(canvas, 'palette rows float').toContain('bg-panel-inset card-lift')
+    expect(canvas, 'palette rows float').toContain(
+      'bg-panel-inset dark:bg-panel-block card-lift',
+    )
     expect(run, 'run plane is the page').toContain('inset-0 flex flex-col bg-page-bg')
     expect(run, 'run node floats').toContain('bg-panel-inset text-text dark:bg-panel-block card-lift')
   })
