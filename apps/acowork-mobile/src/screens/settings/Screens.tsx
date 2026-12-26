@@ -65,7 +65,7 @@ export function SettingsRootScreen() {
       {/* No headline: the TabBar names this tab, and 52dp of title was 52dp of
           list lost. The band only reserves the status bar and keeps the frost. */}
       <div className="navbar navbar--safe" aria-hidden="true" />
-      <div className="scroll">
+      <div className="scroll scroll--tabbar">
         <div className="list-section list-section--settings">
           <ListRow arrow icon={<User size={22} />} iconColor="var(--color-icon-blue)" onClick={() => push('settings/profile')} label={t('settings.profile')} hint={t('settings.profileHint')} value={me?.display_name} />
           <ListRow arrow icon={<Cog size={22} />} iconColor="var(--color-icon-teal)" onClick={() => push('settings/general')} label={t('settings.general')} hint={t('settings.generalHint')} />

@@ -416,7 +416,7 @@ export function ChatListScreen() {
         />
       </header>
 
-      <div className="scroll">
+      <div className="scroll scroll--tabbar">
         {loading && agents.length === 0 ? <div className="empty-state">{tr('载入中…')}</div> : null}
         {onlineGroups.map((g) => (
           <ListSection

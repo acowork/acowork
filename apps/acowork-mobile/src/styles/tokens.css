@@ -118,12 +118,19 @@
   --card-gap: 12px;
 
   /* The TabBar floats: a capsule lifted off the page edge rather than a bar
-   * welded to the bottom. Its inset from the sides and the gap under it are
-   * design numbers, so they are tokens. The gap under it is deliberately the
-   * smallest of the three: the pill is the last object on the page, and a wide
-   * seam below it reads as dead chrome while costing the list its rows. */
+   * welded to it. Its inset from the sides and the gap under it are design
+   * numbers, so they are tokens — and they are the SAME number: an object that
+   * floats on a page keeps one inset on every free side, which is what makes it
+   * read as lifted rather than as a strip that got rounded.
+   * This costs nothing in list height any more: the bar is out of the flow
+   * (see `.tabbar`), so the list runs under it instead of stopping above it. */
   --tabbar-float-inset: 12px;
-  --tabbar-float-gap: 6px;
+  --tabbar-float-gap: 12px;
+  /* How far a tab list has to clear the floating capsule: the bar's own box,
+   * the seam it floats on, the system inset under it, and one card seam above. */
+  --tabbar-clearance: calc(
+    var(--tabbar-height) + var(--tabbar-float-gap) + var(--safe-bottom) + var(--card-gap)
+  );
   /* Inner breathing room between the capsule edge and the first/last glyph. */
   --tabbar-pad-x: 4px;
   /* The selected tab's icon pill — the icon's own box, not the whole tab. */

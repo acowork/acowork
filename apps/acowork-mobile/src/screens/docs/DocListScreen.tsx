@@ -93,7 +93,7 @@ export function DocListScreen() {
         </div>
       ) : null}
 
-      <div className="scroll">
+      <div className="scroll scroll--tabbar">
         {hits === null ? (
           <ListRow
             arrow

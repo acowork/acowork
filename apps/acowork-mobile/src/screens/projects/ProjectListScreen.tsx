@@ -88,7 +88,7 @@ export function ProjectListScreen() {
           <Banner tone="error">{error}</Banner>
         </div>
       ) : null}
-      <div className="scroll">
+      <div className="scroll scroll--tabbar">
         {visible.map((p) => (
           <ListRow
             key={p.id}

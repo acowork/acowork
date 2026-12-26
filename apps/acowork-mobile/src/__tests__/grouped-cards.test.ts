@@ -313,10 +313,32 @@ describe('the chrome floats and frosts', () => {
     const bar = rule(APP_CSS, '.tabbar')
     expect(bar).toContain('border-radius: var(--radius-card)')
     expect(bar).toContain('box-shadow: var(--shadow-2)')
-    expect(bar).toContain('margin: 0 var(--tabbar-float-inset)')
-    expect(bar).toContain('var(--safe-bottom)')
-    // A welded bar had a top hairline; a floating pill has page colour there.
-    expect(bar).not.toContain('border-top')
+    // Floating means OUT of the flow. As a flex sibling the bar took a row and
+    // the list was sliced exactly at its top edge — the "gap above" was 0px and
+    // the frost had nothing to dissolve.
+    expect(bar).toContain('position: absolute')
+    expect(bar).toContain('left: var(--tabbar-float-inset)')
+    expect(bar).toContain('right: var(--tabbar-float-inset)')
+    expect(bar).toContain('bottom: calc(var(--tabbar-float-gap) + var(--safe-bottom))')
+    expect(bar).not.toContain('flex: none')
+    expect(bar).not.toContain('margin:')
+    // One inset on every free side, so the capsule reads as lifted, not as a
+    // rounded strip.
+    expect(token(LIGHT, '--tabbar-float-gap')).toBe(token(LIGHT, '--tabbar-float-inset'))
+    // A tab list has to finish above the capsule it scrolls under.
+    expect(rule(APP_CSS, '.scroll.scroll--tabbar')).toContain('padding-bottom: var(--tabbar-clearance)')
+    expect(token(LIGHT, '--tabbar-clearance')).toContain('--tabbar-height')
+    expect(token(LIGHT, '--tabbar-clearance')).toContain('--safe-bottom')
+    for (const file of [
+      'screens/chat/ChatListScreen.tsx',
+      'screens/projects/ProjectListScreen.tsx',
+      'screens/docs/DocListScreen.tsx',
+      'screens/settings/Screens.tsx',
+    ]) {
+      expect(read(file), `${file} clears the floating bar`).toContain('scroll scroll--tabbar')
+    }
+    // A sheet or drawer covers the bar, so the bar must not out-rank a backdrop.
+    expect(rule(APP_CSS, '.sheet-backdrop')).toContain('z-index: 100')
   })
 
   it('centres the tab ink in the capsule whatever the system font is', () => {

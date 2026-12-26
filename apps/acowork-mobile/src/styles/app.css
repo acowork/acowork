@@ -27,6 +27,10 @@ button {
   flex-direction: column;
   height: 100dvh;
   overflow: hidden;
+  /* The anchor for the floating `.tabbar`: it is pinned to the viewport, not
+   * stacked after `.screen-root`, so a tab list keeps its full height and the
+   * capsule floats over the last rows instead of clipping them. */
+  position: relative;
 }
 
 .screen-root {
@@ -298,6 +302,13 @@ button {
   /* The scroll region is the page itself: a card that scrolls past the
    * viewport edge must still have gray behind it, not the card's white. */
   background: var(--color-page-bg);
+}
+
+/* A list that ends under the floating capsule has to finish ABOVE it: the bar is
+ * out of the flow now, so the clearance is the bar's own box plus the seam it
+ * floats on — otherwise the last row parks behind a frosted lid forever. */
+.scroll.scroll--tabbar {
+  padding-bottom: var(--tabbar-clearance);
 }
 
 .scroll-chat {
@@ -1292,13 +1303,23 @@ button {
 /* --- TabBar --- */
 
 .tabbar {
-  flex: none;
+  /* Floating, in the literal sense: the capsule is OUT of the flow, so the list
+   * it sits on runs past the bar's top edge and dissolves under the frost.
+   * As a flex sibling it used to take its own row, which made the top seam a
+   * hard clip — the row above was sliced exactly at the capsule's edge, so the
+   * bar read as a lid on the list, and "the page colour shows on all four
+   * sides" was only ever true on three of them. */
+  position: absolute;
+  left: var(--tabbar-float-inset);
+  right: var(--tabbar-float-inset);
+  /* The safe-area inset becomes the gap UNDER the bar, so the home indicator
+   * reads as clearance for it rather than dead chrome. */
+  bottom: calc(var(--tabbar-float-gap) + var(--safe-bottom));
+  /* Above the screen layers (which are positioned), below every sheet and
+   * drawer backdrop — those own the viewport once they are open. */
+  z-index: 3;
   display: flex;
-  /* A floating BAR, not a welded one: the page colour shows on all four sides
-   * and the safe-area inset becomes the gap UNDER it, so the home indicator
-   * reads as clearance for the bar rather than dead chrome. */
   height: var(--tabbar-height);
-  margin: 0 var(--tabbar-float-inset) calc(var(--tabbar-float-gap) + var(--safe-bottom));
   padding: 0 var(--tabbar-pad-x);
   /* The card radius, not a full pill: a 52dp capsule at 999px had corners twice
    * as round as every card on the page, so the bar was its own shape language.
