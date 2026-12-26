@@ -345,6 +345,12 @@ pub fn proxy_routes() -> Router<AppState> {
             "/api/agents/{id}/avatar-config",
             get(proxy_get_avatar_config).put(proxy_put_avatar_config),
         )
+        // Runtime binding (bot identity ≠ engine): Node owns the file;
+        // PUT cold-switches (busy gate → stop → write → start).
+        .route(
+            "/api/agents/{id}/runtime-binding",
+            get(proxy_get_runtime_binding).put(put_runtime_binding),
+        )
         // Route 1: Get single session
         .route(
             "/api/agents/{id}/sessions/{sid}",
@@ -1594,6 +1600,214 @@ async fn proxy_skill_history(
 // stopped agent too) all go to the node, which owns the package bytes.
 // Query strings (`?v=<version>` cache-buster on `/avatar`, `?path=<rel>`
 // on `/avatar-file`) are forwarded verbatim.
+
+/// Reverse-proxy `GET /api/agents/{id}/runtime-binding` to the node.
+async fn proxy_get_runtime_binding(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    proxy_to_node(
+        &state,
+        &id,
+        "/runtime-binding",
+        "",
+        reqwest::Method::GET,
+        None,
+        &headers,
+    )
+    .await
+}
+
+/// Cold-switch runtime: refuse when busy, stop if running, write binding, restart.
+async fn put_runtime_binding(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    // Probe busy via Node GET (Node asks the local Runtime when running).
+    let probe = proxy_to_node(
+        &state,
+        &id,
+        "/runtime-binding",
+        "",
+        reqwest::Method::GET,
+        None,
+        &headers,
+    )
+    .await;
+    if !probe.status().is_success() {
+        // NOT_FOUND and any other probe failure — do not fail-open into a cold stop.
+        return probe;
+    }
+    let probe_bytes = match axum::body::to_bytes(probe.into_body(), 1024 * 1024).await {
+        Ok(b) => b,
+        Err(_) => {
+            return ApiError::service_unavailable("Failed to read runtime-binding probe").into_response();
+        }
+    };
+    // Fail-closed: unreadable / missing busy while the agent may be up → refuse.
+    let probe_json = match serde_json::from_slice::<serde_json::Value>(&probe_bytes) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "Could not confirm the agent is idle; finish or cancel turns, then retry"
+                })),
+            )
+                .into_response();
+        }
+    };
+    let probe_running = probe_json
+        .get("running")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+    let busy = match probe_json.get("busy").and_then(|b| b.as_bool()) {
+        Some(b) => b,
+        None if probe_running => true,
+        None => false,
+    };
+    if busy {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "Agent has a session turn in progress; finish or cancel it before switching runtime"
+            })),
+        )
+            .into_response();
+    }
+
+    let mut was_running = {
+        let gw = state.gateway_state.read().await;
+        gw.is_running(&id)
+    };
+    if !was_running
+        && let Some(presence) = state.agent_presence.as_ref()
+        && presence.is_online(&id).await
+    {
+        was_running = true;
+    }
+
+    if was_running
+        && let Err(e) = cold_stop_agent(&state, &id).await
+    {
+        return e.into_response();
+    }
+
+    let write = proxy_to_node(
+        &state,
+        &id,
+        "/runtime-binding",
+        "",
+        reqwest::Method::PUT,
+        Some(body.to_vec()),
+        &headers,
+    )
+    .await;
+    if !write.status().is_success() {
+        return write;
+    }
+    let write_bytes = match axum::body::to_bytes(write.into_body(), 1024 * 1024).await {
+        Ok(b) => b,
+        Err(_) => {
+            return ApiError::service_unavailable("Failed to read runtime-binding write result")
+                .into_response();
+        }
+    };
+
+    if was_running
+        && let Err(e) = cold_start_agent(&state, &id).await
+    {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "error": format!("Binding saved but restart failed: {e}"),
+                "binding": serde_json::from_slice::<serde_json::Value>(&write_bytes).ok(),
+            })),
+        )
+            .into_response();
+    }
+
+    // Node PUT ran while stopped (`running: false`). After a successful
+    // restart, re-GET so Desktop sees running/busy of the new process.
+    let response_bytes = if was_running {
+        let refreshed = proxy_to_node(
+            &state,
+            &id,
+            "/runtime-binding",
+            "",
+            reqwest::Method::GET,
+            None,
+            &headers,
+        )
+        .await;
+        if refreshed.status().is_success() {
+            match axum::body::to_bytes(refreshed.into_body(), 1024 * 1024).await {
+                Ok(b) => b,
+                Err(_) => patch_binding_running(write_bytes, true),
+            }
+        } else {
+            patch_binding_running(write_bytes, true)
+        }
+    } else {
+        write_bytes
+    };
+
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        response_bytes,
+    )
+        .into_response()
+}
+
+/// Fallback when post-start GET fails: keep the write body but flip `running`.
+fn patch_binding_running(write_bytes: Bytes, running: bool) -> Bytes {
+    let mut v = serde_json::from_slice::<serde_json::Value>(&write_bytes)
+        .unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("running".into(), serde_json::json!(running));
+        obj.insert("busy".into(), serde_json::json!(false));
+    }
+    Bytes::from(serde_json::to_vec(&v).unwrap_or_else(|_| write_bytes.to_vec()))
+}
+
+async fn cold_stop_agent(state: &AppState, agent_id: &str) -> Result<(), ApiError> {
+    let lifecycle = state.node_lifecycle.clone().ok_or_else(|| {
+        ApiError::service_unavailable("node control plane unavailable (MQTT disabled)")
+    })?;
+    let (instance_id, resolved_agent_id) =
+        crate::http::agents::resolve_agent_identity(state, agent_id).await?;
+    let node_id = crate::http::agents::resolve_agent_node_id(state, &instance_id).await?;
+    let event = lifecycle
+        .stop_agent(&node_id, &instance_id, &resolved_agent_id, "runtime_binding")
+        .await
+        .map_err(|e| ApiError::bad_gateway(&format!("stop failed: {e}")))?;
+    crate::service::node_lifecycle::check_reply(&instance_id, &event)
+        .map_err(|e| ApiError::unprocessable_entity(&format!("stop rejected: {e}")))?;
+    Ok(())
+}
+
+async fn cold_start_agent(state: &AppState, agent_id: &str) -> Result<(), String> {
+    let lifecycle = state
+        .node_lifecycle
+        .clone()
+        .ok_or_else(|| "node control plane unavailable".to_string())?;
+    let (instance_id, resolved_agent_id) = crate::http::agents::resolve_agent_identity(state, agent_id)
+        .await
+        .map_err(|e| e.error.clone())?;
+    let node_id = crate::http::agents::resolve_agent_node_id(state, &instance_id)
+        .await
+        .map_err(|e| e.error.clone())?;
+    let event = lifecycle
+        .start_agent(&node_id, &instance_id, &resolved_agent_id, false)
+        .await
+        .map_err(|e| e.to_string())?;
+    crate::service::node_lifecycle::check_reply(&instance_id, &event).map_err(|e| e.to_string())?;
+    Ok(())
+}
 
 /// Reverse-proxy `GET /api/agents/{id}/avatar` to the node.
 async fn proxy_get_avatar(

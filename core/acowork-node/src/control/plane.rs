@@ -685,6 +685,9 @@ impl NodeControlPlane {
                 .merge(crate::adapter::http::package_content::router(
                     node_http_state.clone(),
                 ))
+                .merge(crate::adapter::http::runtime_binding::router(
+                    node_http_state.clone(),
+                ))
                 .merge(crate::adapter::http::node_identity::router(
                     node_http_state.clone(),
                 ))

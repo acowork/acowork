@@ -120,10 +120,14 @@ pub async fn spawn_agent_process(
     // Carried into the reaper so an exit can only clear *its own* slot.
     spawn_generation: Option<u64>,
 ) -> Result<AgentChild> {
-    // Sibling binary: builtin Runtime vs external glue (design 40).
-    // `package_kind = "external"` in manifest.toml, or an `engines/` dir.
-    let external_track =
-        acowork_core::resolve_package_kind(Path::new(install_path)).is_external();
+    // Runtime binding (design 40 extension): instance file overrides package
+    // `package_kind` / `engines/` default. Cold switch only — caller must stop
+    // the process before rewriting `{work_dir}/config/runtime_binding.json`.
+    let binding = acowork_core::effective_runtime_binding(
+        Path::new(install_path),
+        Path::new(workspace),
+    );
+    let external_track = binding.is_external();
     let runtime_bin = sibling_agent_binary(external_track)?;
 
     let manifest_path = Path::new(install_path).join("manifest.toml");
@@ -132,6 +136,9 @@ pub async fn spawn_agent_process(
     // external-runtime CLI puts platform flags under the `serve` subcommand.
     if external_track {
         cmd.arg("serve");
+        if let Some(profile) = binding.profile_id.as_deref().filter(|s| !s.is_empty()) {
+            cmd.arg("--profile").arg(profile);
+        }
     }
     cmd.arg("--agent-id")
         .arg(agent_id)

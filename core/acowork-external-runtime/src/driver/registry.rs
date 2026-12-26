@@ -1,7 +1,9 @@
 //! Driver registry keyed by [`TransportKind`].
 
 use crate::driver::acp::AcpDriver;
-use crate::driver::stub::StubDriver;
+use crate::driver::claude::ClaudeStreamJsonDriver;
+use crate::driver::codex::CodexAppServerDriver;
+use crate::driver::pi::PiRpcDriver;
 use crate::driver::traits::SharedDriver;
 use crate::error::{ExtRuntimeError, Result};
 use crate::profile::manifest::TransportKind;
@@ -14,19 +16,19 @@ pub struct DriverRegistry {
 }
 
 impl DriverRegistry {
-    /// Default v0 registry: ACP (with fake sentinel) + stubs for the other three kinds.
+    /// Default registry: all four frozen transports.
     pub fn v0() -> Self {
         let mut drivers = HashMap::new();
         drivers.insert(TransportKind::Acp, AcpDriver::shared());
         drivers.insert(
             TransportKind::CodexAppServer,
-            StubDriver::shared(TransportKind::CodexAppServer),
+            CodexAppServerDriver::shared(),
         );
         drivers.insert(
             TransportKind::ClaudeStreamJson,
-            StubDriver::shared(TransportKind::ClaudeStreamJson),
+            ClaudeStreamJsonDriver::shared(),
         );
-        drivers.insert(TransportKind::PiRpc, StubDriver::shared(TransportKind::PiRpc));
+        drivers.insert(TransportKind::PiRpc, PiRpcDriver::shared());
         Self {
             drivers: Arc::new(drivers),
         }

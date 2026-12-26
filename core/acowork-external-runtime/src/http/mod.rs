@@ -20,6 +20,7 @@ use std::sync::Arc;
 pub struct AppState {
     pub supervisor: Arc<SessionSupervisor>,
     pub track: &'static str,
+    pub shell: Option<Arc<SessionShell>>,
 }
 
 #[derive(Serialize)]
@@ -29,6 +30,11 @@ struct HealthBody {
     service: &'static str,
     version: &'static str,
     profiles: usize,
+    /// In-flight vendor turns — Node/Gateway refuse runtime switch when true.
+    #[serde(default)]
+    busy: bool,
+    #[serde(default)]
+    turns_in_flight: usize,
 }
 
 #[derive(Serialize)]
@@ -74,12 +80,19 @@ fn arp_min_router(state: AppState) -> Router {
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthBody> {
+    let turns_in_flight = state
+        .shell
+        .as_ref()
+        .map(|s| s.turns_in_flight.load(std::sync::atomic::Ordering::SeqCst))
+        .unwrap_or(0);
     Json(HealthBody {
         ok: true,
         track: state.track,
         service: "acowork-external-runtime",
         version: env!("CARGO_PKG_VERSION"),
         profiles: state.supervisor.catalog().len(),
+        busy: turns_in_flight > 0,
+        turns_in_flight,
     })
 }
 
@@ -193,6 +206,7 @@ pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let arp = arp_min_router(AppState {
         supervisor: supervisor.clone(),
         track: "external",
+        shell: Some(shell.clone()),
     });
     let platform = platform_router(
         shell,

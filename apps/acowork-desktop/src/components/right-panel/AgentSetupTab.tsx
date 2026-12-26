@@ -42,6 +42,7 @@ import {
   SettingsSection,
 } from "../settings/SettingsSection";
 import { BotDetailCard } from "./BotDetailCard";
+import { RuntimeBindingCard } from "./RuntimeBindingCard";
 import { useLayoutStore, type AgentSetupSection } from "../../stores/layoutStore";
 import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
@@ -1234,6 +1235,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
       {/* The bot's package / runtime facts — this page's replacement for the
           old right-click "Details" popup, which is gone (the menu offers
           Setup, and this IS where Setup keeps the details). */}
+      <RuntimeBindingCard agentId={selectedAgentId} />
       <BotDetailCard agentId={selectedAgentId} />
       </div>
 

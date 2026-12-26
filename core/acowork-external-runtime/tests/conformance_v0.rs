@@ -152,23 +152,49 @@ async fn fake_acp_turn_emits_projected_events() {
 }
 
 #[tokio::test]
-async fn codex_stub_acquire_fails_closed() {
-    let catalog = load_engines_dir(&bundled_engines_dir()).unwrap();
+async fn codex_missing_binary_fails_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engines = tmp.path().join("engines").join("codex_missing");
+    std::fs::create_dir_all(&engines).unwrap();
+    std::fs::write(
+        engines.join("manifest.toml"),
+        r#"
+schema_version = 1
+id = "codex_missing"
+display_name = "Codex Missing"
+transport = "codex_app_server"
+
+[launch]
+command = "__acowork_no_such_codex__"
+
+[capabilities]
+turn_stream = true
+
+[ui]
+profile = "external_standard"
+
+[platform]
+engine_kind = "external.codex.missing"
+"#,
+    )
+    .unwrap();
+
+    let catalog = load_engines_dir(tmp.path().join("engines").as_path()).unwrap();
     let supervisor = SessionSupervisor::new(catalog, DriverRegistry::v0());
     let err = supervisor
         .run_turn(TurnRequest {
-            profile_id: "codex".into(),
-            workspace: std::env::temp_dir(),
+            profile_id: "codex_missing".into(),
+            workspace: tmp.path().to_path_buf(),
             message: "hi".into(),
             full_access: false,
             workspace_access: "read-write".into(),
             model: None,
         })
         .await
-        .expect_err("codex stub must not silently succeed");
+        .expect_err("missing codex binary must not silently succeed");
     let msg = err.to_string();
     assert!(
-        msg.contains("stub") || msg.contains("v0"),
+        msg.contains("not found") || msg.contains("DriverNotReady") || msg.contains("spawn"),
         "unexpected error: {msg}"
     );
 }

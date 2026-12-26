@@ -1,5 +1,5 @@
-# Claude Code — stream-json transport (stub driver in v0; Profile schema coverage).
-# Derived from Orca CLAUDE_STRUCTURED_AGENT. Launch argv owned by SDK/Driver.
+# Claude Code — stream-json transport (raw CLI MVP; SDK parity deferred).
+# Derived from Orca CLAUDE_STRUCTURED_AGENT. Launch argv owned by Driver.
 
 schema_version = 1
 id = "claude"

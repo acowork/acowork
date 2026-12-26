@@ -268,9 +268,10 @@ export function dismissExternalLoginCard(agentId: string): void {
 
 /**
  * design 40: is this agent on the external track?
- * Prefer MQTT `track` / engine_kind / ui_profile; fall back to package
- * `agent_id` (e.g. `com.acowork.external.dsh`) when list polls wiped the
- * meta fields before the next retain.
+ * Prefer MQTT `track` / engine_kind / ui_profile. Legacy fallback: package
+ * `agent_id` containing `.external.` (pre-binding samples). New role packages
+ * (e.g. `com.acowork.sample.harness`) must publish `track` via meta — agent_id
+ * no longer encodes the engine.
  */
 export function isExternalAgent(meta: {
   track?: string | null;

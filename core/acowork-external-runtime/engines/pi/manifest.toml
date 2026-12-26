@@ -1,5 +1,5 @@
-# Pi — pi_rpc transport (v0 enum placeholder; stub driver).
-# Derived from Orca PI_RPC launch (`pi --mode rpc`).
+# Pi — pi_rpc transport (type-tagged JSONL).
+# Derived from Orca PI_RPC launch (`pi --mode rpc`). Requires full_access.
 
 schema_version = 1
 id = "pi"

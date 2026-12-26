@@ -26,7 +26,7 @@ pub struct SessionRequest {
     pub model: Option<String>,
 }
 
-/// Parts of a live ACP stdio child, handed from `acquire` to `open`.
+/// Parts of a live ACP / Claude / Pi stdio child, handed from `acquire` to `open`.
 pub struct AcpStdioParts {
     pub profile_id: String,
     pub child: Child,
@@ -35,10 +35,26 @@ pub struct AcpStdioParts {
     pub cwd: std::path::PathBuf,
 }
 
+/// Codex acquire → open: stdio child plus Host permission overlay.
+pub struct CodexStdioParts {
+    pub inner: AcpStdioParts,
+    pub permission: serde_json::Value,
+}
+
+/// Claude acquire → open: stdio child plus tool-permission policy.
+pub struct ClaudeStdioParts {
+    pub inner: AcpStdioParts,
+    /// When true, answer `can_use_tool` with allow; otherwise deny (no hang).
+    pub auto_allow_tools: bool,
+}
+
 /// Opaque process / connection handle from `acquire`.
 pub enum ProcessHandle {
     Fake,
     AcpStdio(Box<AcpStdioParts>),
+    CodexAppServer(Box<CodexStdioParts>),
+    ClaudeStreamJson(Box<ClaudeStdioParts>),
+    PiRpc(Box<AcpStdioParts>),
 }
 
 impl ProcessHandle {
@@ -46,6 +62,13 @@ impl ProcessHandle {
         match self {
             Self::Fake => "fake_acp:in-process".into(),
             Self::AcpStdio(parts) => format!("acp_stdio:{}", parts.profile_id),
+            Self::CodexAppServer(parts) => {
+                format!("codex_app_server:{}", parts.inner.profile_id)
+            }
+            Self::ClaudeStreamJson(parts) => {
+                format!("claude_stream_json:{}", parts.inner.profile_id)
+            }
+            Self::PiRpc(parts) => format!("pi_rpc:{}", parts.profile_id),
         }
     }
 }

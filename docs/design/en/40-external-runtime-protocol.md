@@ -26,20 +26,34 @@ T0 bootstrap: retained `status` / `meta` / `http_endpoint` + LWT.
 
 HTTP (v0): `/health`, `/profiles`, `/turn`. Gateway proxies `GET /api/agents/{id}/profiles`.
 
+## Runtime Binding (instance-level; bot ≠ engine)
+
+Bot packages own **role** identity. Which binary runs them is an **instance** preference:
+
+| Layer | Content |
+|---|---|
+| `.bot` | Role / prompts / skills; `package_kind` / package `engines/` = **default** only |
+| `RuntimeBinding` | `{ track: builtin\|external, profile_id?: string }` at `{work_dir}/config/runtime_binding.json` |
+| Profiles | Platform catalog `acowork-external-runtime/engines/*` |
+
+Rules: builtin and external are equal targets; binding is process-wide (not per-session); **cold switch only** (409 when any turn in flight); external still supports multi-session concurrent turns.
+
+API: `GET/PUT /api/agents/{id}/runtime-binding` (Gateway orchestrates stop→write→start; Node owns the file + busy probe). Plan: [runtime-binding.md](../../plan/zh/runtime-binding.md).
+
 ## Node spawn
 
-`package_kind = "external"` in package `manifest.toml`, or an `engines/` directory → spawn `acowork-external-runtime serve`.
+Effective binding (instance file → package default) → `acowork-runtime` or `acowork-external-runtime serve --profile <id>`.
 
 ## Desktop
 
-Registry in `externalUi.ts`: gate model/reasoning pickers; show vendor login card for `external_vendor_auth`. Prefer MQTT meta; fall back to `/profiles`.
+Registry in `externalUi.ts`: gate model/reasoning pickers; show vendor login card for `external_vendor_auth`. Prefer MQTT meta; fall back to `/profiles`. Setup → Runtime picker for cold binding changes (busy copy when turns in flight).
 
 ## Phasing
 
-- **v0**: schema + drivers (ACP real / others stub) + Node + Desktop degrade + MQTT T0. Exit: fake ACP conformance; second ACP id by Profile only.
+- **v0**: schema + four live transports + Node binding spawn + Desktop degrade/picker + MQTT T0. Exit: fake conformance; second ACP id by Profile only.
 - **v1**: per-engine validation cards (`detect` → turn → tools → cancel → caps honesty → login UX). Order: fake → dsh/hermes → codex → claude → …
 
-CLI: `list-profiles` | `validate` | `detect` | `run-turn` | `serve` | `serve-fake-acp`.
+CLI: `list-profiles` | `validate` | `detect` | `run-turn` | `serve` | `serve-fake-*`.
 
 ## Change log
 
@@ -47,4 +61,4 @@ CLI: `list-profiles` | `validate` | `detect` | `run-turn` | `serve` | `serve-fak
 |---|---|
 | v0.1 | Dual track, EGP, ARP-min, Orca coverage matrix (see Chinese doc) |
 | v0.2 | MQTT meta track/engine_kind; Desktop ui_profile; `detect` CLI |
-| v0.3 | Live validation cards (`live_vendor_turn` + Hermes ACP open verified) |
+| v0.3 | Live validation cards; four transports; **RuntimeBinding** (instance cold switch) |

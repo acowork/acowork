@@ -1,7 +1,7 @@
 # 40-external-runtime-protocol — 第三方 Agent 胶水协议与配置驱动接入
 
 > **版本**: v0.1  
-> **状态**: 📝 待评审 · **实现（feat/ext-runtime）**: Profile Schema + 四 Transport；ACP stdio；ARP-min HTTP + MQTT T0；Node / Desktop / Gateway 降级面；CLI `detect`/`run-turn --cancel-ms`；DSH live 验证（text ✅；tool/cancel 进行中）；样例包 [`bots/dsh-external-bot`](../../../bots/dsh-external-bot/)。Hermes 验证卡跳过。待续：DSH tool/cancel 定案、样例包端到端、Codex/Claude v1 卡  
+> **状态**: 📝 待评审 · **实现（feat/ext-runtime）**: Profile Schema + 四 Transport（ACP/Codex/Claude/Pi）；ARP-min HTTP + MQTT T0；Node / Desktop / Gateway 降级面；**实例级 RuntimeBinding**（builtin⇄external 冷切换 + busy 门闩）；CLI `detect`/`run-turn`/`serve-fake-*`；DSH live 验证（text ✅；tool/cancel 进行中）；样例角色包 [`bots/dsh-external-bot`](../../../bots/dsh-external-bot/)（`agent_id` ≠ 引擎）。Hermes 验证卡跳过。待续：DSH tool/cancel 定案、样例包端到端、design 对齐收尾  
 
 > **英文对照**: [en/40-external-runtime-protocol.md](../en/40-external-runtime-protocol.md)  
 
@@ -96,6 +96,26 @@ flowchart TB
 | **Transport Driver** | 一种线协议的内置实现（代码） |
 
 > 避免使用 "Adapter" 作为对外名（与 ADR-040 Runtime Adapter 撞名，见 design 30 F14）。实现模块可用 `projection` / `driver`。
+
+### 2.1 Runtime Binding（实例级；bot ≠ 引擎）
+
+**结论**：`.bot` 只描述角色（prompts / skills / avatar / `agent_id`）。**哪条轨、哪个 Engine Profile** 是 **agent instance** 偏好，不焊进 `agent_id`。
+
+| 层 | 内容 |
+|---|---|
+| Bot `.bot` | 角色身份；`package_kind` / 包内 `engines/` 仅作 **默认 binding** |
+| `RuntimeBinding` | `{ track: builtin\|external, profile_id?: string }` |
+| 持久化 | `{work_dir}/config/runtime_binding.json`（实例覆盖优先） |
+| Engine Profiles | 平台侧 `acowork-external-runtime/engines/*` |
+
+规则：
+
+1. **builtin 与 external 对等**，均可作为绑定目标。  
+2. Binding 挂在 **整 bot 进程**（非 per-session）。  
+3. **禁止热切换**：有 in-flight turn → **409 Busy**；否则 stop → 写 binding → 按新 track spawn。  
+4. External 仍支持 Host 多 session / 并发 turn；busy = 该实例任意进行中 turn。
+
+实施笔记：[docs/plan/zh/runtime-binding.md](../../plan/zh/runtime-binding.md)。API：`GET/PUT /api/agents/{id}/runtime-binding`（Gateway 编排冷切换；Node 写文件并探 busy）。
 
 ---
 
@@ -393,8 +413,8 @@ external-runtime **仍是** Node 拉起的进程，走既有 enroll / status / h
 2. 实现 `acowork-external-runtime` + ProfileLoader + Projection  
 3. Driver：`acp` 可用；`codex_app_server` / `claude_stream_json` / `pi_rpc` 接口 + 桩或最小 handshake  
 4. 内置示例 Profile：`fake_acp`（conformance）+ 1 个真实 ACP（建议 `dsh` 或 `hermes`）证明「只加配置」  
-5. Node：`package kind = external` / 或并列 spawn 路径  
-6. Desktop：`external_standard` + `external_vendor_auth` + capabilities 门控  
+5. Node：按实例 **RuntimeBinding** spawn（见 §2.1）；包内 `package_kind` / `engines/` 仅为默认  
+6. Desktop：`external_standard` + `external_vendor_auth` + capabilities 门控；Setup 可选引擎并冷切换  
 
 **退出判据**：假引擎 conformance；用**仅改 Profile** 的方式加载第二个 ACP id（可先指向同一假命令）而不重编。
 
@@ -453,7 +473,9 @@ design 30 文首应交叉引用本文，避免评审时混轨。
 |---|---|
 | 新 crate / bin `acowork-external-runtime` | EGP + ARP-min |
 | 新目录 `engines/**` 或 `bots/external-engines/**` | Profile 包（配置，非 `.bot` 逻辑） |
-| `acowork-node` spawn | 识别 external 包/二进制 |
+| `acowork-node` spawn | 读实例 RuntimeBinding → 选 builtin/external 二进制 + `--profile` |
+| Gateway `/runtime-binding` | GET/PUT；busy 拒绝；冷切换 stop→写→start |
+| Desktop Setup | Runtime 选择器 + busy 文案 |
 | Desktop | ui_profile 注册表 + 登录卡 + capabilities |
 | `mqtt_payload` AgentMeta | `track` / `engine_kind` / capabilities（与 30 可共用字段，语义分轨） |
 | design 30 | 文首增加「builtin-only；external 见 design 40」 |
@@ -478,3 +500,4 @@ design 30 文首应交叉引用本文，避免评审时混轨。
 |---|---|
 | v0.1 | 首版：双轨、EGP（Driver+Profile）、ARP-min、Orca 覆盖矩阵、v0 冻结 / v1 逐引擎验证 |
 | v0.2 | AgentMeta `track`/`engine_kind`/`ui_profile`/`capabilities_json`；CLI `detect`；英文对照 |
+| v0.3 | Live 验证卡；四 Transport 实装；**RuntimeBinding**（实例级冷切换，bot ≠ 引擎） |

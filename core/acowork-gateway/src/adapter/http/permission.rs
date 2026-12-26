@@ -414,6 +414,7 @@ pub fn classify(method: &Method, rest: &str) -> (Op, Tier) {
             | "avatar-file"
             | "cron"
             | "manifest"
+            | "runtime-binding"
     ) {
         return if matches!(method, &Method::GET | &Method::HEAD) {
             (Op::View, Tier::Agent)
@@ -909,6 +910,8 @@ mod tests {
         assert_eq!(classify(&Method::PUT, "config"), agent(Op::Manage));
         assert_eq!(classify(&Method::GET, "model"), agent(Op::View));
         assert_eq!(classify(&Method::PUT, "model"), agent(Op::Manage));
+        assert_eq!(classify(&Method::GET, "runtime-binding"), agent(Op::View));
+        assert_eq!(classify(&Method::PUT, "runtime-binding"), agent(Op::Manage));
         assert_eq!(classify(&Method::GET, "prompts"), agent(Op::View));
         assert_eq!(classify(&Method::PUT, "prompts"), agent(Op::Manage));
 

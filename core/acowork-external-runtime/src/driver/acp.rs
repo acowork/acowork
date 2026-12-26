@@ -175,6 +175,10 @@ impl TransportDriver for AcpDriver {
         match handle {
             ProcessHandle::Fake => self.fake.open(ProcessHandle::Fake).await,
             ProcessHandle::AcpStdio(parts) => open_acp_stdio(*parts).await,
+            other => Err(ExtRuntimeError::Session(format!(
+                "AcpDriver cannot open handle {}",
+                other.describe()
+            ))),
         }
     }
 }

@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use acowork_core::protocol::ContextUsageInfo;
@@ -47,6 +48,8 @@ pub struct SessionShell {
     seq: Mutex<HashMap<String, u64>>,
     /// Process-lifetime agent totals (ADR-028) for context_usage pushes.
     pub agent_tokens: Mutex<SessionTokens>,
+    /// In-flight vendor turns (any Host session). Runtime switch must wait for 0.
+    pub turns_in_flight: AtomicUsize,
 }
 
 impl SessionShell {
@@ -89,7 +92,13 @@ impl SessionShell {
             transcripts: Mutex::new(HashMap::new()),
             seq: Mutex::new(HashMap::new()),
             agent_tokens: Mutex::new(SessionTokens::default()),
+            turns_in_flight: AtomicUsize::new(0),
         }))
+    }
+
+    /// True while any vendor turn is running — block cold runtime switch.
+    pub fn is_turn_busy(&self) -> bool {
+        self.turns_in_flight.load(Ordering::SeqCst) > 0
     }
 
     fn conversation_path(&self, sid: &str) -> PathBuf {
@@ -1484,6 +1493,15 @@ async fn run_vendor_turn(
     content: String,
     prior_count: u64,
 ) -> anyhow::Result<()> {
+    shell.turns_in_flight.fetch_add(1, Ordering::SeqCst);
+    struct TurnFlight<'a>(&'a AtomicUsize);
+    impl Drop for TurnFlight<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let _turn_guard = TurnFlight(&shell.turns_in_flight);
+
     let session_tokens = shell
         .meta
         .get(&sid)

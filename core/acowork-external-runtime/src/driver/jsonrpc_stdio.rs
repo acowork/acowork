@@ -1,7 +1,11 @@
-//! NDJSON JSON-RPC 2.0 peer over a child process stdio pair.
+//! NDJSON RPC peer over a child process stdio pair.
+//!
+//! ACP uses JSON-RPC 2.0 (`jsonrpc: "2.0"`). Codex app-server uses the same
+//! method/id/params shape **without** the `jsonrpc` field — configure via
+//! [`NdjsonRpcOptions`].
 
 use crate::error::{ExtRuntimeError, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,42 +15,46 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
-/// Default bound for short ACP setup calls (`initialize`, `session/new`).
+/// Default bound for short setup calls (`initialize`, `session/new`, `thread/start`).
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Serialize)]
-struct OutRequest<'a> {
-    jsonrpc: &'static str,
-    id: u64,
-    method: &'a str,
-    params: &'a Value,
+#[derive(Debug, Clone, Copy)]
+pub struct NdjsonRpcOptions {
+    /// When true, emit `jsonrpc: "2.0"` on every outbound message (ACP).
+    pub include_jsonrpc: bool,
 }
 
-#[derive(Debug, Serialize)]
-struct OutNotify<'a> {
-    jsonrpc: &'static str,
-    method: &'a str,
-    params: &'a Value,
+impl Default for NdjsonRpcOptions {
+    fn default() -> Self {
+        Self {
+            include_jsonrpc: true,
+        }
+    }
 }
 
-#[derive(Debug, Serialize)]
-struct OutResponse<'a> {
-    jsonrpc: &'static str,
-    id: &'a Value,
-    result: &'a Value,
+impl NdjsonRpcOptions {
+    pub const fn acp() -> Self {
+        Self {
+            include_jsonrpc: true,
+        }
+    }
+
+    pub const fn codex() -> Self {
+        Self {
+            include_jsonrpc: false,
+        }
+    }
 }
 
-#[derive(Debug, Serialize)]
-struct OutError<'a> {
-    jsonrpc: &'static str,
-    id: &'a Value,
-    error: OutErrorBody<'a>,
-}
-
-#[derive(Debug, Serialize)]
-struct OutErrorBody<'a> {
-    code: i64,
-    message: &'a str,
+/// How to answer vendor → host JSON-RPC/NDJSON requests (method + id).
+#[derive(Debug, Clone, Copy)]
+pub enum ServerRequestPolicy {
+    /// ACP `session/request_permission` → allow-once; others method-not-found.
+    AcpAllowOnce,
+    /// Codex approval/elicitation methods → accept (full_access / approvalPolicy=never).
+    CodexAutoApprove,
+    /// Codex approval/elicitation → decline (Host ask mode; no fail-open).
+    CodexRejectApprovals,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,10 +86,25 @@ pub struct JsonRpcPeer {
     pending: PendingMap,
     notifications: Mutex<mpsc::UnboundedReceiver<IncomingNotification>>,
     reader_task: tokio::task::JoinHandle<()>,
+    options: NdjsonRpcOptions,
 }
 
 impl JsonRpcPeer {
     pub fn new(stdin: ChildStdin, stdout: ChildStdout) -> Self {
+        Self::with_options(
+            stdin,
+            stdout,
+            NdjsonRpcOptions::acp(),
+            ServerRequestPolicy::AcpAllowOnce,
+        )
+    }
+
+    pub fn with_options(
+        stdin: ChildStdin,
+        stdout: ChildStdout,
+        options: NdjsonRpcOptions,
+        server_policy: ServerRequestPolicy,
+    ) -> Self {
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let stdin = Arc::new(Mutex::new(stdin));
         let (notif_tx, notif_rx) = mpsc::unbounded_channel();
@@ -93,11 +116,19 @@ impl JsonRpcPeer {
             loop {
                 match lines.next_line().await {
                     Ok(Some(line)) => {
-                        handle_incoming_line(&line, &pending_reader, &stdin_reader, &notif_tx).await;
+                        handle_incoming_line(
+                            &line,
+                            &pending_reader,
+                            &stdin_reader,
+                            &notif_tx,
+                            options,
+                            server_policy,
+                        )
+                        .await;
                     }
                     Ok(None) => break,
                     Err(err) => {
-                        tracing::warn!(error = %err, "ACP stdio reader ended");
+                        tracing::warn!(error = %err, "NDJSON RPC reader ended");
                         break;
                     }
                 }
@@ -110,6 +141,7 @@ impl JsonRpcPeer {
             pending,
             notifications: Mutex::new(notif_rx),
             reader_task,
+            options,
         }
     }
 
@@ -119,12 +151,11 @@ impl JsonRpcPeer {
             .await
     }
 
-    /// JSON-RPC request with an optional deadline.
+    /// Request with an optional deadline.
     ///
-    /// `session/prompt` is a long-running ACP call: progress arrives as
-    /// `session/update` notifications while the response stays open until the
-    /// turn ends. Pass `None` so a multi-minute tool loop is not killed by the
-    /// short setup timeout.
+    /// Pass `None` for long-running calls (ACP `session/prompt`). Codex
+    /// `turn/start` also uses `None`, but completion is `turn/completed`
+    /// notifications — the RPC reply is only the in-progress ACK.
     pub async fn request_timeout(
         &self,
         method: &str,
@@ -135,12 +166,7 @@ impl JsonRpcPeer {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
 
-        let msg = OutRequest {
-            jsonrpc: "2.0",
-            id,
-            method,
-            params: &params,
-        };
+        let msg = self.envelope_request(id, method, &params);
         if let Err(err) = self.write_line(&serde_json::to_string(&msg)?).await {
             self.pending.lock().await.remove(&id);
             return Err(err);
@@ -171,16 +197,33 @@ impl JsonRpcPeer {
     }
 
     pub async fn notify(&self, method: &str, params: Value) -> Result<()> {
-        let msg = OutNotify {
-            jsonrpc: "2.0",
-            method,
-            params: &params,
-        };
+        let msg = self.envelope_notify(method, &params);
         self.write_line(&serde_json::to_string(&msg)?).await
     }
 
     pub async fn recv_notification(&self) -> Option<IncomingNotification> {
         self.notifications.lock().await.recv().await
+    }
+
+    fn envelope_request(&self, id: u64, method: &str, params: &Value) -> Value {
+        let mut map = serde_json::Map::new();
+        if self.options.include_jsonrpc {
+            map.insert("jsonrpc".into(), Value::String("2.0".into()));
+        }
+        map.insert("id".into(), Value::Number(id.into()));
+        map.insert("method".into(), Value::String(method.into()));
+        map.insert("params".into(), params.clone());
+        Value::Object(map)
+    }
+
+    fn envelope_notify(&self, method: &str, params: &Value) -> Value {
+        let mut map = serde_json::Map::new();
+        if self.options.include_jsonrpc {
+            map.insert("jsonrpc".into(), Value::String("2.0".into()));
+        }
+        map.insert("method".into(), Value::String(method.into()));
+        map.insert("params".into(), params.clone());
+        Value::Object(map)
     }
 
     async fn write_line(&self, line: &str) -> Result<()> {
@@ -207,20 +250,30 @@ async fn handle_incoming_line(
     pending: &PendingMap,
     stdin: &SharedStdin,
     notif_tx: &mpsc::UnboundedSender<IncomingNotification>,
+    options: NdjsonRpcOptions,
+    server_policy: ServerRequestPolicy,
 ) {
     let line = line.trim();
     if line.is_empty() {
         return;
     }
     let Ok(msg) = serde_json::from_str::<Incoming>(line) else {
-        tracing::warn!(%line, "ACP stdio: non-JSON line ignored");
+        tracing::warn!(%line, "NDJSON RPC: non-JSON line ignored");
         return;
     };
 
-    // JSON-RPC: request = method + id; notification = method only; response = id + result|error.
+    // Request = method + id; notification = method only; response = id + result|error.
     if let Some(method) = msg.method {
         if let Some(id) = msg.id {
-            respond_to_server_request(stdin, id, &method, msg.params.unwrap_or(Value::Null)).await;
+            respond_to_server_request(
+                stdin,
+                id,
+                &method,
+                msg.params.unwrap_or(Value::Null),
+                options,
+                server_policy,
+            )
+            .await;
             return;
         }
         let _ = notif_tx.send(IncomingNotification {
@@ -242,42 +295,95 @@ async fn handle_incoming_line(
     }
 }
 
-/// Auto-allow ACP permission prompts so a long turn is not stalled with no UI.
-/// Unknown server methods get a JSON-RPC method-not-found error (fail closed).
-async fn respond_to_server_request(stdin: &SharedStdin, id: Value, method: &str, _params: Value) {
-    match method {
-        "session/request_permission" => {
-            let result = json!({
-                "outcome": {
-                    "outcome": "selected",
-                    "optionId": "allow-once"
-                }
-            });
-            let msg = OutResponse {
-                jsonrpc: "2.0",
-                id: &id,
-                result: &result,
-            };
-            if let Ok(line) = serde_json::to_string(&msg)
-                && let Err(err) = write_line_to(stdin, &line).await
-            {
-                tracing::warn!(error = %err, "ACP: failed to answer session/request_permission");
+async fn respond_to_server_request(
+    stdin: &SharedStdin,
+    id: Value,
+    method: &str,
+    _params: Value,
+    options: NdjsonRpcOptions,
+    policy: ServerRequestPolicy,
+) {
+    match policy {
+        ServerRequestPolicy::AcpAllowOnce => match method {
+            "session/request_permission" => {
+                let result = json!({
+                    "outcome": {
+                        "outcome": "selected",
+                        "optionId": "allow-once"
+                    }
+                });
+                write_response(stdin, &id, &result, options).await;
+            }
+            other => {
+                tracing::warn!(method = other, "ACP: rejecting unsupported server request");
+                write_error_response(stdin, &id, -32601, "method not found", options).await;
+            }
+        },
+        ServerRequestPolicy::CodexAutoApprove => {
+            if is_codex_approval_method(method) {
+                let result = json!({ "decision": "accept" });
+                write_response(stdin, &id, &result, options).await;
+            } else {
+                tracing::warn!(method, "Codex: rejecting unsupported server request");
+                write_error_response(stdin, &id, -32601, "method not found", options).await;
             }
         }
-        other => {
-            tracing::warn!(method = other, "ACP: rejecting unsupported server request");
-            let msg = OutError {
-                jsonrpc: "2.0",
-                id: &id,
-                error: OutErrorBody {
-                    code: -32601,
-                    message: "method not found",
-                },
-            };
-            if let Ok(line) = serde_json::to_string(&msg) {
-                let _ = write_line_to(stdin, &line).await;
+        ServerRequestPolicy::CodexRejectApprovals => {
+            if is_codex_approval_method(method) {
+                // Do not fail-open when approvalPolicy is on-request.
+                let result = json!({ "decision": "decline" });
+                write_response(stdin, &id, &result, options).await;
+            } else {
+                tracing::warn!(method, "Codex: rejecting unsupported server request");
+                write_error_response(stdin, &id, -32601, "method not found", options).await;
             }
         }
+    }
+}
+
+fn is_codex_approval_method(method: &str) -> bool {
+    method.contains("requestApproval")
+        || method.contains("requestUserInput")
+        || method.contains("elicitation")
+}
+
+async fn write_response(
+    stdin: &SharedStdin,
+    id: &Value,
+    result: &Value,
+    options: NdjsonRpcOptions,
+) {
+    let mut map = serde_json::Map::new();
+    if options.include_jsonrpc {
+        map.insert("jsonrpc".into(), Value::String("2.0".into()));
+    }
+    map.insert("id".into(), id.clone());
+    map.insert("result".into(), result.clone());
+    if let Ok(line) = serde_json::to_string(&Value::Object(map))
+        && let Err(err) = write_line_to(stdin, &line).await
+    {
+        tracing::warn!(error = %err, "NDJSON RPC: failed to answer server request");
+    }
+}
+
+async fn write_error_response(
+    stdin: &SharedStdin,
+    id: &Value,
+    code: i64,
+    message: &str,
+    options: NdjsonRpcOptions,
+) {
+    let mut map = serde_json::Map::new();
+    if options.include_jsonrpc {
+        map.insert("jsonrpc".into(), Value::String("2.0".into()));
+    }
+    map.insert("id".into(), id.clone());
+    map.insert(
+        "error".into(),
+        json!({ "code": code, "message": message }),
+    );
+    if let Ok(line) = serde_json::to_string(&Value::Object(map)) {
+        let _ = write_line_to(stdin, &line).await;
     }
 }
 
@@ -286,5 +392,27 @@ fn coerce_id(id: Option<Value>) -> Option<u64> {
         Value::Number(n) => n.as_u64(),
         Value::String(s) => s.parse().ok(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acp_envelope_includes_jsonrpc() {
+        let peer_opts = NdjsonRpcOptions::acp();
+        let mut map = serde_json::Map::new();
+        if peer_opts.include_jsonrpc {
+            map.insert("jsonrpc".into(), Value::String("2.0".into()));
+        }
+        map.insert("method".into(), Value::String("initialize".into()));
+        let v = Value::Object(map);
+        assert_eq!(v.get("jsonrpc").and_then(|x| x.as_str()), Some("2.0"));
+    }
+
+    #[test]
+    fn codex_envelope_omits_jsonrpc() {
+        assert!(!NdjsonRpcOptions::codex().include_jsonrpc);
     }
 }

@@ -164,10 +164,18 @@ describe("externalUi", () => {
     expect(policyFromAgentMeta({ track: "builtin" })).toBeNull();
   });
 
-  it("detects external via agent_id when track fields were wiped", () => {
-    expect(isExternalAgent({ agent_id: "com.acowork.external.dsh" })).toBe(true);
-    expect(isExternalAgent({ agent_id: "com.acowork.operator" })).toBe(false);
+  it("detects external via track; legacy agent_id fallback only", () => {
     expect(isExternalAgent({ track: "external" })).toBe(true);
+    expect(isExternalAgent({ agent_id: "com.acowork.sample.harness" })).toBe(false);
+    expect(isExternalAgent({ agent_id: "com.acowork.operator" })).toBe(false);
+    // Pre-binding sample id still recognised when meta was wiped.
+    expect(isExternalAgent({ agent_id: "com.acowork.external.dsh" })).toBe(true);
     expect(policyFromAgentMeta({ agent_id: "com.acowork.external.dsh" })).not.toBeNull();
+    expect(
+      policyFromAgentMeta({
+        track: "external",
+        agent_id: "com.acowork.sample.harness",
+      }),
+    ).not.toBeNull();
   });
 });

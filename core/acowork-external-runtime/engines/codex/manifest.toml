@@ -1,5 +1,5 @@
-# Codex — app-server transport (stub driver in v0; Profile schema coverage).
-# Derived from Orca CODEX_STRUCTURED_AGENT (+ app-server launch). Driver still stub.
+# Codex — app-server transport.
+# Derived from Orca CODEX_STRUCTURED_AGENT (+ app-server launch).
 
 schema_version = 1
 id = "codex"

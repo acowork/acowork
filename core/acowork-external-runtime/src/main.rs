@@ -4,6 +4,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use acowork_external_runtime::driver::serve_fake_acp::run_serve_fake_acp;
+use acowork_external_runtime::driver::serve_fake_claude::run_serve_fake_claude;
+use acowork_external_runtime::driver::serve_fake_codex::run_serve_fake_codex;
+use acowork_external_runtime::driver::serve_fake_pi::run_serve_fake_pi;
 use acowork_external_runtime::{
     bundled_engines_dir, check_vendor_login, load_engines_dir, merge_catalogs, DriverRegistry,
     InstallState, LoginState, SessionSupervisor, TurnRequest,
@@ -107,6 +110,12 @@ enum Commands {
     },
     /// Stdio fake ACP server (for driver integration tests).
     ServeFakeAcp,
+    /// Stdio fake Codex app-server (for driver integration tests).
+    ServeFakeCodex,
+    /// Stdio fake Pi RPC server (for driver integration tests).
+    ServeFakePi,
+    /// Stdio fake Claude stream-json server (for driver integration tests).
+    ServeFakeClaude,
 }
 
 #[tokio::main]
@@ -122,28 +131,36 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Commands::ServeFakeAcp => run_serve_fake_acp().await?,
+        Commands::ServeFakeCodex => run_serve_fake_codex().await?,
+        Commands::ServeFakePi => run_serve_fake_pi().await?,
+        Commands::ServeFakeClaude => run_serve_fake_claude().await?,
         other => {
+            // Base catalog is always the platform / explicit `--engines-dir`.
+            // Package `engines/` is an *overlay* (design 40 RuntimeBinding:
+            // package engines are defaults / overrides, not a replacement for
+            // the platform catalog — otherwise binding to codex/claude/pi on a
+            // bot that only ships engines/dsh would ProfileNotFound).
             let engines_dir = cli
                 .engines_dir
                 .clone()
-                .or_else(|| match &other {
-                    Commands::Serve {
-                        package_path: Some(p),
-                        ..
-                    } => {
-                        let engines = p.join("engines");
-                        if engines.is_dir() {
-                            Some(engines)
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                })
                 .unwrap_or_else(bundled_engines_dir);
 
             let mut catalog = load_engines_dir(&engines_dir)
                 .with_context(|| format!("load engines from {}", engines_dir.display()))?;
+            if cli.engines_dir.is_none()
+                && let Commands::Serve {
+                    package_path: Some(p),
+                    ..
+                } = &other
+            {
+                let pkg_engines = p.join("engines");
+                if pkg_engines.is_dir() {
+                    let over = load_engines_dir(&pkg_engines).with_context(|| {
+                        format!("load package engines from {}", pkg_engines.display())
+                    })?;
+                    catalog = merge_catalogs(catalog, over);
+                }
+            }
             if let Some(overlay) = &cli.overlay_engines_dir {
                 let over = load_engines_dir(overlay)
                     .with_context(|| format!("load overlay engines from {}", overlay.display()))?;
@@ -336,7 +353,10 @@ async fn main() -> Result<()> {
                     )
                     .await?;
                 }
-                Commands::ServeFakeAcp => unreachable!(),
+                Commands::ServeFakeAcp
+                | Commands::ServeFakeCodex
+                | Commands::ServeFakePi
+                | Commands::ServeFakeClaude => unreachable!(),
             }
         }
     }

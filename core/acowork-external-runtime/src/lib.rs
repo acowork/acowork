@@ -15,6 +15,7 @@ pub mod session;
 
 pub use driver::{
     check_vendor_login, DriverRegistry, InstallState, LoginState, SessionRequest, FAKE_ACP_COMMAND,
+    FAKE_CLAUDE_COMMAND, FAKE_CODEX_COMMAND, FAKE_PI_COMMAND,
 };
 pub use error::{ExtRuntimeError, Result};
 pub use event::{PlatformEvent, VendorEvent};
