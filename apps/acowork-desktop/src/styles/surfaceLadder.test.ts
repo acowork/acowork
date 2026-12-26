@@ -146,6 +146,23 @@ describe("theme pack surface ladder", () => {
     }
   });
 
+  it("keeps the nav rail at least 3 points below the content plane in light", () => {
+    // The Bug: the rail (`bg-nav-surface`, AgentList.tsx) and the content
+    // plane (`bg-page-bg`, AppLayout.tsx) were 1 point apart in light, so the
+    // whole left column welded into the page behind the cards — the seam the
+    // layout depends on disappeared. Cards are lifted off the plane by
+    // `card-lift`; nothing lifts the rail off the plane, so the rail has to
+    // earn its separation from fill alone. Pin the SIZE of the step, not just
+    // its order: 3 points is the least that reads on a matte display.
+    for (const pack of THEME_PACKS) {
+      const css = readFileSync(resolve(THEMES_DIR, `${pack.id}.css`), "utf8");
+      const [start, end] = scopeBounds(css, `:root.theme-${pack.id} {`);
+      const rail = lightness(css, start, end, "--color-nav-surface");
+      const plane = lightness(css, start, end, "--color-page-bg");
+      expect(plane - rail, `${pack.id} rail vs plane (${rail} / ${plane})`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it("uses the same ladder order as the default palette", () => {
     // The default IS the reference: inset >= block > right-panel in light,
     // inset < block and block > right-panel in dark. The assertions above
