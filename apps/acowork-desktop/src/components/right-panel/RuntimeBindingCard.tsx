@@ -4,6 +4,10 @@
  * Cold switch only: PUT stops the process when running, writes
  * `runtime_binding.json`, then respawns. Refused with 409 when a turn is
  * in flight (busy). See docs/plan/zh/runtime-binding.md.
+ *
+ * Always renders when an agent is selected — never silently disappear on
+ * API failure (a 404 means Gateway/Node was not rebuilt with the binding
+ * route; the user still needs to see that).
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getGatewayUrl } from "../../lib/config";
@@ -56,14 +60,18 @@ export function RuntimeBindingCard({ agentId }: { agentId: string | null }) {
   const { t } = useTranslation();
   const { addToast } = useToast();
   const [binding, setBinding] = useState<BindingResponse | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<RuntimeBinding | null>(null);
 
   const load = useCallback(async () => {
     if (!agentId) {
       setBinding(null);
+      setLoadError(null);
       return;
     }
+    setLoading(true);
     try {
       const resp = await fetch(
         `${getGatewayUrl()}/api/agents/${encodeURIComponent(agentId)}/runtime-binding`,
@@ -73,11 +81,15 @@ export function RuntimeBindingCard({ agentId }: { agentId: string | null }) {
       }
       const data = (await resp.json()) as BindingResponse;
       setBinding(data);
+      setLoadError(null);
     } catch (e) {
       log.warn("[runtime-binding] load failed:", e);
       setBinding(null);
+      setLoadError(e instanceof Error ? e.message : t("agentSetup.runtimeLoadFailed"));
+    } finally {
+      setLoading(false);
     }
-  }, [agentId]);
+  }, [agentId, t]);
 
   useEffect(() => {
     void load();
@@ -123,6 +135,7 @@ export function RuntimeBindingCard({ agentId }: { agentId: string | null }) {
         }
         const data = (await resp.json()) as BindingResponse;
         setBinding(data);
+        setLoadError(null);
         addToast({ type: "success", message: t("agentSetup.runtimeSaved") });
       } catch (e) {
         log.warn("[runtime-binding] save failed:", e);
@@ -154,39 +167,56 @@ export function RuntimeBindingCard({ agentId }: { agentId: string | null }) {
     void apply(next);
   };
 
-  if (!agentId || !binding) return null;
+  if (!agentId) return null;
 
   return (
     <>
       <SettingsSection title={t("agentSetup.sectionRuntime")}>
-        <SettingsRow
-          controlGrow
-          title={t("agentSetup.runtimeEngine")}
-          hint={
-            binding.busy
-              ? t("agentSetup.runtimeBusyHint")
-              : t("agentSetup.runtimeEngineDesc")
-          }
-          control={
-            <Dropdown
-              value={currentValue}
-              onChange={onChange}
-              disabled={saving || binding.busy}
-              className={ROW_DROPDOWN}
-              options={options}
-            />
-          }
-        />
-        {binding.running && (
+        {loadError ? (
           <p
             className={cn(
               CONTROL_SURFACE_CLASS,
-              "mt-2 rounded-xl px-3 py-2 text-[length:var(--ui-text-chrome)] text-text-secondary",
+              "rounded-xl px-3 py-2 text-[length:var(--ui-text-chrome)] text-text-secondary",
             )}
           >
-            {t("agentSetup.runtimeColdSwitchHint")}
+            {t("agentSetup.runtimeUnavailable", { error: loadError })}
           </p>
-        )}
+        ) : loading && !binding ? (
+          <p className="text-[length:var(--ui-text-chrome)] text-text-tertiary">
+            {t("agentSetup.runtimeLoading")}
+          </p>
+        ) : binding ? (
+          <>
+            <SettingsRow
+              controlGrow
+              title={t("agentSetup.runtimeEngine")}
+              hint={
+                binding.busy
+                  ? t("agentSetup.runtimeBusyHint")
+                  : t("agentSetup.runtimeEngineDesc")
+              }
+              control={
+                <Dropdown
+                  value={currentValue}
+                  onChange={onChange}
+                  disabled={saving || binding.busy}
+                  className={ROW_DROPDOWN}
+                  options={options}
+                />
+              }
+            />
+            {binding.running && (
+              <p
+                className={cn(
+                  CONTROL_SURFACE_CLASS,
+                  "mt-2 rounded-xl px-3 py-2 text-[length:var(--ui-text-chrome)] text-text-secondary",
+                )}
+              >
+                {t("agentSetup.runtimeColdSwitchHint")}
+              </p>
+            )}
+          </>
+        ) : null}
       </SettingsSection>
 
       <ConfirmDialog

@@ -149,11 +149,14 @@ describe("AgentSetupTab card composition", () => {
 
     await waitFor(() => expect(sectionTitles().length).toBeGreaterThanOrEqual(2));
 
-    // Bot Info + the package / process details that used to be the
-    // right-click "Details" popup. The ACL editor is NOT here any more — it is
-    // its own page (see the next test).
+    // Bot Info + the runtime picker + the package / process details that used
+    // to be the right-click "Details" popup. The ACL editor is NOT here any
+    // more — it is its own page (see the next test). The runtime section shows
+    // even when its own fetch fails (an error row instead of a vanishing
+    // card), so it is part of the composition unconditionally.
     expect(sectionTitles()).toEqual([
       i18n.t("agentSetup.sectionAgentInfo"),
+      i18n.t("agentSetup.sectionRuntime"),
       i18n.t("agentSetup.sectionDetails"),
     ]);
   });

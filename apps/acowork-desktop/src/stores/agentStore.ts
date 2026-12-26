@@ -755,6 +755,16 @@ const runFetchLatestSession = (agentId: string): Promise<LatestSessionResult> =>
         () => fetch(`${getGatewayUrl()}/api/agents/${agentId}/latest-session`),
         { tag: `AgentStore.fetchLatestSession(${agentId})`, logger: log },
       );
+      // External-runtime used to answer empty with HTTP 204 (no body).
+      // Treat it like 404 `no_session` so we never `resp.json()` an empty
+      // body and hang ChatPanel on "Loading session…".
+      if (resp.status === 204) {
+        useAgentStore.setState((state) => {
+          const key = storageKeyFor(state, agentId);
+          return key ? patchAgent(state, key, { sessionTitle: null }) : { agents: state.agents };
+        });
+        return { status: "no_session" };
+      }
       if (!resp.ok) {
         // ADR-087: 403 means the Gateway refused this account outright
         // (not on the manage list / not `use`-able). Terminal — mark the
