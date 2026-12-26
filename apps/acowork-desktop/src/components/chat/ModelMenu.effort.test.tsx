@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 /**
- * The reasoning depth moved INTO the model menu (it used to be its own chip on
- * the strip below the composer). Two things are load-bearing and easy to lose
- * in a refactor:
+ * The reasoning depth lives in the model menu as a slider right under the
+ * title — ONE level, no drill-down. Two things are load-bearing and easy to
+ * lose in a refactor:
  *
- *   1. the level is visible on the menu's footer row (above "Add Model")
- *      without opening anything (the current depth stays readable), and
- *   2. the second level offers `auto` / `off` PLUS the levels the model
- *      declares, and a pick is what reaches the caller — a level the model
- *      does not declare must never be offered. It is a panel SWAP, not a
- *      floating fly-out, so a neighbouring pane can never cover it.
+ *   1. the current level is readable without touching anything (the label next
+ *      to the slider, and the range input's `aria-valuetext`), and
+ *   2. the slider offers `auto` / `off` PLUS the levels the model declares, and
+ *      the pick reaches the caller on RELEASE — a drag across the track must
+ *      not write a config per level it passes, and a level the model does not
+ *      declare must never be offered.
  */
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -43,36 +43,48 @@ function renderMenu(onEffortChange = vi.fn()) {
 beforeEach(() => cleanup());
 
 describe("ModelMenu reasoning depth", () => {
-  it("shows the current level on the menu's footer row", () => {
+  it("shows the current level beside the slider, on the menu's first level", () => {
     renderMenu();
     fireEvent.click(screen.getByRole("button", { name: /gpt-5/ }));
 
-    // The row label is the menu title key; its value is the current level.
-    const row = screen.getByText("chatPanel.reasoningMenuTitle").closest("button");
-    expect(row?.textContent).toContain("chatPanel.reasoningHigh");
+    // One level only: no back header, no second view to drill into.
+    expect(screen.queryByLabelText("chatPanel.modelMenuBack")).toBeNull();
+    expect(screen.getByText("chatPanel.reasoningMenuTitle")).toBeTruthy();
+    expect(screen.getByText("chatPanel.reasoningHigh")).toBeTruthy();
   });
 
-  it("offers auto / off plus the model's own levels, and reports the pick", () => {
+  it("offers auto / off plus the model's own levels, and commits on release", () => {
     const onEffortChange = renderMenu();
     fireEvent.click(screen.getByRole("button", { name: /gpt-5/ }));
-    fireEvent.click(screen.getByText("chatPanel.reasoningMenuTitle"));
 
-    const levels = screen.getByTestId("effort-levels");
-    const labels = Array.from(levels.querySelectorAll("button")).map((b) => b.textContent);
-    expect(labels).toEqual([
-      "chatPanel.reasoningAuto",
-      "chatPanel.reasoningOff",
-      "chatPanel.reasoningLow",
-      "chatPanel.reasoningHigh",
-    ]);
+    const slider = screen.getByRole("slider") as HTMLInputElement;
+    // auto, off + the two levels the model declares; `high` is the current pick.
+    expect(slider.max).toBe("3");
+    expect(slider.value).toBe("3");
+    expect(slider.getAttribute("aria-valuetext")).toBe("chatPanel.reasoningHigh");
 
-    fireEvent.click(screen.getByText("chatPanel.reasoningLow"));
+    // Dragging paints the thumb but does not write a config per step...
+    fireEvent.change(slider, { target: { value: "2" } });
+    expect(onEffortChange).not.toHaveBeenCalled();
+    expect(screen.getByText("chatPanel.reasoningLow")).toBeTruthy();
+
+    // ...the release is what reaches the caller, and the menu stays open.
+    fireEvent.pointerUp(slider);
     expect(onEffortChange).toHaveBeenCalledWith("low");
-    // The pick also closes the menu, as a model pick does.
-    expect(screen.queryByTestId("effort-levels")).toBeNull();
+    expect(screen.getByRole("slider")).toBeTruthy();
   });
 
-  it("renders no depth row for a model that does not reason", () => {
+  it("releasing on the level already in force writes nothing", () => {
+    const onEffortChange = renderMenu();
+    fireEvent.click(screen.getByRole("button", { name: /gpt-5/ }));
+
+    const slider = screen.getByRole("slider") as HTMLInputElement;
+    fireEvent.change(slider, { target: { value: "3" } });
+    fireEvent.pointerUp(slider);
+    expect(onEffortChange).not.toHaveBeenCalled();
+  });
+
+  it("renders no slider for a model that does not reason", () => {
     render(
       <ModelMenu
         models={MODELS}
@@ -86,6 +98,7 @@ describe("ModelMenu reasoning depth", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /gpt-5/ }));
     expect(screen.queryByText("chatPanel.reasoningMenuTitle")).toBeNull();
+    expect(screen.queryByRole("slider")).toBeNull();
   });
 });
 describe("ModelMenu drawer trigger", () => {

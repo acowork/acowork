@@ -1265,7 +1265,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.sessionLanguage")}
-          description={t("agentSetup.sessionLanguageDesc")}
+          hint={t("agentSetup.sessionLanguageDesc")}
           control={
             <Dropdown
               value={profile.sessionLanguage ?? ""}
@@ -1306,7 +1306,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.maxSessions")}
-          description={t("agentSetup.maxSessionsDesc")}
+          hint={t("agentSetup.maxSessionsDesc")}
           control={
             <StyledInput
               type="number"
@@ -1328,7 +1328,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.approvalTimeout")}
-          description={t("agentSetup.approvalTimeoutDesc")}
+          hint={t("agentSetup.approvalTimeoutDesc")}
           control={
             <StyledInput
               type="number"
@@ -1404,7 +1404,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.compressionRatioThreshold")}
-          description={t("agentSetup.compressionRatioThresholdDesc")}
+          hint={t("agentSetup.compressionRatioThresholdDesc")}
           control={
             <div className="flex w-full items-center gap-2">
               <input
@@ -1437,7 +1437,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.defaultModel")}
-          description={t("agentSetup.defaultModelDesc")}
+          hint={t("agentSetup.defaultModelDesc")}
           control={
             <Dropdown
               value={defaultModelValue}
@@ -1450,7 +1450,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.defaultReasoningEffort")}
-          description={t("agentSetup.defaultReasoningEffortDesc")}
+          hint={t("agentSetup.defaultReasoningEffortDesc")}
           control={
             <Dropdown
               value={profile.defaultReasoningEffort ?? ""}
@@ -1468,7 +1468,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.maxOutputTokens")}
-          description={t("agentSetup.leaveEmptyDefault")}
+          hint={t("agentSetup.leaveEmptyDefault")}
           control={
             <StyledInput
               type="number"
@@ -1491,7 +1491,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.contextWindow")}
-          description={t("agentSetup.contextWindowDesc")}
+          hint={t("agentSetup.contextWindowDesc")}
           control={
             <StyledInput
               type="number"
@@ -1518,7 +1518,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.temperature")}
-          description={t("agentSetup.temperatureDesc")}
+          hint={t("agentSetup.temperatureDesc")}
           control={
             <div className="flex w-full items-center gap-2">
               <input
@@ -1548,7 +1548,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.chatRouterModel")}
-          description={t("agentSetup.chatRouterModelDesc")}
+          hint={t("agentSetup.chatRouterModelDesc")}
           control={
             <Dropdown
               value={routerModelValue}
@@ -1561,7 +1561,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.chatRouterTimeoutMs")}
-          description={t("agentSetup.chatRouterTimeoutMsDesc")}
+          hint={t("agentSetup.chatRouterTimeoutMsDesc")}
           control={
             <StyledInput
               type="number"
@@ -1584,7 +1584,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
         <SettingsRow
           controlGrow
           title={t("agentSetup.chatRouterHistoryMaxTokens")}
-          description={t("agentSetup.chatRouterHistoryMaxTokensDesc")}
+          hint={t("agentSetup.chatRouterHistoryMaxTokensDesc")}
           control={
             <StyledInput
               type="number"

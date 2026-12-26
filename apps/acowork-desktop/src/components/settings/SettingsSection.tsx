@@ -14,9 +14,33 @@
  */
 
 import { useState, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, HelpCircle } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { interactiveHover } from "../../lib/ui-styles";
+import { Tooltip } from "../common/Tooltip";
+
+/** A "?" affordance that explains the row it sits next to, on hover.
+ *
+ *  Stock [`Tooltip`] on a focusable trigger: hover (or keyboard focus) opens
+ *  it, positioned and styled by the component every other hint in the app
+ *  already uses.
+ *
+ *  `label` is the accessible name and defaults to the hint text, which reads
+ *  fine to a screen reader and saves a second i18n key per call site. Pass a
+ *  short `label` when the content is long or already says something else. */
+export function HelpHint({ content, label }: { content: string; label?: string }) {
+  return (
+    <Tooltip content={content} maxWidth="320px">
+      <button
+        type="button"
+        aria-label={label ?? content}
+        className="shrink-0 rounded p-0.5 text-text-tertiary hover:text-text-secondary"
+      >
+        <HelpCircle size={12} />
+      </button>
+    </Tooltip>
+  );
+}
 
 /**
  * The soft rounded body a section's content sits in. Exported so a surface
@@ -97,6 +121,7 @@ export function SettingsSection({
 /** Left title / right control row inside a SettingsSection. */
 export function SettingsRow({
   title,
+  hint,
   description,
   control,
   className,
@@ -108,6 +133,12 @@ export function SettingsRow({
   controlGrow = false,
 }: {
   title: ReactNode;
+  /** Explanatory copy, behind a `?` on hover — the default home for anything
+   *  a first-time reader needs once. Row stays one line, so a section reads as
+   *  a list of settings instead of a wall of prose. */
+  hint?: string;
+  /** Must-stay-visible copy: units and ranges, irreversible actions, safety
+   *  warnings. Anything else belongs in `hint`. */
   description?: ReactNode;
   control?: ReactNode;
   className?: string;
@@ -131,8 +162,9 @@ export function SettingsRow({
             showed "Description" printed on top of the value); the control
             column takes the leftover width and wraps inside it. */}
         <div className={cn(controlGrow ? "min-w-0 shrink" : "shrink-0")}>
-          <div className="text-[length:var(--ui-text-size)] font-medium text-text-primary">
-            {title}
+          <div className="flex items-center gap-1 text-[length:var(--ui-text-size)] font-medium text-text-primary">
+            <span className="min-w-0">{title}</span>
+            {hint ? <HelpHint content={hint} /> : null}
           </div>
         </div>
         {control ? (
