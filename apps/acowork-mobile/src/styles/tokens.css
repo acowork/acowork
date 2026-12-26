@@ -226,10 +226,28 @@
   --pill-h: 34px;
   --pill-h-sm: 28px;
   /* 52, not 56: the item is icon(26) + gap(3) + label(11) = 40, so the capsule
-   * only needs 6px of air per side. Every dp here is a dp the list loses. */
+   * only needs 6px of air per side. Every dp here is a dp the list loses.
+   * That arithmetic only holds if the label's INK stays inside its own box:
+   * with `line-height: 1` the em box is smaller than the font's content area,
+   * so the glyphs spill past it by a few px in whichever direction the system
+   * font's ascent/descent ratio points — and then the ink block is no longer
+   * centred in the capsule, it is centred in a box whose visible part leans.
+   * The leading token below buys the ink back into the box. */
   --tabbar-height: 52px;
   --tabbar-icon: 26px;
   --tabbar-label: 11px;
+  --tabbar-label-lh: 1.3;
+  /* The label's ink is not centred in its own line box: a font puts the
+   * descender's room BELOW the baseline, so even a box that contains the ink
+   * hangs low — measured 18px of air above the glyph band against 10px below
+   * it inside a 52dp capsule. The bias is the room added back under the label
+   * so the centring lands the INK on the centre line, not the box.
+   * (lh 1.3 alone moved the imbalance from 4.0dp to 2.7dp; this closes the
+   * rest.) */
+  --tabbar-ink-bias: 3px;
+  /* Icon-to-label rhythm inside one tab. A token because the vertical balance
+   * of the bar is one decision, not a per-rule judgement. */
+  --tabbar-gap: 3px;
   --navbar-height: 44px;
   /* The navbar's icon buttons. The FINGER keeps the 44 floor (the circle
    * carries an invisible expander, the same bargain as the pill family); the

@@ -1317,8 +1317,12 @@ button {
   display: flex;
   flex-direction: column;
   align-items: center;
+  /* Centred on the item's own box, which is the capsule's full height: the ink
+   * is only symmetric if every child's box actually contains its ink (see
+   * `--tabbar-label-lh`). No padding here — padding plus centring would make
+   * the air above and below a function of two numbers instead of one. */
   justify-content: center;
-  gap: 3px;
+  gap: var(--tabbar-gap);
   color: var(--color-tabbar-inactive);
 }
 
@@ -1368,7 +1372,11 @@ button {
   /* Medium weight: an 11px regular-weight label reads faint even at a good
    * gray. 500 thickens the strokes so inactive tabs match WeChat's legibility. */
   font-weight: var(--weight-medium);
-  line-height: 1;
+  /* Not 1: see `--tabbar-label-lh`. The label has to own a box its ink fits in,
+   * or the whole bar's vertical balance depends on the OEM font. */
+  line-height: var(--tabbar-label-lh);
+  /* And the box is not the ink — see `--tabbar-ink-bias`. */
+  padding-bottom: var(--tabbar-ink-bias);
 }
 
 /* --- Sheets, banners, empty states --- */

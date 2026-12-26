@@ -319,6 +319,24 @@ describe('the chrome floats and frosts', () => {
     expect(bar).not.toContain('border-top')
   })
 
+  it('centres the tab ink in the capsule whatever the system font is', () => {
+    // The label ran on `line-height: 1`, which makes its box SMALLER than the
+    // font's content area: the glyphs spill outside it, and which side they
+    // spill to is the OEM ascent/descent ratio. Same CSS, ink glued to the top
+    // edge of the capsule on one phone and to the bottom edge on another —
+    // measured 22px above / 10px below on a 1080-wide test unit.
+    expect(rule(APP_CSS, '.tabbar-label')).toContain('line-height: var(--tabbar-label-lh)')
+    expect(parseFloat(token(LIGHT, '--tabbar-label-lh'))).toBeGreaterThanOrEqual(1.2)
+    // Centring the box is only half of it: the descender's room sits under the
+    // baseline, so the box needs extra air below it or the ink still hangs low.
+    expect(rule(APP_CSS, '.tabbar-label')).toContain('padding-bottom: var(--tabbar-ink-bias)')
+    expect(token(LIGHT, '--tabbar-ink-bias')).toBe('3px')
+    // One number owns each axis: centring, not centring plus vertical padding.
+    expect(rule(APP_CSS, '.tabbar-item')).toContain('justify-content: center')
+    expect(rule(APP_CSS, '.tabbar-item')).toContain('gap: var(--tabbar-gap)')
+    expect(rule(APP_CSS, '.tabbar-item')).not.toMatch(/padding(-[a-z]+)?\s*:/)
+  })
+
   it('sinks a field into the page instead of lifting it like a card', () => {
     // The v2 pass made the page gray and the cards white — which quietly turned
     // the search box into a third card: same fill, same lift, same family of
