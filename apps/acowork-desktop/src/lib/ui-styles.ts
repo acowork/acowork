@@ -323,26 +323,26 @@ export const listRowSelectedInset =
   `${LIST_ROW_CLASS} bg-[var(--color-accent)]/20 hover:bg-[var(--color-accent)]/20 dark:bg-[var(--color-accent)]/25 dark:hover:bg-[var(--color-accent)]/25`;
 
 /**
- * The ONE content card: the face a chat bubble already wears, 14px radius, and
- * the shared elevation step (`.card-lift` / `--shadow-card`).
+ * The ONE content card: the face of the plane above it, 14px radius, and the
+ * shared elevation step (`.card-lift` / `--shadow-card`).
  *
- * It used to be a wash one step DARKER than the page (`bg-black/[0.04]`), which
- * is the opposite object: a hole in the surface cannot also be something the
- * light falls under. The first cut of the lift then used `bg-bg` — and the home
- * panes are painted `bg-page-bg`, which in the default pack is the SAME white,
- * so the card had zero fill contrast and only a 4% shadow to live on.
+ * It used to be a wash one step DARKER than the page (`bg-black/[0.04]`) — the
+ * opposite object: a hole in a surface cannot also be something the light falls
+ * under. The lift therefore comes with the rule that a card is ALWAYS brighter
+ * than the plane it rests on, and the plane got pushed down to match: light
+ * `--color-page-bg` now sits ≥3 points under the face in every pack (the default
+ * pack: 96% under white — the relation the mobile transcript uses), so the card
+ * reads as a face instead of vanishing into a white page.
  *
- * So the face is the transcript's own: `--color-chat-bubble` (≈97.5% over the
- * white plane — the step the user reads as "a bubble on the panel"), with the
- * dark scope kept on `--color-panel-block`, where the plane/face step is
- * already 8.7 points and clearly reads.
+ * Dark keeps `--color-panel-block` (16.7% on an 8% plane — 8.7 points, the step
+ * that already read).
  *
  * A card that needs to stand out gets it from its content and spacing, not from
  * a second border vocabulary. Nested sub-surfaces (a settings section body, a
  * list well inside a card) stay washes — see globals.css `.card-lift`.
  */
 export const cardSurface =
-  "overflow-hidden rounded-[14px] bg-chat-bubble dark:bg-panel-block card-lift";
+  "overflow-hidden rounded-[14px] bg-panel-inset dark:bg-panel-block card-lift";
 
 // ── Capsule segmented control ────────────────────────────────────────
 /**

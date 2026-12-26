@@ -10,7 +10,7 @@
 
 :root.theme-clay {
   --color-bg: hsl(24 var(--theme-chroma) 95%);
-  --color-page-bg: hsl(22 var(--theme-chroma) 96%);
+  --color-page-bg: hsl(22 var(--theme-chroma) 93%);
   --color-panel-block: hsl(23 var(--theme-chroma) 95%);
   --color-panel-inset: hsl(22 var(--theme-chroma) 97%);
   --color-panel-inset-2: hsl(21 var(--theme-chroma) 95%);

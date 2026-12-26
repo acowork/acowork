@@ -10,7 +10,7 @@
 
 :root.theme-mist {
   --color-bg: hsl(211 var(--theme-chroma) 96%);
-  --color-page-bg: hsl(212 var(--theme-chroma) 97%);
+  --color-page-bg: hsl(212 var(--theme-chroma) 94%);
   --color-panel-block: hsl(211 var(--theme-chroma) 96%);
   --color-panel-inset: hsl(212 var(--theme-chroma) 98%);
   --color-panel-inset-2: hsl(212 var(--theme-chroma) 96%);

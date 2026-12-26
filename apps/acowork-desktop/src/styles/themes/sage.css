@@ -10,7 +10,7 @@
 
 :root.theme-sage {
   --color-bg: hsl(150 var(--theme-chroma) 96%);
-  --color-page-bg: hsl(150 var(--theme-chroma) 97%);
+  --color-page-bg: hsl(150 var(--theme-chroma) 94%);
   --color-panel-block: hsl(150 var(--theme-chroma) 96%);
   --color-panel-inset: hsl(150 var(--theme-chroma) 98%);
   --color-panel-inset-2: hsl(150 var(--theme-chroma) 96%);

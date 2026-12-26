@@ -20,7 +20,7 @@
    stays hidden until it has rendered. */
 :root.theme-default {
   --color-bg: white;
-  --color-page-bg: hsl(0 0% 100%);
+  --color-page-bg: hsl(240 5% 96%);
   --color-panel-block: hsl(0 0% 98%);
   --color-panel-inset: hsl(0 0% 100%);
   --color-panel-inset-2: hsl(0 0% 98%);

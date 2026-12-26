@@ -10,7 +10,7 @@
 
 :root.theme-rosewater {
   --color-bg: hsl(340 var(--theme-chroma) 96%);
-  --color-page-bg: hsl(340 var(--theme-chroma) 97%);
+  --color-page-bg: hsl(340 var(--theme-chroma) 94%);
   --color-panel-block: hsl(340 var(--theme-chroma) 96%);
   --color-panel-inset: hsl(340 var(--theme-chroma) 98%);
   --color-panel-inset-2: hsl(340 var(--theme-chroma) 96%);

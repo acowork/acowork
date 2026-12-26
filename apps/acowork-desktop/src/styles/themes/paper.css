@@ -13,7 +13,7 @@
 
 :root.theme-paper {
   --color-bg: hsl(40 var(--theme-chroma) 96%);
-  --color-page-bg: hsl(38 var(--theme-chroma) 97%);
+  --color-page-bg: hsl(38 var(--theme-chroma) 94%);
   --color-panel-block: hsl(39 var(--theme-chroma) 96%);
   --color-panel-inset: hsl(37 var(--theme-chroma) 98%);
   --color-panel-inset-2: hsl(36 var(--theme-chroma) 96%);

@@ -1,18 +1,17 @@
 /**
  * The elevation ladder, pinned at the two ends that keep getting confused.
  *
- * A content card sits ON a pane, so it gets an opaque face and the shared lift
- * (`--shadow-card`, mobile's two layers). A nested sub-surface is a hole IN a
- * surface, so it stays a wash and wears no shadow — a shadow under a
- * translucent well reads as dirt, and two floats stacked read as nothing
- * floating. The home views used to hand-roll the wash card four times; this
- * pins them to the one `cardSurface` instead.
+ * A content card sits ON a pane, so it gets a face brighter than that pane and
+ * the shared lift (`--shadow-card`, mobile's two layers). A nested sub-surface
+ * is a hole IN a surface, so it stays a wash and wears no shadow — two floats
+ * stacked read as nothing floating. The home views used to hand-roll the wash
+ * card four times; this pins them to the one `cardSurface` instead.
  *
  * jsdom applies no stylesheet, so the source IS the spec (as in
  * `surfaceLadder.test.ts`).
  */
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import { cardSurface } from '../lib/ui-styles'
@@ -21,6 +20,22 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const read = (...parts: string[]) =>
   readFileSync(resolve(__dirname, '..', ...parts), 'utf8').replace(/\r\n/g, '\n')
 const STYLES = read('styles', 'globals.css')
+const THEMES_DIR = resolve(__dirname, 'themes')
+
+/** The lightness a pack's colour token ends at (`hsl(h s 96%)`, `white`). */
+function lightness(value: string): number {
+  if (/^\s*white\s*$/i.test(value)) return 100
+  const m = value.match(/([\d.]+)%\s*\)/)
+  expect(m, `no lightness found in "${value.trim()}"`).not.toBeNull()
+  return parseFloat(m![1]!)
+}
+
+/** The first declaration of a token in a pack = its light scope. */
+function firstValue(css: string, token: string): string {
+  const m = css.match(new RegExp(token + ':\\s*([^;]+);'))
+  expect(m, `${token} is declared`).not.toBeNull()
+  return m![1]!
+}
 
 describe('the card elevation step', () => {
   it('is a token pair, flipped by .dark', () => {
@@ -28,16 +43,28 @@ describe('the card elevation step', () => {
     expect(STYLES).toMatch(/\.dark \.card-lift\s*\{[^}]*box-shadow: var\(--shadow-card-dark\)/)
   })
 
-  it('gives the content card the bubble face, not the plane colour', () => {
-    // The lift needs a face that is not the plane it sits on. The home panes
-    // paint `bg-page-bg` = white, so a `bg-bg` card had 0 points of fill
-    // contrast; the transcript's bubble sits ~2.5 points off its plane and
-    // reads — so the card wears the same face.
+  it('gives the content card a face, not the plane colour', () => {
+    // `--color-panel-inset` is the brightest step of every pack's ladder, which
+    // is what a lifted face has to be; `--color-bg` looked right in the default
+    // pack and was 1 point under the plane in the tinted ones.
     expect(cardSurface).toContain('card-lift')
-    expect(cardSurface).toContain('bg-chat-bubble')
+    expect(cardSurface).toContain('bg-panel-inset')
     expect(cardSurface).toContain('dark:bg-panel-block')
     expect(cardSurface).not.toContain('bg-black/[0.04]')
-    expect(cardSurface).not.toContain('bg-bg ')
+  })
+
+  it('keeps every pack plane one step under that face', () => {
+    // `--color-page-bg` used to equal the face in the default pack: a white card
+    // on a white home plane, 0 points of fill contrast, and a 4% shadow with
+    // nothing to fall onto. The relation is the design decision, so it is pinned
+    // per pack rather than trusted to one file.
+    for (const file of readdirSync(THEMES_DIR).filter((f) => f.endsWith('.css'))) {
+      const css = readFileSync(resolve(THEMES_DIR, file), 'utf8')
+      const face = lightness(firstValue(css, '--color-panel-inset'))
+      const plane = lightness(firstValue(css, '--color-page-bg'))
+      expect(plane, `${file}: page plane (${plane}%) must sit under the card face (${face}%)`)
+        .toBeLessThanOrEqual(face - 3)
+    }
   })
 
   it('is worn by every home card through cardSurface, never re-declared', () => {
