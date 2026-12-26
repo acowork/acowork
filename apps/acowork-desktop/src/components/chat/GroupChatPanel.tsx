@@ -2034,8 +2034,8 @@ export function GroupChatPanel({
             {t("groupChat.readOnly")}
           </div>
         ) : (
-          /* The 1:1 chat's raised capsule (fixed 20px radius, `chat-input-top`
-             fill, hairline border) with the message's own chips INSIDE it:
+          /* The 1:1 chat's raised capsule (22px radius, `chat-input-top`
+             fill, card shadow) with the message's own chips INSIDE it:
              reply / address / attachments, then one text row. There is no strip
              below — group chat has no model / reasoning / workspace / read
              visibility to put there, since a turn executes on the participant's
