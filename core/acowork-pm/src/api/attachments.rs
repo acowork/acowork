@@ -51,10 +51,15 @@ const BLOCKED_CONTENT_TYPES: &[&str] = &[
 pub async fn list(
     State(state): State<ApiState>,
     Path(tid): Path<String>,
-) -> Result<Json<Vec<AttachmentMeta>>> {
+    Query(page): Query<super::page::PageQuery>,
+) -> Result<Json<super::page::ListPage<AttachmentMeta>>> {
     let tid = tid.parse::<crate::types::TaskId>()?;
     let metas = state.store.list_attachments(&tid).await?;
-    Ok(Json(metas))
+    Ok(Json(super::page::ListPage::of(
+        metas,
+        page.offset,
+        page.limit,
+    )))
 }
 
 // ────────────────────────────────────────────────────────────────────────────

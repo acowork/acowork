@@ -39,6 +39,41 @@ import type {
 /** 当前人类操作者标识（服务端约定：human，doc_proxy 注入） */
 const HUMAN_ACTOR = "human";
 
+/**
+ * 统一列表信封（`acowork_core::list_page::ListPage`）—— doc / pm 两个服务
+ * 同一个形状：条目在 `items`，`total` 是切页前的命中总数，`has_more` 说明
+ * 还有没有下一页。列表接口一律读 `items`，不要再按裸数组解。
+ */
+interface DocListPage<T> {
+  items: T[];
+  total: number;
+  offset: number;
+  limit: number;
+  returned: number;
+  has_more: boolean;
+}
+
+/** 服务端单页上限（`acowork_core::list_page::MAX_LIST_PAGE`）。 */
+const MAX_DOC_LIST_PAGE = 200;
+
+/**
+ * 翻完所有页 —— 只给确实要**全集**的内部面板（审核队列 / 回收站 / 请求历史
+ * 这些本来就小的集合）。会翻页的 UI 列表自己按 `limit`/`offset` 取。
+ */
+async function docListAll<T>(path: string, signal?: AbortSignal): Promise<T[]> {
+  const sep = path.includes("?") ? "&" : "?";
+  const all: T[] = [];
+  for (let offset = 0; ; ) {
+    const page = await request<DocListPage<T>>(
+      `${path}${sep}limit=${MAX_DOC_LIST_PAGE}&offset=${offset}`,
+      { signal },
+    );
+    all.push(...page.items);
+    if (!page.has_more || page.items.length === 0) return all;
+    offset += page.items.length;
+  }
+}
+
 export class DocApiError extends Error {
   readonly code: string;
   readonly status: number;
@@ -540,7 +575,7 @@ export const DOC_IMPORT_ACCEPT = [
 /** `GET /api/requests?status=` — 请求列表（缺省全部；审核队列用 pending） */
 export function listRequests(status?: string): Promise<UpdateRequest[]> {
   const q = status ? `?status=${encodeURIComponent(status)}` : "";
-  return request<UpdateRequest[]>(`/requests${q}`);
+  return docListAll<UpdateRequest>(`/requests${q}`);
 }
 
 /** `GET /api/requests/:request_id` */
@@ -566,14 +601,14 @@ export function rejectRequest(requestId: string, input: ReviewInput): Promise<Up
 
 /** `GET /api/docs/:doc_id/requests` — 某文档的请求历史 */
 export function listDocRequests(docId: string): Promise<UpdateRequest[]> {
-  return request<UpdateRequest[]>(`/docs/${encodeURIComponent(docId)}/requests`);
+  return docListAll<UpdateRequest>(`/docs/${encodeURIComponent(docId)}/requests`);
 }
 
 // ── 回收站 / 检索 ────────────────────────────────────────────────────
 
 /** `GET /api/trash` */
 export function listTrash(): Promise<TrashEntry[]> {
-  return request<TrashEntry[]>("/trash");
+  return docListAll<TrashEntry>("/trash");
 }
 
 /** `POST /api/trash/:trash_id/restore` — 恢复（重新生成 doc_id） */
@@ -603,9 +638,9 @@ export function searchDocs(
   if (opts.mode) params.set("mode", opts.mode === "title" ? "title" : opts.mode);
   if (opts.caseSensitive) params.set("case_sensitive", "true");
   if (opts.wholeWord) params.set("whole_word", "true");
-  return request<SearchHit[]>(`/search?${params.toString()}`, {
+  return request<DocListPage<SearchHit>>(`/search?${params.toString()}`, {
     signal: opts.signal ?? signal,
-  });
+  }).then((page) => page.items);
 }
 
 /** `GET /api/doc/vector-index/status?library_id=` */

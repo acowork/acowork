@@ -2,7 +2,7 @@
 //! 公开路径为 `/api/pm/projects/*`（见 [`routes::pm_router`]）。
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 
 use crate::types::{
     AddProjectMember, CreateProject, MemberKind, Project, ProjectId, ProjectStatus, UpdateProject,
@@ -27,15 +27,20 @@ use super::ApiState;
 pub async fn list(
     State(state): State<ApiState>,
     headers: axum::http::HeaderMap,
-) -> Result<Json<Vec<Project>>, crate::error::PmError> {
+    Query(page): Query<super::page::PageQuery>,
+) -> Result<Json<super::page::ListPage<Project>>, crate::error::PmError> {
     let projects = state.store.list_projects().await?;
     let (actor, is_admin) = super::caller(&headers);
-    Ok(Json(
-        projects
-            .into_iter()
-            .filter(|p| p.is_visible_to(actor, is_admin))
-            .collect(),
-    ))
+    // 过滤先于分页：`total` 数的是调用者看得见的项目。
+    let visible = projects
+        .into_iter()
+        .filter(|p| p.is_visible_to(actor, is_admin))
+        .collect();
+    Ok(Json(super::page::ListPage::of(
+        visible,
+        page.offset,
+        page.limit,
+    )))
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -814,8 +819,11 @@ mod tests {
             let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
                 .await
                 .unwrap();
-            let v: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
-            v.iter()
+            let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
                 .map(|p| p["id"].as_str().unwrap().to_string())
                 .collect()
         }

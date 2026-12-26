@@ -52,8 +52,11 @@ import {
   policyFromAgentMeta,
 } from "../../lib/externalUi";
 import { useAgentStore } from "../../stores/agentStore";
+import { useGatewayStore } from "../../stores/gatewayStore";
+import { useMcpStore } from "../../stores/mcpStore";
+import { MEMORY_MCP_SERVER } from "../../lib/toolInventory";
 import { useLayoutStore, type PanelTab } from "../../stores/layoutStore";
-import { panelsDialogTabs } from "../layout/rightPanelGate";
+import { memoryTabAvailable, panelsDialogTabs } from "../layout/rightPanelGate";
 import { OutlineSettingsIcon } from "../common/SettingsIcon";
 import { OutlineGaugeIcon } from "../common/GaugeIcon";
 import { OutlineDatabaseIcon } from "../common/DatabaseIcon";
@@ -101,9 +104,31 @@ export function AgentPanelsDialog() {
     [selectedMeta],
   );
   const externalTrack = isExternalAgent(selectedMeta);
+  // Whether the Memory page may be offered. Same gate the rail tile used
+  // (`memoryTabAvailable`): the memory service is up and this agent's memory
+  // MCP switch is on. It was missing here, so the nav listed Memory for an
+  // agent with the switch off and clicking it bounced straight back to Status
+  // (AppLayout's fall-back effect) — a dead row.
+  const agentAlive = useAgentStore((s) =>
+    s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta.alive === true : false,
+  );
+  const memoryServiceReady = useGatewayStore((s) => s.memoryService?.ready ?? false);
+  // `undefined` = `active_names` not read yet → `null`, which the gate reads as
+  // "leave the entry alone" instead of blinking it out on every agent switch.
+  // The read itself is AppLayout's (it owns the same fact for the fall-back).
+  const activeMcpServers = useMcpStore((s) =>
+    selectedAgentId ? s.activeServers[selectedAgentId] : undefined,
+  );
   const tabs = panelsDialogTabs(debugMode, {
     externalTrack,
     surfaces: externalPolicy?.surfaces ?? null,
+    memoryAvailable: memoryTabAvailable({
+      agentRunning: agentAlive,
+      memoryServiceReady,
+      memoryMcpActive: activeMcpServers
+        ? activeMcpServers.includes(MEMORY_MCP_SERVER)
+        : null,
+    }),
   });
   const current = tabs.includes(activeTab) ? activeTab : tabs[0];
 
@@ -130,7 +155,7 @@ export function AgentPanelsDialog() {
         )}
       >
         <nav
-          className="flex w-[200px] shrink-0 flex-col gap-0.5 bg-black/[0.035] px-2.5 py-4 dark:bg-white/[0.06]"
+          className="flex w-[200px] shrink-0 flex-col gap-0.5 bg-nav-surface px-2.5 py-4"
           aria-label={t("rightPanel.panelsDialog")}
         >
           {tabs.map((id) => {
@@ -179,7 +204,13 @@ export function AgentPanelsDialog() {
           </button>
         </nav>
 
-        <div className="dialog-panel-surface relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-modal-surface">
+        {/* The dialog's content column is a PLANE, not the sheet's brightest
+            surface: its cards wear `bg-card-face` + `card-lift` (97 in the
+            default light pack), and a 97 card on a 100 `modal-surface` is a
+            well, not a lift. 95 = the same plane the chat body and the
+            workflow canvas sit on, so the settings ladder (rail / plane /
+            face) matches the main window instead of inverting it. */}
+        <div className="dialog-panel-surface relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-page-bg">
           <div className="flex shrink-0 items-center justify-between gap-2 px-7 pb-4 pt-[22px] pr-14">
             <h2 className="min-w-0 truncate text-xl font-bold tracking-tight text-text-primary">
               {t(`rightPanel.${current}`)}

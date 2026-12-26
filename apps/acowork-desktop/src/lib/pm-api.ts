@@ -92,6 +92,47 @@ async function request<T>(
   return (await res.json()) as T;
 }
 
+// ── 列表分页信封 ──────────────────────────────────────────────────────
+
+/**
+ * 服务端列表信封（`acowork_pm::api::page::ListPage`）—— **所有** PM 列表接口
+ * 同一个形状，客户端只需要一套翻页代码。
+ */
+export interface PmListPage<T> {
+  items: T[];
+  /** 切页前的命中总数：页数由它算，不再数 `items.length`。 */
+  total: number;
+  offset: number;
+  /** 生效的页大小（服务端已收敛），不是请求参数的回声。 */
+  limit: number;
+  returned: number;
+  has_more: boolean;
+}
+
+/** 服务端单页上限（`api::page::MAX_LIST_PAGE`）。 */
+const MAX_LIST_PAGE = 200;
+
+/**
+ * 翻完所有页 —— **只给确实要全集的内部面板用**（审批清单、负责人任务、
+ * 工作台计数这些本来就收窄过的集合）。会翻页的 UI 列表自己按 `limit`/`offset`
+ * 取，用响应里的 `total` 算页数，不要在前端对全量数组切片。
+ *
+ * ponytail: 逐页串行，N 页 = N 次往返；这些集合正常一页就完（≤200 条），
+ * 真出现多页的大集合应当改成真正的分页 UI，而不是把这个循环并行化。
+ */
+async function requestAll<T>(path: string): Promise<T[]> {
+  const sep = path.includes("?") ? "&" : "?";
+  const all: T[] = [];
+  for (let offset = 0; ; ) {
+    const page = await request<PmListPage<T>>(
+      `${path}${sep}limit=${MAX_LIST_PAGE}&offset=${offset}`,
+    );
+    all.push(...page.items);
+    if (!page.has_more || page.items.length === 0) return all;
+    offset += page.items.length;
+  }
+}
+
 // ── Projects ──────────────────────────────────────────────────────────
 
 /**
@@ -103,7 +144,7 @@ function normalizeProject(p: PmProject): PmProject {
 }
 
 export function listProjects() {
-  return request<PmProject[]>("/projects").then((list) => list.map(normalizeProject));
+  return requestAll<PmProject>("/projects").then((list) => list.map(normalizeProject));
 }
 
 /**
@@ -174,9 +215,89 @@ export function transferProjectOwner(pid: string, newOwner: string) {
 
 // ── Tasks ─────────────────────────────────────────────────────────────
 
-/** 项目任务列表 — 返回 TaskResponse[]（含 parent_id/depth/is_blocked 派生字段） */
+/** 看板一列的一页：`limit`/`offset` 数**列根**，子树跟着父根整棵回来。 */
+export interface PmTaskColumnQuery {
+  status: TaskStatus;
+  limit: number;
+  offset: number;
+  /** 只看某个审核状态（`limit=1` + 读 `total` = 一次服务端计数）。 */
+  reviewStatus?: string;
+}
+
+function taskColumnPage(path: string, q: PmTaskColumnQuery) {
+  const sep = path.includes("?") ? "&" : "?";
+  const params = new URLSearchParams({
+    status: q.status,
+    limit: String(q.limit),
+    offset: String(q.offset),
+    with_subtasks: "true",
+  });
+  if (q.reviewStatus) params.set("review_status", q.reviewStatus);
+  return request<PmListPage<PmTaskResponse>>(`${path}${sep}${params.toString()}`);
+}
+
+/**
+ * 列表视图的一页：过滤 / 排序 / 分组 / 分页全在 query 里，前端只渲染
+ * `items`（服务端 `api::tasks::refine` 负责筛选与排序）。
+ *
+ * `with_subtasks` 恒开：列表是**树表**（缩进 / 折叠 / 子任务计数），所以一页
+ * 装的是"根任务 + 它们的整棵子树"，`limit`/`offset` 数根任务 —— 与看板列
+ * 同一条规则（`roots_page`）。
+ */
+export interface PmTaskListQuery {
+  limit: number;
+  offset: number;
+  /** 自由文本（标题 / id / 描述 / 负责人）。 */
+  q?: string;
+  statuses?: readonly string[];
+  priorities?: readonly string[];
+  /** 任务类型（服务端字段名 `task_types`）。 */
+  taskTypes?: readonly string[];
+  /** `instance_id` 集合；`"unassigned"` = 未指派（服务端拼写）。 */
+  assignees?: readonly string[];
+  /** 服务端 `TaskSort` 键（`title` / `due_at` / `children` / `task_type` …）。 */
+  sort?: string;
+  order?: "asc" | "desc";
+  /** 服务端 `TaskSort` 键；同组的行因此连续，切页不会把一组劈成两半。 */
+  groupBy?: string;
+}
+
+export function listProjectTaskPage(pid: string, q: PmTaskListQuery) {
+  const params = new URLSearchParams({
+    limit: String(q.limit),
+    offset: String(q.offset),
+    with_subtasks: "true",
+  });
+  if (q.q?.trim()) params.set("q", q.q.trim());
+  if (q.statuses?.length) params.set("statuses", q.statuses.join(","));
+  if (q.priorities?.length) params.set("priorities", q.priorities.join(","));
+  if (q.taskTypes?.length) params.set("task_types", q.taskTypes.join(","));
+  if (q.assignees?.length) params.set("assignees", q.assignees.join(","));
+  if (q.sort) params.set("sort", q.sort);
+  if (q.order) params.set("order", q.order);
+  if (q.groupBy) params.set("group_by", q.groupBy);
+  return request<PmListPage<PmTaskResponse>>(
+    `/projects/${encodeURIComponent(pid)}/tasks?${params.toString()}`,
+  );
+}
+
+/** 项目看板的一列一页（`GET /projects/{pid}/tasks?status=&limit=&offset=&with_subtasks=true`）。 */
+export function listProjectTaskColumn(pid: string, q: PmTaskColumnQuery) {
+  return taskColumnPage(`/projects/${encodeURIComponent(pid)}/tasks`, q);
+}
+
+/** 「我的待办」/ bot 任务面板的一列一页（跨项目、按负责人）。 */
+export function listAssignedTaskColumn(assignee: string, q: PmTaskColumnQuery) {
+  return taskColumnPage(`/tasks?assignee=${encodeURIComponent(assignee)}`, q);
+}
+
+/**
+ * 项目任务全量（内部面板用）。看板不走这里 —— 它按列翻页
+ * （[`listProjectTaskColumn`]）。返回的 `TaskResponse[]` 含
+ * parent_id/depth/is_blocked 派生字段。
+ */
 export function listProjectTasks(pid: string) {
-  return request<PmTaskResponse[]>(`/projects/${encodeURIComponent(pid)}/tasks`);
+  return requestAll<PmTaskResponse>(`/projects/${encodeURIComponent(pid)}/tasks`);
 }
 
 /**
@@ -186,7 +307,7 @@ export function listProjectTasks(pid: string) {
  * 项目看板，服务端按 assignee 索引字段过滤（不逐个读盘）。
  */
 export function listAssignedTasks(assignee: string) {
-  return request<PmTaskResponse[]>(`/tasks?assignee=${encodeURIComponent(assignee)}`);
+  return requestAll<PmTaskResponse>(`/tasks?assignee=${encodeURIComponent(assignee)}`);
 }
 
 /**
@@ -236,7 +357,7 @@ export function containerStats(input: { group: PmContainerGroup; window: PmStats
  * `reviewer_id ?? 容器 owner`），前端按它过滤即可，不自己再算一遍。
  */
 export function listPendingReviews() {
-  return request<PmTaskResponse[]>(
+  return requestAll<PmTaskResponse>(
     "/tasks?status=submitted&review_status=pending",
   );
 }
@@ -249,7 +370,7 @@ export function listPendingReviews() {
  * 服务端 `TaskFilter::is_narrowed()` 认可的条件，所以跨容器不违规。
  */
 export function listTasksByStatus(status: TaskStatus) {
-  return request<PmTaskResponse[]>(
+  return requestAll<PmTaskResponse>(
     `/tasks?status=${encodeURIComponent(status)}`,
   );
 }
@@ -336,7 +457,7 @@ export function reviewTask(tid: string, approved: boolean, comment?: string) {
  * 活动流是全量历史，只在任务详情面上按需拉取（`GET /tasks/:tid/activity`）。
  */
 export function listTaskActivity(tid: string) {
-  return request<PmTaskActivity[]>(`/tasks/${encodeURIComponent(tid)}/activity`);
+  return requestAll<PmTaskActivity>(`/tasks/${encodeURIComponent(tid)}/activity`);
 }
 
 /**
@@ -355,7 +476,7 @@ export function addTaskActivity(tid: string, text: string) {
 // ── Attachments ───────────────────────────────────────────────────────
 
 export function listTaskAttachments(tid: string) {
-  return request<PmAttachmentMeta[]>(`/tasks/${encodeURIComponent(tid)}/attachments`);
+  return requestAll<PmAttachmentMeta>(`/tasks/${encodeURIComponent(tid)}/attachments`);
 }
 
 export function uploadAttachment(tid: string, file: File, actor?: string) {
@@ -426,7 +547,10 @@ export interface PmSearchHit {
 
 export function searchPm(q: string, limit = 20, signal?: AbortSignal): Promise<PmSearchHit[]> {
   const qs = new URLSearchParams({ q, limit: String(limit) });
-  return request<PmSearchHit[]>(`/search?${qs.toString()}`, { signal });
+  // 搜索是"相关度最高的前 limit 条"，就取一页 —— 不翻页。
+  return request<PmListPage<PmSearchHit>>(`/search?${qs.toString()}`, { signal }).then(
+    (page) => page.items,
+  );
 }
 
 // ── Workflows (peer of Projects — design 36) ─────────────────────────
@@ -440,7 +564,7 @@ function normalizeWorkflow(w: PmWorkflow): PmWorkflow {
 }
 
 export function listWorkflows() {
-  return request<PmWorkflow[]>("/workflows").then((list) => list.map(normalizeWorkflow));
+  return requestAll<PmWorkflow>("/workflows").then((list) => list.map(normalizeWorkflow));
 }
 
 export function listWorkflowCounts() {
@@ -519,7 +643,7 @@ export function fetchWorkflowIconAssets(wid: string): Promise<PmIconAsset[]> {
 // ── Shared node templates ────────────────────────────────────────────
 
 export function listNodeTemplates() {
-  return request<PmNodeTemplate[]>("/node-templates");
+  return requestAll<PmNodeTemplate>("/node-templates");
 }
 
 export function createNodeTemplate(input: CreateNodeTemplateInput) {
@@ -553,7 +677,7 @@ export function spawnWorkflowRun(wid: string) {
 }
 
 export function listWorkflowRuns(wid: string) {
-  return request<PmWorkflowRun[]>(`/workflows/${encodeURIComponent(wid)}/runs`);
+  return requestAll<PmWorkflowRun>(`/workflows/${encodeURIComponent(wid)}/runs`);
 }
 
 export function getWorkflowRun(wid: string, rid: string) {

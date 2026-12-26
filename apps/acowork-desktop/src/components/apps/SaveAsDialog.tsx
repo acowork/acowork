@@ -9,6 +9,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Folder, Loader2 } from "lucide-react";
+import { Dropdown } from "../common/Dropdown";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useEscapeClose } from "../../hooks/useEscapeClose";
 import { useTranslation } from "../../i18n/useTranslation";
@@ -102,21 +103,27 @@ export function SaveAsDialog() {
                 <div className="flex flex-col gap-3 px-5 py-4 text-xs text-text-secondary">
                     <label className="flex flex-col gap-1">
                         <span className="text-text-tertiary">{t("saveAs.location")}</span>
-                        <select
+                        {/* The shared Dropdown, not a native <select>: the
+                            option list WebView2 paints cannot be themed (see
+                            dropdownTheme.ts). An empty workspace list keeps the
+                            current id as the one option so the trigger still
+                            shows what it is about to save into. */}
+                        <Dropdown
                             value={workspaceId}
-                            onChange={(e) => {
-                                setWorkspaceId(e.target.value);
+                            onChange={(v) => {
+                                setWorkspaceId(v);
                                 setDir("");
                             }}
-                            className="rounded-md border border-border-outer bg-modal-surface px-2 py-1.5 text-xs text-text"
-                        >
-                            {choices.length === 0 && <option value={workspaceId}>{workspaceId}</option>}
-                            {choices.map((w) => (
-                                <option key={w.id} value={w.id}>
-                                    {w.alias || w.path || w.id}
-                                </option>
-                            ))}
-                        </select>
+                            aria-label={t("saveAs.location")}
+                            options={
+                                choices.length === 0
+                                    ? [{ value: workspaceId, label: workspaceId }]
+                                    : choices.map((w) => ({
+                                          value: w.id,
+                                          label: w.alias || w.path || w.id,
+                                      }))
+                            }
+                        />
                     </label>
 
                     <div className="flex flex-col gap-1">

@@ -175,7 +175,7 @@ export function SettingsPage({
     return (
       <div className="flex h-full min-h-0 w-full flex-1" data-testid="settings-dialog-shell">
         <nav
-          className="flex w-[200px] shrink-0 flex-col gap-0.5 bg-black/[0.035] px-2.5 py-4 dark:bg-white/[0.06]"
+          className="flex w-[200px] shrink-0 flex-col gap-0.5 bg-nav-surface px-2.5 py-4"
           aria-label={t("navBar.settings")}
         >
           {tabs.map((item) => {
@@ -207,7 +207,7 @@ export function SettingsPage({
           })}
         </nav>
 
-        <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-modal-surface">
+        <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-page-bg">
           {onClose && (
             <button
               type="button"

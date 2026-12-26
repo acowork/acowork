@@ -29,8 +29,8 @@ use crate::config::PmConfig;
 use crate::error::{PmError, Result};
 use crate::types::{
     ActivityKind, DependencyKind, NodeTemplate, NodeTemplateId, Project, ProjectId,
-    ReviewStatus, Task, TaskActivity, TaskId, TaskStatus, Workflow, WorkflowId, WorkflowRun,
-    WorkflowRunId,
+    ReviewStatus, Task, TaskActivity, TaskFilter, TaskId, TaskStatus, Workflow, WorkflowId,
+    WorkflowRun, WorkflowRunId,
 };
 
 use crate::store::contract::PmMaintenance;
@@ -441,15 +441,18 @@ impl SqlitePmStore {
         self.all_tasks("SELECT props FROM tasks", &[])
     }
 
-    /// Tasks paired with the `parent_id` column. `find_tasks` needs the
-    /// parent as a derived read; doing it in one query avoids a lookup per row.
-    pub(super) fn every_task_with_parent(&self) -> Result<Vec<(Task, Option<TaskId>)>> {
+    /// Tasks paired with the `parent_id` column, narrowed by a caller-built
+    /// `WHERE` (`find_tasks` builds it in `task_column_where`). The parent comes
+    /// along as a derived read — one query instead of a lookup per row.
+    pub(super) fn tasks_with_parent(
+        &self,
+        sql: &str,
+        args: &[rusqlite::types::Value],
+    ) -> Result<Vec<(Task, Option<TaskId>)>> {
         self.with_conn(|conn| {
-            let mut stmt = conn
-                .prepare("SELECT props, parent_id FROM tasks")
-                .map_err(db_err)?;
+            let mut stmt = conn.prepare(sql).map_err(db_err)?;
             let rows = stmt
-                .query_map([], |row| {
+                .query_map(rusqlite::params_from_iter(args.iter()), |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
                 })
                 .map_err(db_err)?
@@ -836,6 +839,57 @@ fn enum_text<T: serde::Serialize>(value: &T) -> Result<String> {
         serde_json::Value::String(s) => Ok(s),
         other => Ok(other.to_string()),
     }
+}
+
+/// `find_tasks` 的列条件 → `WHERE` 片段 + 绑定参数。
+///
+/// 只收**等值列**（枚举以线上拼写存列，见 [`enum_text`]）和 `parent_id IS NULL`：
+/// 它们与行内过滤逐条等价，不会多丢一行。要 `LIKE` / 时间比较才能表达的谓词
+/// （`query`、`updated_since`）留在行内 —— 时间戳是变长小数的 RFC3339 文本，
+/// 字典序不可靠。
+pub(super) fn task_column_where(filter: &TaskFilter) -> Result<(String, Vec<rusqlite::types::Value>)> {
+    use rusqlite::types::Value;
+    let wanted: [(&str, Option<String>); 6] = [
+        (
+            "project_id",
+            filter.project_id.as_ref().map(|p| p.as_str().to_string()),
+        ),
+        (
+            "workflow_id",
+            filter.workflow_id.as_ref().map(|w| w.as_str().to_string()),
+        ),
+        ("status", filter.status.as_ref().map(enum_text).transpose()?),
+        (
+            "review_status",
+            filter.review_status.as_ref().map(enum_text).transpose()?,
+        ),
+        (
+            "task_type",
+            filter.task_type.as_ref().map(enum_text).transpose()?,
+        ),
+        ("assignee", filter.assignee.clone()),
+    ];
+    let mut clauses: Vec<String> = Vec::new();
+    let mut args: Vec<Value> = Vec::new();
+    for (col, val) in wanted {
+        if let Some(v) = val {
+            clauses.push(format!("{col} = ?{}", args.len() + 1));
+            args.push(Value::Text(v));
+        }
+    }
+    if filter.only_roots {
+        clauses.push("parent_id IS NULL".to_string());
+    }
+    if let Some(parent) = &filter.parent_task_id {
+        clauses.push(format!("parent_id = ?{}", args.len() + 1));
+        args.push(Value::Text(parent.as_str().to_string()));
+    }
+    let mut sql = String::from("SELECT props, parent_id FROM tasks");
+    if !clauses.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&clauses.join(" AND "));
+    }
+    Ok((sql, args))
 }
 
 fn icon_content_type(name: &str) -> Option<&'static str> {

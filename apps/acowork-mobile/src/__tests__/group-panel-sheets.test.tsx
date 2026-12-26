@@ -39,7 +39,9 @@ function stubFetch(byPath: Record<string, unknown>) {
       url: string,
     ): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> => {
     const path = String(url).replace(/^https?:\/\/[^/]+/, '')
-    const hit = Object.entries(byPath).find(([p]) => path === p)
+    // 列表接口现在带 `?limit=&offset=` 查询串：两边都去掉 query 再比路径。
+    const bare = (u: string) => u.split('?')[0]
+    const hit = Object.entries(byPath).find(([p]) => bare(path) === bare(p))
     if (!hit) return { ok: false, status: 404, text: async () => 'no route' }
     return {
       ok: true,
@@ -134,6 +136,15 @@ describe('GroupTasksSheet', () => {
     { ...base, id: 't-dead', title: '废弃方案', status: 'cancelled', review_status: 'not_required', updated_at: '2026-12-02T00:00:00Z' },
   ]
   const ROUTE = '/api/pm/projects/p-1/tasks'
+  /** 服务端列表信封（`ListPage`）：条目在 `items`，`has_more` 由服务端给。 */
+  const page = <T,>(items: T[]) => ({
+    items,
+    total: items.length,
+    offset: 0,
+    limit: 200,
+    returned: items.length,
+    has_more: false,
+  })
   /** The group transcript: one round row naming t-submit's session. */
   const MESSAGES = {
     messages: [
@@ -190,7 +201,7 @@ describe('GroupTasksSheet', () => {
   }
 
   it('shows the four board columns with counts, cards only for root tasks', async () => {
-    stubFetch({ [ROUTE]: TASKS })
+    stubFetch({ [ROUTE]: page(TASKS) })
     await render()
     for (const label of ['待处理', '进行中', '待审核', '已完成']) {
       expect(host.textContent).toContain(label)
@@ -208,7 +219,7 @@ describe('GroupTasksSheet', () => {
   })
 
   it('opens the columns that wait on a human and collapses the rest', async () => {
-    stubFetch({ [ROUTE]: TASKS })
+    stubFetch({ [ROUTE]: page(TASKS) })
     await render()
     // t-submit (submitted) and t-pending (pending + review pending) both ask
     // something of the human: their columns are open, the others are not.
@@ -228,7 +239,7 @@ describe('GroupTasksSheet', () => {
   })
 
   it('approves a delivered task through the review endpoint and re-reads', async () => {
-    stubFetch({ [ROUTE]: TASKS, '/api/pm/tasks/t-submit/review': { ...TASKS[2], status: 'done' } })
+    stubFetch({ [ROUTE]: page(TASKS), '/api/pm/tasks/t-submit/review': { ...TASKS[2], status: 'done' } })
     await render()
     await click(cardButton('接接口', '通过'))
     const call = fetchMock.mock.calls.find(([u]) => String(u).endsWith('/tasks/t-submit/review'))
@@ -237,7 +248,7 @@ describe('GroupTasksSheet', () => {
   })
 
   it('approves an agent-created task to let it start', async () => {
-    stubFetch({ [ROUTE]: TASKS, '/api/pm/tasks/t-pending/review': { ...TASKS[0], review_status: 'approved' } })
+    stubFetch({ [ROUTE]: page(TASKS), '/api/pm/tasks/t-pending/review': { ...TASKS[0], review_status: 'approved' } })
     await render()
     // The pending card is the other one the gate is on — same strip, and the
     // hint says which decision it is (start, not accept).
@@ -247,7 +258,7 @@ describe('GroupTasksSheet', () => {
   })
 
   it('rejects with an optional reason carried as _comment', async () => {
-    stubFetch({ [ROUTE]: TASKS, '/api/pm/tasks/t-submit/review': { ...TASKS[2], status: 'in_progress' } })
+    stubFetch({ [ROUTE]: page(TASKS), '/api/pm/tasks/t-submit/review': { ...TASKS[2], status: 'in_progress' } })
     await render()
     await click(cardButton('接接口', '驳回'))
     const box = host.querySelector('.pm-card-reason') as HTMLTextAreaElement
@@ -268,14 +279,14 @@ describe('GroupTasksSheet', () => {
   })
 
   it('jumps to the round the task ran, and says so when it cannot find one', async () => {
-    stubFetch({ [ROUTE]: TASKS, '/api/chat-sessions/cs-1/messages?offset=0&limit=200': MESSAGES })
+    stubFetch({ [ROUTE]: page(TASKS), '/api/chat-sessions/cs-1/messages?offset=0&limit=200': MESSAGES })
     const { closed, execTargets } = await render()
     await click(cardButton('接接口', '查看执行'))
     expect(execTargets).toEqual([{ agentInstanceId: 'ag-2', execSessionId: 'es-77' }])
     // The sheet gets out of the way — a panel over a transcript is a dead end.
     expect(closed()).toBe(true)
 
-    stubFetch({ [ROUTE]: TASKS, '/api/chat-sessions/cs-1/messages?offset=0&limit=200': { ...MESSAGES, messages: [] } })
+    stubFetch({ [ROUTE]: page(TASKS), '/api/chat-sessions/cs-1/messages?offset=0&limit=200': { ...MESSAGES, messages: [] } })
     const second = document.createElement('div')
     document.body.appendChild(second)
     const r2 = createRoot(second)
@@ -305,7 +316,7 @@ describe('GroupTasksSheet', () => {
   })
 
   it('hands a card title to the task detail screen', async () => {
-    stubFetch({ [ROUTE]: TASKS, '/api/pm/tasks/t-submit': TASKS[2] })
+    stubFetch({ [ROUTE]: page(TASKS), '/api/pm/tasks/t-submit': TASKS[2] })
     const { closed } = await render()
     await click(cardButton('接接口', '接接口'))
     expect(closed()).toBe(true)
@@ -314,7 +325,7 @@ describe('GroupTasksSheet', () => {
   })
 
   it('says so when the project has no tasks yet', async () => {
-    stubFetch({ [ROUTE]: [] })
+    stubFetch({ [ROUTE]: page([]) })
     await render()
     expect(host.textContent).toContain('这个项目还没有任务')
   })

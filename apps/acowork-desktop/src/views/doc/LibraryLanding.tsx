@@ -24,7 +24,7 @@ import { ReviewQueue } from "./ReviewQueue";
 import { LibraryIcon } from "./LibraryIcon";
 import { DocLibraryDialog } from "./DocLibraryDialog";
 import { enterLibrary } from "./docNav";
-import { docTopBarAction, docTopBarRow } from "../../lib/ui-styles";
+import { cardSurface, docTopBarAction, docTopBarRow } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
 
 export function LibraryLanding() {
@@ -110,7 +110,10 @@ export function LibraryLanding() {
                 key={lib.dir_id}
                 type="button"
                 onClick={() => enterLibrary(lib.dir_id, label)}
-                className="list-row group flex min-h-[104px] flex-col gap-2 rounded-[14px] bg-black/[0.04] p-3.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:bg-white/[0.07] dark:hover:bg-[var(--color-accent)]/15"
+                className={cn(
+                  cardSurface,
+                  "list-row group flex min-h-[104px] flex-col gap-2 p-3.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
+                )}
               >
                 <span className="flex items-center gap-2">
                   <LibraryIcon icon={lib.icon} size={28} />

@@ -88,27 +88,12 @@ export interface PanelVisibility {
  */
 export const PINNED_PANEL_TABS: readonly PanelTab[] = ["workspace"];
 
-/**
- * The nav items of `AgentPanelsDialog`, in order.
- *
- * `debug` is hidden by default and closes the list when it shows. Debugging is
- * a rare, deliberate mode — the page is a session inspector, not a setting — so
- * an entry that is useless 99% of the time does not earn a permanent slot.
- *
- * The consequence is deliberate: the entry appears only once the agent IS in
- * DevMode, so the page itself is not the way IN. DevMode is turned on where it
- * belongs — the runtime's `--dev-mode` flag / `POST /api/agents/{id}/debug/enable`
- * — and the page serves the session from then on (its switch still turns it off).
- *
- * Identity is stable per mode because the dialog feeds this list into hook
- * dependency arrays; a fresh array every render would re-run them all.
- */
+/** The pages every agent has, memory aside. `memory` is appended by
+ *  `panelsDialogTabs` only when the memory gate is open — see below. */
 const DIALOG_PANEL_TABS: readonly PanelTab[] = [
-    ...SETUP_SECTION_TABS,
-    "status",
-    "memory",
+  ...SETUP_SECTION_TABS,
+  "status",
 ];
-const DIALOG_PANEL_TABS_DEBUG: readonly PanelTab[] = [...DIALOG_PANEL_TABS, "debug"];
 
 /**
  * Filter Bot Setup / panels-dialog nav from Profile surfaces (design 40).
@@ -130,20 +115,57 @@ const EXTERNAL_PENDING_HIDE: ReadonlySet<PanelTab> = new Set([
   "promptsSkills",
 ]);
 
+/**
+ * Identity cache keyed by every input. The dialog feeds the result into hook
+ * dependency arrays, so a fresh array per render would re-run them all — the
+ * same reason the lists used to be module constants. `surfaces` is keyed by
+ * its bits, so a fresh-but-equal map still hits the entry.
+ */
+const dialogTabsCache = new Map<string, readonly PanelTab[]>();
+
+/**
+ * The nav items of `AgentPanelsDialog`, in order.
+ *
+ * `debug` is hidden by default and closes the list when it shows. Debugging is
+ * a rare, deliberate mode — the page is a session inspector, not a setting — so
+ * an entry that is useless 99% of the time does not earn a permanent slot, and
+ * it appears only once the agent IS in DevMode: the page is not the way IN.
+ * DevMode is turned on where it belongs — the runtime's `--dev-mode` flag /
+ * `POST /api/agents/{id}/debug/enable` — and the page serves the session from
+ * then on (its switch still turns it off).
+ *
+ * `memory` is appended only when `memoryAvailable` is true — pass
+ * `memoryTabAvailable(...)` for the selected agent: the page needs the memory
+ * service AND the agent's memory MCP switch. When the gate is closed the entry
+ * must not be drawn at all; the nav used to list it unconditionally, and
+ * `AppLayout`'s fall-back effect bounced the tab straight back to Status, so
+ * the row looked dead.
+ *
+ * `externalTrack` / `surfaces` drop the Host-product pages a Profile does not
+ * offer (design 40) — see `EXTERNAL_PENDING_HIDE`.
+ */
 export function panelsDialogTabs(
   debugMode: boolean,
   opts?: {
+    memoryAvailable?: boolean;
     externalTrack?: boolean;
     surfaces?: ExternalUiSurfaces | null;
   },
 ): readonly PanelTab[] {
-  const base = debugMode ? DIALOG_PANEL_TABS_DEBUG : DIALOG_PANEL_TABS;
-  if (!opts?.externalTrack) return base;
-  const surfaces = opts.surfaces;
-  if (!surfaces) {
-    return base.filter((id) => !EXTERNAL_PENDING_HIDE.has(id));
-  }
-  return base.filter((id) => {
+  const memoryAvailable = opts?.memoryAvailable ?? true;
+  const externalTrack = opts?.externalTrack === true;
+  const surfaces = externalTrack ? opts?.surfaces ?? null : undefined;
+  const key = `${debugMode}:${memoryAvailable}:${
+    surfaces === undefined ? "-" : surfaces ? JSON.stringify(surfaces) : "?"
+  }`;
+  const cached = dialogTabsCache.get(key);
+  if (cached) return cached;
+  const tabs: PanelTab[] = [...DIALOG_PANEL_TABS];
+  if (memoryAvailable) tabs.push("memory");
+  if (debugMode) tabs.push("debug");
+  const out = tabs.filter((id) => {
+    if (!externalTrack) return true;
+    if (!surfaces) return !EXTERNAL_PENDING_HIDE.has(id);
     switch (id) {
       case "sessionParams":
       case "modelParams":
@@ -161,6 +183,8 @@ export function panelsDialogTabs(
         return true;
     }
   });
+  dialogTabsCache.set(key, out);
+  return out;
 }
 
 /**

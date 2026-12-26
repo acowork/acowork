@@ -9,6 +9,12 @@
  * 警告 + 无限重渲染 + "Maximum update depth exceeded"（KanbanBoard 曾踩过）。
  * 如需派生数据，请改成 `usePmBoardStore((s) => s.field)` + `useMemo`。
  *
+ * 分页是**服务端**分页：每列一次 `?status=&limit=&offset=&with_subtasks=true`
+ * （`with_subtasks` 让 `limit`/`offset` 数的是列根，子树跟着父根整棵回来 ——
+ * 所以 `columnRoots` / `childrenOf` 那套派生规则一行不用改）。列根总数来自响应
+ * 的 `total`，页数由它算。曾经这里是「取全量 161 条 958 KB 回来在前端切片」，
+ * 那是打开项目要 5 秒的根因。
+ *
  * 对齐 UX 设计 §6：
  * - 选中项目后加载 `TaskResponse[]`（含 parent_id/depth/is_blocked）
  * - 按列分组派生 + 看板树重建（parent_id → children）
@@ -24,7 +30,9 @@ import * as pmApi from "../../lib/pm-api";
 import { showToast } from "../../components/common/ToastProvider";
 import { log } from "../../lib/logger";
 import { todoTaskKind } from "../../lib/pm-my-todo";
+import { clampBoardPageSize, DEFAULT_BOARD_PAGE_SIZE } from "../../lib/pm-board-settings";
 import { usePmApprovalStore } from "./approvalStore";
+import { BOARD_COLUMNS } from "../../lib/pm-types";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
 
 /** 看板树节点：任务 + 其直接子任务列表 */
@@ -88,15 +96,33 @@ interface PmBoardState {
   loading: boolean;
   error: string | null;
   updatedAt: number | null;
+  /** 单页列根数（看板列 / 列表面板的 pageSize，load 时由调用方给）。 */
+  pageSize: number;
+  /** 每列当前页码（1-indexed）。页码住在 store 里：换页要发请求，页码得跟着走。 */
+  columnPages: Partial<Record<TaskStatus, number>>;
+  /** 每列列根总数（服务端信封的 `total`）—— 列头计数与页数都读它。 */
+  columnTotals: Partial<Record<TaskStatus, number>>;
+  /**
+   * 等人工裁决的卡数（服务端计数）：`submitted` 整列 + `pending` 里
+   * `review_status=pending` 的那些（待批准开工）。rail 红点读这一份 ——
+   * 分页之后 `tasks` 只有一页，数它会把红点数成"本页有几张"。
+   */
+  reviewAwaitingStart: number;
 
-  loadTasks: (pid: string, opts?: { silent?: boolean }) => Promise<void>;
+  /** 翻某列到第 N 页：换页码后整份重取（4 列并行，同一次 `load`）。 */
+  setColumnPage: (status: TaskStatus, page: number) => Promise<void>;
+
+  loadTasks: (
+    pid: string,
+    opts?: { silent?: boolean; pageSize?: number },
+  ) => Promise<void>;
   /**
    * 只装某个 agent（`task.assignee`）的任务，跨项目聚合。
    * `taskKind` 决定装哪一类（见 [`AssigneeTaskKind`]）。
    */
   loadAssigned: (
     assignee: string,
-    opts?: { silent?: boolean; taskKind?: AssigneeTaskKind },
+    opts?: { silent?: boolean; taskKind?: AssigneeTaskKind; pageSize?: number },
   ) => Promise<void>;
   /** 按状态分组的扁平任务列表（主看板 4 列） */
   tasksByStatus: (status: TaskStatus) => PmTaskResponse[];
@@ -155,12 +181,22 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
    * 两个 `load*` 的唯一躯干：缓存 / 合并同作用域的在途请求 / 换作用域先清空 /
    * 迟到响应丢弃。作用域是唯一的比较依据（[`sameScope`]），所以「这份数据
    * 是谁的」只有一处判断。
+   *
+   * 一次 `load` = 4 列各取一页（并行）。列根分页 + 子树随行由服务端的
+   * `with_subtasks` 保证，这里只拼装：`total` 落 `columnTotals`，页码沿用
+   * 当前 `columnPages`（换作用域回第 1 页）。
    */
   async function load(
     scope: PmBoardScope,
-    fetch: () => Promise<PmTaskResponse[]>,
-    silent: boolean,
+    opts: { silent: boolean; pageSize?: number; taskKind?: AssigneeTaskKind },
+    fetchColumn: (
+      status: TaskStatus,
+      limit: number,
+      offset: number,
+      reviewStatus?: string,
+    ) => Promise<pmApi.PmListPage<PmTaskResponse>>,
   ) {
+    const { silent, taskKind = "all" } = opts;
     const same = sameScope(get().scope, scope);
     // 同一作用域的在途请求合并成一次；换作用域时绝不能被吞掉（否则面板会
     // 永远空着等一个不会来的响应）。
@@ -168,19 +204,58 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
     if (!silent && same && get().updatedAt) {
       if (Date.now() - get().updatedAt! < CACHE_MS) return;
     }
+    const size = clampBoardPageSize(opts.pageSize ?? get().pageSize);
+    const pages = same ? get().columnPages : {};
     set({
       loading: !silent,
       error: null,
       scope,
+      pageSize: size,
+      columnPages: pages,
       // 换作用域先清空：否则上一个作用域的卡片会在新数据回来前那一帧被画出来。
-      ...(same ? {} : { tasks: [], updatedAt: null }),
+      ...(same ? {} : { tasks: [], columnTotals: {}, updatedAt: null }),
     });
     try {
-      const tasks = await fetch();
+      const [columns, awaiting] = await Promise.all([
+        Promise.all(
+          BOARD_COLUMNS.map(async (col) => ({
+            status: col.status,
+            // 页码先收敛到有效区间：删任务后停在第 3 页会取回一个空页。
+            page: await fetchColumn(
+              col.status,
+              size,
+              ((pages[col.status] ?? 1) - 1) * size,
+            ),
+          })),
+        ),
+        // 等人工裁决的卡有两批：`submitted` 整列（总数已在 `columnTotals` 里）
+        // 与 `pending` + `review_status=pending`（待批准开工）。后者混在
+        // pending 列里分不出来，单独数一次：`limit=1`，只读信封的 `total`。
+        fetchColumn("pending", 1, 0, "pending"),
+      ]);
       // 响应回来时作用域已经换了 —— 丢掉，否则这份列表会落到别的作用域上。
       if (!sameScope(get().scope, scope)) return;
+      const columnTotals: Partial<Record<TaskStatus, number>> = {};
+      const tasks: PmTaskResponse[] = [];
+      for (const col of columns) {
+        columnTotals[col.status] = col.page.total;
+        // `taskKind` 是「我的待办」的项目/工作流分类，服务端没有这个维度：
+        // 只对已取回的页过滤（该作用域目前恒为 `all`，见 [`AssigneeTaskKind`]）。
+        const items =
+          taskKind === "all"
+            ? col.page.items
+            : col.page.items.filter((t) => todoTaskKind(t) === taskKind);
+        tasks.push(...items);
+      }
       rebuildCache(tasks);
-      set({ tasks, loading: false, error: null, updatedAt: Date.now() });
+      set({
+        tasks,
+        columnTotals,
+        reviewAwaitingStart: awaiting.total,
+        loading: false,
+        error: null,
+        updatedAt: Date.now(),
+      });
     } catch (e) {
       if (!sameScope(get().scope, scope)) return;
       set({ loading: false, error: e instanceof Error ? e.message : String(e) });
@@ -194,15 +269,33 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
     loading: false,
     error: null,
     updatedAt: null,
+    pageSize: DEFAULT_BOARD_PAGE_SIZE,
+    columnPages: {},
+    columnTotals: {},
+    reviewAwaitingStart: 0,
 
-    loadTasks: (pid, { silent = false } = {}) =>
-      load(projectScope(pid), () => pmApi.listProjectTasks(pid), silent),
+    loadTasks: (pid, { silent = false, pageSize } = {}) =>
+      load(projectScope(pid), { silent, pageSize }, (status, limit, offset) =>
+        pmApi.listProjectTaskColumn(pid, { status, limit, offset }),
+      ),
 
-    loadAssigned: (assignee, { silent = false, taskKind = "all" } = {}) =>
-      load(assigneeScope(assignee, taskKind), async () => {
-        const tasks = await pmApi.listAssignedTasks(assignee);
-        return taskKind === "all" ? tasks : tasks.filter((t) => todoTaskKind(t) === taskKind);
-      }, silent),
+    loadAssigned: (assignee, { silent = false, taskKind = "all", pageSize } = {}) =>
+      load(
+        assigneeScope(assignee, taskKind),
+        { silent, pageSize, taskKind },
+        (status, limit, offset) =>
+          pmApi.listAssignedTaskColumn(assignee, { status, limit, offset }),
+      ),
+
+    // 换页 = 换 `columnPages` 再走同一次 `load`（4 列并行、同一条拼装/丢弃
+    // 规则）。只重取被翻的那一列要引入「合并进 tasks」的第二条路径，而那条
+    // 路径和乐观更新抢同一份 `tasks` —— 省的 3 个请求买不回那份复杂度。
+    setColumnPage: async (status, page) => {
+      const cur = get();
+      if ((cur.columnPages[status] ?? 1) === page) return;
+      set({ columnPages: { ...cur.columnPages, [status]: page } });
+      await get().reload();
+    },
 
     tasksByStatus: (status) => get().tasks.filter((t) => t.status === status),
 
@@ -345,13 +438,26 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
       // 走作用域自己的加载口子；`silent` 让缓存条件不生效 = 立即重取。
       const { scope } = get();
       if (!scope) return;
-      if (scope.kind === "project") await get().loadTasks(scope.id, { silent: true });
-      else await get().loadAssigned(scope.id, { silent: true, taskKind: scope.taskKind });
+      const { pageSize } = get();
+      if (scope.kind === "project") await get().loadTasks(scope.id, { silent: true, pageSize });
+      else
+        await get().loadAssigned(scope.id, {
+          silent: true,
+          taskKind: scope.taskKind,
+          pageSize,
+        });
     },
 
     clear: () => {
       childrenCache = new Map();
-      set({ scope: null, tasks: [], updatedAt: null, error: null });
+      set({
+        scope: null,
+        tasks: [],
+        updatedAt: null,
+        error: null,
+        columnPages: {},
+        columnTotals: {},
+      });
     },
   };
 });

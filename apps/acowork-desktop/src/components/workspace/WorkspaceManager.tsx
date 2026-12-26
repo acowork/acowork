@@ -183,7 +183,7 @@ export function WorkspaceManager({ agentId, onClose }: WorkspaceManagerProps) {
                     <Dropdown
                       value={dir.access}
                       onChange={(v) => handleAccessChange(dir, v as "read-only" | "read-write")}
-                      className={`rounded-md border px-2 py-1.5 text-xs font-medium ${dir.access === "read-write"
+                      className={`rounded-md border text-xs font-medium ${dir.access === "read-write"
                         ? "border-warning-border bg-warning-surface text-warning-quiet"
                         : "border-border-strong bg-surface-subtle text-text-secondary "
                         }`}

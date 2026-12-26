@@ -1,7 +1,7 @@
 //! Shared node-library handlers (`/node-templates` — design 36 §5.2).
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 
 use crate::types::{CreateNodeTemplate, NodeTemplate, NodeTemplateId, UpdateNodeTemplate};
 
@@ -10,8 +10,10 @@ use super::ApiState;
 #[tracing::instrument(skip(state))]
 pub async fn list(
     State(state): State<ApiState>,
-) -> Result<Json<Vec<NodeTemplate>>, crate::error::PmError> {
-    Ok(Json(state.store.list_node_templates().await?))
+    Query(page): Query<super::page::PageQuery>,
+) -> Result<Json<super::page::ListPage<NodeTemplate>>, crate::error::PmError> {
+    let all = state.store.list_node_templates().await?;
+    Ok(Json(super::page::ListPage::of(all, page.offset, page.limit)))
 }
 
 #[tracing::instrument(skip(state, input))]

@@ -116,11 +116,12 @@ describe("control radius pill mode", () => {
     expect(read("views", "pm", "TaskActivity.tsx")).toContain(
       '"dialog-radius rounded-md border border-border-outer"',
     );
-    // clean-style: doc CONTENTS list uses Settings soft surface (title
-    // outside, soft body) — not a bordered dialog-radius card.
-    expect(read("views", "doc", "LibraryOverview.tsx")).toContain(
-      'rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]',
-    );
+    // clean-style: doc CONTENTS list is a borderless soft-faced card (title
+    // outside, `cardSurface` body) — never a dialog-radius bordered shell.
+    expect(read("views", "doc", "LibraryOverview.tsx")).toContain("cardSurface");
+    // The clean-style alarm this pin existed for: a bordered dialog-radius
+    // shell. The empty state's dashed frame is not that.
+    expect(read("views", "doc", "LibraryOverview.tsx")).not.toContain("dialog-radius");
     // Doc info migrated to SettingsSection; permissions still keep a
     // dialog-radius member frame for pill-mode step-up.
     expect(read("views", "doc", "DocInfoCard.tsx")).toContain("SettingsSection");
@@ -154,7 +155,9 @@ describe("control radius pill mode", () => {
     expect(read("views", "pm", "TaskCard.tsx")).toContain("bg-black/[0.04]");
     const node = read("views", "pm", "workflow", "WorkflowCanvas.tsx");
     expect(node).toContain("rounded-[14px]");
-    expect(node).toContain("bg-black/[0.06]");
+    // The node is the canvas payload — it floats on the shared card face, it
+    // is no longer a wash punched into the grid.
+    expect(node).toContain("bg-card-face card-lift");
     expect(node).not.toContain("rounded-[5px]");
     // A menu's footer action ("Add Model" / "Add Workspace" / compress
     // summary) KEEPS the capsule: it is a full-width button, and the pill is

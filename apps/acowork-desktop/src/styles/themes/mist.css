@@ -10,22 +10,24 @@
 
 :root.theme-mist {
   --color-bg: hsl(211 var(--theme-chroma) 96%);
-  --color-page-bg: hsl(212 var(--theme-chroma) 97%);
+  --color-page-bg: hsl(212 var(--theme-chroma) 93%);
   --color-panel-block: hsl(211 var(--theme-chroma) 96%);
+  /* The card colour — see globals.css `--color-card-face`. */
+  --color-card-face: hsl(211 var(--theme-chroma) 96%);
   --color-panel-inset: hsl(212 var(--theme-chroma) 98%);
   --color-panel-inset-2: hsl(212 var(--theme-chroma) 96%);
   --color-modal-surface: hsl(212 var(--theme-chroma) 98%);
   --color-editor-canvas: hsl(211 var(--theme-chroma) 98%);
-  --color-nav-surface: hsl(212 var(--theme-chroma) 93%);
+  --color-nav-surface: hsl(212 var(--theme-chroma) 90%);
   --color-nav-item-hover: hsl(212 var(--theme-chroma) 83%);
   --color-nav-divider: hsl(213 calc(var(--theme-chroma) * 0.85) 79%);
-  --color-right-panel: hsl(211 var(--theme-chroma) 93%);
-  --color-chat-body: hsl(211 var(--theme-chroma) 95%);
+  --color-right-panel: hsl(211 var(--theme-chroma) 90%);
+  --color-chat-body: hsl(211 var(--theme-chroma) 93%);
   /* The assistant bubble is a WHITE card on the pack's tinted chat plane.
      Without this the bubble keeps the default palette's translucent
      near-white, which composites into the tinted plane and vanishes
      (plane/bubble contrast 1.01 — the bubble is invisible). */
-  --color-chat-bubble: hsl(211 var(--theme-chroma) 98%);
+  --color-chat-bubble: hsl(211 var(--theme-chroma) 96%);
   --color-chat-title: hsl(212 var(--theme-chroma) 87%);
   --color-chat-input-bg: hsl(211 var(--theme-chroma) 94%);
   --color-chat-input-top: hsl(211 var(--theme-chroma) 100%);
@@ -57,12 +59,16 @@
   --color-muted: hsl(212 12% 90%);
   --color-muted-foreground: hsl(214 12% 46%);
   --shadow-menu: 0 4px 6px -1px hsl(215 12% 35% / 0.12), 0 2px 4px -2px hsl(215 25% 35% / 0.12);
+  /* The card elevation step — see globals.css `.card-lift`. */
+  --shadow-card: 0 1px 2px hsl(215 12% 35% / 0.05), 0 2px 8px hsl(215 25% 35% / 0.07);
 }
 
 :root.theme-mist.dark {
   --color-bg: hsl(217 var(--theme-chroma) 3.9%);
   --color-page-bg: hsl(218 var(--theme-chroma) 8%);
   --color-panel-block: hsl(216 var(--theme-chroma) 16.7%);
+  /* The card colour — see globals.css `--color-card-face`. */
+  --color-card-face: hsl(216 var(--theme-chroma) 16.7%);
   --color-panel-inset: hsl(218 var(--theme-chroma) 8%);
   --color-panel-inset-2: hsl(218 var(--theme-chroma) 4%);
   --color-modal-surface: hsl(216 var(--theme-chroma) 10%);
@@ -108,4 +114,5 @@
   --color-muted: hsl(217 47.4% 15%);
   --color-muted-foreground: hsl(212 16.3% 65%);
   --shadow-menu-dark: 0 4px 6px -1px hsl(220 40% 3% / 0.55), 0 2px 4px -2px hsl(220 40% 3% / 0.55);
+  --shadow-card-dark: 0 1px 2px hsl(220 40% 3% / 0.55), inset 0 0 0 1px hsl(220 40% 92% / 0.06);
 }

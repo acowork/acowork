@@ -171,7 +171,7 @@ async fn remote_agent_full_review_loop_over_public_mcp() {
 
     // ── 人类 REST：pending 队列可见 → approve ──────────────
     let list = rest_get(&base, "/requests?status=pending").await;
-    assert!(list.as_array().unwrap().iter().any(|r| r["request_id"] == request_id));
+    assert!(list["items"].as_array().unwrap().iter().any(|r| r["request_id"] == request_id));
 
     let (s, approved) = rest_post(
         &base,

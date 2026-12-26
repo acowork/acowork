@@ -95,7 +95,7 @@ export function TaskListPager({
           onChange={(v) => onPageSizeChange(Number(v))}
           aria-label={t("pm.list.page.size")}
           size="small"
-          className="h-6 w-auto rounded border-border-outer bg-page-bg px-1.5 text-xs text-text-secondary"
+          className="h-6 w-auto rounded border-border-outer bg-page-bg text-xs text-text-secondary"
           options={PM_LIST_PAGE_SIZE_OPTIONS.map((n) => ({
             value: String(n),
             label: t("pm.list.page.perPage", { count: n }),

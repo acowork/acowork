@@ -56,6 +56,15 @@
 - **认证**：当 `[http].auth_enabled = true` 时，所有 `/api/*` 请求需带
   `Authorization: Bearer <token>`，token 文件位于 `<data_dir>/http_token`。
 - **错误格式**：`{ "error": "..." }` + 对应 HTTP 状态码
+- **列表信封（`/api/pm`、`/api/doc` 的每一个 list 端点）**：一律返回
+  `acowork_core::list_page::ListPage<T>`：
+  `{ "items": [...], "total": N, "offset": 0, "limit": 50, "returned": 50, "has_more": true }`。
+  请求侧 `limit`（缺省 50、封顶 200 —— **没有"不传就是全量"**）+ `offset`（缺省 0），
+  过滤 / 排序 / 分组参数同样在请求侧，**前端只渲染**：任务列表收 `q`、`statuses` /
+  `priorities` / `task_types` / `assignees`（逗号分隔多选）、`sort` + `order`（`asc|desc`）、
+  `group_by`；`with_subtasks=true` 时 `limit/offset` 数的是**列根任务**，整棵子树随根返回。
+  PM 侧字段全集见 [设计 21 §5](../../design/zh/21-pm-project-management.md)。
+  （旧端点返回裸数组 → 现在返回信封，这是破坏性变更：调用方读 `items`。）
 - **事件通道（MQTT，后端 → 前端）**：MQTT 只承载 Runtime / Gateway **主动上报**的事件，
   前端被动订阅刷新界面：聊天事件流（`chunk` / `tool_call` / `done` …）订阅
   `acowork/agents/{id}/sessions/{sid}/messages/#`；会话增删订阅 `sessions/created` /

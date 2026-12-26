@@ -1496,8 +1496,44 @@ export interface PmTask {
   parent_id?: string | null
 }
 
+/**
+ * 服务端列表信封（`acowork_pm::api::page::ListPage`）—— 与 desktop
+ * `pm-api.ts` 的 `PmListPage` 同一形状：条目在 `items`，`total` 是切页前的
+ * 命中总数，`has_more` 说明还有没有下一页。
+ */
+export interface PmListPage<T> {
+  items: T[]
+  total: number
+  offset: number
+  limit: number
+  returned: number
+  has_more: boolean
+}
+
+/** 服务端单页上限（`api::page::MAX_LIST_PAGE`）。 */
+const MAX_LIST_PAGE = 200
+
+/**
+ * 翻完所有页 —— 只给确实要**全集**的调用方（群面板的四列、live 测试）。
+ * 会翻页的 UI 列表自己按 `limit`/`offset` 取一页，用 `has_more` 决定还能不能
+ * 继续（`pmStore` 的任务流就是这么做的）。
+ */
+async function pmListAll<T>(path: string): Promise<T[]> {
+  const sep = path.includes('?') ? '&' : '?'
+  const all: T[] = []
+  for (let offset = 0; ; ) {
+    const page = await req<PmListPage<T>>(
+      'GET',
+      `${path}${sep}limit=${MAX_LIST_PAGE}&offset=${offset}`,
+    )
+    all.push(...page.items)
+    if (!page.has_more || page.items.length === 0) return all
+    offset += page.items.length
+  }
+}
+
 export async function fetchProjects(): Promise<PmProject[]> {
-  return req<PmProject[]>('GET', '/api/pm/projects')
+  return pmListAll<PmProject>('/api/pm/projects')
 }
 
 /** One feed page: 30 rows, the usual mobile list budget. */
@@ -1512,29 +1548,30 @@ export const TASK_PAGE_SIZE = 30
  * them, and a default page there quietly drops tasks off the board).
  */
 export async function fetchProjectTasks(projectId: string): Promise<PmTask[]> {
-  return req<PmTask[]>('GET', `/api/pm/projects/${projectId}/tasks`)
+  return pmListAll<PmTask>(`/api/pm/projects/${projectId}/tasks`)
 }
 
 /**
- * One page of a project's tasks. Still a bare array — the PM service does not
- * wrap its list envelopes, so "is there more" is "did this page come back
- * full" (see the caller: `items.length === TASK_PAGE_SIZE`).
+ * One page of a project's tasks, as the service's list envelope.
  *
+ * `has_more` (server-computed) is what the feed reads now — the old
+ * "did this page come back full?" guess is gone, and so is the 500 KB answer.
  * `limit`/`offset` are server-side (`TaskFilter`), and the slice happens
- * BEFORE the per-task derived fields (`is_blocked` / reviewer) are computed:
- * a 500-task project used to answer with 500 KB and 500 rounds of that work
- * for a screen that shows 10 rows.
+ * BEFORE the per-task derived fields (`is_blocked` / reviewer) are computed.
  */
 export async function fetchTaskPage(
   projectId: string,
   opts: { status?: PmTask['status']; offset?: number; limit?: number } = {},
-): Promise<PmTask[]> {
+): Promise<PmListPage<PmTask>> {
   const q = new URLSearchParams({
     limit: String(opts.limit ?? TASK_PAGE_SIZE),
     offset: String(opts.offset ?? 0),
   })
   if (opts.status) q.set('status', opts.status)
-  return req<PmTask[]>('GET', `/api/pm/projects/${projectId}/tasks?${q.toString()}`)
+  return req<PmListPage<PmTask>>(
+    'GET',
+    `/api/pm/projects/${projectId}/tasks?${q.toString()}`,
+  )
 }
 
 /** Per-project task tallies (`GET /api/pm/projects/counts`) — the status tabs
@@ -1556,7 +1593,7 @@ export async function fetchTask(taskId: string): Promise<PmTask> {
 }
 
 export async function fetchTaskChildren(taskId: string): Promise<PmTask[]> {
-  return req<PmTask[]>('GET', `/api/pm/tasks/${taskId}/children`)
+  return pmListAll<PmTask>(`/api/pm/tasks/${taskId}/children`)
 }
 
 /** 任务流转 (§2.1: the board is read-only, the transitions are not). */

@@ -6,7 +6,8 @@
  * Tauri, none of which exist here. What this file pins is the wiring that
  * would otherwise fail silently: the workspace must NOT be offered (it stayed
  * in the right pane), the debug page is offered only while the agent is in
- * DevMode — last in the nav when it shows — and a store tab the dialog does
+ * DevMode — last in the nav when it shows — the Memory page only while the
+ * agent's memory MCP is on, and a store tab the dialog does
  * not carry must land on a real one instead of rendering an empty body.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +17,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentPanelsDialog } from "./AgentPanelsDialog";
 import { useAgentStore } from "../../stores/agentStore";
+import { useGatewayStore } from "../../stores/gatewayStore";
+import { useMcpStore } from "../../stores/mcpStore";
+import { MEMORY_MCP_SERVER } from "../../lib/toolInventory";
 import { useLayoutStore, SETUP_SECTION_TABS } from "../../stores/layoutStore";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -67,6 +71,11 @@ describe("AgentPanelsDialog", () => {
       panelsDialogOpen: true,
       activePanelTab: "status",
     });
+    // The Memory entry is gated (see `panelsDialogTabs`): service up + this
+    // agent's memory MCP switch on. Seed both so the other cases describe the
+    // full list, and turn them off in the case that pins the gate.
+    useGatewayStore.setState({ memoryService: { ready: true } as never });
+    useMcpStore.setState({ activeServers: { "agent-1": [MEMORY_MCP_SERVER] } });
   });
 
   it("renders nothing while closed", () => {
@@ -122,6 +131,27 @@ describe("AgentPanelsDialog", () => {
     expect(tabs).not.toContain("schedules");
   });
 
+  it("drops the Memory entry when the agent's memory MCP is off", () => {
+    // The Bug: the nav listed Memory unconditionally, so with the switch off on
+    // the MCP Servers page the row was still there — and clicking it set the
+    // tab, which `AppLayout`'s fall-back effect bounced back to Status. A dead
+    // row in the nav.
+    useMcpStore.setState({ activeServers: { "agent-1": ["pm", "workflow"] } });
+    render(<AgentPanelsDialog />);
+    expect(body().getAttribute("data-tabs")).toBe(
+      [...SETUP_SECTION_TABS, "status"].join(","),
+    );
+    expect(navButtons()).toHaveLength(SETUP_SECTION_TABS.length + 2);
+  });
+
+  it("keeps the Memory entry while the switch has not been read yet", () => {
+    // `undefined` is an unanswered question, not a "no": reading it as off
+    // would blink the entry out on every agent switch, before the read lands.
+    useMcpStore.setState({ activeServers: {} });
+    render(<AgentPanelsDialog />);
+    expect(body().getAttribute("data-tabs")).toContain("memory");
+  });
+
   it("renders the store's tab and follows a nav click", () => {
     render(<AgentPanelsDialog />);
     expect(body().getAttribute("data-active")).toBe("status");
@@ -168,21 +198,22 @@ describe("AgentPanelsDialog", () => {
   });
 
   // The panel bodies are RightPanel's own and paint themselves
-  // `bg-right-panel` — one step BELOW page-bg, which is the wrong reading
-  // inside a dialog (Settings' pane is `modal-surface`, one step above). The
-  // body re-points the token so the same card grammar lands on the same
-  // colour in both dialogs; without it every panel card is a shade bright.
+  // `bg-right-panel` — the rail tone, one step BELOW the plane a dialog's
+  // content column sits on. Inside a dialog that body is content, so the
+  // token is re-pointed at `page-bg`: the same plane Settings uses, so the
+  // shared card (`bg-card-face` + `card-lift`) lifts the same two points in
+  // both dialogs instead of sinking into the sheet.
   it("re-points the right-panel surface on the dialog body", () => {
     render(<AgentPanelsDialog />);
     const pane = body().parentElement!;
     expect(pane.className).toContain("dialog-panel-surface");
-    expect(pane.className).toContain("bg-modal-surface");
+    expect(pane.className).toContain("bg-page-bg");
 
     const css = readFileSync(resolve(__dirname, "../../styles/globals.css"), "utf8");
     // Read the rule itself: the class on the div is only paint if the token
     // re-point ships with it.
     expect(css).toMatch(
-      /\.dialog-panel-surface\s*\{\s*--color-right-panel:\s*var\(--color-modal-surface\);\s*\}/,
+      /\.dialog-panel-surface\s*\{\s*--color-right-panel:\s*var\(--color-page-bg\);\s*\}/,
     );
   });
 });

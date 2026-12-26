@@ -323,16 +323,39 @@ export const listRowSelectedInset =
   `${LIST_ROW_CLASS} bg-[var(--color-accent)]/20 hover:bg-[var(--color-accent)]/20 dark:bg-[var(--color-accent)]/25 dark:hover:bg-[var(--color-accent)]/25`;
 
 /**
- * The ONE soft surface for a content card (a settings section body, a
- * workbench dashboard card): a wash one step darker than the page, 14px
- * radius, clipped corners.
+ * The ONE content card: the face of the plane above it, 14px radius, and the
+ * shared elevation step (`.card-lift` / `--shadow-card`).
  *
- * Cards used to each invent their own radius/weight, which read as different
- * widgets on one page. A card that needs to stand out gets it from its
- * content and spacing, not from a second border vocabulary.
+ * It used to be a wash one step DARKER than the page (`bg-black/[0.04]`) — the
+ * opposite object: a hole in a surface cannot also be something the light falls
+ * under. The lift therefore comes with the rule that a card is ALWAYS brighter
+ * than the plane it rests on, and the plane got pushed down to match: light
+ * `--color-page-bg` now sits ≥3 points under the face in every pack (the default
+ * pack: 96% under white — the relation the mobile transcript uses), so the card
+ * reads as a face instead of vanishing into a white page.
+ *
+ * Dark keeps `--color-panel-block` (16.7% on an 8% plane — 8.7 points, the step
+ * that already read).
+ *
+ * A card that needs to stand out gets it from its content and spacing, not from
+ * a second border vocabulary. Nested sub-surfaces (a settings section body, a
+ * list well inside a card) stay washes — see globals.css `.card-lift`.
+ *
+ * The fill is the dedicated `--color-card-face` token, not `panel-inset` or
+ * `panel-block`: one number per theme pack answers "how bright is a card", and
+ * every raised object (home card, task card, workflow node, node-library row,
+ * library contents block) reads it through this constant. Two rungs used to be
+ * in play — 100% for page-level cards and 98% for cards repeated inside a panel,
+ * on the theory that an 8-point step reads as noise — but a task card and a chat
+ * bubble share one screen, and the user read the two fills as two materials.
+ * The step is the PLANE's job (nav 92 / page 95), never the face's — and the
+ * chat bubble matches this value but keeps its own `--color-chat-bubble`,
+ * so the transcript can be tuned apart from the objects — see the pins in
+ * styles/chatBubbleContrast.ts.
  */
 export const cardSurface =
-  "overflow-hidden rounded-[14px] bg-black/[0.04] dark:bg-white/[0.07]";
+  "overflow-hidden rounded-[14px] bg-card-face card-lift";
+
 
 // ── Capsule segmented control ────────────────────────────────────────
 /**
@@ -365,14 +388,17 @@ export const SEGMENTED_SIZE_CN: Record<SegmentedSize, string> = {
 };
 
 /**
- * The pill = the current option. Light: near-white on the tinted track. Dark:
+ * The pill = the current option. Light: the card face (`--color-card-face`) on
+ * the tinted track — the pill and the cards under it are the same raised
+ * material, which is the whole reason the rail's task cards were moved onto that
+ * token. Dark:
  * `panel-block` (16.7% L) sat at the same lightness the `white/8` track lands on
  * (15–23% over any dark panel), so the selection had no contrast — the dark pill
  * goes one step DOWN to `panel-inset` (8%, near-black in every pack) instead of
  * up, mirroring the light scope's white-on-grey.
  */
 export const SEGMENTED_OPTION_ACTIVE_CN =
-  "bg-panel-block dark:bg-panel-inset text-text-primary shadow-sm";
+  "bg-card-face dark:bg-panel-inset text-text-primary shadow-sm";
 
 /** An option that is not current: plain text on the track. */
 export const SEGMENTED_OPTION_IDLE_CN =
