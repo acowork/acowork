@@ -1,0 +1,1299 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ACowork Mobile · 全页面视觉原型 v2</title>
+<style>
+/* ============================================================================
+   ACowork Mobile · 视觉原型 v2（内联于 mobile.html）
+   ----------------------------------------------------------------------------
+   原型专用的视觉层，不参与 App 打包。目标是给"专业感"定调：
+     · 浅灰页面底 + 白色圆角卡片 + 柔和投影（层级来自表面，不来自发丝线）
+     · 浮动胶囊底部导航 + 圆形图标按钮（与 Desktop 的胶囊/圆角调性一致）
+     · 大号强调数字 + 小号灰色副标题（扫读层级）
+   迭代方式：只改本文件；以后用 Git 管版本，不用文件名管版本。
+   ========================================================================== */
+
+/* --- 1. 原型 token ------------------------------------------------------ */
+:root {
+  --v2-bg: #f1f1f4;
+  --v2-bg-2: #e9e9ee;
+  --v2-card: #ffffff;
+  --v2-card-2: #fafafc;
+  --v2-field: #f2f2f5;
+
+  --v2-ink: #17171a;
+  --v2-ink-2: #6c6c76;
+  --v2-ink-3: #a1a1ab;
+
+  --v2-line: rgba(22, 22, 30, 0.07);
+  --v2-line-strong: rgba(22, 22, 30, 0.12);
+
+  --v2-accent: #3b82f6;
+  --v2-accent-2: #2563eb;
+  --v2-accent-soft: #e8f0ff;
+  --v2-green: #17a673;
+  --v2-red: #e5484d;
+  --v2-amber: #f0a020;
+  --v2-purple: #7c5cf5;
+
+  /* 柔和双层投影：贴近一层 + 扩散一层，比单层 shadow 更"贵" */
+  --v2-shadow-1: 0 1px 2px rgba(16, 24, 40, 0.05), 0 2px 8px rgba(16, 24, 40, 0.05);
+  --v2-shadow-2: 0 2px 6px rgba(16, 24, 40, 0.06), 0 12px 28px rgba(16, 24, 40, 0.10);
+  --v2-shadow-3: 0 6px 16px rgba(16, 24, 40, 0.10), 0 24px 56px rgba(16, 24, 40, 0.16);
+
+  --v2-r-xs: 10px;
+  --v2-r-sm: 14px;
+  --v2-r-md: 18px;
+  --v2-r-lg: 22px;
+  --v2-r-xl: 28px;
+  --v2-r-pill: 999px;
+
+  --v2-font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
+    'Helvetica Neue', 'Segoe UI', Roboto, sans-serif;
+
+  --v2-safe-top: 44px;
+  --v2-safe-bottom: 24px;
+}
+
+html[data-theme='dark'] {
+  --v2-bg: #0c0c0e;
+  --v2-bg-2: #131316;
+  --v2-card: #1b1b1f;
+  --v2-card-2: #232328;
+  --v2-field: #26262b;
+
+  --v2-ink: #f2f2f7;
+  --v2-ink-2: #a0a0aa;
+  --v2-ink-3: #70707a;
+
+  --v2-line: rgba(255, 255, 255, 0.09);
+  --v2-line-strong: rgba(255, 255, 255, 0.16);
+
+  --v2-accent: #6ea8fe;
+  --v2-accent-2: #4f8ef7;
+  --v2-accent-soft: rgba(110, 168, 254, 0.16);
+
+  --v2-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --v2-shadow-2: 0 2px 8px rgba(0, 0, 0, 0.5);
+  --v2-shadow-3: 0 8px 24px rgba(0, 0, 0, 0.6);
+}
+
+/* --- 2. 预览台（不属于 App，仅用于评审） -------------------------------- */
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #dfe1e6;
+  font-family: var(--v2-font);
+  color: var(--v2-ink);
+  -webkit-font-smoothing: antialiased;
+}
+html[data-theme='dark'] body { background: #08080a; }
+
+.preview-head {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 24px;
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+html[data-theme='dark'] .preview-head { background: rgba(22, 22, 26, 0.86); border-color: rgba(255,255,255,.1); }
+.preview-head h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .2px; }
+.preview-head .tag {
+  font-size: 12px; color: #6c6c76; background: rgba(0,0,0,.06);
+  padding: 3px 10px; border-radius: var(--v2-r-pill);
+}
+.preview-head .spacer { flex: 1; }
+.preview-head button {
+  font: inherit; font-size: 13px; color: var(--v2-ink);
+  background: #fff; border: 1px solid rgba(0,0,0,.12); border-radius: var(--v2-r-pill);
+  padding: 6px 14px; cursor: pointer;
+}
+html[data-theme='dark'] .preview-head button { background: #23232a; border-color: rgba(255,255,255,.14); }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(392px, 1fr));
+  gap: 28px;
+  padding: 28px;
+  align-items: start;
+}
+.frame { display: flex; flex-direction: column; gap: 10px; }
+.frame > figcaption {
+  font-size: 13px; font-weight: 600; color: #41414b;
+  display: flex; align-items: baseline; gap: 8px;
+}
+.frame > figcaption .n { font-size: 11px; color: #8a8a94; font-weight: 500; }
+
+/* --- 3. 机身夹具 ------------------------------------------------------- */
+.phone {
+  position: relative;
+  width: 390px;
+  height: 844px;
+  border-radius: 42px;
+  overflow: hidden;
+  background: var(--v2-bg);
+  box-shadow: var(--v2-shadow-3), 0 0 0 10px #1b1b1f;
+  display: flex;
+  flex-direction: column;
+}
+.statusbar {
+  flex: none;
+  height: var(--v2-safe-top);
+  padding: 0 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--v2-ink);
+  position: relative;
+  z-index: 5;
+}
+.statusbar .glyphs { font-size: 11px; letter-spacing: 1.5px; opacity: .8; }
+.home-indicator {
+  position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+  width: 134px; height: 5px; border-radius: 3px; background: var(--v2-ink);
+  opacity: .28; z-index: 40;
+}
+.phone.is-dark-frame .home-indicator { background: #fff; }
+
+/* --- 4. 导航栏（毛玻璃 + 圆形图标按钮） -------------------------------- */
+.v2-nav {
+  position: relative;
+  z-index: 20;
+  flex: none;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 2px 12px 6px;
+  background: color-mix(in srgb, var(--v2-bg) 78%, transparent);
+  backdrop-filter: saturate(180%) blur(18px);
+}
+.v2-nav-title {
+  font-size: 17px;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v2-nav-title.left { text-align: left; font-size: 22px; font-weight: 700; letter-spacing: -.2px; }
+.v2-nav-title .sub { display: block; font-size: 12px; font-weight: 500; color: var(--v2-ink-2); margin-top: 1px; }
+
+.v2-iconbtn {
+  width: 36px; height: 36px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  background: var(--v2-card);
+  color: var(--v2-ink);
+  box-shadow: var(--v2-shadow-1);
+  border: none;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.v2-iconbtn.ghost { background: transparent; box-shadow: none; color: var(--v2-ink-2); }
+.v2-iconbtn.right { justify-self: end; }
+.v2-iconbtn.left { justify-self: start; }
+
+/* --- 5. 滚动区 --------------------------------------------------------- */
+.v2-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 4px 16px 0;
+}
+.v2-scroll.chat { padding: 8px 12px 0; }
+.v2-scroll.flush { padding: 0; }
+
+/* --- 6. 分组卡片（白色圆角卡 + 卡内发丝线） ---------------------------- */
+.v2-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .4px;
+  text-transform: uppercase;
+  color: var(--v2-ink-3);
+  margin: 18px 4px 8px;
+}
+.v2-card {
+  background: var(--v2-card);
+  border-radius: var(--v2-r-lg);
+  box-shadow: var(--v2-shadow-1);
+  overflow: hidden;
+}
+.v2-card + .v2-card { margin-top: 12px; }
+
+/* 一行：头像 / 主体 / 尾部 */
+.v2-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  position: relative;
+  min-height: 56px;
+}
+.v2-row + .v2-row::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 62px; right: 0;
+  height: 1px;
+  background: var(--v2-line);
+}
+.v2-row.tap::after {
+  content: '';
+  position: absolute;
+  top: 0; left: 62px; right: 0; bottom: 0;
+}
+.v2-row-main { flex: 1; min-width: 0; }
+.v2-row-title {
+  font-size: 15px; font-weight: 600; color: var(--v2-ink);
+  display: flex; align-items: center; gap: 6px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.v2-row-sub {
+  font-size: 12.5px; color: var(--v2-ink-2); margin-top: 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.v2-row-trail {
+  flex: none;
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--v2-ink-3);
+  align-self: flex-start;
+  padding-top: 3px;
+}
+.v2-row-trail .chev { color: var(--v2-ink-3); font-size: 16px; }
+
+/* 头像：圆形/圆角方，深色底 + 白字，压住整行的重量 */
+.v2-avatar {
+  flex: none;
+  width: 44px; height: 44px;
+  border-radius: 14px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 15px; font-weight: 700; color: #fff;
+  background: linear-gradient(140deg, #4b5563, #1f2937);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.12);
+  overflow: hidden;
+}
+.v2-avatar.round { border-radius: 50%; }
+.v2-avatar.b-blue { background: linear-gradient(140deg, #60a5fa, #2563eb); }
+.v2-avatar.b-green { background: linear-gradient(140deg, #34d399, #059669); }
+.v2-avatar.b-purple { background: linear-gradient(140deg, #a78bfa, #7c3aed); }
+.v2-avatar.b-amber { background: linear-gradient(140deg, #fbbf24, #d97706); }
+.v2-avatar.b-ink { background: linear-gradient(140deg, #3f3f46, #111113); }
+.v2-avatar .dot-live {
+  position: absolute; right: -1px; bottom: -1px;
+  width: 12px; height: 12px; border-radius: 50%;
+  background: var(--v2-green); border: 2px solid var(--v2-card);
+}
+.v2-avatar-wrap { position: relative; flex: none; }
+
+/* 强调数字（参考图的大号数字语言） */
+.v2-metric { font-size: 28px; font-weight: 700; letter-spacing: -.6px; line-height: 1.05; }
+.v2-metric.sm { font-size: 20px; }
+.v2-metric-label { font-size: 11.5px; color: var(--v2-ink-3); margin-top: 3px; }
+.v2-delta { font-size: 12.5px; font-weight: 600; }
+.v2-delta.up { color: var(--v2-green); }
+.v2-delta.down { color: var(--v2-red); }
+
+/* 胶囊标签 */
+.v2-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 26px; padding: 0 10px;
+  border-radius: var(--v2-r-pill);
+  font-size: 12px; font-weight: 600;
+  background: var(--v2-field); color: var(--v2-ink-2);
+  border: none; white-space: nowrap;
+}
+.v2-chip.accent { background: var(--v2-accent-soft); color: var(--v2-accent-2); }
+.v2-chip.solid { background: var(--v2-ink); color: var(--v2-bg); }
+.v2-chip.green { background: rgba(23,166,115,.13); color: var(--v2-green); }
+.v2-chip.red { background: rgba(229,72,77,.12); color: var(--v2-red); }
+.v2-chip.amber { background: rgba(240,160,32,.14); color: #b67407; }
+.v2-chiprow { display: flex; gap: 8px; overflow: hidden; padding: 2px 0; }
+.v2-chiprow .spacer { flex: 1; }
+
+/* 搜索框 */
+.v2-search {
+  display: flex; align-items: center; gap: 8px;
+  height: 40px; margin: 2px 0 4px;
+  padding: 0 14px;
+  border-radius: var(--v2-r-pill);
+  background: var(--v2-field);
+  color: var(--v2-ink-3);
+  font-size: 14px;
+}
+.v2-search .ico { font-size: 14px; }
+
+/* 统计卡（强调数字 + 副标题） */
+.v2-statgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 6px 0 4px; }
+.v2-stat {
+  background: var(--v2-card);
+  border-radius: var(--v2-r-lg);
+  box-shadow: var(--v2-shadow-1);
+  padding: 14px 16px;
+}
+.v2-stat .label { font-size: 12px; color: var(--v2-ink-2); font-weight: 500; }
+.v2-stat .v2-metric { margin-top: 6px; }
+
+/* --- 7. 浮动胶囊 TabBar ------------------------------------------------- */
+.v2-tabbar {
+  flex: none;
+  margin: 10px 14px calc(14px + var(--v2-safe-bottom));
+  padding: 8px 6px;
+  display: flex;
+  align-items: stretch;
+  border-radius: var(--v2-r-xl);
+  background: color-mix(in srgb, var(--v2-card) 92%, transparent);
+  backdrop-filter: saturate(180%) blur(20px);
+  box-shadow: var(--v2-shadow-2);
+  border: 1px solid var(--v2-line);
+  position: relative;
+  z-index: 30;
+}
+.v2-tab {
+  flex: 1;
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  border: none; background: none; cursor: pointer;
+  color: var(--v2-ink-3);
+  padding: 2px 0;
+}
+.v2-tab-ico {
+  width: 40px; height: 30px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--v2-r-pill);
+  font-size: 17px;
+  transition: background .18s ease;
+}
+.v2-tab-label { font-size: 10.5px; font-weight: 600; }
+.v2-tab.is-active { color: var(--v2-accent-2); }
+.v2-tab.is-active .v2-tab-ico { background: var(--v2-accent-soft); }
+.v2-tab .badge-dot {
+  position: absolute; margin-left: 26px; margin-top: -3px;
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--v2-red); border: 2px solid var(--v2-card);
+}
+
+/* --- 8. 聊天 ----------------------------------------------------------- */
+.v2-bubble {
+  max-width: 78%;
+  padding: 9px 13px;
+  border-radius: 18px;
+  font-size: 15px;
+  line-height: 1.45;
+  box-shadow: var(--v2-shadow-1);
+}
+.v2-bubble.me {
+  margin-left: auto;
+  background: linear-gradient(160deg, var(--v2-accent), var(--v2-accent-2));
+  color: #fff;
+  border-bottom-right-radius: 6px;
+}
+.v2-bubble.you {
+  background: var(--v2-card);
+  color: var(--v2-ink);
+  border-bottom-left-radius: 6px;
+}
+.v2-msg { display: flex; gap: 8px; margin-bottom: 12px; align-items: flex-end; }
+.v2-msg.me { flex-direction: row-reverse; }
+.v2-msg .v2-avatar { width: 32px; height: 32px; border-radius: 11px; font-size: 12px; }
+.v2-msg-meta { font-size: 11px; color: var(--v2-ink-3); margin: 0 2px 4px; }
+
+.v2-turn {
+  background: var(--v2-card);
+  border-radius: var(--v2-r-lg);
+  box-shadow: var(--v2-shadow-1);
+  padding: 12px 14px;
+  margin: 0 0 12px 40px;
+}
+.v2-turn-head {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--v2-ink-2); font-weight: 600;
+  margin-bottom: 8px;
+}
+.v2-turn-head .live {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--v2-green);
+  box-shadow: 0 0 0 3px rgba(23,166,115,.18);
+}
+.v2-tool {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 0; font-size: 13px; color: var(--v2-ink-2);
+}
+.v2-tool + .v2-tool { border-top: 1px solid var(--v2-line); }
+.v2-tool .ok { color: var(--v2-green); font-weight: 700; }
+.v2-tool code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; background: var(--v2-field); padding: 1px 6px; border-radius: 6px;
+}
+
+/* 输入条 */
+.v2-composer {
+  flex: none;
+  margin: 6px 12px calc(10px + var(--v2-safe-bottom));
+  padding: 5px 5px 5px 6px;
+  border-radius: var(--v2-r-pill);
+  background: var(--v2-card);
+  box-shadow: var(--v2-shadow-2);
+  border: 1px solid var(--v2-line);
+  display: flex; align-items: flex-end; gap: 6px;
+}
+.v2-composer .circle {
+  width: 34px; height: 34px; flex: none;
+  border-radius: 50%; border: none;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--v2-field); color: var(--v2-ink-2); font-size: 16px;
+}
+.v2-composer .circle.send { background: var(--v2-ink); color: var(--v2-bg); }
+.v2-composer .input {
+  flex: 1; min-width: 0;
+  height: 34px; display: flex; align-items: center;
+  padding: 0 12px; font-size: 14px; color: var(--v2-ink-3);
+}
+
+/* --- 9. 弹出菜单（Sheet） ----------------------------------------------- */
+.v2-sheet-backdrop {
+  position: absolute; inset: 0;
+  background: rgba(12, 12, 16, 0.42);
+  backdrop-filter: blur(2px);
+  display: flex; align-items: flex-end;
+  z-index: 60;
+}
+.v2-sheet {
+  width: 100%;
+  background: var(--v2-card);
+  border-radius: var(--v2-r-xl) var(--v2-r-xl) 0 0;
+  box-shadow: 0 -8px 40px rgba(0,0,0,.22);
+  padding: 8px 12px calc(16px + var(--v2-safe-bottom));
+  animation: sheet-up .26s cubic-bezier(.2,.9,.3,1);
+}
+@keyframes sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+.v2-sheet .grabber {
+  width: 36px; height: 5px; border-radius: 3px;
+  background: var(--v2-line-strong); margin: 2px auto 10px;
+}
+.v2-sheet-title { font-size: 12.5px; color: var(--v2-ink-2); text-align: center; margin-bottom: 10px; font-weight: 600; }
+.v2-sheet-item {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%;
+  padding: 13px 14px;
+  border: none; background: none; text-align: left;
+  border-radius: var(--v2-r-md);
+  font: inherit; font-size: 15px; color: var(--v2-ink);
+  cursor: pointer;
+}
+.v2-sheet-item:hover { background: var(--v2-card-2); }
+.v2-sheet-item .ico { width: 30px; height: 30px; border-radius: 10px; display: flex; align-items: center; justify-content: center; background: var(--v2-field); font-size: 15px; }
+.v2-sheet-item.danger { color: var(--v2-red); }
+.v2-sheet-sep { height: 1px; background: var(--v2-line); margin: 6px 10px; }
+
+/* 抽屉（Agent 面板） */
+.v2-drawer-backdrop { position: absolute; inset: 0; background: rgba(12,12,16,.42); z-index: 55; }
+.v2-drawer {
+  position: absolute; top: 0; bottom: 0; right: 0;
+  width: 300px;
+  background: var(--v2-card);
+  box-shadow: -12px 0 40px rgba(0,0,0,.20);
+  padding: calc(var(--v2-safe-top) + 8px) 0 20px;
+  z-index: 56;
+  animation: drawer-in .24s cubic-bezier(.2,.9,.3,1);
+}
+@keyframes drawer-in { from { transform: translateX(100%); } to { transform: translateX(0); } }
+.v2-drawer-head { padding: 0 16px 12px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--v2-line); }
+.v2-drawer-title { font-size: 16px; font-weight: 700; }
+.v2-drawer-sec { padding: 12px 16px 4px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .4px; color: var(--v2-ink-3); font-weight: 600; }
+
+/* --- 10. 文档 / 看板 / 任务 ---------------------------------------------- */
+.v2-doc-title { font-size: 19px; font-weight: 700; line-height: 1.3; margin: 6px 0 6px; }
+.v2-doc-meta { font-size: 12px; color: var(--v2-ink-3); margin-bottom: 12px; }
+.v2-prose { font-size: 14.5px; line-height: 1.65; color: var(--v2-ink); }
+.v2-prose p { margin: 0 0 10px; }
+.v2-prose h4 { margin: 16px 0 8px; font-size: 15px; font-weight: 700; }
+.v2-prose code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; background: var(--v2-field); padding: 1px 6px; border-radius: 6px; }
+
+.v2-board { display: flex; gap: 10px; padding: 6px 14px 0; }
+.v2-col { flex: 1; background: var(--v2-bg-2); border-radius: var(--v2-r-md); padding: 8px; }
+.v2-col-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 8px; }
+.v2-col-title { font-size: 12px; font-weight: 700; color: var(--v2-ink-2); letter-spacing: .3px; }
+.v2-col-count { font-size: 11px; font-weight: 700; color: var(--v2-ink-3); background: var(--v2-card); border-radius: var(--v2-r-pill); padding: 1px 7px; }
+.v2-task {
+  background: var(--v2-card);
+  border-radius: var(--v2-r-sm);
+  box-shadow: var(--v2-shadow-1);
+  padding: 9px 10px;
+  margin-bottom: 8px;
+}
+.v2-task-title { font-size: 13px; font-weight: 600; line-height: 1.35; }
+.v2-task-foot { display: flex; align-items: center; gap: 6px; margin-top: 7px; }
+.v2-task .v2-avatar { width: 18px; height: 18px; border-radius: 6px; font-size: 9px; }
+
+/* 底部固定操作条 */
+.v2-actionbar {
+  flex: none;
+  margin: 0 0 calc(10px + var(--v2-safe-bottom));
+  padding: 10px 14px;
+  display: flex; gap: 10px;
+  background: color-mix(in srgb, var(--v2-bg) 80%, transparent);
+  backdrop-filter: blur(14px);
+}
+.v2-btn {
+  flex: 1;
+  height: 46px;
+  border-radius: var(--v2-r-pill);
+  border: none;
+  font: inherit; font-size: 15px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  cursor: pointer;
+}
+.v2-btn.primary { background: var(--v2-ink); color: var(--v2-bg); box-shadow: var(--v2-shadow-1); }
+.v2-btn.accent { background: var(--v2-accent); color: #fff; box-shadow: var(--v2-shadow-1); }
+.v2-btn.ghost { background: var(--v2-card); color: var(--v2-ink); box-shadow: var(--v2-shadow-1); }
+.v2-btn.danger { background: rgba(229,72,77,.12); color: var(--v2-red); }
+
+/* 开关 */
+.v2-switch {
+  width: 46px; height: 28px; border-radius: var(--v2-r-pill);
+  background: var(--v2-line-strong); position: relative; flex: none;
+}
+.v2-switch.on { background: var(--v2-green); }
+.v2-switch::after {
+  content: ''; position: absolute; top: 3px; left: 3px;
+  width: 22px; height: 22px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,.25);
+}
+.v2-switch.on::after { left: 21px; }
+
+/* 设置行（图标 + 文案 + 开关/值） */
+.v2-setrow { display: flex; align-items: center; gap: 12px; padding: 11px 14px; position: relative; }
+.v2-setrow + .v2-setrow::before { content: ''; position: absolute; top: 0; left: 52px; right: 0; height: 1px; background: var(--v2-line); }
+.v2-setrow .ico {
+  width: 28px; height: 28px; border-radius: 9px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 14px; color: #fff;
+}
+.v2-setrow .ico.blue { background: linear-gradient(140deg,#60a5fa,#2563eb); }
+.v2-setrow .ico.green { background: linear-gradient(140deg,#34d399,#059669); }
+.v2-setrow .ico.purple { background: linear-gradient(140deg,#a78bfa,#7c3aed); }
+.v2-setrow .ico.amber { background: linear-gradient(140deg,#fbbf24,#d97706); }
+.v2-setrow .ico.teal { background: linear-gradient(140deg,#5eead4,#0d9488); }
+.v2-setrow .label { flex: 1; font-size: 15px; font-weight: 500; }
+.v2-setrow .value { font-size: 13px; color: var(--v2-ink-3); }
+
+/* 主题选择 */
+.v2-themegrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.v2-themeopt {
+  border: 2px solid var(--v2-line); border-radius: var(--v2-r-md);
+  padding: 8px; text-align: center; font-size: 12px; color: var(--v2-ink-2); font-weight: 600;
+}
+.v2-themeopt.on { border-color: var(--v2-accent); color: var(--v2-accent-2); background: var(--v2-accent-soft); }
+.v2-themeopt .preview { height: 46px; border-radius: 10px; background: var(--v2-field); margin-bottom: 6px; }
+
+</style>
+<style>
+  /* 每一屏 = 一个 390×844 机身。内容用 .v2-* 类，样式全部在 mobile-v2.css。 */
+</style>
+</head>
+<body>
+<div class="preview-head">
+  <h1>ACowork Mobile · 全页面视觉原型 v2</h1>
+  <span class="tag">docs/prototypes/mobile-v2.css</span>
+  <span class="spacer"></span>
+  <button onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'">切换深色</button>
+</div>
+
+<div class="grid">
+
+  <!-- 1. 聊天列表 -->
+  <figure class="frame">
+    <figcaption>聊天列表 <span class="n">chat/list</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <span class="v2-iconbtn left ghost" style="visibility:hidden">‹</span>
+        <span class="v2-nav-title left">聊天</span>
+        <button class="v2-iconbtn right">✎</button>
+      </header>
+      <div class="v2-scroll">
+        <div class="v2-search"><span class="ico">⌕</span><span>搜索群聊、Bot 或联系人</span></div>
+        <div class="v2-section-label">最近会话</div>
+        <div class="v2-card">
+          <div class="v2-row tap">
+            <span class="v2-avatar-wrap"><span class="v2-avatar b-blue">架</span><span class="dot-live"></span></span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">架构评审 Agent</span>
+              <span class="v2-row-sub">已完成 ADR-133 分层改造，等待确认</span>
+            </span>
+            <span class="v2-row-trail">10:24</span>
+          </div>
+          <div class="v2-row tap">
+            <span class="v2-avatar-wrap"><span class="v2-avatar b-purple">PM</span></span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">产品经理</span>
+              <span class="v2-row-sub">移动端改版方案的验收标准还差一条</span>
+            </span>
+            <span class="v2-row-trail">09:12</span>
+          </div>
+          <div class="v2-row tap">
+            <span class="v2-avatar-wrap"><span class="v2-avatar b-green">设</span></span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">设计助手</span>
+              <span class="v2-row-sub">首页视觉稿已上传到文档库</span>
+            </span>
+            <span class="v2-row-trail">昨天</span>
+          </div>
+        </div>
+
+        <div class="v2-section-label">节点 · office-desktop</div>
+        <div class="v2-card">
+          <div class="v2-row tap">
+            <span class="v2-avatar b-ink">⌬</span>
+            <span class="v2-row-main"><span class="v2-row-title">运维机器人</span></span>
+            <span class="v2-row-trail"><span class="v2-chip green">工作中</span></span>
+          </div>
+          <div class="v2-row tap">
+            <span class="v2-avatar b-amber">CI</span>
+            <span class="v2-row-main"><span class="v2-row-title">CI 报告</span></span>
+            <span class="v2-row-trail"><span class="v2-chip amber">待确认</span></span>
+          </div>
+        </div>
+
+        <div class="v2-section-label">联系人</div>
+        <div class="v2-card">
+          <div class="v2-row tap">
+            <span class="v2-avatar-wrap"><span class="v2-avatar round b-blue">大</span><span class="dot-live"></span></span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">大鱼</span>
+              <span class="v2-row-sub">收到，我把视觉稿补上了</span>
+            </span>
+            <span class="v2-row-trail">08:41</span>
+          </div>
+          <div class="v2-row tap">
+            <span class="v2-avatar round b-purple">林</span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">林工</span>
+              <span class="v2-row-sub">开始对话</span>
+            </span>
+            <span class="v2-row-trail"><span class="v2-chip accent">2</span></span>
+          </div>
+        </div>
+      </div>
+      <nav class="v2-tabbar">
+        <button class="v2-tab is-active"><span class="v2-tab-ico">◉</span><span class="v2-tab-label">聊天</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▤</span><span class="v2-tab-label">项目</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▣</span><span class="v2-tab-label">文档</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">⚙</span><span class="v2-tab-label">设置</span></button>
+      </nav>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 2. 聊天详情（Agent） -->
+  <figure class="frame">
+    <figcaption>Agent 对话 <span class="n">chat/agent</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <button class="v2-iconbtn left ghost">‹</button>
+        <span class="v2-nav-title">架构评审 Agent<span class="sub">在线 · 本地节点</span></span>
+        <button class="v2-iconbtn right">⋯</button>
+      </header>
+      <div class="v2-scroll chat">
+        <div class="v2-msg">
+          <span class="v2-avatar b-blue">架</span>
+          <div>
+            <div class="v2-msg-meta">架构评审 Agent · 10:24</div>
+            <div class="v2-bubble you">这条改版方案的验收标准我整理好了，看看还差什么。</div>
+          </div>
+        </div>
+        <div class="v2-msg me">
+          <span class="v2-avatar b-ink">我</span>
+          <div>
+            <div class="v2-msg-meta" style="text-align:right">我 · 10:25</div>
+            <div class="v2-bubble me">主要改导航和卡片层，浮动的胶囊导航。</div>
+          </div>
+        </div>
+
+        <div class="v2-turn">
+          <div class="v2-turn-head"><span class="live"></span> 正在执行 · 第 3 步</div>
+          <div class="v2-tool"><span class="ok">✓</span> 读取 <code>docs/design/zh/25-mobile-app.md</code></div>
+          <div class="v2-tool"><span class="ok">✓</span> 检索 <code>tokens.css</code> 中的 elevation token</div>
+          <div class="v2-tool"><span style="color:var(--v2-ink-3)">◌</span> 正在生成卡片化改写…</div>
+        </div>
+
+        <div class="v2-msg">
+          <span class="v2-avatar b-blue">架</span>
+          <div>
+            <div class="v2-msg-meta">架构评审 Agent · 10:26</div>
+            <div class="v2-bubble you">卡片层的圆角建议 20px，投影用双层，看起来更贵一点。</div>
+          </div>
+        </div>
+      </div>
+      <div class="v2-composer">
+        <button class="circle">＋</button>
+        <div class="input">发消息…</div>
+        <button class="circle send">↑</button>
+      </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 3. 聊天详情（群聊） -->
+  <figure class="frame">
+    <figcaption>群聊 <span class="n">chat/group</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <button class="v2-iconbtn left ghost">‹</button>
+        <span class="v2-nav-title">移动端改版<span class="sub">12 人 · 3 个 Agent</span></span>
+        <button class="v2-iconbtn right">☺</button>
+      </header>
+      <div class="v2-scroll chat">
+        <div class="v2-msg">
+          <span class="v2-avatar round b-purple">林</span>
+          <div>
+            <div class="v2-msg-meta">林工 · 09:58</div>
+            <div class="v2-bubble you">@设计助手 把聊天页的间距再压一版？</div>
+          </div>
+        </div>
+        <div class="v2-msg">
+          <span class="v2-avatar b-green">设</span>
+          <div>
+            <div class="v2-msg-meta">设计助手 · 10:01</div>
+            <div class="v2-bubble you">收到，气泡左右留白统一到 12px。</div>
+          </div>
+        </div>
+        <div class="v2-msg me">
+          <span class="v2-avatar b-ink">我</span>
+          <div>
+            <div class="v2-msg-meta" style="text-align:right">我 · 10:05</div>
+            <div class="v2-bubble me">可以，顺便把底部导航做成浮动胶囊。</div>
+          </div>
+        </div>
+      </div>
+      <div class="v2-composer">
+        <button class="circle">＋</button>
+        <div class="input">发消息…</div>
+        <button class="circle send">↑</button>
+      </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 4. 弹出菜单（聊天长按 sheet） -->
+  <figure class="frame">
+    <figcaption>弹出菜单 · 对话操作 <span class="n">chat sheet</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <button class="v2-iconbtn left ghost">‹</button>
+        <span class="v2-nav-title">架构评审 Agent</span>
+        <button class="v2-iconbtn right">⋯</button>
+      </header>
+      <div class="v2-scroll chat">
+        <div class="v2-msg">
+          <span class="v2-avatar b-blue">架</span>
+          <div><div class="v2-bubble you">这条改版方案的验收标准我整理好了，看看还差什么。</div></div>
+        </div>
+      </div>
+      <div class="v2-composer">
+        <button class="circle">＋</button>
+        <div class="input">发消息…</div>
+        <button class="circle send">↑</button>
+      </div>
+      <div class="v2-sheet-backdrop">
+        <div class="v2-sheet">
+          <div class="grabber"></div>
+          <div class="v2-sheet-title">架构评审 Agent</div>
+          <button class="v2-sheet-item"><span class="ico">↩</span> 引用回复</button>
+          <button class="v2-sheet-item"><span class="ico">⧉</span> 复制文本</button>
+          <button class="v2-sheet-item"><span class="ico">⚑</span> 标记待办</button>
+          <div class="v2-sheet-sep"></div>
+          <button class="v2-sheet-item"><span class="ico">⤓</span> 导出为文档</button>
+          <button class="v2-sheet-item danger"><span class="ico">✕</span> 从会话中移除</button>
+        </div>
+      </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 5. 弹出菜单（决策 / 工具审批） -->
+  <figure class="frame">
+    <figcaption>弹出菜单 · 需要你决策 <span class="n">decision sheet</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <button class="v2-iconbtn left ghost">‹</button>
+        <span class="v2-nav-title">架构评审 Agent</span>
+        <button class="v2-iconbtn right">⋯</button>
+      </header>
+      <div class="v2-scroll chat">
+        <div class="v2-msg">
+          <span class="v2-avatar b-blue">架</span>
+          <div><div class="v2-bubble you">我准备改 `tokens.css`，需要你确认下面的方案。</div></div>
+        </div>
+      </div>
+      <div class="v2-sheet-backdrop">
+        <div class="v2-sheet">
+          <div class="grabber"></div>
+          <div class="v2-sheet-title">选择一项以继续</div>
+          <div style="background:var(--v2-card-2);border-radius:16px;padding:12px 14px;margin-bottom:10px">
+            <div style="font-size:14px;font-weight:600;margin-bottom:4px">卡片化列表 + 浮动导航</div>
+            <div style="font-size:12.5px;color:var(--v2-ink-2)">浅灰页面底，白色圆角卡片，双层柔和投影。</div>
+          </div>
+          <button class="v2-sheet-item"><span class="ico" style="color:var(--v2-green)">✓</span> 批准并继续</button>
+          <button class="v2-sheet-item"><span class="ico">✎</span> 修改后重试</button>
+          <button class="v2-sheet-item danger"><span class="ico">✕</span> 拒绝</button>
+        </div>
+      </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 6. Agent 抽屉 -->
+  <figure class="frame">
+    <figcaption>Agent 侧边抽屉 <span class="n">chat/drawer</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <button class="v2-iconbtn left ghost">‹</button>
+        <span class="v2-nav-title">架构评审 Agent</span>
+        <button class="v2-iconbtn right">⋯</button>
+      </header>
+      <div class="v2-scroll chat">
+        <div class="v2-msg">
+          <span class="v2-avatar b-blue">架</span>
+          <div><div class="v2-bubble you">面板里可以换会话、看运行状态。</div></div>
+        </div>
+      </div>
+      <div class="v2-drawer-backdrop"></div>
+      <aside class="v2-drawer">
+        <div class="v2-drawer-head">
+          <span class="v2-avatar b-blue">架</span>
+          <div>
+            <div class="v2-drawer-title">架构评审 Agent</div>
+            <div style="font-size:12px;color:var(--v2-ink-3)">本地 · office-desktop</div>
+          </div>
+        </div>
+        <div class="v2-drawer-sec">运行状态</div>
+        <div style="padding:0 16px">
+          <div class="v2-stat" style="padding:12px 14px">
+            <div class="label">本轮已用时</div>
+            <div class="v2-metric sm">2.4<span style="font-size:13px;color:var(--v2-ink-3);font-weight:600"> s</span></div>
+          </div>
+        </div>
+        <div class="v2-drawer-sec">会话</div>
+        <div style="padding:0 10px">
+          <div class="v2-row" style="padding:9px 10px;border-radius:12px;background:var(--v2-accent-soft)">
+            <span class="v2-avatar b-blue" style="width:32px;height:32px;border-radius:10px;font-size:12px">A</span>
+            <span class="v2-row-main"><span class="v2-row-title" style="font-size:14px">分层改造评审</span></span>
+          </div>
+          <div class="v2-row" style="padding:9px 10px;border-radius:12px">
+            <span class="v2-avatar b-green" style="width:32px;height:32px;border-radius:10px;font-size:12px">B</span>
+            <span class="v2-row-main"><span class="v2-row-title" style="font-size:14px">回归测试</span></span>
+          </div>
+        </div>
+      </aside>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 7. 项目列表 -->
+  <figure class="frame">
+    <figcaption>项目列表 <span class="n">projects/list</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <span style="visibility:hidden" class="v2-iconbtn left"></span>
+        <span class="v2-nav-title left">项目</span>
+        <button class="v2-iconbtn right">＋</button>
+      </header>
+      <div class="v2-scroll">
+        <div class="v2-statgrid">
+          <div class="v2-stat">
+            <div class="label">进行中</div>
+            <div class="v2-metric">6</div>
+            <div class="v2-metric-label">较上周 +2</div>
+          </div>
+          <div class="v2-stat">
+            <div class="label">待我处理</div>
+            <div class="v2-metric">3</div>
+            <div class="v2-metric-label">含 1 个审批</div>
+          </div>
+        </div>
+        <div class="v2-section-label">最近</div>
+        <div class="v2-card">
+          <div class="v2-row tap">
+            <span class="v2-avatar b-purple">移</span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">移动端改版</span>
+              <span class="v2-row-sub">12 个任务 · 3 人协作</span>
+            </span>
+            <span class="v2-row-trail"><span class="v2-chip accent">进行中</span><span class="chev">›</span></span>
+          </div>
+          <div class="v2-row tap">
+            <span class="v2-avatar b-blue">G</span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">Gateway 灰度</span>
+              <span class="v2-row-sub">4 个任务 · 进行中</span>
+            </span>
+            <span class="v2-row-trail"><span class="v2-chip accent">进行中</span><span class="chev">›</span></span>
+          </div>
+          <div class="v2-row tap">
+            <span class="v2-avatar b-ink">D</span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">桌面端 2.4</span>
+              <span class="v2-row-sub">28 个任务 · 已归档</span>
+            </span>
+            <span class="v2-row-trail"><span class="v2-chip">已归档</span><span class="chev">›</span></span>
+          </div>
+        </div>
+        <div class="v2-section-label">按名称</div>
+        <div class="v2-card">
+          <div class="v2-row tap" style="min-height:46px">
+            <span class="v2-row-main"><span class="v2-row-title" style="font-weight:500;font-size:14px">Agent 运行时</span></span>
+            <span class="v2-row-trail"><span class="v2-chip">7</span><span class="chev">›</span></span>
+          </div>
+          <div class="v2-row tap" style="min-height:46px">
+            <span class="v2-row-main"><span class="v2-row-title" style="font-weight:500;font-size:14px">文档服务</span></span>
+            <span class="v2-row-trail"><span class="v2-chip">3</span><span class="chev">›</span></span>
+          </div>
+        </div>
+      </div>
+      <nav class="v2-tabbar">
+        <button class="v2-tab"><span class="v2-tab-ico">◉</span><span class="v2-tab-label">聊天</span></button>
+        <button class="v2-tab is-active"><span class="v2-tab-ico">▤</span><span class="v2-tab-label">项目</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▣</span><span class="v2-tab-label">文档</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">⚙</span><span class="v2-tab-label">设置</span></button>
+      </nav>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 8. 项目看板 -->
+  <figure class="frame">
+    <figcaption>项目看板 <span class="n">projects/board</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <button class="v2-iconbtn left ghost">‹</button>
+        <span class="v2-nav-title">移动端改版<span class="sub">12 个任务 · 3 人</span></span>
+        <button class="v2-iconbtn right">⋯</button>
+      </header>
+      <div class="v2-scroll flush">
+        <div class="v2-board">
+          <div class="v2-col">
+            <div class="v2-col-head"><span class="v2-col-title">待办</span><span class="v2-col-count">4</span></div>
+            <div class="v2-task">
+              <div class="v2-task-title">卡片化列表：设计 token</div>
+              <div class="v2-task-foot"><span class="v2-avatar b-purple">PM</span><span class="v2-chip" style="height:20px;font-size:10.5px">视觉</span></div>
+            </div>
+            <div class="v2-task">
+              <div class="v2-task-title">TabBar 浮动胶囊方案</div>
+              <div class="v2-task-foot"><span class="v2-avatar b-blue">大</span></div>
+            </div>
+            <div class="v2-task">
+              <div class="v2-task-title">深色模式对比校验</div>
+              <div class="v2-task-foot"><span class="v2-avatar b-green">设</span></div>
+            </div>
+          </div>
+          <div class="v2-col">
+            <div class="v2-col-head"><span class="v2-col-title">进行中</span><span class="v2-col-count">3</span></div>
+            <div class="v2-task">
+              <div class="v2-task-title">Navbar 毛玻璃 + 圆形按钮</div>
+              <div class="v2-task-foot"><span class="v2-avatar b-amber">CI</span><span class="v2-chip accent" style="height:20px;font-size:10.5px">前端</span></div>
+            </div>
+            <div class="v2-task">
+              <div class="v2-task-title">强调数字排版层级</div>
+              <div class="v2-task-foot"><span class="v2-avatar b-purple">PM</span></div>
+            </div>
+          </div>
+          <div class="v2-col">
+            <div class="v2-col-head"><span class="v2-col-title">已完成</span><span class="v2-col-count">5</span></div>
+            <div class="v2-task">
+              <div class="v2-task-title">视觉语言拆解</div>
+              <div class="v2-task-foot"><span class="v2-avatar b-green">设</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="v2-actionbar">
+        <button class="v2-btn ghost">筛选</button>
+        <button class="v2-btn primary">＋ 新建任务</button>
+      </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 9. 任务详情 -->
+  <figure class="frame">
+    <figcaption>任务详情 <span class="n">projects/task</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <button class="v2-iconbtn left ghost">‹</button>
+        <span class="v2-nav-title">任务</span>
+        <button class="v2-iconbtn right">⋯</button>
+      </header>
+      <div class="v2-scroll">
+        <div class="v2-doc-title">TabBar 改为浮动胶囊导航</div>
+        <div class="v2-doc-meta">移动端改版 · 前端 · 更新于 10:24</div>
+        <div class="v2-chiprow" style="margin-bottom:12px">
+          <span class="v2-chip accent">进行中</span>
+          <span class="v2-chip">视觉</span>
+          <span class="v2-chip amber">待审批</span>
+        </div>
+        <div class="v2-card" style="padding:14px 16px">
+          <div style="font-size:12px;color:var(--v2-ink-3);font-weight:600;letter-spacing:.4px;margin-bottom:8px">描述</div>
+          <div class="v2-prose" style="font-size:14px">
+            <p>底部导航从贴边 chrome 改为离底悬浮的白色胶囊，四个入口等宽，激活项的图标进入浅色胶囊底。</p>
+            <p>安全区由胶囊的下边距承担，不再需要单独的 chrome 高度。</p>
+          </div>
+        </div>
+        <div class="v2-section-label">检查项</div>
+        <div class="v2-card">
+          <div class="v2-setrow"><span class="ico green">✓</span><span class="label" style="font-size:14px">触控目标 ≥ 44px</span></div>
+          <div class="v2-setrow"><span class="ico green">✓</span><span class="label" style="font-size:14px">深色模式对比度</span></div>
+          <div class="v2-setrow"><span class="ico amber">◌</span><span class="label" style="font-size:14px">拇指可达性走查</span><span class="value">待办</span></div>
+        </div>
+        <div class="v2-section-label">执行记录</div>
+        <div class="v2-card">
+          <div class="v2-tool"><span class="ok">✓</span> 产品经理 <span style="color:var(--v2-ink-3)">提交了视觉规范</span></div>
+          <div class="v2-tool"><span style="color:var(--v2-ink-3)">◌</span> 设计助手 <span style="color:var(--v2-ink-3)">更新预览稿</span></div>
+        </div>
+      </div>
+      <div class="v2-actionbar">
+        <button class="v2-btn ghost">评论</button>
+        <button class="v2-btn accent">提交</button>
+      </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 10. 文档列表 -->
+  <figure class="frame">
+    <figcaption>文档列表 <span class="n">docs/list</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <span style="visibility:hidden" class="v2-iconbtn left"></span>
+        <span class="v2-nav-title left">文档</span>
+        <button class="v2-iconbtn right">⌕</button>
+      </header>
+      <div class="v2-scroll">
+        <div class="v2-search"><span class="ico">⌕</span><span>搜索文档</span></div>
+        <div class="v2-statgrid">
+          <div class="v2-stat">
+            <div class="label">文档总数</div>
+            <div class="v2-metric">128</div>
+          </div>
+          <div class="v2-stat">
+            <div class="label">待我评审</div>
+            <div class="v2-metric">4</div>
+            <div class="v2-metric-label">今天新增 1</div>
+          </div>
+        </div>
+        <div class="v2-section-label">最近更新</div>
+        <div class="v2-card">
+          <div class="v2-row tap">
+            <span class="v2-avatar b-blue">📄</span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">移动端视觉规范 v2</span>
+              <span class="v2-row-sub">设计 · 10:24 · 大鱼</span>
+            </span>
+            <span class="v2-row-trail"><span class="v2-chip amber">待评审</span></span>
+          </div>
+          <div class="v2-row tap">
+            <span class="v2-avatar b-green">📄</span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">ADR-133 分层改造</span>
+              <span class="v2-row-sub">架构 · 昨天 · 架构评审 Agent</span>
+            </span>
+            <span class="v2-row-trail"><span class="v2-chip green">已通过</span></span>
+          </div>
+          <div class="v2-row tap">
+            <span class="v2-avatar b-purple">📄</span>
+            <span class="v2-row-main">
+              <span class="v2-row-title">移动端改版 PRD</span>
+              <span class="v2-row-sub">产品 · 3 天前 · 产品经理</span>
+            </span>
+            <span class="v2-row-trail"><span class="v2-chip">草稿</span></span>
+          </div>
+        </div>
+        <div class="v2-section-label">目录</div>
+        <div class="v2-card">
+          <div class="v2-row tap" style="min-height:48px">
+            <span class="v2-row-icon" style="color:var(--v2-ink-3)">▸</span>
+            <span class="v2-row-main"><span class="v2-row-title" style="font-size:14px;font-weight:600">研发</span></span>
+            <span class="v2-row-trail"><span class="v2-chip">42</span></span>
+          </div>
+          <div class="v2-row tap" style="min-height:48px">
+            <span class="v2-row-icon" style="color:var(--v2-ink-3)">▸</span>
+            <span class="v2-row-main"><span class="v2-row-title" style="font-size:14px;font-weight:600">设计</span></span>
+            <span class="v2-row-trail"><span class="v2-chip">26</span></span>
+          </div>
+        </div>
+      </div>
+      <nav class="v2-tabbar">
+        <button class="v2-tab"><span class="v2-tab-ico">◉</span><span class="v2-tab-label">聊天</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▤</span><span class="v2-tab-label">项目</span></button>
+        <button class="v2-tab is-active"><span class="v2-tab-ico">▣</span><span class="v2-tab-label">文档</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">⚙</span><span class="v2-tab-label">设置</span></button>
+      </nav>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 11. 文档阅读 -->
+  <figure class="frame">
+    <figcaption>文档阅读 <span class="n">docs/read</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <button class="v2-iconbtn left ghost">‹</button>
+        <span class="v2-nav-title">移动端视觉规范 v2</span>
+        <button class="v2-iconbtn right">⋯</button>
+      </header>
+      <div class="v2-scroll">
+        <div class="v2-doc-title">移动端视觉规范 v2</div>
+        <div class="v2-doc-meta">设计 · 更新于 10:24 · 大鱼</div>
+        <div class="v2-prose">
+          <h4>1. 表面与层级</h4>
+          <p>页面底为浅灰 <code>#f1f1f4</code>，卡片为纯白 <code>#fff</code>，圆角 22px，投影使用「贴近一层 + 扩散一层」的双层阴影。</p>
+          <h4>2. 导航</h4>
+          <p>顶部导航使用毛玻璃背景与圆形图标按钮；底部导航为离底悬浮的白色胶囊，激活项图标进入浅色胶囊底。</p>
+          <h4>3. 排版</h4>
+          <p>标题 15–17px/600，正文 14.5px/1.65，副标题 12–12.5px 且使用三级墨色。强调数字 28px/700。</p>
+        </div>
+      </div>
+      <div class="v2-actionbar">
+        <button class="v2-btn ghost">请求修改</button>
+        <button class="v2-btn accent">通过评审</button>
+      </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 12. 设置首页 -->
+  <figure class="frame">
+    <figcaption>设置首页 <span class="n">settings/root</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <span style="visibility:hidden" class="v2-iconbtn left"></span>
+        <span class="v2-nav-title left">设置</span>
+        <span class="v2-iconbtn right ghost" style="visibility:hidden"></span>
+      </header>
+      <div class="v2-scroll">
+        <div class="v2-card" style="padding:16px;margin-top:4px">
+          <div style="display:flex;align-items:center;gap:14px">
+            <span class="v2-avatar round b-ink" style="width:56px;height:56px;font-size:20px">大</span>
+            <div style="flex:1;min-width:0">
+              <div style="font-size:18px;font-weight:700">大鱼</div>
+              <div style="font-size:12.5px;color:var(--v2-ink-2);margin-top:2px">本地节点 · 已配对</div>
+            </div>
+            <span class="v2-chip green">在线</span>
+          </div>
+        </div>
+
+        <div class="v2-section-label">通用</div>
+        <div class="v2-card">
+          <div class="v2-setrow"><span class="ico blue">◐</span><span class="label">外观</span><span class="value">浅色</span></div>
+          <div class="v2-setrow"><span class="ico green">◎</span><span class="label">通用</span><span class="chev" style="color:var(--v2-ink-3)">›</span></div>
+          <div class="v2-setrow"><span class="ico purple">☁</span><span class="label">节点与网关</span><span class="value">2 个</span></div>
+        </div>
+
+        <div class="v2-section-label">内容</div>
+        <div class="v2-card">
+          <div class="v2-setrow"><span class="ico amber">▤</span><span class="label">文档库</span><span class="value">128</span></div>
+          <div class="v2-setrow"><span class="ico teal">◈</span><span class="label">记忆</span><span class="v2-switch on"></span></div>
+        </div>
+
+        <div class="v2-section-label">关于</div>
+        <div class="v2-card">
+          <div class="v2-setrow"><span class="ico blue">ⓘ</span><span class="label">版本</span><span class="value">2.4.0</span></div>
+          <div class="v2-setrow"><span class="ico green">↺</span><span class="label">检查更新</span><span class="chev" style="color:var(--v2-ink-3)">›</span></div>
+        </div>
+      </div>
+      <nav class="v2-tabbar">
+        <button class="v2-tab"><span class="v2-tab-ico">◉</span><span class="v2-tab-label">聊天</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▤</span><span class="v2-tab-label">项目</span></button>
+        <button class="v2-tab"><span class="v2-tab-ico">▣</span><span class="v2-tab-label">文档</span></button>
+        <button class="v2-tab is-active"><span class="v2-tab-ico">⚙</span><span class="v2-tab-label">设置</span><span class="badge-dot"></span></button>
+      </nav>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 13. 外观设置 -->
+  <figure class="frame">
+    <figcaption>外观设置 <span class="n">settings/appearance</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <header class="v2-nav">
+        <button class="v2-iconbtn left ghost">‹</button>
+        <span class="v2-nav-title">外观</span>
+        <span class="v2-iconbtn right ghost" style="visibility:hidden"></span>
+      </header>
+      <div class="v2-scroll">
+        <div class="v2-section-label">主题</div>
+        <div class="v2-card" style="padding:14px">
+          <div class="v2-themegrid">
+            <div class="v2-themeopt on"><div class="preview"></div>浅色</div>
+            <div class="v2-themeopt"><div class="preview" style="background:#1b1b1f"></div>深色</div>
+            <div class="v2-themeopt"><div class="preview" style="background:linear-gradient(90deg,#f1f1f4 50%,#1b1b1f 50%)"></div>跟随系统</div>
+          </div>
+        </div>
+        <div class="v2-section-label">强调色</div>
+        <div class="v2-card" style="padding:16px;display:flex;gap:14px;justify-content:space-between">
+          <span style="width:30px;height:30px;border-radius:50%;background:#3b82f6"></span>
+          <span style="width:30px;height:30px;border-radius:50%;background:#7c5cf5"></span>
+          <span style="width:30px;height:30px;border-radius:50%;background:#17a673"></span>
+          <span style="width:30px;height:30px;border-radius:50%;background:#f0a020"></span>
+          <span style="width:30px;height:30px;border-radius:50%;background:#e5484d"></span>
+          <span style="width:30px;height:30px;border-radius:50%;background:#17171a"></span>
+        </div>
+        <div class="v2-section-label">字号</div>
+        <div class="v2-card">
+          <div class="v2-setrow"><span class="label">跟随系统</span><span class="v2-switch on"></span></div>
+          <div class="v2-setrow"><span class="label">减少动效</span><span class="v2-switch"></span></div>
+        </div>
+      </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+  <!-- 14. 节点配对（扫码） -->
+  <figure class="frame">
+    <figcaption>节点配对 <span class="n">boot/scan</span></figcaption>
+    <div class="phone">
+      <div class="statusbar"><span>9:41</span><span class="glyphs">▮▮▮ ▮▮</span></div>
+      <div class="v2-scroll" style="display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0 32px">
+        <div style="width:200px;height:200px;border-radius:28px;background:var(--v2-card);box-shadow:var(--v2-shadow-2);display:flex;align-items:center;justify-content:center;margin-bottom:24px">
+          <div style="width:150px;height:150px;border-radius:16px;background:
+            repeating-linear-gradient(0deg,var(--v2-ink) 0 6px,transparent 6px 12px),
+            repeating-linear-gradient(90deg,var(--v2-ink) 0 6px,transparent 6px 12px);
+            opacity:.75"></div>
+        </div>
+        <div style="font-size:20px;font-weight:700;margin-bottom:6px">扫描桌面端二维码</div>
+        <div style="font-size:13px;color:var(--v2-ink-2);line-height:1.6">在桌面端「设置 → 移动端」中打开二维码，扫码即可配对本地节点。</div>
+        <div class="v2-chiprow" style="margin-top:18px">
+          <span class="v2-chip">手动输入地址</span>
+        </div>
+      </div>
+      <div class="v2-actionbar">
+        <button class="v2-btn ghost">稍后再说</button>
+      </div>
+      <div class="home-indicator"></div>
+    </div>
+  </figure>
+
+</div>
+</body>
+</html>

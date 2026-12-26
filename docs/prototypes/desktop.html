@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ACowork Desktop · 视觉原型</title>
+<style>
+/* ============================================================================
+   ACowork Desktop · 视觉原型（单文件，维护入口：docs/prototypes/desktop.html）
+   ----------------------------------------------------------------------------
+   基于**现有 UI**（apps/acowork-desktop 的 globals.css / themes/default.css）
+   复刻的桌面端设计稿：布局分区、表面层级、排版节奏都取自真机 token，不另起一套
+   视觉语言。用途是"改设计前先看稿"，确认后再落到组件。
+   迭代方式：只改本文件；版本由 Git 管理，不用文件名管理版本。
+   ========================================================================== */
+
+:root {
+  /* —— 表面（themes/default.css 浅色作用域） —— */
+  --d-page: #ffffff;              /* --color-page-bg */
+  --d-nav: hsl(0 0% 95%);          /* --color-nav-surface：左侧树 */
+  --d-chat: hsl(0 0% 99%);         /* --color-chat-body */
+  --d-right: hsl(0 0% 95%);        /* --color-right-panel */
+  --d-panel: hsl(0 0% 98%);        /* --color-panel-block */
+  --d-inset: hsl(0 0% 98%);        /* --color-panel-inset-2 */
+  --d-field: hsl(0 0% 98%);        /* --color-input-bg */
+  --d-modal: #ffffff;
+
+  /* —— 墨色 —— */
+  --d-fg: hsl(240 10% 10%);        /* --color-text */
+  --d-fg-2: hsl(0 0% 25%);         /* --color-text-secondary */
+  --d-fg-3: hsl(0 0% 40%);         /* --color-text-tertiary */
+  --d-fg-4: hsl(0 0% 70%);         /* --color-text-disabled */
+
+  /* —— 线 —— */
+  --d-line: hsl(240 5.9% 93%);     /* --color-border-outer */
+  --d-line-2: hsl(240 5.9% 88%);   /* --color-border-divider */
+
+  /* —— 强调 —— */
+  --d-accent: #3b82f6;             /* --color-accent */
+  --d-accent-strong: color-mix(in srgb, var(--d-accent) 90%, black);
+  --d-accent-wash: color-mix(in srgb, var(--d-accent) 10%, transparent);
+  --d-ok: hsl(142 76% 36%);
+  --d-warn: hsl(32 95% 44%);
+  --d-danger: hsl(0 72% 51%);
+
+  /* —— 圆角（globals.css 的 5 档 + dialog） —— */
+  --d-r-sm: 4px;
+  --d-r-md: 6px;
+  --d-r-lg: 8px;
+  --d-r-xl: 12px;
+  --d-r-2xl: 16px;
+  --d-r-dialog: 18px;
+  --d-r-pill: 9999px;
+
+  /* —— 影 —— */
+  --d-shadow-menu: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  --d-shadow-dialog: 0 12px 40px rgb(0 0 0 / 0.16), 0 2px 8px rgb(0 0 0 / 0.08);
+
+  --d-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Helvetica Neue', Roboto, sans-serif;
+  --d-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --d-avatar: 32px;
+  --d-nav-w: 240px;
+  --d-right-w: 320px;
+}
+html[data-theme='dark'] {
+  --d-page: hsl(240 3.8% 8%);
+  --d-nav: hsl(0 0% 11.7%);
+  --d-chat: hsl(240 3.8% 8%);
+  --d-right: hsl(0 0% 11.7%);
+  --d-panel: hsl(240 3.8% 16.7%);
+  --d-inset: hsl(240 3.8% 4%);
+  --d-field: hsl(240 3.8% 16.7%);
+  --d-modal: hsl(240 5% 10%);
+  --d-fg: hsl(0 0% 95%);
+  --d-fg-2: hsl(0 0% 80%);
+  --d-fg-3: hsl(0 0% 60%);
+  --d-fg-4: hsl(0 0% 45%);
+  --d-line: hsl(240 4% 22%);
+  --d-line-2: hsl(240 4% 35%);
+  --d-accent: hsl(210 40% 96.1%);
+  --d-accent-strong: color-mix(in srgb, var(--d-accent) 62%, black);
+  --d-accent-wash: color-mix(in srgb, var(--d-accent) 15%, transparent);
+  --d-shadow-dialog: 0 12px 40px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.4);
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #dfe1e6;
+  font-family: var(--d-font);
+  color: var(--d-fg);
+  -webkit-font-smoothing: antialiased;
+}
+html[data-theme='dark'] body { background: #08080a; }
+
+/* —— 评审台 —— */
+.preview-head {
+  position: sticky; top: 0; z-index: 50;
+  display: flex; align-items: center; gap: 16px;
+  padding: 14px 24px;
+  background: rgba(255,255,255,.86);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 1px solid rgba(0,0,0,.08);
+}
+html[data-theme='dark'] .preview-head { background: rgba(22,22,26,.86); border-color: rgba(255,255,255,.1); }
+.preview-head h1 { margin: 0; font-size: 15px; font-weight: 600; }
+.preview-head .tag { font-size: 12px; color: #6c6c76; background: rgba(0,0,0,.06); padding: 3px 10px; border-radius: var(--d-r-pill); }
+.preview-head .spacer { flex: 1; }
+.preview-head button {
+  font: inherit; font-size: 13px; color: var(--d-fg);
+  background: #fff; border: 1px solid rgba(0,0,0,.12);
+  border-radius: var(--d-r-pill); padding: 6px 14px; cursor: pointer;
+}
+html[data-theme='dark'] .preview-head button { background: #23232a; border-color: rgba(255,255,255,.14); }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(1280px, 1fr)); gap: 28px; padding: 28px; align-items: start; }
+.frame { display: flex; flex-direction: column; gap: 10px; }
+.frame > figcaption { font-size: 13px; font-weight: 600; color: #41414b; display: flex; align-items: baseline; gap: 8px; }
+.frame > figcaption .n { font-size: 11px; color: #8a8a94; font-weight: 500; }
+
+/* —— 机身（Desktop 窗口） —— */
+.win {
+  position: relative;
+  width: 1280px; height: 800px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--d-page);
+  box-shadow: 0 8px 32px rgba(16,24,40,.18), 0 0 0 1px rgba(0,0,0,.08);
+  display: flex; flex-direction: column;
+  font-size: 13px;
+}
+
+/* —— 标题栏（h-9 = 36px，clean-style 无 vibrancy） —— */
+.titlebar {
+  flex: none; height: 36px;
+  display: grid; grid-template-columns: var(--d-nav-w) 1fr var(--d-right-w);
+  align-items: center;
+  border-bottom: 1px solid var(--d-line);
+  background: var(--d-page);
+  position: relative; z-index: 20;
+}
+.tb-left { display: flex; align-items: center; gap: 4px; padding-left: 8px; background: var(--d-nav); height: 100%; }
+.tb-center { display: flex; align-items: center; gap: 8px; justify-content: center; }
+.tb-right { display: flex; align-items: center; gap: 4px; justify-content: flex-end; padding-right: 8px; }
+.tb-glyph { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; border-radius: var(--d-r-sm); color: var(--d-fg-2); font-size: 13px; }
+.tb-glyph:hover { background: var(--d-accent-wash); }
+.tb-capsule {
+  display: flex; align-items: center; gap: 6px;
+  height: 26px; padding: 0 10px;
+  border-radius: var(--d-r-pill);
+  background: var(--d-panel); color: var(--d-fg-2);
+  font-size: 12px; font-weight: 500;
+}
+.tb-capsule b { color: var(--d-fg); font-weight: 600; }
+.win-ctrls { display: flex; gap: 2px; margin-left: 10px; }
+.win-ctrls i { width: 26px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: var(--d-r-sm); font-style: normal; font-size: 11px; color: var(--d-fg-2); }
+
+/* —— 主区三栏 —— */
+.shell { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--d-nav-w) 1fr var(--d-right-w); }
+
+/* 左侧树 */
+.tree { background: var(--d-nav); border-right: 1px solid var(--d-line); display: flex; flex-direction: column; min-height: 0; }
+.tree-top { padding: 8px; display: flex; gap: 6px; align-items: center; }
+.tree-search {
+  flex: 1; height: 28px; display: flex; align-items: center; gap: 6px;
+  padding: 0 10px; border-radius: var(--d-r-pill);
+  background: var(--d-field); color: var(--d-fg-3); font-size: 12px;
+}
+.tree-btn { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border-radius: var(--d-r-sm); color: var(--d-fg-2); font-size: 14px; }
+.tree-btn:hover { background: var(--d-accent-wash); }
+.tree-body { flex: 1; overflow: hidden; padding: 4px 6px 12px; }
+.tree-l1 {
+  display: flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 8px; border-radius: var(--d-r-sm);
+  color: var(--d-fg-3); font-size: 11px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase;
+}
+.tree-group {
+  display: flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 8px; border-radius: var(--d-r-sm);
+  color: var(--d-fg-2); font-size: 12px; font-weight: 600;
+}
+.tree-group:hover { background: rgba(0,0,0,.045); }
+.tree-group .caret { color: var(--d-fg-3); font-size: 10px; }
+.tree-row {
+  display: flex; align-items: center; gap: 8px;
+  height: 30px; padding: 0 8px 0 26px; border-radius: var(--d-r-md);
+  color: var(--d-fg); font-size: 13px;
+}
+.tree-row:hover { background: var(--d-accent-wash); }
+.tree-row.sel { background: rgba(0,0,0,.12); color: var(--d-fg); }
+html[data-theme='dark'] .tree-row.sel { background: rgba(255,255,255,.14); }
+.tree-row .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-row .meta { font-size: 11px; color: var(--d-fg-3); }
+.avatar {
+  width: var(--d-avatar); height: var(--d-avatar); flex: none;
+  border-radius: var(--d-r-lg); display: flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700; color: #fff;
+}
+.avatar.sm { width: 20px; height: 20px; border-radius: var(--d-r-md); font-size: 9px; }
+.avatar.blue { background: linear-gradient(140deg,#60a5fa,#2563eb); }
+.avatar.green { background: linear-gradient(140deg,#34d399,#059669); }
+.avatar.purple { background: linear-gradient(140deg,#a78bfa,#7c3aed); }
+.avatar.amber { background: linear-gradient(140deg,#fbbf24,#d97706); }
+.avatar.ink { background: linear-gradient(140deg,#52525b,#18181b); }
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.dot.on { background: var(--d-ok); }
+.dot.idle { background: var(--d-fg-4); }
+
+/* 中间：会话 */
+.chat { background: var(--d-chat); display: flex; flex-direction: column; min-width: 0; }
+.chat-head {
+  flex: none; height: 44px; display: flex; align-items: center; gap: 10px;
+  padding: 0 16px; border-bottom: 1px solid var(--d-line);
+}
+.chat-head .name { font-size: 13px; font-weight: 600; }
+.chat-head .sub { font-size: 11px; color: var(--d-fg-3); }
+.chat-head .spacer { flex: 1; }
+.icon-btn {
+  width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;
+  border-radius: var(--d-r-sm); color: var(--d-fg-2); font-size: 13px;
+}
+.icon-btn:hover { background: var(--d-accent-wash); }
+.btn-sm {
+  height: 26px; padding: 0 10px; border-radius: var(--d-r-pill);
+  border: none; background: var(--d-panel); color: var(--d-fg);
+  font: inherit; font-size: 12px; font-weight: 500;
+}
+.btn-solid { background: var(--d-accent-strong); color: #fff; }
+.btn-ghost { background: transparent; }
+
+.transcript { flex: 1; min-height: 0; padding: 16px 0 8px; overflow: hidden; }
+.turn { display: flex; gap: 10px; padding: 8px 16px; }
+.turn-body { flex: 1; min-width: 0; }
+.turn-name { font-size: 11px; color: var(--d-fg-3); margin-bottom: 4px; display: flex; gap: 6px; align-items: center; }
+.bubble {
+  max-width: 560px; padding: 7px 11px; border-radius: var(--d-r-xl);
+  background: hsl(240 4.8% 95.9% / .6); color: var(--d-fg);
+  font-size: 13px; line-height: 1.55;
+}
+.bubble.own { background: var(--d-accent-wash); }
+.bubble p { margin: 0 0 6px; }
+.bubble p:last-child { margin: 0; }
+.bubble code { font-family: var(--d-mono); font-size: 11.5px; background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: var(--d-r-sm); }
+.exec-card {
+  border-radius: var(--d-r-xl); background: hsl(240 4.8% 95.9% / .6);
+  padding: 10px 12px; max-width: 560px;
+}
+.exec-head { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--d-fg-3); margin-bottom: 6px; }
+.exec-head .ok { color: var(--d-ok); font-weight: 700; }
+.exec-line { font-size: 12px; color: var(--d-fg-2); padding: 3px 0; }
+.exec-line code { font-family: var(--d-mono); font-size: 11px; background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: var(--d-r-sm); }
+
+.composer {
+  flex: none; margin: 0 16px 12px; padding: 8px;
+  border: 1px solid var(--d-line); border-radius: var(--d-r-xl);
+  background: var(--d-panel);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.composer-chips { display: flex; gap: 6px; }
+.composer-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 22px; padding: 0 8px; border-radius: var(--d-r-pill);
+  background: var(--d-inset); color: var(--d-fg-2); font-size: 11px;
+}
+.composer-row { display: flex; align-items: flex-end; gap: 8px; }
+.composer-input { flex: 1; min-height: 34px; padding: 7px 8px; font-size: 13px; color: var(--d-fg-3); }
+.composer-actions { display: flex; gap: 6px; align-items: center; }
+.send-btn {
+  width: 30px; height: 30px; border-radius: 50%; border: none;
+  background: var(--d-fg); color: var(--d-page); font-size: 14px;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* 右侧面板 */
+.right { background: var(--d-right); border-left: 1px solid var(--d-line); display: flex; flex-direction: column; min-height: 0; }
+.right-tabs { flex: none; height: 36px; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--d-line); }
+.right-tab {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  padding: 0 10px; color: var(--d-fg-3); font-size: 10px; font-weight: 600;
+  border-bottom: 2px solid transparent;
+}
+.right-tab.on { color: var(--d-fg); border-bottom-color: var(--d-accent); }
+.right-body { flex: 1; min-height: 0; padding: 12px; overflow: hidden; }
+.panel-title { font-size: 11px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--d-fg-3); margin: 0 0 8px; }
+.panel-card { border: 1px solid var(--d-line); border-radius: var(--d-r-xl); background: var(--d-panel); padding: 10px 12px; }
+.panel-card + .panel-card { margin-top: 8px; }
+.kv { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; padding: 3px 0; }
+.kv .k { color: var(--d-fg-3); }
+.kv .v { color: var(--d-fg); font-weight: 500; }
+.status-line { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--d-fg-2); padding: 3px 0; }
+.status-line .ok { color: var(--d-ok); }
+.meter { height: 4px; border-radius: 2px; background: var(--d-line); overflow: hidden; margin-top: 6px; }
+.meter > i { display: block; height: 100%; background: var(--d-accent); border-radius: 2px; }
+
+/* 看板（项目） */
+.board { flex: 1; display: flex; gap: 12px; padding: 14px; min-height: 0; }
+.board-col { flex: 1; background: var(--d-inset); border-radius: var(--d-r-xl); padding: 10px; min-width: 0; }
+.board-col-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 10px; font-size: 12px; font-weight: 700; color: var(--d-fg-2); }
+.board-count { font-size: 10px; font-weight: 700; color: var(--d-fg-3); background: var(--d-panel); border-radius: var(--d-r-pill); padding: 1px 7px; }
+.task-card { background: var(--d-panel); border: 1px solid var(--d-line); border-radius: var(--d-r-lg); padding: 9px 10px; }
+.task-card + .task-card { margin-top: 8px; }
+.task-title { font-size: 12.5px; font-weight: 600; line-height: 1.4; }
+.task-foot { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.pill { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: var(--d-r-pill); font-size: 10px; font-weight: 600; background: var(--d-inset); color: var(--d-fg-2); }
+.pill.blue { background: var(--d-accent-wash); color: var(--d-accent-strong); }
+.pill.green { background: color-mix(in srgb, var(--d-ok) 14%, transparent); color: var(--d-ok); }
+
+/* 文档 */
+.doc { flex: 1; padding: 18px 24px; overflow: hidden; }
+.doc-title { font-size: 18px; font-weight: 700; margin: 0 0 4px; }
+.doc-meta { font-size: 11.5px; color: var(--d-fg-3); margin-bottom: 14px; }
+.doc h4 { font-size: 13px; font-weight: 700; margin: 16px 0 6px; }
+.doc p { font-size: 13px; line-height: 1.65; margin: 0 0 8px; color: var(--d-fg-2); }
+.doc code { font-family: var(--d-mono); font-size: 11.5px; background: var(--d-inset); padding: 1px 5px; border-radius: var(--d-r-sm); }
+
+/* 对话框 */
+.dialog-wrap { position: absolute; inset: 0; background: rgba(0,0,0,.28); display: flex; align-items: center; justify-content: center; z-index: 60; }
+.dialog {
+  width: 520px; background: var(--d-modal); border-radius: var(--d-r-dialog);
+  box-shadow: var(--d-shadow-dialog); overflow: hidden;
+}
+.dialog-head { padding: 16px 18px 12px; border-bottom: 1px solid var(--d-line); }
+.dialog-head h3 { margin: 0 0 2px; font-size: 14px; font-weight: 700; }
+.dialog-head p { margin: 0; font-size: 11.5px; color: var(--d-fg-3); }
+.dialog-body { padding: 12px 18px; max-height: 380px; overflow: hidden; }
+.dialog-foot { padding: 12px 18px; border-top: 1px solid var(--d-line); display: flex; justify-content: flex-end; gap: 8px; }
+.set-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--d-line); }
+.set-row:last-child { border-bottom: none; }
+.set-row .label { flex: 1; font-size: 13px; }
+.set-row .value { font-size: 12px; color: var(--d-fg-3); }
+.switch { width: 34px; height: 20px; border-radius: var(--d-r-pill); background: var(--d-line-2); position: relative; flex: none; }
+.switch.on { background: var(--d-accent); }
+.switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+.switch.on::after { left: 16px; }
+</style>
+</head>
+<body>
+<div class="preview-head">
+  <h1>ACowork Desktop · 视觉原型</h1>
+  <span class="tag">docs/prototypes/desktop.html</span>
+  <span class="spacer"></span>
+  <button onclick="document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'">切换深色</button>
+</div>
+
+<div class="grid">
+
+  <!-- 1. 聊天主界面 -->
+  <figure class="frame">
+    <figcaption>聊天主界面 <span class="n">Agent 会话 · 左树 / 会话 / 右面板</span></figcaption>
+    <div class="win">
+      <div class="titlebar">
+        <div class="tb-left">
+          <span class="tb-glyph">⌕</span><span class="tb-glyph">＋</span>
+        </div>
+        <div class="tb-center"><span class="tb-capsule">架构评审 Agent <b>·</b> 本地节点</span></div>
+        <div class="tb-right">
+          <span class="tb-glyph">◐</span><span class="tb-glyph">⚙</span>
+          <span class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></span>
+        </div>
+      </div>
+      <div class="shell">
+        <aside class="tree">
+          <div class="tree-top">
+            <div class="tree-search">⌕ 搜索 Bot / 群聊</div>
+            <span class="tree-btn">＋</span>
+          </div>
+          <div class="tree-body">
+            <div class="tree-l1">节点</div>
+            <div class="tree-group"><span class="caret">▾</span> office-desktop <span class="meta" style="margin-left:auto;font-size:11px;color:var(--d-fg-3)">3</span></div>
+            <div class="tree-row sel"><span class="avatar blue">架</span><span class="grow">架构评审 Agent</span><span class="dot on"></span></div>
+            <div class="tree-row"><span class="avatar green">运</span><span class="grow">运维机器人</span><span class="dot on"></span></div>
+            <div class="tree-row"><span class="avatar amber">CI</span><span class="grow">CI 报告</span><span class="dot idle"></span></div>
+            <div class="tree-l1" style="margin-top:8px">群组</div>
+            <div class="tree-group"><span class="caret">▸</span> 移动端改版</div>
+            <div class="tree-l1" style="margin-top:8px">联系人</div>
+            <div class="tree-row"><span class="avatar purple">大</span><span class="grow">大鱼</span><span class="dot on"></span></div>
+            <div class="tree-row"><span class="avatar ink">林</span><span class="grow">林工</span></div>
+          </div>
+        </aside>
+
+        <section class="chat">
+          <div class="chat-head">
+            <span class="avatar blue">架</span>
+            <div><div class="name">架构评审 Agent</div><div class="sub">本地 · 运行中 · 第 3 步</div></div>
+            <span class="spacer"></span>
+            <button class="btn-sm">历史</button>
+            <span class="icon-btn">⋯</span>
+          </div>
+          <div class="transcript">
+            <div class="turn">
+              <span class="avatar blue">架</span>
+              <div class="turn-body">
+                <div class="turn-name">架构评审 Agent <span>10:24</span></div>
+                <div class="bubble">
+                  <p>这条改版方案的验收标准我整理好了，看看还差什么。</p>
+                </div>
+              </div>
+            </div>
+            <div class="turn" style="flex-direction:row-reverse">
+              <span class="avatar ink">我</span>
+              <div class="turn-body" style="display:flex;flex-direction:column;align-items:flex-end">
+                <div class="turn-name">我 10:25</div>
+                <div class="bubble own"><p>主要改导航和卡片层，浮动的胶囊导航。</p></div>
+              </div>
+            </div>
+            <div class="turn">
+              <span class="avatar blue">架</span>
+              <div class="turn-body">
+                <div class="exec-card">
+                  <div class="exec-head"><span class="ok">✓</span> 正在执行 · 第 3 步</div>
+                  <div class="exec-line">✓ 读取 <code>docs/design/zh/25-mobile-app.md</code></div>
+                  <div class="exec-line">✓ 检索 <code>tokens.css</code> 中的 elevation token</div>
+                  <div class="exec-line">◌ 正在生成卡片化改写…</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="composer">
+            <div class="composer-chips">
+              <span class="composer-chip">📎 视觉规范 v2</span>
+              <span class="composer-chip">@大鱼</span>
+            </div>
+            <div class="composer-row">
+              <div class="composer-input">发消息…</div>
+              <div class="composer-actions">
+                <span class="icon-btn">＋</span>
+                <span class="icon-btn">⚙</span>
+                <span class="send-btn">↑</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <aside class="right">
+          <div class="right-tabs">
+            <div class="right-tab on">◉<span>状态</span></div>
+            <div class="right-tab">◫<span>记忆</span></div>
+            <div class="right-tab">⚒<span>调试</span></div>
+            <div class="right-tab">☰<span>任务</span></div>
+            <div class="right-tab">⚙<span>通道</span></div>
+          </div>
+          <div class="right-body">
+            <div class="panel-title">运行状态</div>
+            <div class="panel-card">
+              <div class="kv"><span class="k">会话</span><span class="v">分层改造评审</span></div>
+              <div class="kv"><span class="k">模型</span><span class="v">claude-sonnet-4</span></div>
+              <div class="kv"><span class="k">本轮用时</span><span class="v">2.4 s</span></div>
+            </div>
+            <div class="panel-title" style="margin-top:14px">上下文</div>
+            <div class="panel-card">
+              <div class="kv"><span class="k">已用</span><span class="v">18.2k / 200k</span></div>
+              <div class="meter"><i style="width:9%"></i></div>
+              <div class="status-line" style="margin-top:8px"><span class="ok">✓</span> 检索工具已就绪</div>
+              <div class="status-line"><span class="ok">✓</span> 文档库已连接</div>
+              <div class="status-line">◌ 记忆写入排队中</div>
+            </div>
+            <div class="panel-title" style="margin-top:14px">最近动作</div>
+            <div class="panel-card">
+              <div class="status-line"><span class="ok">✓</span> read_file <span style="margin-left:auto;color:var(--d-fg-3)">10:26</span></div>
+              <div class="status-line"><span class="ok">✓</span> search <span style="margin-left:auto;color:var(--d-fg-3)">10:26</span></div>
+              <div class="status-line">◌ write_file <span style="margin-left:auto;color:var(--d-fg-3)">—</span></div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </figure>
+
+  <!-- 2. 项目看板 -->
+  <figure class="frame">
+    <figcaption>项目看板 <span class="n">Projects · PM</span></figcaption>
+    <div class="win">
+      <div class="titlebar">
+        <div class="tb-left"><span class="tb-glyph">⌕</span><span class="tb-glyph">＋</span></div>
+        <div class="tb-center"><span class="tb-capsule">项目 <b>/</b> 移动端改版</span></div>
+        <div class="tb-right"><span class="tb-glyph">◐</span><span class="tb-glyph">⚙</span><span class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></span></div>
+      </div>
+      <div class="shell" style="grid-template-columns: var(--d-nav-w) 1fr">
+        <aside class="tree">
+          <div class="tree-top"><div class="tree-search">⌕ 搜索项目</div><span class="tree-btn">＋</span></div>
+          <div class="tree-body">
+            <div class="tree-l1">项目</div>
+            <div class="tree-row sel"><span class="avatar purple">移</span><span class="grow">移动端改版</span><span class="meta">12</span></div>
+            <div class="tree-row"><span class="avatar blue">G</span><span class="grow">Gateway 灰度</span><span class="meta">4</span></div>
+            <div class="tree-row"><span class="avatar ink">D</span><span class="grow">桌面端 2.4</span><span class="meta">28</span></div>
+            <div class="tree-l1" style="margin-top:8px">工作流</div>
+            <div class="tree-group"><span class="caret">▸</span> 每日构建</div>
+          </div>
+        </aside>
+        <section style="display:flex;flex-direction:column;min-width:0;background:var(--d-page)">
+          <div class="chat-head">
+            <div><div class="name" style="font-size:14px">移动端改版</div><div class="sub">12 个任务 · 3 人协作</div></div>
+            <span class="spacer"></span>
+            <span class="pill blue">卡片 / 列表</span>
+            <button class="btn-sm">筛选</button>
+            <button class="btn-sm btn-solid">＋ 新建任务</button>
+          </div>
+          <div class="board">
+            <div class="board-col">
+              <div class="board-col-head"><span>待办</span><span class="board-count">4</span></div>
+              <div class="task-card"><div class="task-title">卡片化列表：设计 token</div><div class="task-foot"><span class="avatar sm purple">PM</span><span class="pill">视觉</span></div></div>
+              <div class="task-card"><div class="task-title">TabBar 浮动胶囊方案</div><div class="task-foot"><span class="avatar sm blue">大</span></div></div>
+              <div class="task-card"><div class="task-title">深色模式对比校验</div><div class="task-foot"><span class="avatar sm green">设</span></div></div>
+            </div>
+            <div class="board-col">
+              <div class="board-col-head"><span>进行中</span><span class="board-count">3</span></div>
+              <div class="task-card"><div class="task-title">Navbar 毛玻璃 + 圆形按钮</div><div class="task-foot"><span class="avatar sm amber">CI</span><span class="pill blue">前端</span></div></div>
+              <div class="task-card"><div class="task-title">强调数字排版层级</div><div class="task-foot"><span class="avatar sm purple">PM</span></div></div>
+            </div>
+            <div class="board-col">
+              <div class="board-col-head"><span>已完成</span><span class="board-count">5</span></div>
+              <div class="task-card"><div class="task-title">视觉语言拆解</div><div class="task-foot"><span class="avatar sm green">设</span><span class="pill green">已通过</span></div></div>
+              <div class="task-card"><div class="task-title">移动端信息架构</div><div class="task-foot"><span class="avatar sm ink">大</span></div></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </figure>
+
+  <!-- 3. 文档 -->
+  <figure class="frame">
+    <figcaption>文档视图 <span class="n">Docs · 库 + 阅读</span></figcaption>
+    <div class="win">
+      <div class="titlebar">
+        <div class="tb-left"><span class="tb-glyph">⌕</span><span class="tb-glyph">＋</span></div>
+        <div class="tb-center"><span class="tb-capsule">文档 <b>/</b> 研发</span></div>
+        <div class="tb-right"><span class="tb-glyph">◐</span><span class="tb-glyph">⚙</span><span class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></span></div>
+      </div>
+      <div class="shell" style="grid-template-columns: var(--d-nav-w) 1fr">
+        <aside class="tree">
+          <div class="tree-top"><div class="tree-search">⌕ 搜索文档</div><span class="tree-btn">＋</span></div>
+          <div class="tree-body">
+            <div class="tree-l1">目录</div>
+            <div class="tree-group"><span class="caret">▾</span> 研发</div>
+            <div class="tree-row" style="padding-left:34px"><span class="grow">移动端视觉规范 v2</span><span class="pill blue">待评审</span></div>
+            <div class="tree-row" style="padding-left:34px"><span class="grow">ADR-133 分层改造</span></div>
+            <div class="tree-group"><span class="caret">▸</span> 设计</div>
+            <div class="tree-group"><span class="caret">▸</span> 产品</div>
+          </div>
+        </aside>
+        <section class="doc">
+          <div class="doc-title">移动端视觉规范 v2</div>
+          <div class="doc-meta">设计 · 更新于 10:24 · 大鱼</div>
+          <h4>1. 表面与层级</h4>
+          <p>页面底与卡片的区分靠表面而非发丝线：卡片为纯白，页面底为浅灰，圆角 22px，投影使用「贴近一层 + 扩散一层」的双层阴影。</p>
+          <h4>2. 导航</h4>
+          <p>顶部导航为毛玻璃背景配圆形图标按钮；底部导航为离底悬浮的白色胶囊，激活项图标进入浅色胶囊底。</p>
+          <h4>3. 排版</h4>
+          <p>标题 15–17px/600，正文 14.5px/1.65，副标题 12–12.5px 且使用三级墨色；强调数字 28px/700。</p>
+        </section>
+      </div>
+    </div>
+  </figure>
+
+  <!-- 4. 设置对话框 -->
+  <figure class="frame">
+    <figcaption>设置对话框 <span class="n">Settings · 通用</span></figcaption>
+    <div class="win">
+      <div class="titlebar">
+        <div class="tb-left"><span class="tb-glyph">⌕</span></div>
+        <div class="tb-center"><span class="tb-capsule">设置</span></div>
+        <div class="tb-right"><span class="win-ctrls"><i>—</i><i>▢</i><i>✕</i></span></div>
+      </div>
+      <div class="shell" style="grid-template-columns: 200px 1fr">
+        <aside class="tree" style="padding-top:12px">
+          <div class="tree-body">
+            <div class="tree-l1">设置</div>
+            <div class="tree-row sel"><span class="grow">通用</span></div>
+            <div class="tree-row"><span class="grow">外观</span></div>
+            <div class="tree-row"><span class="grow">账户</span></div>
+            <div class="tree-row"><span class="grow">节点与网关</span></div>
+            <div class="tree-row"><span class="grow">模型与供应商</span></div>
+            <div class="tree-row"><span class="grow">快捷键</span></div>
+          </div>
+        </aside>
+        <section style="position:relative;background:var(--d-page)">
+          <div class="dialog-wrap">
+            <div class="dialog">
+              <div class="dialog-head"><h3>通用</h3><p>语言、启动行为与通知。</p></div>
+              <div class="dialog-body">
+                <div class="set-row"><span class="label">界面语言</span><span class="value">简体中文</span></div>
+                <div class="set-row"><span class="label">启动时打开上次会话</span><span class="switch on"></span></div>
+                <div class="set-row"><span class="label">关闭窗口时最小化到托盘</span><span class="switch on"></span></div>
+                <div class="set-row"><span class="label">有新消息时通知</span><span class="switch"></span></div>
+                <div class="set-row"><span class="label">全局字体大小</span><span class="value">默认</span></div>
+                <div class="set-row"><span class="label">控制圆角</span><span class="value">胶囊</span></div>
+              </div>
+              <div class="dialog-foot">
+                <button class="btn-sm btn-ghost">取消</button>
+                <button class="btn-sm btn-solid">保存</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </figure>
+
+</div>
+</body>
+</html>

@@ -4,7 +4,7 @@
 >
 > 关联提交（根因）：`75b411f7` fix(chat): dismiss exec card on chat answer, stop phantom wait line after completion
 > 其中 `feat(ui): unify chat interaction card visual language across surfaces` 一段把交互卡片的**边框线**与**标题文字**改成了品牌高亮色
-> 关联视觉原型：[`docs/prototypes/chat-card-styles.html`](../../prototypes/chat-card-styles.html)（`--accent-border` / `--accent-soft`，本次不改原型，仅记录其与全局语言冲突）
+> 关联视觉原型：`docs/prototypes/chat-card-styles.html`（已于 2026-12 清理，历史稿见 Git；当前原型为 [`docs/prototypes/mobile.html`](../../prototypes/mobile.html) / [`desktop.html`](../../prototypes/desktop.html)。`--accent-border` / `--accent-soft` 与全局语言冲突的结论保留在本计划中）
 >
 > **一句话**：全局设计语言只允许高亮色出现在**按钮背景**上，卡片边框必须用中性描边 token、标题必须用常规层级文字色；本计划把聊天界面里被改成「高亮边框 + 高亮标题」的弹出卡片与内联 chip 一次性归位，并用测试钉死，防止再次漂移。
 
@@ -192,7 +192,7 @@ B1/B2 是**单一改动点覆盖多视觉变体**：`cfg.borderCls` / `cfg.heade
 
 ## 7. 遗留（不在本次范围）
 
-1. `docs/prototypes/chat-card-styles.html` 的 `--accent-border` / `--accent-soft` 与本规则冲突，是这次漂移的视觉源头；原型是讨论稿，是否改写待产品决定。
+1. 历史原型 `docs/prototypes/chat-card-styles.html` 的 `--accent-border` / `--accent-soft` 与本规则冲突，是这次漂移的视觉源头；该稿已清理，结论保留在此，视觉语言以当前原型文件为准。
 2. 桌面端 11 处 `text-text-primary` 引用的 `--color-text-primary` **在 globals.css 里并不存在**（`@theme` 只定义了 `--color-text` / `-secondary` / `-tertiary` / `-disabled`，见 [globals.css:11-18](../../../apps/acowork-desktop/src/styles/globals.css#L11-L18)），这些类名当前不产生任何颜色。属独立的 token 缺失缺陷，与本次「高亮色越界」根因不同，建议单独立项。
 
 ---
