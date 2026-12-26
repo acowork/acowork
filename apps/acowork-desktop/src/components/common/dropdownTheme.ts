@@ -38,11 +38,26 @@ export const DROPDOWN_TRIGGER_CLASS = cn(
   "disabled:cursor-not-allowed disabled:opacity-50",
 );
 
-/** Compact variant — geometry (height / width / padding / font size) only.
+/**
+ * The capsule inset rule — one rule, every dropdown trigger, both sizes:
+ *
+ *   The label and the chevron must sit CLEAR of the corner arc.
+ *
+ * In capsule-corner mode (`radius-pill`, the default) the trigger's radius is
+ * half its height, so the arc reaches furthest in at mid-height — a small
+ * inset puts the first glyph and the chevron *inside* the curve. The inset is
+ * therefore never a per-size number: both variants inherit `px-3` from
+ * `FIELD_SURFACE_CLASS`, which is the same inset every text field's content
+ * gets, so a dropdown's text lines up with the field below it. A caller may
+ * narrow a trigger (`w-40`, `max-w-[190px]`) — never re-pad it.
+ */
+
+/** Compact variant — geometry (height / width / font size) only.
  *  NO colour tokens here: a small dropdown must not read dimmer than a
- *  standard one or than the text field beside it. */
+ *  standard one or than the text field beside it. NO horizontal padding
+ *  either: see the capsule inset rule above. */
 export const DROPDOWN_TRIGGER_SMALL_CLASS =
-  "control-surface h-7 w-auto rounded-md px-1.5 py-0 text-11";
+  "control-surface h-7 w-auto rounded-md py-0 text-11";
 
 /** Open state keeps the accent border even when the trigger loses focus. */
 export const DROPDOWN_TRIGGER_OPEN_CLASS = "border-[var(--color-accent)]";

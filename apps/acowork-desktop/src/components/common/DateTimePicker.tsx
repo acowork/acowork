@@ -460,7 +460,7 @@ export function DateTimePicker({
                 onChange={(h) => setClock(`${h}:${pendingTime.slice(3, 5)}`)}
                 options={HOUR_OPTIONS}
                 aria-label={t("datePicker.hour")}
-                className="w-14"
+                className="w-16"
               />
               <span aria-hidden className="text-10 text-text-tertiary">
                 :
@@ -471,7 +471,7 @@ export function DateTimePicker({
                 onChange={(m) => setClock(`${pendingTime.slice(0, 2)}:${m}`)}
                 options={MINUTE_OPTIONS}
                 aria-label={t("datePicker.minute")}
-                className="w-14"
+                className="w-16"
               />
             </div>
 

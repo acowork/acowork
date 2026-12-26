@@ -8,7 +8,7 @@
  *  - rendered-DOM assertions for the popup, keyboard and the hidden native
  *    carrier that keeps every existing form/event/a11y contract intact.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -76,6 +76,34 @@ describe("dropdown theme", () => {
     expect(src).toContain("OverlayScrollbar");
     expect(src).toContain('role="listbox"');
     expect(src).toContain('role="option"');
+  });
+
+  it("capsule inset rule: the label and the chevron clear the corner arc", () => {
+    // The rule, in one place: a trigger is a capsule (radius = half its
+    // height in `radius-pill`, the default), so the inset is never a
+    // per-size number — it is the same `px-3` every text field's content
+    // gets, inherited from FIELD_SURFACE_CLASS, and no call site may
+    // narrow it back down (the Owner dropdown used px-1.5 and the text
+    // sat inside the curve).
+    expect(FIELD_SURFACE_CLASS).toContain("px-3");
+    expect(DROPDOWN_TRIGGER_CLASS).toContain("px-3");
+    expect(DROPDOWN_TRIGGER_SMALL_CLASS).not.toMatch(/\b(px|p[lrse])-/);
+
+    // …and no call site re-pads a trigger with its own className.
+    const srcRoot = resolve(__dirname, "../..");
+    const offenders: string[] = [];
+    for (const rel of readdirSync(srcRoot, { recursive: true }) as string[]) {
+      const file = rel.replace(/\\/g, "/");
+      if (!file.endsWith(".tsx") || file.endsWith(".test.tsx")) continue;
+      const src = readFileSync(resolve(srcRoot, file), "utf8");
+      for (const chunk of src.split("<Dropdown").slice(1)) {
+        const end = chunk.indexOf("/>");
+        const props = chunk.slice(0, end < 0 ? 500 : end);
+        const cls = /className=([^\n]*)/.exec(props)?.[1] ?? "";
+        if (/\b(px|p[lrse])-/.test(cls)) offenders.push(`${file}: ${cls.trim()}`);
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 
   it("every dropdown-like surface consumes the shared theme", () => {
