@@ -704,7 +704,7 @@ export function WorkflowCanvas({ workflow }: { workflow: PmWorkflow }) {
                 // SAME plane (page-bg 96) — the rail is a pane of the editor,
                 // not a second copy of the app nav (92), which is why it must
                 // not use `right-panel`.
-                "group mb-1.5 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-[12px] bg-panel-inset dark:bg-panel-block card-lift px-2 py-1.5 transition-colors active:cursor-grabbing",
+                "group mb-1.5 flex cursor-grab items-start gap-1.5 overflow-hidden rounded-[14px] bg-panel-inset dark:bg-panel-block card-lift px-2 py-1.5 transition-colors active:cursor-grabbing",
                 interactiveHover,
               )}
               title="拖入画布或双击添加；用右侧图标编辑 / 删除模板"

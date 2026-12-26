@@ -128,6 +128,12 @@ describe('the card elevation step', () => {
     expect(canvas, 'palette rows float').toContain(
       'bg-panel-inset dark:bg-panel-block card-lift',
     )
+    // A palette row and a canvas node are the SAME object before and after the
+    // drop, so they must agree on face AND corner — the row used to be 12px
+    // while the node (and the drag ghost) were 14px, so the card visibly
+    // changed shape mid-drag.
+    const raised = canvas.match(/rounded-\[14px\] bg-panel-inset dark:bg-panel-block card-lift/g) ?? []
+    expect(raised.length, 'node face + corner shared by palette row and node').toBeGreaterThanOrEqual(2)
     expect(run, 'run plane is the page').toContain('inset-0 flex flex-col bg-page-bg')
     expect(run, 'run node floats').toContain('bg-panel-inset text-text dark:bg-panel-block card-lift')
   })
