@@ -365,6 +365,8 @@
   --color-muted-foreground: var(--color-muted-foreground);
   --shadow-menu: var(--shadow-menu);
   --shadow-menu-dark: var(--shadow-menu-dark);
+  --shadow-bubble: var(--shadow-bubble);
+  --shadow-bubble-dark: var(--shadow-bubble-dark);
 
 }
 
@@ -1194,6 +1196,22 @@ body {
     animation-duration: 0ms !important;
     transition-duration: 0ms !important;
   }
+}
+
+/* Chat bubbles are objects on the panel, not painted bands: the same two-layer
+   lift the mobile transcript carries (`--shadow-1` there), stated once as a
+   token pair so every theme pack can tint it. Applied from `bubbleShapeClass`,
+   which is the single home of the bubble grammar — see
+   `src/components/chat/bubbleShape.ts`. */
+.bubble-lift {
+  box-shadow: var(--shadow-bubble);
+}
+
+.dark .bubble-lift {
+  /* Dark needs the heavier drop and the light inset ring: on a near-black
+     panel a shadow alone separates nothing, and the ring is what draws the
+     bubble's edge. Same pair of layers the mobile dark theme uses. */
+  box-shadow: var(--shadow-bubble-dark);
 }
 
 /* Chat panel grid gradient background — crisp at top, fading toward bottom */

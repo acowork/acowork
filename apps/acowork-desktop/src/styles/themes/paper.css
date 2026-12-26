@@ -60,6 +60,8 @@
   --color-muted: hsl(37 12% 90%);
   --color-muted-foreground: hsl(28 12% 44%);
   --shadow-menu: 0 4px 6px -1px hsl(30 12% 30% / 0.12), 0 2px 4px -2px hsl(30 20% 30% / 0.12);
+  /* Chat bubble lift — see globals.css `.bubble-lift`. */
+  --shadow-bubble: 0 1px 2px hsl(30 12% 30% / 0.05), 0 2px 8px hsl(30 20% 30% / 0.07);
 }
 
 :root.theme-paper.dark {
@@ -111,4 +113,5 @@
   --color-muted: hsl(30 47.4% 15%);
   --color-muted-foreground: hsl(37 16.3% 65%);
   --shadow-menu-dark: 0 4px 6px -1px hsl(25 15% 2% / 0.55), 0 2px 4px -2px hsl(25 15% 2% / 0.55);
+  --shadow-bubble-dark: 0 1px 2px hsl(25 15% 2% / 0.55), inset 0 0 0 1px hsl(25 15% 92% / 0.06);
 }

@@ -77,6 +77,8 @@
   --color-muted: hsl(210 40% 96.1%);
   --color-muted-foreground: hsl(215.4 16.3% 46.9%);
   --shadow-menu: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  /* Chat bubble lift — see globals.css `.bubble-lift`. */
+  --shadow-bubble: 0 1px 2px rgb(16 24 40 / 0.04), 0 2px 8px rgb(16 24 40 / 0.05);
 }
 
 /* Dark scope. `:root.theme-default` also matches a dark root, so the dark
@@ -126,6 +128,7 @@
   --color-muted: hsl(222.2 47.4% 15%);
   --color-muted-foreground: hsl(215.4 16.3% 65%);
   --shadow-menu-dark: 0 4px 6px -1px rgb(0 0 0 / 0.5), 0 2px 4px -2px rgb(0 0 0 / 0.5);
+  --shadow-bubble-dark: 0 1px 2px rgb(0 0 0 / 0.5), inset 0 0 0 1px rgb(255 255 255 / 0.05);
 }
 
 /* The chat row's capsules wear the SAME `--color-border-outer` outline as
