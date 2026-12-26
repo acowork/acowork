@@ -24,7 +24,8 @@ const mockReviewTask =
 vi.mock("../../lib/pm-api", () => ({
   reviewTask: (tid: string, approved: boolean, comment?: string) =>
     mockReviewTask(tid, approved, comment),
-  listProjectTasks: () => Promise.resolve([]),
+  listProjectTaskColumn: () =>
+    Promise.resolve({ items: [], total: 0, offset: 0, limit: 20, returned: 0, has_more: false }),
 }));
 vi.mock("../../components/common/ToastProvider", () => ({ showToast: () => {} }));
 vi.mock("../../lib/logger", () => ({

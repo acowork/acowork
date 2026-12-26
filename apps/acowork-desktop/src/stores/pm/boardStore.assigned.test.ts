@@ -12,9 +12,27 @@ import type { PmTaskResponse } from "../../lib/pm-types";
 const mockListAssigned = vi.fn<(assignee: string) => Promise<PmTaskResponse[]>>();
 const mockListProject = vi.fn<(pid: string) => Promise<PmTaskResponse[]>>();
 
+/**
+ * 看板是服务端分页的：一列一页。测试里把「整份数组」按 status 切成四列，
+ * 返回它们各自的信封 —— mock 的门面仍然是那两条数组，用例不用改写。
+ */
+function columns(tasks: PmTaskResponse[] | undefined, status: string) {
+  // 一次 load 打四列（每列一次调用），而用例的 `mockResolvedValueOnce` 只备一份
+  // 数据 —— 没备到的列就是空页，不是崩溃。
+  const items = (tasks ?? []).filter((t) => t.status === status);
+  return { items, total: items.length, offset: 0, limit: 20, returned: items.length, has_more: false };
+}
+
+/** 四列各一次 + `pending` 的待审开工计数（只取信封 total）→ 一次 load 五次。 */
+const CALLS_PER_LOAD = 5;
+
 vi.mock("../../lib/pm-api", () => ({
-  listAssignedTasks: (assignee: string) => mockListAssigned(assignee),
-  listProjectTasks: (pid: string) => mockListProject(pid),
+  // Once 队列用完之后 `mockListAssigned()` 返回 undefined —— 那一列就是空页，
+  // 不是让整次 load 炸掉。
+  listAssignedTaskColumn: (assignee: string, q: { status: string }) =>
+    Promise.resolve(mockListAssigned(assignee)).then((t) => columns(t, q.status)),
+  listProjectTaskColumn: (pid: string, q: { status: string }) =>
+    Promise.resolve(mockListProject(pid)).then((t) => columns(t, q.status)),
   reviewTask: () => Promise.resolve({}),
   updateTask: () => Promise.resolve({}),
 }));
@@ -79,12 +97,13 @@ describe("loadAssigned", () => {
 
     const s = usePmBoardStore.getState();
     expect(mockListAssigned).toHaveBeenCalledWith("agent-1");
+    expect(mockListAssigned).toHaveBeenCalledTimes(CALLS_PER_LOAD);
     expect(s.scope).toEqual(assigneeScope("agent-1"));
     // 两个项目来的任务都在同一列根集合里 —— 卡片渲染 / 乐观更新共用这一份。
     expect(s.columnRoots("pending").map((t) => t.id)).toEqual(["t-1", "t-2"]);
     // 同一 assignee 的重复挂载走 10s 缓存，不重复请求。
     await usePmBoardStore.getState().loadAssigned("agent-1");
-    expect(mockListAssigned).toHaveBeenCalledTimes(1);
+    expect(mockListAssigned).toHaveBeenCalledTimes(CALLS_PER_LOAD);
   });
 
   it("换 agent 的那一帧先清空，不显示上一个 bot 的卡片", async () => {

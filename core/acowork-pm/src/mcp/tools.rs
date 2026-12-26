@@ -39,8 +39,8 @@ use crate::mcp::{AgentDirectory, AgentEntry, AgentInfo, McpState};
 use crate::store::contract::PmStore;
 use crate::types::{
     CreateProject, CreateTask, Dependency, MemberKind, Priority, ProjectId, ProjectStatus,
-    ReparentTask, ReviewStatus, Task, TaskFilter, TaskId, TaskResponse, TaskSort, TaskStatus,
-    TaskType, UpdateProject, UpdateTask, WorkflowId, deserialize_clearable,
+    ReparentTask, ReviewStatus, SortOrder, Task, TaskFilter, TaskId, TaskResponse, TaskSort,
+    TaskStatus, TaskType, UpdateProject, UpdateTask, WorkflowId, deserialize_clearable,
 };
 
 /// 工具分发入口（由 `POST /mcp` 的 `tools/call` 调用）。
@@ -407,6 +407,29 @@ struct ListTasksArgs {
     only_roots: bool,
     #[serde(default)]
     order_by: Option<String>,
+    /// Free-text substring over title / id / description / assignee — the same
+    /// `q` REST advertises. `query` stays title-only and index-narrowed; `q`
+    /// covers the description, so it has to read the full rows.
+    #[serde(default)]
+    q: Option<String>,
+    /// Comma-separated multi-selects: `statuses=pending,in_progress`,
+    /// `priorities=high,urgent`, `task_types=task,bug`,
+    /// `assignees=<instance_id>,unassigned`. Supersets of the single-value
+    /// fields above, which stay index-narrowed.
+    #[serde(default)]
+    statuses: Option<String>,
+    #[serde(default)]
+    priorities: Option<String>,
+    #[serde(default)]
+    task_types: Option<String>,
+    #[serde(default)]
+    assignees: Option<String>,
+    /// Sort direction; omit to keep each key's default (newest / queue-first).
+    #[serde(default)]
+    order: Option<SortOrder>,
+    /// Group key: rows of one group stay contiguous, so a page never splits one.
+    #[serde(default)]
+    group_by: Option<TaskSort>,
     /// Delta query (plan §7 G6): RFC3339 instant; return only tasks whose
     /// `updated_at` is at or after it. Composes with every other filter.
     /// Covers task-record rewrites only — reparent moves and activity
@@ -434,6 +457,13 @@ impl ListTasksArgs {
         "parent_task_id",
         "only_roots",
         "order_by",
+        "q",
+        "statuses",
+        "priorities",
+        "task_types",
+        "assignees",
+        "order",
+        "group_by",
         "updated_since",
         "limit",
         "offset",
@@ -1184,6 +1214,17 @@ async fn pm_get_workflow(state: &McpState, args: Value) -> Result<Value> {
     Ok(v)
 }
 
+/// `order_by` 的线上拼写 → `TaskSort`。与 REST 的 `sort=` 同一个枚举、同一套
+/// snake_case 拼写（`store::task_query` 按它排序）；解析失败就把全集列出来 ——
+/// LLM 调用方看不到源码，错误信息是它唯一的字典。
+fn parse_sort(name: &str) -> Result<TaskSort> {
+    serde_json::from_value::<TaskSort>(Value::String(name.to_string())).map_err(|_| {
+        PmError::BadRequest(format!(
+            "unknown order_by `{name}`; valid: created_at | updated_at | due_at | priority |              title | description | id | status | assignee | task_type | origin | review_status |              start_at | created_by | submitted_at | dispatch | depends | attachments | blocked |              parent | children"
+        ))
+    })
+}
+
 /// `pm_list_tasks` — 项目内任务列表（支持过滤 + limit）。
 async fn pm_list_tasks(state: &McpState, actor: Option<&str>, args: Value) -> Result<Value> {
     let a: ListTasksArgs = parse_args("pm_list_tasks", args)?;
@@ -1205,9 +1246,18 @@ async fn pm_list_tasks(state: &McpState, actor: Option<&str>, args: Value) -> Re
         parent_task_id: a.parent_task_id,
         only_roots: a.only_roots,
         updated_since: a.updated_since,
-        // MCP 自己按信封切片（`paginate` 需要 `total`，所以 store 查询保持全量）。
+        // MCP 的分页信封自己算（`paginate` 需要 `total`），所以 store 查询保持
+        // 全量，切片由 `store::task_query::page` 做（与 REST 同一份语义）。
         limit: None,
         offset: 0,
+        with_subtasks: false,
+        q: a.q,
+        statuses: a.statuses,
+        priorities: a.priorities,
+        task_types: a.task_types,
+        assignees: a.assignees,
+        order: a.order,
+        group_by: a.group_by,
     };
     // Without a container scope this walks the whole index; the filter is what
     // keeps it from becoming a disk sweep of every task on the machine. The
@@ -1230,21 +1280,17 @@ async fn pm_list_tasks(state: &McpState, actor: Option<&str>, args: Value) -> Re
     let offset = a.offset.unwrap_or(0);
 
     let sort = match a.order_by.as_deref() {
-        None | Some("created_at") => Some(TaskSort::CreatedAt),
-        Some("updated_at") => Some(TaskSort::UpdatedAt),
-        Some("due_at") => Some(TaskSort::DueAt),
-        Some("priority") => Some(TaskSort::Priority),
-        Some(other) => {
-            return Err(PmError::BadRequest(format!(
-                "unknown order_by `{other}`; valid: created_at | updated_at | due_at | priority"
-            )));
-        }
+        None => Some(TaskSort::CreatedAt),
+        Some(name) => Some(parse_sort(name)?),
     };
 
     filter.sort = sort;
+    filter.limit = Some(limit);
+    filter.offset = offset;
+    let store = state.store.as_ref();
     let tasks = state.store.find_tasks(&filter).await?;
-    let total = tasks.len();
-    let page: Vec<_> = tasks.into_iter().skip(offset).take(limit).collect();
+    let tasks = crate::store::task_query::refine(store, &filter, tasks).await?;
+    let (page, total, _) = crate::store::task_query::page(store, &filter, tasks);
     let agent_dir: &dyn AgentDirectory = state.agent_dir.as_ref();
     let out = tasks_to_values(&state.store, agent_dir, page, limit).await?;
     // An object envelope, not a bare array: `offset` is only usable if the

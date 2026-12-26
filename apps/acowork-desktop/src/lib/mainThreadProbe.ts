@@ -90,3 +90,38 @@ export function installLongTaskObserver(): void {
     // PerformanceObserver unsupported — probe is best-effort.
   }
 }
+
+/** Slow-request floor in ms. A healthy Gateway call is ~130ms even through the
+ *  relay (measured 2026-12-26), so 800ms is real trouble worth a log line. */
+const SLOW_REQUEST_THRESHOLD_MS = 800;
+
+/**
+ * Report resource loads that took longer than {@link SLOW_REQUEST_THRESHOLD_MS}
+ * — the "opening a project took 5s+" hunt.
+ *
+ * The Gateway answers on another origin (relay / LAN IP), and without a
+ * `Timing-Allow-Origin` response header the browser hides every phase
+ * timestamp on a cross-origin entry: only `duration` survives. So this line
+ * carries the total and nothing else; `authFetch` logs the TTFB half, and
+ * absence of that half is the answer (the time went into the body transfer).
+ *
+ * ponytail: total-only because the Gateway sends no Timing-Allow-Origin.
+ * Upgrade path: add that header (one line in the CORS layer) and this line
+ * gains the full DNS/connect/TTFB/transfer split.
+ */
+export function installSlowRequestObserver(): void {
+  if (typeof PerformanceObserver === "undefined") return;
+  try {
+    const po = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (entry.duration < SLOW_REQUEST_THRESHOLD_MS) continue;
+        log.warn(
+          `[slow-request] total=${Math.round(entry.duration)}ms ${entry.name}`,
+        );
+      }
+    });
+    po.observe({ type: "resource", buffered: false });
+  } catch {
+    // PerformanceObserver unsupported — probe is best-effort.
+  }
+}

@@ -125,7 +125,22 @@ export function installAuthFetchInterceptor(): () => void {
     const token = await acquire();
     if (!token) return original(input, init);
 
+    // Time to first byte (headers). Paired with the `[slow-request] total=`
+    // line from `installSlowRequestObserver`: a slow request named only by the
+    // total spent its time in the body transfer, one named here did not.
+    // `len` is the response's Content-Length (CORS-safelisted, so readable
+    // across origins where the timing entry's `transferSize` is not) — it is
+    // what turns "7.8s total" into bytes/s.
+    const startedAt = performance.now();
     let response = await original(...withToken(input, init, token));
+    const ttfb = performance.now() - startedAt;
+    // `?.` because a test double may resolve a bare `{ status }`; the probe
+    // must never be the reason a request throws.
+    const len = Number(response.headers?.get("content-length") ?? 0);
+    if (ttfb >= 800 || len >= 100_000) {
+      const path = url.slice(getGatewayUrl().replace(/\/+$/, "").length);
+      log.warn(`[slow-request] ttfb=${Math.round(ttfb)}ms len=${len} ${path}`);
+    }
 
     if (response.status === 401) {
       // Report the fact and replay with whatever comes back. Concurrent 401s

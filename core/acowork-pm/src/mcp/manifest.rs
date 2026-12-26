@@ -107,7 +107,7 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
     },
     {
       "name": "pm_list_tasks",
-      "description": "Task query, summaries only (full body: pm_get_task). Scope by project_id or workflow_id; with neither, at least one narrowing filter is required. `assignee` accepts \"me\". `review_status=pending` means approval-to-start backlog on a `pending` card, review backlog on a `submitted` one — combine with `status`. Paged ≤ 20; `notice` gives the resume offset.",
+      "description": "Task query, summaries only (full body: pm_get_task). Scope by project_id or workflow_id; with neither, at least one narrowing filter is required. `assignee` accepts \"me\". `review_status=pending` means approval-to-start backlog on a `pending` card, review backlog on a `submitted` one — combine with `status`. Filtering, sorting and grouping happen server-side: `q` is free text over title/id/description/assignee, the `statuses`/`priorities`/`task_types`/`assignees` lists are comma-separated multi-selects, `order_by`+`order` sort, `group_by` keeps a group's rows contiguous. Paged ≤ 20; `notice` gives the resume offset.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -141,6 +141,19 @@ pub const PM_TOOL_MANIFEST: &str = r#"{
           },
           "only_roots": { "type": "boolean", "default": false },
           "order_by": { "type": "string", "enum": ["created_at", "updated_at", "due_at", "priority"] },
+          "q": {
+            "type": "string",
+            "description": "Free-text substring over title, id, description and assignee."
+          },
+          "statuses": { "type": "string", "description": "Comma-separated multi-select, e.g. \"pending,in_progress\"." },
+          "priorities": { "type": "string", "description": "Comma-separated: low, normal, high, urgent." },
+          "task_types": { "type": "string", "description": "Comma-separated: task, bug, feature, chore, checkpoint, milestone." },
+          "assignees": { "type": "string", "description": "Comma-separated assignee ids; \"unassigned\" matches tasks with none." },
+          "order": { "type": "string", "enum": ["asc", "desc"], "description": "Sort direction; omit to keep the key’s default." },
+          "group_by": {
+            "type": "string",
+            "description": "Group key (same names as order_by); rows of one group stay contiguous, so a page never splits one."
+          },
           "updated_since": {
             "type": "string",
             "format": "date-time",

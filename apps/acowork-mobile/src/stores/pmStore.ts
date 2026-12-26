@@ -22,7 +22,6 @@
 import { t as tr } from '../i18n'
 import { create } from 'zustand'
 import {
-  TASK_PAGE_SIZE,
   fetchProjectCounts,
   fetchTaskPage,
   fetchProjects,
@@ -156,10 +155,11 @@ export const usePmStore = create<PmStore>((set, get) => ({
       })
       .catch(() => {})
     try {
-      const items = await fetchTaskPage(projectId, {
+      const page = await fetchTaskPage(projectId, {
         status: chip === 'all' ? undefined : chip,
         offset: 0,
       })
+      const items = page.items
       // Guard the switch race: a slow response for project A must not paint
       // over project B if the user moved on. The key carries the chip, so a
       // slow response for a tab the user already left only fills that tab.
@@ -167,7 +167,7 @@ export const usePmStore = create<PmStore>((set, get) => ({
         set((s) => ({
           tasksByProject: {
             ...s.tasksByProject,
-            [key]: { items, hasMore: items.length === TASK_PAGE_SIZE },
+            [key]: { items, hasMore: page.has_more },
           },
         }))
       }
@@ -189,6 +189,7 @@ export const usePmStore = create<PmStore>((set, get) => ({
         status: chip === 'all' ? undefined : chip,
         offset: before.length,
       })
+      const rows = page.items
       // The identity check is the stale guard: if the feed was replaced while
       // this page was in flight (a tab switch, a reload), the rows belong to
       // a list nobody is looking at any more.
@@ -198,8 +199,8 @@ export const usePmStore = create<PmStore>((set, get) => ({
           tasksByProject: {
             ...s.tasksByProject,
             [key]: {
-              items: [...before, ...page.filter((t) => !seen.has(t.id))],
-              hasMore: page.length === TASK_PAGE_SIZE,
+              items: [...before, ...rows.filter((t) => !seen.has(t.id))],
+              hasMore: page.has_more,
             },
           },
         }))

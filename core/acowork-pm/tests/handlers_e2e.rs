@@ -142,8 +142,8 @@ async fn post_projects_then_list_returns_it() {
     let list = TestApp::request_no_body(Method::GET, "/projects");
     let (status, body) = body_json(router.oneshot(list).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.as_array().unwrap().len(), 1);
-    assert_eq!(body[0]["title"], "Demo");
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(body["items"][0]["title"], "Demo");
 }
 
 #[tokio::test]
@@ -256,7 +256,7 @@ async fn post_then_list_tasks_in_project() {
     let list = TestApp::request_no_body(Method::GET, &format!("/projects/{pid}/tasks"));
     let (status, body) = body_json(router.oneshot(list).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.as_array().unwrap().len(), 1);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -286,7 +286,7 @@ async fn a_non_member_cannot_create_a_task() {
     let by_owner = TestApp::request_no_body(Method::GET, &format!("/projects/{pid}/tasks"));
     let (_, body) = body_json(router.oneshot(by_owner).await.unwrap()).await;
     assert_eq!(
-        body.as_array().unwrap().len(),
+        body["items"].as_array().unwrap().len(),
         0,
         "refused task must not be stored"
     );
@@ -519,7 +519,7 @@ async fn dispatch_retry_rearms_a_pending_task_and_refuses_others() {
     );
     let (status, body) = body_json(router.clone().oneshot(activity).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    let trail = body
+    let trail = body["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -605,17 +605,17 @@ async fn activity_endpoints_record_submits_and_replies() {
     let (status, body) = body_json(router.clone().oneshot(get_activity).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        body.as_array()
+        body["items"].as_array()
             .unwrap()
             .iter()
             .map(|e| e["kind"].as_str().unwrap())
             .collect::<Vec<_>>(),
         vec!["submitted", "rejected"],
     );
-    assert_eq!(body[0]["text"], "实现完成，测试全绿");
-    assert_eq!(body[0]["actor"], agent);
-    assert_eq!(body[0]["actor_kind"], "agent");
-    assert_eq!(body[1]["text"], "缺一张截图", "review comment must persist");
+    assert_eq!(body["items"][0]["text"], "实现完成，测试全绿");
+    assert_eq!(body["items"][0]["actor"], agent);
+    assert_eq!(body["items"][0]["actor_kind"], "agent");
+    assert_eq!(body["items"][1]["text"], "缺一张截图", "review comment must persist");
 
     // 人类回复（不动状态）。
     let reply = Request::builder()
@@ -632,8 +632,8 @@ async fn activity_endpoints_record_submits_and_replies() {
 
     let get_activity = TestApp::request_no_body(Method::GET, &format!("/tasks/{tid}/activity"));
     let (_, body) = body_json(router.clone().oneshot(get_activity).await.unwrap()).await;
-    assert_eq!(body.as_array().unwrap().len(), 3);
-    assert_eq!(body[2]["text"], "重新提交一次看看");
+    assert_eq!(body["items"].as_array().unwrap().len(), 3);
+    assert_eq!(body["items"][2]["text"], "重新提交一次看看");
 
     // 回复不是状态变更：任务仍停在 rejected。
     let get = TestApp::request_no_body(Method::GET, &format!("/tasks/{tid}"));
@@ -816,7 +816,7 @@ async fn list_children_returns_direct_children_only() {
     let list = TestApp::request_no_body(Method::GET, &format!("/tasks/{root_id}/children"));
     let (status, body) = body_json(router.oneshot(list).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.as_array().unwrap().len(), 2);
+    assert_eq!(body["items"].as_array().unwrap().len(), 2);
 }
 
 // ── attachments ───────────────────────────────────────────────────────
@@ -837,7 +837,7 @@ async fn list_attachments_empty_returns_200() {
     let list = TestApp::request_no_body(Method::GET, &format!("/tasks/{tid}/attachments"));
     let (status, body) = body_json(router.oneshot(list).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.as_array().unwrap().len(), 0);
+    assert_eq!(body["items"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]
@@ -901,7 +901,7 @@ async fn upload_download_delete_attachment_roundtrip() {
     let list = TestApp::request_no_body(Method::GET, &format!("/tasks/{tid}/attachments"));
     let (status, arr) = body_json(router.clone().oneshot(list).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(arr.as_array().unwrap().len(), 1);
+    assert_eq!(arr["items"].as_array().unwrap().len(), 1);
 
     // 删除 → 204，再下载 → 404
     let del = TestApp::request_no_body(Method::DELETE, &format!("/attachments/{aid}"));

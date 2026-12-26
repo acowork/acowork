@@ -447,7 +447,7 @@ async fn trash_gates_access_and_preserves_acl_on_restore() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        body.as_array().map(|a| a.len()).unwrap_or(usize::MAX),
+        body["items"].as_array().map(|a| a.len()).unwrap_or(usize::MAX),
         0,
         "private trashed slot must be hidden from non-owners: {body}"
     );
@@ -457,7 +457,7 @@ async fn trash_gates_access_and_preserves_acl_on_restore() {
         .as_user(Method::GET, "/trash", None, "u-alice")
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let trash_id = body[0]["trash_id"].as_str().unwrap().to_string();
+    let trash_id = body["items"][0]["trash_id"].as_str().unwrap().to_string();
 
     // A stranger cannot restore or purge someone else's private slot.
     let (status, body) = srv
@@ -548,7 +548,7 @@ async fn request_queue_gates_read_and_review_on_doc_acl() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        body.as_array().map(|a| a.len()).unwrap_or(usize::MAX),
+        body["items"].as_array().map(|a| a.len()).unwrap_or(usize::MAX),
         0,
         "proposals for invisible docs must be filtered: {body}"
     );

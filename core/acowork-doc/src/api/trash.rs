@@ -7,7 +7,7 @@
 //! and the local `human` actor bypass (the whole account system is off in
 //! local mode).
 
-use axum::extract::Path;
+use axum::extract::{Path, Query};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 
@@ -37,7 +37,8 @@ async fn find_slot(
 pub async fn list_trash(
     state: ApiState,
     headers: HeaderMap,
-) -> ApiResult<Json<Vec<TrashEntry>>> {
+    Query(page): Query<acowork_core::list_page::PageQuery>,
+) -> ApiResult<Json<acowork_core::list_page::ListPage<TrashEntry>>> {
     let actor = actor_from(&headers);
     let entries = state.trash.list().await.map_err(ApiError::from)?;
     let mut visible = Vec::with_capacity(entries.len());
@@ -48,7 +49,9 @@ pub async fn list_trash(
             visible.push(e);
         }
     }
-    Ok(Json(visible))
+    Ok(Json(acowork_core::list_page::ListPage::of(
+        visible, page.offset, page.limit,
+    )))
 }
 
 /// `POST /trash/{trash_id}/restore` — restore into its original directory.

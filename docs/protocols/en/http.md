@@ -57,6 +57,16 @@
 - **Content-Type**: `application/json; charset=utf-8`
 - **Authentication**: when `[http].auth_enabled = true`, all `/api/*` requests must carry `Authorization: Bearer <token>`, token file located at `<data_dir>/http_token`.
 - **Error format**: `{ "error": "..." }` + corresponding HTTP status code
+- **List envelope (every list endpoint of `/api/pm` and `/api/doc`)**: returns
+  `acowork_core::list_page::ListPage<T>`:
+  `{ "items": [...], "total": N, "offset": 0, "limit": 50, "returned": 50, "has_more": true }`.
+  Request side carries `limit` (default 50, capped at 200 — **there is no "omit it and get everything"**)
+  + `offset` (default 0), and the filter / sort / group parameters: the task list takes `q`,
+  `statuses` / `priorities` / `task_types` / `assignees` (comma-separated multi-select),
+  `sort` + `order` (`asc|desc`), `group_by`; with `with_subtasks=true`, `limit`/`offset` count
+  **column roots** and each root brings its whole subtree. The frontend renders, it does not filter.
+  Full PM field set: [design 21 §5](../../design/zh/21-pm-project-management.md) (zh).
+  (Old endpoints returned a bare array; they now return the envelope — a breaking change: read `items`.)
 - **Streaming event channel (MQTT)**: chat event streaming no longer uses WebSocket; clients subscribe to MQTT topic `chat/stream/{session_id}` (Desktop App subscribes via its Tauri backend MQTT client).
 - **Command / write channel (HTTP)**: user-initiated session control (create, open, close, delete, visibility, workspace, config, send message, stop, continue, approvals, Q&A, tool narrowing) goes over the authenticated HTTP API — Gateway token auth plus the reverse proxy's injected `x-user-id`, verified against session ownership by the Runtime. See [§5.6](#56-session-control-plane-adr-076-decision-4). (ADR-033/034 had moved these to MQTT; ADR-076 §Decision 4 moved them back, because an MQTT control message carries no identity.)
 - **Global resource active pull (HTTP)**: Runtime, after mqtt client + available_cache are ready (phase_a), actively `GET /api/global-resources` and performs a **503 retry loop** (30s total budget) as a **fallback to avoid retained-delivery race** alongside MQTT retained push. Shares the same `AvailableResourceCache::update_from_mqtt` processing path; 503 semantics detailed in [§4.13](#413-global-resource-snapshot-runtime-active-pull-entry).

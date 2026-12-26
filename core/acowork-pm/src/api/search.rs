@@ -20,6 +20,8 @@ pub struct SearchParams {
     pub q: String,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: usize,
 }
 
 /// ADR-081 D4 SearchHit（pm 类型专用 wire 形状）。
@@ -75,11 +77,16 @@ fn snippet(body: &str, needle: &str, radius: usize) -> String {
 pub async fn search(
     State(state): State<ApiState>,
     Query(params): Query<SearchParams>,
-) -> Result<Json<Vec<PmSearchHit>>, crate::error::PmError> {
+) -> Result<Json<crate::api::page::ListPage<PmSearchHit>>, crate::error::PmError> {
     let q = params.q.trim();
-    let limit = params.limit.unwrap_or(20).min(50);
+    let limit = crate::api::page::resolve_limit(params.limit);
+    let offset = params.offset;
     if q.is_empty() {
-        return Ok(Json(Vec::new()));
+        return Ok(Json(crate::api::page::ListPage::of(
+            Vec::new(),
+            offset,
+            Some(limit),
+        )));
     }
 
     let mut hits: Vec<PmSearchHit> = Vec::new();
@@ -153,8 +160,8 @@ pub async fn search(
     }
 
     hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
-    hits.truncate(limit);
-    Ok(Json(hits))
+    // 命中全集才是 `total`：搜索是按相关度排的，翻页只是截取，不重新排序。
+    Ok(Json(crate::api::page::ListPage::of(hits, offset, Some(limit))))
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -233,6 +240,7 @@ mod tests {
             Query(SearchParams {
                 q: "".into(),
                 limit: None,
+                offset: 0,
             }),
         )
         .await
@@ -278,6 +286,7 @@ mod tests {
             Query(SearchParams {
                 q: "搜索".into(),
                 limit: None,
+                offset: 0,
             }),
         )
         .await
@@ -303,6 +312,7 @@ mod tests {
             Query(SearchParams {
                 q: "加权".into(),
                 limit: None,
+                offset: 0,
             }),
         )
         .await
@@ -315,6 +325,7 @@ mod tests {
             Query(SearchParams {
                 q: "agent-1".into(),
                 limit: None,
+                offset: 0,
             }),
         )
         .await
@@ -339,6 +350,7 @@ mod tests {
             Query(SearchParams {
                 q: "搜索".into(),
                 limit: Some(1),
+                offset: 0,
             }),
         )
         .await

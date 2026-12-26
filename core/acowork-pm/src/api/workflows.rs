@@ -2,7 +2,7 @@
 //! Internal paths omit the `/api` prefix; public URLs are `/api/pm/workflows/*`.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 
 use crate::types::{
     AddWorkflowMember, CreateWorkflow, MemberKind, UpdateWorkflow, Workflow, WorkflowDefinition,
@@ -15,15 +15,20 @@ use super::ApiState;
 pub async fn list(
     State(state): State<ApiState>,
     headers: axum::http::HeaderMap,
-) -> Result<Json<Vec<Workflow>>, crate::error::PmError> {
+    Query(page): Query<super::page::PageQuery>,
+) -> Result<Json<super::page::ListPage<Workflow>>, crate::error::PmError> {
     let workflows = state.store.list_workflows().await?;
     let (actor, is_admin) = super::caller(&headers);
-    Ok(Json(
-        workflows
-            .into_iter()
-            .filter(|w| w.is_visible_to(actor, is_admin))
-            .collect(),
-    ))
+    // 过滤先于分页，与 `/projects` 同一条规则。
+    let visible = workflows
+        .into_iter()
+        .filter(|w| w.is_visible_to(actor, is_admin))
+        .collect();
+    Ok(Json(super::page::ListPage::of(
+        visible,
+        page.offset,
+        page.limit,
+    )))
 }
 
 #[tracing::instrument(skip(state))]
@@ -322,9 +327,11 @@ pub async fn run_now(
 pub async fn list_runs(
     State(state): State<ApiState>,
     Path(wid): Path<String>,
-) -> Result<Json<Vec<WorkflowRun>>, crate::error::PmError> {
+    Query(page): Query<super::page::PageQuery>,
+) -> Result<Json<super::page::ListPage<WorkflowRun>>, crate::error::PmError> {
     let wid = wid.parse::<WorkflowId>()?;
-    Ok(Json(state.store.list_workflow_runs(&wid).await?))
+    let runs = state.store.list_workflow_runs(&wid).await?;
+    Ok(Json(super::page::ListPage::of(runs, page.offset, page.limit)))
 }
 
 #[tracing::instrument(skip(state))]

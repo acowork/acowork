@@ -33,7 +33,6 @@
 
 import { useEffect, useMemo } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { needsHumanReview } from "../../lib/pm-types";
 import { log } from "../../lib/logger";
 import {
   assigneeScope,
@@ -68,10 +67,15 @@ export function useTaskReviewBadge(chat: ChatTaskOwner): number {
   );
 
   // 计数是原始值不是新引用：满足 store 的 selector 契约，而且只有数量真的变了
-  // 才会把宿主重渲染一次（30s 的 tasks 新数组不会）。
+  // 才会把宿主重渲染一次。
+  //
+  // 数的是**服务端计数**而不是 `s.tasks`：服务端分页之后 `tasks` 只有每列一页，
+  // 数出来的会是"本页有几张待裁决"，不是"一共有几张"。
+  // `needsHumanReview` 覆盖的两批各有出处：`submitted` 整列读列总数，
+  // 待批准开工（`pending` + `review_status=pending`）读单独数回来的那份。
   const count = usePmBoardStore((s) =>
     scope && sameScope(s.scope, scope)
-      ? s.tasks.reduce((n, t) => n + (needsHumanReview(t) ? 1 : 0), 0)
+      ? (s.columnTotals.submitted ?? 0) + s.reviewAwaitingStart
       : 0,
   );
 

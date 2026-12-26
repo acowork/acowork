@@ -3676,6 +3676,104 @@ mod tests {
         assert_eq!(tool_text(&v)["tasks"].as_array().unwrap().len(), 1);
     }
 
+    /// 过滤 / 排序 / 分组必须在**服务端**做完（与 REST `sort=`/`statuses=` 同一
+    /// 份 `store::task_query` 语义）：MCP 自己再切一遍页就等于把规则复制到第二处。
+    #[tokio::test]
+    async fn list_tasks_filter_sort_group_are_server_side() {
+        let router = test_router().await;
+        let agent = "agent-q";
+        let v = call_tool(
+            &router,
+            Some(agent),
+            201,
+            "pm_create_project",
+            json!({ "title": "Q" }),
+        )
+        .await;
+        let pid = tool_text(&v)["id"].as_str().unwrap().to_string();
+        for (i, (title, prio)) in [("alpha", "low"), ("beta", "urgent"), ("gamma", "high")]
+            .into_iter()
+            .enumerate()
+        {
+            let v = call_tool(
+                &router,
+                Some(agent),
+                202 + i as u64,
+                "pm_create_task",
+                json!({ "project_id": pid, "title": title, "priority": prio }),
+            )
+            .await;
+            assert!(v["error"].is_null(), "create task {i}: {v}");
+        }
+
+        let titles = |v: &Value| -> Vec<String> {
+            tool_text(v)["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["title"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        // 任意列排序（REST 的 `sort` 键在 MCP 里同样可用），显式方向生效
+        let v = call_tool(
+            &router,
+            None,
+            210,
+            "pm_list_tasks",
+            json!({ "project_id": pid, "order_by": "title", "order": "asc" }),
+        )
+        .await;
+        assert_eq!(titles(&v), ["alpha", "beta", "gamma"], "{v}");
+
+        // 缺省方向是「队列优先」（priority 降序）：urgent → high → low
+        let v = call_tool(
+            &router,
+            None,
+            211,
+            "pm_list_tasks",
+            json!({ "project_id": pid, "order_by": "priority" }),
+        )
+        .await;
+        assert_eq!(titles(&v), ["beta", "gamma", "alpha"], "{v}");
+
+        // 多选过滤（没传 order_by 时按缺省键 created_at 倒序 —— 新建的 gamma 在前）
+        let v = call_tool(
+            &router,
+            None,
+            212,
+            "pm_list_tasks",
+            json!({ "project_id": pid, "priorities": "high,urgent" }),
+        )
+        .await;
+        assert_eq!(titles(&v), ["gamma", "beta"], "{v}");
+
+        // 自由文本
+
+        let v = call_tool(
+            &router,
+            None,
+            213,
+            "pm_list_tasks",
+            json!({ "project_id": pid, "q": "ET" }),
+        )
+        .await;
+        assert_eq!(titles(&v), ["beta"], "q is case-insensitive: {v}");
+
+        // 拼错排序键是显式错误，不是静默按 created_at 排
+        let v = call_tool(
+            &router,
+            None,
+            214,
+            "pm_list_tasks",
+            json!({ "project_id": pid, "order_by": "bogus" }),
+        )
+        .await;
+        let msg = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("unknown order_by"), "{v}");
+        assert!(msg.contains("created_at"), "the error must list the valid keys: {v}");
+    }
+
     /// e2e：`pm_update_task(parent_task_id=null)` 匿名拒绝（§9.3 匿名仅只读）。
     #[tokio::test]
     async fn e2e_update_task_parent_move_anonymous_rejected() {

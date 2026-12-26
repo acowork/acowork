@@ -1,10 +1,11 @@
 /**
  * TaskListView — PM 列表视图（一行一个任务的传统 PM 表格）。
  *
- * 与看板视图同源：任务数据只有 `usePmBoardStore.tasks` 一份（全量加载），
- * 本视图不新增 store、不发新请求、不加网络层。它只做「筛选 → 排序 →
- * 树扁平化 → 分组」这条派生链（纯函数在 `lib/pm-list-columns`，可脱离
- * React 单测），单元格复用 `PriorityBadge` / `TaskTypeIcon` / `MemberAvatar`。
+ * 数据来自**服务端一页**（`listProjectTaskPage`）：过滤 / 排序 / 分组 / 分页
+ * 全在接口上（`GET /projects/{pid}/tasks?q=&statuses=&sort=&order=&group_by=&
+ * limit=&offset=&with_subtasks=true`），前端只把拿到的那一页铺成树表 —— 不再
+ * 「先取全量、前端自己筛/排/切」。单元格复用 `PriorityBadge` / `TaskTypeIcon`
+ * / `MemberAvatar`；行序即服务端序（`flattenPmListRows` 只补深度与折叠）。
  *
  * 视图状态归属（决策 2 / 4）：
  *   - 进项目 metadata：当前视图（`pmView`）、显示列（`pmListColumns`）、
@@ -22,9 +23,10 @@
  * 行内新建，与看板的只读语义一致。
  *
  * 分页（`metadata.pmListPageSize`，默认 50 行/页，页脚可改 20/50/100/200）：
- * 装箱单元是**根任务子树**而不是单行 —— 按行硬切会把父任务留在上一页、子任务
- * 跑到下一页，缩进结构当场失真。代价是一页的实际行数可能少于预算（最后一棵
- * 子树放不下就整棵挪到下一页），页脚因此报累计行号而不是"每页 N 条"。
+ * 分页单元是**根任务子树**而不是单行 —— 服务端 `with_subtasks` 数根任务、每个
+ * 根连带整棵子树回来（按行硬切会把父任务留在上一页、子任务跑到下一页，缩进
+ * 结构当场失真）。代价是一页的实际行数可能多于预算（子树随行），所以页脚报的是
+ * 服务端给的 `total` 与行号区间，而不是"每页 N 条"。
  * 筛选 / 排序 / 分组一变就回第一页（行序已经重排，停在第 3 页看到的是不相干
  * 的一批）。
  *
@@ -78,27 +80,30 @@ import {
   estimateTableWidth,
 } from "./taskListLabels";
 import { cn } from "../../lib/utils";
-import { createTask, deleteTask, updateTask } from "../../lib/pm-api";
+import {
+  createTask,
+  deleteTask,
+  listProjectTaskPage,
+  updateTask,
+} from "../../lib/pm-api";
 import { ConfirmDialog } from "../../components/common/ConfirmDialog";
 import {
   DEFAULT_PM_LIST_COLUMNS,
   EMPTY_PM_LIST_FILTERS,
-  NO_PM_LIST_SORT,
   UNASSIGNED,
-  filterPmListTasks,
   flattenPmListRows,
   groupPmListRows,
   hasActivePmListFilters,
   nextPmListSort,
-  paginatePmListGroups,
+  NO_PM_LIST_SORT,
   pmListColumn,
   TYPE_ORDER,
   type PmColumnWidths,
+  type PmListPage,
   type PmListGroupBy,
   type PmListColumnKey,
   type PmListFilters,
   type PmListSort,
-  type PmListValueCtx,
 } from "../../lib/pm-list-columns";
 import type { TaskOrigin } from "../../lib/pm-my-todo";
 import { isAwaitingApprovalToStart } from "../../lib/pm-types";
@@ -158,6 +163,12 @@ type OpenPopoverSpec =
 
 type OpenPopover = OpenPopoverSpec & { anchor: HTMLElement };
 
+/**
+ * 列表列键 → 服务端 `TaskSort` 键（`sort=` / `group_by=` 用的是后者）。
+ * 只有 `type` 拼写不同 —— 服务端叫 `task_type` —— 所以映射表只记这一个例外。
+ */
+const SERVER_SORT_KEY: Partial<Record<PmListColumnKey, string>> = { type: "task_type" };
+
 export function TaskListView({
   projectId,
   roster,
@@ -170,8 +181,6 @@ export function TaskListView({
   onOpenTask,
 }: TaskListViewProps) {
   const { t } = useTranslation();
-  const tasks = usePmBoardStore((s) => s.tasks);
-  const loading = usePmBoardStore((s) => s.loading);
   const moveTask = usePmBoardStore((s) => s.moveTask);
   const reviewTask = usePmBoardStore((s) => s.reviewTask);
   const upsertTask = usePmBoardStore((s) => s.upsertTask);
@@ -187,6 +196,12 @@ export function TaskListView({
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [widths, setWidths] = useState<PmColumnWidths>({});
   const [pageIndex, setPageIndex] = useState(0);
+  /** 本页的行（服务端过滤 / 排序 / 分组之后）与本页根任务总数。 */
+  const [pageRows, setPageRows] = useState<PmTaskResponse[]>([]);
+  const [total, setTotal] = useState(0);
+  const [pageLoading, setPageLoading] = useState(true);
+  /** 写操作（新建 / 改字段 / 批量）之后 +1，触发重取本页。 */
+  const [reloadToken, setReloadToken] = useState(0);
   const [open, setOpen] = useState<OpenPopover | null>(null);
   const [creating, setCreating] = useState(false);
   const [createTitle, setCreateTitle] = useState("");
@@ -196,10 +211,12 @@ export function TaskListView({
   const [deletingRows, setDeletingRows] = useState(false);
 
   // 切项目：视图状态归零。显示列跟着项目走（metadata），不在这里重置。
+  // 页码也要归零 —— 否则换项目后的第一次请求带的是上一个项目的 `offset`。
   useEffect(() => {
     setFilters(EMPTY_PM_LIST_FILTERS);
     setSort(NO_PM_LIST_SORT);
     setGroupBy("none");
+    setPageIndex(0);
     setCollapsed(new Set());
     setSelected(new Set());
     setWidths({});
@@ -210,12 +227,59 @@ export function TaskListView({
 
   /**
    * 结果集变了就回到第一页：筛选、排序、分组都会重排行，停在第 3 页的用户
-   * 看到的会是一批不相干的任务。（页码越界本身由 `paginatePmListGroups`
-   * clamp 住，这里管的是"语义上该回第一页"。）
+   * 看到的会是一批不相干的任务。页码越界由取回那一页的 `total` clamp 住
+   * （见下面的 fetch effect），这里管的是"语义上该回第一页"。
    */
   useEffect(() => {
     setPageIndex(0);
   }, [filters, sort, groupBy]);
+
+  /**
+   * 取本页。过滤 / 排序 / 分组 / 分页全部交给服务端（`api::tasks::refine`
+   * + `paginate`），前端只渲染返回的行。
+   *
+   * 顺序也由服务端定：`group_by` 让同组的行连续（切页不会把一组劈成两半），
+   * `with_subtasks` 让根任务连带整棵子树（列表是树表，缩进不能断）。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    setPageLoading(true);
+    listProjectTaskPage(projectId, {
+      limit: pageSize,
+      offset: pageIndex * pageSize,
+      q: filters.query,
+      statuses: filters.status,
+      priorities: filters.priority,
+      taskTypes: filters.type,
+      assignees: filters.assignee.map((a) => (a === UNASSIGNED ? "unassigned" : a)),
+      sort: sort.key ? (SERVER_SORT_KEY[sort.key] ?? sort.key) : undefined,
+      order: sort.dir === 0 ? undefined : sort.dir === 1 ? "asc" : "desc",
+      groupBy: groupBy === "none" ? undefined : (SERVER_SORT_KEY[groupBy] ?? groupBy),
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setPageRows(res.items);
+        setTotal(res.total);
+        // 删到空页 / 每页行数调大：页码越界就退回最后一页，不是白屏。
+        const last = Math.max(0, Math.ceil(res.total / Math.max(1, pageSize)) - 1);
+        if (pageIndex > last) setPageIndex(last);
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setPageRows([]);
+        setTotal(0);
+        showToast({
+          type: "error",
+          message: `加载任务列表失败: ${e instanceof Error ? e.message : String(e)}`,
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setPageLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, pageSize, pageIndex, filters, sort, groupBy, reloadToken]);
 
   // ── 身份解析（负责人 / 创建人 / 筛选选项） ──────────────────────
   const agents = useAgentStore((s) => s.agents);
@@ -257,7 +321,10 @@ export function TaskListView({
     [roster, memberById],
   );
 
-  // ── 派生链：索引 → 筛选 → 排序 → 树 → 分组 ──────────────────────
+  // ── 派生链：索引 → 树 → 分组（筛选 / 排序 / 切页都在服务端） ──────
+  // 本视图的行源 = 服务端这一页（`byId` / `childStats` / 批量删除的子树判断
+  // 全都只看本页 —— 那才是用户看得见、点得到的那些行）。
+  const tasks = pageRows;
   const { byId, childStats } = useMemo(() => {
     const byId = new Map<string, PmTaskResponse>();
     for (const task of tasks) byId.set(task.id, task);
@@ -272,36 +339,31 @@ export function TaskListView({
     return { byId, childStats };
   }, [tasks]);
 
-  const valueCtx = useMemo<PmListValueCtx>(
-    () => ({
-      parentTitle: (task) =>
-        task.parent_id ? (byId.get(task.parent_id)?.title ?? "") : "",
-      childCount: (task) => childStats.get(task.id)?.total ?? 0,
-      childDone: (task) => childStats.get(task.id)?.done ?? 0,
-    }),
-    [byId, childStats],
-  );
-
-  const filtered = useMemo(
-    () => filterPmListTasks(tasks, filters, labelOf),
-    [tasks, filters, labelOf],
-  );
-  const rows = useMemo(
-    () => flattenPmListRows(filtered, sort, valueCtx, collapsed),
-    [filtered, sort, valueCtx, collapsed],
-  );
+  /**
+   * 服务端已经排好序、也把子树按先序摆了回来，这里只补深度、折叠与环保护。
+   */
+  const rows = useMemo(() => flattenPmListRows(tasks, collapsed), [tasks, collapsed]);
   const groups = useMemo(() => groupPmListRows(rows, groupBy), [rows, groupBy]);
   /**
-   * 分页装箱（每页行数预算 `pageSize`，单元是根任务子树）。
+   * 服务端分页 —— 页数由响应的 `total` 算，本页行数就是服务端给的行。
    *
-   * 分组标题行的计数刻意用**全量**（`groupTotals`）而不是本页行数：一个 37 条
-   * 的组被切成两页时，第二页的标题写 12 会让人以为数据少了，写 37 才是"这个组
-   * 一共这么多"。
+   * 分组标题行的计数只能报**本页**该组的行数：服务端只回一页，全量分组计数
+   * 不在这一页里（跨页的组会在下一页重新出标题行）。
    */
-  const page = useMemo(
-    () => paginatePmListGroups(groups, pageSize, pageIndex),
-    [groups, pageSize, pageIndex],
-  );
+  const page = useMemo<PmListPage>(() => {
+    const size = Math.max(1, pageSize);
+    const start = pageIndex * size;
+    return {
+      groups,
+      pageIndex,
+      pageCount: Math.max(1, Math.ceil(total / size)),
+      rowCount: rows.length,
+      startRow: total ? start + 1 : 0,
+      endRow: total ? Math.min(start + size, total) : 0,
+      totalRows: total,
+      unitCount: total,
+    };
+  }, [groups, pageIndex, pageSize, rows.length, total]);
   const groupTotals = useMemo(
     () => new Map(groups.map((g) => [g.id, g.rows.length] as const)),
     [groups],
@@ -381,9 +443,11 @@ export function TaskListView({
       close();
       if (to === "__approve__") {
         await reviewTask(task.id, true);
-        return;
+      } else {
+        await moveTask(task.id, to);
       }
-      await moveTask(task.id, to);
+      // 状态变了就可能换列 / 换组 / 不再命中筛选：重取本页（服务端说了算）。
+      setReloadToken((n) => n + 1);
     },
     [close, moveTask, reviewTask],
   );
@@ -403,6 +467,7 @@ export function TaskListView({
       try {
         const updated = await updateTask(task.id, patch);
         upsertTask({ ...task, ...updated });
+        setReloadToken((n) => n + 1);
       } catch (e) {
         showToast({
           type: "error",
@@ -447,6 +512,7 @@ export function TaskListView({
       }
     }
     setDeletingRows(false);
+    setReloadToken((n) => n + 1);
     if (!failed.length) {
       setSelected(new Set());
       showToast({ type: "success", message: t("pm.list.bulkDeleted", { count: deleted }) });
@@ -475,6 +541,7 @@ export function TaskListView({
       if (await reviewTask(id, true)) applied += 1;
       else failed.push(id);
     }
+    setReloadToken((n) => n + 1);
     if (!failed.length) {
       setSelected(new Set());
       showToast({ type: "success", message: t("pm.list.bulkApproved", { count: applied }) });
@@ -535,6 +602,7 @@ export function TaskListView({
           failed.push(id);
         }
       }
+      setReloadToken((n) => n + 1);
       if (!failed.length) {
         setSelected(new Set());
         showToast({ type: "success", message: t("pm.list.bulkDone", { count: applied }) });
@@ -579,10 +647,11 @@ export function TaskListView({
       setCreateTitle("");
       // 默认序（服务端返回序）下新任务排在最后 → 翻到最后一页，否则用户建完
       // 看不见自己刚建的东西。有排序或筛选时不猜位置（它可能根本不在结果集里），
-      // 保持当前页。页码越界由 `paginatePmListGroups` clamp，所以给个大数即可。
+      // 保持当前页。页数由 `total`（已有的根任务数）算，新任务 +1。
       if (!hasActivePmListFilters(filters) && sort.key === null) {
-        setPageIndex(Number.MAX_SAFE_INTEGER);
+        setPageIndex(Math.max(0, Math.ceil((total + 1) / Math.max(1, pageSize)) - 1));
       }
+      setReloadToken((n) => n + 1);
       showToast({ type: "success", message: t("pm.taskCreated") });
     } catch (e) {
       showToast({
@@ -594,7 +663,7 @@ export function TaskListView({
     } finally {
       setSavingRow(false);
     }
-  }, [createTitle, filters, projectId, savingRow, sort.key, t, upsertTask]);
+  }, [createTitle, filters, pageSize, projectId, savingRow, sort.key, t, total, upsertTask]);
 
   const filtersActive = hasActivePmListFilters(filters);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.task.id));
@@ -759,14 +828,17 @@ export function TaskListView({
           </thead>
 
           <tbody>
-            {loading && tasks.length === 0 ? (
+            {pageLoading && tasks.length === 0 ? (
               <TaskListSkeletonRows colCount={colCount} />
             ) : rows.length === 0 ? (
               <TaskListEmptyRow
                 colCount={colCount}
                 // 项目本来就没有任务，和「筛选后没有命中」是两件事：后者必须
                 // 给出清除筛选的出口，否则用户会以为数据丢了。
-                isEmptyProject={tasks.length === 0}
+                // "项目本来就没任务" 与 "筛选没命中" 是两件事：有筛选时
+                // 永远算后者（服务端一个都没回 = 筛没了），否则会给出
+                // "这个项目还没有任务"的假结论。
+                isEmptyProject={!filtersActive && total === 0}
                 emptyProjectLabel={t("pm.list.empty")}
                 noMatchLabel={t("pm.list.noMatch")}
                 clearFiltersLabel={t("pm.list.clearFilters")}
@@ -858,7 +930,7 @@ export function TaskListView({
       {/* 页脚文字用 `text-xs`（12px）：与工具栏、表格同一档。
           `px-3` 的 12px 边距也就是列表左右两侧的留白基准。 */}
       <footer className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-border-divider px-3 py-1 text-xs text-text-tertiary">
-        <span>{t("pm.list.shownCount", { shown: rows.length, total: tasks.length })}</span>
+        <span>{t("pm.list.shownCount", { shown: rows.length, total })}</span>
         {/* 分页：装箱按子树来，所以页脚报的是累计行号 + 页码，不是"每页 N 条"。 */}
         {rows.length > 0 && (
           <TaskListPager

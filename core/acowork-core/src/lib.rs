@@ -75,6 +75,7 @@ pub mod install;
 pub mod intent;
 pub mod logging;
 pub mod local_plane;
+pub mod list_page;
 pub mod lsp;
 pub mod manifest;
 pub mod mcp_page;

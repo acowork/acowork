@@ -7,3 +7,4 @@
 pub mod contract;
 pub mod rules;
 pub mod sqlite;
+pub mod task_query;

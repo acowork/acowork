@@ -29,6 +29,7 @@
 pub mod attachments;
 pub mod icon;
 pub mod node_templates;
+pub mod page;
 pub mod projects;
 pub mod routes;
 pub mod search;

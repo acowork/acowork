@@ -197,7 +197,7 @@ impl TaskStatus {
 /// - `chore`：杂项
 /// - `checkpoint`：人类检查点（完成时强制 review）
 /// - `milestone`：里程碑标记
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskType {
     #[default]
@@ -1027,7 +1027,7 @@ fn default_priority() -> Priority {
 }
 
 /// 任务优先级。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Priority {
     Low,
@@ -1427,19 +1427,63 @@ pub struct TaskFilter {
     /// read the tree, not this window.
     #[serde(default)]
     pub updated_since: Option<DateTime<Utc>>,
-    /// 只要前 `limit` 条（从 `offset` 起）。**不传 = 全量**，与分页前完全一致 ——
-    /// 看板 / 群聊分组这些还在按全量数组推导的调用方一行不用改。
+    /// 一页多少条（不传 = `api::page::DEFAULT_LIST_PAGE`，封顶
+    /// `api::page::MAX_LIST_PAGE`）。**没有"不传就是全量"这回事**：那正是
+    /// 一次请求把 161 个任务 958 KB 整个拖过 relay 的入口。
     ///
-    /// 收窄发生在派生字段**之前**（见 `api::tasks::page`）：`respond()` 每条任务
-    /// 都要 `compute_blocked_by` + 生效审批人，那才是整份列表最贵的一段。
+    /// 收窄发生在派生字段**之前**（见 `store::task_query::refine`）：`respond()` 每条
+    /// 任务都要 `compute_blocked_by` + 生效审批人，那才是整份列表最贵的一段。
     #[serde(default)]
     pub limit: Option<usize>,
-    /// 跳过的条数（默认 0）。只有带 `limit` 才有意义。
+    /// 跳过的条数（默认 0）。
     #[serde(default)]
     pub offset: usize,
+    /// 列根分页（看板语义）：`limit`/`offset` 数的是**列根** —— 父任务不在本次
+    /// 结果集里、或与本任务不同列的任务 —— 每个列根连带它在本结果集里的整棵
+    /// 子树一起返回。子树不计入分页计数，也不会在别的页里再出现一次。
+    ///
+    /// 这是桌面看板 `boardStore.columnRoots` + `childrenOf` 那条派生规则的服务端
+    /// 版本：切页以后子任务仍然跟着父卡（否则卡片上的子任务计数和展开都会变成 0）。
+    #[serde(default)]
+    pub with_subtasks: bool,
+    /// 自由文本过滤（大小写不敏感的子串）：标题 / id / 描述 / 责任人。
+    ///
+    /// 与 `query` 的分工：`query` 是索引字段（只打标题，能先收窄再读盘），
+    /// `q` 是桌面列表视图那个"搜什么都能命中的搜索框"的服务端形态 —— 它要
+    /// 覆盖描述，就只能读完整行。前端不再自己 filter，这是它唯一的去处。
+    #[serde(default)]
+    pub q: Option<String>,
+    /// 多选过滤（逗号分隔）。单个值仍走 `status` / `task_type` 等字段 ——
+    /// 那几条是索引字段，先收窄再读盘，多选是它们的超集。
+    #[serde(default)]
+    pub statuses: Option<String>,
+    #[serde(default)]
+    pub priorities: Option<String>,
+    #[serde(default)]
+    pub task_types: Option<String>,
+    /// 责任人白名单（逗号分隔）。字面量 `unassigned` = 认领人为空的任务。
+    #[serde(default)]
+    pub assignees: Option<String>,
+    /// 排序方向。`None` 保留各排序键原本的方向（时间降序 / 队列升序）。
+    #[serde(default)]
+    pub order: Option<SortOrder>,
+    /// 分组键：先按它排，再按 `sort` 排 —— 同一组因此连续，分页不会把一组
+    /// 切到两页上。分组本身（画组头）仍是展示层的事。
+    #[serde(default)]
+    pub group_by: Option<TaskSort>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortOrder {
+    Asc,
+    Desc,
+}
+
+/// 排序键。前半是 store 侧（`find_tasks` 直接实现），后半是桌面列表视图的
+/// 任意列排序 —— 它们在 `store::task_query::refine` 里对结果集统一排序，REST 与
+/// MCP 共用同一份语义。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskSort {
     #[default]
@@ -1447,6 +1491,23 @@ pub enum TaskSort {
     UpdatedAt,
     DueAt,
     Priority,
+    Title,
+    Description,
+    Id,
+    Status,
+    Assignee,
+    TaskType,
+    Origin,
+    ReviewStatus,
+    StartAt,
+    CreatedBy,
+    SubmittedAt,
+    Dispatch,
+    Depends,
+    Attachments,
+    Blocked,
+    Parent,
+    Children,
 }
 
 impl TaskFilter {

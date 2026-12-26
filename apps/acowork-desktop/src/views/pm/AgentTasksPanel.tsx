@@ -32,7 +32,7 @@ export function AgentTasksPanel({ agentId }: { agentId: string }) {
   const setTreePalette = useLayoutStore((s) => s.setTreePalette);
 
   useEffect(() => {
-    void loadAssigned(agentId);
+    void loadAssigned(agentId, { pageSize: DEFAULT_BOARD_PAGE_SIZE });
   }, [agentId, loadAssigned]);
 
   // 外壳（pane 头 / 宽度 / 表面）由 `RightPanel` 提供，这里只占满它给出的

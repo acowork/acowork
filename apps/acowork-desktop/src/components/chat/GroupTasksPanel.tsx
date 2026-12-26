@@ -45,8 +45,8 @@ export function GroupTasksPanel({ width, onResizeStart, overlay = false }: Group
   }, [projectId, loadProjects]);
 
   useEffect(() => {
-    if (projectId) void loadTasks(projectId);
-  }, [projectId, loadTasks]);
+    if (projectId) void loadTasks(projectId, { pageSize });
+  }, [projectId, loadTasks, pageSize]);
 
   // 只看本项目的数据：store 里同一时刻的那份 `tasks` 可能属于别的项目或某个
   // agent。换作用域时 store 会先把列表清空，所以「作用域相同」就足以保证

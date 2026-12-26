@@ -10,6 +10,11 @@
  *
  * 本仓库不引 `@testing-library/jest-dom`，所以断言写成 DOM 事实：
  * `el.disabled`、`queryByText(...) === null`。
+ *
+ * 过滤 / 排序 / 分组 / 切页都在服务端（`listProjectTaskPage`），所以这里用一
+ * 个**服务端替身**：按 `q`/`statuses`/`taskTypes` 收窄、按 `with_subtasks` 的
+ * 根任务语义切页，组件返回什么就渲染什么。过滤与排序的算术由 Rust 侧单测
+ * （`api::tasks::tests::refine_filters_and_sorts_before_slicing`）钉住。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
@@ -26,12 +31,15 @@ import type { PmProject, PmTaskResponse, TaskStatus } from "../../lib/pm-types";
 /** Mutable fixtures the store mocks read at render time (mocks are hoisted). */
 const state = vi.hoisted(() => ({
   tasks: [] as unknown[],
-  loading: false,
   healthy: true as boolean | null,
   moveTask: vi.fn(),
   reviewTask: vi.fn(),
   upsertTask: vi.fn(),
   removeTask: vi.fn(),
+  /** 最近几次 `listProjectTaskPage` 的 query（断言真的带了过滤/排序/页码）。 */
+  calls: [] as Array<Record<string, unknown>>,
+  /** 挂钩：让请求永不落地（加载中的画面）。 */
+  pending: false,
 }));
 
 vi.mock("../../i18n/useTranslation", () => ({
@@ -75,7 +83,59 @@ vi.mock("../../lib/pm-api", () => ({
   createTask: vi.fn(),
   updateTask: vi.fn(),
   deleteTask: vi.fn(),
+  listProjectTaskPage: (pid: string, q: Record<string, unknown>) => serverPage(pid, q),
 }));
+
+/**
+ * `GET /projects/{pid}/tasks` 的替身。
+ *
+ * 只替服务端做两件事：按筛选条件收窄、按 `with_subtasks` 的**根任务**语义切
+ * 页（`limit`/`offset` 数根任务，每个根连带整棵子树）。排序 / 分组的顺序由
+ * 服务端负责，替身保持传入顺序。
+ */
+async function serverPage(_pid: string, q: Record<string, unknown>) {
+  state.calls.push(q);
+  if (state.pending) return new Promise(() => {});
+  let rows = state.tasks as PmTaskResponse[];
+  const needle = String(q.q ?? "").trim().toLowerCase();
+  if (needle) {
+    rows = rows.filter((t) => `${t.title} ${t.id}`.toLowerCase().includes(needle));
+  }
+  const pick = (key: string, of: (t: PmTaskResponse) => string) => {
+    const wanted = q[key] as string[] | undefined;
+    if (wanted?.length) rows = rows.filter((t) => wanted.includes(of(t)));
+  };
+  pick("statuses", (t) => t.status);
+  pick("priorities", (t) => t.priority);
+  pick("taskTypes", (t) => t.type);
+
+  const present = new Set(rows.map((t) => t.id));
+  const roots = rows.filter((t) => !t.parent_id || !present.has(t.parent_id));
+  const limit = Number(q.limit);
+  const offset = Number(q.offset);
+  const pageRoots = roots.slice(offset, offset + limit);
+  const wanted = new Set(pageRoots.map((t) => t.id));
+  // 整棵子树随行 —— 服务端 `roots_page` 的同一件事。
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const t of rows) {
+      if (t.parent_id && wanted.has(t.parent_id) && !wanted.has(t.id)) {
+        wanted.add(t.id);
+        grew = true;
+      }
+    }
+  }
+  const items = rows.filter((t) => wanted.has(t.id));
+  return {
+    items,
+    total: roots.length,
+    offset,
+    limit,
+    returned: items.length,
+    has_more: offset + pageRoots.length < roots.length,
+  };
+}
 
 const PROJECT: PmProject = {
   id: "p-1",
@@ -118,7 +178,7 @@ function task(id: string, overrides: Partial<PmTaskResponse> = {}): PmTaskRespon
   };
 }
 
-function view(
+async function view(
   props: {
     pageSize?: number;
     onPageSizeChange?: (n: number) => void;
@@ -140,8 +200,21 @@ function view(
       onOpenTask={onOpenTask}
     />,
   );
+  // 本页是异步取的（`listProjectTaskPage`）：渲染完再冲一次微任务队列，
+  // 断言才对得上"服务端已经回了一页"的画面。
+  await act(async () => {});
   return { ...utils, onOpenTask, onPageSizeChange };
 }
+
+/**
+ * 点一下 / 改一格的包装：任何改动筛选、排序、分组、页码或写数据的动作都会
+ * 触发一次重新取页，所以事件之后要冲一次微任务队列再断言。
+ */
+const click = async (run: () => void) => {
+  await act(async () => {
+    run();
+  });
+};
 
 /** Rendered task ids, in DOM order. */
 const renderedIds = (container: HTMLElement) =>
@@ -166,7 +239,8 @@ const input = (container: HTMLElement, ariaLabel: string) =>
 
 beforeEach(() => {
   state.tasks = [];
-  state.loading = false;
+  state.calls = [];
+  state.pending = false;
   state.healthy = true;
   // 批量用例会把 moveTask 换成带成败编排的实现；每个用例都从默认桩重新开始，
   // 否则实现会漏给后面的用例（`clearAllMocks` 只清调用记录，不清实现）。
@@ -177,9 +251,9 @@ beforeEach(() => {
 describe("container column — 归属 in a cross-container list", () => {
   // 「我的待办」的列表跨容器：一张卡不说明属于哪个项目 / 哪条工作流就没法干活。
   // `origin` 不在默认列里（项目自己的列表不需要），由调用方加进列数组。
-  it("prints the container name when the caller can resolve it", () => {
+  it("prints the container name when the caller can resolve it", async () => {
     state.tasks = [task("t-1", { workflow_id: "w-1", project_id: null })];
-    const { container } = view({
+    const { container } = await view({
       columns: [...DEFAULT_PM_LIST_COLUMNS, "origin"],
       originOf: () => ({ kind: "workflow", label: "发布流水线" }),
     });
@@ -187,9 +261,9 @@ describe("container column — 归属 in a cross-container list", () => {
     expect(container.textContent).toContain("发布流水线");
   });
 
-  it("falls back to a dash instead of a uuid", () => {
+  it("falls back to a dash instead of a uuid", async () => {
     state.tasks = [task("t-1")];
-    const { container } = view({ columns: [...DEFAULT_PM_LIST_COLUMNS, "origin"] });
+    const { container } = await view({ columns: [...DEFAULT_PM_LIST_COLUMNS, "origin"] });
     const rowEl = container.querySelector("[data-task-id]") as HTMLElement;
     expect(rowEl.textContent).not.toContain("p-1");
   });
@@ -200,9 +274,9 @@ describe("capsule shell", () => {
   // + bg-right-panel），列表整块也必须是 —— 头部工具栏、尾部页码、中间行。
   // 它不能穿 `CAPSULE_PANE_CN`：那是窗体外壳，pill 模式会把它的圆角归零，
   // 列表胶囊就会退化成贴边的方块，和旁边的看板列对不上。
-  it("wraps toolbar + rows + pager in the shared nested-panel shell", () => {
+  it("wraps toolbar + rows + pager in the shared nested-panel shell", async () => {
     state.tasks = [task("t-1")];
-    const { container } = view();
+    const { container } = await view();
     const shell = container.firstElementChild as HTMLElement;
     for (const cn of NESTED_PANEL_CN.split(" ")) {
       expect(shell.className, `shell missing "${cn}"`).toContain(cn);
@@ -220,9 +294,9 @@ describe("collapse control", () => {
   // 折叠开关是 + / −，不是 10px 的 ▾：小字号三角在 34px 行里只剩一个小点，
   // 看不出「能不能点」。父行是可点按钮（− 展开 / + 收起），叶子行是淡化的
   // − 占位（装饰，不进 Tab 序），缩进列宽因此恒定。
-  it("gives a parent row a clickable +/− toggle and a leaf row a muted −", () => {
+  it("gives a parent row a clickable +/− toggle and a leaf row a muted −", async () => {
     state.tasks = [task("t-1"), task("t-2", { parent_id: "t-1", depth: 1 })];
-    const { container } = view();
+    const { container } = await view();
     expect(renderedIds(container)).toEqual(["t-1", "t-2"]);
 
     const collapse = container.querySelector(
@@ -241,7 +315,7 @@ describe("collapse control", () => {
 
     // 叶子行（t-2 收起后不在 DOM 里了，用 t-3 验）没有可点的折叠按钮
     state.tasks = [task("t-3")];
-    const leafOnly = view();
+    const leafOnly = await view();
     expect(leafOnly.container.querySelector('button[aria-label^="pm.task."]')).toBeNull();
   });
 });
@@ -250,9 +324,9 @@ describe("table shape", () => {
   // 表头少一列、数据行里却还留着一个占位 <td>（或反过来），`table-layout: fixed`
   // 就塌了：浏览器给多出的单元格造匿名列，剩余宽度不再分给 `title` 列，标题被压成
   // 内容宽、右侧空一大片。所以钉住"每行格子数 = 表头格子数"。
-  it("keeps every data row's cell count equal to the header's", () => {
+  it("keeps every data row's cell count equal to the header's", async () => {
     state.tasks = [task("t-1"), task("t-2", { parent_id: "t-1", depth: 1 })];
-    const { container } = view();
+    const { container } = await view();
     const headCells = container.querySelectorAll("thead tr:first-child > *").length;
     const rows = [...container.querySelectorAll("tbody tr[data-task-id]")];
     expect(rows.length).toBe(2);
@@ -263,21 +337,22 @@ describe("table shape", () => {
 });
 
 describe("row rendering", () => {
-  it("renders one row per task", () => {
+  it("renders one row per task", async () => {
     state.tasks = [task("t-1"), task("t-2"), task("t-3")];
-    const { container } = view();
+    const { container } = await view();
     expect(renderedIds(container)).toEqual(["t-1", "t-2", "t-3"]);
   });
 
-  it("opens the task when a row is clicked", () => {
+  it("opens the task when a row is clicked", async () => {
     state.tasks = [task("t-1")];
-    const { container, onOpenTask } = view();
+    const { container, onOpenTask } = await view();
     fireEvent.click(container.querySelector('[data-task-id="t-1"]')!);
     expect(onOpenTask).toHaveBeenCalledWith("t-1");
   });
 
-  it("keeps a parent and its children on the same page", () => {
-    // 3 棵子树 × 3 行；预算 5 行 → 第一页只装得下第一棵（第二棵要 6 行会劈开）。
+  it("keeps a parent and its children on the same page", async () => {
+    // 服务端按**根任务**切页（`with_subtasks`）：`limit=1` 就是一棵子树一页，
+    // 父任务与它的子任务永远落在同一页 —— 按行硬切会把缩进结构劈断。
     state.tasks = [
       task("r1"),
       task("r1c1", { parent_id: "r1", depth: 1 }),
@@ -289,39 +364,41 @@ describe("row rendering", () => {
       task("r3c1", { parent_id: "r3", depth: 1 }),
       task("r3c2", { parent_id: "r3", depth: 1 }),
     ];
-    const { container } = view({ pageSize: 5 });
+    const { container } = await view({ pageSize: 1 });
     expect(renderedIds(container)).toEqual(["r1", "r1c1", "r1c2"]);
-    fireEvent.click(button(container, "pm.board.pageNext")!);
+    await click(() => fireEvent.click(button(container, "pm.board.pageNext")!));
     expect(renderedIds(container)).toEqual(["r2", "r2c1", "r2c2"]);
   });
 });
 
 describe("pagination", () => {
-  it("shows only the current page and walks it with prev / next", () => {
+  it("shows only the current page and walks it with prev / next", async () => {
     state.tasks = ["t-1", "t-2", "t-3", "t-4", "t-5"].map((id) => task(id));
-    const { container } = view({ pageSize: 2 });
+    const { container } = await view({ pageSize: 2 });
     expect(renderedIds(container)).toEqual(["t-1", "t-2"]);
     // 首页的"上一页"禁用，末页的"下一页"禁用。
     expect(button(container, "pm.board.pagePrev")!.disabled).toBe(true);
-    fireEvent.click(button(container, "pm.board.pageNext")!);
+    await click(() => fireEvent.click(button(container, "pm.board.pageNext")!));
     expect(renderedIds(container)).toEqual(["t-3", "t-4"]);
-    fireEvent.click(button(container, "pm.board.pageNext")!);
+    await click(() => fireEvent.click(button(container, "pm.board.pageNext")!));
     expect(renderedIds(container)).toEqual(["t-5"]);
     expect(button(container, "pm.board.pageNext")!.disabled).toBe(true);
-    fireEvent.click(button(container, "pm.board.pagePrev")!);
+    await click(() => fireEvent.click(button(container, "pm.board.pagePrev")!));
     expect(renderedIds(container)).toEqual(["t-3", "t-4"]);
+    // 页码确实是发给服务端的 `offset`（前端不再自己切数组）。
+    expect(state.calls.map((c) => c.offset)).toEqual([0, 2, 4, 2]);
   });
 
-  it("reports the row range and hides the pager controls on a single page", () => {
+  it("reports the row range and hides the pager controls on a single page", async () => {
     state.tasks = [task("t-1"), task("t-2")];
-    const { container } = view({ pageSize: 50 });
+    const { container } = await view({ pageSize: 50 });
     expect(screen.getByText("pm.list.page.range").textContent).toBe("pm.list.page.range");
     expect(button(container, "pm.board.pageNext")).toBeNull();
   });
 
-  it("hands the page-size choice up so it can be persisted per project", () => {
+  it("hands the page-size choice up so it can be persisted per project", async () => {
     state.tasks = [task("t-1")];
-    const { container, onPageSizeChange } = view({ pageSize: 50 });
+    const { container, onPageSizeChange } = await view({ pageSize: 50 });
     const select = container.querySelector(
       `select[aria-label="pm.list.page.size"]`,
     ) as HTMLSelectElement;
@@ -329,43 +406,50 @@ describe("pagination", () => {
     expect(onPageSizeChange).toHaveBeenCalledWith(100);
   });
 
-  it("goes back to page one when the result set changes", () => {
+  it("goes back to page one when the result set changes", async () => {
     state.tasks = ["t-1", "t-2", "t-3", "t-4"].map((id) => task(id));
-    const { container } = view({ pageSize: 2 });
-    fireEvent.click(button(container, "pm.board.pageNext")!);
+    const { container } = await view({ pageSize: 2 });
+    await click(() => fireEvent.click(button(container, "pm.board.pageNext")!));
     expect(renderedIds(container)).toEqual(["t-3", "t-4"]);
     // 搜索改变了结果集：停在第 2 页看到的会是不相干的一批。
-    fireEvent.change(input(container, "pm.list.searchPlaceholder"), {
-      target: { value: "Title t-4" },
-    });
+    await click(() =>
+      fireEvent.change(input(container, "pm.list.searchPlaceholder"), {
+        target: { value: "Title t-4" },
+      }),
+    );
     expect(renderedIds(container)).toEqual(["t-4"]);
+    // 关键词是发给服务端的（`q=`），不是前端自己筛。
+    expect(state.calls.at(-1)?.q).toBe("Title t-4");
+    expect(state.calls.at(-1)?.offset).toBe(0);
   });
 });
 
 describe("empty, filtered-out and loading", () => {
-  it("says the project has no tasks when there are none at all", () => {
+  it("says the project has no tasks when there are none at all", async () => {
     state.tasks = [];
-    view();
+    await view();
     expect(screen.queryByText("pm.list.empty")).not.toBeNull();
     expect(screen.queryByText("pm.list.noMatch")).toBeNull();
   });
 
-  it("offers a way out when filters match nothing", () => {
+  it("offers a way out when filters match nothing", async () => {
     state.tasks = [task("t-1")];
-    const { container } = view();
-    fireEvent.change(input(container, "pm.list.searchPlaceholder"), {
-      target: { value: "no-such-text" },
-    });
+    const { container } = await view();
+    await click(() =>
+      fireEvent.change(input(container, "pm.list.searchPlaceholder"), {
+        target: { value: "no-such-text" },
+      }),
+    );
     expect(screen.queryByText("pm.list.noMatch")).not.toBeNull();
     // 工具栏和空态行都给同一个出口，取哪个都行。
-    fireEvent.click(screen.getAllByText("pm.list.clearFilters")[0]);
+    await click(() => fireEvent.click(screen.getAllByText("pm.list.clearFilters")[0]));
     expect(renderedIds(container)).toEqual(["t-1"]);
   });
 
-  it("shows skeleton rows instead of an empty table while loading", () => {
+  it("shows skeleton rows instead of an empty table while loading", async () => {
     state.tasks = [];
-    state.loading = true;
-    view();
+    state.pending = true;
+    await view();
     expect(screen.queryAllByLabelText("loading").length).toBeGreaterThan(0);
     expect(screen.queryByText("pm.list.empty")).toBeNull();
   });
@@ -374,11 +458,12 @@ describe("empty, filtered-out and loading", () => {
 describe("filter by type", () => {
   it("the toolbar's type filter narrows the rows, like status and priority do", async () => {
     state.tasks = [task("t-1", { type: "bug" }), task("t-2", { type: "feature" })];
-    const { container } = view();
+    const { container } = await view();
     // 工具栏上有「类型」这个筛选入口（跟状态 / 优先级一个样式）。
-    fireEvent.click(screen.getByText("pm.list.col.type"));
-    fireEvent.click(await screen.findByText("pm.taskType.bug"));
+    await click(() => fireEvent.click(screen.getByText("pm.list.col.type")));
+    await click(() => fireEvent.click(screen.getByText("pm.taskType.bug")));
     expect(renderedIds(container)).toEqual(["t-1"]);
+    expect(state.calls.at(-1)?.taskTypes).toEqual(["bug"]);
     // 生效后按钮上带计数，并且出现「清除筛选」。
     expect(screen.getByText("pm.list.clearFilters")).not.toBeNull();
   });
@@ -405,7 +490,8 @@ describe("inline create", () => {
       />
     );
     const { container, rerender } = render(element);
-    fireEvent.click(button(container, "pm.board.pageNext")!);
+    await click(() => {});
+    await click(() => fireEvent.click(button(container, "pm.board.pageNext")!));
     expect(renderedIds(container)).toEqual(["t-3", "t-4"]);
 
     fireEvent.click(screen.getByText("pm.newTask").closest("button")!);
@@ -415,15 +501,18 @@ describe("inline create", () => {
       fireEvent.keyDown(row, { key: "Enter" });
     });
     rerender(element);
+    await click(() => {});
     expect(renderedIds(container)).toEqual(["t-5"]);
+    // 建完跳到最后一页 = 服务端 `offset` 走到新的末页。
+    expect(state.calls.at(-1)?.offset).toBe(4);
   });
 });
 
 describe("offline", () => {
-  it("disables the write entry points but keeps the list readable", () => {
+  it("disables the write entry points but keeps the list readable", async () => {
     state.tasks = [task("t-1")];
     state.healthy = false;
-    const { container } = view();
+    const { container } = await view();
     expect(renderedIds(container)).toEqual(["t-1"]);
     // 状态胶囊是写入口 → 禁用；行内新建同样是写入口 → 禁用。
     const pill = screen.getByText("pm.board.pending").closest("button") as HTMLButtonElement;
@@ -432,10 +521,10 @@ describe("offline", () => {
     expect(create.disabled).toBe(true);
   });
 
-  it("leaves the read-only controls alone when the service is down", () => {
+  it("leaves the read-only controls alone when the service is down", async () => {
     state.tasks = [task("t-1")];
     state.healthy = false;
-    const { container } = view({ pageSize: 50 });
+    const { container } = await view({ pageSize: 50 });
     const select = container.querySelector(
       `select[aria-label="pm.list.page.size"]`,
     ) as HTMLSelectElement;
@@ -456,17 +545,17 @@ describe("column header: sort vs resize", () => {
     return th;
   };
 
-  it("does not sort when a column width drag ends inside the header", () => {
+  it("does not sort when a column width drag ends inside the header", async () => {
     state.tasks = [task("t-1"), task("t-2"), task("t-3")];
-    const { container } = view();
+    const { container } = await view();
     const th = dragThenClickHeader(container, "status");
     // 调列宽只是调列宽：排序状态必须还是 none（曾经会顺带排一次序）。
     expect(th.getAttribute("aria-sort")).toBe("none");
   });
 
-  it("sorts when the header label itself is clicked", () => {
+  it("sorts when the header label itself is clicked", async () => {
     state.tasks = [task("t-1"), task("t-2"), task("t-3")];
-    const { container } = view();
+    const { container } = await view();
     const th = container.querySelector(`[data-column="status"]`) as HTMLElement;
     fireEvent.click(within(th).getByText("pm.list.col.status"));
     expect(th.getAttribute("aria-sort")).toBe("ascending");
@@ -489,7 +578,7 @@ describe("bulk edit failure accounting", () => {
     state.tasks = [task("t-1"), task("t-2"), task("t-3")];
     // 第二条改状态失败：moveTask 自己回滚并返回 false。
     state.moveTask = vi.fn(async (id: string) => id !== "t-2");
-    const { container } = view();
+    const { container } = await view();
     await bulkStatus(container);
 
     expect(showToast).toHaveBeenCalledWith({
@@ -510,7 +599,7 @@ describe("bulk edit failure accounting", () => {
   it("reports success only when every row went through", async () => {
     state.tasks = [task("t-1"), task("t-2")];
     state.moveTask = vi.fn(async () => true);
-    const { container } = view();
+    const { container } = await view();
     await bulkStatus(container);
 
     expect(showToast).toHaveBeenCalledWith({
@@ -528,7 +617,7 @@ describe("row-level inline field editing", () => {
       ...task("t-1"),
       priority: "urgent",
     });
-    const { container } = view();
+    const { container } = await view();
     // 优先级格（徽章）就在这一行里：点它弹菜单，不该触发打开任务详情。
     const row = container.querySelector('[data-task-id="t-1"]') as HTMLElement;
     const badge = within(row).getByText("pm.priority.normal");
@@ -541,7 +630,7 @@ describe("row-level inline field editing", () => {
   it("changes the assignee from the row's own assignee cell", async () => {
     state.tasks = [task("t-1")];
     (updateTask as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(task("t-1"));
-    const { container } = view();
+    const { container } = await view();
     const row = container.querySelector('[data-task-id="t-1"]') as HTMLElement;
     // 未指派也是一个可点入口（点了才能指派出去）。
     fireEvent.click(within(row).getByText("pm.task.unassigned"));
@@ -560,7 +649,7 @@ describe("bulk delete", () => {
   it("asks for confirmation before deleting the selected rows", async () => {
     state.tasks = [task("t-1"), task("t-2")];
     (deleteTask as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
-    const { container } = view();
+    const { container } = await view();
     fireEvent.click(input(container, "pm.list.selectAll"));
     const bar = container.querySelector('[aria-label="pm.list.bulkTitle"]') as HTMLElement;
     fireEvent.click(button(bar, "pm.list.bulkDelete")!);
@@ -576,7 +665,7 @@ describe("bulk delete", () => {
   it("removes the deleted rows from the store", async () => {
     state.tasks = [task("t-1"), task("t-2")];
     (deleteTask as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
-    const { container } = view();
+    const { container } = await view();
     fireEvent.click(input(container, "pm.list.selectAll"));
     const bar = container.querySelector('[aria-label="pm.list.bulkTitle"]') as HTMLElement;
     fireEvent.click(button(bar, "pm.list.bulkDelete")!);
@@ -596,7 +685,7 @@ describe("bulk delete", () => {
       task("r2"),
     ];
     (deleteTask as unknown as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
-    const { container } = view();
+    const { container } = await view();
     fireEvent.click(input(container, "pm.list.selectAll"));
     const bar = container.querySelector('[aria-label="pm.list.bulkTitle"]') as HTMLElement;
     fireEvent.click(button(bar, "pm.list.bulkDelete")!);
@@ -616,7 +705,7 @@ describe("bulk delete", () => {
     (deleteTask as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (id: string) => {
       if (id === "t-2") throw new Error("boom");
     });
-    const { container } = view();
+    const { container } = await view();
     fireEvent.click(input(container, "pm.list.selectAll"));
     const bar = container.querySelector('[aria-label="pm.list.bulkTitle"]') as HTMLElement;
     fireEvent.click(button(bar, "pm.list.bulkDelete")!);
@@ -641,17 +730,17 @@ describe("anchored popover dismissal", () => {
     return screen.queryByText("pm.list.sortAsc");
   };
 
-  it("closes on Escape", () => {
+  it("closes on Escape", async () => {
     state.tasks = [task("t-1")];
-    const { container } = view();
+    const { container } = await view();
     expect(openColumnMenu(container)).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByText("pm.list.sortAsc")).toBeNull();
   });
 
-  it("closes on a mousedown outside the panel and the anchor", () => {
+  it("closes on a mousedown outside the panel and the anchor", async () => {
     state.tasks = [task("t-1")];
-    const { container } = view();
+    const { container } = await view();
     expect(openColumnMenu(container)).toBeTruthy();
     fireEvent.mouseDown(document.body);
     expect(screen.queryByText("pm.list.sortAsc")).toBeNull();

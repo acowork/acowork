@@ -329,6 +329,23 @@ stateDiagram-v2
 | DELETE | `/api/pm/attachments/:id` | 删除附件 | Desktop |
 | GET | `/api/pm/stats` | **任务统计聚合**（`?scope=assignee\|project\|workflow&scope_id=&window=week\|month\|all&tz_offset_minutes=`）：窗口内 `done/submitted/rejected` 按日（`all` 按月）分桶 + 此刻在途 `open`。一次 `GROUP BY`，不逐条读盘；周/月是**自然**周（周一起）/自然月，日期边界按调用方时区切 | Desktop |
 
+> **列表分页 / 过滤 / 排序契约（每一个 list 端点）**：PM 的 `GET` 列表端点一律返回
+> [`acowork_core::list_page::ListPage`](../../../core/acowork-core/src/list_page.rs) 信封
+> `{items, total, offset, limit, returned, has_more}`（`Deref<[T]>`，调用方可以仍按切片用）。
+> 请求侧：`limit`（缺省 `DEFAULT_LIST_PAGE` = 50，封顶 `MAX_LIST_PAGE` = 200 —— **没有"不传就是全量"**）、
+> `offset`（缺省 0）。**过滤、排序、分组只在服务端做，前端只渲染**：任务列表收
+> `q`（标题/id/描述/责任人 自由文本）、`statuses` / `priorities` / `task_types` / `assignees`（逗号分隔多选）、
+> `sort`（`created_at|updated_at|due_at|priority|title|description|id|status|assignee|task_type|origin|review_status|start_at|created_by|submitted_at|dispatch|depends|attachments|blocked|parent|children`）、
+> `order`（`asc|desc`，`None` 保留各键原本方向）、`group_by`（先分组再排序，一组不会被切到两页上）；
+> 收窄发生在派生字段之前（`api::tasks::refine` → `paginate`），`with_subtasks=true` 时
+> `limit/offset` 数的是**列根**、整棵子树随根一起返回。
+
+> **有意例外（不是漏改）**：**项目列表 / 工作流列表**是导航与选择器作用域（侧边栏树、全局选中、
+> 各处下拉），store 必须持有全集，所以客户端用 `requestAll` / `pmListAll` 逐页取完 ——
+> 服务端仍按 `limit/offset` 分页，不存在"一次拉全量"。**App 画廊**的卡片是远端静态索引 JSON
+> 与本地已装注册表在客户端合并的产物，没有可查询的服务端列表接口，筛选与分页留在
+> `lib/appGallery.ts`。
+
 > **实际路由实现**：[`core/acowork-pm/src/api/routes.rs`](../../../core/acowork-pm/src/api/routes.rs)（PM router 内部不带 `/api` 前缀，Gateway [`pm_proxy.rs`](../../../core/acowork-gateway/src/http/pm_proxy.rs) 反代时剥离；MCP 端点在 `/api/pm/mcp`）。Desktop 经 Gateway 反代访问，Bot 走 §6 MCP HTTP 而非 REST。
 
 ---

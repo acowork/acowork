@@ -7,7 +7,11 @@ import { initThemePacks } from "./styles/themePacks";
 import { initMonaco } from "./lib/monacoBootstrap";
 import { installClipboardPatches } from "./lib/clipboard";
 import { installScreenshotReadyListener } from "./lib/screenshot";
-import { installMainThreadProbe, installLongTaskObserver } from "./lib/mainThreadProbe";
+import {
+  installMainThreadProbe,
+  installLongTaskObserver,
+  installSlowRequestObserver,
+} from "./lib/mainThreadProbe";
 import { initRenderHealth, noteCommit } from "./lib/renderRateProbe";
 import { installPerfMeasureGc } from "./lib/perfMeasureGc";
 import { installAuthFetchInterceptor } from "./lib/authFetch";
@@ -16,6 +20,7 @@ import { installTokenTransport } from "./lib/session/wiring";
 // ponytail: diagnostic — remove once the slow-start report is root-caused.
 installMainThreadProbe();
 installLongTaskObserver();
+installSlowRequestObserver();
 // Render-health canary — DEBUG BUILDS ONLY. `import.meta.env.DEV` is a
 // build-time constant: a release bundle drops the probe (and the Profiler
 // wrapper below), so it costs nothing in production. The monitor itself is

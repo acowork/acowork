@@ -34,6 +34,11 @@ pub struct ListQuery {
     /// Optional filter: pending | approved | rejected | expired.
     #[serde(default)]
     pub status: Option<RequestStatus>,
+    /// 统一的 REST 列表信封（`acowork_core::list_page`）。
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: usize,
 }
 
 /// `POST /requests` — agent submits a PR-style update proposal.
@@ -72,7 +77,7 @@ pub async fn list_requests(
     state: ApiState,
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
-) -> ApiResult<Json<Vec<UpdateRequestDto>>> {
+) -> ApiResult<Json<acowork_core::list_page::ListPage<UpdateRequestDto>>> {
     let actor = actor_from(&headers);
     let reqs = state
         .requests
@@ -87,7 +92,11 @@ pub async fn list_requests(
             visible.push(req);
         }
     }
-    Ok(Json(visible.into_iter().map(Into::into).collect()))
+    Ok(Json(acowork_core::list_page::ListPage::of(
+        visible.into_iter().map(Into::into).collect(),
+        q.offset,
+        q.limit,
+    )))
 }
 
 /// `GET /requests/{id}` — request detail / status check (doc_check_request).
@@ -192,7 +201,8 @@ pub async fn list_doc_requests(
     state: ApiState,
     headers: HeaderMap,
     Path(doc_id): Path<String>,
-) -> ApiResult<Json<Vec<UpdateRequestDto>>> {
+    Query(page): Query<acowork_core::list_page::PageQuery>,
+) -> ApiResult<Json<acowork_core::list_page::ListPage<UpdateRequestDto>>> {
     validate_doc_id(&doc_id)?;
     // Request history quotes proposed content — gate on doc `view`.
     let actor = actor_from(&headers);
@@ -206,6 +216,10 @@ pub async fn list_doc_requests(
         .list_for_doc(&doc_id)
         .await
         .map_err(ApiError::from)?;
-    Ok(Json(reqs.into_iter().map(Into::into).collect()))
+    Ok(Json(acowork_core::list_page::ListPage::of(
+        reqs.into_iter().map(Into::into).collect(),
+        page.offset,
+        page.limit,
+    )))
 }
 

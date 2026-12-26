@@ -268,7 +268,8 @@ async fn review_approve_merges_and_bumps_version() {
     // Review queue shows it under pending.
     let (status, body) = srv.get("/requests?status=pending").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.as_array().unwrap().len(), 1);
+    // 列表接口统一吐信封（`acowork_core::list_page::ListPage`）。
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
 
     // Approve → merged into the doc at version 2.
     let (status, body) = srv
@@ -288,8 +289,8 @@ async fn review_approve_merges_and_bumps_version() {
     // Per-doc history lists the approved request.
     let (status, body) = srv.get(&format!("/docs/{doc}/requests")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.as_array().unwrap().len(), 1);
-    assert_eq!(body[0]["status"], "approved");
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(body["items"][0]["status"], "approved");
 
     // Double-review is refused.
     let (status, body) = srv
@@ -392,7 +393,7 @@ async fn trash_delete_list_restore_round_trip() {
 
     let (status, body) = srv.get("/trash").await;
     assert_eq!(status, StatusCode::OK);
-    let slot = body
+    let slot = body["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -415,7 +416,7 @@ async fn trash_delete_list_restore_round_trip() {
     let (status, body) = srv.get("/trash").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        body.as_array().unwrap().iter().all(|s| s["doc_id"] != doc),
+        body["items"].as_array().unwrap().iter().all(|s| s["doc_id"] != doc),
         "restored slot must be dropped"
     );
 }
@@ -458,7 +459,7 @@ async fn search_hits_title_and_body_across_dirs() {
     // "方案" hits the PRD title (10) + its body (1) and the 纪要 body (1).
     let (status, body) = srv.get("/search?keyword=方案").await;
     assert_eq!(status, StatusCode::OK);
-    let hits = body.as_array().unwrap();
+    let hits = body["items"].as_array().unwrap();
     assert_eq!(hits.len(), 2, "{body}");
     assert_eq!(hits[0]["name"], "产品方案PRD");
     assert_eq!(hits[0]["score"], 11, "title 10 + body 1: {body}");
@@ -466,10 +467,10 @@ async fn search_hits_title_and_body_across_dirs() {
     assert_eq!(hits[1]["score"], 1);
     assert!(!hits[1]["snippet"].as_str().unwrap().is_empty());
 
-    // Miss → empty array (not an error).
+    // Miss → empty page (not an error).
     let (status, body) = srv.get("/search?keyword=不存在的关键词xyz").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body.as_array().unwrap().len(), 0);
+    assert_eq!(body["items"].as_array().unwrap().len(), 0);
 }
 
 // ── request-size limits (413 payload_too_large) ─────────────────────────
@@ -1037,8 +1038,8 @@ async fn import_file_round_trips_bytes_and_survives_the_trash() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, trash) = srv.get("/trash").await;
     assert_eq!(status, StatusCode::OK);
-    let trash_id = trash[0]["trash_id"].as_str().unwrap().to_string();
-    assert_eq!(trash[0]["original_name"], "设计方案");
+    let trash_id = trash["items"][0]["trash_id"].as_str().unwrap().to_string();
+    assert_eq!(trash["items"][0]["original_name"], "设计方案");
     let (status, restored) = srv
         .post(&format!("/trash/{trash_id}/restore"), json!({}))
         .await;

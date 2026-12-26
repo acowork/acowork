@@ -44,21 +44,6 @@ export type PmListColumnKey =
   | "description"
   | "origin";
 
-/**
- * 派生链取值时要读的关联信息。
- *
- * 这些量都是 `tasks` 的派生（父标题、子任务完成数），服务端不存，所以由
- * 调用方（视图层，持有 byId 索引）注入 —— 纯函数因此可以脱离 store 单测。
- */
-export interface PmListValueCtx {
-  /** 父任务标题；无父 → `""` */
-  parentTitle(task: PmTaskResponse): string;
-  /** 直接子任务总数 */
-  childCount(task: PmTaskResponse): number;
-  /** 直接子任务里 `done` 的数量 */
-  childDone(task: PmTaskResponse): number;
-}
-
 export interface PmListColumn {
   key: PmListColumnKey;
   /** 表头 / 字段弹层用的 i18n 键（`pm.list.col.*`） */
@@ -74,12 +59,6 @@ export interface PmListColumn {
   defaultVisible: boolean;
   /** 不可隐藏（`title` 唯一）。字段弹层里禁用其勾选框。 */
   required: boolean;
-  /**
-   * 排序取值（必填）。每个列自己声明"这一列按什么比"：枚举走权重数组
-   * （状态 / 优先级 / 类型）、时间走 ISO 串、派生列（父任务 / 子任务 / 依赖）
-   * 走 `ctx`。必填是为了让漏写变成编译错误，而不是悄悄退化成字段名字符串。
-   */
-  sortVal: (task: PmTaskResponse, ctx: PmListValueCtx) => string | number;
 }
 
 /** 状态列的排序权重 = 看板流转顺序（与 `BOARD_COLUMNS` 同一语义）。 */
@@ -108,8 +87,6 @@ export const TYPE_ORDER: TaskType[] = [
 /** 无负责人在筛选 / 分组里的哨兵值（`assignee === null`）。 */
 export const UNASSIGNED = "__unassigned__";
 
-const text = (v: string | null | undefined): string => v ?? "";
-
 export const PM_LIST_COLUMNS: PmListColumn[] = [
   {
     key: "title",
@@ -118,7 +95,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: true,
     required: true,
-    sortVal: (t) => t.title.toLowerCase(),
   },
   {
     key: "status",
@@ -127,7 +103,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: true,
     required: false,
-    sortVal: (t) => STATUS_ORDER.indexOf(t.status),
   },
   {
     key: "priority",
@@ -136,7 +111,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: true,
     required: false,
-    sortVal: (t) => PRIORITY_ORDER.indexOf(t.priority),
   },
   {
     // 排序按 instance_id（显示名要 join agentStore，纯函数拿不到）；
@@ -147,7 +121,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: true,
     required: false,
-    sortVal: (t) => t.assignee ?? "\uffff",
   },
   {
     key: "due_at",
@@ -156,7 +129,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: true,
     required: false,
-    sortVal: (t) => t.due_at ?? "\uffff",
   },
   {
     key: "type",
@@ -165,7 +137,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => TYPE_ORDER.indexOf(t.type),
   },
   {
     key: "origin",
@@ -174,11 +145,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    // 容器标题不在 task 上（只有 `project_id` / `workflow_id`），本模块拿不到
-    // 标题，所以按容器 id 排 —— 同一容器的行仍然聚在一起，但组间顺序不是字母序。
-    // ponytail: 要按标题排就得把标题注入进来（`PmListValueCtx` 多一个回调）；跨容器
-    // 列表真的需要"按项目名排序"时再加。
-    sortVal: (t) => t.workflow_id ?? t.project_id ?? "￿",
   },
   {
     key: "review_status",
@@ -187,7 +153,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.review_status,
   },
   {
     key: "start_at",
@@ -196,7 +161,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.start_at ?? "\uffff",
   },
   {
     key: "created_by",
@@ -205,7 +169,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.created_by,
   },
   {
     key: "parent",
@@ -214,7 +177,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t, ctx) => ctx.parentTitle(t) || "\uffff",
   },
   {
     key: "children",
@@ -223,7 +185,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "right",
     defaultVisible: false,
     required: false,
-    sortVal: (t, ctx) => ctx.childCount(t),
   },
   {
     key: "depends",
@@ -232,7 +193,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "right",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.depends_on?.length ?? 0,
   },
   {
     key: "blocked",
@@ -241,7 +201,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.blocked_by?.length ?? 0,
   },
   {
     key: "attachments",
@@ -250,7 +209,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "right",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.attachments?.length ?? 0,
   },
   {
     key: "submitted_at",
@@ -259,7 +217,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.submitted_at ?? "\uffff",
   },
   {
     key: "created_at",
@@ -268,7 +225,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.created_at,
   },
   {
     key: "updated_at",
@@ -277,7 +233,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.updated_at,
   },
   {
     key: "dispatch",
@@ -286,7 +241,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "right",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.dispatch_attempts ?? 0,
   },
   {
     key: "id",
@@ -295,7 +249,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => t.id,
   },
   {
     key: "description",
@@ -304,7 +257,6 @@ export const PM_LIST_COLUMNS: PmListColumn[] = [
     align: "left",
     defaultVisible: false,
     required: false,
-    sortVal: (t) => text(t.description),
   },
 ];
 
@@ -373,36 +325,6 @@ export function hasActivePmListFilters(f: PmListFilters): boolean {
   );
 }
 
-/**
- * 搜索命中的判定面：标题 + 任务 ID + 描述 + 负责人显示名。
- *
- * `assigneeLabel` 由调用方注入（显示名要 join agentStore / 用户目录），
- * 缺省时退化成只按 ID 匹配 —— 与「不猜名字」的原则一致：解析不出来就不要
- * 假装能搜到。
- */
-export function filterPmListTasks(
-  tasks: readonly PmTaskResponse[],
-  filters: PmListFilters,
-  assigneeLabel: (id: string | null) => string,
-): PmTaskResponse[] {
-  const q = filters.query.trim().toLowerCase();
-  const statusSet = new Set(filters.status);
-  const prioritySet = new Set(filters.priority);
-  const typeSet = new Set(filters.type);
-  const assigneeSet = new Set(filters.assignee);
-  return tasks.filter((t) => {
-    if (q) {
-      const hay = `${t.title}\n${t.id}\n${t.description ?? ""}\n${assigneeLabel(t.assignee)}`;
-      if (!hay.toLowerCase().includes(q)) return false;
-    }
-    if (statusSet.size && !statusSet.has(t.status)) return false;
-    if (prioritySet.size && !prioritySet.has(t.priority)) return false;
-    if (typeSet.size && !typeSet.has(t.type)) return false;
-    if (assigneeSet.size && !assigneeSet.has(t.assignee ?? UNASSIGNED)) return false;
-    return true;
-  });
-}
-
 /** 排序方向：`1` 升序、`-1` 降序、`0` 不排序（列头第三态）。 */
 export type PmListSortDir = 1 | -1 | 0;
 
@@ -426,39 +348,13 @@ export function nextPmListSort(current: PmListSort, key: PmListColumnKey): PmLis
 }
 
 /**
- * 稳定排序：同值时保持 `tasks` 里的原始顺序（服务端返回序）。
- *
- * `Array.prototype.sort` 在现代引擎里已稳定，这里显式写成带索引兜底的形态，
- * 是为了让"未排序时顺序 = 服务端顺序"这条契约在实现层可读。
- */
-export function sortPmListTasks(
-  tasks: readonly PmTaskResponse[],
-  sort: PmListSort,
-  ctx: PmListValueCtx,
-): PmTaskResponse[] {
-  const column = sort.key ? pmListColumn(sort.key) : undefined;
-  if (!column || sort.dir === 0) return tasks.slice();
-  const value = column.sortVal;
-  return tasks
-    .map((task, index) => ({ task, index }))
-    .sort((a, b) => {
-      const va = value(a.task, ctx);
-      const vb = value(b.task, ctx);
-      if (va < vb) return -1 * sort.dir;
-      if (va > vb) return 1 * sort.dir;
-      return a.index - b.index;
-    })
-    .map((x) => x.task);
-}
-
-/**
  * 折叠集合的类型别名（`Set` 而不是数组：视图层每次切换只改一个 id，
  * 用 Set 让"是否折叠"是 O(1)）。
  */
 export type PmListCollapsed = ReadonlySet<string>;
 
 /**
- * 把（已筛选、已排序的）任务扁平化成表格行。
+ * 把服务端给的那一页任务扁平化成表格行（行序 = 服务端序）。
  *
  * 三条规则，都是为了让"树"和"筛选结果"不打架：
  *   1. 父任务不在筛选结果里时，子任务**升为根**（否则整枝消失，用户以为
@@ -470,8 +366,6 @@ export type PmListCollapsed = ReadonlySet<string>;
  */
 export function flattenPmListRows(
   tasks: readonly PmTaskResponse[],
-  sort: PmListSort,
-  ctx: PmListValueCtx,
   collapsed: PmListCollapsed,
 ): PmListRow[] {
   const present = new Set(tasks.map((t) => t.id));
@@ -492,12 +386,12 @@ export function flattenPmListRows(
     if (collapsed.has(task.id)) return;
     const kids = childrenByParent.get(task.id);
     if (!kids || !kids.length) return;
-    for (const kid of sortPmListTasks(kids, sort, ctx)) {
+    for (const kid of kids) {
       if (trail.has(kid.id)) continue; // 脏数据环：不重复下钻
       walk(kid, depth + 1, new Set([...trail, kid.id]));
     }
   };
-  for (const root of sortPmListTasks(roots, sort, ctx)) {
+  for (const root of roots) {
     walk(root, 0, new Set([root.id]));
   }
   return out;
@@ -594,23 +488,10 @@ export function movePmListColumn(
 
 /* ── 分页 ────────────────────────────────────────────────────────────
  *
- * 分页单元是**根任务子树**（一个 `depth === 0` 的行 + 紧跟其后的所有
- * `depth > 0` 行），不是单行：按行硬切会把父任务留在上一页、子任务跑到下一页，
- * 缩进结构当场失真。所以这里先把行还原成子树，再按「累计行数不超过
- * `pageSize`」装页 —— 一页的实际行数可能少于 `pageSize`（最后一个子树放不下
- * 就整棵挪到下一页），但绝不会劈开一棵子树。
- *
- * 只有一个子树本身就超过 `pageSize` 时也要给出这一页（否则翻页会死循环），
- * 所以预算判断带 `|| 当前页为空` 的兜底。
- *
- * 分组时分页在组内进行（组的先后顺序不变），跨页的组会在下一页重新出标题行。
+ * 分页在**服务端**做（`with_subtasks` 数根任务、整棵子树随根回来，见
+ * `api::tasks::roots_page`）。这里只剩页脚要的那个描述对象：本页的行来自
+ * 服务端信封，`total` 也是信封给的，前端不再自己切页。
  */
-
-/** 一个分页单元：一个根任务及其（未折叠的）后代行。 */
-export interface PmListUnit {
-  groupIndex: number;
-  rows: PmListRow[];
-}
 
 /** 分页结果：本页要渲染的组 + 页码信息。 */
 export interface PmListPage {
@@ -630,110 +511,4 @@ export interface PmListPage {
   totalRows: number;
   /** 分页单元总数（= 根任务数）。 */
   unitCount: number;
-}
-
-/**
- * 把（已分组的）行切成子树单元。
- *
- * `flattenPmListRows` 保证一棵子树的行是连续的（深度 0 开头，深度 >0 属于
- * 当前单元），这里只做线性切分；万一上游顺序变了（脏数据 / 新调用方），
- * 遇到非连续的深度 >0 行就把它当作新单元的开头，绝不丢行。
- */
-export function splitPmListUnits(groups: readonly PmListGroup[]): PmListUnit[] {
-  const units: PmListUnit[] = [];
-  groups.forEach((group, groupIndex) => {
-    let current: PmListUnit | null = null;
-    for (const row of group.rows) {
-      if (row.depth === 0 || !current) {
-        current = { groupIndex, rows: [row] };
-        units.push(current);
-      } else {
-        current.rows.push(row);
-      }
-    }
-  });
-  return units;
-}
-
-/**
- * 按子树单元分页。`pageIndex` 越界会被 clamp（数据变少时不会白屏）。
- *
- * `pageSize < 1` 视为不分页（整表一页）：调用方（页脚的下拉）不该给出这种值，
- * 但纯函数不能因为脏值把列表切成 0 行的页。
- */
-export function paginatePmListGroups(
-  groups: readonly PmListGroup[],
-  pageSize: number,
-  pageIndex: number,
-): PmListPage {
-  const units = splitPmListUnits(groups);
-  const totalRows = units.reduce((sum, unit) => sum + unit.rows.length, 0);
-  const empty: PmListPage = {
-    groups: [],
-    pageIndex: 0,
-    pageCount: 1,
-    rowCount: 0,
-    startRow: 0,
-    endRow: 0,
-    totalRows,
-    unitCount: units.length,
-  };
-  if (!units.length) return empty;
-  if (pageSize < 1) {
-    return {
-      groups: groups.map((g) => ({ id: g.id, rows: g.rows.slice() })),
-      pageIndex: 0,
-      pageCount: 1,
-      rowCount: totalRows,
-      startRow: 1,
-      endRow: totalRows,
-      totalRows,
-      unitCount: units.length,
-    };
-  }
-
-  // 贪心装箱：累计行数触到 pageSize 就换页（单棵子树超预算时独占一页）。
-  const pages: PmListUnit[][] = [];
-  let bucket: PmListUnit[] = [];
-  let bucketRows = 0;
-  for (const unit of units) {
-    if (bucket.length && bucketRows + unit.rows.length > pageSize) {
-      pages.push(bucket);
-      bucket = [];
-      bucketRows = 0;
-    }
-    bucket.push(unit);
-    bucketRows += unit.rows.length;
-  }
-  if (bucket.length) pages.push(bucket);
-
-  const index = Math.min(Math.max(Math.trunc(pageIndex) || 0, 0), pages.length - 1);
-  const pageUnits = pages[index];
-  const rows = pageUnits.reduce((sum, unit) => sum + unit.rows.length, 0);
-  // 行号是累计出来的（装箱不均匀），不是 `pageIndex * pageSize + 1`。
-  const before = pages
-    .slice(0, index)
-    .reduce((sum, p) => sum + p.reduce((s, u) => s + u.rows.length, 0), 0);
-
-  // 组顺序保持原样，组内行按单元顺序拼接。
-  const byGroup = new Map<number, PmListRow[]>();
-  for (const unit of pageUnits) {
-    const list = byGroup.get(unit.groupIndex);
-    if (list) list.push(...unit.rows);
-    else byGroup.set(unit.groupIndex, unit.rows.slice());
-  }
-  const pageGroups = groups
-    .map((group, i) => ({ id: group.id, rows: byGroup.get(i) ?? [] }))
-    .filter((group) => group.rows.length > 0);
-
-  return {
-    groups: pageGroups,
-    pageIndex: index,
-    pageCount: pages.length,
-    rowCount: rows,
-    startRow: before + 1,
-    endRow: before + rows,
-    totalRows,
-    unitCount: units.length,
-  };
 }

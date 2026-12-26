@@ -25,7 +25,7 @@ const mockListProjectTasks = vi.fn<(pid: string) => Promise<unknown>>();
 
 vi.mock("../../lib/pm-api", () => ({
   listProjectCounts: () => mockListProjectCounts(),
-  listProjectTasks: (pid: string) => mockListProjectTasks(pid),
+  listProjectTaskColumn: (pid: string) => mockListProjectTasks(pid),
   listProjects: () => Promise.resolve([]),
 }));
 vi.mock("../../lib/logger", () => ({

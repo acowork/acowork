@@ -27,7 +27,7 @@ import { TaskCard } from "./TaskCard";
 import { OverlayScrollbar } from "../../components/common/OverlayScrollbar";
 import { NESTED_PANEL_CN, SURFACE_PANEL_CN } from "../../components/common/capsule";
 import { cn } from "../../lib/utils";
-import { boardPageBounds, boardPageSlice } from "../../lib/pm-board-settings";
+import { boardPageBounds } from "../../lib/pm-board-settings";
 import { COUNT_BADGE_BASE_CN } from "../../components/common/sidebarCountBadge";
 import { STATUS_PILL_CLASS } from "./taskListLabels";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
@@ -37,9 +37,11 @@ interface KanbanColumnProps {
   i18nKey: string;
   tasks: PmTaskResponse[];
   onOpenTask: (taskId: string) => void;
-  /** 单页显示的列根任务数（项目级显示设置） */
+  /** 单页显示的列根任务数（项目级显示设置）—— 也是发给服务端的 `limit` */
   pageSize: number;
-  /** 当前页码（1-indexed）；由看板持有，便于拖动后揭示卡片 */
+  /** 本列列根总数（服务端信封的 `total`）。页数由它算，不数 `tasks.length`。 */
+  total: number;
+  /** 当前页码（1-indexed）；住在 store 里（换页要发请求） */
   page: number;
   onPageChange: (page: number) => void;
   /** 拖拽进行中且目标列为空时展示空态提示 */
@@ -83,6 +85,7 @@ export function KanbanColumn({
   tasks,
   onOpenTask,
   pageSize,
+  total,
   page,
   onPageChange,
   isOver,
@@ -112,17 +115,15 @@ export function KanbanColumn({
     onDragCancel: () => setIsDragging(false),
   });
 
-  // 分页按列根任务切（整棵子树跟着父任务走），避免翻页把父子拆散。
-  // 页码归看板持有：删除 / 拖动 / 修改单页数量后越界，这里收敛后上报。
-  const bounds = boardPageBounds(tasks.length, pageSize, page);
+  // 分页是**服务端**的：`tasks` 已经是这一页的列根（`with_subtasks` 让子树
+  // 跟着父根回来），这里不再切片。页码越界（删任务 / 改单页数量后）才收敛
+  // 并上报 —— 那会触发一次服务端重取。
+  const bounds = boardPageBounds(total, pageSize, page);
   useEffect(() => {
     if (bounds.page !== page) onPageChange(bounds.page);
   }, [bounds.page, page, onPageChange]);
 
-  const pageRoots = useMemo(
-    () => boardPageSlice(tasks, pageSize, bounds.page),
-    [tasks, pageSize, bounds.page],
-  );
+  const pageRoots = tasks;
 
   // 深度优先遍历：列根 → 同列子任务（保持树序）
   const flatRows = useMemo<FlatRow[]>(() => {
@@ -195,18 +196,14 @@ export function KanbanColumn({
             <h3 className="min-w-0 flex-1 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
               {t(i18nKey)}
             </h3>
-            <span className={countBadge}>
-              {tasks.length}
-            </span>
+            <span className={countBadge}>{total}</span>
           </button>
         ) : (
           <>
             <h3 className="min-w-0 flex-1 truncate text-[length:var(--ui-text-size)] font-semibold text-text-tertiary">
               {t(i18nKey)}
             </h3>
-            <span className={countBadge}>
-              {tasks.length}
-            </span>
+            <span className={countBadge}>{total}</span>
           </>
         )}
       </header>
@@ -285,7 +282,7 @@ export function KanbanColumn({
             {t("pm.board.pageRange", {
               start: bounds.start,
               end: bounds.end,
-              total: tasks.length,
+              total,
             })}
           </span>
           <span className="flex shrink-0 items-center gap-0.5">
