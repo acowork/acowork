@@ -52,7 +52,9 @@ const DARK = TOKENS.slice(TOKENS.indexOf(":root[data-theme='dark']"))
 
 function rule(css: string, selector: string): string {
   const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const m = css.match(new RegExp(esc + '\\s*\\{[^}]*\\}'))
+  // Anchored at line start: a bare `.list-section` must not match the tail of
+  // the `.list-section-toggle[...] + .list-section` rule further down.
+  const m = css.match(new RegExp('^' + esc + '\\s*\\{[^}]*\\}', 'm'))
   expect(m, `${selector} rule exists`).not.toBeNull()
   return m![0]
 }
@@ -123,14 +125,56 @@ describe('a card is separated by a gap, a row by a hairline', () => {
   it('insets the card from the page edge with tokens', () => {
     const section = rule(APP_CSS, '.list-section')
     expect(section).toContain('margin: 0 var(--card-inset)')
+    // ...and the padded page is what insets a card that sits straight on it: a
+    // <button> row cannot carry that margin itself, because Blink shrink-wraps
+    // its `width: auto` to the content and lets `width: 100%` run past it.
+    expect(rule(APP_CSS, '.scroll')).toContain('padding-inline: var(--card-inset)')
+    expect(rule(APP_CSS, '.scroll > .list-section')).toContain('margin-inline: 0')
     expect(section).toContain('border-radius: var(--radius-card)')
     expect(section).toContain('box-shadow: var(--shadow-1)')
   })
 
   it('divides two cards with the gap, never with a rule', () => {
-    const pair = rule(APP_CSS, '.list-section + .list-section,\n.list-section-title + .list-section')
+    const pair = rule(APP_CSS, '.list-section + .list-section')
     expect(pair).toContain('margin-top: var(--card-gap)')
     expect(pair).not.toContain('border')
+    // A caption is not a second card: the seam under it stays its own 4px, or
+    // the header drifts off the group it names.
+    expect(APP_CSS).not.toMatch(/\.list-section-title \+ \.list-section\s*\{[^}]*margin-top/)
+  })
+
+  it('makes a collapsible group header a card, and its rows grow out of it', () => {
+    // A closed group is a tap target with nothing under it; as a caption it
+    // reads as a rendering bug. So the toggle carries the card face itself.
+    const toggle = rule(APP_CSS, '.list-section-toggle')
+    expect(toggle).toContain('background: var(--color-bg)')
+    expect(toggle).toContain('box-shadow: var(--shadow-1)')
+    expect(toggle).toContain('margin: var(--card-gap) 0 0')
+    expect(toggle).toContain('min-height: var(--list-row-h-compact)')
+    // Open, it is the head of the SAME card: shared edge squared, no gap, and
+    // the row hairline divides the two instead of a second card starting.
+    const open = rule(APP_CSS, ".list-section-toggle[aria-expanded='true']")
+    expect(open).toContain('border-radius: var(--radius-card) var(--radius-card) 0 0')
+    expect(open).toContain('border-bottom: 0.5px solid var(--color-list-sep)')
+    const body = rule(APP_CSS, ".list-section-toggle[aria-expanded='true'] + .list-section")
+    expect(body).toContain('margin-top: 0')
+    expect(body).toContain('border-radius: 0 0 var(--radius-card) var(--radius-card)')
+  })
+
+  it('binds a caption to its own group, and keeps the toggle a symmetric card', () => {
+    // The toggle carries `.list-section-title` too. A caption's padding is
+    // therefore a trap inside a card whose height comes from `min-height`:
+    // padding-top does not add space ABOVE the card, it eats the card's own,
+    // and flex centring happens in the content box — the label lands below the
+    // centre of a collapsed node header. Two contracts, one per element.
+    const caption = rule(APP_CSS, '.list-section-title')
+    // 16 above / 4 below: nearer the card it names than the group that ended.
+    expect(caption).toContain('padding: var(--space-4) var(--space-4) var(--space-1)')
+    const toggle = rule(APP_CSS, '.list-section-toggle')
+    expect(toggle).toContain('padding: 0 var(--list-row-pad-x)')
+    // Order is what makes the toggle immune (same specificity), so pin it.
+    expect(APP_CSS.indexOf('.list-section-toggle {'))
+      .toBeGreaterThan(APP_CSS.indexOf('.list-section-title {'))
   })
 
   it('keeps the hairline inside the card', () => {
@@ -149,7 +193,26 @@ describe('a card is separated by a gap, a row by a hairline', () => {
   it('makes a row that is not inside a section a card of its own', () => {
     const lone = rule(APP_CSS, '.scroll > .list-row')
     expect(lone).toContain('box-shadow: var(--shadow-1)')
-    expect(lone).toContain('margin: 0 var(--card-inset) var(--card-gap)')
+    expect(lone).toContain('width: 100%')
+    expect(lone).toContain('margin: 0 0 var(--card-gap)')
+  })
+})
+
+describe('a control is the size its tokens say', () => {
+  it('resets the UA button box, so a declared width is the border box', () => {
+    // Measured on device: a 36px nav disc rendered 52px wide, because the UA
+    // adds `padding: 1px 6px` and a 2px border ON TOP of the declared width
+    // when `box-sizing` is the default `content-box`.
+    const reset = rule(APP_CSS, 'button')
+    expect(reset).toContain('box-sizing: border-box')
+    expect(reset).toContain('padding: 0')
+    expect(reset).toContain('border: none')
+    expect(reset).toContain('font: inherit')
+  })
+
+  it('centres the glyph in the disc and keeps the two slots equal', () => {
+    expect(rule(APP_CSS, '.navbar-icon')).toContain('justify-content: center')
+    expect(rule(APP_CSS, '.navbar-trail')).toContain('width: var(--nav-icon-size)')
   })
 })
 
@@ -180,11 +243,16 @@ describe('the chrome floats and frosts', () => {
     expect(bar).not.toContain('border-top')
   })
 
-  it('marks the selected tab with a pill, not a colour swap alone', () => {
-    expect(rule(APP_CSS, '.tabbar-item.is-active .tabbar-icon')).toContain(
-      'background: var(--color-tint-soft)',
+  it('marks the selected tab with ink and weight, not a fill behind the glyph', () => {
+    // A tinted capsule under one icon read as a sticker inside a floating
+    // pill, and it fought the segmented thumb that owns that grammar.
+    expect(APP_CSS).not.toMatch(/\.tabbar-item\.is-active \.tabbar-icon\s*\{[^}]*background/)
+    expect(APP_CSS).toMatch(
+      /\.tabbar-item\.is-active \.tabbar-label\s*\{[^}]*font-weight: var\(--weight-semibold\)/,
     )
+    // The glyph box keeps its size anyway, so selecting a tab moves nothing.
     expect(token(LIGHT, '--tabbar-pill-w')).toBe('44px')
+    expect(token(LIGHT, '--tabbar-pill-h')).toBe('28px')
   })
 
   it('keeps the 44px touch floor under the 36px nav discs', () => {

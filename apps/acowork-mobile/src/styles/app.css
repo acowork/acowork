@@ -1,3 +1,24 @@
+/* No UA box on a control. Every button in this app is sized from tokens, but
+ * the UA default (`padding: 1px 6px`, a 2px border, `box-sizing: content-box`)
+ * was being ADDED to each declared box: the 36px nav disc measured 52px on
+ * device, its glyph rode the right edge, and the row of them hit the screen
+ * edge. A reset makes a declared size the truth. Anything that wants an inner
+ * inset already states it (`.btn`, `.task-column-head`, `.list-section-toggle`).
+ *
+ * `font: inherit` and `color: inherit` belong here too: a button that does not
+ * name a font was silently rendering the UA's 13.33px Arial, not the app's
+ * scale, which is why some pills looked a half-step smaller than their row. */
+button {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* Shell layout. Fixed viewport with internally-scrolling regions — the
  * document itself never scrolls, so the TabBar and composer stay put. */
 
@@ -190,7 +211,9 @@
 }
 
 .navbar-trail {
-  width: 44px;
+  /* The empty right slot equals the icon disc, or a centred title sits off the
+   * page's centre line by half the difference. */
+  width: var(--nav-icon-size);
   justify-self: end;
 }
 
@@ -202,16 +225,20 @@
   font-size: 16px;
   font-weight: 400;
 }
-/* The trailing slot (`NavBar`'s action) is a 44px column. Anything wider than
- * an icon — a text label with its own padding — spills past the 12px page
- * padding and clips at the screen edge, which is what the chat screen's
- * "历史" button did. The button is therefore icon-only, flush to the padding
- * like the back chevron on the other side. */
+/* The trailing slot (`NavBar`'s action). Anything wider than an icon — a text
+ * label with its own padding — spills past the 12px page padding and clips at
+ * the screen edge, which is what the chat screen's "历史" button did. The button
+ * is therefore icon-only, and it is the SAME disc as the back chevron
+ * (`--nav-icon-size`, the 44px floor coming from `::after`): two header slots of
+ * different widths push a centred title off the page's centre line. */
 .navbar-icon {
   color: var(--color-label);
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  /* Centred, not flush right: the glyph is the disc's content, and an
+   * end-aligned one sits against the disc's edge — which is what read as
+   * "the icon and its circle are misaligned" on device. */
+  justify-content: center;
   min-height: var(--nav-icon-size);
   min-width: var(--nav-icon-size);
   height: var(--nav-icon-size);
@@ -261,6 +288,13 @@
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+  /* The inset lives HERE, on the page, not on the card. A card cannot carry it
+   * as a margin: Blink sizes a <button>'s `width: auto` from its CONTENT (a
+   * 71px row for a short label) and its `width: 100%` ignores the margin (the
+   * row then runs off the right edge). Both were on this screen at once. With
+   * the container padded, every card — <div> row, <button> row, section —
+   * fills exactly, whatever tag it happens to be. */
+  padding-inline: var(--card-inset);
   padding-bottom: var(--space-4);
   /* The scroll region is the page itself: a card that scrolls past the
    * viewport edge must still have gray behind it, not the card's white. */
@@ -306,7 +340,11 @@
 /* --- Grouped list (iOS inset grouped style) --- */
 
 .list-section-title {
-  padding: var(--space-5) var(--space-4) var(--space-2);
+  /* 16 above, 4 below: a caption NAMES the card under it, so it has to sit
+   * nearer that card than to whatever group ended above. v2 shipped the iOS
+   * caption rhythm (20/8) on top of a 12px seam after it, which read as the
+   * header belonging to the previous group. */
+  padding: var(--space-4) var(--space-4) var(--space-1);
   font-size: 13px;
   color: var(--color-label-secondary);
   text-transform: uppercase;
@@ -320,14 +358,49 @@
 
 /* Collapsible group header (`ListSection` with `open`): the header IS the
  * toggle, so it is a real button — a 44px touch target and `aria-expanded`
- * for assistive tech, not a click handler on a div. */
+ * for assistive tech, not a click handler on a div.
+ *
+ * It is also a CARD, not a caption. The plain `.list-section-title` above is a
+ * label that names the card under it; a toggle is the tap target that owns the
+ * group, so when the group is closed it has to be an object on the page — the
+ * v1 look left four node headers as loose grey text with nothing under them,
+ * which read as four rendering bugs rather than four collapsed groups.
+ *
+ * `font-size`/`color`/`text-transform` undo the caption scale it inherits: a
+ * node name is a row's primary text (a user-authored hostname, never shouted).
+ * The 44px floor is already met by `min-height`, so the card grows to
+ * `--list-row-h-compact` and lines up with the rows that come out of it. */
 .list-section-toggle {
+  box-sizing: border-box;
   width: 100%;
+  margin: var(--card-gap) 0 0;
+  padding: 0 var(--list-row-pad-x);
   border: 0;
+  border-radius: var(--radius-card);
+  background: var(--color-bg);
+  box-shadow: var(--shadow-1);
+  color: var(--color-label);
+  font-size: 16px;
   text-align: left;
+  text-transform: none;
   cursor: pointer;
-  min-height: 44px;
+  min-height: var(--list-row-h-compact);
   -webkit-tap-highlight-color: transparent;
+}
+.list-section-toggle:active {
+  background: var(--color-bg-elevated);
+}
+/* Open, the header is the TOP OF THE SAME CARD the rows come out of: square
+ * the shared edge, divide it with the row hairline, and take back the gap —
+ * one node is one object, and expanding it adds rows to it rather than
+ * stacking a second card under a first. */
+.list-section-toggle[aria-expanded='true'] {
+  border-bottom: 0.5px solid var(--color-list-sep);
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+}
+.list-section-toggle[aria-expanded='true'] + .list-section {
+  margin-top: 0;
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
 }
 
 .list-section-toggle-caret {
@@ -401,15 +474,17 @@
   box-shadow: none;
 }
 
-/* Two cards in a row are separated by the gap, never by a rule of their own. */
-.list-section + .list-section,
-.list-section-title + .list-section {
-  margin-top: var(--card-gap);
+/* Inside the padded page a section needs no side margin of its own — and must
+ * not take one, or it would sit 24dp in from the edge. */
+.scroll > .list-section {
+  margin-inline: 0;
 }
 
-/* WeChat-style gap between groups */
-.list-section-title {
-  padding-top: var(--card-gap);
+/* Two cards in a row are separated by the gap, never by a rule of their own.
+ * A caption is NOT one of those two: the seam under it is its own 4px, or the
+ * label drifts away from the group it names. */
+.list-section + .list-section {
+  margin-top: var(--card-gap);
 }
 
 .list-row {
@@ -425,12 +500,14 @@
 }
 
 /* A row that is NOT inside a `.list-section` (the board feed, the doc list,
- * most of settings) is a card by itself: same face, same inset, same lift. The
- * alternative — a bare white strip on a gray page — is the uncarded look this
- * pass exists to remove. */
+ * most of settings) is a card by itself: same face, same lift. The alternative
+ * — a bare white strip on a gray page — is the uncarded look this pass exists
+ * to remove. The side inset is the container's (see `.scroll`), so this is
+ * `width: 100%` of the padded page plus a bottom gap. */
 .scroll > .list-row {
-  width: auto;
-  margin: 0 var(--card-inset) var(--card-gap);
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 var(--card-gap);
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-1);
 }
@@ -1237,16 +1314,19 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  /* The selection is a pill the glyph sits in — one moving object, the same
-   * grammar as the segmented control's thumb. */
   border-radius: var(--radius-pill);
-  transition: background 0.18s ease;
   /* Anchors the dot: an absolutely-positioned child would otherwise climb to
-   * the nearest positioned ancestor and land nowhere near the icon. */
+   * the nearest positioned ancestor and land nowhere near the icon. The box
+   * stays a fixed size even though nothing paints in it: a glyph that shifted
+   * when a tab was selected would jitter the whole bar. */
   position: relative;
 }
-.tabbar-item.is-active .tabbar-icon {
-  background: var(--color-tint-soft);
+/* The selected tab is ink, not a fill: a tinted capsule behind one glyph read
+ * as a sticker and fought the floating pill it sits in. Weight is what carries
+ * the state now, so selection survives a colour-blind eye and a washed-out
+ * screen — the label thickens with the colour. */
+.tabbar-item.is-active .tabbar-label {
+  font-weight: var(--weight-semibold);
 }
 /* The settings tab's "an upgrade is waiting" dot — same red as the attention
  * dot on a list row, sized to the 26px tab glyph it sits on. */

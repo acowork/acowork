@@ -104,7 +104,7 @@ export function DocListScreen() {
           />
         ) : null}
 
-        <div className="list-section-title" style={{ padding: 'var(--space-3) var(--space-4) 0' }}>
+        <div className="list-section-title">
           {hits === null ? tr('全部文档') : tr('搜索结果 · {{n}}', { n: hits.length })}
         </div>
 

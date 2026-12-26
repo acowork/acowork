@@ -114,9 +114,11 @@
 
   /* The TabBar floats: a capsule lifted off the page edge rather than a bar
    * welded to the bottom. Its inset from the sides and the gap under it are
-   * design numbers, so they are tokens. */
+   * design numbers, so they are tokens. The gap under it is deliberately the
+   * smallest of the three: the pill is the last object on the page, and a wide
+   * seam below it reads as dead chrome while costing the list its rows. */
   --tabbar-float-inset: 12px;
-  --tabbar-float-gap: 10px;
+  --tabbar-float-gap: 6px;
   /* Inner breathing room between the capsule edge and the first/last glyph. */
   --tabbar-pad-x: 4px;
   /* The selected tab's icon pill — the icon's own box, not the whole tab. */
@@ -203,8 +205,6 @@
    * the card behind it — a hairline the swatch carries itself. */
   --ring-swatch: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
 
-  --color-tint-soft: color-mix(in srgb, var(--color-tint) 14%, transparent);
-
   /* The chat transcript's own avatar (the one beside a speaker's name). The
    * bubbles are bounded by the OTHER side's avatar, so this is the number the
    * gutter is derived from — a bubble that starts at the near avatar's edge
@@ -220,7 +220,9 @@
    * finger gets its 44, the eye gets a control sized to its text. */
   --pill-h: 34px;
   --pill-h-sm: 28px;
-  --tabbar-height: 56px;
+  /* 52, not 56: the item is icon(26) + gap(3) + label(11) = 40, so the capsule
+   * only needs 6px of air per side. Every dp here is a dp the list loses. */
+  --tabbar-height: 52px;
   --tabbar-icon: 26px;
   --tabbar-label: 11px;
   --navbar-height: 44px;

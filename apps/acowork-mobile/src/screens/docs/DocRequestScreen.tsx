@@ -69,7 +69,7 @@ export function DocRequestScreen() {
           <ListRow label={tr('基线版本')} value={`v${req.base_version}`} />
           <ListRow label={tr('状态')} value={req.status} />
 
-          <div className="list-section-title" style={{ padding: 'var(--space-3) var(--space-4) 0' }}>
+          <div className="list-section-title">
             {tr('提交内容')}
           </div>
           <pre className="req-diff">{req.content}</pre>
