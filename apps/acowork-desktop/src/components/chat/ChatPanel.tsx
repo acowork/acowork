@@ -3862,7 +3862,10 @@ export function ModelMenu({
             visibility: panelPos ? "visible" : "hidden",
           }}
         >
-          <div className="px-3 pt-2.5 pb-1">
+          {/* Menu title. `pb-2` (8px) above the divider, matching the `pt-2`
+              (8px) every section below a divider starts with — the hairline
+              must not sit closer to one side than to the other. */}
+          <div className="px-3 pt-2.5 pb-2">
             <h2 className="text-sm font-normal text-text-secondary ">
               {t("chatPanel.modelMenuTitle")}
             </h2>
@@ -4032,7 +4035,7 @@ export function ModelMenu({
               native range input carries the keyboard and screen-reader shape,
               the pill track, dots and thumb are its painting. */}
           {effort != null && onEffortChange && effortOptions.length > 0 && (
-            <div className="px-3 pb-2">
+            <div className="px-3 pt-2 pb-2">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-10 text-text-tertiary">
                   {t("chatPanel.reasoningMenuTitle")}
