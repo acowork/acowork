@@ -62,10 +62,10 @@ export function SettingsRootScreen() {
   const push = useNavStore((s) => s.push)
   return (
     <div className="screen">
-      <header className="navbar navbar-large">
-        <h1 className="navbar-title">{t('settings.title')}</h1>
-      </header>
-      <div className="scroll">
+      {/* No headline: the TabBar names this tab, and 52dp of title was 52dp of
+          list lost. The band only reserves the status bar and keeps the frost. */}
+      <div className="navbar navbar--safe" aria-hidden="true" />
+      <div className="scroll scroll--tabbar">
         <div className="list-section list-section--settings">
           <ListRow arrow icon={<User size={22} />} iconColor="var(--color-icon-blue)" onClick={() => push('settings/profile')} label={t('settings.profile')} hint={t('settings.profileHint')} value={me?.display_name} />
           <ListRow arrow icon={<Cog size={22} />} iconColor="var(--color-icon-teal)" onClick={() => push('settings/general')} label={t('settings.general')} hint={t('settings.generalHint')} />
@@ -210,7 +210,7 @@ export function GeneralScreen() {
 
   return (
     <SubScreen title={t('settings.general')}>
-      <div className="list-section-title" style={{ padding: 'var(--space-3) var(--space-4) var(--space-2)' }}>
+      <div className="list-section-title">
         {t('general.languagePickerTitle')}
       </div>
       <div className="list-section list-section--settings">
@@ -247,7 +247,7 @@ export function AppearanceScreen() {
   const resolved = resolveTheme(theme)
   return (
     <SubScreen title={t('settings.appearance')}>
-      <div className="list-section-title" style={{ padding: 'var(--space-3) var(--space-4) var(--space-2)' }}>
+      <div className="list-section-title">
         {t('appearance.theme')}
       </div>
       <div style={{ padding: '0 var(--space-4) var(--space-4)' }}>
@@ -262,7 +262,7 @@ export function AppearanceScreen() {
         />
       </div>
 
-      <div className="list-section-title" style={{ padding: '0 var(--space-4) var(--space-2)' }}>{t('appearance.accent')}</div>
+      <div className="list-section-title">{t('appearance.accent')}</div>
       <div className="accent-row" role="radiogroup" aria-label={t('appearance.accent')}>
         {ACCENTS.map((a) => (
           <button
@@ -320,7 +320,7 @@ export function GatewayScreen() {
       <ListRow label={t('gateway.agent')} value={status ? `${status.agents_running} / ${status.agents_installed}` : t('common.dash')} hint={t('gateway.agentHint')} />
       <ListRow label={t('gateway.mqttPort')} value={status ? String(status.mqtt_port) : t('common.dash')} />
 
-      <div className="list-section-title" style={{ padding: 'var(--space-3) var(--space-4) 0' }}>{t('gateway.processControl')}</div>
+      <div className="list-section-title">{t('gateway.processControl')}</div>
       {/* The mobile shell has no Gateway process to control (§11.1). The
           rows stay visible so the difference from Desktop is legible. */}
       <ListRow disabled label={t('gateway.startStop')} value={<span className="badge">{t('common.desktopOnly')}</span>} />

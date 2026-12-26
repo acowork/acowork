@@ -19,6 +19,7 @@ import { dirname, resolve } from 'node:path'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const APP_CSS = readFileSync(resolve(__dirname, '..', 'styles/app.css'), 'utf8')
+const TOKENS = readFileSync(resolve(__dirname, '..', 'styles/tokens.css'), 'utf8')
 
 function rule(selector: string): string {
   const m = APP_CSS.match(new RegExp(`\\${selector}\\s*\\{[^}]*\\}`))
@@ -94,9 +95,12 @@ describe('composer capsule', () => {
   it('separates the two ends by fill only', () => {
     // Primary: the ink circle (desktop's `bg-text` + `text-bg`).
     expect(rule('.composer-send')).toContain('background: var(--color-label)')
-    // Secondary: a translucent lift off the pill, no border of its own.
+    // Secondary: a translucent lift off the pill, no border of its own. The
+    // fill is the quiet-fill token — the literal it used to carry was one of
+    // ten hand-typed greys in the sheet (`--color-fill`, `styles/tokens.css`).
     const secondary = rule('.composer-address')
-    expect(secondary).toContain('#78788033')
+    expect(secondary).toContain('background: var(--color-fill)')
+    expect(TOKENS).toMatch(/--color-fill:\s*rgba\(120, 120, 128, 0\.16\)/)
     expect(secondary).not.toContain('1px solid')
   })
 

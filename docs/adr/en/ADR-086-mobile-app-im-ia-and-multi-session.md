@@ -449,7 +449,7 @@ confining the information-architecture decision to the client guarantees that ge
 
 ### 6.5 Verification record
 
-The interaction prototype `docs/prototypes/mobile-im-v1.html` passed two-layer automated
+The interaction prototype `docs/prototypes/mobile.html` (formerly `mobile-im-v1.html`, now folded into the single current prototype file) passed two-layer automated
 verification:
 
 | Layer | Tool | Cases | Result |

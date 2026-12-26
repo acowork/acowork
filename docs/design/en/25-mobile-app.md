@@ -679,7 +679,7 @@ Mobile OSes make no promise about background execution: a WebView is suspended w
 
 | Phase | Deliverable | Status |
 |-------|-------------|--------|
-| Interaction design | [`docs/prototypes/mobile-im-v1.html`](../../prototypes/mobile-im-v1.html) | ✅ v1.1 (adds first-launch / connect / login / offline / send-failure screens); v1.2 pending: WS-channel full approval card, question card, "realtime degraded" status line |
+| Interaction design | [`docs/prototypes/mobile.html`](../../prototypes/mobile.html) | ✅ Current single-file prototype (chat list / chat detail / group chat / sheets / drawer / projects / board / task / docs / settings / pair). Version history lives in Git, not in file names. |
 | Architecture decision | [ADR-086](../../adr/zh/ADR-086-mobile-app-im-ia-and-multi-session.md) (zh) | ✅ Done |
 | Engineering scaffold | [`apps/acowork-mobile`](../../../apps/acowork-mobile) | ✅ Done (Vite + React 19 + Tauri v2) |
 | Protocol-layer reuse | Shared type-definition crate | Planned |

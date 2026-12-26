@@ -1,3 +1,24 @@
+/* No UA box on a control. Every button in this app is sized from tokens, but
+ * the UA default (`padding: 1px 6px`, a 2px border, `box-sizing: content-box`)
+ * was being ADDED to each declared box: the 36px nav disc measured 52px on
+ * device, its glyph rode the right edge, and the row of them hit the screen
+ * edge. A reset makes a declared size the truth. Anything that wants an inner
+ * inset already states it (`.btn`, `.task-column-head`, `.list-section-toggle`).
+ *
+ * `font: inherit` and `color: inherit` belong here too: a button that does not
+ * name a font was silently rendering the UA's 13.33px Arial, not the app's
+ * scale, which is why some pills looked a half-step smaller than their row. */
+button {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* Shell layout. Fixed viewport with internally-scrolling regions — the
  * document itself never scrolls, so the TabBar and composer stay put. */
 
@@ -6,6 +27,10 @@
   flex-direction: column;
   height: 100dvh;
   overflow: hidden;
+  /* The anchor for the floating `.tabbar`: it is pinned to the viewport, not
+   * stacked after `.screen-root`, so a tab list keeps its full height and the
+   * capsule floats over the last rows instead of clipping them. */
+  position: relative;
 }
 
 .screen-root {
@@ -41,7 +66,7 @@
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: var(--color-bg);
+  background: var(--color-page-bg);
   /* Force a compositor layer: Tauri WebView on Android sometimes won't
    * promote an absolute+transformed element on will-change alone, and
    * the fall-back path repaints into the parent layer every frame,
@@ -89,7 +114,10 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  background: var(--color-bg);
+  /* The page, not the card. Every surface a screen paints is either this or a
+   * card sitting on it (`--color-bg` + `--shadow-1`); the layering is the
+   * surface difference, which is what the v2 polish is. */
+  background: var(--color-page-bg);
 }
 
 /* --- Navigation bar --- */
@@ -102,7 +130,16 @@
   min-height: var(--navbar-height);
   padding: 0 var(--space-3);
   padding-top: var(--safe-top);
+  /* Frosted, not painted: the bar is the page's own colour at less than full
+   * opacity over a blur, so cards scrolling underneath dissolve into it
+   * instead of hitting an opaque edge. Two declarations, not one: an old
+   * Android WebView drops the translucent mix outright, and a dropped
+   * background leaves a transparent bar over scrolling content — so the solid
+   * `--color-chrome` floor is declared FIRST and the frost upgrades it. */
   background: var(--color-chrome);
+  background: color-mix(in srgb, var(--color-page-bg) var(--navbar-alpha), transparent);
+  backdrop-filter: saturate(180%) blur(var(--chrome-blur));
+  -webkit-backdrop-filter: saturate(180%) blur(var(--chrome-blur));
 }
 
 .navbar-title {
@@ -117,18 +154,12 @@
   white-space: nowrap;
 }
 
-.navbar-large {
-  grid-template-columns: 1fr;
-  justify-items: start;
-  min-height: 52px;
-  padding-left: var(--space-4);
-}
-.navbar-large .navbar-title {
-  /* Tab-root titles (聊天/项目/文档/设置): just a touch larger than a normal
-   * menu row (16px/500) and NOT bold — the old 28px/700 read as oversized. */
-  font-size: 18px;
-  font-weight: 500;
-  text-align: left;
+/* A tab root with no field of its own (Settings) still has to reserve the
+ * status bar and keep the frost, so cards dissolve under the head rather than
+ * colliding with the clock — and nothing more. The TabBar already says which
+ * tab this is; the headline above it cost 52dp of list. */
+.navbar--safe {
+  min-height: 0;
 }
 
 .navbar-title-button {
@@ -153,19 +184,34 @@
   color: var(--color-label);
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 0;
-  min-height: 44px;
-  min-width: 44px;
-  justify-content: flex-start;
-  border-radius: var(--radius-pill);
+  /* A 36px disc, not a 44px one: the bar is 44 tall, and a disc that fills it
+   * leaves no page between the button and the edge it sits on. The tap floor is
+   * restored invisibly by the expander below, so the finger loses nothing. */
+  width: var(--nav-icon-size);
+  height: var(--nav-icon-size);
+  min-width: var(--nav-icon-size);
+  min-height: var(--nav-icon-size);
+  position: relative;
+  border-radius: 50%;
+  background: var(--color-bg);
+  box-shadow: var(--shadow-1);
   /* 15px, not the title's 16/600: the back affordance must not out-shout
    * the centred title it sits beside. The chevron carries the meaning the
    * text used to spell out. */
   font-size: 15px;
 }
+.navbar-back::after {
+  content: '';
+  position: absolute;
+  inset: calc((var(--nav-icon-size) - var(--touch-min)) / 2);
+}
 
 .navbar-trail {
-  width: 44px;
+  /* The empty right slot equals the icon disc, or a centred title sits off the
+   * page's centre line by half the difference. */
+  width: var(--nav-icon-size);
   justify-self: end;
 }
 
@@ -177,21 +223,36 @@
   font-size: 16px;
   font-weight: 400;
 }
-/* The trailing slot (`NavBar`'s action) is a 44px column. Anything wider than
- * an icon — a text label with its own padding — spills past the 12px page
- * padding and clips at the screen edge, which is what the chat screen's
- * "历史" button did. The button is therefore icon-only, flush to the padding
- * like the back chevron on the other side. */
+/* The trailing slot (`NavBar`'s action). Anything wider than an icon — a text
+ * label with its own padding — spills past the 12px page padding and clips at
+ * the screen edge, which is what the chat screen's "历史" button did. The button
+ * is therefore icon-only, and it is the SAME disc as the back chevron
+ * (`--nav-icon-size`, the 44px floor coming from `::after`): two header slots of
+ * different widths push a centred title off the page's centre line. */
 .navbar-icon {
   color: var(--color-label);
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  min-height: 44px;
-  min-width: 44px;
+  /* Centred, not flush right: the glyph is the disc's content, and an
+   * end-aligned one sits against the disc's edge — which is what read as
+   * "the icon and its circle are misaligned" on device. */
+  justify-content: center;
+  min-height: var(--nav-icon-size);
+  min-width: var(--nav-icon-size);
+  height: var(--nav-icon-size);
+  width: var(--nav-icon-size);
+  position: relative;
   justify-self: end;
+  border-radius: 50%;
+  background: var(--color-bg);
+  box-shadow: var(--shadow-1);
 }
-/* Touch feedback for both nav slots: at rest neither has a background. */
+.navbar-icon::after {
+  content: '';
+  position: absolute;
+  inset: calc((var(--nav-icon-size) - var(--touch-min)) / 2);
+}
+/* Touch feedback for both nav slots: the disc darkens, it does not grow. */
 .navbar-back:active,
 .navbar-icon:active {
   background: var(--color-composer-bg);
@@ -225,7 +286,29 @@
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+  /* The inset lives HERE, on the page, not on the card. A card cannot carry it
+   * as a margin: Blink sizes a <button>'s `width: auto` from its CONTENT (a
+   * 71px row for a short label) and its `width: 100%` ignores the margin (the
+   * row then runs off the right edge). Both were on this screen at once. With
+   * the container padded, every card — <div> row, <button> row, section —
+   * fills exactly, whatever tag it happens to be. */
+  padding-inline: var(--card-inset);
+  /* One seam under every header, whatever the list starts with. Without it the
+   * gap depended on the first child's own habit — a collapsible header carried
+   * 12px, a caption 16, a plain section none — so the same search box sat
+   * 20dp above the chat list and 8dp above the docs one. */
+  padding-top: var(--card-gap);
   padding-bottom: var(--space-4);
+  /* The scroll region is the page itself: a card that scrolls past the
+   * viewport edge must still have gray behind it, not the card's white. */
+  background: var(--color-page-bg);
+}
+
+/* A list that ends under the floating capsule has to finish ABOVE it: the bar is
+ * out of the flow now, so the clearance is the bar's own box plus the seam it
+ * floats on — otherwise the last row parks behind a frosted lid forever. */
+.scroll.scroll--tabbar {
+  padding-bottom: var(--tabbar-clearance);
 }
 
 .scroll-chat {
@@ -235,7 +318,7 @@
   /* Tight horizontal padding so the avatar column doesn't strand a wide
    * bubble away from the screen edge. */
   padding: 12px;
-  background: var(--color-bg-grouped);
+  background: var(--color-page-bg);
 }
 
 /* "N new messages" chip — the arrival counter for a reader parked higher up
@@ -258,20 +341,25 @@
   border: 0;
   border-radius: var(--radius-pill);
   background: var(--color-destructive);
-  color: #fff;
+  color: var(--color-on-accent);
   font-size: var(--font-sm);
   line-height: 1.3;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--shadow-float);
 }
 
 /* --- Grouped list (iOS inset grouped style) --- */
 
 .list-section-title {
-  padding: var(--space-5) var(--space-4) var(--space-2);
+  /* 16 above, 4 below: a caption NAMES the card under it, so it has to sit
+   * nearer that card than to whatever group ended above. v2 shipped the iOS
+   * caption rhythm (20/8) on top of a 12px seam after it, which read as the
+   * header belonging to the previous group. */
+  padding: var(--space-4) var(--space-4) var(--space-1);
   font-size: 13px;
   color: var(--color-label-secondary);
   text-transform: uppercase;
-  background: var(--color-bg);
+  /* The label sits on the PAGE, not on a card — it names the card below it. */
+  background: var(--color-page-bg);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -280,14 +368,49 @@
 
 /* Collapsible group header (`ListSection` with `open`): the header IS the
  * toggle, so it is a real button — a 44px touch target and `aria-expanded`
- * for assistive tech, not a click handler on a div. */
+ * for assistive tech, not a click handler on a div.
+ *
+ * It is also a CARD, not a caption. The plain `.list-section-title` above is a
+ * label that names the card under it; a toggle is the tap target that owns the
+ * group, so when the group is closed it has to be an object on the page — the
+ * v1 look left four node headers as loose grey text with nothing under them,
+ * which read as four rendering bugs rather than four collapsed groups.
+ *
+ * `font-size`/`color`/`text-transform` undo the caption scale it inherits: a
+ * node name is a row's primary text (a user-authored hostname, never shouted).
+ * The 44px floor is already met by `min-height`, so the card grows to
+ * `--list-row-h-compact` and lines up with the rows that come out of it. */
 .list-section-toggle {
+  box-sizing: border-box;
   width: 100%;
+  margin: var(--card-gap) 0 0;
+  padding: 0 var(--list-row-pad-x);
   border: 0;
+  border-radius: var(--radius-card);
+  background: var(--color-bg);
+  box-shadow: var(--shadow-1);
+  color: var(--color-label);
+  font-size: 16px;
   text-align: left;
+  text-transform: none;
   cursor: pointer;
-  min-height: 44px;
+  min-height: var(--list-row-h-compact);
   -webkit-tap-highlight-color: transparent;
+}
+.list-section-toggle:active {
+  background: var(--color-bg-elevated);
+}
+/* Open, the header is the TOP OF THE SAME CARD the rows come out of: square
+ * the shared edge, divide it with the row hairline, and take back the gap —
+ * one node is one object, and expanding it adds rows to it rather than
+ * stacking a second card under a first. */
+.list-section-toggle[aria-expanded='true'] {
+  border-bottom: 0.5px solid var(--color-list-sep);
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+}
+.list-section-toggle[aria-expanded='true'] + .list-section {
+  margin-top: 0;
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
 }
 
 .list-section-toggle-caret {
@@ -341,20 +464,53 @@
 }
 
 .list-section {
-  margin: 0;
-  background: var(--color-bg-elevated);
-  border-radius: 0;
+  margin: 0 var(--card-inset);
+  /* The card face, lifted off the page. `overflow: hidden` is what keeps the
+   * rows' own square corners inside the rounded shell, so a row never pokes a
+   * white rectangle past the card's edge. */
+  background: var(--color-bg);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-1);
   overflow: hidden;
 }
 
-.list-section + .list-section,
-.list-section-title + .list-section {
-  margin-top: 0;
+/* Inside an overlay the sheet IS the surface: a white card on a white sheet has
+ * nothing to float off, so the card treatment (inset, lift) is dropped back to
+ * the flat, hairline-divided list it replaced. */
+.sheet .list-section,
+.drawer .list-section {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* ...and the ROWS go flat with it. On a page a row paints the card face; inside
+ * an overlay that face is one step DARKER than the sheet (light: equal, so this
+ * was invisible until dark grew a real card/page step), which would stripe the
+ * sheet with its own list. */
+.sheet .list-row,
+.drawer .list-row {
+  background: transparent;
 }
 
-/* WeChat-style gap between groups */
-.list-section-title {
-  padding-top: 12px;
+/* Inside the padded page a section needs no side margin of its own — and must
+ * not take one, or it would sit 24dp in from the edge. */
+.scroll > .list-section {
+  margin-inline: 0;
+}
+/* The first object on the page takes the header's seam and nothing else — its
+ * own top margin/padding was written for the space BETWEEN groups. */
+.scroll > :first-child {
+  margin-top: 0;
+}
+.scroll > .list-section-title:first-child {
+  padding-top: 0;
+}
+
+/* Two cards in a row are separated by the gap, never by a rule of their own.
+ * A caption is NOT one of those two: the seam under it is its own 4px, or the
+ * label drifts away from the group it names. */
+.list-section + .list-section {
+  margin-top: var(--card-gap);
 }
 
 .list-row {
@@ -365,8 +521,25 @@
   min-height: var(--list-row-h);
   padding: 10px var(--list-row-pad-x);
   text-align: left;
-  background: var(--color-bg-elevated);
+  background: var(--color-bg);
   position: relative;
+}
+
+/* A row that is NOT inside a `.list-section` (the board feed, the doc list,
+ * most of settings) is a card by itself: same face, same lift. The alternative
+ * — a bare white strip on a gray page — is the uncarded look this pass exists
+ * to remove. The side inset is the container's (see `.scroll`), so this is
+ * `width: 100%` of the padded page plus a bottom gap. */
+.scroll > .list-row {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0 0 var(--card-gap);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-1);
+}
+/* And it is one object, so it carries no top hairline of its own. */
+.scroll > .list-row + .list-row::before {
+  display: none;
 }
 
 /* A paged feed (the project board) can hold hundreds of rows in the DOM; only
@@ -413,12 +586,7 @@
  * read the same way; `color-mix` keeps the tint on whichever accent
  * the user picked (the desktop picks too). */
 .list-row.is-selected {
-  background: color-mix(in srgb, var(--color-tint) 15%, transparent);
-}
-@media (prefers-color-scheme: dark) {
-  .list-row.is-selected {
-    background: color-mix(in srgb, var(--color-tint) 20%, transparent);
-  }
+  background: var(--color-selected);
 }
 
 .list-row-main {
@@ -466,7 +634,8 @@
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: var(--color-bg-elevated);
+  background: var(--color-bg);
+  box-shadow: var(--shadow-1);
   color: var(--color-label-secondary);
 }
 .row-action:active {
@@ -522,7 +691,7 @@
   padding: 0 5px;
   border-radius: 9px;
   background: var(--color-destructive);
-  color: #fff;
+  color: var(--color-on-accent);
   font-size: 11px;
   font-weight: var(--weight-semibold);
   line-height: 15px; /* 18px box minus the 1.5px border on each side */
@@ -577,7 +746,7 @@
   justify-content: center;
   font-size: calc(var(--avatar-size) * 0.4);
   font-weight: var(--weight-semibold);
-  color: #fff;
+  color: var(--color-on-accent);
   overflow: hidden;
 }
 .list-row-avatar img {
@@ -613,14 +782,14 @@
 }
 
 /* Colored avatar initials (deterministic by name) */
-.list-row-avatar--c0 { background: #5b8def; }
-.list-row-avatar--c1 { background: #43b87c; }
-.list-row-avatar--c2 { background: #f5a623; }
-.list-row-avatar--c3 { background: #e85d75; }
-.list-row-avatar--c4 { background: #9b6ef3; }
-.list-row-avatar--c5 { background: #38b2ac; }
-.list-row-avatar--c6 { background: #ed8936; }
-.list-row-avatar--c7 { background: #667eea; }
+.list-row-avatar--c0 { background: var(--color-identity-0); }
+.list-row-avatar--c1 { background: var(--color-identity-1); }
+.list-row-avatar--c2 { background: var(--color-identity-2); }
+.list-row-avatar--c3 { background: var(--color-identity-3); }
+.list-row-avatar--c4 { background: var(--color-identity-4); }
+.list-row-avatar--c5 { background: var(--color-identity-5); }
+.list-row-avatar--c6 { background: var(--color-identity-6); }
+.list-row-avatar--c7 { background: var(--color-identity-7); }
 
 /* Icon for settings rows (WeChat style). `--row-icon-color` lets a row tint
  * its glyph (Discover-style multicolor); unset it falls back to the dim gray. */
@@ -730,6 +899,9 @@
 /* --- Bubbles --- */
 
 .bubble {
+  /* A bubble is a card on the page: the same two-layer lift the list cards
+   * carry, so the transcript reads as objects rather than painted bands. */
+  box-shadow: var(--shadow-1);
   /* The bubble fills its column. The column is already bounded by the
    * opposite side's avatar (`.msg-group-peer` / `.msg-group-self`), so a
    * percentage cap on top of it took a third of the room away for no reason
@@ -755,7 +927,7 @@
    * every accent in both themes (see lib/theme.ts). Text stays white in both
    * themes, matching desktop. */
   background: var(--color-tint-strong);
-  color: #ffffff;
+  color: var(--color-on-accent);
   /* The corner next to MY avatar (`.msg-header` is `row-reverse` on this
    * side, so the avatar is at the bubble's top-right) is square, not merely
    * less round: a 2px tail under a 12px body read as a rendering glitch
@@ -801,6 +973,9 @@
   padding: 5px;
   border-radius: 999px;
   background: var(--color-composer-bg);
+  /* The capsule is an object on the page, and the page is now grayer than it:
+   * one soft lift states the edge, where a hairline would have to. */
+  box-shadow: var(--shadow-1);
 }
 
 .composer-input {
@@ -922,14 +1097,14 @@
    on the other end is what carries emphasis. */
 .composer-settings,
 .composer-address {
-  background: #78788033;
+  background: var(--color-fill);
   color: var(--color-label-secondary);
 }
 .composer-settings:hover,
 .composer-settings:active,
 .composer-address:hover,
 .composer-address:active {
-  background: #7878804d;
+  background: var(--color-fill-pressed);
   color: var(--color-label);
 }
 .composer-address:disabled {
@@ -946,7 +1121,7 @@
   flex-wrap: wrap;
   gap: 6px;
   padding: 6px 12px 0;
-  background: var(--color-bg);
+  background: transparent;
 }
 .composer-chip {
   position: relative;
@@ -957,7 +1132,7 @@
   min-width: 0;
   padding: 4px 6px 4px 10px;
   border-radius: 8px;
-  background: rgba(120, 120, 128, 0.12);
+  background: var(--color-fill-quiet);
   color: var(--color-label-secondary);
   font-size: 12px;
 }
@@ -979,13 +1154,13 @@
   height: 2px;
   border-radius: 2px;
   overflow: hidden;
-  background: rgba(120, 120, 128, 0.25);
+  background: var(--color-fill-pressed);
 }
 .chip-progress-fill {
   display: block;
   height: 100%;
   border-radius: 2px;
-  background: var(--color-accent, #0ea5e9);
+  background: var(--color-accent);
   transition: width 120ms linear;
 }
 .composer-chip-clear {
@@ -1048,11 +1223,11 @@
   cursor: not-allowed;
 }
 .btn-solid {
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: var(--color-label);
 }
 .btn-solid:active:not(:disabled) {
-  background: rgba(120, 120, 128, 0.26);
+  background: var(--color-fill-pressed);
 }
 .btn-accent {
   background: var(--color-tint-strong);
@@ -1067,18 +1242,18 @@
  * an inline `style`: that is how a second vocabulary grows back one screen at a
  * time (`button-vocabulary.test.ts` fails on it). */
 .btn-danger {
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: var(--color-danger);
 }
 .btn-danger:active:not(:disabled) {
-  background: rgba(120, 120, 128, 0.26);
+  background: var(--color-fill-pressed);
 }
 .btn-success {
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: var(--color-success);
 }
 .btn-success:active:not(:disabled) {
-  background: rgba(120, 120, 128, 0.26);
+  background: var(--color-fill-pressed);
 }
 .btn-sm {
   min-height: var(--pill-h-sm);
@@ -1128,12 +1303,34 @@
 /* --- TabBar --- */
 
 .tabbar {
-  flex: none;
+  /* Floating, in the literal sense: the capsule is OUT of the flow, so the list
+   * it sits on runs past the bar's top edge and dissolves under the frost.
+   * As a flex sibling it used to take its own row, which made the top seam a
+   * hard clip — the row above was sliced exactly at the capsule's edge, so the
+   * bar read as a lid on the list, and "the page colour shows on all four
+   * sides" was only ever true on three of them. */
+  position: absolute;
+  left: var(--tabbar-float-inset);
+  right: var(--tabbar-float-inset);
+  /* The safe-area inset becomes the gap UNDER the bar, so the home indicator
+   * reads as clearance for it rather than dead chrome. */
+  bottom: calc(var(--tabbar-float-gap) + var(--safe-bottom));
+  /* Above the screen layers (which are positioned), below every sheet and
+   * drawer backdrop — those own the viewport once they are open. */
+  z-index: 3;
   display: flex;
-  height: calc(var(--tabbar-height) + var(--safe-bottom));
-  padding-bottom: var(--safe-bottom);
-  background: var(--color-chrome);
-  border-top: 0.5px solid var(--color-list-sep);
+  height: var(--tabbar-height);
+  padding: 0 var(--tabbar-pad-x);
+  /* The card radius, not a full pill: a 52dp capsule at 999px had corners twice
+   * as round as every card on the page, so the bar was its own shape language.
+   * One radius for every object that floats on the page. */
+  border-radius: var(--radius-card);
+  /* Same floor-then-frost pair as the navbar. */
+  background: var(--color-bg);
+  background: color-mix(in srgb, var(--color-bg) var(--tabbar-alpha), transparent);
+  backdrop-filter: saturate(180%) blur(var(--chrome-blur));
+  -webkit-backdrop-filter: saturate(180%) blur(var(--chrome-blur));
+  box-shadow: var(--shadow-2);
 }
 
 .tabbar-item {
@@ -1141,8 +1338,12 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  /* Centred on the item's own box, which is the capsule's full height: the ink
+   * is only symmetric if every child's box actually contains its ink (see
+   * `--tabbar-label-lh`). No padding here — padding plus centring would make
+   * the air above and below a function of two numbers instead of one. */
   justify-content: center;
-  gap: 3px;
+  gap: var(--tabbar-gap);
   color: var(--color-tabbar-inactive);
 }
 
@@ -1151,14 +1352,24 @@
 }
 
 .tabbar-icon {
-  width: var(--tabbar-icon);
-  height: var(--tabbar-icon);
+  width: var(--tabbar-pill-w);
+  height: var(--tabbar-pill-h);
   display: flex;
   align-items: center;
   justify-content: center;
+  border-radius: var(--radius-pill);
   /* Anchors the dot: an absolutely-positioned child would otherwise climb to
-   * the nearest positioned ancestor and land nowhere near the icon. */
+   * the nearest positioned ancestor and land nowhere near the icon. The box
+   * stays a fixed size even though nothing paints in it: a glyph that shifted
+   * when a tab was selected would jitter the whole bar. */
   position: relative;
+}
+/* The selected tab is ink, not a fill: a tinted capsule behind one glyph read
+ * as a sticker and fought the floating pill it sits in. Weight is what carries
+ * the state now, so selection survives a colour-blind eye and a washed-out
+ * screen — the label thickens with the colour. */
+.tabbar-item.is-active .tabbar-label {
+  font-weight: var(--weight-semibold);
 }
 /* The settings tab's "an upgrade is waiting" dot — same red as the attention
  * dot on a list row, sized to the 26px tab glyph it sits on. */
@@ -1182,7 +1393,11 @@
   /* Medium weight: an 11px regular-weight label reads faint even at a good
    * gray. 500 thickens the strokes so inactive tabs match WeChat's legibility. */
   font-weight: var(--weight-medium);
-  line-height: 1;
+  /* Not 1: see `--tabbar-label-lh`. The label has to own a box its ink fits in,
+   * or the whole bar's vertical balance depends on the OEM font. */
+  line-height: var(--tabbar-label-lh);
+  /* And the box is not the ink — see `--tabbar-ink-bias`. */
+  padding-bottom: var(--tabbar-ink-bias);
 }
 
 /* --- Sheets, banners, empty states --- */
@@ -1190,7 +1405,7 @@
 .sheet-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: var(--color-scrim);
   display: flex;
   align-items: flex-end;
   z-index: 100;
@@ -1260,11 +1475,11 @@
   color: var(--color-label-secondary);
 }
 .banner-warning {
-  background: rgba(255, 149, 0, 0.15);
+  background: var(--color-warning-wash);
   color: var(--color-warning);
 }
 .banner-error {
-  background: rgba(255, 59, 48, 0.15);
+  background: var(--color-danger-wash);
   color: var(--color-destructive);
 }
 
@@ -1419,8 +1634,8 @@
   width: 27px;
   height: 27px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+  background: var(--color-knob);
+  box-shadow: var(--shadow-float);
   transition: transform 0.2s;
 }
 .switch.is-on .switch-knob {
@@ -1434,7 +1649,7 @@
 .segmented {
   position: relative;
   padding: 2px;
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   border-radius: var(--radius-pill);
   /* The capsule clips its own contents: a label that runs out of the row is cut
    * by the curve, never by a hard rectangle. */
@@ -1488,7 +1703,7 @@
   height: 100%;
   border-radius: var(--radius-pill);
   background: var(--color-control);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--shadow-float);
   /* Hidden until measured: a thumb at x=0/w=0 sliding in from nowhere is the
      flicker this avoids. */
   opacity: 0;
@@ -1526,10 +1741,20 @@
 }
 
 /* The strip a tab bar sits in, under a navbar: page padding, hairline, and it
- * never scrolls with the list below it. */
+ * never scrolls with the list below it. It wears the navbar's frost so the two
+ * read as one header band, and the hairline is where that band ends and the
+ * cards begin to scroll. */
 .tabs-bar {
   flex: none;
   padding: var(--space-2) var(--space-4);
+  /* Two declarations, not one: the translucent mix is dropped by an old
+   * Android WebView, and a dropped BACKGROUND would leave a fully transparent
+   * bar over scrolling content. The solid line is the floor, the frost the
+   * upgrade — so the floor is declared FIRST. */
+  background: var(--color-chrome);
+  background: color-mix(in srgb, var(--color-page-bg) var(--navbar-alpha), transparent);
+  backdrop-filter: saturate(180%) blur(var(--chrome-blur));
+  -webkit-backdrop-filter: saturate(180%) blur(var(--chrome-blur));
   border-bottom: 0.5px solid var(--color-separator);
 }
 
@@ -1541,7 +1766,7 @@
   align-items: center;
   border: none;
   border-radius: var(--radius-pill);
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   overflow: hidden;
   flex: none;
 }
@@ -1628,7 +1853,7 @@
   /* Also a tint-strong surface: white text on the raw accent was ~2:1 for the
    * green/orange themes, the same legibility bug the user bubble had. */
   background: var(--color-tint-strong);
-  color: #fff;
+  color: var(--color-on-accent);
   font-size: 16px;
   font-weight: 600;
 }
@@ -1641,7 +1866,7 @@
   border: none;
   /* The neutral pill fill, not `--color-raised`: on the boot page (the page's
    * own colour) a raised-white button painted nothing but its label. */
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: var(--color-label);
   font-size: 15px;
 }
@@ -1680,7 +1905,7 @@
 
 /* Offline banner */
 .banner-offline {
-  background: rgba(255, 149, 0, 0.16);
+  background: var(--color-warning-wash);
   color: var(--color-warning);
   display: flex;
   align-items: center;
@@ -1697,9 +1922,9 @@
 
 /* Failed draft bubble */
 .bubble-failed {
-  background: rgba(255, 59, 48, 0.14) !important;
+  background: var(--color-danger-wash) !important;
   color: var(--color-destructive) !important;
-  border: 1px solid rgba(255, 59, 48, 0.4);
+  border: 1px solid var(--color-danger-line);
 }
 /* AskQuestion card (v1.2 §8.3 — WS channel only) */
 .question-card {
@@ -1720,7 +1945,7 @@
 .question-option {
   border: none;
   border-radius: var(--radius-pill);
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: var(--color-label);
   font-size: 13px;
   padding: 6px 12px;
@@ -1737,7 +1962,7 @@
   border-radius: var(--radius-pill);
   font-size: 13px;
   padding: 8px 14px;
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: inherit;
 }
 
@@ -1745,16 +1970,36 @@
 /* Inbox search, badges, message rendering (§2.3 / §4.3)              */
 /* ================================================================== */
 
-.searchbar {
-  padding: var(--space-2) var(--space-4);
-  flex: none;
+/* A search field IS the head of a tab-root list. The TabBar already names the
+ * tab and the placeholder says what you type into, so the 52dp headline above
+ * it was 65dp spent on one word. The band keeps the navbar's frost, so cards
+ * still dissolve under it instead of slamming into an edge. */
+.navbar--search {
+  grid-template-columns: 1fr;
+  min-height: 0;
+  /* The status bar belongs to the band — a field that slides under the clock is
+   * not a header. No bottom padding: the seam to the first card is the page's
+   * own (`--card-gap`), so the head cannot also own one. */
+  padding: calc(var(--safe-top) + var(--space-2)) var(--space-4) 0;
+}
+/* The field's wrapper, wherever a field carries its own clear button: it is the
+ * box `.search-clear` is positioned against, so `top: 50%` means the field's
+ * centre rather than the band's. */
+.search-bar {
+  position: relative;
+  min-width: 0;
 }
 .searchbar-input {
   width: 100%;
   border: none;
   outline: none;
   border-radius: var(--radius-pill);
-  background: var(--color-composer-bg);
+  /* A field is a WELL in the page, not a second card on it. Lifted + white +
+   * rounded is exactly what the group headers around it already are, so the
+   * search box vanished into the list; a sunken fill and no shadow says
+   * "type here" at a glance, and the pill radius keeps it a different shape. */
+  background: var(--color-field-sunken);
+  box-shadow: none;
   color: var(--color-label);
   font: inherit;
   font-size: 15px;
@@ -1766,20 +2011,19 @@
   -webkit-appearance: none;
 }
 
-/* Docs search — mirrors the Chat `.searchbar` look (rounded, borderless,
- * tinted fill). These classes had no styles before, so the input fell back to
- * the browser default `type="search"` box (border + square corners). */
-.search-bar {
-  position: relative;
-  flex: none;
-  padding: var(--space-2) var(--space-4);
-}
+/* The docs/projects field. Same shape as the chat one; the two class names
+ * survive because their right padding differs (a clear button lives in one). */
 .search-input {
   width: 100%;
   border: none;
   outline: none;
   border-radius: var(--radius-pill);
-  background: var(--color-composer-bg);
+  /* A field is a WELL in the page, not a second card on it. Lifted + white +
+   * rounded is exactly what the group headers around it already are, so the
+   * search box vanished into the list; a sunken fill and no shadow says
+   * "type here" at a glance, and the pill radius keeps it a different shape. */
+  background: var(--color-field-sunken);
+  box-shadow: none;
   color: var(--color-label);
   font: inherit;
   font-size: 15px;
@@ -1793,7 +2037,9 @@
 }
 .search-clear {
   position: absolute;
-  right: calc(var(--space-4) + 8px);
+  /* `.search-bar` IS the field's box now (the band owns the page padding), so
+   * the inset is the field's own, not the old wrapper's. */
+  right: var(--space-2);
   top: 50%;
   transform: translateY(-50%);
   border: none;
@@ -1814,7 +2060,7 @@
   padding: 0 5px;
   border-radius: 9px;
   background: var(--color-destructive);
-  color: #fff;
+  color: var(--color-on-accent);
   font-size: 12px;
   font-weight: 600;
   line-height: 18px;
@@ -2017,7 +2263,7 @@
 .md-icode {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.92em;
-  background: rgba(120, 120, 128, 0.18);
+  background: var(--color-fill);
   border-radius: 4px;
   padding: 1px 4px;
 }
@@ -2031,7 +2277,7 @@
   margin: var(--space-2) 0;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
-  background: rgba(120, 120, 128, 0.14);
+  background: var(--color-fill-quiet);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   line-height: 1.45;
@@ -2044,7 +2290,7 @@
 }
 .bubble-self .md-icode,
 .bubble-self .md-code {
-  background: rgba(255, 255, 255, 0.22);
+  background: var(--color-fill-on-accent-strong);
 }
 
 /* GFM tables (markdown.tsx renderTable). The wrapper is a horizontal
@@ -2089,10 +2335,10 @@
   background: var(--color-composer-bg);
 }
 .bubble-self .md-th {
-  background: rgba(255, 255, 255, 0.10);
+  background: var(--color-fill-on-accent);
 }
 .bubble-self .md-tr:nth-child(even) .md-td {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--color-fill-on-accent-faint);
 }
 
 /* --- tool call row --------------------------------------------------- */
@@ -2107,7 +2353,7 @@
   padding: 8px var(--space-3);
   border: none;
   border-radius: var(--radius-sm);
-  background: rgba(120, 120, 128, 0.12);
+  background: var(--color-fill-quiet);
   color: var(--color-label-secondary);
   font: inherit;
   font-size: 13px;
@@ -2168,7 +2414,7 @@
 /* Touch feedback where the desktop has hover: the row is transparent at rest,
  * so without a press state nothing would say it is tappable. */
 .explore-toggle:active {
-  background: #78788029;
+  background: var(--color-fill);
 }
 .explore-toggle-icon {
   flex: none;
@@ -2334,7 +2580,7 @@
 .drawer-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.35);
+  background: var(--color-scrim);
   z-index: 20;
 }
 .drawer {
@@ -2347,7 +2593,7 @@
   z-index: 21;
   display: flex;
   flex-direction: column;
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--shadow-drawer);
 }
 .drawer-head {
   display: flex;
@@ -2445,7 +2691,7 @@
 }
 .doc-tree-icon-dir {
   /* sky-500, matching Desktop's <Folder>/<FolderOpen> colour. */
-  color: #0ea5e9;
+  color: var(--color-folder-icon);
 }
 .doc-tree-icon-file {
   color: var(--color-label-secondary);
@@ -2506,7 +2752,7 @@
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--ring-swatch);
 }
 .accent-swatch.is-active .accent-dot {
   outline: 2px solid var(--color-label);
@@ -2551,7 +2797,7 @@
   padding: 0;
   border: none;
   border-radius: var(--radius-md);
-  background: rgba(120, 120, 128, 0.12);
+  background: var(--color-fill-quiet);
   /* The ring is `--color-separator`, not a fixed alpha, so it survives dark
      mode — the same hairline `.project-icon` / `.library-icon` use. */
   box-shadow: 0 0 0 1px var(--color-separator);
@@ -2573,8 +2819,8 @@
   bottom: 2px;
   padding: 0 3px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
+  background: var(--color-badge-inverse);
+  color: var(--color-on-accent);
   font-size: 9px;
   line-height: 14px;
 }
@@ -2586,7 +2832,7 @@
   padding: 4px 12px;
   border: none;
   border-radius: var(--radius-pill);
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: var(--color-label);
   font-size: 12px;
   text-align: left;
@@ -2597,18 +2843,18 @@
  * translucent face. (Measured on device: `--color-label` black on
  * `--color-tint-strong` — the complaint the screenshot made obvious.) */
 .bubble-self .chat-attachment-chip {
-  border-color: rgba(255, 255, 255, 0.45);
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  border-color: var(--color-line-on-accent);
+  background: var(--color-fill-on-accent);
+  color: var(--color-on-accent);
 }
 .bubble-self .chat-attachment-size {
-  color: rgba(255, 255, 255, 0.72);
+  color: var(--color-on-accent-dim);
 }
 .bubble-self .chat-attachment-tappable:active {
-  background: rgba(255, 255, 255, 0.24);
+  background: var(--color-fill-on-accent-strong);
 }
 .bubble-self .chat-attachment-label {
-  border-color: rgba(255, 255, 255, 0.4);
+  border-color: var(--color-line-on-accent);
   opacity: 0.9;
 }
 
@@ -2621,7 +2867,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 .chat-attachment-tappable:active {
-  background: rgba(0, 0, 0, 0.1);
+  background: var(--color-press-inverse);
 }
 .chat-attachment-name {
   min-width: 0;
@@ -2644,7 +2890,7 @@
   z-index: 120;
   display: flex;
   flex-direction: column;
-  background: rgba(0, 0, 0, 0.92);
+  background: var(--color-ink-inverse);
 }
 .attachment-lightbox-surface {
   flex: 1;
@@ -2662,7 +2908,7 @@
   object-fit: contain;
 }
 .attachment-lightbox-status {
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--color-on-accent-dim);
   font-size: 13px;
 }
 .attachment-lightbox-bar {
@@ -2672,7 +2918,7 @@
   justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-4) calc(var(--space-2) + var(--safe-bottom));
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--color-on-accent-soft);
   font-size: 12px;
 }
 .attachment-lightbox-name {
@@ -2683,7 +2929,7 @@
 }
 .attachment-lightbox-size {
   flex: none;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--color-on-accent-faint);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2711,14 +2957,9 @@
    downloadable — the blob stays in the run. The dashed outline and the muted
    ink say "this is a name, not a link", so it never reads as a broken chip. */
 .chat-attachment-label {
-  border: 1px dashed rgba(0, 0, 0, 0.18);
+  border: 1px dashed var(--color-outline-quiet);
   background: transparent;
   opacity: 0.75;
-}
-@media (prefers-color-scheme: dark) {
-  .chat-attachment-label {
-    border-color: rgba(255, 255, 255, 0.22);
-  }
 }
 
 /* ── The session's block (ADR-106 D3/D4/D8/D9) ─────────────────────────
@@ -2912,11 +3153,11 @@
    unreachable host says "暂不可达", it never borrows the live mark. */
 .chat-run-glyph.is-live,
 .explore-toggle-icon.is-live {
-  color: var(--color-accent, #0ea5e9);
+  color: var(--color-accent);
 }
 .chat-run-glyph.is-danger,
 .explore-toggle-icon.is-danger {
-  color: var(--color-danger, #ef4444);
+  color: var(--color-danger);
 }
 .chat-run-row-caret {
   flex: none;
@@ -2947,7 +3188,7 @@
 .chat-run-raw {
   margin-top: 6px;
   font-size: 12px;
-  color: var(--color-text-dim, #888);
+  color: var(--color-text-dim);
 }
 .chat-run-raw summary {
   cursor: pointer;
@@ -2964,11 +3205,11 @@
  * dim gray above is tuned for the block's peer fill, and on the accent bubble
  * (`bubble-self`) it falls below AA. */
 .bubble-self .chat-run-raw {
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--color-on-accent-soft);
 }
 .bubble-self .chat-run-raw pre {
   color: inherit;
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--color-fill-on-accent);
 }
 /* A hole is stated as a hole (D5): inventing content would be writing history. */
 .chat-run-note {
@@ -2976,15 +3217,15 @@
   border-radius: var(--radius-sm);
   background: var(--color-bubble-peer);
   font-size: 12px;
-  color: var(--color-text-dim, #888);
+  color: var(--color-text-dim);
 }
 /* An outage is not a slow run: the read failed, and the retry is the action. */
 .chat-run-note.is-danger {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: rgba(239, 68, 68, 0.1);
-  color: var(--color-danger, #ef4444);
+  background: var(--color-danger-wash);
+  color: var(--color-danger);
 }
 /* The answer half of the pair, at reading size (§6.5: inline, never folded
    behind a tap) and on the agent bubble's fill — the same surface the same
@@ -2995,7 +3236,7 @@
    * bubble would read as a duplicate of the turn above it. */
   padding: 8px 10px;
   border-radius: var(--radius-sm);
-  background: rgba(120, 120, 128, 0.08);
+  background: var(--color-fill-faint);
   font-size: 14px;
   line-height: 1.5;
   color: var(--color-label);
@@ -3006,7 +3247,7 @@
   padding: 4px 10px;
   border: none;
   border-radius: var(--radius-pill);
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: var(--color-tint);
   font-size: 12px;
   cursor: pointer;
@@ -3030,7 +3271,7 @@
   padding: 10px 14px;
   border: none;
   border-radius: var(--radius-pill);
-  background: var(--color-surface, rgba(128, 128, 128, 0.06));
+  background: var(--color-surface);
   color: inherit;
   font-size: 13px;
   text-align: left;
@@ -3045,8 +3286,8 @@
   flex: none;
   padding: 1px 6px;
   border-radius: 8px;
-  background: rgba(245, 158, 11, 0.15);
-  color: #b45309;
+  background: var(--color-warning-wash);
+  color: var(--color-warning-quiet);
   font-size: 11px;
 }
 .chat-block-card-text {
@@ -3059,14 +3300,14 @@
 .chat-block-card-go {
   flex: none;
   font-size: 11px;
-  color: var(--color-accent, #0ea5e9);
+  color: var(--color-accent);
 }
 /* D10: the question shows, the buttons do not, and the row says why — a viewer
    who is not this round's answerer must not have to guess why a card is inert. */
 .chat-block-card-note {
   padding: 0 12px;
   font-size: 11px;
-  color: var(--color-text-dim, #888);
+  color: var(--color-text-dim);
 }
 /* A `pause` is answered with the human's own words, which become the next turn
    of this round (D6 level 1) — so this addresses the composer, it sends nothing. */
@@ -3098,7 +3339,7 @@
   padding: 10px 12px;
   border: 1px solid var(--color-separator);
   border-radius: var(--radius-card);
-  background: var(--color-surface, rgba(128, 128, 128, 0.06));
+  background: var(--color-surface);
 }
 .chat-notice-card-main {
   flex: 1;
@@ -3119,13 +3360,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
-  color: var(--color-text-dim, #888);
+  color: var(--color-text-dim);
 }
 /* The viewer may see the question but not answer it (D10) — say why once,
    rather than showing a dead button. */
 .chat-notice-card-hint {
   font-size: 11px;
-  color: var(--color-text-dim, #888);
+  color: var(--color-text-dim);
 }
 /* The row's action: a real button with its own hit area, never a label. */
 .chat-notice-card-go {
@@ -3146,8 +3387,8 @@
 .chat-notice-pill {
   padding: 3px 12px;
   border-radius: 999px;
-  background: var(--color-surface, rgba(128, 128, 128, 0.1));
-  color: var(--color-text-dim, #888);
+  background: var(--color-surface);
+  color: var(--color-text-dim);
   font-size: 12px;
 }
 /* A receipt about ONE message sits in that message's column (a failed send is
@@ -3156,7 +3397,7 @@
 /* A receipt the reader may act on, not a fault: the quiet warning token, so it
    is noticed once per failed send instead of shouting under every bubble. */
 .chat-notice-pill-failed {
-  color: var(--color-warning-quiet, #b45309);
+  color: var(--color-warning-quiet);
 }
 .chat-notice-end {
   justify-content: flex-end;
@@ -3180,7 +3421,7 @@
   margin: 6px 0;
   padding: 0 4px;
   font-size: 12px;
-  color: var(--color-text-dim, #888);
+  color: var(--color-text-dim);
 }
 .chat-turn-status-text {
   min-width: 0;
@@ -3206,7 +3447,7 @@
   to { background-position: -200% center; }
 }
 .chat-turn-status-text-danger {
-  color: var(--color-danger, #ef4444);
+  color: var(--color-danger);
 }
 
 /* Turn header (ADR-106 revision 2026-11-08): the claim-window identity line —
@@ -3252,11 +3493,11 @@
   padding: 0;
   border: none;
   border-radius: 50%;
-  background: rgba(120, 120, 128, 0.2);
-  color: var(--color-label-secondary, #888);
+  background: var(--color-fill);
+  color: var(--color-label-secondary);
   font-size: var(--font-sm);
   line-height: 1.3;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--shadow-float);
 }
 
 /* Decision-card and addressing bottom sheets (§6.5). */
@@ -3277,7 +3518,7 @@
   padding: 12px 16px;
   border: none;
   border-radius: var(--radius-pill);
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: inherit;
   font-size: 15px;
   text-align: left;
@@ -3292,7 +3533,7 @@
 .chat-sheet-option-go {
   flex: none;
   font-size: 16px;
-  color: var(--color-text-dim, #888);
+  color: var(--color-text-dim);
 }
 /* The candidate's own state, so "this one is busy" is visible before the tap.
    An option that arrived without a status keeps the neutral dot: a card must
@@ -3303,26 +3544,26 @@
   height: 6px;
   margin-right: 6px;
   border-radius: 999px;
-  background: var(--color-text-dim, #888);
+  background: var(--color-text-dim);
   vertical-align: middle;
 }
 .chat-sheet-option-dot.is-idle {
-  background: #10b981;
+  background: var(--color-state-idle);
 }
 .chat-sheet-option-dot.is-working {
-  background: #f59e0b;
+  background: var(--color-state-working);
 }
 .chat-sheet-option-dot.is-errored {
-  background: #ef4444;
+  background: var(--color-state-errored);
 }
 .chat-sheet-option:active {
-  background: rgba(120, 120, 128, 0.26);
+  background: var(--color-fill-pressed);
 }
 /* The sheet's primary decision (approve / "开新任务") fills, so the safe
    default reads as the default — a mis-tap here delivers a turn. */
 .chat-sheet-option.is-primary {
   background: var(--color-tint-strong);
-  color: #ffffff;
+  color: var(--color-on-accent);
   font-weight: 600;
   text-align: center;
 }
@@ -3387,7 +3628,7 @@
 .chat-sheet-failed {
   margin-top: 4px;
   font-size: 12px;
-  color: var(--color-danger, #ef4444);
+  color: var(--color-danger);
 }
 /* ── The group's Tasks panel: four status cards ─────────────────────────
    Desktop's board columns stacked for a phone: a header row (chevron, label,
@@ -3396,9 +3637,11 @@
    are how a collapsed column still answers "do I owe anyone a decision". */
 .task-column {
   margin-top: 8px;
-  border: 1px solid var(--color-separator);
+  /* The column is a card on the page; its tasks sit recessed inside it. */
+  border: none;
   border-radius: var(--radius-md);
-  background: var(--color-bg-elevated);
+  background: var(--color-bg);
+  box-shadow: var(--shadow-1);
   overflow: hidden;
 }
 .task-column-head {
@@ -3464,7 +3707,7 @@
   padding: 10px 12px;
   border: 1px solid var(--color-separator);
   border-radius: var(--radius-md);
-  background: var(--color-bg);
+  background: var(--color-bg-elevated);
 }
 .pm-card-title {
   display: block;
@@ -3519,9 +3762,9 @@
   box-sizing: border-box;
   width: 100%;
   padding: 6px 8px;
-  border: 1px solid var(--color-separator);
+  border: none;
   border-radius: 8px;
-  background: var(--color-bg-elevated);
+  background: var(--color-field);
   color: var(--color-label);
   font-size: 13px;
   font-family: inherit;
@@ -3586,13 +3829,13 @@
   opacity: 0.4;
 }
 .chat-sheet-ref.is-checked {
-  border-color: var(--color-tint-strong, #f59e0b);
-  background: rgba(245, 158, 11, 0.12);
+  border-color: var(--color-tint-strong);
+  background: var(--color-warning-wash);
 }
 .chat-sheet-ref-mark {
   flex: none;
   font-size: 11px;
-  color: var(--color-accent, #0ea5e9);
+  color: var(--color-accent);
 }
 .chat-sheet-continue {
   flex: none;
@@ -3633,7 +3876,7 @@
   padding: 3px 8px;
   border: none;
   border-radius: var(--radius-pill);
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: var(--color-label-secondary);
   font-size: 11px;
   cursor: pointer;
@@ -3693,7 +3936,7 @@
   font-size: 12px;
   text-align: center;
   color: var(--color-label-secondary);
-  background: rgba(120, 120, 128, 0.1);
+  background: var(--color-fill-faint);
 }
 
 /* The group composer's `@` autocomplete: a compact list hung above the
@@ -3720,7 +3963,7 @@
   cursor: pointer;
 }
 .group-mention-row:active {
-  background: rgba(120, 120, 128, 0.14);
+  background: var(--color-fill-quiet);
 }
 .group-mention-avatar {
   flex: none;
@@ -3746,7 +3989,7 @@
   margin-left: 6px;
   padding: 1px 6px;
   border-radius: 6px;
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: var(--color-label-secondary);
   font-size: 10px;
 }

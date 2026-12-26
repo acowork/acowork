@@ -32,7 +32,7 @@
   border-radius: var(--radius-pill);
   font-size: var(--font-md);
   border: none;
-  background: rgba(120, 120, 128, 0.16);
+  background: var(--color-fill);
   color: var(--color-label);
   padding: var(--space-2) var(--space-4);
 }
