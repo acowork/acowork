@@ -55,33 +55,33 @@ export function ProjectListScreen() {
 
   return (
     <div className="screen">
-      <header className="navbar navbar-large">
-        <h1 className="navbar-title">{tr('项目')}</h1>
+      {/* The same head as the chat and docs lists (`.navbar--search`): a
+          project is found by typing its name, and a list that can only be
+          scrolled is the reason the chat tab grew one first. Filtering is
+          local — the whole list is already here. */}
+      <header className="navbar navbar--search">
+        <div className="search-bar">
+          <input
+            className="search-input"
+            type="search"
+            inputMode="search"
+            placeholder={tr('搜索项目')}
+            aria-label={tr('搜索项目')}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {query ? (
+            <button
+              type="button"
+              className="search-clear"
+              aria-label={tr('清除搜索')}
+              onClick={() => setQuery('')}
+            >
+              {tr('清除')}
+            </button>
+          ) : null}
+        </div>
       </header>
-      {/* Same bar as the chat and docs lists: a project is found by typing its
-          name, and a list that can only be scrolled is the reason the chat tab
-          grew one first. Filtering is local — the whole list is already here. */}
-      <div className="search-bar">
-        <input
-          className="search-input"
-          type="search"
-          inputMode="search"
-          placeholder={tr('搜索项目')}
-          aria-label={tr('搜索项目')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        {query ? (
-          <button
-            type="button"
-            className="search-clear"
-            aria-label={tr('清除搜索')}
-            onClick={() => setQuery('')}
-          >
-            {tr('清除')}
-          </button>
-        ) : null}
-      </div>
 
       {error ? (
         <div style={{ padding: '0 var(--space-4)' }}>

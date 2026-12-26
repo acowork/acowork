@@ -15,15 +15,20 @@
  *      `tokens.css` and every lift in the sheet names one of its steps, so a
  *      hand-typed `0 2px 4px rgba(...)` cannot come back.
  *   3. A hairline survives only INSIDE a card. Between two cards there is a
- *      `--card-gap`, never a rule.
- *   4. Inside an overlay (`.sheet` / `.drawer`) the card treatment is dropped:
+ *      `--card-gap`, never a rule. And a caption binds DOWN — nearer the card
+ *      it names than the group that ended above it.
+ *   4. A field is sunk, a card is lifted: `--color-field-sunken` with no shadow
+ *      against `--color-bg` with `--shadow-1`, so "type here" and "tap this"
+ *      can never be the same object. Chrome shares the card radius, not a
+ *      second shape language of its own.
+ *   5. Inside an overlay (`.sheet` / `.drawer`) the card treatment is dropped:
  *      the sheet IS the raised surface, so a white card on a white sheet has
  *      nothing to float off.
- *   5. The chrome floats and frosts — a translucent navbar over a blurred page,
+ *   6. The chrome floats and frosts — a translucent navbar over a blurred page,
  *      a pill TabBar with page colour on all four sides — and a disc that
  *      shrank to 36px keeps its 44px floor through the `::after` expander, so
  *      the polish costs the thumb nothing.
- *   6. No colour literal survives in the sheets. `rgba(...)` and `#hex` belong
+ *   7. No colour literal survives in the sheets. `rgba(...)` and `#hex` belong
  *      in `tokens.css`, the one file that decides what a surface is.
  *
  * jsdom applies no stylesheet, so the source IS the spec (as in
@@ -86,6 +91,33 @@ describe('the page and the card are two surfaces', () => {
   it('paints the card face on a card', () => {
     expect(rule(APP_CSS, '.list-section')).toContain('background: var(--color-bg)')
     expect(rule(APP_CSS, '.list-row')).toContain('background: var(--color-bg)')
+  })
+
+  it('orders the surfaces by role, and gives dark a step as legible as light', () => {
+    // Dark cannot spend a shadow to state an edge — a black drop under a
+    // near-black card is nothing — so its card has to clear the page in COLOUR.
+    // The old pair was 10 -> 13 while light ran 241 -> 255: cards merged into
+    // the page. One order now holds in both: page, sunken field, card, sheet.
+    const lum = (hex: string): number => {
+      const m = hex.match(/^#([0-9a-f]{6})$/i)
+      expect(m, `${hex} is a hex colour`).not.toBeNull()
+      const n = parseInt(m![1]!, 16)
+      return n >> 16 // these are neutral surfaces; the red channel is the step
+    }
+    const v = (block: string, name: string) => lum(token(block, name))
+    for (const block of [LIGHT, DARK]) {
+      expect(v(block, '--color-page-bg'), 'page sits under the card')
+        .not.toBe(v(block, '--color-bg'))
+      expect(v(block, '--color-field-sunken'), 'a field sits under the card face')
+        .toBeLessThan(v(block, '--color-bg'))
+      expect(v(block, '--color-bg'), 'a sheet is never below a card')
+        .toBeLessThanOrEqual(v(block, '--color-raised'))
+    }
+    expect(v(DARK, '--color-bg') - v(DARK, '--color-page-bg'))
+      .toBeGreaterThanOrEqual(v(LIGHT, '--color-bg') - v(LIGHT, '--color-page-bg'))
+    // Inside an overlay the rows go flat with the section: the card face is a
+    // step under the sheet, so painting it would stripe the sheet with its own list.
+    expect(rule(APP_CSS, '.sheet .list-row,\n.drawer .list-row')).toContain('background: transparent')
   })
 })
 
@@ -233,14 +265,62 @@ describe('the chrome floats and frosts', () => {
     expect(token(LIGHT, '--navbar-alpha')).toMatch(/%$/)
   })
 
+  it('makes the search field the head of a tab list, on one seam', () => {
+    // A 52dp headline above a box whose placeholder already says 搜索… cost 65dp
+    // of list on every tab root. The field is the head; the band keeps the frost.
+    const band = rule(APP_CSS, '.navbar--search')
+    // The status bar belongs to the head (a padding shorthand that forgets
+    // `--safe-top` parks the field under the clock), and the head owns no seam
+    // of its own — the page's `--card-gap` is the only gap below it.
+    expect(band).toContain('padding: calc(var(--safe-top) + var(--space-2)) var(--space-4) 0')
+    expect(rule(APP_CSS, '.search-bar')).toContain('position: relative')
+    for (const file of [
+      'screens/chat/ChatListScreen.tsx',
+      'screens/projects/ProjectListScreen.tsx',
+      'screens/docs/DocListScreen.tsx',
+    ]) {
+      const src = read(file)
+      expect(src, `${file} heads with the field`).toContain('className="navbar navbar--search"')
+      expect(src, `${file} keeps no headline`).not.toContain('navbar-large')
+    }
+    // The shorthand has to keep folding the status bar in: the first cut of this
+    // rule read `padding: var(--space-2) var(--space-4)` and the field landed
+    // under the clock on the device.
+    expect(band).toContain('--safe-top')
+    // And one seam under every header. Before this the gap depended on which
+    // object a list happened to start with: a collapsible header carried 12px,
+    // a caption 16, a plain section none — the same box sat 20dp above the chat
+    // list and 8dp above the docs one.
+    expect(rule(APP_CSS, '.scroll')).toContain('padding-top: var(--card-gap)')
+    expect(rule(APP_CSS, '.scroll > :first-child')).toContain('margin-top: 0')
+    expect(rule(APP_CSS, '.scroll > .list-section-title:first-child')).toContain('padding-top: 0')
+  })
+
   it('lifts the tab bar into a floating pill', () => {
     const bar = rule(APP_CSS, '.tabbar')
-    expect(bar).toContain('border-radius: var(--radius-pill)')
+    expect(bar).toContain('border-radius: var(--radius-card)')
     expect(bar).toContain('box-shadow: var(--shadow-2)')
     expect(bar).toContain('margin: 0 var(--tabbar-float-inset)')
     expect(bar).toContain('var(--safe-bottom)')
     // A welded bar had a top hairline; a floating pill has page colour there.
     expect(bar).not.toContain('border-top')
+  })
+
+  it('sinks a field into the page instead of lifting it like a card', () => {
+    // The v2 pass made the page gray and the cards white — which quietly turned
+    // the search box into a third card: same fill, same lift, same family of
+    // rounded objects as the group headers above it. A field is the one thing
+    // on a page you type INTO, so it is cut down, not stacked up.
+    for (const sel of ['.searchbar-input', '.search-input']) {
+      const field = rule(APP_CSS, sel)
+      expect(field).toContain('background: var(--color-field-sunken)')
+      expect(field).toContain('box-shadow: none')
+    }
+    // Distinct from the card face in BOTH themes, and from the page too.
+    expect(token(LIGHT, '--color-field-sunken')).not.toBe(token(LIGHT, '--color-bg'))
+    expect(token(LIGHT, '--color-field-sunken')).not.toBe(token(LIGHT, '--color-page-bg'))
+    expect(token(DARK, '--color-field-sunken')).not.toBe(token(DARK, '--color-bg'))
+    expect(token(DARK, '--color-field-sunken')).not.toBe(token(DARK, '--color-page-bg'))
   })
 
   it('marks the selected tab with ink and weight, not a fill behind the glyph', () => {

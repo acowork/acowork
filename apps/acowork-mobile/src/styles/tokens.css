@@ -28,9 +28,14 @@
    * `--color-raised` fails: it equals `--color-bg` in light, so a control
    * painted with it disappears on the page. */
   --color-control: #ffffff;
-  /* The face of a FIELD (an input, a reply box): recessed, so it reads on the
-   * white page and on a white sheet alike. */
+  /* The face of a FIELD (an input, a reply box): recessed against the WHITE
+   * surface it usually sits on (a sheet, a card, the boot screen). */
   --color-field: #f2f2f4;
+  /* A field that sits straight on the PAGE cannot use `--color-field` — it is
+   * the page's own lightness, so the well vanishes and the field reads as a
+   * lifted card, the same object as the group headers around it. One step
+   * darker than `--color-page-bg` keeps a field a hole and a card a bump. */
+  --color-field-sunken: #e4e4e9;
   --color-separator: #ececef;
   /* List-row hairline: desktop's `border-divider` (hsl(0 0% 88%)), one step
    * heavier than the outer hairline so a row boundary survives at 0.5px. */
@@ -308,22 +313,28 @@
  * dark OS — with a media query that combination cannot be expressed without
  * duplicating this whole block. */
 :root[data-theme='dark'] {
-  --color-bg: #0d0d0e;
-  /* Dark keeps the same relationship, just inverted: the page is the darkest
-   * surface and a card is one step up. iOS grouped dark. */
-  --color-page-bg: #0a0a0c;
-  --color-bg-elevated: #141415;
-  --color-bg-grouped: #141415;
+  /* Dark, unlike light, has no shadow to state an edge: a black drop under a
+   * near-black card is invisible, so the LIFTNESS of a card has to be colour.
+   * Light separates 241 -> 255 (a 14-step bump plus a shadow); the old dark
+   * pair was 10 -> 13, which is why cards merged into the page. This ladder
+   * keeps one order everywhere: page < sunken field < card < elevated < sheet.
+   */
+  --color-bg: #1c1c1f;
+  --color-page-bg: #09090b;
+  --color-bg-elevated: #26262b;
   --color-chrome: #1e1e1e;
-  --color-raised: #1c1c1e;
+  --color-raised: #26262b;
   /* Lighter than the dark page AND than the recessed track a segmented control
    * paints, so the thumb is the one object that moves. */
   --color-control: #48484e;
   --color-field: #2c2c2e;
-  --color-separator: #212121;
+  /* In dark a well is LIGHTER than the page (nothing can go below black) and
+   * still a clear step under the card face, so a field never reads as a card. */
+  --color-field-sunken: #141417;
+  --color-separator: #2a2a2e;
   /* The heavier hairline of the pair (desktop `border-divider` dark): row
    * separators and the borders a control needs in dark. */
-  --color-list-sep: #29292b;
+  --color-list-sep: #34343a;
   /* Softened from pure #ffffff — a full-white foreground on the near-black
    * bg glares. desktop's dark text token. */
   --color-label: #e6e6e6;
@@ -344,10 +355,9 @@
   /* Dimmed for the dark bg, same reason as the light value above. */
   --color-warning-quiet: #c98a1e;
   --color-bubble-peer: #202023;
-  --color-composer-bg: #1c1c1e;
+  --color-composer-bg: #2a2a2f;
   /* Dark: the banner is one step LIGHTER than the card (#141415), the same
    * direction the desktop card's title takes in dark. */
-  --color-chat-title: #26262c;
 
   /* Dark elevation: a black shadow on a near-black page buys nothing, so the
    * card's separation comes from a hairline the shadow carries. Same three

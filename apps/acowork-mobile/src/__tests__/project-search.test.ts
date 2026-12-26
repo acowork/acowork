@@ -70,7 +70,8 @@ describe('project list screen', () => {
     'utf8',
   )
 
-  it('renders the same search bar as the chat and docs lists', () => {
+  it('renders the same search head as the chat and docs lists', () => {
+    expect(source).toContain('className="navbar navbar--search"')
     expect(source).toContain('className="search-bar"')
     expect(source).toContain('className="search-input"')
     expect(source).toContain("placeholder={tr('搜索项目')}")

@@ -401,11 +401,10 @@ export function ChatListScreen() {
 
   return (
     <div className="screen">
-      <header className="navbar navbar-large">
-        <h1 className="navbar-title">{tr('聊天')}</h1>
-      </header>
-
-      <div className="searchbar">
+      {/* The field IS the head of this list (`.navbar--search`): the TabBar
+          already says which tab you are on, so a headline above the box that
+          says 搜索… was 65dp spent on one word. */}
+      <header className="navbar navbar--search">
         <input
           className="searchbar-input"
           type="search"
@@ -415,7 +414,7 @@ export function ChatListScreen() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-      </div>
+      </header>
 
       <div className="scroll">
         {loading && agents.length === 0 ? <div className="empty-state">{tr('载入中…')}</div> : null}

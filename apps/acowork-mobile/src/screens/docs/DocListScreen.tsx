@@ -60,32 +60,32 @@ export function DocListScreen() {
 
   return (
     <div className="screen">
-      <header className="navbar navbar-large">
-        <h1 className="navbar-title">{tr('文档')}</h1>
+      {/* The same head as the chat and projects lists (`.navbar--search`) —
+          the tab bar names the tab, the field says what to type. */}
+      <header className="navbar navbar--search">
+        <div className="search-bar">
+          <input
+            className="search-input"
+            type="search"
+            inputMode="search"
+            placeholder={tr('搜索文档')}
+            aria-label={tr('搜索文档')}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value)
+              void runSearch(e.target.value)
+            }}
+            onBlur={() => {
+              if (!text.trim()) clearSearch()
+            }}
+          />
+          {text ? (
+            <button type="button" className="search-clear" aria-label={tr('清除搜索')} onClick={() => { setText(''); clearSearch() }}>
+              {tr('清除')}
+            </button>
+          ) : null}
+        </div>
       </header>
-
-      <div className="search-bar">
-        <input
-          className="search-input"
-          type="search"
-          inputMode="search"
-          placeholder={tr('搜索文档')}
-          aria-label={tr('搜索文档')}
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value)
-            void runSearch(e.target.value)
-          }}
-          onBlur={() => {
-            if (!text.trim()) clearSearch()
-          }}
-        />
-        {text ? (
-          <button type="button" className="search-clear" aria-label={tr('清除搜索')} onClick={() => { setText(''); clearSearch() }}>
-            {tr('清除')}
-          </button>
-        ) : null}
-      </div>
 
       {error ? (
         <div style={{ padding: '0 var(--space-4)' }}>

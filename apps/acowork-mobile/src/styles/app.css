@@ -295,6 +295,11 @@ button {
    * the container padded, every card — <div> row, <button> row, section —
    * fills exactly, whatever tag it happens to be. */
   padding-inline: var(--card-inset);
+  /* One seam under every header, whatever the list starts with. Without it the
+   * gap depended on the first child's own habit — a collapsible header carried
+   * 12px, a caption 16, a plain section none — so the same search box sat
+   * 20dp above the chat list and 8dp above the docs one. */
+  padding-top: var(--card-gap);
   padding-bottom: var(--space-4);
   /* The scroll region is the page itself: a card that scrolls past the
    * viewport edge must still have gray behind it, not the card's white. */
@@ -473,11 +478,27 @@ button {
   border-radius: 0;
   box-shadow: none;
 }
+/* ...and the ROWS go flat with it. On a page a row paints the card face; inside
+ * an overlay that face is one step DARKER than the sheet (light: equal, so this
+ * was invisible until dark grew a real card/page step), which would stripe the
+ * sheet with its own list. */
+.sheet .list-row,
+.drawer .list-row {
+  background: transparent;
+}
 
 /* Inside the padded page a section needs no side margin of its own — and must
  * not take one, or it would sit 24dp in from the edge. */
 .scroll > .list-section {
   margin-inline: 0;
+}
+/* The first object on the page takes the header's seam and nothing else — its
+ * own top margin/padding was written for the space BETWEEN groups. */
+.scroll > :first-child {
+  margin-top: 0;
+}
+.scroll > .list-section-title:first-child {
+  padding-top: 0;
 }
 
 /* Two cards in a row are separated by the gap, never by a rule of their own.
@@ -1279,13 +1300,16 @@ button {
 .tabbar {
   flex: none;
   display: flex;
-  /* A floating capsule, not a welded bar: the page colour shows on three sides
-   * of it and the safe-area inset becomes the gap UNDER it, so the home
-   * indicator reads as clearance for the pill rather than dead chrome. */
+  /* A floating BAR, not a welded one: the page colour shows on all four sides
+   * and the safe-area inset becomes the gap UNDER it, so the home indicator
+   * reads as clearance for the bar rather than dead chrome. */
   height: var(--tabbar-height);
   margin: 0 var(--tabbar-float-inset) calc(var(--tabbar-float-gap) + var(--safe-bottom));
   padding: 0 var(--tabbar-pad-x);
-  border-radius: var(--radius-pill);
+  /* The card radius, not a full pill: a 52dp capsule at 999px had corners twice
+   * as round as every card on the page, so the bar was its own shape language.
+   * One radius for every object that floats on the page. */
+  border-radius: var(--radius-card);
   /* Same floor-then-frost pair as the navbar. */
   background: var(--color-bg);
   background: color-mix(in srgb, var(--color-bg) var(--tabbar-alpha), transparent);
@@ -1923,18 +1947,36 @@ button {
 /* Inbox search, badges, message rendering (§2.3 / §4.3)              */
 /* ================================================================== */
 
-.searchbar {
-  padding: var(--space-2) var(--space-4);
-  flex: none;
+/* A search field IS the head of a tab-root list. The TabBar already names the
+ * tab and the placeholder says what you type into, so the 52dp headline above
+ * it was 65dp spent on one word. The band keeps the navbar's frost, so cards
+ * still dissolve under it instead of slamming into an edge. */
+.navbar--search {
+  grid-template-columns: 1fr;
+  min-height: 0;
+  /* The status bar belongs to the band — a field that slides under the clock is
+   * not a header. No bottom padding: the seam to the first card is the page's
+   * own (`--card-gap`), so the head cannot also own one. */
+  padding: calc(var(--safe-top) + var(--space-2)) var(--space-4) 0;
+}
+/* The field's wrapper, wherever a field carries its own clear button: it is the
+ * box `.search-clear` is positioned against, so `top: 50%` means the field's
+ * centre rather than the band's. */
+.search-bar {
+  position: relative;
+  min-width: 0;
 }
 .searchbar-input {
   width: 100%;
   border: none;
   outline: none;
   border-radius: var(--radius-pill);
-  /* A field is a lifted card on the page, not a gray dent in it. */
-  background: var(--color-bg);
-  box-shadow: var(--shadow-1);
+  /* A field is a WELL in the page, not a second card on it. Lifted + white +
+   * rounded is exactly what the group headers around it already are, so the
+   * search box vanished into the list; a sunken fill and no shadow says
+   * "type here" at a glance, and the pill radius keeps it a different shape. */
+  background: var(--color-field-sunken);
+  box-shadow: none;
   color: var(--color-label);
   font: inherit;
   font-size: 15px;
@@ -1946,22 +1988,19 @@ button {
   -webkit-appearance: none;
 }
 
-/* Docs search — mirrors the Chat `.searchbar` look (rounded, borderless,
- * tinted fill). These classes had no styles before, so the input fell back to
- * the browser default `type="search"` box (border + square corners). */
-.search-bar {
-  position: relative;
-  flex: none;
-  padding: var(--space-2) var(--space-4);
-}
+/* The docs/projects field. Same shape as the chat one; the two class names
+ * survive because their right padding differs (a clear button lives in one). */
 .search-input {
   width: 100%;
   border: none;
   outline: none;
   border-radius: var(--radius-pill);
-  /* A field is a lifted card on the page, not a gray dent in it. */
-  background: var(--color-bg);
-  box-shadow: var(--shadow-1);
+  /* A field is a WELL in the page, not a second card on it. Lifted + white +
+   * rounded is exactly what the group headers around it already are, so the
+   * search box vanished into the list; a sunken fill and no shadow says
+   * "type here" at a glance, and the pill radius keeps it a different shape. */
+  background: var(--color-field-sunken);
+  box-shadow: none;
   color: var(--color-label);
   font: inherit;
   font-size: 15px;
@@ -1975,7 +2014,9 @@ button {
 }
 .search-clear {
   position: absolute;
-  right: calc(var(--space-4) + 8px);
+  /* `.search-bar` IS the field's box now (the band owns the page padding), so
+   * the inset is the field's own, not the old wrapper's. */
+  right: var(--space-2);
   top: 50%;
   transform: translateY(-50%);
   border: none;
