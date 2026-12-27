@@ -11,8 +11,12 @@
  * spawns its own node; relay is a remote Gateway too — `create_local_node`
  * reaches it over the ADR-134 `/node-tunnel` WSS path):
  *   - already running      → nothing;
- *   - enrolled, not running → resume silently, as before;
+ *   - enrolled, not running → resume (claim dialog if a foreign local stack
+ *     still owns the ports);
  *   - not enrolled yet      → ask: "start a local Node?"
+ *
+ * Enroll confirm closes this dialog *before* `start()`, so a stack-claim
+ * dialog from the hook is never covered by the enroll sheet.
  *
  * "Don't ask again" flips the existing `autoStartLocalNode` setting off —
  * one flag, the one Settings already exposes. Nothing new to persist.
@@ -26,12 +30,11 @@ import { useTranslation } from "../../i18n/useTranslation";
 import { useAuthStore } from "../../stores/authStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
-import { useAgentStore } from "../../stores/agentStore";
 import { useToast } from "../common/ToastProvider";
 import { ConfirmDialog } from "../common/ConfirmDialog";
 import { useStartLocalNode } from "../../hooks/useStartLocalNode";
 import { log } from "../../lib/logger";
-import { createLocalNode, fetchLocalNodeStatus } from "../../lib/local-node";
+import { fetchLocalNodeStatus } from "../../lib/local-node";
 
 export function LocalNodeLaunchPrompt() {
   const account = useAuthStore((s) => s.account);
@@ -42,7 +45,7 @@ export function LocalNodeLaunchPrompt() {
   const status = useGatewayStore((s) => s.status);
   const { t } = useTranslation();
   const { addToast } = useToast();
-  const { starting, start } = useStartLocalNode();
+  const { starting, start, conflictDialog } = useStartLocalNode();
 
   const [open, setOpen] = useState(false);
   const [dontRemind, setDontRemind] = useState(false);
@@ -65,12 +68,8 @@ export function LocalNodeLaunchPrompt() {
           setOpen(true);
           return;
         }
-        // Enrolled machine: resume without asking. `silent` keeps a failed
-        // first-time enrollment out of this path — there is none to skip.
-        const res = await createLocalNode({ silent: true });
-        if (res.already_running || res.skipped_not_enrolled) return;
-        log.info("[localNode] resumed local node", { pid: res.pid });
-        await useAgentStore.getState().fetchNodes();
+        // Enrolled machine: resume (may open the stack-claim dialog).
+        await start({ silent: true });
       } catch (e) {
         log.warn("[localNode] launch check failed:", e);
         addToast({
@@ -79,7 +78,7 @@ export function LocalNodeLaunchPrompt() {
         });
       }
     })();
-  }, [account, gatewayMode, gatewayUrl, autoStart, status, addToast, t]);
+  }, [account, gatewayMode, gatewayUrl, autoStart, status, addToast, t, start]);
 
   const close = () => {
     if (dontRemind) setAutoStart(false);
@@ -87,30 +86,36 @@ export function LocalNodeLaunchPrompt() {
   };
 
   const confirm = async () => {
+    // Close enroll *before* start so a claim dialog is never stacked under
+    // this sheet (both are z-50; enroll was rendered after conflictDialog).
+    const remind = dontRemind;
+    setOpen(false);
     if (await start()) {
-      // Keep the tick if it was ticked: the answer is the same either way.
-      close();
+      if (remind) setAutoStart(false);
     }
   };
 
   return (
-    <ConfirmDialog
-      open={open}
-      title={t("agentList.createLocalNode")}
-      message={t("agentList.localNodeBanner")}
-      confirmLabel={starting ? t("agentHub.startLocalNodeStarting") : t("agentList.createLocalNode")}
-      cancelLabel={t("common.cancel")}
-      onConfirm={() => void confirm()}
-      onCancel={close}
-    >
-      <label className="mt-3 flex cursor-pointer items-center gap-2 text-11 text-text-secondary">
-        <input
-          type="checkbox"
-          checked={dontRemind}
-          onChange={(e) => setDontRemind(e.target.checked)}
-        />
-        {t("agentList.localNodeDontRemind")}
-      </label>
-    </ConfirmDialog>
+    <>
+      {conflictDialog}
+      <ConfirmDialog
+        open={open}
+        title={t("agentList.createLocalNode")}
+        message={t("agentList.localNodeBanner")}
+        confirmLabel={starting ? t("agentHub.startLocalNodeStarting") : t("agentList.createLocalNode")}
+        cancelLabel={t("common.cancel")}
+        onConfirm={() => void confirm()}
+        onCancel={close}
+      >
+        <label className="mt-3 flex cursor-pointer items-center gap-2 text-11 text-text-secondary">
+          <input
+            type="checkbox"
+            checked={dontRemind}
+            onChange={(e) => setDontRemind(e.target.checked)}
+          />
+          {t("agentList.localNodeDontRemind")}
+        </label>
+      </ConfirmDialog>
+    </>
   );
 }

@@ -434,7 +434,11 @@ export function AgentLibraryDialog({ open, initialNodeId, onClose }: AgentLibrar
   // a Desktop capability (ADR-087), not a Local-mode feature; the guide
   // explains how to start one elsewhere. This dialog never waits for the
   // node to come online and never chains an install after it.
-  const { starting: startingNode, start: startLocalNode } = useStartLocalNode();
+  const {
+    starting: startingNode,
+    start: startLocalNode,
+    conflictDialog: localNodeConflictDialog,
+  } = useStartLocalNode();
 
   // ── Install ───────────────────────────────────────────────────────────
   const finishInstall = useCallback(
@@ -783,6 +787,7 @@ export function AgentLibraryDialog({ open, initialNodeId, onClose }: AgentLibrar
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
+      {localNodeConflictDialog}
       <div className={DIALOG_BACKDROP_CLASS} onClick={canDismiss ? onClose : undefined} />
 
       <div
