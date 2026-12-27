@@ -109,7 +109,8 @@ pub struct SearchHit {
     pub attachments: Vec<Attachment>,
     /// For an `execution_round` hit: the projection address
     /// `instance|session|round` the client resolves through
-    /// `GET /api/chat-blocks` to render the round's answer fragment. Empty on
+    /// `GET /api/agents/{id}/sessions/{sid}/rounds?ids=` to render the round's
+    /// answer fragment. Empty on
     /// every other kind (ADR-106 D3: the reference carries coordinates, never
     /// content — so the search sidecar stores the coordinate, and the content
     /// is read from the execution session exactly as the transcript reads it).
@@ -177,7 +178,8 @@ fn row_category(m: &SessionMessage) -> i64 {
 }
 
 /// The projection address an `execution_round` hit carries to the client, in
-/// the exact `instance|session|round` form `GET /api/chat-blocks` and the
+/// the exact `instance|session|round` form
+/// `GET /api/agents/{id}/sessions/{sid}/rounds?ids=` and the
 /// frontend `blockRefOf` use. Empty (and so unresolvable) when any coordinate
 /// is missing — a reference without its triple addresses nothing, and the
 /// surface degrades to `brief` rather than inventing a fourth.

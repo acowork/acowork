@@ -67,7 +67,9 @@ pub const KIND_SYSTEM_NOTICE: &str = "system_notice";
 /// ADR-106 D3: the chat's only durable unit of execution work — a **reference**
 /// to one round of an execution session. It carries coordinates, never content:
 /// the round's text lives in the execution session and reaches the chat surface
-/// through the read-time projection (`GET /api/chat-blocks/*`).
+/// through the read-time projection (`GET /api/agents/{id}/sessions/{sid}/rounds?ids=`,
+/// the Gateway proxy → Runtime `adapter/http/rounds.rs`; ADR-135 §9.5 retired the
+/// former `GET /api/chat-blocks` aggregate read).
 pub const KIND_EXECUTION_ROUND: &str = "execution_round";
 
 /// `project_group` sessions are keyed by project id: the same project can
@@ -353,7 +355,7 @@ pub struct IntentMeta {
     pub round_id: String,
     /// ADR-106 D3: the agent instance running that round. With
     /// [`Self::agent_session_id`] it is the projection address the chat surface
-    /// asks `GET /api/chat-blocks/*` for.
+    /// asks `GET /api/agents/{id}/sessions/{sid}/rounds` for.
     #[serde(default)]
     pub agent_instance_id: String,
     /// ADR-106 D3: routing-time fact — did handing this round to the execution
