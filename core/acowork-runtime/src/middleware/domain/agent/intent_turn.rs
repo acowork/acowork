@@ -1564,6 +1564,74 @@ mod tests {
         );
     }
 
+    /// ADR-106 D6 level 3, several-candidate form: the card leaves the Runtime
+    /// as ONE `system_notice` row on the chat, threaded under the human's own
+    /// row, carrying one option per admitted session.
+    ///
+    /// The click posts the option's `session_id` back as `target_session` and
+    /// lands on level 1, so the emission is the only thing standing between a
+    /// human `@` and a session: a POST that never lands leaves the message
+    /// parked on a question nobody was asked, and an option list that arrives
+    /// short would let the human pick from a set the filter never admitted.
+    #[tokio::test]
+    async fn a_multi_candidate_choice_card_posts_every_option_under_the_human_row() {
+        use std::sync::Arc;
+
+        use axum::extract::Json as AxumJson;
+
+        let seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let app = axum::Router::new().route(
+            "/api/intents/chat-append",
+            axum::routing::post(move |AxumJson(body): AxumJson<serde_json::Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(body);
+                    axum::Json(serde_json::json!({ "message_id": "card-1" }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        emit_session_choice(
+            "agent-a",
+            "127.0.0.1",
+            Some(&base),
+            "",
+            "chat-9",
+            "alice",
+            "row-1",
+            "session_choice",
+            vec![
+                serde_json::json!({"session_id": "s-a", "label": "报表"}),
+                serde_json::json!({"session_id": "s-b", "label": "排期"}),
+            ],
+        )
+        .await
+        .expect("the card is written through the Gateway append entry");
+
+        let posted = seen.lock().unwrap();
+        assert_eq!(posted.len(), 1, "one card per ask");
+        let body = &posted[0];
+        assert_eq!(body["chat_session_id"], "chat-9");
+        assert_eq!(body["kind"], acowork_core::intent::chat_kinds::SYSTEM_NOTICE);
+        assert_eq!(body["to"], "alice");
+        // The thread coordinate is the human's row — the answer lookup is by it.
+        assert_eq!(body["meta"]["in_reply_to"], "row-1");
+        assert_eq!(body["meta"]["message_id"], "session_choice:agent-a:row-1");
+        let opts = body["meta"]["options"]
+            .as_array()
+            .expect("the options reach the card");
+        assert_eq!(opts.len(), 2, "every candidate is offered, none silently picked");
+        assert_eq!(opts[0]["session_id"], "s-a");
+        assert_eq!(opts[1]["session_id"], "s-b");
+    }
+
     #[test]
     fn a_surface_names_the_round_derived_from_its_inbound_message() {
         // The root cause this pins: a turn written straight against the
