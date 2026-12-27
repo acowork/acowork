@@ -86,6 +86,8 @@ pub mod model_caps;
 pub mod node;
 pub mod node_tunnel;
 pub mod operation;
+pub mod package_kind;
+pub mod runtime_binding;
 pub mod packaging;
 pub mod path_utils;
 pub mod permission;
@@ -133,6 +135,14 @@ pub use embedding::{EmbeddingError, EmbeddingProvider};
 pub use error::AcoworkError;
 pub use error_codes::{RetryHint, StructuredErrorBody, StructuredErrorCode};
 pub use operation::{OperationId, OperationRecord, OperationState};
+pub use package_kind::{
+    parse_package_kind, resolve_package_kind, PackageKind,
+};
+pub use runtime_binding::{
+    default_binding_from_package, effective_runtime_binding, load_runtime_binding,
+    package_engine_profile_ids, resolve_runtime_binding, runtime_binding_path,
+    save_runtime_binding, RuntimeBinding,
+};
 pub use packaging::{
     PACKAGE_ALWAYS_EXCLUDE_DIRS, PACKAGE_DEFAULT_EXCLUDE_DIRS, PACKAGE_EXCLUDE_PATTERNS,
     PackageOptions, should_exclude_path,

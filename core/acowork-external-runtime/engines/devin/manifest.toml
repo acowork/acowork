@@ -1,0 +1,63 @@
+# Devin — ACP Profile.
+# Derived from Orca DEVIN_LAUNCH_SPEC. Managed account binding → Driver.
+
+schema_version = 1
+id = "devin"
+display_name = "Devin"
+transport = "acp"
+
+[launch]
+command = "devin"
+args = ["acp", "--process-model", "in-process"]
+version_args = ["--version"]
+minimum_version = "3000.14.30821"
+install_path_hints = [
+  "{localappdata}/devin/cli/bin",
+  "{home}/.local/bin",
+]
+
+[env]
+scrub_keys = []
+
+[account]
+mode = "vendor_login"
+home_env = "XDG_DATA_HOME"
+default_home = "{home}/.local/share"
+login_detect = []
+login_hint_i18n = "external.devin.login"
+
+[permissions]
+mode_map = { ask = "ask", accept_edits = "accept-edits", auto = "smart", full_access = "bypass" }
+full_access_answers_requests = false
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = false
+compaction = true
+session_resume = true
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "session"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = false
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.devin"

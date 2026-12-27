@@ -10,6 +10,7 @@ pub mod gateway_link;
 pub mod lsp;
 pub mod node_identity;
 pub mod package_content;
+pub mod runtime_binding;
 pub mod shell;
 pub mod proxy;
 pub mod state;

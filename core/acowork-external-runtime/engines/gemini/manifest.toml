@@ -1,0 +1,62 @@
+# Gemini CLI — ACP Profile.
+# Derived from Orca GEMINI_LAUNCH_SPEC. modelDiscovery unavailable → none.
+
+schema_version = 1
+id = "gemini"
+display_name = "Gemini CLI"
+transport = "acp"
+
+[launch]
+command = "gemini"
+args = ["--acp", "--approval-mode", "default"]
+version_args = ["--version"]
+minimum_version = "0.68.0"
+install_path_hints = []
+
+[env]
+vars = { NO_BROWSER = "true" }
+scrub_keys = []
+
+[account]
+mode = "vendor_login"
+home_env = "GEMINI_CLI_HOME"
+default_home = "{home}"
+login_detect = []
+login_hint_i18n = "external.gemini.login"
+
+[permissions]
+mode_map = {}
+full_access_answers_requests = true
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = false
+reasoning = false
+compaction = false
+session_resume = true
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "none"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = false
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.gemini"
+ship = "beta"

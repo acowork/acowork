@@ -1,0 +1,62 @@
+# CodeBuddy — ACP Profile.
+# Derived from Orca CODEBUDDY_LAUNCH_SPEC.
+
+schema_version = 1
+id = "codebuddy"
+display_name = "CodeBuddy"
+transport = "acp"
+
+[launch]
+command = "codebuddy"
+args = ["--acp"]
+version_args = ["--version"]
+minimum_version = "2.121.0"
+install_path_hints = [
+  "{home}/.local/bin",
+]
+
+[env]
+scrub_keys = []
+
+[account]
+mode = "vendor_login"
+home_env = "CODEBUDDY_CONFIG_DIR"
+default_home = "{home}/.codebuddy"
+login_detect = []
+login_hint_i18n = "external.codebuddy.login"
+
+[permissions]
+mode_map = { ask = "default", accept_edits = "acceptEdits", auto = "auto", full_access = "fullAccess" }
+full_access_answers_requests = false
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = false
+reasoning = false
+compaction = true
+session_resume = true
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "none"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = false
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.codebuddy"

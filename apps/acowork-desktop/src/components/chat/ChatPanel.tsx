@@ -68,7 +68,21 @@ import { useScrollController } from "./useScrollController";
 import { ContextMenu, useContextMenu } from "../common/ContextMenu";
 import { ProviderLogo } from "../common/ProviderLogo";
 import { ConfigureModelButton } from "./ConfigureModelButton";
+import { ExternalInstallCard } from "./ExternalInstallCard";
+import { ExternalLoginCard } from "./ExternalLoginCard";
+import {
+  dismissExternalLoginCard,
+  ensureVendorCli,
+  isExternalLoginCardDismissed,
+  launchVendorCliLogin,
+  loadExternalUiPolicy,
+  policyFromAgentMeta,
+  repairVendorCliPath,
+  type ExternalUiPolicy,
+} from "../../lib/externalUi";
+import { fetchLocalNodeStatus } from "../../lib/local-node";
 import { useToast } from "../common/ToastProvider";
+import type { ExternalLoginHost } from "./ExternalLoginCard";
 
 /**
  * Measure natural dimensions of an image whose src is already settable in the
@@ -535,6 +549,96 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   const currentProvider = sessionState?.provider ?? null;
   const currentAccountId = sessionState?.providerAccountId ?? null;
   const currentReasoningEffort = sessionState?.reasoningEffort ?? null;
+
+  // design 40: external ui_profile / capabilities degrade (null = builtin).
+  // Prefer retained AgentMeta; fall back to HTTP `/profiles` when meta is empty.
+  const [externalUi, setExternalUi] = useState<ExternalUiPolicy | null>(null);
+  const [loginCardDismissed, setLoginCardDismissed] = useState(false);
+  const [installCardDismissed, setInstallCardDismissed] = useState(false);
+  const [loginHost, setLoginHost] = useState<ExternalLoginHost>("unknown");
+  const loginPollGenRef = useRef(0);
+  const agentNodeId = selectedAgent?.node_id ?? null;
+  const agentNodeLabel = useAgentStore((s) => {
+    if (!agentNodeId) return null;
+    const node = s.nodes.find((n) => n.node_id === agentNodeId);
+    return node?.node_name ?? node?.hostname ?? agentNodeId;
+  });
+  const refreshExternalUi = () => {
+    if (!selectedAgentId) return;
+    void loadExternalUiPolicy(
+      selectedAgentId,
+      selectedAgent?.engine_kind ?? selectedAgent?.agent_id ?? null,
+    ).then((policy) => {
+      if (policy) setExternalUi(policy);
+    });
+  };
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      if (!agentNodeId) {
+        if (!cancelled) setLoginHost("unknown");
+        return;
+      }
+      try {
+        const status = await fetchLocalNodeStatus();
+        if (cancelled) return;
+        if (status.node_id && status.node_id === agentNodeId) {
+          setLoginHost("local");
+        } else {
+          setLoginHost("remote");
+        }
+      } catch {
+        if (!cancelled) setLoginHost("unknown");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [agentNodeId]);
+  useEffect(() => {
+    let cancelled = false;
+    loginPollGenRef.current += 1;
+    if (selectedAgentId) {
+      setLoginCardDismissed(isExternalLoginCardDismissed(selectedAgentId));
+      setInstallCardDismissed(false);
+    } else {
+      setLoginCardDismissed(false);
+      setInstallCardDismissed(false);
+    }
+    const fromMeta = selectedAgent
+      ? policyFromAgentMeta(selectedAgent)
+      : null;
+    if (fromMeta) {
+      // Meta has no live detect — paint pickers immediately, then refresh
+      // showLoginCard / showInstallCard from `/profiles` (detect-gated).
+      setExternalUi(fromMeta);
+    } else {
+      setExternalUi(null);
+    }
+    if (!selectedAgentId || !selectedAgent?.alive) {
+      return () => {
+        cancelled = true;
+      };
+    }
+    // Prefer MQTT engine_kind / package id so a multi-row /profiles answer
+    // cannot latch onto catalog rows[0] (antigravity) for a DSH bot.
+    void loadExternalUiPolicy(
+      selectedAgentId,
+      selectedAgent?.engine_kind ?? selectedAgent?.agent_id ?? null,
+    ).then((policy) => {
+      if (!cancelled && policy) setExternalUi(policy);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    selectedAgentId,
+    selectedAgent?.alive,
+    selectedAgent?.track,
+    selectedAgent?.engine_kind,
+    selectedAgent?.ui_profile,
+    selectedAgent?.capabilities_json,
+  ]);
 
   // User profile fields — subscribed at ChatPanel level and passed as props
   // to MessageBubble so React.memo can detect profile changes (name/avatar
@@ -2897,15 +3001,20 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 })()}
               </span>
             </button>
+            {/* `divide-y`, not one `border-b` per row: pill-radius mode squares
+                a `.list-row` back off only inside a divided list (globals.css),
+                otherwise the hairline between two rows curls into a stack of
+                little cards. `h-8` rows + `max-h-32` (4 rows): the scroll cap
+                lands on a row boundary instead of slicing the last one in half. */}
             {!session.todosCollapsed && (
-              <div className="max-h-[7.5rem] overflow-y-auto">
+              <div className="max-h-32 overflow-y-auto divide-y divide-border-divider">
                 {todos.map((item) => {
                   const isCompleted = item.status === "completed";
                   const isInProgress = item.status === "in_progress";
                   return (
                     <div
                       key={item.id}
-                      className={`flex items-start gap-1.5 px-2.5 py-1.5 border-b border-border-divider last:border-b-0 ${listRowHover}`}
+                      className={`flex h-8 items-start gap-1.5 px-2.5 py-1.5 ${listRowHover}`}
                     >
                       <span className={cn(
                         "shrink-0 mt-0.5 select-none",
@@ -2955,11 +3064,11 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 {t("chatPanel.pendingQueue", { count: pendingIntents.length })}
               </span>
             </div>
-            <div className="max-h-[7.5rem] overflow-y-auto">
+            <div className="max-h-32 overflow-y-auto divide-y divide-border-divider">
               {pendingIntents.map((p, i) => (
                 <div
                   key={p.message_id || i}
-                  className={`flex items-start gap-1.5 px-2.5 py-1.5 border-b border-border-divider last:border-b-0 ${listRowHover}`}
+                  className={`flex h-8 items-start gap-1.5 px-2.5 py-1.5 ${listRowHover}`}
                 >
                   <span className="shrink-0 text-10 mt-0.5 text-text-tertiary  select-none">{i + 1}.</span>
                   <span className="flex-1 min-w-0 text-xs text-text-secondary truncate leading-relaxed">
@@ -2983,7 +3092,96 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             icon buttons. Model / reasoning / workspace sit BELOW the capsule on
             the page background, where the responsive fold still owns them.
             ADR-135 D12 U3: hidden while a subagent capsule is active. */}
-        {!subagentReadonly && <div className={COMPOSER_WRAP_CN}>
+        {!subagentReadonly && (
+          <>
+            <div className={COMPOSER_WRAP_CN}>
+            {/* Vendor CLI install / login — adsorbed capsule ABOVE the input
+                shell (not nested inside it). Prefer install over login. */}
+            {externalUi?.showInstallCard && !installCardDismissed ? (
+              <ExternalInstallCard
+                engineKind={externalUi.engineKind}
+                install={externalUi.install}
+                host={loginHost}
+                nodeLabel={agentNodeLabel}
+                onInstall={
+                  selectedAgentId && externalUi.install?.can_install
+                    ? async () => {
+                        try {
+                          await ensureVendorCli(selectedAgentId);
+                          refreshExternalUi();
+                        } catch (err) {
+                          addToast({
+                            type: "error",
+                            message: `${t("external.install.actionFailed")}: ${
+                              err instanceof Error ? err.message : String(err)
+                            }`,
+                          });
+                        }
+                      }
+                    : undefined
+                }
+                onRepairPath={
+                  selectedAgentId && externalUi.install?.can_repair_path
+                    ? async () => {
+                        try {
+                          await repairVendorCliPath(selectedAgentId);
+                          refreshExternalUi();
+                        } catch (err) {
+                          addToast({
+                            type: "error",
+                            message: `${t("external.install.actionFailed")}: ${
+                              err instanceof Error ? err.message : String(err)
+                            }`,
+                          });
+                        }
+                      }
+                    : undefined
+                }
+                onDismiss={() => setInstallCardDismissed(true)}
+              />
+            ) : externalUi?.showLoginCard && !loginCardDismissed ? (
+              <ExternalLoginCard
+                engineKind={externalUi.engineKind}
+                loginHintI18n={externalUi.loginHintI18n}
+                login={externalUi.login}
+                host={loginHost}
+                nodeLabel={agentNodeLabel}
+                onLaunchLogin={
+                  selectedAgentId &&
+                  loginHost === "local" &&
+                  externalUi.login?.can_launch
+                    ? async () => {
+                        try {
+                          await launchVendorCliLogin(selectedAgentId);
+                          // Soft-poll while the user finishes browser OAuth.
+                          const gen = ++loginPollGenRef.current;
+                          const started = Date.now();
+                          const tick = () => {
+                            if (loginPollGenRef.current !== gen) return;
+                            refreshExternalUi();
+                            if (Date.now() - started < 120_000) {
+                              window.setTimeout(tick, 4000);
+                            }
+                          };
+                          window.setTimeout(tick, 4000);
+                        } catch (err) {
+                          addToast({
+                            type: "error",
+                            message: `${t("external.login.actionFailed")}: ${
+                              err instanceof Error ? err.message : String(err)
+                            }`,
+                          });
+                        }
+                      }
+                    : undefined
+                }
+                onRefresh={() => refreshExternalUi()}
+                onDismiss={() => {
+                  if (selectedAgentId) dismissExternalLoginCard(selectedAgentId);
+                  setLoginCardDismissed(true);
+                }}
+              />
+            ) : null}
           <div className={COMPOSER_SHELL_CN}>
             {/* Active skill badge */}
             {activeSkill && (
@@ -3117,6 +3315,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               <ComposerPlusMenu
                 readOnly={readOnlySession}
                 disabled={!selectedAgentId || !currentSessionId}
+                surfaces={externalUi?.surfaces ?? null}
                 onPickAttachments={() => void handleFileUpload()}
                 onPickScreenshot={() => {
                   void startScreenshot();
@@ -3194,6 +3393,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                     menu, plus the "Add Models" entry point. Only enabled when
                     the agent is running. */}
                 {selectedAgent?.alive &&
+                  (externalUi == null || externalUi.showModelPicker) &&
                   (availableModels.length > 0 ? (
                     <ModelMenu
                       models={availableModels}
@@ -3205,9 +3405,21 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                       btnId="model"
                       readOnly={readOnlySession}
                       drawerLabel
-                      effort={currentReasoningEffort}
-                      effortLevels={currentModelReasoningLevels}
-                      onEffortChange={(e) => selectedAgentId && setReasoningEffort(e, selectedAgentId)}
+                      effort={
+                        externalUi && !externalUi.showReasoningPicker
+                          ? null
+                          : currentReasoningEffort
+                      }
+                      effortLevels={
+                        externalUi && !externalUi.showReasoningPicker
+                          ? []
+                          : currentModelReasoningLevels
+                      }
+                      onEffortChange={
+                        externalUi && !externalUi.showReasoningPicker
+                          ? undefined
+                          : (e) => selectedAgentId && setReasoningEffort(e, selectedAgentId)
+                      }
                     />
                   ) : (
                     // No provider configured: the pill IS the way out — it
@@ -3217,8 +3429,10 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                   ))}
                 {/* Icons never shrink — see the cluster header. */}
                 <div className="flex shrink-0 items-center gap-1">
-                {/* Context usage icon — shown when session is active */}
-                {selectedAgentId && currentSessionId && <ContextUsageIcon agentId={selectedAgentId} sessionId={currentSessionId} />}
+                {/* Context usage — Host usage ring; hide when Profile says usage=false. */}
+                {selectedAgentId && currentSessionId && (externalUi == null || externalUi.surfaces.usage) && (
+                  <ContextUsageIcon agentId={selectedAgentId} sessionId={currentSessionId} />
+                )}
 
                 {/* Send/Stop button with tooltip above.
                     One control, and the icon says what the click does
@@ -3259,7 +3473,9 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             onClose={textareaMenu.close}
           />
 
-        </div>}
+        </div>
+          </>
+        )}
       </div>
 
       {/* Image unsupported dialog */}
@@ -3791,7 +4007,10 @@ export function ModelMenu({
             visibility: panelPos ? "visible" : "hidden",
           }}
         >
-          <div className="px-3 pt-2.5 pb-1">
+          {/* Menu title. `pb-2` (8px) above the divider, matching the `pt-2`
+              (8px) every section below a divider starts with — the hairline
+              must not sit closer to one side than to the other. */}
+          <div className="px-3 pt-2.5 pb-2">
             <h2 className="text-sm font-normal text-text-secondary ">
               {t("chatPanel.modelMenuTitle")}
             </h2>
@@ -3961,7 +4180,7 @@ export function ModelMenu({
               native range input carries the keyboard and screen-reader shape,
               the pill track, dots and thumb are its painting. */}
           {effort != null && onEffortChange && effortOptions.length > 0 && (
-            <div className="px-3 pb-2">
+            <div className="px-3 pt-2 pb-2">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-10 text-text-tertiary">
                   {t("chatPanel.reasoningMenuTitle")}

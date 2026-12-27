@@ -155,19 +155,25 @@ pub fn classify_candidates(
 /// Win32_Process`. The scan is best-effort — failures degrade to an
 /// empty result (logged) and never fail startup.
 pub async fn scan_runtime_processes() -> Vec<RuntimeCandidate> {
-    let bin_name = if cfg!(windows) {
-        "acowork-runtime.exe"
+    // design 40: also re-adopt external-runtime orphans.
+    let bin_names: &[&str] = if cfg!(windows) {
+        &["acowork-runtime.exe", "acowork-external-runtime.exe"]
     } else {
-        "acowork-runtime"
+        &["acowork-runtime", "acowork-external-runtime"]
     };
-    #[cfg(windows)]
-    {
-        scan_windows(bin_name).await
+
+    let mut out = Vec::new();
+    for bin_name in bin_names {
+        #[cfg(windows)]
+        {
+            out.extend(scan_windows(bin_name).await);
+        }
+        #[cfg(not(windows))]
+        {
+            out.extend(scan_unix(bin_name).await);
+        }
     }
-    #[cfg(not(windows))]
-    {
-        scan_unix(bin_name).await
-    }
+    out
 }
 
 /// Does the first token of a spawn command line point at the runtime

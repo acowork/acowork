@@ -1,0 +1,63 @@
+# Factory Droid — ACP Profile.
+# Derived from Orca DROID_LAUNCH_SPEC.
+
+schema_version = 1
+id = "droid"
+display_name = "Droid"
+transport = "acp"
+
+[launch]
+command = "droid"
+args = ["exec", "--output-format", "acp"]
+version_args = ["--version"]
+minimum_version = "0.236.0"
+install_path_hints = [
+  "{home}/.local/bin",
+]
+
+[env]
+vars = { DROID_DISABLE_AUTO_UPDATE = "true", FACTORY_DROID_AUTO_UPDATE_ENABLED = "false" }
+scrub_keys = []
+
+[account]
+mode = "vendor_login"
+home_env = "FACTORY_HOME_OVERRIDE"
+default_home = "{home}"
+login_detect = []
+login_hint_i18n = "external.droid.login"
+
+[permissions]
+mode_map = { ask = "normal", auto = "auto-medium", full_access = "auto-high" }
+full_access_answers_requests = false
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = false
+reasoning = false
+compaction = true
+session_resume = true
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "none"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = false
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.droid"

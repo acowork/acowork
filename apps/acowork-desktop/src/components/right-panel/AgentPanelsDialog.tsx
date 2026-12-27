@@ -25,7 +25,7 @@
  * `debug` is the exception — it renders `AgentDebugPanel` directly, because
  * that code left `RightPanel` with the pane's debug tab.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   CalendarClock,
   Cpu,
@@ -47,6 +47,10 @@ import {
 import { cn } from "../../lib/utils";
 import { interactiveHover, listRowSelectedTint } from "../../lib/ui-styles";
 import { getGatewayUrl } from "../../lib/config";
+import {
+  isExternalAgent,
+  policyFromAgentMeta,
+} from "../../lib/externalUi";
 import { useAgentStore } from "../../stores/agentStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { useMcpStore } from "../../stores/mcpStore";
@@ -109,6 +113,14 @@ export function AgentPanelsDialog() {
   const debugMode = useAgentStore((s) =>
     s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta.debug_state === "enabled" : false,
   );
+  const selectedMeta = useAgentStore((s) =>
+    s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta : undefined,
+  );
+  const externalPolicy = useMemo(
+    () => (selectedMeta ? policyFromAgentMeta(selectedMeta) : null),
+    [selectedMeta],
+  );
+  const externalTrack = isExternalAgent(selectedMeta);
   // Whether the Memory page may be offered. Same gate the rail tile used
   // (`memoryTabAvailable`): the memory service is up and this agent's memory
   // MCP switch is on. It was missing here, so the nav listed Memory for an
@@ -125,19 +137,19 @@ export function AgentPanelsDialog() {
     selectedAgentId ? s.activeServers[selectedAgentId] : undefined,
   );
   // ADR-135 D15: the target decides which Setup pages exist (the primary-only
-  // ones are hidden for a subagent); the memory gate decides whether the
-  // Memory page is drawn at all.
-  const tabs = panelsDialogTabsForTarget(
-    debugMode,
-    setupTarget,
-    memoryTabAvailable({
+  // ones are hidden for a subagent). design 40: external surfaces drop
+  // Host-product pages; the memory gate decides whether Memory is drawn.
+  const tabs = panelsDialogTabsForTarget(debugMode, setupTarget, {
+    externalTrack,
+    surfaces: externalPolicy?.surfaces ?? null,
+    memoryAvailable: memoryTabAvailable({
       agentRunning: agentAlive,
       memoryServiceReady,
       memoryMcpActive: activeMcpServers
         ? activeMcpServers.includes(MEMORY_MCP_SERVER)
         : null,
     }),
-  );
+  });
   const current = tabs.includes(activeTab) ? activeTab : tabs[0];
 
   // ADR-135 D15: catalog for Primary | subagent:… dropdown.

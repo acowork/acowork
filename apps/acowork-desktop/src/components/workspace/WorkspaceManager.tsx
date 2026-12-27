@@ -284,14 +284,8 @@ function AddWorkspaceDialog({ agentId, onClose, onAdd, recentPaths: _recentPaths
   const [showRemotePicker, setShowRemotePicker] = useState(false);
 
   const handleBrowse = async () => {
-    // Relay mode: server-side fs browse is blocked by the Gateway's
-    // remote ACL (design doc 24 §7.2) and the local dialog is
-    // meaningless for a remote workspace host — button is disabled.
-    if (gatewayMode === "relay") {
-      return;
-    }
-    // Same rule as WorkspaceSelector: the picker names the agent's node,
-    // even when the Gateway itself runs in local mode on this Desktop.
+    // Same rule as WorkspaceSelector: OS dialog only on this machine;
+    // otherwise RemoteFolderPicker (incl. Relay) with `?target=`.
     if (!browsePicksOnThisMachine) {
       setShowRemotePicker(true);
       return;
@@ -334,13 +328,12 @@ function AddWorkspaceDialog({ agentId, onClose, onAdd, recentPaths: _recentPaths
                 type="text"
                 value={path}
                 onChange={(e) => setPath(e.target.value)}
-                placeholder="e.g. F:/work/project"
+                placeholder={t("workspace.pathPlaceholder")}
                 className="flex-1 py-2 text-sm"
               />
               <button
-                onClick={handleBrowse}
-                disabled={gatewayMode === "relay"}
-                className="rounded-md border border-border-strong px-3 py-2 text-sm hover:bg-[var(--color-accent)]/10 disabled:opacity-40 dark:hover:bg-[var(--color-accent)]/15"
+                onClick={() => void handleBrowse()}
+                className="rounded-md border border-border-strong px-3 py-2 text-sm hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
               >
                 {!browsePicksOnThisMachine
                   ? t("workspace.remoteBrowseBtn")

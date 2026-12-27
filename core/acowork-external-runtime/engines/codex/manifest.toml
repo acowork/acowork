@@ -1,0 +1,67 @@
+# Codex — app-server transport.
+# Derived from Orca CODEX_STRUCTURED_AGENT (+ app-server launch).
+
+schema_version = 1
+id = "codex"
+display_name = "Codex"
+transport = "codex_app_server"
+
+[launch]
+command = "codex"
+args = ["app-server"]
+version_args = ["--version"]
+minimum_version = "0.136.0"
+install_path_hints = [
+  "{home}/.local/bin",
+]
+
+[account]
+mode = "vendor_login"
+home_env = "CODEX_HOME"
+default_home = "{home}/.codex"
+login_detect = []
+login_hint_i18n = "external.codex.login"
+
+[permissions]
+# Orca approvalEnforcement: provider — Host does not answer permission RPC.
+mode_map = { ask = "approval=on-request;sandbox=read-only;reviewer=user", auto = "approval=on-request;sandbox=workspace-write;reviewer=auto_review", full_access = "approval=never;sandbox=danger-full-access" }
+enforcement = "provider"
+full_access_answers_requests = false
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = true
+compaction = true
+session_resume = true
+rewind = true
+fork = true
+usage = true
+mcp = true
+image_prompts = true
+steering = true
+thread_goal = true
+skills = false
+builtin_tools = false
+shell_approval = false
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "session"
+config_files = ["{home}/.codex/auth.json", "{home}/.codex/config.toml"]
+
+[ui]
+profile = "external_provider_approval"
+# W1.3: Status may show vendor model; Host set/picker unsupported for now.
+show_model_picker = false
+show_reasoning_picker = true
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.codex"
+ship = "verified"

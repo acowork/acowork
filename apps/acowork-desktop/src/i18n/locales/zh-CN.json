@@ -1084,6 +1084,32 @@
     "noBuiltinTools": "暂无内置工具。",
     "sectionAgentInfo": "Bot 信息",
     "sectionDetails": "详情",
+    "sectionRuntime": "运行时",
+    "runtimeEngine": "执行引擎",
+    "runtimeEngineDesc": "内置 ACowork Runtime，或外部引擎（DSH / Codex / Claude / Pi）。切换会重启 Bot 进程。",
+    "runtimeBusy": "有会话正在执行，结束后再切换运行时。",
+    "runtimeBusyHint": "忙碌中 — 请先结束当前回合，再切换。",
+    "runtimeColdSwitchHint": "该 Bot 正在运行。更改引擎将停止并重新启动进程。",
+    "runtimeRestartTitle": "重启 Bot 以切换运行时？",
+    "runtimeRestartConfirm": "将停止 Bot 进程、写入新的引擎绑定，然后重新启动。进行中的回合不可切换。",
+    "runtimeRestartConfirmLabel": "切换并重启",
+    "runtimeSaved": "运行时绑定已保存",
+    "runtimeSaveFailed": "保存运行时绑定失败",
+    "runtimeLoadFailed": "加载运行时绑定失败",
+    "runtimeLoading": "正在加载运行时绑定…",
+    "runtimeUnavailable": "运行时选择器不可用（{{error}}）。请用 feat/ext-runtime 二进制重新编译并重启 Gateway + Node，再打开 Setup。",
+    "runtimeBuiltin": "内置（ACowork Runtime）",
+    "runtimeProfileDsh": "外部 — DeepSeek Harness（DSH）",
+    "runtimeProfileCodex": "外部 — Codex",
+    "runtimeProfileClaude": "外部 — Claude Code",
+    "runtimeProfilePi": "外部 — Pi",
+    "runtimeProfileOpencode": "外部 — OpenCode",
+    "runtimeProfileOpencode2": "外部 — OpenCode 2",
+    "runtimeProfileCursor": "外部 — Cursor Agent",
+    "runtimeProfileGemini": "外部 — Gemini CLI",
+    "runtimeProfileGrok": "外部 — Grok",
+    "runtimeProfileBeta": "Beta",
+    "runtimeProfileCatalog": "目录",
     "sectionSessionParams": "会话参数",
     "sectionModelParams": "模型参数",
     "sessionLanguage": "会话语言",
@@ -1456,6 +1482,7 @@
     "refresh": "刷新",
     "openShell": "在此工作区打开 Shell",
     "addWorkspace": "添加工作区",
+    "added": "工作区已添加",
     "title": "工作区",
     "remoteBrowseTitle": "浏览远程服务器",
     "remoteBrowseBtn": "浏览服务器",
@@ -1463,6 +1490,8 @@
     "remoteBrowseSelected": "已选择",
     "remoteBrowseSelect": "选择此文件夹",
     "remoteBrowseShowHidden": "显示隐藏文件",
+    "relayPathHint": "通过 Relay 连接时无法浏览文件夹。请输入 Bot 所在机器上的路径。",
+    "pathPlaceholder": "例如 D:\\work\\project 或 /home/user/project",
     "explorer": {
       "agentNotRunning": "启动 Bot 以浏览工作区",
       "loading": "加载中...",
@@ -3423,6 +3452,67 @@
     "paletteKindWorkflow": "工作流",
     "paletteKindApp": "应用",
     "palettePickProject": "选择要新建任务的项目…"
+  },
+  "external": {
+    "login": {
+      "title": "需要登录",
+      "genericHint": "请先在该引擎自带的应用或 CLI 中完成登录，再回到此处继续。",
+      "hintLocalLaunch": "将在本机打开该引擎的登录流程，请在浏览器中完成后回来。",
+      "hintRemote": "此 Agent 跑在 {{node}} 上。请到那台机器（SSH/RDP 或本机终端）完成登录，然后点刷新。",
+      "hintEnvLocal": "请在本机用户环境变量中设置 {{env}}，然后刷新。",
+      "hintEnvRemote": "请在托管此 Agent 的节点 {{node}} 上设置 {{env}}，然后刷新。",
+      "nodeFallback": "远程节点",
+      "actionLaunch": "去登录",
+      "actionCopy": "复制命令",
+      "actionCopyEnv": "复制变量名",
+      "actionRefresh": "我已登录",
+      "actionFailed": "无法启动登录",
+      "copied": "已复制",
+      "working": "处理中…",
+      "dismiss": "关闭"
+    },
+    "install": {
+      "titleMissing": "未找到 CLI",
+      "titlePath": "已找到 CLI，但 PATH 不完整",
+      "hintInstall": "将把该引擎的 CLI 安装到 {{root}}，完成后即可继续。",
+      "hintInstallRemote": "将在节点 {{node}}（Runtime 宿主）安装到 {{root}}，完成后即可继续。",
+      "hintManual": "请先在本机安装该引擎的应用或 CLI，再回到此处继续。",
+      "hintManualRemote": "请先在节点 {{node}} 安装该引擎的应用或 CLI，再回到此处继续。",
+      "hintPath": "CLI 已安装但未加入用户 PATH。添加后终端与重启后仍可找到。",
+      "hintPathRemote": "CLI 在 {{node}} 上，但未加入该机用户 PATH。请在那台机器上添加。",
+      "actionInstall": "安装 CLI",
+      "actionPath": "加入 PATH",
+      "actionFailed": "安装未能完成",
+      "working": "处理中…",
+      "dismiss": "关闭"
+    },
+    "hermes": {
+      "login": "请在 Hermes 应用或 CLI 中完成登录，然后回来。"
+    },
+    "dsh": {
+      "login": "请在 DeepSeek Harness 应用或 CLI 中完成登录，然后回来。"
+    },
+    "codex": {
+      "login": "请在 Codex（ChatGPT）应用或 CLI 中完成登录，然后回来。"
+    },
+    "claude": {
+      "login": "请在 Claude Code 应用或 CLI 中完成登录，然后回来。"
+    },
+    "opencode": {
+      "login": "请在 OpenCode 应用或 CLI 中完成登录，然后回来。"
+    },
+    "opencode2": {
+      "login": "请在 OpenCode 2 应用或 CLI 中完成登录，然后回来。"
+    },
+    "cursor": {
+      "login": "请在 Cursor Agent 应用或 CLI 中完成登录，然后回来。"
+    },
+    "gemini": {
+      "login": "请在 Gemini CLI 中完成登录，然后回来。"
+    },
+    "grok": {
+      "login": "请在 Grok 应用或 CLI 中完成登录，然后回来。"
+    }
   },
   "screenshot": {
     "permission": {

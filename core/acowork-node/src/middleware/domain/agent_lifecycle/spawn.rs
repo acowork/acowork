@@ -120,30 +120,26 @@ pub async fn spawn_agent_process(
     // Carried into the reaper so an exit can only clear *its own* slot.
     spawn_generation: Option<u64>,
 ) -> Result<AgentChild> {
-    // Locate the acowork-runtime binary (sibling of current executable)
-    let runtime_bin = std::env::current_exe()
-        .map_err(|e| NodeError::Lifecycle(format!("Cannot find current executable: {}", e)))?
-        .parent()
-        .map(|p| {
-            let bin_name = if cfg!(windows) {
-                "acowork-runtime.exe"
-            } else {
-                "acowork-runtime"
-            };
-            p.join(bin_name)
-        })
-        .unwrap_or_else(|| {
-            let bin_name = if cfg!(windows) {
-                "acowork-runtime.exe"
-            } else {
-                "acowork-runtime"
-            };
-            std::path::PathBuf::from(bin_name)
-        });
+    // Runtime binding (design 40 extension): instance file overrides package
+    // `package_kind` / `engines/` default. Cold switch only — caller must stop
+    // the process before rewriting `{work_dir}/config/runtime_binding.json`.
+    let binding = acowork_core::effective_runtime_binding(
+        Path::new(install_path),
+        Path::new(workspace),
+    );
+    let external_track = binding.is_external();
+    let runtime_bin = sibling_agent_binary(external_track)?;
 
     let manifest_path = Path::new(install_path).join("manifest.toml");
 
     let mut cmd = tokio::process::Command::new(&runtime_bin);
+    // external-runtime CLI puts platform flags under the `serve` subcommand.
+    if external_track {
+        cmd.arg("serve");
+        if let Some(profile) = binding.profile_id.as_deref().filter(|s| !s.is_empty()) {
+            cmd.arg("--profile").arg(profile);
+        }
+    }
     cmd.arg("--agent-id")
         .arg(agent_id)
         // ADR-073: pass the instance identity so the Runtime builds its
@@ -296,10 +292,38 @@ pub async fn spawn_agent_process(
     // distinguishing two instances of the same package can do so from
     // the spawn log line alone.
     tracing::info!(
-        "Spawned agent Runtime: instance={} package={} (PID: {})",
-        instance_id, agent_id, pid
+        "Spawned agent Runtime: instance={} package={} (PID: {}, track={})",
+        instance_id,
+        agent_id,
+        pid,
+        if external_track {
+            "external"
+        } else {
+            "builtin"
+        }
     );
     Ok(AgentChild { pid })
+}
+
+/// Resolve the sibling agent binary next to the Node executable.
+fn sibling_agent_binary(external_track: bool) -> Result<std::path::PathBuf> {
+    let bin_name = if external_track {
+        if cfg!(windows) {
+            "acowork-external-runtime.exe"
+        } else {
+            "acowork-external-runtime"
+        }
+    } else if cfg!(windows) {
+        "acowork-runtime.exe"
+    } else {
+        "acowork-runtime"
+    };
+
+    Ok(std::env::current_exe()
+        .map_err(|e| NodeError::Lifecycle(format!("Cannot find current executable: {e}")))?
+        .parent()
+        .map(|p| p.join(bin_name))
+        .unwrap_or_else(|| std::path::PathBuf::from(bin_name)))
 }
 
 #[cfg(test)]

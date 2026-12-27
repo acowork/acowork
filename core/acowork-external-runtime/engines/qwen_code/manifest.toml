@@ -1,0 +1,63 @@
+# Qwen Code — ACP Profile.
+# Derived from Orca QWEN_CODE_LAUNCH_SPEC (agent id `qwen-code` → `qwen_code`).
+
+schema_version = 1
+id = "qwen_code"
+display_name = "Qwen Code"
+transport = "acp"
+
+[launch]
+command = "qwen"
+args = ["--acp"]
+version_args = ["--version"]
+minimum_version = "0.16.0"
+install_path_hints = [
+  "{localappdata}/qwen-code/bin",
+  "{home}/.local/bin",
+]
+
+[env]
+scrub_keys = []
+
+[account]
+mode = "vendor_login"
+home_env = "QWEN_HOME"
+default_home = "{home}/.qwen"
+login_detect = []
+login_hint_i18n = "external.qwen_code.login"
+
+[permissions]
+mode_map = { ask = "default", accept_edits = "auto-edit", auto = "auto", full_access = "yolo" }
+full_access_answers_requests = false
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = false
+reasoning = false
+compaction = true
+session_resume = true
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "none"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = false
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.qwen_code"

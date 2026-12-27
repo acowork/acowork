@@ -3258,9 +3258,28 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     if (!sessionId) return;
 
     const previous = getAgentState(get(), agentId).sessionStates[sessionId]?.sessionContextWindow ?? null;
+    const previousUsage =
+      getAgentState(get(), agentId).sessionStates[sessionId]?.contextUsage ?? null;
 
     // Optimistically update frontend state. `null` = no override.
-    set((state) => updateSessionState(state, agentId, sessionId, { sessionContextWindow: window }));
+    // Also rebase the visible gauge denominator (`contextUsage.context_window`)
+    // so the popover header does not keep showing the vendor size until MQTT.
+    set((state) => {
+      const cu = getAgentState(state, agentId).sessionStates[sessionId]?.contextUsage;
+      if (cu && window != null && window > 0) {
+        const total = cu.total_tokens ?? 0;
+        return updateSessionState(state, agentId, sessionId, {
+          sessionContextWindow: window,
+          contextUsage: {
+            ...cu,
+            context_window: window,
+            usage_percent: Math.min(100, Math.round((total / window) * 100)),
+            usable_context: Math.max(0, window - total),
+          },
+        });
+      }
+      return updateSessionState(state, agentId, sessionId, { sessionContextWindow: window });
+    });
 
     // ADR-074 D3: write through the existing HTTP `PUT /sessions/{sid}/config`
     // (Gateway transparently proxies to Runtime) using `SessionConfigDelta`.
@@ -3279,12 +3298,22 @@ export const useChatStore = create<ChatStore>((set, get) => ({
           log.warn(`[ChatStore] setSessionContextWindow HTTP ${resp.status}: ${detail}`);
           // Roll back the optimistic update on failure (the MQTT retained
           // snapshot never arrives for a rejected PUT).
-          set((state) => updateSessionState(state, agentId, sessionId, { sessionContextWindow: previous }));
+          set((state) =>
+            updateSessionState(state, agentId, sessionId, {
+              sessionContextWindow: previous,
+              ...(previousUsage ? { contextUsage: previousUsage } : {}),
+            }),
+          );
         }
       })
       .catch((err: unknown) => {
         log.warn("[ChatStore] setSessionContextWindow failed:", err);
-        set((state) => updateSessionState(state, agentId, sessionId, { sessionContextWindow: previous }));
+        set((state) =>
+          updateSessionState(state, agentId, sessionId, {
+            sessionContextWindow: previous,
+            ...(previousUsage ? { contextUsage: previousUsage } : {}),
+          }),
+        );
       });
   },
   loadAvailableModels: () => {
@@ -5849,11 +5878,22 @@ export function handleMessageEvent(
         // This boot-time snapshot used to carry the *package* name and
         // patching it here reverted every rename on the next Runtime or
         // Desktop start. `version` is the one field only the Runtime knows.
-        const version = data.version;
-        useAgentStore.getState().patchAgentMeta(
-          aid,
-          typeof version === "string" ? { version } : {},
-        );
+        // design 40: also latch track / engine_kind / ui_profile / caps.
+        const patch: {
+          version?: string;
+          track?: string;
+          engine_kind?: string;
+          ui_profile?: string;
+          capabilities_json?: string;
+        } = {};
+        if (typeof data.version === "string") patch.version = data.version;
+        if (typeof data.track === "string") patch.track = data.track;
+        if (typeof data.engine_kind === "string") patch.engine_kind = data.engine_kind;
+        if (typeof data.ui_profile === "string") patch.ui_profile = data.ui_profile;
+        if (typeof data.capabilities_json === "string") {
+          patch.capabilities_json = data.capabilities_json;
+        }
+        useAgentStore.getState().patchAgentMeta(aid, patch);
       }
       break;
     }

@@ -1,7 +1,11 @@
 # 40-external-runtime-protocol — 第三方 Agent 胶水协议与配置驱动接入
 
 > **版本**: v0.1  
-> **状态**: 📝 待评审  
+> **状态**: ✅ Wave 0–2 闭环 · Wave 3：W3.0–3.2b/c 完成（ship 门控 + P1 Beta + install/login UX）；W3.3：**opencode** verified，其余等登录/CLI · **实现（feat/ext-runtime）**: Profile Schema + 四 Transport；ARP-min；RuntimeBinding；lane/resume；权限；W2 model/MCP/compact/Relay；W3 ship + vendor-cli ensure/login；样例包 [`bots/dsh-external-bot`](../../../bots/dsh-external-bot/)。上市计划：[external-runtime-ship-plan.md](../../plan/zh/external-runtime-ship-plan.md)。   
+
+
+> **英文对照**: [en/40-external-runtime-protocol.md](../en/40-external-runtime-protocol.md)  
+
 > **范围**: `acowork-external-runtime`（独立进程）↔ 厂商 CLI；以及它向平台暴露的 **ARP 最小子集**  
 > **参照**: Orca（`E:\projects\github\orca`）Structured Chat / ACP LaunchSpec+Dialect；内部调研 [docs/_internal/research/orca-third-party-agent-integration.md](../../_internal/research/orca-third-party-agent-integration.md)  
 > **与 design 30 的关系**: [30](./30-runtime-protocol-and-pluggable-engine.md) 约束 **builtin**（`acowork-runtime` + EIP 全量）。本文定义 **external 轨**：先接进来、厂商登录、UI 可降级、**胶水层配置化**。两轨并存，约束不互相一刀切。  
@@ -93,6 +97,26 @@ flowchart TB
 | **Transport Driver** | 一种线协议的内置实现（代码） |
 
 > 避免使用 "Adapter" 作为对外名（与 ADR-040 Runtime Adapter 撞名，见 design 30 F14）。实现模块可用 `projection` / `driver`。
+
+### 2.1 Runtime Binding（实例级；bot ≠ 引擎）
+
+**结论**：`.bot` 只描述角色（prompts / skills / avatar / `agent_id`）。**哪条轨、哪个 Engine Profile** 是 **agent instance** 偏好，不焊进 `agent_id`。
+
+| 层 | 内容 |
+|---|---|
+| Bot `.bot` | 角色身份；`package_kind` / 包内 `engines/` 仅作 **默认 binding** |
+| `RuntimeBinding` | `{ track: builtin\|external, profile_id?: string }` |
+| 持久化 | `{work_dir}/config/runtime_binding.json`（实例覆盖优先） |
+| Engine Profiles | 平台侧 `acowork-external-runtime/engines/*` |
+
+规则：
+
+1. **builtin 与 external 对等**，均可作为绑定目标。  
+2. Binding 挂在 **整 bot 进程**（非 per-session）。  
+3. **禁止热切换**：有 in-flight turn → **409 Busy**；否则 stop → 写 binding → 按新 track spawn。  
+4. External 仍支持 Host 多 session / 并发 turn；busy = 该实例任意进行中 turn。
+
+实施笔记：[docs/plan/zh/runtime-binding.md](../../plan/zh/runtime-binding.md)。API：`GET/PUT /api/agents/{id}/runtime-binding`（Gateway 编排冷切换；Node 写文件并探 busy）。
 
 ---
 
@@ -291,7 +315,7 @@ Orca `StructuredAgentRuntimeCatalogEntry.kind`：
 | 能力（Orca） | Profile `capabilities.*` | 备注 |
 |---|---|---|
 | rewind / fork / compact | 同名布尔 | Desktop 降级 |
-| mcpServers | `mcp` | v1 再接平台 MCP catalog 可选 |
+| mcpServers | `mcp` | Wave 2：`caps.mcp` 时注入 Host `config/mcp_servers.json` / active agent MCP → ACP `session/new\|resume` |
 | contextUsage | `usage` | |
 | imagePrompts | `image_prompts` | |
 | steering | `steering` | |
@@ -337,6 +361,8 @@ Orca `StructuredAgentRuntimeCatalogEntry.kind`：
 | ARP-min 起停与一轮流 | ✅ |
 | capabilities → Desktop 降级 | ✅ |
 | vendor_login 卡片 | ✅ |
+| CLI 缺失安装 / PATH 修复（`/vendor-cli/*`，落在 Runtime 宿主 Node） | ✅ |
+| 登录引导：本机拉起 CLI / 远程复制命令 + 回检（G4 账号仍归厂商） | ✅ |
 | 热加载 / 用户目录覆盖 Profile | ✅ |
 | 全量 Orca 引擎生产可用 | ❌ 交给 v1 逐个验证 |
 
@@ -390,8 +416,8 @@ external-runtime **仍是** Node 拉起的进程，走既有 enroll / status / h
 2. 实现 `acowork-external-runtime` + ProfileLoader + Projection  
 3. Driver：`acp` 可用；`codex_app_server` / `claude_stream_json` / `pi_rpc` 接口 + 桩或最小 handshake  
 4. 内置示例 Profile：`fake_acp`（conformance）+ 1 个真实 ACP（建议 `dsh` 或 `hermes`）证明「只加配置」  
-5. Node：`package kind = external` / 或并列 spawn 路径  
-6. Desktop：`external_standard` + `external_vendor_auth` + capabilities 门控  
+5. Node：按实例 **RuntimeBinding** spawn（见 §2.1）；包内 `package_kind` / `engines/` 仅为默认  
+6. Desktop：`external_standard` + `external_vendor_auth` + capabilities 门控；Setup 可选引擎并冷切换  
 
 **退出判据**：假引擎 conformance；用**仅改 Profile** 的方式加载第二个 ACP id（可先指向同一假命令）而不重编。
 
@@ -450,7 +476,9 @@ design 30 文首应交叉引用本文，避免评审时混轨。
 |---|---|
 | 新 crate / bin `acowork-external-runtime` | EGP + ARP-min |
 | 新目录 `engines/**` 或 `bots/external-engines/**` | Profile 包（配置，非 `.bot` 逻辑） |
-| `acowork-node` spawn | 识别 external 包/二进制 |
+| `acowork-node` spawn | 读实例 RuntimeBinding → 选 builtin/external 二进制 + `--profile` |
+| Gateway `/runtime-binding` | GET/PUT；busy 拒绝；冷切换 stop→写→start |
+| Desktop Setup | Runtime 选择器 + busy 文案 |
 | Desktop | ui_profile 注册表 + 登录卡 + capabilities |
 | `mqtt_payload` AgentMeta | `track` / `engine_kind` / capabilities（与 30 可共用字段，语义分轨） |
 | design 30 | 文首增加「builtin-only；external 见 design 40」 |
@@ -474,3 +502,5 @@ design 30 文首应交叉引用本文，避免评审时混轨。
 | 版本 | 变更 |
 |---|---|
 | v0.1 | 首版：双轨、EGP（Driver+Profile）、ARP-min、Orca 覆盖矩阵、v0 冻结 / v1 逐引擎验证 |
+| v0.2 | AgentMeta `track`/`engine_kind`/`ui_profile`/`capabilities_json`；CLI `detect`；英文对照 |
+| v0.3 | Live 验证卡；四 Transport 实装；**RuntimeBinding**（实例级冷切换，bot ≠ 引擎） |

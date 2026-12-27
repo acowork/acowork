@@ -1,0 +1,20 @@
+# Sample role package (design 40 + runtime binding).
+# `package_kind` / `engines/` set the *default* RuntimeBinding only — Desktop
+# Setup can cold-switch the instance to builtin or another external profile.
+# agent_id is the role identity; it must not encode the engine.
+
+package_kind = "external"
+
+agent_id = "com.acowork.sample.harness"
+version = "0.1.7"
+name = "Harness sample"
+role = "Sample coding agent"
+description = "Role sample whose default binding is external/DSH; instance may switch runtime via Setup."
+author = "ACowork"
+runtime_version = "0.1.2"
+dev = false
+labels = ["sample", "harness", "dsh", "acp"]
+avatar = "assets/avatar.png"
+
+[[permissions]]
+type = "Network"

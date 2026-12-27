@@ -42,6 +42,7 @@ import {
   SettingsSection,
 } from "../settings/SettingsSection";
 import { BotDetailCard } from "./BotDetailCard";
+import { RuntimeBindingCard } from "./RuntimeBindingCard";
 import { useLayoutStore, type AgentSetupSection } from "../../stores/layoutStore";
 import { CONTROL_SURFACE_CLASS } from "../../lib/ui-styles";
 import { cn } from "../../lib/utils";
@@ -721,11 +722,26 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
     setNameDraft(null);
     const current = selectedAgent.name;
     if (next === current) return;
+    if (!next) {
+      addToast({
+        type: "error",
+        message: t("agentSetup.renameEmpty", {
+          defaultValue: "Bot name cannot be empty.",
+        }),
+      });
+      return;
+    }
     try {
       const cfg = await updateAvatarConfig(selectedAgentId, { name: next });
       applyConfirmedIdentity(cfg);
     } catch (err) {
       log.warn("[AgentSetup] Rename agent failed:", err);
+      addToast({
+        type: "error",
+        message: t("agentSetup.renameFailed", {
+          defaultValue: "Could not rename this bot. Try again after the runtime is ready.",
+        }),
+      });
     }
   };
 
@@ -1185,6 +1201,7 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
       {/* The bot's package / runtime facts — this page's replacement for the
           old right-click "Details" popup, which is gone (the menu offers
           Setup, and this IS where Setup keeps the details). */}
+      <RuntimeBindingCard agentId={selectedAgentId} />
       <BotDetailCard agentId={selectedAgentId} />
       </div>
 

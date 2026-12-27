@@ -299,6 +299,39 @@ describe("ContextUsageIcon", () => {
     expect(screen.getByText("0.4%")).toBeTruthy();
   });
 
+  it("hides the five category rows when sections are absent (external ACP aggregate)", () => {
+    const session =
+      mocks.chatState.agentStates["agent-1"].sessionStates["session-1"];
+    const previousSections = session.contextUsage.sections;
+    session.contextUsage = {
+      ...session.contextUsage,
+      sections: [],
+      usage_percent: 1.0,
+      total_tokens: 11_100,
+      context_window: 1_000_000,
+    };
+
+    const { container } = render(
+      <ContextUsageIcon agentId="agent-1" sessionId="session-1" />,
+    );
+    fireEvent.mouseEnter(container.firstElementChild!);
+
+    expect(screen.getByText("1.0%")).toBeTruthy();
+    expect(screen.queryByText("系统提示词")).toBeNull();
+    expect(screen.queryByText("工具定义")).toBeNull();
+    expect(screen.queryByText("对话消息")).toBeNull();
+    expect(screen.queryByText("连接器")).toBeNull();
+    expect(screen.queryByText("技能")).toBeNull();
+
+    session.contextUsage = {
+      ...session.contextUsage,
+      sections: previousSections,
+      usage_percent: 55.3,
+      total_tokens: 200_000,
+      context_window: 262_100,
+    };
+  });
+
   describe("refreshOnOpen (the Chat block's snapshot contract)", () => {
     it("pulls the session state on each closed→open edge, never while open", async () => {
       const { container } = render(

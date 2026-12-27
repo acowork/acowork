@@ -105,18 +105,55 @@ describe("panelsDialogTabs", () => {
         expect(panelsDialogTabs(false)).toBe(panelsDialogTabs(false));
         expect(panelsDialogTabs(true)).toBe(panelsDialogTabs(true));
         // The memory gate adds a second axis; all four combinations stay stable.
-        expect(panelsDialogTabs(false, false)).toBe(panelsDialogTabs(false, false));
-        expect(panelsDialogTabs(true, false)).toBe(panelsDialogTabs(true, false));
-        expect(panelsDialogTabs(false, true)).toBe(panelsDialogTabs(false));
+        expect(panelsDialogTabs(false, { memoryAvailable: false })).toBe(panelsDialogTabs(false, { memoryAvailable: false }));
+        expect(panelsDialogTabs(true, { memoryAvailable: false })).toBe(panelsDialogTabs(true, { memoryAvailable: false }));
+        expect(panelsDialogTabs(false, { memoryAvailable: true })).toBe(panelsDialogTabs(false));
     });
 
     it("hides the memory page when the gate is closed", () => {
         // The nav must not offer a page that falls back the moment it is
         // selected — that is what made the Memory row look dead.
-        expect(panelsDialogTabs(false, false)).toEqual([...SETUP_SECTION_TABS, "status"]);
-        const debugTabs = panelsDialogTabs(true, false);
+        expect(panelsDialogTabs(false, { memoryAvailable: false })).toEqual([...SETUP_SECTION_TABS, "status"]);
+        const debugTabs = panelsDialogTabs(true, { memoryAvailable: false });
         expect(debugTabs).not.toContain("memory");
         expect(debugTabs[debugTabs.length - 1]).toBe("debug");
+    });
+
+    it("hides Host product tabs for external-track agents until surfaces land", () => {
+        const tabs = panelsDialogTabs(false, { externalTrack: true, memoryAvailable: true });
+        expect(tabs).not.toContain("modelParams");
+        expect(tabs).not.toContain("sessionParams");
+        expect(tabs).not.toContain("chatRouter");
+        expect(tabs).not.toContain("mcpServers");
+        expect(tabs).not.toContain("builtinTools");
+        expect(tabs).not.toContain("schedules");
+        expect(tabs).not.toContain("promptsSkills");
+        expect(tabs).not.toContain("memory");
+        expect(tabs).toContain("setup");
+        expect(tabs).toContain("status");
+        expect(tabs).toContain("permissions");
+    });
+
+    it("filters Bot Setup tabs from Profile surfaces (no engine hardcode)", () => {
+        const tabs = panelsDialogTabs(false, {
+            externalTrack: true,
+            surfaces: {
+                skills: false,
+                mcp: true,
+                builtinTools: false,
+                shellApproval: true,
+                attachments: false,
+                usage: true,
+                schedules: false,
+                hostLlm: false,
+                promptsSkills: false,
+            },
+        });
+        expect(tabs).toContain("mcpServers");
+        expect(tabs).not.toContain("builtinTools");
+        expect(tabs).not.toContain("modelParams");
+        expect(tabs).not.toContain("schedules");
+        expect(tabs).toContain("setup");
     });
 });
 
@@ -189,6 +226,19 @@ describe("panelsDialogTabsForTarget (ADR-135 D15)", () => {
         expect(tabs).toContain("promptsSkills");
         expect(tabs).toContain("builtinTools");
         expect(tabs).toContain("mcpServers");
+        expect(tabs).toContain("status");
+    });
+
+    it("forwards external-track surfaces before primary-only filter", () => {
+        const tabs = panelsDialogTabsForTarget(false, "researcher", {
+            externalTrack: true,
+            surfaces: null,
+            memoryAvailable: true,
+        });
+        expect(tabs).not.toContain("modelParams");
+        expect(tabs).not.toContain("mcpServers");
+        expect(tabs).not.toContain("memory");
+        expect(tabs).toContain("setup");
         expect(tabs).toContain("status");
     });
 });

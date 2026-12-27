@@ -785,6 +785,32 @@
     "defaultReasoningEffortDesc": "新しいセッションが開始する推論強度。自動を選ぶとモデル自身のデフォルトに従います。",
     "sectionAgentInfo": "Bot情報",
     "sectionDetails": "詳細",
+    "sectionRuntime": "ランタイム",
+    "runtimeEngine": "実行エンジン",
+    "runtimeEngineDesc": "組み込み ACowork Runtime、または外部エンジン（DSH / Codex / Claude / Pi）。切り替えは Bot プロセスを再起動します。",
+    "runtimeBusy": "セッションのターンが進行中です。終了してからランタイムを切り替えてください。",
+    "runtimeBusyHint": "ビジー — 現在のターンを終えてから切り替えてください。",
+    "runtimeColdSwitchHint": "この Bot は実行中です。エンジンを変更すると停止して再起動します。",
+    "runtimeRestartTitle": "ランタイム切り替えのため Bot を再起動しますか？",
+    "runtimeRestartConfirm": "Bot プロセスを停止し、新しいエンジン設定を書き込んでから再起動します。進行中のターンがある場合は切り替えできません。",
+    "runtimeRestartConfirmLabel": "切り替えて再起動",
+    "runtimeSaved": "ランタイム設定を保存しました",
+    "runtimeSaveFailed": "ランタイム設定の保存に失敗しました",
+    "runtimeLoadFailed": "ランタイム設定の読み込みに失敗しました",
+    "runtimeLoading": "ランタイム設定を読み込み中…",
+    "runtimeUnavailable": "ランタイム選択が使えません（{{error}}）。feat/ext-runtime のバイナリで Gateway + Node を再ビルド／再起動してから Setup を開き直してください。",
+    "runtimeBuiltin": "組み込み（ACowork Runtime）",
+    "runtimeProfileDsh": "外部 — DeepSeek Harness（DSH）",
+    "runtimeProfileCodex": "外部 — Codex",
+    "runtimeProfileClaude": "外部 — Claude Code",
+    "runtimeProfilePi": "外部 — Pi",
+    "runtimeProfileOpencode": "外部 — OpenCode",
+    "runtimeProfileOpencode2": "外部 — OpenCode 2",
+    "runtimeProfileCursor": "外部 — Cursor Agent",
+    "runtimeProfileGemini": "外部 — Gemini CLI",
+    "runtimeProfileGrok": "外部 — Grok",
+    "runtimeProfileBeta": "Beta",
+    "runtimeProfileCatalog": "カタログ",
     "sectionSessionParams": "セッションパラメータ",
     "sectionModelParams": "モデルパラメータ",
     "sessionLanguage": "セッション言語",
@@ -1153,6 +1179,7 @@
     "refresh": "Refresh",
     "openShell": "このワークスペースでシェルを開く",
     "addWorkspace": "ワークスペースを追加",
+    "added": "ワークスペースを追加しました",
     "title": "ワークスペース",
     "remoteBrowseTitle": "リモートサーバーを閲覧",
     "remoteBrowseBtn": "サーバーを閲覧",
@@ -1160,6 +1187,8 @@
     "remoteBrowseSelected": "選択済み",
     "remoteBrowseSelect": "このフォルダを選択",
     "remoteBrowseShowHidden": "隠しファイルを表示",
+    "relayPathHint": "Relay 経由ではフォルダ参照できません。Bot 側マシンのパスを入力してください。",
+    "pathPlaceholder": "例: D:\\work\\project または /home/user/project",
     "explorer": {
       "agentNotRunning": "Botを起動してワークスペースを閲覧",
       "loading": "読み込み中...",
@@ -2758,6 +2787,67 @@
     "paletteKindWorkflow": "ワークフロー",
     "paletteKindApp": "アプリ",
     "palettePickProject": "新しいタスクのプロジェクトを選択…"
+  },
+  "external": {
+    "login": {
+      "title": "ログインが必要です",
+      "genericHint": "このエンジンのアプリまたは CLI でログインしてから、ここに戻ってください。",
+      "hintLocalLaunch": "このマシンでログインを開きます。ブラウザで完了してから戻ってください。",
+      "hintRemote": "この Agent は {{node}} 上で動作しています。そのマシン（SSH/RDP または端末）でログインしてから更新してください。",
+      "hintEnvLocal": "このマシンのユーザー環境変数に {{env}} を設定してから更新してください。",
+      "hintEnvRemote": "Agent をホストするノード {{node}} で {{env}} を設定してから更新してください。",
+      "nodeFallback": "リモートノード",
+      "actionLaunch": "ログイン",
+      "actionCopy": "コマンドをコピー",
+      "actionCopyEnv": "変数名をコピー",
+      "actionRefresh": "ログイン済み",
+      "actionFailed": "ログインを開始できませんでした",
+      "copied": "コピーしました",
+      "working": "処理中…",
+      "dismiss": "閉じる"
+    },
+    "install": {
+      "titleMissing": "CLI が見つかりません",
+      "titlePath": "CLI はありますが PATH が不完全です",
+      "hintInstall": "このエンジンの CLI を {{root}} にインストールしてから続行できます。",
+      "hintInstallRemote": "ノード {{node}}（Runtime ホスト）の {{root}} にインストールしてから続行できます。",
+      "hintManual": "このエンジンのアプリまたは CLI をこのマシンにインストールしてから戻ってください。",
+      "hintManualRemote": "ノード {{node}} にこのエンジンのアプリまたは CLI をインストールしてから戻ってください。",
+      "hintPath": "CLI はインストール済みですがユーザー PATH にありません。追加するとターミナルや再起動後も見つかります。",
+      "hintPathRemote": "CLI は {{node}} にありますが、そのマシンのユーザー PATH にありません。そちらで追加してください。",
+      "actionInstall": "CLI をインストール",
+      "actionPath": "PATH に追加",
+      "actionFailed": "インストールに失敗しました",
+      "working": "処理中…",
+      "dismiss": "閉じる"
+    },
+    "hermes": {
+      "login": "Hermes のアプリまたは CLI でログインしてから戻ってください。"
+    },
+    "dsh": {
+      "login": "DeepSeek Harness のアプリまたは CLI でログインしてから戻ってください。"
+    },
+    "codex": {
+      "login": "Codex（ChatGPT）のアプリまたは CLI でログインしてから戻ってください。"
+    },
+    "claude": {
+      "login": "Claude Code のアプリまたは CLI でログインしてから戻ってください。"
+    },
+    "opencode": {
+      "login": "OpenCode のアプリまたは CLI でログインしてから戻ってください。"
+    },
+    "opencode2": {
+      "login": "OpenCode 2 のアプリまたは CLI でログインしてから戻ってください。"
+    },
+    "cursor": {
+      "login": "Cursor Agent のアプリまたは CLI でログインしてから戻ってください。"
+    },
+    "gemini": {
+      "login": "Gemini CLI でログインしてから戻ってください。"
+    },
+    "grok": {
+      "login": "Grok のアプリまたは CLI でログインしてから戻ってください。"
+    }
   },
   "screenshot": {
     "permission": {

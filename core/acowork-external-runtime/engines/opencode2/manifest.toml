@@ -1,0 +1,74 @@
+# OpenCode 2.x alias — ACP Profile.
+# Derived from Orca OPENCODE2_LAUNCH_SPEC. Shares accounts/history with opencode.
+
+schema_version = 1
+id = "opencode2"
+display_name = "OpenCode 2"
+transport = "acp"
+
+[launch]
+command = "opencode2"
+args = ["acp"]
+version_args = ["--version"]
+# npm `@opencode-ai/cli` reports `0.0.0-beta-*` while marketing as OpenCode 2.0
+# preview — do not gate on a 2.0.x semver that the published bin never emits.
+install_path_hints = [
+  "{home}/.opencode/bin",
+]
+
+[env]
+vars = { OPENCODE_CLIENT = "acp", OPENCODE_ENABLE_QUESTION_TOOL = "false" }
+scrub_keys = [
+  "OPENCODE_CONFIG_DIR",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "OPENCODE_DB",
+  "OPENCODE_AUTH_CONTENT",
+]
+
+[account]
+mode = "vendor_login"
+default_home = "{home}/.local/share/opencode"
+login_detect = []
+login_hint_i18n = "external.opencode2.login"
+
+[permissions]
+mode_map = {}
+full_access_answers_requests = true
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = false
+compaction = true
+session_resume = true
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "session"
+config_files = [
+  "{home}/.local/share/opencode/auth.json",
+  "{home}/.config/opencode/auth.json",
+]
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = false
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.opencode2"
+ship = "verified"

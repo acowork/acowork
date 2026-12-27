@@ -1,0 +1,70 @@
+# DeepSeek Harness — ACP Profile.
+# Keep in sync with bots/dsh-external-bot/engines/dsh/manifest.toml (shipped source).
+
+schema_version = 1
+id = "dsh"
+display_name = "DeepSeek Harness"
+transport = "acp"
+
+[launch]
+command = "dsh"
+args = ["--profile", "acp"]
+version_args = ["--version"]
+minimum_version = "0.2.0"
+install_path_hints = [
+  "{localappdata}/Programs/DeepSeek Harness/resources/runtime/cli/bin",
+  "D:/DeepSeek Harness/resources/runtime/cli/bin",
+  "{home}/.local/bin",
+  "/usr/local/bin",
+]
+
+[env]
+scrub_keys = ["DSH_PERMISSION_MODE"]
+
+[account]
+mode = "vendor_login"
+home_env = "DSH_HOME"
+default_home = "{home}/.dsh"
+login_detect = ["@exists", "{home}/.dsh/.credentials.yaml"]
+login_hint_i18n = "external.dsh.login"
+
+[permissions]
+full_access_answers_requests = false
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = false
+reasoning = false
+compaction = false
+session_resume = true
+ask_question = false
+rewind = false
+fork = false
+usage = true
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+# Orca uses session listing for model picker; Host still has model_list=false.
+# Session continuity is Host lane + session/resume (ship plan W0), not model discovery.
+discovery = "none"
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = false
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.dsh"
+ship = "verified"

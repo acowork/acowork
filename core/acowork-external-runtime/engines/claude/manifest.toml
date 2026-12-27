@@ -1,0 +1,68 @@
+# Claude Code — stream-json transport (raw CLI MVP; SDK parity deferred).
+# Derived from Orca CLAUDE_STRUCTURED_AGENT. Launch argv owned by Driver.
+
+schema_version = 1
+id = "claude"
+display_name = "Claude Code"
+transport = "claude_stream_json"
+
+[launch]
+command = "claude"
+args = []
+version_args = ["--version"]
+install_path_hints = [
+  "{home}/.local/bin",
+]
+
+[account]
+mode = "vendor_login"
+home_env = "CLAUDE_CONFIG_DIR"
+default_home = "{home}/.claude"
+login_detect = []
+login_hint_i18n = "external.claude.login"
+
+[permissions]
+mode_map = { ask = "default", accept_edits = "acceptEdits", auto = "auto", full_access = "bypassPermissions" }
+enforcement = "provider"
+full_access_answers_requests = false
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+model_list = true
+reasoning = true
+compaction = true
+session_resume = true
+rewind = true
+fork = true
+usage = true
+mcp = true
+image_prompts = true
+steering = true
+skills = false
+builtin_tools = false
+shell_approval = false
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "session"
+# OAuth / API credentials (any one present ⇒ logged in when login_detect is empty).
+config_files = [
+  "{home}/.claude/.credentials.json",
+  "{home}/.claude.json",
+]
+
+[ui]
+profile = "external_provider_approval"
+# W1.3: Status may show vendor model; Host set/picker unsupported for now.
+show_model_picker = false
+show_reasoning_picker = true
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.claude"
+ship = "verified"

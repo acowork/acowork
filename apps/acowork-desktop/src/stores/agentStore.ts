@@ -701,7 +701,7 @@ interface AgentStoreState {
    *  `debug_state` is writable because the debug flow (exit DevMode)
    *  may need to align the local cache to the Gateway's confirmed
    *  state when a refresh fails. */
-  patchAgentMeta: (agentId: string, meta: Partial<Pick<AgentInfo, "name" | "version" | "avatar" | "builtin_avatar" | "role" | "debug_state">>) => void;
+  patchAgentMeta: (agentId: string, meta: Partial<Pick<AgentInfo, "name" | "version" | "avatar" | "builtin_avatar" | "role" | "debug_state" | "track" | "engine_kind" | "ui_profile" | "capabilities_json">>) => void;
 
   // ── Profile actions ──
   //
@@ -747,6 +747,16 @@ const runFetchLatestSession = (agentId: string): Promise<LatestSessionResult> =>
         () => fetch(`${getGatewayUrl()}/api/agents/${agentId}/latest-session`),
         { tag: `AgentStore.fetchLatestSession(${agentId})`, logger: log },
       );
+      // External-runtime used to answer empty with HTTP 204 (no body).
+      // Treat it like 404 `no_session` so we never `resp.json()` an empty
+      // body and hang ChatPanel on "Loading session…".
+      if (resp.status === 204) {
+        useAgentStore.setState((state) => {
+          const key = storageKeyFor(state, agentId);
+          return key ? patchAgent(state, key, { sessionTitle: null }) : { agents: state.agents };
+        });
+        return { status: "no_session" };
+      }
       if (!resp.ok) {
         // ADR-087: 403 means the Gateway refused this account outright
         // (not on the manage list / not `use`-able). Terminal — mark the
@@ -945,7 +955,23 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             // needed. The MQTT `agent_status` handler
             // (updateAgentLiveness) provides the realtime path; this
             // poll is the reconcile fallback that converges any gap.
-            next[id] = { ...existing, meta };
+            //
+            // design 40: `track` / `engine_kind` / `ui_profile` /
+            // `capabilities_json` arrive on retained AgentMeta MQTT, not
+            // on `GET /api/agents`. A blind `meta = raw` wipe would drop
+            // them on every poll and the Desktop would keep showing the
+            // intent Chat surface for external agents.
+            const preserved = {
+              track: raw.track ?? existing.meta.track,
+              engine_kind: raw.engine_kind ?? existing.meta.engine_kind,
+              ui_profile: raw.ui_profile ?? existing.meta.ui_profile,
+              capabilities_json:
+                raw.capabilities_json ?? existing.meta.capabilities_json,
+            };
+            next[id] = {
+              ...existing,
+              meta: { ...meta, ...preserved },
+            };
           } else {
             // ADR-073: profiles persisted pre-multi-instance are keyed by
             // package id — fall back so existing customisations survive

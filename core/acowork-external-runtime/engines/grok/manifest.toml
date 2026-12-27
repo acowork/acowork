@@ -1,0 +1,66 @@
+# Grok — ACP Profile.
+# Derived from Orca GROK_LAUNCH_SPEC (acp-launch-registry.ts).
+# Not migrated: dialect, authMethod, skillRoots, transcript/history, dynamic --always-approve/--plugin-dir.
+
+schema_version = 1
+id = "grok"
+display_name = "Grok"
+transport = "acp"
+
+[launch]
+command = "grok"
+args = ["agent", "stdio"]
+version_args = ["--version"]
+install_path_hints = [
+  "{home}/.grok/bin",
+  "{home}/.local/bin",
+]
+
+[env]
+scrub_keys = []
+
+[account]
+mode = "vendor_login"
+home_env = "GROK_HOME"
+default_home = "{home}/.grok"
+login_detect = []
+login_hint_i18n = "external.grok.login"
+
+[permissions]
+mode_map = {}
+full_access_answers_requests = true
+enforcement = "host_mediated"
+
+[capabilities]
+turn_stream = true
+tool_calls = true
+cancel = true
+# Initialize discovery / dialect not migrated — honest off until Driver hooks land.
+model_list = false
+reasoning = false
+compaction = true
+session_resume = true
+usage = false
+mcp = false
+image_prompts = false
+skills = false
+builtin_tools = false
+shell_approval = true
+schedules = false
+host_llm = false
+host_prompts = false
+
+[model]
+discovery = "none"
+config_files = ["{home}/.grok/auth.json", "{home}/.grok/config.toml"]
+
+[ui]
+profile = "external_vendor_auth"
+show_model_picker = false
+show_reasoning_picker = false
+show_login_card = true
+
+[platform]
+arp_min_version = 1
+engine_kind = "external.grok"
+ship = "beta"

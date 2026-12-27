@@ -27,6 +27,7 @@
  * an invisible panel, and `lib/workspaceFsWatch.ts` needs the difference (see
  * `layoutStore.hoverPanelTab`).
  */
+import type { ExternalUiSurfaces } from "../../lib/externalUi";
 import { SETUP_SECTION_TABS, type PanelTab } from "../../stores/layoutStore";
 
 export interface RightPanelFlags {
@@ -87,21 +88,6 @@ export interface PanelVisibility {
  */
 export const PINNED_PANEL_TABS: readonly PanelTab[] = ["workspace"];
 
-/**
- * The nav items of `AgentPanelsDialog`, in order.
- *
- * `debug` is hidden by default and closes the list when it shows. Debugging is
- * a rare, deliberate mode — the page is a session inspector, not a setting — so
- * an entry that is useless 99% of the time does not earn a permanent slot.
- *
- * `memory` is the other conditional entry, and it is hidden by the SAME rule the
- * old rail tile used (`memoryTabAvailable`), passed in as `memoryAvailable`.
- *
- * The consequence is deliberate: the entry appears only once the agent IS in
- * DevMode, so the page itself is not the way IN. DevMode is turned on where it
- * belongs — the runtime's `--dev-mode` flag / `POST /api/agents/{id}/debug/enable`
- * — and the page serves the session from then on (its switch still turns it off).
- */
 /** The pages every agent has, memory aside. `memory` is appended by
  *  `panelsDialogTabs` only when the memory gate is open — see below. */
 const DIALOG_PANEL_TABS: readonly PanelTab[] = [
@@ -110,31 +96,100 @@ const DIALOG_PANEL_TABS: readonly PanelTab[] = [
 ];
 
 /**
- * Identity cache keyed by the two booleans. The dialog feeds the result into
- * hook dependency arrays, so a fresh array per render would re-run them all —
- * the same reason the lists used to be module constants.
+ * Filter Bot Setup / panels-dialog nav from Profile surfaces (design 40).
+ * Builtin agents pass no surfaces → full list. External agents pass the
+ * degrade map from `externalUi.surfaces` — never `if (engine === "dsh")`.
+ *
+ * When `externalTrack` is set but surfaces are not yet known (meta wiped /
+ * `/profiles` pending), hide Host-product pages that almost never apply
+ * until capabilities land (conservative blank rather than a misleading Host
+ * LLM / MCP editor).
+ */
+const EXTERNAL_PENDING_HIDE: ReadonlySet<PanelTab> = new Set([
+  "sessionParams",
+  "modelParams",
+  "chatRouter",
+  "schedules",
+  "builtinTools",
+  "mcpServers",
+  "promptsSkills",
+  // Host memory panel — external engines do not use the Host memory service.
+  "memory",
+]);
+
+/**
+ * Identity cache keyed by every input. The dialog feeds the result into hook
+ * dependency arrays, so a fresh array per render would re-run them all — the
+ * same reason the lists used to be module constants. `surfaces` is keyed by
+ * its bits, so a fresh-but-equal map still hits the entry.
  */
 const dialogTabsCache = new Map<string, readonly PanelTab[]>();
 
 /**
- * `memoryAvailable` is `memoryTabAvailable(...)` for the selected agent: the
- * Memory page needs the memory service AND the agent's memory MCP switch. When
- * it is closed the entry must not be drawn at all — the nav used to list it
- * unconditionally, and `AppLayout`'s fall-back effect bounced the tab straight
- * back to Status, so the row looked dead.
+ * The nav items of `AgentPanelsDialog`, in order.
+ *
+ * `debug` is hidden by default and closes the list when it shows. Debugging is
+ * a rare, deliberate mode — the page is a session inspector, not a setting — so
+ * an entry that is useless 99% of the time does not earn a permanent slot, and
+ * it appears only once the agent IS in DevMode: the page is not the way IN.
+ * DevMode is turned on where it belongs — the runtime's `--dev-mode` flag /
+ * `POST /api/agents/{id}/debug/enable` — and the page serves the session from
+ * then on (its switch still turns it off).
+ *
+ * `memory` is appended only when `memoryAvailable` is true — pass
+ * `memoryTabAvailable(...)` for the selected agent: the page needs the memory
+ * service AND the agent's memory MCP switch. When the gate is closed the entry
+ * must not be drawn at all; the nav used to list it unconditionally, and
+ * `AppLayout`'s fall-back effect bounced the tab straight back to Status, so
+ * the row looked dead.
+ *
+ * `externalTrack` / `surfaces` drop the Host-product pages a Profile does not
+ * offer (design 40) — see `EXTERNAL_PENDING_HIDE`.
  */
 export function panelsDialogTabs(
   debugMode: boolean,
-  memoryAvailable = true,
+  opts?: {
+    memoryAvailable?: boolean;
+    externalTrack?: boolean;
+    surfaces?: ExternalUiSurfaces | null;
+  },
 ): readonly PanelTab[] {
-  const key = `${debugMode}:${memoryAvailable}`;
+  const memoryAvailable = opts?.memoryAvailable ?? true;
+  const externalTrack = opts?.externalTrack === true;
+  const surfaces = externalTrack ? opts?.surfaces ?? null : undefined;
+  const key = `${debugMode}:${memoryAvailable}:${
+    surfaces === undefined ? "-" : surfaces ? JSON.stringify(surfaces) : "?"
+  }`;
   const cached = dialogTabsCache.get(key);
   if (cached) return cached;
   const tabs: PanelTab[] = [...DIALOG_PANEL_TABS];
-  if (memoryAvailable) tabs.push("memory");
+  // Host memory is a Host-runtime surface; external track never offers it.
+  if (memoryAvailable && !externalTrack) tabs.push("memory");
   if (debugMode) tabs.push("debug");
-  dialogTabsCache.set(key, tabs);
-  return tabs;
+  const out = tabs.filter((id) => {
+    if (!externalTrack) return true;
+    if (!surfaces) return !EXTERNAL_PENDING_HIDE.has(id);
+    switch (id) {
+      case "sessionParams":
+      case "modelParams":
+      case "chatRouter":
+        return surfaces.hostLlm;
+      case "schedules":
+        return surfaces.schedules;
+      case "builtinTools":
+        return surfaces.builtinTools;
+      case "mcpServers":
+        return surfaces.mcp;
+      case "promptsSkills":
+        return surfaces.promptsSkills;
+      case "memory":
+        return false;
+      default:
+        return true;
+    }
+  });
+  dialogTabsCache.set(key, out);
+  return out;
 }
 
 /** Primary-only Setup sections (ADR-135 D15) — hidden when editing a subagent. */
@@ -148,11 +203,19 @@ export const PRIMARY_ONLY_SETUP_TABS: readonly PanelTab[] = [
 export function panelsDialogTabsForTarget(
   debugMode: boolean,
   setupTarget: string | null,
-  memoryAvailable = true,
+  opts?: {
+    memoryAvailable?: boolean;
+    externalTrack?: boolean;
+    surfaces?: ExternalUiSurfaces | null;
+  },
 ): readonly PanelTab[] {
-  const tabs = panelsDialogTabs(debugMode, memoryAvailable);
+  const tabs = panelsDialogTabs(debugMode, opts);
   if (!setupTarget) return tabs;
-  const key = `${debugMode}:${memoryAvailable}:${setupTarget}`;
+  const memoryAvailable = opts?.memoryAvailable ?? true;
+  const externalTrack = opts?.externalTrack === true;
+  const surfacesKey =
+    !externalTrack ? "-" : opts?.surfaces ? JSON.stringify(opts.surfaces) : "?";
+  const key = `${debugMode}:${memoryAvailable}:${surfacesKey}:sub:${setupTarget}`;
   const cached = dialogTabsCache.get(key);
   if (cached) return cached;
   const filtered = tabs.filter((t) => !PRIMARY_ONLY_SETUP_TABS.includes(t));

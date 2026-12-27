@@ -17,6 +17,7 @@ members = [
     "acowork-doc",
     "acowork-user",
     "acowork-relay",
+    "acowork-external-runtime",
     # Dev-only: the retrieval-evaluation kernel the memory and runtime test
     # harnesses share. It is a `[dev-dependencies]` entry of those two crates
     # and must never be linked into a shipped binary — see

@@ -1303,6 +1303,11 @@ impl RuntimeMqttClient {
             // ADR-073: instance + location metadata.
             instance_id: data.instance_id.clone(),
             node_id: data.node_id.clone().unwrap_or_default(),
+            // design 40: builtin track; external-runtime fills engine/ui/caps.
+            track: "builtin".into(),
+            engine_kind: String::new(),
+            ui_profile: String::new(),
+            capabilities_json: String::new(),
         };
         let envelope = DataEnvelope {
             gateway_id: String::new(),

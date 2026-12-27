@@ -1224,6 +1224,10 @@ struct HealthResponse {
     status: &'static str,
     agent_id: String,
     degraded_reasons: Vec<String>,
+    /// True when any session has an in-flight turn (runtime-binding cold-switch gate).
+    busy: bool,
+    /// Count of sessions in an active (non-idle) status.
+    turns_in_flight: usize,
 }
 
 async fn health(State(state): State<HttpState>) -> Json<HealthResponse> {
@@ -1232,10 +1236,23 @@ async fn health(State(state): State<HttpState>) -> Json<HealthResponse> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    // Late-bound: before Phase B there is no SessionManager → not busy.
+    let turns_in_flight = if let Some(sm) = state.session_manager_slot.read().await.clone() {
+        let guard = sm.lock().await;
+        guard
+            .session_statuses()
+            .into_iter()
+            .filter(|(_, st)| st.is_active())
+            .count()
+    } else {
+        0
+    };
     Json(HealthResponse {
         status: "ok",
         agent_id: state.agent_id,
         degraded_reasons: degraded,
+        busy: turns_in_flight > 0,
+        turns_in_flight,
     })
 }
 
@@ -5000,6 +5017,9 @@ mod tests {
             body["degraded_reasons"].as_array().unwrap().is_empty(),
             "expected empty degraded_reasons"
         );
+        // Runtime-binding cold-switch gate (Node probes these fields).
+        assert_eq!(body["busy"], false);
+        assert_eq!(body["turns_in_flight"], 0);
 
         // Sessions (empty)
         let url = format!("http://127.0.0.1:{}/sessions", server.port);
