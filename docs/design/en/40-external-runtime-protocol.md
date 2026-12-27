@@ -1,6 +1,7 @@
 # 40-external-runtime-protocol — Third-party agent glue (EGP + ARP-min)
 
-> **Status**: Draft · **Chinese source of truth**: [设计文档 40](../zh/40-external-runtime-protocol.md)  
+> **Status**: Wave 0–2 closed · Wave 3.0–3.2b/c done (ship gate + P1 Beta + install/login UX); W3.3: **opencode** verified, others wait login/CLI · **Chinese source of truth**: [设计文档 40](../zh/40-external-runtime-protocol.md) · Ship plan: [external-runtime-ship-plan.md](../../plan/zh/external-runtime-ship-plan.md)  
+
 > **Builtin track**: [design 30](../../zh/30-runtime-protocol-and-pluggable-engine.md) (REQ-01~04 apply **only** to `acowork-runtime`).
 
 ## Dual track
@@ -24,7 +25,8 @@
 T0 bootstrap: retained `status` / `meta` / `http_endpoint` + LWT.  
 `AgentMeta` carries `track=external`, `engine_kind`, `ui_profile`, `capabilities_json`.
 
-HTTP (v0): `/health`, `/profiles`, `/turn`. Gateway proxies `GET /api/agents/{id}/profiles`.
+HTTP (v0): `/health`, `/profiles`, `/turn`, `/vendor-cli/{ensure,repair-path,login}`.  
+Gateway proxies those under `/api/agents/{id}/…`. CLI ops run on the **Runtime host Node** (not Desktop); Desktop chooses local launch vs remote copy/guide by comparing `node_id`.
 
 ## Runtime Binding (instance-level; bot ≠ engine)
 

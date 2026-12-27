@@ -982,6 +982,7 @@
     "refresh": "Refresh",
     "openShell": "Open a shell in this workspace",
     "addWorkspace": "Add Workspace",
+    "added": "Workspace added",
     "title": "Workspace",
     "remoteBrowseTitle": "Browse Remote Server",
     "remoteBrowseBtn": "Browse Server",
@@ -989,6 +990,8 @@
     "remoteBrowseSelected": "Selected",
     "remoteBrowseSelect": "Select This Folder",
     "remoteBrowseShowHidden": "Show hidden files",
+    "relayPathHint": "Folder browse is unavailable over Relay. Enter a path that exists on the bot’s machine.",
+    "pathPlaceholder": "e.g. D:\\work\\project or /home/user/project",
     "defaultWorkspaceName": "Workspace",
     "loading": "Loading...",
     "ariaLabelClearSearch": "Clear search",
@@ -1500,6 +1503,13 @@
     "runtimeProfileCodex": "External — Codex",
     "runtimeProfileClaude": "External — Claude Code",
     "runtimeProfilePi": "External — Pi",
+    "runtimeProfileOpencode": "External — OpenCode",
+    "runtimeProfileOpencode2": "External — OpenCode 2",
+    "runtimeProfileCursor": "External — Cursor Agent",
+    "runtimeProfileGemini": "External — Gemini CLI",
+    "runtimeProfileGrok": "External — Grok",
+    "runtimeProfileBeta": "Beta",
+    "runtimeProfileCatalog": "catalog",
     "sectionSessionParams": "Session Parameters",
     "sectionModelParams": "Model Parameters",
     "sessionLanguage": "Session Language",
@@ -3445,15 +3455,63 @@
   },
   "external": {
     "login": {
-      "title": "Sign in to the vendor CLI",
-      "genericHint": "This agent uses a third-party engine. Complete vendor login in that tool’s own CLI or app, then continue chatting here.",
+      "title": "Sign-in required",
+      "genericHint": "Finish login in this engine’s own app or CLI, then continue here.",
+      "hintLocalLaunch": "Open this engine’s login on this machine, finish in the browser, then come back.",
+      "hintRemote": "This agent runs on {{node}}. Sign in there (SSH/RDP or that machine’s terminal), then refresh.",
+      "hintEnvLocal": "Set {{env}} in this machine’s User environment, then refresh.",
+      "hintEnvRemote": "Set {{env}} on {{node}} (the Node that hosts this agent), then refresh.",
+      "nodeFallback": "the remote Node",
+      "actionLaunch": "Sign in",
+      "actionCopy": "Copy command",
+      "actionCopyEnv": "Copy env name",
+      "actionRefresh": "I’ve signed in",
+      "actionFailed": "Could not start login",
+      "copied": "Copied",
+      "working": "Working…",
+      "dismiss": "Dismiss"
+    },
+    "install": {
+      "titleMissing": "CLI not found",
+      "titlePath": "CLI found — PATH incomplete",
+      "hintInstall": "Install this engine’s CLI into {{root}}, then continue here.",
+      "hintInstallRemote": "Install this engine’s CLI on {{node}} into {{root}} (Runtime host), then continue here.",
+      "hintManual": "Install this engine’s app or CLI on this machine, then continue here.",
+      "hintManualRemote": "Install this engine’s app or CLI on {{node}}, then continue here.",
+      "hintPath": "The CLI is installed but not on your User PATH. Add it so terminals and restarts keep working.",
+      "hintPathRemote": "The CLI is on {{node}} but not on that machine’s User PATH. Add it there so restarts keep working.",
+      "actionInstall": "Install CLI",
+      "actionPath": "Add to PATH",
+      "actionFailed": "Could not finish install",
+      "working": "Working…",
       "dismiss": "Dismiss"
     },
     "hermes": {
-      "login": "Run Hermes login in your terminal (or open Hermes), then return here."
+      "login": "Sign in with Hermes in its app or CLI, then come back."
     },
     "dsh": {
-      "login": "Sign in to DeepSeek Harness in its CLI, then return here."
+      "login": "Sign in with DeepSeek Harness in its app or CLI, then come back."
+    },
+    "codex": {
+      "login": "Sign in with Codex (ChatGPT) in its app or CLI, then come back."
+    },
+    "claude": {
+      "login": "Sign in with Claude Code in its app or CLI, then come back."
+    },
+    "opencode": {
+      "login": "Sign in with OpenCode in its app or CLI, then come back."
+    },
+    "opencode2": {
+      "login": "Sign in with OpenCode 2 in its app or CLI, then come back."
+    },
+    "cursor": {
+      "login": "Sign in with Cursor Agent in its app or CLI, then come back."
+    },
+    "gemini": {
+      "login": "Sign in with Gemini CLI in its app or CLI, then come back."
+    },
+    "grok": {
+      "login": "Sign in with Grok in its app or CLI, then come back."
     }
   },
   "screenshot": {

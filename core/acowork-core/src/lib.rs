@@ -140,7 +140,8 @@ pub use package_kind::{
 };
 pub use runtime_binding::{
     default_binding_from_package, effective_runtime_binding, load_runtime_binding,
-    resolve_runtime_binding, runtime_binding_path, save_runtime_binding, RuntimeBinding,
+    package_engine_profile_ids, resolve_runtime_binding, runtime_binding_path,
+    save_runtime_binding, RuntimeBinding,
 };
 pub use packaging::{
     PACKAGE_ALWAYS_EXCLUDE_DIRS, PACKAGE_DEFAULT_EXCLUDE_DIRS, PACKAGE_EXCLUDE_PATTERNS,

@@ -37,6 +37,9 @@ mod tests {
             full_access: true,
             workspace_access: "read-write".into(),
             model: None,
+            resume_session_id: None,
+            host_session_id: None,
+            mcp_servers: Vec::new(),
         };
         let p = permission_params(&req);
         assert_eq!(p["approvalPolicy"], "never");

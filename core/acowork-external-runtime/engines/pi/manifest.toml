@@ -48,7 +48,7 @@ discovery = "session"
 
 [ui]
 profile = "external_standard"
-show_model_picker = true
+show_model_picker = false
 show_reasoning_picker = false
 show_login_card = true
 

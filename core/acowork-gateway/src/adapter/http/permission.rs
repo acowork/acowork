@@ -415,6 +415,10 @@ pub fn classify(method: &Method, rest: &str) -> (Op, Tier) {
             | "cron"
             | "manifest"
             | "runtime-binding"
+            // External-runtime Profile catalog (ARP-min `/profiles` via proxy).
+            | "profiles"
+            // External-runtime vendor CLI ensure / PATH repair.
+            | "vendor-cli"
     ) {
         return if matches!(method, &Method::GET | &Method::HEAD) {
             (Op::View, Tier::Agent)
@@ -912,6 +916,12 @@ mod tests {
         assert_eq!(classify(&Method::PUT, "model"), agent(Op::Manage));
         assert_eq!(classify(&Method::GET, "runtime-binding"), agent(Op::View));
         assert_eq!(classify(&Method::PUT, "runtime-binding"), agent(Op::Manage));
+        assert_eq!(classify(&Method::GET, "profiles"), agent(Op::View));
+        assert_eq!(classify(&Method::PUT, "profiles"), agent(Op::Manage));
+        assert_eq!(
+            classify(&Method::POST, "vendor-cli"),
+            agent(Op::Manage)
+        );
         assert_eq!(classify(&Method::GET, "prompts"), agent(Op::View));
         assert_eq!(classify(&Method::PUT, "prompts"), agent(Op::Manage));
 

@@ -303,7 +303,16 @@ async fn main() -> Result<()> {
                     } else {
                         format!("http://{addr}")
                     };
-                    let primary = catalog.primary(profile.as_deref());
+                    // Resolve bound profile: CLI `--profile` → package engines/
+                    // sole id → catalog.primary. Never leave this None when the
+                    // platform catalog is merged in (would bind antigravity etc.).
+                    let resolved_profile = profile.clone().or_else(|| {
+                        package_path.as_ref().and_then(|pkg| {
+                            let ids = acowork_core::package_engine_profile_ids(pkg);
+                            ids.first().cloned()
+                        })
+                    });
+                    let primary = catalog.primary(resolved_profile.as_deref());
                     let mqtt = mqtt_port.map(|port| {
                         let (engine_kind, ui_profile, caps_json) = match primary {
                             Some(p) => (
@@ -348,7 +357,7 @@ async fn main() -> Result<()> {
                             instance_id,
                             work_dir,
                             package_dir: package_path,
-                            primary_profile: profile,
+                            primary_profile: resolved_profile,
                         },
                     )
                     .await?;

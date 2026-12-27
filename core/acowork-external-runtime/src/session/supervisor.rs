@@ -1,6 +1,6 @@
 //! Session supervisor: Profile → Driver → Projection → platform events.
 
-use crate::driver::traits::SessionRequest;
+use crate::driver::traits::{SessionRequest, VendorSession};
 use crate::driver::DriverRegistry;
 use crate::error::{ExtRuntimeError, Result};
 use crate::event::PlatformEvent;
@@ -27,6 +27,8 @@ pub struct TurnOutcome {
     pub profile_id: String,
     pub transport: String,
     pub events: Vec<PlatformEvent>,
+    /// Vendor-reported model for Host Status (read-only; set unsupported).
+    pub vendor_model: Option<String>,
 }
 
 pub struct SessionSupervisor {
@@ -43,9 +45,38 @@ impl SessionSupervisor {
         &self.catalog
     }
 
-    /// Run one turn, invoking `on_event` as each platform event is projected
-    /// (live MQTT / UI). Buffering until TurnEnd leaves Desktop stuck on
-    /// "working" with no tool/think updates for long ACP turns.
+    pub fn drivers(&self) -> &DriverRegistry {
+        &self.drivers
+    }
+
+    /// Acquire + open a vendor session (optionally `session/resume`).
+    /// Caller owns the lifetime — Host lanes must not dispose after each turn.
+    pub async fn open_vendor_session(
+        &self,
+        profile_id: &str,
+        req: &SessionRequest,
+    ) -> Result<(Box<dyn VendorSession>, String, Option<String>)> {
+        let profile = self
+            .catalog
+            .get(profile_id)
+            .ok_or_else(|| ExtRuntimeError::ProfileNotFound(profile_id.to_string()))?;
+
+        if !profile.manifest.capabilities.turn_stream {
+            return Err(ExtRuntimeError::Session(format!(
+                "profile `{profile_id}` does not declare capabilities.turn_stream"
+            )));
+        }
+
+        let transport = profile.manifest.transport.to_string();
+        let driver = self.drivers.get(profile.manifest.transport)?;
+        let handle = driver.acquire(profile, req).await?;
+        let session = driver.open(handle).await?;
+        let provider_session_id = session.provider_session_id();
+        Ok((session, transport, provider_session_id))
+    }
+
+    /// One-shot turn for CLI / conformance: open → prompt → **dispose**.
+    /// Production HTTP turns use [`crate::session::SessionLaneTable`] instead.
     pub async fn run_turn_streaming<F, Fut>(
         &self,
         req: TurnRequest,
@@ -59,30 +90,25 @@ impl SessionSupervisor {
             .catalog
             .get(&req.profile_id)
             .ok_or_else(|| ExtRuntimeError::ProfileNotFound(req.profile_id.clone()))?;
+        let projector = Projector::new(&profile.projection);
 
-        if !profile.manifest.capabilities.turn_stream {
-            return Err(ExtRuntimeError::Session(format!(
-                "profile `{}` does not declare capabilities.turn_stream",
-                req.profile_id
-            )));
-        }
-
-        let driver = self.drivers.get(profile.manifest.transport)?;
-        let handle = driver
-            .acquire(
-                profile,
+        let (mut session, transport, _) = self
+            .open_vendor_session(
+                &req.profile_id,
                 &SessionRequest {
                     workspace: req.workspace.clone(),
                     full_access: req.full_access,
                     workspace_access: req.workspace_access.clone(),
                     model: req.model.clone(),
+                    resume_session_id: None,
+                    host_session_id: None,
+                    mcp_servers: Vec::new(),
                 },
             )
             .await?;
-        let mut session = driver.open(handle).await?;
-        let mut stream = session.start_turn(&req.message).await?;
-        let projector = Projector::new(&profile.projection);
 
+        let vendor_model = session.current_model();
+        let mut stream = session.start_turn(&req.message).await?;
         let mut events = Vec::new();
         while let Some(item) = stream.next().await {
             let vendor = item?;
@@ -103,8 +129,9 @@ impl SessionSupervisor {
 
         Ok(TurnOutcome {
             profile_id: req.profile_id,
-            transport: profile.manifest.transport.to_string(),
+            transport,
             events,
+            vendor_model,
         })
     }
 
@@ -123,23 +150,25 @@ impl SessionSupervisor {
             .catalog
             .get(&req.profile_id)
             .ok_or_else(|| ExtRuntimeError::ProfileNotFound(req.profile_id.clone()))?;
+        let projector = Projector::new(&profile.projection);
 
-        let driver = self.drivers.get(profile.manifest.transport)?;
-        let handle = driver
-            .acquire(
-                profile,
+        let (mut session, transport, _) = self
+            .open_vendor_session(
+                &req.profile_id,
                 &SessionRequest {
                     workspace: req.workspace.clone(),
                     full_access: req.full_access,
                     workspace_access: req.workspace_access.clone(),
                     model: req.model.clone(),
+                    resume_session_id: None,
+                    host_session_id: None,
+                    mcp_servers: Vec::new(),
                 },
             )
             .await?;
-        let mut session = driver.open(handle).await?;
-        let mut stream = session.start_turn(&req.message).await?;
-        let projector = Projector::new(&profile.projection);
 
+        let vendor_model = session.current_model();
+        let mut stream = session.start_turn(&req.message).await?;
         let mut events = Vec::new();
         let deadline = tokio::time::Instant::now() + after;
         let mut cancelled = false;
@@ -176,8 +205,9 @@ impl SessionSupervisor {
 
         Ok(TurnOutcome {
             profile_id: req.profile_id,
-            transport: profile.manifest.transport.to_string(),
+            transport,
             events,
+            vendor_model,
         })
     }
 }

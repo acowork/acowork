@@ -14,6 +14,12 @@ fn default_named_map() -> HashMap<&'static str, &'static str> {
         ("usage_update", "usage"),
         ("token_usage", "usage"),
         ("permission_request", "permission_request"),
+        ("session_notice", "session_notice"),
+        ("compaction", "session_notice"),
+        ("compact", "session_notice"),
+        ("context_compaction", "session_notice"),
+        ("truncated", "session_notice"),
+        ("context_truncated", "session_notice"),
     ])
 }
 
@@ -70,6 +76,9 @@ impl Projector {
             }),
             VendorEvent::PermissionRequest { request_id, detail } => {
                 Some(PlatformEvent::PermissionRequest { request_id, detail })
+            }
+            VendorEvent::SessionNotice { code, message } => {
+                Some(PlatformEvent::SessionNotice { code, message })
             }
             VendorEvent::TurnEnd => Some(PlatformEvent::TurnEnd),
             VendorEvent::TurnError { message } => Some(PlatformEvent::TurnError { message }),
@@ -137,6 +146,14 @@ impl Projector {
                 request_id: payload_str(&payload, &["request_id", "id"])
                     .unwrap_or_else(|| "unknown".into()),
                 detail: payload_str(&payload, &["detail", "message"]).unwrap_or_default(),
+            }),
+            "session_notice" => Some(PlatformEvent::SessionNotice {
+                code: payload_str(&payload, &["code", "kind", "name"])
+                    .unwrap_or_else(|| name.to_string()),
+                message: payload_str(&payload, &["message", "detail", "text", "reason"])
+                    .unwrap_or_else(|| {
+                        format!("Vendor reported `{name}` (context may have been compacted or truncated).")
+                    }),
             }),
             "turn_end" => Some(PlatformEvent::TurnEnd),
             "turn_error" => Some(PlatformEvent::TurnError {

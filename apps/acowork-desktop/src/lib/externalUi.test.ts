@@ -132,6 +132,64 @@ describe("externalUi", () => {
     expect(shown.showLoginCard).toBe(true);
   });
 
+  it("install card follows /profiles show_install_card + install report", () => {
+    const shown = resolveExternalUiPolicy(
+      row({
+        ui: {
+          profile: "external_vendor_auth",
+          show_model_picker: false,
+          show_reasoning_picker: false,
+          show_login_card: false,
+          show_install_card: true,
+        },
+        install: {
+          state: "missing",
+          path_on_user_path: false,
+          can_repair_path: false,
+          can_install: true,
+          install_root: "D:\\acowork-vendor-cli",
+        },
+      }),
+    );
+    expect(shown.showInstallCard).toBe(true);
+    expect(shown.showLoginCard).toBe(false);
+    expect(shown.install?.can_install).toBe(true);
+    const hidden = resolveExternalUiPolicy(
+      row({
+        ui: {
+          profile: "external_standard",
+          show_model_picker: false,
+          show_reasoning_picker: false,
+          show_login_card: false,
+          show_install_card: false,
+        },
+      }),
+    );
+    expect(hidden.showInstallCard).toBe(false);
+    expect(hidden.install).toBeNull();
+  });
+
+  it("passes login guide from /profiles for local/remote UX", () => {
+    const policy = resolveExternalUiPolicy(
+      row({
+        ui: {
+          profile: "external_vendor_auth",
+          show_model_picker: false,
+          show_reasoning_picker: false,
+          show_login_card: true,
+        },
+        login: {
+          mode: "cli",
+          can_launch: true,
+          command: "claude auth login",
+        },
+      }),
+    );
+    expect(policy.showLoginCard).toBe(true);
+    expect(policy.login?.command).toBe("claude auth login");
+    expect(policy.login?.can_launch).toBe(true);
+  });
+
   it("picks preferred profile by id or engine_kind", () => {
     const rows = [
       row({ id: "a", engine_kind: "external.a" }),

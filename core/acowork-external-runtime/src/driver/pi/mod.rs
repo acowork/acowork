@@ -183,6 +183,9 @@ impl TransportDriver for PiRpcDriver {
             stdin,
             stdout,
             cwd: req.workspace.clone(),
+            resume_session_id: req.resume_session_id.clone(),
+            host_session_id: req.host_session_id.clone(),
+            mcp_servers: req.mcp_servers.clone(),
         })))
     }
 

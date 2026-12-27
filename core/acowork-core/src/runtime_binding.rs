@@ -44,17 +44,36 @@ impl RuntimeBinding {
     }
 }
 
+/// Profile ids declared under `{install}/engines/<id>/` (sorted).
+pub fn package_engine_profile_ids(install_path: &Path) -> Vec<String> {
+    let engines = install_path.join("engines");
+    let Ok(rd) = std::fs::read_dir(&engines) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir() && e.path().join("manifest.toml").is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    ids.sort();
+    ids
+}
+
 /// Package-declared default when no instance override exists.
 ///
-/// Uses existing `package_kind` / `engines/` heuristics. Does **not** invent a
-/// profile id — callers that need one should pick from the catalog (primary /
-/// sole profile) after spawn.
+/// Track from `package_kind` / `engines/` heuristics. For external packages,
+/// `profile_id` is the sole (or first sorted) `engines/<id>/` so Node always
+/// spawns with `--profile` — otherwise a full platform catalog merge would
+/// let `primary(None)` land on an unrelated engine (e.g. antigravity).
 pub fn default_binding_from_package(install_path: &Path) -> RuntimeBinding {
     let track = resolve_package_kind(install_path);
-    RuntimeBinding {
-        track,
-        profile_id: None,
-    }
+    let profile_id = if track.is_external() {
+        let ids = package_engine_profile_ids(install_path);
+        ids.first().cloned()
+    } else {
+        None
+    };
+    RuntimeBinding { track, profile_id }
 }
 
 /// Instance override wins; otherwise package default.
@@ -123,6 +142,21 @@ mod tests {
         .unwrap();
         let resolved = resolve_runtime_binding(tmp.path(), None);
         assert!(resolved.is_external());
+        assert!(resolved.profile_id.is_none()); // no engines/ yet
+    }
+
+    #[test]
+    fn package_engines_sets_profile_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("manifest.toml"),
+            "package_kind = \"external\"\nagent_id = \"x\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.path().join("engines/dsh")).unwrap();
+        fs::write(tmp.path().join("engines/dsh/manifest.toml"), "id = \"dsh\"\n").unwrap();
+        let resolved = default_binding_from_package(tmp.path());
+        assert_eq!(resolved.profile_id.as_deref(), Some("dsh"));
     }
 
     #[test]

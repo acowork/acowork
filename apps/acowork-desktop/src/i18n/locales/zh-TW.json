@@ -821,6 +821,13 @@
     "runtimeProfileCodex": "外部 — Codex",
     "runtimeProfileClaude": "外部 — Claude Code",
     "runtimeProfilePi": "外部 — Pi",
+    "runtimeProfileOpencode": "外部 — OpenCode",
+    "runtimeProfileOpencode2": "外部 — OpenCode 2",
+    "runtimeProfileCursor": "外部 — Cursor Agent",
+    "runtimeProfileGemini": "外部 — Gemini CLI",
+    "runtimeProfileGrok": "外部 — Grok",
+    "runtimeProfileBeta": "Beta",
+    "runtimeProfileCatalog": "目錄",
     "sectionSessionParams": "會話參數",
     "sectionModelParams": "模型參數",
     "sessionLanguage": "會話語言",
@@ -1190,6 +1197,7 @@
     "refresh": "Refresh",
     "openShell": "在此工作區開啟 Shell",
     "addWorkspace": "新增工作區",
+    "added": "工作區已新增",
     "title": "工作區",
     "remoteBrowseTitle": "瀏覽遠端伺服器",
     "remoteBrowseBtn": "瀏覽伺服器",
@@ -1197,6 +1205,8 @@
     "remoteBrowseSelected": "已選擇",
     "remoteBrowseSelect": "選擇此資料夾",
     "remoteBrowseShowHidden": "顯示隱藏檔案",
+    "relayPathHint": "透過 Relay 連線時無法瀏覽資料夾。請輸入 Bot 所在機器上的路徑。",
+    "pathPlaceholder": "例如 D:\\work\\project 或 /home/user/project",
     "explorer": {
       "agentNotRunning": "啟動 Bot 以瀏覽工作區",
       "loading": "載入中...",
@@ -2828,15 +2838,63 @@
   },
   "external": {
     "login": {
-      "title": "請先完成廠商登入",
-      "genericHint": "此 Agent 使用第三方引擎。請在對應 CLI／應用完成廠商登入後，再回到此處繼續對話。",
+      "title": "需要登入",
+      "genericHint": "請先在該引擎自帶的應用或 CLI 完成登入，再回到此處繼續。",
+      "hintLocalLaunch": "將在本機開啟此引擎的登入流程，請在瀏覽器完成後回來。",
+      "hintRemote": "此 Agent 執行於 {{node}}。請到該機器（SSH/RDP 或終端）完成登入，然後重新整理。",
+      "hintEnvLocal": "請在本機使用者環境變數設定 {{env}}，然後重新整理。",
+      "hintEnvRemote": "請在托管此 Agent 的節點 {{node}} 設定 {{env}}，然後重新整理。",
+      "nodeFallback": "遠端節點",
+      "actionLaunch": "去登入",
+      "actionCopy": "複製命令",
+      "actionCopyEnv": "複製變數名",
+      "actionRefresh": "我已登入",
+      "actionFailed": "無法啟動登入",
+      "copied": "已複製",
+      "working": "處理中…",
+      "dismiss": "關閉"
+    },
+    "install": {
+      "titleMissing": "找不到 CLI",
+      "titlePath": "已找到 CLI，但 PATH 不完整",
+      "hintInstall": "會將此引擎的 CLI 安裝到 {{root}}，完成後即可繼續。",
+      "hintInstallRemote": "會在節點 {{node}}（Runtime 宿主）安裝到 {{root}}，完成後即可繼續。",
+      "hintManual": "請先在本機安裝此引擎的應用或 CLI，再回到此處繼續。",
+      "hintManualRemote": "請先在節點 {{node}} 安裝此引擎的應用或 CLI，再回到此處繼續。",
+      "hintPath": "CLI 已安裝但未加入使用者 PATH。加入後終端機與重新啟動後仍可找到。",
+      "hintPathRemote": "CLI 在 {{node}} 上，但未加入該機使用者 PATH。請在那台機器上加入。",
+      "actionInstall": "安裝 CLI",
+      "actionPath": "加入 PATH",
+      "actionFailed": "安裝未能完成",
+      "working": "處理中…",
       "dismiss": "關閉"
     },
     "hermes": {
-      "login": "請在終端機完成 Hermes 登入（或開啟 Hermes），然後回到此處。"
+      "login": "請在 Hermes 應用或 CLI 完成登入，然後回來。"
     },
     "dsh": {
-      "login": "請在 DeepSeek Harness CLI 完成登入，然後回到此處。"
+      "login": "請在 DeepSeek Harness 應用或 CLI 完成登入，然後回來。"
+    },
+    "codex": {
+      "login": "請在 Codex（ChatGPT）應用或 CLI 完成登入，然後回來。"
+    },
+    "claude": {
+      "login": "請在 Claude Code 應用或 CLI 完成登入，然後回來。"
+    },
+    "opencode": {
+      "login": "請在 OpenCode 應用或 CLI 完成登入，然後回來。"
+    },
+    "opencode2": {
+      "login": "請在 OpenCode 2 應用或 CLI 完成登入，然後回來。"
+    },
+    "cursor": {
+      "login": "請在 Cursor Agent 應用或 CLI 完成登入，然後回來。"
+    },
+    "gemini": {
+      "login": "請在 Gemini CLI 完成登入，然後回來。"
+    },
+    "grok": {
+      "login": "請在 Grok 應用或 CLI 完成登入，然後回來。"
     }
   },
   "screenshot": {

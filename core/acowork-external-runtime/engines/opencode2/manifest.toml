@@ -10,7 +10,8 @@ transport = "acp"
 command = "opencode2"
 args = ["acp"]
 version_args = ["--version"]
-minimum_version = "2.0.14"
+# npm `@opencode-ai/cli` reports `0.0.0-beta-*` while marketing as OpenCode 2.0
+# preview — do not gate on a 2.0.x semver that the published bin never emits.
 install_path_hints = [
   "{home}/.opencode/bin",
 ]
@@ -56,13 +57,18 @@ host_prompts = false
 
 [model]
 discovery = "session"
+config_files = [
+  "{home}/.local/share/opencode/auth.json",
+  "{home}/.config/opencode/auth.json",
+]
 
 [ui]
 profile = "external_vendor_auth"
-show_model_picker = true
+show_model_picker = false
 show_reasoning_picker = false
 show_login_card = true
 
 [platform]
 arp_min_version = 1
 engine_kind = "external.opencode2"
+ship = "verified"

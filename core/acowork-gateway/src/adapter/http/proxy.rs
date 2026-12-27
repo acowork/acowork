@@ -579,6 +579,19 @@ pub fn proxy_routes() -> Router<AppState> {
         // capabilities). Builtin Runtime has no `/profiles` — clients treat
         // 404 as "not external".
         .route("/api/agents/{id}/profiles", get(proxy_get_profiles))
+        // design 40: vendor CLI ensure / User PATH repair (external-runtime only).
+        .route(
+            "/api/agents/{id}/vendor-cli/ensure",
+            post(proxy_post_vendor_cli_ensure),
+        )
+        .route(
+            "/api/agents/{id}/vendor-cli/repair-path",
+            post(proxy_post_vendor_cli_repair_path),
+        )
+        .route(
+            "/api/agents/{id}/vendor-cli/login",
+            post(proxy_post_vendor_cli_login),
+        )
     // NOTE: the global `DefaultBodyLimit` layer is applied at
     // the merged-router level in `http::routes::api_router` so
     // every merged sub-router (agents, chat, proxy, …) shares the
@@ -1044,6 +1057,60 @@ async fn proxy_get_profiles(
     headers: HeaderMap,
 ) -> Response {
     proxy_to_runtime(&state, &id, "/profiles", "", &headers).await
+}
+
+/// Reverse-proxy `POST /api/agents/{id}/vendor-cli/ensure`.
+async fn proxy_post_vendor_cli_ensure(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    proxy_to_runtime_with_method(
+        &state,
+        &id,
+        "/vendor-cli/ensure",
+        "",
+        reqwest::Method::POST,
+        Some(Vec::new()),
+        &headers,
+    )
+    .await
+}
+
+/// Reverse-proxy `POST /api/agents/{id}/vendor-cli/repair-path`.
+async fn proxy_post_vendor_cli_repair_path(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    proxy_to_runtime_with_method(
+        &state,
+        &id,
+        "/vendor-cli/repair-path",
+        "",
+        reqwest::Method::POST,
+        Some(Vec::new()),
+        &headers,
+    )
+    .await
+}
+
+/// Reverse-proxy `POST /api/agents/{id}/vendor-cli/login`.
+async fn proxy_post_vendor_cli_login(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    proxy_to_runtime_with_method(
+        &state,
+        &id,
+        "/vendor-cli/login",
+        "",
+        reqwest::Method::POST,
+        Some(Vec::new()),
+        &headers,
+    )
+    .await
 }
 
 /// Reverse-proxy `GET /api/agents/{id}/sessions/{sid}/messages` to Runtime's `GET /sessions/{sid}/messages`.

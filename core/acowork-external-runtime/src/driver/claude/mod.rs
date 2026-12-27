@@ -158,6 +158,22 @@ impl TransportDriver for ClaudeStreamJsonDriver {
         for key in &profile.manifest.env.scrub_keys {
             cmd.env_remove(key);
         }
+        // Fake Claude: clap owns argv, so resume rides an env var instead of
+        // `--resume` (real CLI still gets `--resume` via build_launch_args).
+        let is_fake_stdio = is_fake_claude_profile(profile)
+            || args.first().map(|a| a.as_str()) == Some("serve-fake-claude");
+        if is_fake_stdio {
+            if let Some(rid) = req
+                .resume_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                cmd.env("ACOWORK_FAKE_CLAUDE_RESUME", rid);
+            } else {
+                cmd.env_remove("ACOWORK_FAKE_CLAUDE_RESUME");
+            }
+        }
         if let Some(home_env) = &profile.manifest.account.home_env
             && let Some(default_home) = &profile.manifest.account.default_home
         {
@@ -188,6 +204,9 @@ impl TransportDriver for ClaudeStreamJsonDriver {
                 stdin,
                 stdout,
                 cwd: req.workspace.clone(),
+                resume_session_id: req.resume_session_id.clone(),
+                host_session_id: req.host_session_id.clone(),
+                mcp_servers: req.mcp_servers.clone(),
             },
             auto_allow_tools,
         })))

@@ -235,10 +235,13 @@ async fn relay_full_path_e2e() {
         .send()
         .await
         .unwrap();
-    assert_eq!(
-        fs.status(),
-        404,
-        "fs browse must stay hidden through the tunnel"
+    // Browse is allowed through the remote ACL; without a user session it
+    // still fails auth (not a 404 hide — typed workspace add already
+    // exposed the same host directories to authenticated remotes).
+    assert!(
+        fs.status() == 401 || fs.status() == 403,
+        "fs browse over tunnel must reach auth, got {}",
+        fs.status()
     );
 
     // ── 2. MQTT over WSS through the tunnel ──────────────────────────

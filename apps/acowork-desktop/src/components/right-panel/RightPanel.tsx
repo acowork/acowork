@@ -1,5 +1,5 @@
 import { paneGutterClass, paneResizeHandleClass, paneResizeHitClass } from "../layout/layoutGeometry";
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useChatStore } from "../../stores/chatStore";
 import { useAgentStore } from "../../stores/agentStore";
@@ -27,6 +27,7 @@ import { useChatSessionStore } from "../../stores/chatSessionStore";
 import type { PanelTab } from "../../stores/layoutStore";
 import { isSetupSection } from "../../stores/layoutStore";
 import type { TokenStatsResponse } from "../../lib/types";
+import { policyFromAgentMeta } from "../../lib/externalUi";
 
 interface RightPanelProps {
   /** Pane width for a pinned instance; overlay / embedded fill their host. */
@@ -83,6 +84,24 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
   const tab: PanelTab = allowedTabs.includes(activeTab) ? activeTab : (allowedTabs[0] ?? "workspace");
   const { selectedAgentId } = useAgentStore();
   const selectedAgent = useAgentStore((s) => s.selectedAgentId ? s.agents[s.selectedAgentId]?.meta : undefined);
+  // Host LLM rows (model / provider / temperature / reasoning) only apply when
+  // the session is Host-driven. External engines like DSH set `host_llm=false`
+  // and do not publish a reliable model id yet (`model_list=false`) — showing
+  // leftover Host session fields (e.g. openrouter/inkling) is wrong.
+  const externalPolicy = useMemo(
+    () => (selectedAgent ? policyFromAgentMeta(selectedAgent) : null),
+    [selectedAgent],
+  );
+  const showHostLlmStatus = useMemo(() => {
+    if (!externalPolicy) return true;
+    return externalPolicy.surfaces.hostLlm;
+  }, [externalPolicy]);
+  // External engines with model_list may publish a vendor model for Status
+  // without Host LLM rows (set/picker unsupported — W1.3).
+  const showVendorModelStatus = useMemo(() => {
+    if (!externalPolicy || externalPolicy.surfaces.hostLlm) return false;
+    return externalPolicy.capabilities.model_list;
+  }, [externalPolicy]);
   const tokenUsage = useChatStore((s) => {
     if (!selectedAgentId) return null;
     const agent = s.agentStates[selectedAgentId];
@@ -572,22 +591,24 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
               />
               <div className="my-2 border-t border-black/[0.04] dark:border-white/[0.06]" />
               <StatRow label={t("rightPanel.iterations")} value={iterations ? String(iterations) : undefined} />
-              {sessionModel && (
+              {(showHostLlmStatus || showVendorModelStatus) && sessionModel ? (
                 <StatRow label={t("rightPanel.labelModel")} value={sessionModel} />
-              )}
-              {sessionProvider && (
+              ) : null}
+              {showHostLlmStatus && sessionProvider ? (
                 <StatRow label={t("rightPanel.labelProvider")} value={sessionProvider} />
-              )}
-              {sessionProviderAlias && (
+              ) : null}
+              {showHostLlmStatus && sessionProviderAlias ? (
                 <StatRow
                   label={t("rightPanel.labelApiKeyAlias")}
                   value={sessionProviderAlias}
                 />
-              )}
-              {reasoningEffort != null && (
+              ) : null}
+              {showHostLlmStatus && reasoningEffort != null ? (
                 <StatRow label={t("rightPanel.labelThinkingLevel")} value={reasoningEffort.charAt(0).toUpperCase() + reasoningEffort.slice(1)} />
-              )}
-              <StatRow label={t("rightPanel.labelTemperature")} value={temperature != null ? temperature.toFixed(2) : undefined} />
+              ) : null}
+              {showHostLlmStatus ? (
+                <StatRow label={t("rightPanel.labelTemperature")} value={temperature != null ? temperature.toFixed(2) : undefined} />
+              ) : null}
               <div className="flex justify-between py-1">
                 <span className="text-text-tertiary">{t("rightPanel.sessionStatusLabel")}</span>
                 <span className="flex items-center gap-1.5 text-text-secondary ">

@@ -476,7 +476,7 @@ const handleCompressSummary = () => {
             </div>
           </div>
 
-          <div className="px-3 pt-2">
+          <div className="px-3 pt-2 pb-3">
             <div className="flex items-center gap-2 whitespace-nowrap">
               <span className="text-[clamp(1.125rem,4.5vw,1.375rem)] font-medium leading-none tracking-[-0.01em] text-text-secondary tabular-nums ">
                 {formatDetailedPercent(usagePercent)}%

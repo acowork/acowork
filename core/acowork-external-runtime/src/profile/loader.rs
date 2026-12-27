@@ -43,7 +43,9 @@ impl ProfileCatalog {
 
     /// Pick the Profile used for ARP-min meta / primary engine.
     ///
-    /// Prefer an explicit id; else the sole profile; else the first non-`fake_acp`.
+    /// Prefer an explicit id; else the sole profile; else the first non-`fake_acp`
+    /// by sorted id (HashMap iteration is nondeterministic — never use it for
+    /// the bound engine of a serve process).
     pub fn primary(&self, prefer: Option<&str>) -> Option<&EngineProfile> {
         if let Some(id) = prefer
             && let Some(p) = self.get(id)
@@ -53,10 +55,16 @@ impl ProfileCatalog {
         if self.profiles.len() == 1 {
             return self.profiles.values().next();
         }
-        self.profiles
-            .values()
-            .find(|p| p.manifest.id != "fake_acp")
-            .or_else(|| self.profiles.values().next())
+        let mut ids: Vec<&str> = self.profiles.keys().map(String::as_str).collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .find(|id| *id != "fake_acp")
+            .and_then(|id| self.profiles.get(id))
+            .or_else(|| {
+                let mut ids: Vec<&str> = self.profiles.keys().map(String::as_str).collect();
+                ids.sort_unstable();
+                ids.first().and_then(|id| self.profiles.get(*id))
+            })
     }
 }
 

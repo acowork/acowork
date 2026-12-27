@@ -118,7 +118,7 @@ describe("panelsDialogTabs", () => {
     });
 
     it("hides Host product tabs for external-track agents until surfaces land", () => {
-        const tabs = panelsDialogTabs(false, { externalTrack: true });
+        const tabs = panelsDialogTabs(false, { externalTrack: true, memoryAvailable: true });
         expect(tabs).not.toContain("modelParams");
         expect(tabs).not.toContain("sessionParams");
         expect(tabs).not.toContain("chatRouter");
@@ -126,6 +126,7 @@ describe("panelsDialogTabs", () => {
         expect(tabs).not.toContain("builtinTools");
         expect(tabs).not.toContain("schedules");
         expect(tabs).not.toContain("promptsSkills");
+        expect(tabs).not.toContain("memory");
         expect(tabs).toContain("setup");
         expect(tabs).toContain("status");
         expect(tabs).toContain("permissions");

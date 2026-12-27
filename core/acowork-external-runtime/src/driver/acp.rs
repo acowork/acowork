@@ -168,12 +168,25 @@ impl TransportDriver for AcpDriver {
             stdin,
             stdout,
             cwd: req.workspace.clone(),
+            resume_session_id: req.resume_session_id.clone(),
+            host_session_id: req.host_session_id.clone(),
+            mcp_servers: req.mcp_servers.clone(),
         })))
     }
 
     async fn open(&self, handle: ProcessHandle) -> Result<Box<dyn VendorSession>> {
         match handle {
-            ProcessHandle::Fake => self.fake.open(ProcessHandle::Fake).await,
+            ProcessHandle::Fake {
+                resume_session_id,
+                mcp_server_count,
+            } => {
+                self.fake
+                    .open(ProcessHandle::Fake {
+                        resume_session_id,
+                        mcp_server_count,
+                    })
+                    .await
+            }
             ProcessHandle::AcpStdio(parts) => open_acp_stdio(*parts).await,
             other => Err(ExtRuntimeError::Session(format!(
                 "AcpDriver cannot open handle {}",

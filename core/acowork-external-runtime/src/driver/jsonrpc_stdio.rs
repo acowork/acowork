@@ -5,6 +5,7 @@
 //! [`NdjsonRpcOptions`].
 
 use crate::error::{ExtRuntimeError, Result};
+use crate::session::permission_gate::{acp_permission_outcome, permission_gate};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -47,13 +48,18 @@ impl NdjsonRpcOptions {
 }
 
 /// How to answer vendor → host JSON-RPC/NDJSON requests (method + id).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum ServerRequestPolicy {
     /// ACP `session/request_permission` → allow-once; others method-not-found.
+    /// Used by CLI / conformance (no Host session bound).
     AcpAllowOnce,
+    /// ACP permission waits on Host Desktop approval for `host_session_id`.
+    AcpHostMediated { host_session_id: String },
     /// Codex approval/elicitation methods → accept (full_access / approvalPolicy=never).
     CodexAutoApprove,
-    /// Codex approval/elicitation → decline (Host ask mode; no fail-open).
+    /// Codex approval/elicitation waits on Host Desktop for `host_session_id`.
+    CodexHostMediated { host_session_id: String },
+    /// Codex approval/elicitation → decline (no Host session bound; no fail-open).
     CodexRejectApprovals,
 }
 
@@ -122,7 +128,7 @@ impl JsonRpcPeer {
                             &stdin_reader,
                             &notif_tx,
                             options,
-                            server_policy,
+                            server_policy.clone(),
                         )
                         .await;
                     }
@@ -299,19 +305,27 @@ async fn respond_to_server_request(
     stdin: &SharedStdin,
     id: Value,
     method: &str,
-    _params: Value,
+    params: Value,
     options: NdjsonRpcOptions,
     policy: ServerRequestPolicy,
 ) {
     match policy {
         ServerRequestPolicy::AcpAllowOnce => match method {
             "session/request_permission" => {
-                let result = json!({
-                    "outcome": {
-                        "outcome": "selected",
-                        "optionId": "allow-once"
-                    }
-                });
+                let result = acp_permission_outcome(true, &params);
+                write_response(stdin, &id, &result, options).await;
+            }
+            other => {
+                tracing::warn!(method = other, "ACP: rejecting unsupported server request");
+                write_error_response(stdin, &id, -32601, "method not found", options).await;
+            }
+        },
+        ServerRequestPolicy::AcpHostMediated { host_session_id } => match method {
+            "session/request_permission" => {
+                let approved = permission_gate()
+                    .decide(&host_session_id, &params)
+                    .await;
+                let result = acp_permission_outcome(approved, &params);
                 write_response(stdin, &id, &result, options).await;
             }
             other => {
@@ -328,9 +342,22 @@ async fn respond_to_server_request(
                 write_error_response(stdin, &id, -32601, "method not found", options).await;
             }
         }
+        ServerRequestPolicy::CodexHostMediated { host_session_id } => {
+            if is_codex_approval_method(method) {
+                let approved = permission_gate()
+                    .decide(&host_session_id, &params)
+                    .await;
+                let decision = if approved { "accept" } else { "decline" };
+                let result = json!({ "decision": decision });
+                write_response(stdin, &id, &result, options).await;
+            } else {
+                tracing::warn!(method, "Codex: rejecting unsupported server request");
+                write_error_response(stdin, &id, -32601, "method not found", options).await;
+            }
+        }
         ServerRequestPolicy::CodexRejectApprovals => {
             if is_codex_approval_method(method) {
-                // Do not fail-open when approvalPolicy is on-request.
+                // No Host session — do not fail-open.
                 let result = json!({ "decision": "decline" });
                 write_response(stdin, &id, &result, options).await;
             } else {

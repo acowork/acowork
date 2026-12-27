@@ -93,8 +93,11 @@ pub struct ClaudeSession {
     peer: Arc<LinePeer>,
     child: Child,
     session_id: Option<String>,
+    /// From `system/init` — Host Status read-only display (no set API).
+    model: Option<String>,
     auto_allow_tools: bool,
     disposed: bool,
+    open_notice: Option<(String, String)>,
 }
 
 pub async fn open_claude_session(
@@ -107,7 +110,16 @@ pub async fn open_claude_session(
         stdout,
         cwd: _,
         profile_id: _,
+        resume_session_id,
+        host_session_id: _,
+        mcp_servers: _,
     } = parts;
+
+    let wanted_resume = resume_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let peer = Arc::new(LinePeer::new(stdin, stdout));
     let request_id = peer.next_request_id();
@@ -120,6 +132,7 @@ pub async fn open_claude_session(
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut session_id = None;
+    let mut model = None;
     let mut saw_init = false;
     while Instant::now() < deadline {
         let Some(frame) = peer.recv().await else {
@@ -132,6 +145,11 @@ pub async fn open_claude_session(
                 .get("session_id")
                 .and_then(|s| s.as_str())
                 .map(str::to_string);
+            model = frame
+                .get("model")
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             break;
         }
         // Ignore control_response and other startup noise until init.
@@ -143,12 +161,28 @@ pub async fn open_claude_session(
         ));
     }
 
+    // `--resume` is a launch flag; when the CLI (or fake) could not restore the
+    // prior id it starts a new session — surface the same Host notice as ACP.
+    let mut open_notice = None;
+    if let Some(want) = wanted_resume.as_deref()
+        && session_id.as_deref() != Some(want)
+    {
+        open_notice = Some((
+            "resume_fallback".into(),
+            format!(
+                "Could not restore the previous Claude session (`{want}`). Started a new session — earlier turns in this chat may not be in the model context."
+            ),
+        ));
+    }
+
     Ok(Box::new(ClaudeSession {
         peer,
         child,
         session_id,
+        model,
         auto_allow_tools,
         disposed: false,
+        open_notice,
     }))
 }
 
@@ -307,5 +341,17 @@ impl VendorSession for ClaudeSession {
         self.disposed = true;
         let _ = self.child.kill().await;
         Ok(())
+    }
+
+    fn provider_session_id(&self) -> Option<String> {
+        self.session_id.clone()
+    }
+
+    fn take_open_notice(&mut self) -> Option<(String, String)> {
+        self.open_notice.take()
+    }
+
+    fn current_model(&self) -> Option<String> {
+        self.model.clone()
     }
 }

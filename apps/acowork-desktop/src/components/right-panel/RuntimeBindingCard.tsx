@@ -8,6 +8,9 @@
  * Always renders when an agent is selected — never silently disappear on
  * API failure (a 404 means Gateway/Node was not rebuilt with the binding
  * route; the user still needs to see that).
+ *
+ * Wave 3 ship gate: only `verified` + `beta` profiles are offered (Pi and
+ * other catalog engines stay out of「可用」). Legacy bindings still surface.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { getGatewayUrl } from "../../lib/config";
@@ -34,12 +37,22 @@ interface BindingResponse {
   running: boolean;
 }
 
-/** Profiles with a live transport driver in acowork-external-runtime v0. */
-const EXTERNAL_PROFILES: ReadonlyArray<{ id: string; labelKey: string }> = [
-  { id: "dsh", labelKey: "agentSetup.runtimeProfileDsh" },
-  { id: "codex", labelKey: "agentSetup.runtimeProfileCodex" },
-  { id: "claude", labelKey: "agentSetup.runtimeProfileClaude" },
-  { id: "pi", labelKey: "agentSetup.runtimeProfilePi" },
+type ShipTier = "verified" | "beta";
+
+/** Mirrors `platform.ship` on bundled engines (Wave 3). Keep in sync with manifests. */
+const EXTERNAL_PROFILES: ReadonlyArray<{
+  id: string;
+  labelKey: string;
+  ship: ShipTier;
+}> = [
+  { id: "dsh", labelKey: "agentSetup.runtimeProfileDsh", ship: "verified" },
+  { id: "codex", labelKey: "agentSetup.runtimeProfileCodex", ship: "verified" },
+  { id: "claude", labelKey: "agentSetup.runtimeProfileClaude", ship: "verified" },
+  { id: "opencode", labelKey: "agentSetup.runtimeProfileOpencode", ship: "beta" },
+  { id: "opencode2", labelKey: "agentSetup.runtimeProfileOpencode2", ship: "beta" },
+  { id: "cursor", labelKey: "agentSetup.runtimeProfileCursor", ship: "beta" },
+  { id: "gemini", labelKey: "agentSetup.runtimeProfileGemini", ship: "beta" },
+  { id: "grok", labelKey: "agentSetup.runtimeProfileGrok", ship: "beta" },
 ];
 
 function optionValue(b: RuntimeBinding): string {
@@ -95,16 +108,30 @@ export function RuntimeBindingCard({ agentId }: { agentId: string | null }) {
     void load();
   }, [load]);
 
-  const options = useMemo(
-    () => [
+  const options = useMemo(() => {
+    const rows = [
       { value: "builtin", label: t("agentSetup.runtimeBuiltin") },
       ...EXTERNAL_PROFILES.map((p) => ({
         value: `external:${p.id}`,
-        label: t(p.labelKey),
+        label:
+          p.ship === "beta"
+            ? `${t(p.labelKey)} (${t("agentSetup.runtimeProfileBeta")})`
+            : t(p.labelKey),
       })),
-    ],
-    [t],
-  );
+    ];
+    // Keep a legacy / catalog binding visible if somehow still selected (e.g. pi).
+    if (binding?.effective.track === "external") {
+      const id = (binding.effective.profile_id ?? "").trim();
+      const value = `external:${id || "dsh"}`;
+      if (id && !rows.some((r) => r.value === value)) {
+        rows.push({
+          value,
+          label: `${id} (${t("agentSetup.runtimeProfileCatalog")})`,
+        });
+      }
+    }
+    return rows;
+  }, [binding, t]);
 
   const currentValue = binding ? optionValue(binding.effective) : "builtin";
 

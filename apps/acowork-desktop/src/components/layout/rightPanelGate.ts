@@ -113,6 +113,8 @@ const EXTERNAL_PENDING_HIDE: ReadonlySet<PanelTab> = new Set([
   "builtinTools",
   "mcpServers",
   "promptsSkills",
+  // Host memory panel — external engines do not use the Host memory service.
+  "memory",
 ]);
 
 /**
@@ -161,7 +163,8 @@ export function panelsDialogTabs(
   const cached = dialogTabsCache.get(key);
   if (cached) return cached;
   const tabs: PanelTab[] = [...DIALOG_PANEL_TABS];
-  if (memoryAvailable) tabs.push("memory");
+  // Host memory is a Host-runtime surface; external track never offers it.
+  if (memoryAvailable && !externalTrack) tabs.push("memory");
   if (debugMode) tabs.push("debug");
   const out = tabs.filter((id) => {
     if (!externalTrack) return true;
@@ -179,6 +182,8 @@ export function panelsDialogTabs(
         return surfaces.mcp;
       case "promptsSkills":
         return surfaces.promptsSkills;
+      case "memory":
+        return false;
       default:
         return true;
     }

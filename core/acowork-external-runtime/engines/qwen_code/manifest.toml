@@ -35,7 +35,7 @@ enforcement = "host_mediated"
 turn_stream = true
 tool_calls = true
 cancel = true
-model_list = true
+model_list = false
 reasoning = false
 compaction = true
 session_resume = true
@@ -50,11 +50,11 @@ host_llm = false
 host_prompts = false
 
 [model]
-discovery = "command"
+discovery = "none"
 
 [ui]
 profile = "external_vendor_auth"
-show_model_picker = true
+show_model_picker = false
 show_reasoning_picker = false
 show_login_card = true
 

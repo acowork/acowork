@@ -1,6 +1,8 @@
 //! Live Codex app-server session (NDJSON RPC without `jsonrpc` field).
 
-use crate::driver::codex::map::{map_codex_notification, read_thread_id, read_turn_id};
+use crate::driver::codex::map::{
+    map_codex_notification, read_thread_id, read_thread_model, read_turn_id,
+};
 use crate::driver::jsonrpc_stdio::{JsonRpcPeer, NdjsonRpcOptions, ServerRequestPolicy};
 use crate::driver::traits::{AcpStdioParts, VendorSession};
 use crate::error::{ExtRuntimeError, Result};
@@ -18,22 +20,60 @@ pub struct CodexSession {
     peer: Arc<JsonRpcPeer>,
     child: Child,
     thread_id: String,
+    /// From `thread/start|resume` — Host Status read-only (set unsupported).
+    model: Option<String>,
+    /// From `model/list` after open (W2.1); empty when RPC unsupported.
+    available_models: Vec<String>,
     last_turn_id: Arc<Mutex<Option<String>>>,
     permission: Value,
     disposed: bool,
+    open_notice: Option<(String, String)>,
 }
 
-fn server_request_policy(permission: &Value) -> ServerRequestPolicy {
+fn server_request_policy(
+    permission: &Value,
+    host_session_id: Option<&str>,
+) -> ServerRequestPolicy {
     // Only auto-accept when Host asked for full_access (`approvalPolicy: never`).
-    // `on-request` must not fail-open — reject until Host mediation exists.
-    match permission
+    // Otherwise mediate via Host UI when a Host session is bound; reject when not.
+    let never = permission
         .get("approvalPolicy")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-    {
-        "never" => ServerRequestPolicy::CodexAutoApprove,
-        _ => ServerRequestPolicy::CodexRejectApprovals,
+        == Some("never");
+    if never {
+        return ServerRequestPolicy::CodexAutoApprove;
     }
+    match host_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => ServerRequestPolicy::CodexHostMediated {
+            host_session_id: sid.to_string(),
+        },
+        None => ServerRequestPolicy::CodexRejectApprovals,
+    }
+}
+
+fn merge_permission(base: &mut Value, permission: &Value) {
+    if let (Some(obj), Some(perm)) = (base.as_object_mut(), permission.as_object()) {
+        for (k, v) in perm {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+async fn thread_start(
+    peer: &JsonRpcPeer,
+    cwd: &std::path::Path,
+    permission: &Value,
+) -> Result<(String, Option<String>)> {
+    let mut start_params = json!({
+        "cwd": cwd,
+        "threadSource": "user",
+    });
+    merge_permission(&mut start_params, permission);
+    let opened = peer.request("thread/start", start_params).await?;
+    let thread_id = read_thread_id(&opened).ok_or_else(|| {
+        ExtRuntimeError::Session(format!("codex thread/start missing thread id: {opened}"))
+    })?;
+    Ok((thread_id, read_thread_model(&opened)))
 }
 
 pub async fn open_codex_session(
@@ -46,13 +86,16 @@ pub async fn open_codex_session(
         stdout,
         cwd,
         profile_id: _,
+        resume_session_id,
+        host_session_id,
+        mcp_servers: _,
     } = parts;
 
     let peer = Arc::new(JsonRpcPeer::with_options(
         stdin,
         stdout,
         NdjsonRpcOptions::codex(),
-        server_request_policy(&permission),
+        server_request_policy(&permission, host_session_id.as_deref()),
     ));
 
     peer.request(
@@ -69,31 +112,98 @@ pub async fn open_codex_session(
     .await?;
     peer.notify("initialized", json!({})).await?;
 
-    let mut start_params = json!({
-        "cwd": cwd,
-        "threadSource": "user",
-    });
-    if let (Some(obj), Some(perm)) = (start_params.as_object_mut(), permission.as_object()) {
-        for (k, v) in perm {
-            obj.insert(k.clone(), v.clone());
+    let mut open_notice = None;
+    let (thread_id, model) = if let Some(resume_id) = resume_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut resume_params = json!({
+            "threadId": resume_id,
+            "excludeTurns": true,
+        });
+        merge_permission(&mut resume_params, &permission);
+        match peer.request("thread/resume", resume_params).await {
+            Ok(resumed) => (
+                read_thread_id(&resumed).unwrap_or_else(|| resume_id.to_string()),
+                read_thread_model(&resumed),
+            ),
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    resume_id,
+                    "Codex thread/resume failed — falling back to thread/start"
+                );
+                open_notice = Some((
+                    "resume_fallback".into(),
+                    format!(
+                        "Could not restore the previous Codex thread ({err}). Started a new thread — earlier turns in this chat may not be in the model context."
+                    ),
+                ));
+                thread_start(&peer, &cwd, &permission).await?
+            }
         }
-    }
+    } else {
+        thread_start(&peer, &cwd, &permission).await?
+    };
 
-    let opened = peer.request("thread/start", start_params).await?;
-    let thread_id = read_thread_id(&opened).ok_or_else(|| {
-        ExtRuntimeError::Session(format!(
-            "codex thread/start missing thread id: {opened}"
-        ))
-    })?;
+    let available_models = fetch_model_list(&peer).await;
 
     Ok(Box::new(CodexSession {
         peer,
         child,
         thread_id,
+        model,
+        available_models,
         last_turn_id: Arc::new(Mutex::new(None)),
         permission,
         disposed: false,
+        open_notice,
     }))
+}
+
+/// Best-effort `model/list` for Host GET /model (picker stays off until set works).
+async fn fetch_model_list(peer: &JsonRpcPeer) -> Vec<String> {
+    match peer
+        .request(
+            "model/list",
+            json!({
+                "limit": 64,
+                "includeHidden": false
+            }),
+        )
+        .await
+    {
+        Ok(reply) => parse_model_list(&reply),
+        Err(err) => {
+            tracing::debug!(error = %err, "codex model/list unavailable");
+            Vec::new()
+        }
+    }
+}
+
+fn parse_model_list(reply: &Value) -> Vec<String> {
+    let arr = reply
+        .get("data")
+        .or_else(|| reply.get("models"))
+        .or_else(|| reply.get("items"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for item in arr {
+        let id = item
+            .get("id")
+            .or_else(|| item.get("model"))
+            .or_else(|| item.get("name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(id) = id {
+            out.push(id.to_string());
+        }
+    }
+    out
 }
 
 #[async_trait]
@@ -107,11 +217,7 @@ impl VendorSession for CodexSession {
             "threadId": self.thread_id,
             "input": [{ "type": "text", "text": input }],
         });
-        if let (Some(obj), Some(perm)) = (params.as_object_mut(), self.permission.as_object()) {
-            for (k, v) in perm {
-                obj.insert(k.clone(), v.clone());
-            }
-        }
+        merge_permission(&mut params, &self.permission);
 
         let peer = self.peer.clone();
         let last_turn = self.last_turn_id.clone();
@@ -219,5 +325,41 @@ impl VendorSession for CodexSession {
         self.disposed = true;
         let _ = self.child.kill().await;
         Ok(())
+    }
+
+    fn provider_session_id(&self) -> Option<String> {
+        Some(self.thread_id.clone())
+    }
+
+    fn take_open_notice(&mut self) -> Option<(String, String)> {
+        self.open_notice.take()
+    }
+
+    fn current_model(&self) -> Option<String> {
+        self.model.clone()
+    }
+
+    fn available_models(&self) -> Vec<String> {
+        if !self.available_models.is_empty() {
+            return self.available_models.clone();
+        }
+        self.current_model().into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn parse_model_list_shapes() {
+        assert_eq!(
+            parse_model_list(&json!({ "data": [{ "id": "a" }, { "id": "b" }] })),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert_eq!(
+            parse_model_list(&json!({ "models": [{ "name": "x" }] })),
+            vec!["x".to_string()]
+        );
     }
 }

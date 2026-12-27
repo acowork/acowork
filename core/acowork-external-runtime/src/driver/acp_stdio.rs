@@ -1,6 +1,6 @@
 //! Real ACP session over stdio JSON-RPC (minimal initialize / session/new / session/prompt).
 
-use crate::driver::jsonrpc_stdio::JsonRpcPeer;
+use crate::driver::jsonrpc_stdio::{JsonRpcPeer, NdjsonRpcOptions, ServerRequestPolicy};
 use crate::driver::traits::{AcpStdioParts, VendorSession};
 use crate::error::{ExtRuntimeError, Result};
 use crate::event::VendorEvent;
@@ -18,6 +18,8 @@ struct AcpStdioSession {
     child: Child,
     session_id: String,
     disposed: bool,
+    /// Set when `session/resume` failed and we opened a fresh `session/new`.
+    open_notice: Option<(String, String)>,
 }
 
 #[async_trait]
@@ -103,6 +105,14 @@ impl VendorSession for AcpStdioSession {
         let _ = self.child.kill().await;
         Ok(())
     }
+
+    fn provider_session_id(&self) -> Option<String> {
+        Some(self.session_id.clone())
+    }
+
+    fn take_open_notice(&mut self) -> Option<(String, String)> {
+        self.open_notice.take()
+    }
 }
 
 pub async fn open_acp_stdio(parts: AcpStdioParts) -> Result<Box<dyn VendorSession>> {
@@ -111,10 +121,25 @@ pub async fn open_acp_stdio(parts: AcpStdioParts) -> Result<Box<dyn VendorSessio
         stdin,
         stdout,
         cwd,
+        resume_session_id,
+        host_session_id,
+        mcp_servers,
         ..
     } = parts;
+    let mcp_servers = serde_json::Value::Array(mcp_servers.clone());
 
-    let peer = Arc::new(JsonRpcPeer::new(stdin, stdout));
+    let policy = match host_session_id.filter(|s| !s.is_empty()) {
+        Some(sid) => ServerRequestPolicy::AcpHostMediated {
+            host_session_id: sid,
+        },
+        None => ServerRequestPolicy::AcpAllowOnce,
+    };
+    let peer = Arc::new(JsonRpcPeer::with_options(
+        stdin,
+        stdout,
+        NdjsonRpcOptions::acp(),
+        policy,
+    ));
 
     peer.request(
         "initialize",
@@ -136,29 +161,89 @@ pub async fn open_acp_stdio(parts: AcpStdioParts) -> Result<Box<dyn VendorSessio
 
     // Vendors (e.g. DSH ACP) reject relative cwd such as `.`.
     let cwd_abs = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-    let created = peer
-        .request(
-            "session/new",
-            json!({
-                "cwd": cwd_abs.to_string_lossy(),
-                "mcpServers": []
-            }),
-        )
-        .await?;
+    let cwd_s = cwd_abs.to_string_lossy().to_string();
 
-    let session_id = created
-        .get("sessionId")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            ExtRuntimeError::Session(format!("session/new missing sessionId: {created}"))
-        })?
-        .to_string();
+    // DSH / Orca: prefer session/resume when Host rebound a prior ACP id.
+    // On failure, fall through to session/new and surface a Host notice.
+    let mut open_notice = None;
+    let session_id = if let Some(resume_id) = resume_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match peer
+            .request(
+                "session/resume",
+                json!({
+                    "sessionId": resume_id,
+                    "cwd": cwd_s,
+                    "mcpServers": mcp_servers
+                }),
+            )
+            .await
+        {
+            Ok(resumed) => resumed
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or(resume_id)
+                .to_string(),
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    resume_id,
+                    "ACP session/resume failed — falling back to session/new"
+                );
+                open_notice = Some((
+                    "resume_fallback".into(),
+                    format!(
+                        "Could not restore the previous engine session ({err}). Started a new session — earlier turns in this chat may not be in the model context."
+                    ),
+                ));
+                let created = peer
+                    .request(
+                        "session/new",
+                        json!({
+                            "cwd": cwd_s,
+                            "mcpServers": mcp_servers
+                        }),
+                    )
+                    .await?;
+                created
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        ExtRuntimeError::Session(format!(
+                            "session/new missing sessionId after resume failure: {created}"
+                        ))
+                    })?
+                    .to_string()
+            }
+        }
+    } else {
+        let created = peer
+            .request(
+                "session/new",
+                json!({
+                    "cwd": cwd_s,
+                    "mcpServers": mcp_servers
+                }),
+            )
+            .await?;
+        created
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                ExtRuntimeError::Session(format!("session/new missing sessionId: {created}"))
+            })?
+            .to_string()
+    };
 
     Ok(Box::new(AcpStdioSession {
         peer,
         child,
         session_id,
         disposed: false,
+        open_notice,
     }))
 }
 
@@ -209,6 +294,19 @@ fn map_session_update(params: &Value) -> Vec<VendorEvent> {
         "usage_update" => vec![parse_usage_update(&update)],
         // ACP token-usage RFD: per-model-call Usage object.
         "token_usage" => vec![parse_token_usage(&update)],
+        // Vendor compacted / truncated context — Host system notice (W2.3).
+        "compaction" | "compact" | "context_compaction" | "truncated" | "context_truncated" => {
+            vec![VendorEvent::SessionNotice {
+                code: kind.to_string(),
+                message: update
+                    .get("message")
+                    .or_else(|| update.get("detail"))
+                    .or_else(|| update.get("reason"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("The engine compacted or truncated context to stay within the window.")
+                    .to_string(),
+            }]
+        }
         other if !other.is_empty() => vec![VendorEvent::Named {
             name: other.into(),
             payload: update,

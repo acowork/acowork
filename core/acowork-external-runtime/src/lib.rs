@@ -12,6 +12,7 @@ pub mod platform;
 pub mod profile;
 pub mod projection;
 pub mod session;
+pub mod vendor_cli;
 
 pub use driver::{
     check_vendor_login, DriverRegistry, InstallState, LoginState, SessionRequest, FAKE_ACP_COMMAND,
@@ -20,10 +21,10 @@ pub use driver::{
 pub use error::{ExtRuntimeError, Result};
 pub use event::{PlatformEvent, VendorEvent};
 pub use profile::{
-    load_engines_dir, load_profile_dir, merge_catalogs, EngineProfile, ProfileCatalog, TransportKind,
-    PROFILE_SCHEMA_VERSION,
+    load_engines_dir, load_profile_dir, merge_catalogs, EngineProfile, ModelDiscovery,
+    ProfileCatalog, ShipStatus, TransportKind, PROFILE_SCHEMA_VERSION,
 };
-pub use session::{SessionSupervisor, TurnOutcome, TurnRequest};
+pub use session::{SessionLaneTable, SessionSupervisor, TurnOutcome, TurnRequest};
 
 use std::path::PathBuf;
 

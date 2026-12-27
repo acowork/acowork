@@ -29,8 +29,9 @@ pub async fn check_vendor_login(profile: &EngineProfile) -> Result<LoginState> {
     }
     let argv = &profile.manifest.account.login_detect;
     if argv.is_empty() {
-        // Declared vendor_login but no probe — treat as needs login so UI can show the card.
-        return Ok(LoginState::NeedsLogin);
+        // No explicit probe: fall back to model.config_files existence checks
+        // (e.g. grok auth.json). Empty detect must not sticky-NeedsLogin forever.
+        return Ok(probe_config_files(profile));
     }
     if argv[0] == "@exists" {
         let Some(raw) = argv.get(1) else {
@@ -64,6 +65,37 @@ pub async fn check_vendor_login(profile: &EngineProfile) -> Result<LoginState> {
         Ok(LoginState::LoggedIn)
     } else {
         Ok(LoginState::NeedsLogin)
+    }
+}
+
+/// When `login_detect` is empty: any listed config file → LoggedIn; listed but
+/// all missing → NeedsLogin; no config_files → DetectUnavailable (no sticky card).
+/// Also probes `{home_env}/auth.json` etc. when the vendor home was relocated
+/// (e.g. `GROK_HOME=D:\acowork-vendor-cli\grok`).
+fn probe_config_files(profile: &EngineProfile) -> LoginState {
+    let files = &profile.manifest.model.config_files;
+    let mut any_probe = !files.is_empty();
+    for raw in files {
+        let path = PathBuf::from(expand_template(raw));
+        if path.is_file() {
+            return LoginState::LoggedIn;
+        }
+    }
+    if let Some(ref key) = profile.manifest.account.home_env {
+        if let Ok(dir) = std::env::var(key) {
+            any_probe = true;
+            let home = PathBuf::from(dir);
+            for name in ["auth.json", ".credentials.yaml", ".credentials.json"] {
+                if home.join(name).is_file() {
+                    return LoginState::LoggedIn;
+                }
+            }
+        }
+    }
+    if any_probe {
+        LoginState::NeedsLogin
+    } else {
+        LoginState::DetectUnavailable
     }
 }
 
@@ -116,6 +148,28 @@ mode = "vendor_login"
         assert_eq!(
             check_vendor_login(&p).await.unwrap(),
             LoginState::NeedsLogin
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_detect_falls_back_to_config_files() {
+        let mut f = NamedTempFile::new().unwrap();
+        writeln!(f, "ok").unwrap();
+        let path = f.path().to_string_lossy().to_string();
+        let mut p = profile_with_detect(vec![]);
+        p.manifest.model.config_files = vec![path];
+        assert_eq!(
+            check_vendor_login(&p).await.unwrap(),
+            LoginState::LoggedIn
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_detect_without_config_is_unavailable() {
+        let p = profile_with_detect(vec![]);
+        assert_eq!(
+            check_vendor_login(&p).await.unwrap(),
+            LoginState::DetectUnavailable
         );
     }
 }

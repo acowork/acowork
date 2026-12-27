@@ -1,7 +1,8 @@
 //! Minimal Codex app-server on stdio for driver integration tests.
 //!
-//! Speaks initialize / thread/start / turn/start without a `jsonrpc` field,
-//! emits agentMessage deltas + turn/completed.
+//! Speaks initialize / thread/start / thread/resume / turn/start without a
+//! `jsonrpc` field, emits agentMessage deltas + turn/completed.
+//! Resume ids prefixed with `fail-` reject (Host resume_fallback path).
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, stdin, stdout};
@@ -22,6 +23,7 @@ pub async fn run_serve_fake_codex() -> anyhow::Result<()> {
     let mut lines = BufReader::new(stdin()).lines();
     let mut out = stdout();
     let mut thread_id: Option<String> = None;
+    let mut turn_count: u32 = 0;
 
     while let Some(line) = lines.next_line().await? {
         let line = line.trim();
@@ -53,7 +55,40 @@ pub async fn run_serve_fake_codex() -> anyhow::Result<()> {
             "thread/start" => {
                 let tid = Uuid::new_v4().to_string();
                 thread_id = Some(tid.clone());
-                write_result(&mut out, &id, json!({ "thread": { "id": tid } })).await?;
+                turn_count = 0;
+                write_result(
+                    &mut out,
+                    &id,
+                    json!({ "thread": { "id": tid, "model": "codex-fake" } }),
+                )
+                .await?;
+            }
+            "thread/resume" => {
+                let want = msg
+                    .params
+                    .as_ref()
+                    .and_then(|p| p.get("threadId"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if want.is_empty() || want.starts_with("fail-") {
+                    write_error(
+                        &mut out,
+                        &id,
+                        -32000,
+                        format!("thread/resume failed for `{want}`"),
+                    )
+                    .await?;
+                } else {
+                    thread_id = Some(want.clone());
+                    turn_count = 0;
+                    write_result(
+                        &mut out,
+                        &id,
+                        json!({ "thread": { "id": want, "model": "codex-fake" } }),
+                    )
+                    .await?;
+                }
             }
             "turn/start" => {
                 let text = msg
@@ -67,6 +102,7 @@ pub async fn run_serve_fake_codex() -> anyhow::Result<()> {
                     .unwrap_or("")
                     .to_string();
                 let tid = thread_id.clone().unwrap_or_else(|| "unknown".into());
+                turn_count += 1;
                 let turn_id = Uuid::new_v4().to_string();
                 // Real app-server: turn/start result first (in-progress), then
                 // async notifications including turn/completed.
@@ -84,13 +120,42 @@ pub async fn run_serve_fake_codex() -> anyhow::Result<()> {
                     json!({ "threadId": tid, "turn": { "id": turn_id } }),
                 )
                 .await?;
+                if text.to_ascii_lowercase().contains("tool") {
+                    write_notification(
+                        &mut out,
+                        "item/started",
+                        json!({
+                            "threadId": tid,
+                            "item": {
+                                "id": "cmd-1",
+                                "type": "commandExecution",
+                                "command": "echo tool"
+                            }
+                        }),
+                    )
+                    .await?;
+                    write_notification(
+                        &mut out,
+                        "item/completed",
+                        json!({
+                            "threadId": tid,
+                            "item": {
+                                "id": "cmd-1",
+                                "type": "commandExecution",
+                                "command": "echo tool",
+                                "output": "ok"
+                            }
+                        }),
+                    )
+                    .await?;
+                }
                 write_notification(
                     &mut out,
                     "item/agentMessage/delta",
                     json!({
                         "threadId": tid,
                         "turnId": turn_id,
-                        "delta": format!("codex-echo:{text}")
+                        "delta": format!("codex-echo:{text}|turn:{turn_count}|sid:{tid}")
                     }),
                 )
                 .await?;
@@ -106,6 +171,19 @@ pub async fn run_serve_fake_codex() -> anyhow::Result<()> {
             }
             "turn/interrupt" => {
                 write_result(&mut out, &id, json!({ "ok": true })).await?;
+            }
+            "model/list" => {
+                write_result(
+                    &mut out,
+                    &id,
+                    json!({
+                        "data": [
+                            { "id": "codex-fake" },
+                            { "id": "codex-fake-alt" }
+                        ]
+                    }),
+                )
+                .await?;
             }
             other => {
                 write_error(

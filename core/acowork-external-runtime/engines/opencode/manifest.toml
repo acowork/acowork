@@ -42,6 +42,7 @@ enforcement = "host_mediated"
 turn_stream = true
 tool_calls = true
 cancel = true
+# List/display only after a live ACP session (W2.1); Host set still unsupported.
 model_list = true
 reasoning = false
 compaction = true
@@ -57,14 +58,20 @@ host_llm = false
 host_prompts = false
 
 [model]
-discovery = "command"
+# `command` discovery not wired yet — use session-sourced list (W2.1).
+discovery = "session"
+config_files = [
+  "{home}/.local/share/opencode/auth.json",
+  "{home}/.config/opencode/auth.json",
+]
 
 [ui]
 profile = "external_vendor_auth"
-show_model_picker = true
+show_model_picker = false
 show_reasoning_picker = false
 show_login_card = true
 
 [platform]
 arp_min_version = 1
 engine_kind = "external.opencode"
+ship = "verified"

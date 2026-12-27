@@ -59,3 +59,4 @@ show_login_card = true
 [platform]
 arp_min_version = 1
 engine_kind = "external.gemini"
+ship = "beta"

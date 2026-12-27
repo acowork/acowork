@@ -29,15 +29,17 @@ tool_calls = true
 cancel = true
 model_list = false
 reasoning = false
-compaction = false
+compaction = true
 session_resume = false
 ask_question = false
 rewind = false
 fork = false
 usage = true
+# Conformance only — exercises Host→ACP mcpServers injection (W2.2).
+mcp = true
 
 [model]
-discovery = "none"
+discovery = "session"
 
 [ui]
 profile = "external_standard"

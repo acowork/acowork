@@ -274,6 +274,22 @@ pub struct PlatformConfig {
     pub arp_min_version: u32,
     #[serde(default)]
     pub engine_kind: String,
+    /// Ship / UI exposure (Wave 3). Default `catalog` = not offered as「可用」.
+    #[serde(default)]
+    pub ship: ShipStatus,
+}
+
+/// How far a Profile may be offered to end users.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShipStatus {
+    /// Validation card green — RuntimeBinding picker「可用」.
+    Verified,
+    /// Detect path + honest caps; may appear as Beta in the picker.
+    Beta,
+    /// Catalog only — not listed as selectable until the card advances.
+    #[default]
+    Catalog,
 }
 
 fn default_arp_min_version() -> u32 {
@@ -285,6 +301,7 @@ impl Default for PlatformConfig {
         Self {
             arp_min_version: 1,
             engine_kind: String::new(),
+            ship: ShipStatus::Catalog,
         }
     }
 }

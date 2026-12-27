@@ -47,6 +47,15 @@ pub fn build_launch_args(profile: &EngineProfile, req: &SessionRequest) -> Vec<S
         args.push("--model".into());
         args.push(model.clone());
     }
+    if let Some(resume) = req
+        .resume_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("--resume".into());
+        args.push(resume.to_string());
+    }
     args
 }
 
@@ -69,6 +78,9 @@ mod tests {
             full_access: true,
             workspace_access: "read-write".into(),
             model: None,
+            resume_session_id: None,
+            host_session_id: None,
+            mcp_servers: Vec::new(),
         };
         assert_eq!(permission_mode(&profile, &req), "bypassPermissions");
         let args = build_launch_args(&profile, &req);
@@ -84,7 +96,29 @@ mod tests {
             full_access: false,
             workspace_access: "read-only".into(),
             model: None,
+            resume_session_id: None,
+            host_session_id: None,
+            mcp_servers: Vec::new(),
         };
         assert_eq!(permission_mode(&profile, &req), "default");
+    }
+
+    #[test]
+    fn resume_appends_flag() {
+        let profile = load_claude();
+        let req = SessionRequest {
+            workspace: PathBuf::from("."),
+            full_access: false,
+            workspace_access: "read-write".into(),
+            model: None,
+            resume_session_id: Some("sess-abc".into()),
+            host_session_id: None,
+            mcp_servers: Vec::new(),
+        };
+        let args = build_launch_args(&profile, &req);
+        assert!(
+            args.windows(2).any(|w| w == ["--resume", "sess-abc"]),
+            "args={args:?}"
+        );
     }
 }

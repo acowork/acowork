@@ -1,4 +1,8 @@
 //! Minimal Claude stream-json server on stdio for driver integration tests.
+//!
+//! Honors `ACOWORK_FAKE_CLAUDE_RESUME` (clap owns argv for `serve-fake-claude`).
+//! Ids prefixed with `fail-` force a new session so the driver can emit
+//! `resume_fallback`.
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, stdin, stdout};
@@ -8,8 +12,17 @@ use uuid::Uuid;
 pub async fn run_serve_fake_claude() -> anyhow::Result<()> {
     let mut lines = BufReader::new(stdin()).lines();
     let mut out = stdout();
-    let session_id = Uuid::new_v4().to_string();
+    let resume = std::env::var("ACOWORK_FAKE_CLAUDE_RESUME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let session_id = match resume.as_deref() {
+        Some(id) if id.starts_with("fail-") => Uuid::new_v4().to_string(),
+        Some(id) => id.to_string(),
+        None => Uuid::new_v4().to_string(),
+    };
     let mut init_sent = false;
+    let mut turn_count: u32 = 0;
 
     while let Some(line) = lines.next_line().await? {
         let line = line.trim();
@@ -88,7 +101,8 @@ pub async fn run_serve_fake_claude() -> anyhow::Result<()> {
                         }
                     })
                     .unwrap_or_default();
-                let delta = format!("claude-echo:{text}");
+                turn_count += 1;
+                let delta = format!("claude-echo:{text}|turn:{turn_count}|sid:{session_id}");
                 write_frame(
                     &mut out,
                     &json!({

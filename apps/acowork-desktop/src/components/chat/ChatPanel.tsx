@@ -68,15 +68,21 @@ import { useScrollController } from "./useScrollController";
 import { ContextMenu, useContextMenu } from "../common/ContextMenu";
 import { ProviderLogo } from "../common/ProviderLogo";
 import { ConfigureModelButton } from "./ConfigureModelButton";
+import { ExternalInstallCard } from "./ExternalInstallCard";
 import { ExternalLoginCard } from "./ExternalLoginCard";
 import {
   dismissExternalLoginCard,
+  ensureVendorCli,
   isExternalLoginCardDismissed,
+  launchVendorCliLogin,
   loadExternalUiPolicy,
   policyFromAgentMeta,
+  repairVendorCliPath,
   type ExternalUiPolicy,
 } from "../../lib/externalUi";
+import { fetchLocalNodeStatus } from "../../lib/local-node";
 import { useToast } from "../common/ToastProvider";
+import type { ExternalLoginHost } from "./ExternalLoginCard";
 
 /**
  * Measure natural dimensions of an image whose src is already settable in the
@@ -546,19 +552,63 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   // Prefer retained AgentMeta; fall back to HTTP `/profiles` when meta is empty.
   const [externalUi, setExternalUi] = useState<ExternalUiPolicy | null>(null);
   const [loginCardDismissed, setLoginCardDismissed] = useState(false);
+  const [installCardDismissed, setInstallCardDismissed] = useState(false);
+  const [loginHost, setLoginHost] = useState<ExternalLoginHost>("unknown");
+  const loginPollGenRef = useRef(0);
+  const agentNodeId = selectedAgent?.node_id ?? null;
+  const agentNodeLabel = useAgentStore((s) => {
+    if (!agentNodeId) return null;
+    const node = s.nodes.find((n) => n.node_id === agentNodeId);
+    return node?.node_name ?? node?.hostname ?? agentNodeId;
+  });
+  const refreshExternalUi = () => {
+    if (!selectedAgentId) return;
+    void loadExternalUiPolicy(
+      selectedAgentId,
+      selectedAgent?.engine_kind ?? selectedAgent?.agent_id ?? null,
+    ).then((policy) => {
+      if (policy) setExternalUi(policy);
+    });
+  };
   useEffect(() => {
     let cancelled = false;
+    void (async () => {
+      if (!agentNodeId) {
+        if (!cancelled) setLoginHost("unknown");
+        return;
+      }
+      try {
+        const status = await fetchLocalNodeStatus();
+        if (cancelled) return;
+        if (status.node_id && status.node_id === agentNodeId) {
+          setLoginHost("local");
+        } else {
+          setLoginHost("remote");
+        }
+      } catch {
+        if (!cancelled) setLoginHost("unknown");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [agentNodeId]);
+  useEffect(() => {
+    let cancelled = false;
+    loginPollGenRef.current += 1;
     if (selectedAgentId) {
       setLoginCardDismissed(isExternalLoginCardDismissed(selectedAgentId));
+      setInstallCardDismissed(false);
     } else {
       setLoginCardDismissed(false);
+      setInstallCardDismissed(false);
     }
     const fromMeta = selectedAgent
       ? policyFromAgentMeta(selectedAgent)
       : null;
     if (fromMeta) {
       // Meta has no live detect — paint pickers immediately, then refresh
-      // showLoginCard from `/profiles` (detect-gated).
+      // showLoginCard / showInstallCard from `/profiles` (detect-gated).
       setExternalUi(fromMeta);
     } else {
       setExternalUi(null);
@@ -568,7 +618,12 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
         cancelled = true;
       };
     }
-    void loadExternalUiPolicy(selectedAgentId).then((policy) => {
+    // Prefer MQTT engine_kind / package id so a multi-row /profiles answer
+    // cannot latch onto catalog rows[0] (antigravity) for a DSH bot.
+    void loadExternalUiPolicy(
+      selectedAgentId,
+      selectedAgent?.engine_kind ?? selectedAgent?.agent_id ?? null,
+    ).then((policy) => {
       if (!cancelled && policy) setExternalUi(policy);
     });
     return () => {
@@ -3029,17 +3084,94 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             ADR-135 D12 U3: hidden while a subagent capsule is active. */}
         {!subagentReadonly && (
           <>
-            {externalUi?.showLoginCard && !loginCardDismissed ? (
+            <div className={COMPOSER_WRAP_CN}>
+            {/* Vendor CLI install / login — adsorbed capsule ABOVE the input
+                shell (not nested inside it). Prefer install over login. */}
+            {externalUi?.showInstallCard && !installCardDismissed ? (
+              <ExternalInstallCard
+                engineKind={externalUi.engineKind}
+                install={externalUi.install}
+                host={loginHost}
+                nodeLabel={agentNodeLabel}
+                onInstall={
+                  selectedAgentId && externalUi.install?.can_install
+                    ? async () => {
+                        try {
+                          await ensureVendorCli(selectedAgentId);
+                          refreshExternalUi();
+                        } catch (err) {
+                          addToast({
+                            type: "error",
+                            message: `${t("external.install.actionFailed")}: ${
+                              err instanceof Error ? err.message : String(err)
+                            }`,
+                          });
+                        }
+                      }
+                    : undefined
+                }
+                onRepairPath={
+                  selectedAgentId && externalUi.install?.can_repair_path
+                    ? async () => {
+                        try {
+                          await repairVendorCliPath(selectedAgentId);
+                          refreshExternalUi();
+                        } catch (err) {
+                          addToast({
+                            type: "error",
+                            message: `${t("external.install.actionFailed")}: ${
+                              err instanceof Error ? err.message : String(err)
+                            }`,
+                          });
+                        }
+                      }
+                    : undefined
+                }
+                onDismiss={() => setInstallCardDismissed(true)}
+              />
+            ) : externalUi?.showLoginCard && !loginCardDismissed ? (
               <ExternalLoginCard
                 engineKind={externalUi.engineKind}
                 loginHintI18n={externalUi.loginHintI18n}
+                login={externalUi.login}
+                host={loginHost}
+                nodeLabel={agentNodeLabel}
+                onLaunchLogin={
+                  selectedAgentId &&
+                  loginHost === "local" &&
+                  externalUi.login?.can_launch
+                    ? async () => {
+                        try {
+                          await launchVendorCliLogin(selectedAgentId);
+                          // Soft-poll while the user finishes browser OAuth.
+                          const gen = ++loginPollGenRef.current;
+                          const started = Date.now();
+                          const tick = () => {
+                            if (loginPollGenRef.current !== gen) return;
+                            refreshExternalUi();
+                            if (Date.now() - started < 120_000) {
+                              window.setTimeout(tick, 4000);
+                            }
+                          };
+                          window.setTimeout(tick, 4000);
+                        } catch (err) {
+                          addToast({
+                            type: "error",
+                            message: `${t("external.login.actionFailed")}: ${
+                              err instanceof Error ? err.message : String(err)
+                            }`,
+                          });
+                        }
+                      }
+                    : undefined
+                }
+                onRefresh={() => refreshExternalUi()}
                 onDismiss={() => {
                   if (selectedAgentId) dismissExternalLoginCard(selectedAgentId);
                   setLoginCardDismissed(true);
                 }}
               />
             ) : null}
-            <div className={COMPOSER_WRAP_CN}>
           <div className={COMPOSER_SHELL_CN}>
             {/* Active skill badge */}
             {activeSkill && (
@@ -3287,8 +3419,10 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                   ))}
                 {/* Icons never shrink — see the cluster header. */}
                 <div className="flex shrink-0 items-center gap-1">
-                {/* Context usage icon — shown when session is active */}
-                {selectedAgentId && currentSessionId && <ContextUsageIcon agentId={selectedAgentId} sessionId={currentSessionId} />}
+                {/* Context usage — Host usage ring; hide when Profile says usage=false. */}
+                {selectedAgentId && currentSessionId && (externalUi == null || externalUi.surfaces.usage) && (
+                  <ContextUsageIcon agentId={selectedAgentId} sessionId={currentSessionId} />
+                )}
 
                 {/* Send/Stop button with tooltip above.
                     One control, and the icon says what the click does

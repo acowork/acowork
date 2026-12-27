@@ -3,7 +3,7 @@
 use acowork_core::mqtt_proto::{
     data_envelope, session_message, ContextUsagePayload, DataEnvelope, DonePayload, ErrorPayload,
     RecordCompletePayload, SessionConfig, SessionCreated, SessionMessage, SessionState,
-    StreamDeltaPayload, StreamLine,
+    StreamDeltaPayload, StreamLine, ToolApprovalNeededPayload,
 };
 use acowork_core::protocol::ContextUsageInfo;
 use prost::Message;
@@ -321,6 +321,56 @@ impl SessionEventBus {
             self.instance_id, session_id
         );
         self.publish(&topic, envelope.encode_to_vec(), QoS::AtLeastOnce, false)
+            .await;
+    }
+
+    /// Retained blocking event — Desktop shows the tool-approval card.
+    pub async fn publish_tool_approval_needed(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        tool_name: &str,
+        tool_call_id: &str,
+        reason: &str,
+        approval_timeout_secs: u64,
+    ) {
+        let event = SessionMessage {
+            agent_id: self.agent_id.clone(),
+            session_id: session_id.to_string(),
+            event: Some(session_message::Event::ToolApprovalNeeded(
+                ToolApprovalNeededPayload {
+                    session_id: session_id.to_string(),
+                    request_id: request_id.to_string(),
+                    tool_name: tool_name.to_string(),
+                    action: "execute".into(),
+                    risk_level: "Medium".into(),
+                    reason: reason.to_string(),
+                    tool_call_id: tool_call_id.to_string(),
+                    approval_timeout_secs,
+                },
+            )),
+        };
+        let envelope = DataEnvelope {
+            gateway_id: String::new(),
+            epoch: String::new(),
+            version: 1,
+            payload: Some(data_envelope::Payload::SessionMessage(event)),
+        };
+        let topic = format!(
+            "acowork/agents/{}/sessions/{}/messages/tool_approval_needed",
+            self.instance_id, session_id
+        );
+        self.publish(&topic, envelope.encode_to_vec(), QoS::AtLeastOnce, true)
+            .await;
+    }
+
+    /// Zero-byte retained clear — Desktop drops the pending approval card.
+    pub async fn clear_tool_approval_needed(&self, session_id: &str) {
+        let topic = format!(
+            "acowork/agents/{}/sessions/{}/messages/tool_approval_needed",
+            self.instance_id, session_id
+        );
+        self.publish(&topic, Vec::new(), QoS::AtLeastOnce, true)
             .await;
     }
 }

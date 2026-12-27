@@ -1,7 +1,8 @@
 # 40-external-runtime-protocol — 第三方 Agent 胶水协议与配置驱动接入
 
 > **版本**: v0.1  
-> **状态**: 📝 待评审 · **实现（feat/ext-runtime）**: Profile Schema + 四 Transport（ACP/Codex/Claude/Pi）；ARP-min HTTP + MQTT T0；Node / Desktop / Gateway 降级面；**实例级 RuntimeBinding**（builtin⇄external 冷切换 + busy 门闩）；CLI `detect`/`run-turn`/`serve-fake-*`；DSH live 验证（text ✅；tool/cancel 进行中）；样例角色包 [`bots/dsh-external-bot`](../../../bots/dsh-external-bot/)（`agent_id` ≠ 引擎）。Hermes 验证卡跳过。待续：DSH tool/cancel 定案、样例包端到端、design 对齐收尾  
+> **状态**: ✅ Wave 0–2 闭环 · Wave 3：W3.0–3.2b/c 完成（ship 门控 + P1 Beta + install/login UX）；W3.3：**opencode** verified，其余等登录/CLI · **实现（feat/ext-runtime）**: Profile Schema + 四 Transport；ARP-min；RuntimeBinding；lane/resume；权限；W2 model/MCP/compact/Relay；W3 ship + vendor-cli ensure/login；样例包 [`bots/dsh-external-bot`](../../../bots/dsh-external-bot/)。上市计划：[external-runtime-ship-plan.md](../../plan/zh/external-runtime-ship-plan.md)。   
+
 
 > **英文对照**: [en/40-external-runtime-protocol.md](../en/40-external-runtime-protocol.md)  
 
@@ -314,7 +315,7 @@ Orca `StructuredAgentRuntimeCatalogEntry.kind`：
 | 能力（Orca） | Profile `capabilities.*` | 备注 |
 |---|---|---|
 | rewind / fork / compact | 同名布尔 | Desktop 降级 |
-| mcpServers | `mcp` | v1 再接平台 MCP catalog 可选 |
+| mcpServers | `mcp` | Wave 2：`caps.mcp` 时注入 Host `config/mcp_servers.json` / active agent MCP → ACP `session/new\|resume` |
 | contextUsage | `usage` | |
 | imagePrompts | `image_prompts` | |
 | steering | `steering` | |
@@ -360,6 +361,8 @@ Orca `StructuredAgentRuntimeCatalogEntry.kind`：
 | ARP-min 起停与一轮流 | ✅ |
 | capabilities → Desktop 降级 | ✅ |
 | vendor_login 卡片 | ✅ |
+| CLI 缺失安装 / PATH 修复（`/vendor-cli/*`，落在 Runtime 宿主 Node） | ✅ |
+| 登录引导：本机拉起 CLI / 远程复制命令 + 回检（G4 账号仍归厂商） | ✅ |
 | 热加载 / 用户目录覆盖 Profile | ✅ |
 | 全量 Orca 引擎生产可用 | ❌ 交给 v1 逐个验证 |
 

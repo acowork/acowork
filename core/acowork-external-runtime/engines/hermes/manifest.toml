@@ -55,7 +55,7 @@ discovery = "session"
 
 [ui]
 profile = "external_vendor_auth"
-show_model_picker = true
+show_model_picker = false
 show_reasoning_picker = true
 show_login_card = true
 

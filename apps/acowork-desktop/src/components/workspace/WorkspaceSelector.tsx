@@ -225,46 +225,46 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
     setOpen(false);
   };
 
+  const postWorkspace = useCallback(
+    async (path: string) => {
+      if (!selectedAgentId) return;
+      const response = await fetch(`${gatewayUrl}/api/agents/${selectedAgentId}/workspaces`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          path,
+          alias: path.split(/[\/\\]/).filter(Boolean).pop() || undefined,
+          access: "read-only",
+        }),
+      });
+      if (response.ok) {
+        addToast({ type: "success", message: t("workspace.added") });
+        void fetchWorkspaces(selectedAgentId);
+      } else {
+        const err = await response.json().catch(() => null);
+        addToast({
+          type: "error",
+          message: err?.error || `Failed to add workspace (HTTP ${response.status})`,
+        });
+      }
+    },
+    [selectedAgentId, gatewayUrl, addToast, fetchWorkspaces, t],
+  );
+
   const handleBrowse = async () => {
-    // Relay mode: server-side fs browse is blocked by the Gateway's
-    // remote ACL (design doc 24 §7.2 — `/api/fs/browse` answers 404 to
-    // relay-originated requests), and the local dialog is meaningless
-    // for a remote workspace host. The browse button is disabled; the
-    // user picks workspaces from the list or via agent-side paths.
-    if (gatewayMode === "relay") {
-      return;
-    }
-    // Browse the filesystem the picked path will live on (ADR-055 L7-1): the
-    // in-app picker names the agent's node via `?target=`, so it works for a
-    // LAN node, a relay/loopback-advertising remote node, and a Gateway on
-    // another machine alike. The OS dialog is only valid when the path is on
-    // *this* machine — see workspaceBrowse.ts.
+    setOpen(false);
+    // OS dialog only when the path is on this Desktop. Otherwise
+    // RemoteFolderPicker (incl. Relay) with `?target=` — design 24 used to
+    // 404 `/api/fs/browse` over relay, but typed POST /workspaces + tree
+    // already exposed the same directories, so browse is allowed again.
     if (!browsePicksOnThisMachine) {
       setShowRemotePicker(true);
       return;
     }
     try {
       const selected = await dialog.open({ directory: true });
-      if (selected && selectedAgentId) {
-        const response = await fetch(`${gatewayUrl}/api/agents/${selectedAgentId}/workspaces`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            path: selected,
-            alias: selected.split(/[\/]/).filter(Boolean).pop() || undefined,
-            access: "read-only",
-          }),
-        });
-        if (response.ok) {
-          addToast({ type: "success", message: "Workspace added" });
-          void fetchWorkspaces(selectedAgentId);
-        } else {
-          const err = await response.json().catch(() => null);
-          addToast({
-            type: "error",
-            message: err?.error || `Failed to add workspace (HTTP ${response.status})`,
-          });
-        }
+      if (selected) {
+        await postWorkspace(selected);
       }
     } catch {
       // User cancelled the OS folder dialog — not an error.
@@ -571,11 +571,11 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
 
             {/* Add workspace button */}
             <button
-              onClick={handleBrowse}
+              onClick={() => void handleBrowse()}
               // ADR-087: mutation is manage-tier; a caller who was just
               // denied the list has no business offering the add path
               // either. One gate, both buttons.
-              disabled={gatewayMode === "relay" || deniedReason === "manage"}
+              disabled={deniedReason === "manage"}
               className="mx-3 mt-2 mb-2.5 flex w-[calc(100%-1.5rem)] items-center justify-center gap-1.5 rounded-md bg-surface px-3 py-[var(--ui-btn-py)] text-xs font-medium text-text-secondary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text disabled:opacity-40 disabled:hover:bg-transparent  dark:hover:bg-[var(--color-accent)]/15"
             >
               <FolderPlus className="h-3.5 w-3.5" />
@@ -593,22 +593,7 @@ export function WorkspaceSelector({ dropDirection = "up", textHidden, readOnly, 
           onSelect={async (path: string) => {
             setShowRemotePicker(false);
             try {
-              const response = await fetch(`${gatewayUrl}/api/agents/${selectedAgentId}/workspaces`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  path,
-                  alias: path.split("/").filter(Boolean).pop() || undefined,
-                  access: "read-only",
-                }),
-              });
-              if (response.ok) {
-                addToast({ type: "success", message: "Workspace added" });
-                void fetchWorkspaces(selectedAgentId);
-              } else {
-                const err = await response.json().catch(() => null);
-                addToast({ type: "error", message: err?.error || "Failed to add workspace" });
-              }
+              await postWorkspace(path);
             } catch (error) {
               addToast({ type: "error", message: `Failed to add workspace: ${String(error)}` });
             }

@@ -24,7 +24,9 @@ use tokio::sync::Mutex;
 
 use crate::event::PlatformEvent;
 use crate::platform::SessionEventBus;
-use crate::session::{SessionSupervisor, TurnRequest};
+use crate::session::{
+    clear_provider_handle, permission_gate, SessionLaneTable, SessionSupervisor, TurnRequest,
+};
 
 #[derive(Clone)]
 pub struct SessionShellConfig {
@@ -148,7 +150,7 @@ impl SessionShell {
 #[derive(Clone)]
 struct SessionHttpState {
     shell: Arc<SessionShell>,
-    supervisor: Arc<SessionSupervisor>,
+    lanes: Arc<SessionLaneTable>,
     bus: Option<Arc<SessionEventBus>>,
     profile_id: String,
 }
@@ -158,11 +160,15 @@ pub fn session_router(
     supervisor: Arc<SessionSupervisor>,
     bus: Option<Arc<SessionEventBus>>,
     profile_id: String,
-    _work_dir: PathBuf,
+    work_dir: PathBuf,
 ) -> Router {
+    let conversations = work_dir.join("conversations");
+    let lanes = SessionLaneTable::new(supervisor, conversations);
+    // Wire Host-mediated ACP permission → MQTT card → POST /approval.
+    permission_gate().set_bus(bus.clone());
     let state = SessionHttpState {
         shell,
-        supervisor,
+        lanes,
         bus,
         profile_id,
     };
@@ -177,7 +183,8 @@ pub fn session_router(
         .route("/sessions/{sid}/workspace", axum::routing::put(put_workspace))
         .route("/sessions/{sid}/messages", get(get_messages).post(send_message))
         .route("/sessions/{sid}/stop", post(stop_turn))
-        .route("/model", get(empty_model))
+        .route("/sessions/{sid}/approval", post(post_approval))
+        .route("/model", get(list_models))
         .route("/chat-usage/{sid}", get(empty_usage))
         .with_state(state)
 }
@@ -404,6 +411,8 @@ async fn close_session(
     AxumPath(sid): AxumPath<String>,
 ) -> impl IntoResponse {
     state.shell.active.lock().await.remove(&sid);
+    // Keep provider handle on disk for resume; drop the live process.
+    state.lanes.drop_lane(&sid).await;
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -412,23 +421,23 @@ async fn delete_session(
     AxumPath(sid): AxumPath<String>,
 ) -> impl IntoResponse {
     state.shell.active.lock().await.remove(&sid);
+    state.lanes.drop_lane(&sid).await;
     let _ = state.shell.meta.delete(&sid);
     state.shell.transcripts.lock().await.remove(&sid);
-    let conv = state.shell.work_dir.join("conversations").join(format!("{sid}.jsonl"));
-    let _ = std::fs::remove_file(conv);
+    let conv_dir = state.shell.work_dir.join("conversations");
+    let _ = std::fs::remove_file(conv_dir.join(format!("{sid}.jsonl")));
+    clear_provider_handle(&conv_dir, &sid);
     StatusCode::NO_CONTENT.into_response()
 }
 
 async fn clear_sessions(State(state): State<SessionHttpState>) -> impl IntoResponse {
+    state.lanes.drop_all().await;
     let all = state.shell.meta.list_recent(10_000).unwrap_or_default();
+    let conv_dir = state.shell.work_dir.join("conversations");
     for m in all {
         let _ = state.shell.meta.delete(&m.session_id);
-        let conv = state
-            .shell
-            .work_dir
-            .join("conversations")
-            .join(format!("{}.jsonl", m.session_id));
-        let _ = std::fs::remove_file(conv);
+        let _ = std::fs::remove_file(conv_dir.join(format!("{}.jsonl", m.session_id)));
+        clear_provider_handle(&conv_dir, &m.session_id);
     }
     state.shell.active.lock().await.clear();
     state.shell.transcripts.lock().await.clear();
@@ -712,7 +721,7 @@ async fn send_message(
 
     // Run vendor turn asynchronously so HTTP returns quickly (Host returns 202).
     let shell = state.shell.clone();
-    let supervisor = state.supervisor.clone();
+    let lanes = state.lanes.clone();
     let bus = state.bus.clone();
     let profile_id = state.profile_id.clone();
     let sid_spawn = sid.clone();
@@ -720,7 +729,7 @@ async fn send_message(
     tokio::spawn(async move {
         if let Err(e) = run_vendor_turn(
             shell,
-            supervisor,
+            lanes,
             bus,
             profile_id,
             workspace,
@@ -1345,7 +1354,47 @@ impl LiveTurnProj {
                 )
                 .await;
             }
-            PlatformEvent::PermissionRequest { .. } => {}
+            PlatformEvent::PermissionRequest { request_id, .. } => {
+                // ACP `session/request_permission` is answered by PermissionGate
+                // (MQTT tool_approval_needed → POST /approval). Projection is
+                // informational only — do not double-publish.
+                tracing::debug!(
+                    %request_id,
+                    session_id = %sid,
+                    "external permission_request (awaiting Host approval)"
+                );
+            }
+            PlatformEvent::SessionNotice { code, message } => {
+                let mid = uuid::Uuid::new_v4().to_string();
+                shell
+                    .append_transcript(
+                        sid,
+                        serde_json::json!({
+                            "id": mid,
+                            "role": "system",
+                            "content": message,
+                            "metadata": { "type": "session_notice", "code": code },
+                            "ts": chrono::Utc::now().to_rfc3339(),
+                        }),
+                    )
+                    .await;
+                if let Some(bus) = bus {
+                    let seq = shell.next_seq(sid).await;
+                    bus.publish_record_complete(
+                        sid,
+                        "system",
+                        &mid,
+                        &message,
+                        seq,
+                        "",
+                        "",
+                        false,
+                        None,
+                        Some(false),
+                    )
+                    .await;
+                }
+            }
         }
     }
 
@@ -1485,7 +1534,7 @@ impl LiveTurnProj {
 #[allow(clippy::too_many_arguments)]
 async fn run_vendor_turn(
     shell: Arc<SessionShell>,
-    supervisor: Arc<SessionSupervisor>,
+    lanes: Arc<SessionLaneTable>,
     bus: Option<Arc<SessionEventBus>>,
     profile_id: String,
     workspace: TurnWorkspace,
@@ -1533,14 +1582,16 @@ async fn run_vendor_turn(
         let bus_c = bus.clone();
         let sid_c = sid.clone();
         let live_c = live.clone();
-        supervisor
+        // Host session lane: reuse ACP session across turns (no dispose here).
+        lanes
             .run_turn_streaming(
+                &sid,
                 TurnRequest {
                     profile_id,
                     workspace: workspace.path,
                     message: content,
-                    // Host RW ≠ DSH Full Access. Escalations still go through
-                    // `session/request_permission` (auto-allow once).
+                    // Host RW ≠ DSH Full Access. Escalations go through
+                    // `session/request_permission` → Host approval UI.
                     full_access: false,
                     workspace_access: workspace.access,
                     model: None,
@@ -1565,7 +1616,7 @@ async fn run_vendor_turn(
     }
 
     match outcome {
-        Ok(_) => {
+        Ok(turn) => {
             let text = proj.text.clone();
             let assistant_mid = proj.assistant_mid.clone();
             shell
@@ -1580,9 +1631,17 @@ async fn run_vendor_turn(
                 )
                 .await;
 
+            let mut published_model: Option<String> = None;
             if let Some(mut meta) = shell.meta.get(&sid).ok().flatten() {
                 meta.message_count = prior_count + 2;
                 meta.last_active_at = chrono::Utc::now().to_rfc3339();
+                // Vendor model is Status read-only (set unsupported for external).
+                if let Some(model) = turn.vendor_model.clone()
+                    && meta.model.as_deref() != Some(model.as_str())
+                {
+                    meta.model = Some(model.clone());
+                    published_model = Some(model);
+                }
                 let _ = shell.meta.upsert(&meta);
             }
 
@@ -1609,6 +1668,30 @@ async fn run_vendor_turn(
                     proj.last_usage.as_ref(),
                 )
                 .await;
+                if let Some(model) = published_model {
+                    let ws = shell
+                        .meta
+                        .get(&sid)
+                        .ok()
+                        .flatten()
+                        .and_then(|m| m.workspace_id.clone())
+                        .unwrap_or_else(|| "__agent_home__".into());
+                    let title = shell
+                        .meta
+                        .get(&sid)
+                        .ok()
+                        .flatten()
+                        .and_then(|m| m.title.clone());
+                    bus.publish_session_config(
+                        &sid,
+                        &ws,
+                        title.as_deref(),
+                        Some(&model),
+                        None,
+                        None,
+                    )
+                    .await;
+                }
             }
         }
         Err(err) => {
@@ -1632,7 +1715,7 @@ async fn stop_turn(
     State(state): State<SessionHttpState>,
     AxumPath(sid): AxumPath<String>,
 ) -> impl IntoResponse {
-    // Best-effort: mark idle. Cancel of in-flight ACP is future work via supervisor.
+    let _ = state.lanes.cancel(&sid).await;
     if let Some(bus) = &state.bus {
         let count = state
             .shell
@@ -1646,6 +1729,47 @@ async fn stop_turn(
             .await;
     }
     StatusCode::ACCEPTED.into_response()
+}
+
+#[derive(Deserialize)]
+struct ApprovalBody {
+    request_id: String,
+    approved: bool,
+    #[serde(default)]
+    allow_all_session: bool,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// Desktop `sendApproval` → unblock ACP `session/request_permission`.
+async fn post_approval(
+    State(_state): State<SessionHttpState>,
+    AxumPath(sid): AxumPath<String>,
+    body: Option<Json<ApprovalBody>>,
+) -> impl IntoResponse {
+    let Some(Json(body)) = body else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "missing_body" })),
+        )
+            .into_response();
+    };
+    let _ = (&sid, body.allow_all_session, body.reason);
+    if body.allow_all_session {
+        // Treat as Full Access for the remainder of the live turn.
+        permission_gate().begin_turn(&sid, true);
+    }
+    if permission_gate().resolve(&body.request_id, body.approved) {
+        StatusCode::ACCEPTED.into_response()
+    } else {
+        // Stale / already timed out — still 202 so Desktop clears the card.
+        tracing::debug!(
+            request_id = %body.request_id,
+            session_id = %sid,
+            "approval for unknown/expired request_id"
+        );
+        StatusCode::ACCEPTED.into_response()
+    }
 }
 
 async fn latest_session(State(state): State<SessionHttpState>) -> impl IntoResponse {
@@ -1669,8 +1793,23 @@ async fn latest_session(State(state): State<SessionHttpState>) -> impl IntoRespo
     }
 }
 
-async fn empty_model() -> impl IntoResponse {
-    Json(serde_json::json!({ "models": [], "providers": [] }))
+/// Session-sourced model list (W2.1). Empty until a lane is open / vendor reported.
+/// Picker remains gated by `show_model_picker && model_list` on Desktop.
+async fn list_models(State(state): State<SessionHttpState>) -> impl IntoResponse {
+    let models = state.lanes.available_models_any().await;
+    let models_json: Vec<serde_json::Value> = models
+        .into_iter()
+        .map(|id| {
+            serde_json::json!({
+                "id": id,
+                "name": id,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({
+        "models": models_json,
+        "providers": []
+    }))
 }
 
 async fn empty_usage(AxumPath(_sid): AxumPath<String>) -> impl IntoResponse {

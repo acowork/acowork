@@ -17,7 +17,11 @@ args = ["--disable-auto-update", "acp"]
 version_args = ["--version"]
 minimum_version = "2.0.13"
 install_path_hints = [
+  "{localappdata}/cursor-agent",
+  "{localappdata}/cursor-agent/versions",
+  "{home}/.local/share/cursor-agent/versions",
   "{home}/.local/bin",
+  "/usr/local/bin",
 ]
 
 [env]
@@ -41,7 +45,8 @@ enforcement = "host_mediated"
 turn_stream = true
 tool_calls = true
 cancel = true
-model_list = true
+# Initialize-time model catalog not migrated (CURSOR_ACP_DIALECT) — honest off.
+model_list = false
 reasoning = false
 compaction = false
 session_resume = false
@@ -56,14 +61,20 @@ host_llm = false
 host_prompts = false
 
 [model]
-discovery = "initialize"
+discovery = "none"
+config_files = [
+  "{home}/.cursor/argv.json",
+  "{home}/.cursor/cli-config.json",
+  "{home}/.cursor/auth.json",
+]
 
 [ui]
 profile = "external_vendor_auth"
-show_model_picker = true
+show_model_picker = false
 show_reasoning_picker = false
 show_login_card = true
 
 [platform]
 arp_min_version = 1
 engine_kind = "external.cursor"
+ship = "beta"

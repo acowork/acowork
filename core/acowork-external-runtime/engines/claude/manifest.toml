@@ -49,13 +49,20 @@ host_prompts = false
 
 [model]
 discovery = "session"
+# OAuth / API credentials (any one present ⇒ logged in when login_detect is empty).
+config_files = [
+  "{home}/.claude/.credentials.json",
+  "{home}/.claude.json",
+]
 
 [ui]
 profile = "external_provider_approval"
-show_model_picker = true
+# W1.3: Status may show vendor model; Host set/picker unsupported for now.
+show_model_picker = false
 show_reasoning_picker = true
 show_login_card = true
 
 [platform]
 arp_min_version = 1
 engine_kind = "external.claude"
+ship = "verified"

@@ -73,6 +73,17 @@ pub fn map_codex_notification(method: &str, params: &Value) -> Vec<VendorEvent> 
                 Vec::new()
             }
         }
+        m if m.contains("compact") || m.contains("truncat") => {
+            vec![VendorEvent::SessionNotice {
+                code: method.to_string(),
+                message: params
+                    .get("message")
+                    .or_else(|| params.get("detail"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Codex compacted or truncated context.")
+                    .to_string(),
+            }]
+        }
         "turn/completed" => {
             let status = params
                 .get("turn")
@@ -122,6 +133,26 @@ pub fn read_thread_id(result: &Value) -> Option<String> {
                 .map(str::to_string)
         })
         .or_else(|| result.get("id").and_then(|i| i.as_str()).map(str::to_string))
+}
+
+/// Model id from `thread/start` / `thread/resume` result (Status read-only).
+pub fn read_thread_model(result: &Value) -> Option<String> {
+    result
+        .get("thread")
+        .and_then(|t| {
+            t.get("model")
+                .or_else(|| t.get("modelId"))
+                .and_then(|m| m.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            result
+                .get("model")
+                .and_then(|m| m.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
 }
 
 pub fn read_turn_id(value: &Value) -> Option<String> {
@@ -187,6 +218,18 @@ mod tests {
         assert_eq!(
             read_thread_id(&json!({ "threadId": "xyz" })).as_deref(),
             Some("xyz")
+        );
+    }
+
+    #[test]
+    fn reads_thread_model() {
+        assert_eq!(
+            read_thread_model(&json!({ "thread": { "id": "t", "model": "gpt-5" } })).as_deref(),
+            Some("gpt-5")
+        );
+        assert_eq!(
+            read_thread_model(&json!({ "thread": { "id": "t" } })),
+            None
         );
     }
 }

@@ -28,6 +28,9 @@ pub async fn open_pi_session(parts: AcpStdioParts) -> Result<Box<dyn VendorSessi
         stdout,
         cwd: _,
         profile_id: _,
+        resume_session_id: _,
+        host_session_id: _,
+        mcp_servers: _,
     } = parts;
 
     let peer = Arc::new(JsonlRpcPeer::new(stdin, stdout));

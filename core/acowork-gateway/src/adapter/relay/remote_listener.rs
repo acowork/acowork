@@ -11,11 +11,11 @@
 //! What is different from the main `:19876` listener:
 //!
 //! - [`remote_origin_guard`] layers an allow/deny policy on top of the
-//!   otherwise-identical router: debug endpoints, Gateway config
-//!   writes and fs browsing answer **404** (their existence is not
-//!   revealed), and a request bearing `X-ACowork-Node-Token` is
-//!   rejected outright — internal machine identities may not be
-//!   asserted over the remote channel.
+//!   otherwise-identical router: debug endpoints and Gateway config
+//!   writes answer **404** (their existence is not revealed), and a
+//!   request bearing `X-ACowork-Node-Token` is rejected outright —
+//!   internal machine identities may not be asserted over the remote
+//!   channel. `/api/fs/browse` is allowed (same auth as local).
 //! - `/mqtt` is a WebSocket↔TCP bridge to the strict MQTT listener
 //!   (`:19874`), where remote Desktop/Mobile clients CONNECT with user
 //!   access tokens (§7.2). The route is added AFTER the main router's
@@ -70,7 +70,6 @@ pub enum RemoteDecision {
 ///
 /// Deny list:
 /// - `/api/debug/*` — broker debug/restart control (any method).
-/// - `/api/fs/browse` — node-local filesystem listing (F5).
 /// - `/api/relay/enable|disable` — Gateway config writes (they persist
 ///   `[relay]` to gateway.toml; remote users manage nothing).
 /// - `PUT /api/config` — Gateway config write. `GET` stays available
@@ -81,6 +80,11 @@ pub enum RemoteDecision {
 ///   loopback** and would otherwise pass the Gateway's peer-based setup
 ///   gate. The listener identity (not the peer) is the only sound origin
 ///   signal here; deny every method so the path does not exist remotely.
+///
+/// `/api/fs/browse` is **allowed**: blocking it while `POST /workspaces` +
+/// workspace tree still work over relay only disabled the picker UI — typed
+/// paths and the explorer tree already expose the same host directories to an
+/// authenticated remote user. Auth / node `?target=` ACL still apply.
 ///
 /// Anything else flows into the SAME auth middleware as the local
 /// listener — remote requests are authenticated users, not trusted
@@ -93,9 +97,6 @@ pub fn remote_origin_policy(path: &str, method: &str, has_node_token: bool) -> R
         return RemoteDecision::NotFound;
     }
     if path.starts_with("/api/debug/") {
-        return RemoteDecision::NotFound;
-    }
-    if path == "/api/fs/browse" {
         return RemoteDecision::NotFound;
     }
     if matches!(path, "/api/relay/enable" | "/api/relay/disable") && method == "POST" {
@@ -384,10 +385,10 @@ mod tests {
             remote_origin_policy("/api/debug/mqtt/start", "POST", false),
             RemoteDecision::NotFound
         );
-        // fs browsing (F5).
+        // fs browsing — allowed; same capability as typed workspace paths.
         assert_eq!(
             remote_origin_policy("/api/fs/browse", "GET", false),
-            RemoteDecision::NotFound
+            RemoteDecision::Allow
         );
         // Relay management writes (persist gateway.toml).
         assert_eq!(
@@ -450,6 +451,10 @@ mod tests {
             ("/api/user/profile", "GET"),
             ("/mqtt", "GET"),
             ("/api/some/future/route", "POST"),
+            // External-runtime binding / Profile catalog (W2.4).
+            ("/api/agents/a-1/profiles", "GET"),
+            ("/api/agents/a-1/runtime-binding", "GET"),
+            ("/api/agents/a-1/runtime-binding", "PUT"),
         ] {
             assert_eq!(
                 remote_origin_policy(path, method, false),
@@ -598,8 +603,9 @@ mod e2e_tests {
     /// Full remote-listener e2e (§7.2): strict MQTT listener + guard +
     /// `/mqtt` WS bridge, verified end to end:
     ///
-    /// 1. HTTP guard — 404 for debug/fs/config-write paths, 403 for a
-    ///    forged node token, 200 for /health.
+    /// 1. HTTP guard — 404 for debug/config-write paths, auth (not
+    ///    origin-hide) for fs/browse, 403 for a forged node token,
+    ///    200 for /health.
     /// 2. MQTT-over-WS through the bridge into the strict listener —
     ///    a valid user access token CONNECTs (CONNACK rc=0), a wrong
     ///    password is refused (rc=5 "not authorized").
@@ -663,7 +669,13 @@ mod e2e_tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(fs.status(), 404, "fs browse is not visible");
+        // Origin policy allows browse; unauthenticated still fails auth
+        // (401/403), not a remote-ACL 404 hide.
+        assert!(
+            fs.status() == 401 || fs.status() == 403,
+            "fs browse over remote must reach auth, got {}",
+            fs.status()
+        );
 
         let config_put = client
             .put(format!("{base}/api/config"))

@@ -17,6 +17,7 @@ version_args = ["--version"]
 minimum_version = "0.2.0"
 install_path_hints = [
   "{localappdata}/Programs/DeepSeek Harness/resources/runtime/cli/bin",
+  "D:/DeepSeek Harness/resources/runtime/cli/bin",
   "{home}/.local/bin",
   "/usr/local/bin",
 ]
@@ -60,6 +61,7 @@ host_llm = false
 host_prompts = false
 
 [model]
+# Session continuity = Host lane + session/resume; model discovery still none.
 discovery = "none"
 
 [ui]
@@ -71,3 +73,4 @@ show_login_card = true
 [platform]
 arp_min_version = 1
 engine_kind = "external.dsh"
+ship = "verified"

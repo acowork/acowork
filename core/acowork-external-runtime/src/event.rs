@@ -40,6 +40,11 @@ pub enum PlatformEvent {
         #[serde(default)]
         detail: String,
     },
+    /// Host-visible session lifecycle note (e.g. ACP resume fell back to new).
+    SessionNotice {
+        code: String,
+        message: String,
+    },
     TurnEnd,
     TurnError { message: String },
 }
@@ -82,6 +87,10 @@ pub enum VendorEvent {
     PermissionRequest {
         request_id: String,
         detail: String,
+    },
+    SessionNotice {
+        code: String,
+        message: String,
     },
     TurnEnd,
     TurnError { message: String },

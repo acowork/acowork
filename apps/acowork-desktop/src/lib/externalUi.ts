@@ -96,6 +96,28 @@ export interface ExternalUiFlags {
   show_model_picker: boolean;
   show_reasoning_picker: boolean;
   show_login_card: boolean;
+  /** Server-gated: CLI missing / below floor / PATH repair available. */
+  show_install_card?: boolean;
+}
+
+/** Live install probe from external-runtime `GET /profiles`. */
+export interface ExternalInstallReport {
+  state: "found" | "missing" | "below_minimum" | string;
+  resolved_path?: string | null;
+  path_on_user_path: boolean;
+  can_repair_path: boolean;
+  can_install: boolean;
+  detail?: string | null;
+  install_root?: string | null;
+}
+
+/** Vendor login help from external-runtime `GET /profiles` (design 40 G4). */
+export interface ExternalLoginGuide {
+  mode: "cli" | "env_key" | "manual" | string;
+  can_launch: boolean;
+  command?: string | null;
+  env_var?: string | null;
+  detail?: string | null;
 }
 
 /** One row from external-runtime `GET /profiles`. */
@@ -109,6 +131,8 @@ export interface ExternalProfileRow {
   capabilities: Partial<ExternalCapabilities>;
   ui: ExternalUiFlags;
   login_hint_i18n?: string | null;
+  install?: ExternalInstallReport | null;
+  login?: ExternalLoginGuide | null;
 }
 
 /** Resolved gates the Chat / Setup surfaces consult. */
@@ -120,7 +144,10 @@ export interface ExternalUiPolicy {
   showModelPicker: boolean;
   showReasoningPicker: boolean;
   showLoginCard: boolean;
+  showInstallCard: boolean;
   loginHintI18n: string | null;
+  install: ExternalInstallReport | null;
+  login: ExternalLoginGuide | null;
   capabilities: ExternalCapabilities;
   surfaces: ExternalUiSurfaces;
 }
@@ -192,7 +219,10 @@ export function resolveExternalUiPolicy(
     showReasoningPicker: row.ui.show_reasoning_picker && caps.reasoning,
     // Trust `/profiles`: runtime already ANDs applicability with live detect.
     showLoginCard: row.ui.show_login_card,
+    showInstallCard: Boolean(row.ui.show_install_card),
     loginHintI18n: row.login_hint_i18n ?? null,
+    install: row.install ?? null,
+    login: row.login ?? null,
     capabilities: caps,
     surfaces: surfacesFromCapabilities(caps),
   };
@@ -244,6 +274,74 @@ export async function loadExternalUiPolicy(
   const row = pickExternalProfile(rows, preferProfileId);
   if (!row) return null;
   return resolveExternalUiPolicy(row);
+}
+
+export class VendorCliError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VendorCliError";
+  }
+}
+
+async function readVendorCliError(resp: Response): Promise<string> {
+  try {
+    const body = (await resp.json()) as { error?: string };
+    if (body?.error) return body.error;
+  } catch {
+    // ignore parse errors
+  }
+  return `HTTP ${resp.status}`;
+}
+
+async function postVendorCli(
+  agentId: string,
+  action: "ensure" | "repair-path",
+  gatewayUrl = getGatewayUrl(),
+): Promise<ExternalInstallReport> {
+  const resp = await fetch(
+    `${gatewayUrl}/api/agents/${encodeURIComponent(agentId)}/vendor-cli/${action}`,
+    { method: "POST" },
+  );
+  if (!resp.ok) {
+    throw new VendorCliError(await readVendorCliError(resp));
+  }
+  return (await resp.json()) as ExternalInstallReport;
+}
+
+/** One-click install into Host vendor CLI root (`D:\\acowork-vendor-cli` …). */
+export async function ensureVendorCli(
+  agentId: string,
+  gatewayUrl = getGatewayUrl(),
+): Promise<ExternalInstallReport> {
+  return postVendorCli(agentId, "ensure", gatewayUrl);
+}
+
+/** Add the resolved CLI directory to the User PATH. */
+export async function repairVendorCliPath(
+  agentId: string,
+  gatewayUrl = getGatewayUrl(),
+): Promise<ExternalInstallReport> {
+  return postVendorCli(agentId, "repair-path", gatewayUrl);
+}
+
+/** Spawn vendor login CLI on the Runtime host (local Node only — remote uses copy/guide). */
+export async function launchVendorCliLogin(
+  agentId: string,
+  gatewayUrl = getGatewayUrl(),
+): Promise<{ launched: boolean; guide?: ExternalLoginGuide }> {
+  const resp = await fetch(
+    `${gatewayUrl}/api/agents/${encodeURIComponent(agentId)}/vendor-cli/login`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // Explicit launch — server defaults to guide-only without this.
+      body: JSON.stringify({ launch: true }),
+    },
+  );
+  if (!resp.ok) {
+    throw new VendorCliError(await readVendorCliError(resp));
+  }
+  return (await resp.json()) as { launched: boolean; guide?: ExternalLoginGuide };
 }
 
 const loginDismissKey = (agentId: string) =>
@@ -326,7 +424,11 @@ export function policyFromAgentMeta(meta: {
     showModelPicker: caps.model_list,
     showReasoningPicker: caps.reasoning,
     showLoginCard,
+    // Meta has no live detect — install / login guides stay off until `/profiles`.
+    showInstallCard: false,
     loginHintI18n: null,
+    install: null,
+    login: null,
     capabilities: caps,
     surfaces: surfacesFromCapabilities(caps),
   };

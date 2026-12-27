@@ -823,6 +823,13 @@
     "runtimeProfileCodex": "외부 — Codex",
     "runtimeProfileClaude": "외부 — Claude Code",
     "runtimeProfilePi": "외부 — Pi",
+    "runtimeProfileOpencode": "외부 — OpenCode",
+    "runtimeProfileOpencode2": "외부 — OpenCode 2",
+    "runtimeProfileCursor": "외부 — Cursor Agent",
+    "runtimeProfileGemini": "외부 — Gemini CLI",
+    "runtimeProfileGrok": "외부 — Grok",
+    "runtimeProfileBeta": "Beta",
+    "runtimeProfileCatalog": "카탈로그",
     "sectionSessionParams": "세션 파라미터",
     "sectionModelParams": "모델 파라미터",
     "sessionLanguage": "세션 언어",
@@ -1192,6 +1199,7 @@
     "refresh": "Refresh",
     "openShell": "이 워크스페이스에서 셸 열기",
     "addWorkspace": "워크스페이스 추가",
+    "added": "워크스페이스가 추가됨",
     "title": "워크스페이스",
     "remoteBrowseTitle": "원격 서버 탐색",
     "remoteBrowseBtn": "서버 탐색",
@@ -1199,6 +1207,8 @@
     "remoteBrowseSelected": "선택됨",
     "remoteBrowseSelect": "이 폴더 선택",
     "remoteBrowseShowHidden": "숨김 파일 표시",
+    "relayPathHint": "Relay 연결에서는 폴더를 탐색할 수 없습니다. Bot 기기상의 경로를 입력하세요.",
+    "pathPlaceholder": "예: D:\\work\\project 또는 /home/user/project",
     "explorer": {
       "agentNotRunning": "Bot를 시작하여 워크스페이스 탐색",
       "loading": "로딩 중...",
@@ -2792,15 +2802,63 @@
   },
   "external": {
     "login": {
-      "title": "벤더 CLI에 로그인",
-      "genericHint": "이 에이전트는 타사 엔진을 사용합니다. 해당 CLI/앱에서 벤더 로그인을 완료한 뒤 여기로 돌아와 대화를 이어가세요.",
+      "title": "로그인이 필요합니다",
+      "genericHint": "이 엔진의 앱 또는 CLI에서 로그인한 뒤 여기로 돌아오세요.",
+      "hintLocalLaunch": "이 기기에서 로그인 흐름을 엽니다. 브라우저에서 완료한 뒤 돌아오세요.",
+      "hintRemote": "이 Agent는 {{node}}에서 실행 중입니다. 해당 기기(SSH/RDP 또는 터미널)에서 로그인한 뒤 새로고침하세요.",
+      "hintEnvLocal": "이 기기의 사용자 환경 변수에 {{env}}를 설정한 뒤 새로고침하세요.",
+      "hintEnvRemote": "Agent를 호스팅하는 노드 {{node}}에서 {{env}}를 설정한 뒤 새로고침하세요.",
+      "nodeFallback": "원격 노드",
+      "actionLaunch": "로그인",
+      "actionCopy": "명령 복사",
+      "actionCopyEnv": "변수명 복사",
+      "actionRefresh": "로그인함",
+      "actionFailed": "로그인을 시작하지 못했습니다",
+      "copied": "복사됨",
+      "working": "처리 중…",
+      "dismiss": "닫기"
+    },
+    "install": {
+      "titleMissing": "CLI를 찾을 수 없음",
+      "titlePath": "CLI는 있지만 PATH가 불완전함",
+      "hintInstall": "이 엔진 CLI를 {{root}}에 설치한 뒤 계속할 수 있습니다.",
+      "hintInstallRemote": "노드 {{node}}(Runtime 호스트)의 {{root}}에 설치한 뒤 계속할 수 있습니다.",
+      "hintManual": "이 엔진 앱 또는 CLI를 이 기기에 설치한 뒤 돌아오세요.",
+      "hintManualRemote": "노드 {{node}}에 이 엔진 앱 또는 CLI를 설치한 뒤 돌아오세요.",
+      "hintPath": "CLI는 설치되어 있지만 사용자 PATH에 없습니다. 추가하면 터미널과 재시작 후에도 찾을 수 있습니다.",
+      "hintPathRemote": "CLI는 {{node}}에 있지만 해당 기기 사용자 PATH에 없습니다. 그쪽에서 추가하세요.",
+      "actionInstall": "CLI 설치",
+      "actionPath": "PATH에 추가",
+      "actionFailed": "설치를 완료하지 못했습니다",
+      "working": "처리 중…",
       "dismiss": "닫기"
     },
     "hermes": {
-      "login": "터미널에서 Hermes 로그인을 마치거나 Hermes를 연 다음 여기로 돌아오세요."
+      "login": "Hermes 앱 또는 CLI에서 로그인한 뒤 돌아오세요."
     },
     "dsh": {
-      "login": "DeepSeek Harness CLI에서 로그인한 뒤 여기로 돌아오세요."
+      "login": "DeepSeek Harness 앱 또는 CLI에서 로그인한 뒤 돌아오세요."
+    },
+    "codex": {
+      "login": "Codex(ChatGPT) 앱 또는 CLI에서 로그인한 뒤 돌아오세요."
+    },
+    "claude": {
+      "login": "Claude Code 앱 또는 CLI에서 로그인한 뒤 돌아오세요."
+    },
+    "opencode": {
+      "login": "OpenCode 앱 또는 CLI에서 로그인한 뒤 돌아오세요."
+    },
+    "opencode2": {
+      "login": "OpenCode 2 앱 또는 CLI에서 로그인한 뒤 돌아오세요."
+    },
+    "cursor": {
+      "login": "Cursor Agent 앱 또는 CLI에서 로그인한 뒤 돌아오세요."
+    },
+    "gemini": {
+      "login": "Gemini CLI에서 로그인한 뒤 돌아오세요."
+    },
+    "grok": {
+      "login": "Grok 앱 또는 CLI에서 로그인한 뒤 돌아오세요."
     }
   },
   "screenshot": {

@@ -715,11 +715,26 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
     setNameDraft(null);
     const current = selectedAgent.name;
     if (next === current) return;
+    if (!next) {
+      addToast({
+        type: "error",
+        message: t("agentSetup.renameEmpty", {
+          defaultValue: "Bot name cannot be empty.",
+        }),
+      });
+      return;
+    }
     try {
       const cfg = await updateAvatarConfig(selectedAgentId, { name: next });
       applyConfirmedIdentity(cfg);
     } catch (err) {
       log.warn("[AgentSetup] Rename agent failed:", err);
+      addToast({
+        type: "error",
+        message: t("agentSetup.renameFailed", {
+          defaultValue: "Could not rename this bot. Try again after the runtime is ready.",
+        }),
+      });
     }
   };
 
