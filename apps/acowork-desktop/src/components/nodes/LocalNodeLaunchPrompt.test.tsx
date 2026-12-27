@@ -2,8 +2,8 @@
  * Launch-time local-Node question (replaces the AgentList amber banner).
  *
  * Pinned behaviours:
- *   - enrolled + not running → resume silently, no dialog (the old
- *     auto-start guarantee survives the banner's removal);
+ *   - enrolled + not running → resume (via useStartLocalNode), no enroll
+ *     dialog; may open the stack-claim dialog when occupied;
  *   - already running → nothing at all;
  *   - not enrolled → ONE dialog; Confirm spawns, Cancel closes;
  *   - "don't ask again" writes the existing `autoStartLocalNode` flag — no
@@ -55,6 +55,17 @@ import { LocalNodeLaunchPrompt } from "./LocalNodeLaunchPrompt";
 
 const dialog = () => screen.queryByRole("alertdialog");
 
+function mockClearStack() {
+  h.invoke.mockImplementation(async (command: string) => {
+    if (command === "local_node_status") return { enrolled: true, running: false };
+    if (command === "probe_local_gateway_stack") {
+      return { occupied: false, gateway_running: false, node_running: false };
+    }
+    if (command === "create_local_node") return { pid: 42 };
+    throw new Error(`unexpected command: ${command}`);
+  });
+}
+
 beforeEach(() => {
   h.invoke.mockReset();
   h.addToast.mockReset();
@@ -67,10 +78,25 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("LocalNodeLaunchPrompt", () => {
-  it("resumes an enrolled machine silently, without a dialog", async () => {
+  it("resumes an enrolled machine silently, without an enroll dialog", async () => {
+    mockClearStack();
+    render(<LocalNodeLaunchPrompt />);
+
+    await waitFor(() =>
+      expect(h.invoke).toHaveBeenCalledWith("create_local_node", { silent: true }),
+    );
+    expect(screen.queryByText("agentList.createLocalNode")).toBeNull();
+  });
+
+  it("treats a relay Gateway as remote: resumes the enrolled node on launch", async () => {
+    h.settings.gatewayMode = "relay";
+    mockClearStack();
     h.invoke.mockImplementation(async (command: string) => {
       if (command === "local_node_status") return { enrolled: true, running: false };
-      if (command === "create_local_node") return { pid: 42 };
+      if (command === "probe_local_gateway_stack") {
+        return { occupied: false, gateway_running: false, node_running: false };
+      }
+      if (command === "create_local_node") return { pid: 43 };
       throw new Error(`unexpected command: ${command}`);
     });
     render(<LocalNodeLaunchPrompt />);
@@ -78,18 +104,35 @@ describe("LocalNodeLaunchPrompt", () => {
     await waitFor(() =>
       expect(h.invoke).toHaveBeenCalledWith("create_local_node", { silent: true }),
     );
-    expect(dialog()).toBeNull();
   });
 
-  it("treats a relay Gateway as remote: resumes the enrolled node on launch", async () => {
-    h.settings.gatewayMode = "relay";
+  it("asks to stop a foreign local stack before resuming", async () => {
     h.invoke.mockImplementation(async (command: string) => {
       if (command === "local_node_status") return { enrolled: true, running: false };
-      if (command === "create_local_node") return { pid: 43 };
+      if (command === "probe_local_gateway_stack") {
+        return {
+          occupied: true,
+          gateway_running: true,
+          node_running: true,
+          local_gw_id: "gw-local",
+          target_gw_id: "gw-remote",
+        };
+      }
+      if (command === "stop_local_gateway_stack") {
+        return { gateway_pids: [1], node_pids: [2] };
+      }
+      if (command === "create_local_node") return { pid: 99 };
       throw new Error(`unexpected command: ${command}`);
     });
     render(<LocalNodeLaunchPrompt />);
 
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    expect(screen.getByText("agentList.localStackClaimMessage")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "agentList.localStackClaimConfirm" }));
+
+    await waitFor(() =>
+      expect(h.invoke).toHaveBeenCalledWith("stop_local_gateway_stack"),
+    );
     await waitFor(() =>
       expect(h.invoke).toHaveBeenCalledWith("create_local_node", { silent: true }),
     );
@@ -109,6 +152,9 @@ describe("LocalNodeLaunchPrompt", () => {
   it("asks once on an unenrolled machine and spawns on confirm", async () => {
     h.invoke.mockImplementation(async (command: string) => {
       if (command === "local_node_status") return { enrolled: false, running: false };
+      if (command === "probe_local_gateway_stack") {
+        return { occupied: false, gateway_running: false, node_running: false };
+      }
       if (command === "create_local_node") return { pid: 7, was_enrolled: false };
       throw new Error(`unexpected command: ${command}`);
     });
@@ -125,6 +171,45 @@ describe("LocalNodeLaunchPrompt", () => {
     );
     expect(h.fetchNodes).toHaveBeenCalled();
     await waitFor(() => expect(dialog()).toBeNull());
+  });
+
+  it("closes enroll before claim so the claim dialog is not covered", async () => {
+    h.invoke.mockImplementation(async (command: string) => {
+      if (command === "local_node_status") return { enrolled: false, running: false };
+      if (command === "probe_local_gateway_stack") {
+        return {
+          occupied: true,
+          gateway_running: true,
+          node_running: true,
+          local_gw_id: "gw-local",
+          target_gw_id: "gw-remote",
+        };
+      }
+      if (command === "stop_local_gateway_stack") {
+        return { gateway_pids: [1], node_pids: [2] };
+      }
+      if (command === "create_local_node") return { pid: 11, was_enrolled: false };
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<LocalNodeLaunchPrompt />);
+
+    await waitFor(() => expect(dialog()).toBeTruthy());
+    expect(screen.getByText("agentList.localNodeBanner")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "agentList.createLocalNode" }));
+
+    // Enroll sheet must be gone before/while claim is shown.
+    await waitFor(() => {
+      expect(screen.queryByText("agentList.localNodeBanner")).toBeNull();
+      expect(screen.getByText("agentList.localStackClaimMessage")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "agentList.localStackClaimConfirm" }));
+
+    await waitFor(() =>
+      expect(h.invoke).toHaveBeenCalledWith("stop_local_gateway_stack"),
+    );
+    await waitFor(() =>
+      expect(h.invoke).toHaveBeenCalledWith("create_local_node"),
+    );
   });
 
   it("never asks again once the dialog's checkbox was ticked", async () => {
