@@ -98,7 +98,9 @@ pub type SharedBootInflight =
 /// running, the running local process is stopped to avoid leaving an
 /// orphan on the shared port. The reverse (remote/relay→local) does NOT
 /// auto-spawn; the frontend must call [`init_local_gateway`] to start a
-/// new local instance.
+/// new local instance. That spawn path clears any leftover ADR-087
+/// detached Node before starting the owned Gateway (see [`spawn_gateway`]),
+/// so relay→local does not leave two Nodes fighting over `:19900`.
 ///
 /// Switching to a different Gateway URL does **not** silently kill a
 /// foreign local Gateway/Node stack — that needs an explicit UI confirm
@@ -711,18 +713,24 @@ pub async fn start_local_gateway(
 /// Ensure a Gateway child is running; report who owns it.
 /// Used by both `start_local_gateway` command and `init_local_gateway`.
 ///
+/// Before an **owned** spawn, any leftover ADR-087 detached Node
+/// (`create_local_node` from a prior relay/remote session) is terminated,
+/// Windows sidecars are reaped, and `:19900` must drain — otherwise the
+/// spawn fails closed. Foreign adopt returns earlier and leaves that Node
+/// alone.
+///
 /// # Concurrency
 ///
 /// This function is safe to call concurrently from multiple Tauri commands.
 /// The entire decision pipeline (`check in-process handle → probe URL →
-/// kill stale → spawn → store`) runs under a single `Mutex` critical
-/// section, so React StrictMode's dev double-invocation, or any other
-/// race, results in **at most one** child Gateway process. Late callers
-/// see the freshly-spawned child stored in `state.gateway_process` and
-/// return immediately. A URL probe additionally detects Gateway
-/// instances already running (started manually, or a leftover from a
-/// crashed previous run still holding the port) and adopts them without
-/// spawning — reported as [`GatewayOwnership::Foreign`].
+/// kill stale → clear detached Node → spawn → store`) runs under a single
+/// `Mutex` critical section, so React StrictMode's dev double-invocation,
+/// or any other race, results in **at most one** child Gateway process.
+/// Late callers see the freshly-spawned child stored in
+/// `state.gateway_process` and return immediately. A URL probe additionally
+/// detects Gateway instances already running (started manually, or a
+/// leftover from a crashed previous run still holding the port) and adopts
+/// them without spawning — reported as [`GatewayOwnership::Foreign`].
 pub async fn spawn_gateway(
     state: &AppState,
     app_handle: &tauri::AppHandle,
@@ -806,6 +814,30 @@ pub async fn spawn_gateway(
     tracing::info!("[BOOT] Checking for stale Gateway processes...");
     kill_stale_gateway_process();
     tracing::info!("[BOOT] Stale Gateway cleanup done");
+
+    // 3b) Clear a leftover ADR-087 detached Node (relay/remote mode's
+    //     `create_local_node`) before the new Gateway supervises its own.
+    //     Leaving local stops the owned stack; the reverse path did not —
+    //     switching relay→local then spawned a second Node on :19900.
+    //     Foreign-adopt returns above, so a Node belonging to an adopted
+    //     Gateway is never touched here. Fail closed: a kill/probe error or
+    //     a port that will not drain aborts the owned spawn.
+    let killed = terminate_local_node_pids().map_err(|e| {
+        format!("cannot clear leftover local Node before owned Gateway spawn: {e}")
+    })?;
+    if !killed.is_empty() {
+        tracing::info!(
+            pids = ?killed,
+            "[BOOT] Cleared detached local Node(s) before owned Gateway spawn"
+        );
+    }
+    // Windows: the Node may have left re-parented runtime / lsp-relay
+    // outside the `/T` tree (same survivors `stop_gateway_process` reaps).
+    // Safe here — foreign-adopt returned above and we are about to own
+    // the full local stack.
+    #[cfg(target_os = "windows")]
+    crate::process_stop::reap_sidecars();
+    wait_node_proxy_port_gone(Duration::from_secs(5)).await?;
 
     // 4) Find binary + spawn the new child.
     let gateway_bin = find_gateway_binary(app_handle.clone())?;
@@ -1946,6 +1978,28 @@ async fn wait_loopback_gateway_gone(timeout: Duration) -> Result<(), String> {
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
                 "local Gateway did not exit within {}ms (status_up={status_up}, pids={pids:?})",
+                timeout.as_millis()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Poll until the Node proxy port has no listeners — or fail after `timeout`.
+///
+/// Used after clearing a leftover ADR-087 Node before an owned Gateway spawn
+/// so the new supervised Node does not race a dying listener on `:19900`.
+async fn wait_node_proxy_port_gone(timeout: Duration) -> Result<(), String> {
+    let port = acowork_core::node::NODE_PROXY_PORT;
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let pids = pids_listening_on(port);
+        if pids.is_empty() {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "Node proxy :{port} did not clear within {}ms (pids={pids:?})",
                 timeout.as_millis()
             ));
         }

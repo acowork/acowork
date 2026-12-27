@@ -43,6 +43,13 @@
 //! on owned-local shutdown and on the explicit
 //! `stop_local_gateway_stack` claim path (UI-confirmed: stop foreign local
 //! Gateway + Node together before attaching this machine to another Gateway).
+//!
+//! Symmetry when *entering* local: [`crate::commands::gateway::spawn_gateway`]
+//! clears any leftover ADR-087 detached Node (via `terminate_local_node_pids`),
+//! reaps Windows sidecars ([`reap_sidecars`]), and waits for `:19900` to drain
+//! before spawning an owned Gateway — so a relay→local switch does not leave
+//! two Nodes fighting the port. Kill/probe failure aborts the spawn (fail
+//! closed). Foreign-adopt returns earlier and does not touch that Node.
 
 use std::process::Command;
 
