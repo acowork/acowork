@@ -81,6 +81,9 @@ docs/_internal/
 # Local-only scratch (ad-hoc probe/debug scripts, throwaway experiments)
 dev/tmp/
 
+# Local DSH ACL recovery dumps (never ship)
+.dsh-acl-recovery/
+
 # Local-only test output (e.g. `vitest run > vt.log`)
 *.log
 
