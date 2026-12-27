@@ -712,6 +712,8 @@ pub fn run() {
             commands::gateway::local_node_status,
             commands::gateway::inspect_local_node_process,
             commands::gateway::stop_local_node_process,
+            commands::gateway::probe_local_gateway_stack,
+            commands::gateway::stop_local_gateway_stack,
             commands::gateway::stop_local_gateway,
             // Self-update: check + install the pending release.
             commands::update::check_update,

@@ -100,10 +100,11 @@ pub type SharedBootInflight =
 /// auto-spawn; the frontend must call [`init_local_gateway`] to start a
 /// new local instance.
 ///
-/// Switching to a different Gateway URL also stops this machine's local
-/// node: it is bound to the previous Gateway's identity bucket and holds
-/// the shared proxy port. The first sync after launch only records the
-/// persisted URL — it is not a switch.
+/// Switching to a different Gateway URL does **not** silently kill a
+/// foreign local Gateway/Node stack — that needs an explicit UI confirm
+/// ([`stop_local_gateway_stack`]). Leaving local mode still stops a
+/// Desktop-owned Gateway child (and its sidecars). The first sync after
+/// launch only records the persisted URL — it is not a switch.
 #[tauri::command]
 pub async fn set_gateway_config(
     state: tauri::State<'_, AppState>,
@@ -138,39 +139,32 @@ pub async fn set_gateway_config(
     }
 
     // If switching away from local (to remote OR relay), stop any
-    // locally-spawned Gateway to free the port — neither remote nor
-    // relay mode ever uses the child, and an orphan on the shared port
-    // would shadow a user-configured remote/relay Gateway.
-    //
-    // Use the pid-only stop (no sidecar name sweep): local-node ownership is
-    // keyed by Gateway URL and handled by the URL-change block below, which
-    // runs only when the Gateway address actually changed. In remote/relay
-    // mode there is no child, so this block never runs.
+    // Desktop-owned Gateway *and* its sidecars (Node included). Leaving
+    // local mode means this machine's stack must not keep respawning a
+    // Node that would fight the remote Gateway's local Node. A foreign
+    // (CLI-started) local Gateway is left alone here — claiming that
+    // stack needs an explicit UI confirm via `stop_local_gateway_stack`.
     if mode != GatewayMode::Local {
         let mut proc = state.gateway_process.lock().await;
         if let Some(child) = proc.take() {
             tracing::info!(
-                "[CFG] Switching to {}: stopping local Gateway (pid: {:?})",
+                "[CFG] Switching to {}: stopping owned local Gateway stack (pid: {:?})",
                 mode.as_str(),
                 child.id()
             );
             let pid = child.id();
-            crate::process_stop::stop_gateway_pid(pid);
+            crate::process_stop::stop_gateway_process(pid);
             let mut child = child; // Child::wait needs &mut
             let _ = child.wait();
         }
     }
 
-    // Switching to a different Gateway: the running local node belongs to
-    // the previous Gateway's identity bucket and holds the shared proxy
-    // port, so stop it before anything can spawn a node for the new one.
-    //
-    // "Different" means a different Gateway *machine id* (ADR-136), not a
-    // different address: the same Gateway reached over loopback / LAN / relay
-    // is one Gateway and keeps its node. An id we do not have for either side
-    // counts as a switch — a stale node left running is cheaper than two
-    // nodes for one machine. The first push after launch is only the
-    // persisted-config sync, so it records the URL without stopping.
+    // Track Gateway identity across config pushes. A real Gateway *switch*
+    // (different `gw_id`) used to silently kill only the local Node — that
+    // left a supervising local Gateway free to respawn it. Stopping a
+    // foreign local stack is now an explicit `stop_local_gateway_stack`
+    // after the UI confirms. Same-Gateway address changes still re-point
+    // the running Node (ADR-136).
     let previous_url = {
         let mut last = state.configured_gateway_url.lock().await;
         last.replace(base_url.clone())
@@ -183,32 +177,18 @@ pub async fn set_gateway_config(
             .map(|s| s.gw_id.clone())
             .filter(|id| !id.is_empty());
         *state.connected_gateway_id.lock().await = current_id.clone();
-        if is_gateway_switch(
+        if !is_gateway_switch(
             previous_url.as_deref(),
             &base_url,
             previous_id.as_deref(),
             current_id.as_deref(),
         ) {
-            match terminate_local_node_pids() {
-                Ok(pids) if !pids.is_empty() => tracing::info!(
-                    "[CFG] Gateway changed ({:?} -> {:?}): stopped local node (pids: {:?})",
-                    previous_url,
-                    base_url,
-                    pids
-                ),
-                Ok(_) => {}
-                Err(e) => tracing::warn!(
-                    "[CFG] Gateway changed ({:?} -> {:?}): could not stop local node: {e}",
-                    previous_url,
-                    base_url
-                ),
+            if let Some(status) = status.as_ref() {
+                // ADR-136: the SAME Gateway at another address (LAN → relay
+                // after a Wi-Fi change, a new DHCP lease) — the node keeps
+                // running and is re-pointed instead of restarted.
+                switch_local_node_gateway(&base_url, status).await;
             }
-        } else if let Some(status) = status.as_ref() {
-            // ADR-136: the SAME Gateway at another address (LAN → relay after
-            // a Wi-Fi change, a new DHCP lease) — the node keeps running and
-            // is re-pointed instead of restarted, because a restart takes
-            // every Runtime it hosts down with it.
-            switch_local_node_gateway(&base_url, status).await;
         }
     }
 
@@ -218,14 +198,13 @@ pub async fn set_gateway_config(
     })
 }
 
-/// Whether a config push is a Gateway **switch** that must stop this machine's
-/// running local node (see `set_gateway_config`).
+/// Whether a config push is a Gateway **switch** (different machine id).
 ///
 /// Neither a repeated URL nor the first push after launch (`previous_url ==
 /// None`, the persisted-config sync) is a switch. The id comparison (ADR-136)
 /// only separates real address changes: the same Gateway machine reached over
-/// loopback / LAN / relay is one Gateway and keeps its node, and an id missing
-/// on either side counts as a switch.
+/// loopback / LAN / relay is one Gateway. Used to decide whether to re-point
+/// the running Node vs leave a foreign stack for the UI to claim.
 fn is_gateway_switch(
     previous_url: Option<&str>,
     base_url: &str,
@@ -1570,22 +1549,13 @@ pub async fn create_local_node(
         return Ok(serde_json::json!({ "skipped_not_enrolled": true }));
     }
 
-    // A local node serving a DIFFERENT Gateway may still own the shared
-    // proxy port; stop it before spawning this bucket's node.
-    if probe_local_node_proxy(&identity).await == LocalNodeProbe::Foreign {
-        match terminate_local_node_pids() {
-            Ok(pids) if !pids.is_empty() => tracing::info!(
-                pids = ?pids,
-                gateway_key = %id_key,
-                "ADR-087: stopped a local node that belongs to another Gateway"
-            ),
-            Ok(_) => {}
-            Err(e) => tracing::warn!(
-                gateway_key = %id_key,
-                error = %e,
-                "ADR-087: could not stop the other-Gateway local node before spawning"
-            ),
-        }
+    // A foreign local Gateway/Node stack owns the shared ports. Never
+    // silently kill it here — the UI must confirm via
+    // `stop_local_gateway_stack` first (otherwise a supervising local
+    // Gateway respawns its Node and the two fight over :19900).
+    let stack = probe_local_gateway_stack_inner(&client, &base_url, &status.gw_id).await?;
+    if stack.occupied {
+        return Err(LOCAL_STACK_OCCUPIED.to_string());
     }
 
     let token = if enrolled {
@@ -1749,11 +1719,274 @@ async fn is_gateway_reachable(base_url: &str) -> bool {
     }
 }
 
+/// Stable error token from [`create_local_node`] when a foreign local
+/// Gateway/Node stack still owns this machine's ports. The frontend matches
+/// on this exact string before showing the claim dialog.
+pub const LOCAL_STACK_OCCUPIED: &str = "local_stack_occupied";
+
+/// Result of [`probe_local_gateway_stack`]: whether this machine's local
+/// Gateway/Node stack conflicts with the Desktop's current Gateway.
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalGatewayStackProbe {
+    /// True when the UI must stop the local stack before spawning a Node
+    /// for the currently connected Gateway.
+    pub occupied: bool,
+    /// A Gateway answered on loopback `:19876`.
+    pub gateway_running: bool,
+    /// An `acowork-node` is listening on `:19900`.
+    pub node_running: bool,
+    /// `gw_id` from the loopback Gateway, when reachable.
+    pub local_gw_id: Option<String>,
+    /// `gw_id` of the Gateway Desktop is connected to.
+    pub target_gw_id: Option<String>,
+}
+
+/// Outcome of [`stop_local_gateway_stack`].
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalGatewayStackStopResult {
+    pub gateway_pids: Vec<u32>,
+    pub node_pids: Vec<u32>,
+}
+
+/// Probe whether a local Gateway/Node stack blocks claiming this machine
+/// for the currently connected Gateway.
+#[tauri::command]
+pub async fn probe_local_gateway_stack(
+    state: tauri::State<'_, AppState>,
+) -> Result<LocalGatewayStackProbe, String> {
+    let client = state.gateway.read().await;
+    let base_url = client.base_url().to_string();
+    let target_gw_id = client
+        .system_status()
+        .await
+        .ok()
+        .map(|s| s.gw_id)
+        .filter(|id| !id.is_empty());
+    probe_local_gateway_stack_inner(&client, &base_url, target_gw_id.as_deref().unwrap_or(""))
+        .await
+}
+
+/// Stop the local Gateway and its bound Node together so this machine can
+/// enroll under the Desktop's current (typically remote) Gateway.
+///
+/// Kill order: owned Desktop child (if any) → any `acowork-gateway` on the
+/// canonical HTTP port → remaining `acowork-node` on the proxy port. The
+/// Gateway goes first so its supervisor cannot respawn the Node.
+#[tauri::command]
+pub async fn stop_local_gateway_stack(
+    state: tauri::State<'_, AppState>,
+) -> Result<LocalGatewayStackStopResult, String> {
+    let mut gateway_pids = Vec::new();
+
+    {
+        let mut proc = state.gateway_process.lock().await;
+        if let Some(child) = proc.take() {
+            let pid = child.id();
+            tracing::info!(pid, "stop_local_gateway_stack: stopping owned Gateway");
+            crate::process_stop::stop_gateway_process(pid);
+            let mut child = child;
+            let _ = child.wait();
+            gateway_pids.push(pid);
+        }
+    }
+
+    let loopback_up = fetch_loopback_gateway_status().await.is_some();
+    let foreign_gw =
+        match image_pids_listening_on(defaults::GATEWAY_HTTP_PORT, "acowork-gateway") {
+            Ok(pids) => pids,
+            Err(e) if loopback_up => {
+                // A Gateway still answers on loopback but we cannot name its
+                // PID — refusing to report success (a silent miss lets the
+                // supervisor respawn the Node after we sweep :19900).
+                return Err(format!(
+                    "could not resolve acowork-gateway PIDs on :{} while loopback Gateway is still up: {e}",
+                    defaults::GATEWAY_HTTP_PORT
+                ));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "stop_local_gateway_stack: could not resolve Gateway PIDs on :{}",
+                    defaults::GATEWAY_HTTP_PORT
+                );
+                Vec::new()
+            }
+        };
+    for pid in &foreign_gw {
+        if gateway_pids.contains(pid) {
+            continue;
+        }
+        tracing::info!(pid, "stop_local_gateway_stack: stopping loopback Gateway");
+        crate::process_stop::stop_gateway_pid(*pid);
+        gateway_pids.push(*pid);
+    }
+    if !foreign_gw.is_empty() || loopback_up {
+        // Windows: Gateway-spawned Node is often re-parented out of the
+        // process tree; sweep sidecars by image name after the tree kill.
+        #[cfg(target_os = "windows")]
+        crate::process_stop::reap_sidecars();
+        // SIGINT (Unix) / tree kill is async — wait until loopback :19876
+        // no longer answers, otherwise the Gateway supervisor can respawn
+        // a Node after we clear :19900.
+        wait_loopback_gateway_gone(Duration::from_secs(5)).await?;
+    }
+
+    let node_pids = match terminate_local_node_pids() {
+        Ok(pids) => pids,
+        Err(e) => {
+            // Port empty or already cleared by the sidecar sweep — not fatal.
+            tracing::debug!(error = %e, "stop_local_gateway_stack: node cleanup");
+            Vec::new()
+        }
+    };
+
+    tracing::info!(
+        gateway_pids = ?gateway_pids,
+        node_pids = ?node_pids,
+        "stop_local_gateway_stack: local stack released"
+    );
+    Ok(LocalGatewayStackStopResult {
+        gateway_pids,
+        node_pids,
+    })
+}
+
+/// Shared probe used by the public command and by [`create_local_node`].
+async fn probe_local_gateway_stack_inner(
+    client: &crate::gateway_client::GatewayClient,
+    base_url: &str,
+    target_gw_id: &str,
+) -> Result<LocalGatewayStackProbe, String> {
+    let local = fetch_loopback_gateway_status().await;
+    let gateway_running = local.is_some();
+    let local_gw_id = local
+        .as_ref()
+        .map(|s| s.gw_id.clone())
+        .filter(|id| !id.is_empty());
+    let target = if target_gw_id.is_empty() {
+        None
+    } else {
+        Some(target_gw_id.to_string())
+    };
+
+    let mqtt_port = client
+        .system_status()
+        .await
+        .map(|s| s.mqtt_port)
+        .unwrap_or(defaults::GATEWAY_MQTT_PORT);
+    let (id_key, addr_key) = identity_keys(target.as_deref(), mqtt_port, base_url)?;
+    let home = acowork_core::node::default_node_home();
+    let identity = read_local_node_identity(&home, &id_key, &addr_key).unwrap_or_default();
+    let node_probe = probe_local_node_proxy(&identity).await;
+    let node_pids = image_pids_listening_on(
+        acowork_core::node::NODE_PROXY_PORT,
+        "acowork-node",
+    )
+    .unwrap_or_default();
+    let node_running = !node_pids.is_empty()
+        || matches!(
+            node_probe,
+            LocalNodeProbe::Current | LocalNodeProbe::Foreign
+        );
+
+    let node_listeners = !node_pids.is_empty();
+    Ok(LocalGatewayStackProbe {
+        occupied: stack_is_occupied(
+            local_gw_id.as_deref(),
+            target.as_deref(),
+            gateway_running,
+            node_probe,
+            node_listeners,
+        ),
+        gateway_running,
+        node_running,
+        local_gw_id,
+        target_gw_id: target,
+    })
+}
+
+/// Pure occupancy rule: same `gw_id` → clear; otherwise any local Gateway,
+/// a Foreign Node, or a live `acowork-node` listener that is not proven
+/// Current blocks claiming this machine (Absent/Unknown + PIDs still occupy
+/// `:19900` and must not be double-spawned onto).
+fn stack_is_occupied(
+    local_gw_id: Option<&str>,
+    target_gw_id: Option<&str>,
+    gateway_running: bool,
+    node_probe: LocalNodeProbe,
+    node_listeners: bool,
+) -> bool {
+    match (
+        local_gw_id.filter(|s| !s.is_empty()),
+        target_gw_id.filter(|s| !s.is_empty()),
+    ) {
+        (Some(local), Some(target)) if local == target => return false,
+        _ => {}
+    }
+    if gateway_running {
+        return true;
+    }
+    if matches!(node_probe, LocalNodeProbe::Foreign) {
+        return true;
+    }
+    node_listeners && node_probe != LocalNodeProbe::Current
+}
+
+/// Poll until loopback `:GATEWAY_HTTP_PORT` no longer serves `/api/status`
+/// and no `acowork-gateway` listeners remain — or fail after `timeout`.
+async fn wait_loopback_gateway_gone(timeout: Duration) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let status_up = fetch_loopback_gateway_status().await.is_some();
+        let pids = image_pids_listening_on(defaults::GATEWAY_HTTP_PORT, "acowork-gateway")
+            .unwrap_or_default();
+        if !status_up && pids.is_empty() {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "local Gateway did not exit within {}ms (status_up={status_up}, pids={pids:?})",
+                timeout.as_millis()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LoopbackGatewayStatus {
+    gw_id: String,
+}
+
+/// `GET http://127.0.0.1:{GATEWAY_HTTP_PORT}/api/status` — independent of
+/// the Desktop's configured base URL (which may be a remote Gateway).
+async fn fetch_loopback_gateway_status() -> Option<LoopbackGatewayStatus> {
+    let url = format!(
+        "http://127.0.0.1:{}/api/status",
+        defaults::GATEWAY_HTTP_PORT
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(400))
+        .build()
+        .ok()?;
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    let gw_id = body
+        .get("gw_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some(LoopbackGatewayStatus { gw_id })
+}
+
 /// Inspect the default Node proxy port and return only listeners whose
 /// executable is `acowork-node`. Other processes on the port are never killed.
 #[tauri::command]
 pub fn inspect_local_node_process() -> Result<Vec<u32>, String> {
-    node_pids_listening_on(acowork_core::node::NODE_PROXY_PORT)
+    image_pids_listening_on(acowork_core::node::NODE_PROXY_PORT, "acowork-node")
 }
 
 /// Stop Node listeners after frontend confirmation. Re-resolve and validate
@@ -1766,7 +1999,7 @@ pub fn stop_local_node_process() -> Result<Vec<u32>, String> {
 /// Kill the verified `acowork-node` PIDs listening on the Node proxy port.
 /// Returns the killed PIDs; never touches another executable's process.
 fn terminate_local_node_pids() -> Result<Vec<u32>, String> {
-    let pids = inspect_local_node_process()?;
+    let pids = image_pids_listening_on(acowork_core::node::NODE_PROXY_PORT, "acowork-node")?;
     for pid in &pids {
         #[cfg(target_os = "windows")]
         let result = std::process::Command::new("taskkill")
@@ -1790,16 +2023,18 @@ fn terminate_local_node_pids() -> Result<Vec<u32>, String> {
     Ok(pids)
 }
 
-/// Resolve listeners on the Node proxy port and retain only `acowork-node`.
-fn node_pids_listening_on(port: u16) -> Result<Vec<u32>, String> {
+/// Listeners on `port` whose executable matches `image_stem` (`acowork-node`,
+/// `acowork-gateway`, …). A foreign process on the port is an error — never
+/// returned as a kill target.
+fn image_pids_listening_on(port: u16, image_stem: &str) -> Result<Vec<u32>, String> {
     #[cfg(target_os = "windows")]
     let pids = {
         let output = std::process::Command::new("netstat")
             .args(["-ano"])
             .output()
-            .map_err(|e| format!("netstat failed while checking Node port {port}: {e}"))?;
+            .map_err(|e| format!("netstat failed while checking port {port}: {e}"))?;
         if !output.status.success() {
-            return Err(format!("netstat failed while checking Node port {port}"));
+            return Err(format!("netstat failed while checking port {port}"));
         }
         parse_netstat_listeners(&String::from_utf8_lossy(&output.stdout), port)
     };
@@ -1808,53 +2043,58 @@ fn node_pids_listening_on(port: u16) -> Result<Vec<u32>, String> {
         let output = std::process::Command::new("lsof")
             .args(["-nP", "-t", &format!("-iTCP:{port}"), "-sTCP:LISTEN"])
             .output()
-            .map_err(|e| format!("lsof failed while checking Node port {port}: {e}"))?;
+            .map_err(|e| format!("lsof failed while checking port {port}: {e}"))?;
         String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|line| line.trim().parse::<u32>().ok())
             .collect::<Vec<_>>()
     };
 
-    let mut nodes = Vec::new();
+    let exe = format!("{image_stem}.exe");
+    let mut matched = Vec::new();
     for pid in pids {
-        #[cfg(target_os = "windows")]
-        let output = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output();
-        #[cfg(not(target_os = "windows"))]
-        let output = std::process::Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "comm="])
-            .output();
-        let output = output.map_err(|e| format!("failed to inspect process {pid}: {e}"))?;
-        if !output.status.success() {
-            return Err(format!("failed to inspect process {pid}"));
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let name = stdout
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .split(',')
-            .next()
-            .unwrap_or_default()
-            .trim_matches('"')
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or_default();
-        if name.eq_ignore_ascii_case("acowork-node")
-            || name.eq_ignore_ascii_case("acowork-node.exe")
-        {
-            nodes.push(pid);
+        let name = process_image_name(pid)?;
+        if name.eq_ignore_ascii_case(image_stem) || name.eq_ignore_ascii_case(&exe) {
+            matched.push(pid);
         } else {
             return Err(format!(
-                "port {port} is occupied by PID {pid} ({name}), not acowork-node; refusing to stop it"
+                "port {port} is occupied by PID {pid} ({name}), not {image_stem}; refusing to stop it"
             ));
         }
     }
-    nodes.sort_unstable();
-    nodes.dedup();
-    Ok(nodes)
+    matched.sort_unstable();
+    matched.dedup();
+    Ok(matched)
+}
+
+fn process_image_name(pid: u32) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output();
+    #[cfg(not(target_os = "windows"))]
+    let output = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output();
+    let output = output.map_err(|e| format!("failed to inspect process {pid}: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("failed to inspect process {pid}"));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let name = stdout
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .split(',')
+        .next()
+        .unwrap_or_default()
+        .trim_matches('"')
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    Ok(name)
 }
 
 /// Parse `netstat -ano` output, matching the local-address port exactly.
@@ -2074,7 +2314,7 @@ pub async fn debug_mqtt_start(
 mod local_node_identity_tests {
     use super::{
         LocalNodeIdentity, LocalNodeProbe, classify_node_info, identity_keys,
-        parse_netstat_listeners, read_local_node_identity,
+        parse_netstat_listeners, read_local_node_identity, stack_is_occupied,
     };
     use std::path::PathBuf;
 
@@ -2094,6 +2334,71 @@ mod local_node_identity_tests {
     fn netstat_listener_parse_matches_exact_port_and_state() {
         let output = "  TCP    0.0.0.0:19900   0.0.0.0:0   LISTENING   1234\n  TCP    0.0.0.0:119900  0.0.0.0:0   LISTENING   5678\n  TCP    127.0.0.1:19900 127.0.0.1:1 ESTABLISHED 9999\n  TCP    [::]:19900      [::]:0      LISTENING   42\n";
         assert_eq!(parse_netstat_listeners(output, 19900), vec![1234, 42]);
+    }
+
+    #[test]
+    fn stack_occupancy_same_gateway_is_never_occupied() {
+        assert!(!stack_is_occupied(
+            Some("gw-a"),
+            Some("gw-a"),
+            true,
+            LocalNodeProbe::Current,
+            true,
+        ));
+        assert!(!stack_is_occupied(
+            Some("gw-a"),
+            Some("gw-a"),
+            true,
+            LocalNodeProbe::Foreign,
+            true,
+        ));
+    }
+
+    #[test]
+    fn stack_occupancy_foreign_gateway_or_node_blocks() {
+        assert!(stack_is_occupied(
+            Some("gw-local"),
+            Some("gw-remote"),
+            true,
+            LocalNodeProbe::Absent,
+            false,
+        ));
+        assert!(stack_is_occupied(
+            None,
+            Some("gw-remote"),
+            false,
+            LocalNodeProbe::Foreign,
+            false,
+        ));
+        // Live listeners with Absent/Unknown still occupy :19900.
+        assert!(stack_is_occupied(
+            None,
+            Some("gw-remote"),
+            false,
+            LocalNodeProbe::Absent,
+            true,
+        ));
+        assert!(stack_is_occupied(
+            None,
+            Some("gw-remote"),
+            false,
+            LocalNodeProbe::Unknown,
+            true,
+        ));
+        assert!(!stack_is_occupied(
+            None,
+            Some("gw-remote"),
+            false,
+            LocalNodeProbe::Absent,
+            false,
+        ));
+        assert!(!stack_is_occupied(
+            None,
+            Some("gw-remote"),
+            false,
+            LocalNodeProbe::Current,
+            true,
+        ));
     }
 
     #[test]

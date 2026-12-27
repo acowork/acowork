@@ -40,9 +40,9 @@
 //! Desktop may still spawn a *detached* `acowork-node` on this machine
 //! (`create_local_node`, not tracked in `gateway_process`). A blanket by-name
 //! sweep would kill that legitimate remote-connected node, so the sweep is kept
-//! strictly on the owned-local shutdown paths. The lighter
-//! [`stop_gateway_pid`] (tree kill, no name sweep) is used where we only need to
-//! free the port without touching sidecars — e.g. switching away from local mode.
+//! on owned-local shutdown and on the explicit
+//! `stop_local_gateway_stack` claim path (UI-confirmed: stop foreign local
+//! Gateway + Node together before attaching this machine to another Gateway).
 
 use std::process::Command;
 

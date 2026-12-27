@@ -616,7 +616,11 @@ function InstallAgentStep({ onComplete, onPrev }: { onComplete: () => void; onPr
   // Gateway-mode default. Both this step and the Agent library dialog use
   // the same `usableNodesOf` predicate and the same empty-state banner.
   const nodes = useAgentStore((st) => st.nodes);
-  const { starting: startingNode, start: startLocalNode } = useStartLocalNode();
+  const {
+    starting: startingNode,
+    start: startLocalNode,
+    conflictDialog: localNodeConflictDialog,
+  } = useStartLocalNode();
   const usableNodes = useMemo(() => usableNodesOf(nodes), [nodes]);
   const noAvailableNode = usableNodes.length === 0;
   // The node shown to the user must be the one the click targets. Pin it so
@@ -803,6 +807,7 @@ function InstallAgentStep({ onComplete, onPrev }: { onComplete: () => void; onPr
 
   return (
     <div>
+      {localNodeConflictDialog}
       <h2 className="text-sm font-semibold">{t("onboarding.installAgent.title")}</h2>
       <p className="mt-1 text-xs text-text-tertiary">{t("onboarding.installAgent.subtitle")}</p>
 

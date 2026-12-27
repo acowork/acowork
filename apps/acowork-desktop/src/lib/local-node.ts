@@ -13,6 +13,10 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 
+/** Exact error token from `create_local_node` when a foreign local stack
+ *  still owns `:19876` / `:19900`. Matched before showing the claim dialog. */
+export const LOCAL_STACK_OCCUPIED = "local_stack_occupied";
+
 export interface LocalNodeStatus {
   /** This machine has an identity bound to an account (`node_token`). */
   enrolled: boolean;
@@ -31,9 +35,37 @@ export interface CreateLocalNodeResult {
   skipped_not_enrolled?: boolean;
 }
 
+/** Whether this machine's local Gateway/Node stack conflicts with the
+ *  Desktop's currently connected Gateway. */
+export interface LocalGatewayStackProbe {
+  occupied: boolean;
+  gateway_running: boolean;
+  node_running: boolean;
+  local_gw_id?: string | null;
+  target_gw_id?: string | null;
+}
+
+export interface LocalGatewayStackStopResult {
+  gateway_pids: number[];
+  node_pids: number[];
+}
+
 /** Read-only state; never touches the bundled binary. */
 export function fetchLocalNodeStatus(): Promise<LocalNodeStatus> {
   return invoke<LocalNodeStatus>("local_node_status");
+}
+
+/** Probe loopback Gateway + Node occupancy vs the connected Gateway. */
+export function probeLocalGatewayStack(): Promise<LocalGatewayStackProbe> {
+  return invoke<LocalGatewayStackProbe>("probe_local_gateway_stack");
+}
+
+/**
+ * Stop the local Gateway and its bound Node together (Gateway first so its
+ * supervisor cannot respawn the Node).
+ */
+export function stopLocalGatewayStack(): Promise<LocalGatewayStackStopResult> {
+  return invoke<LocalGatewayStackStopResult>("stop_local_gateway_stack");
 }
 
 /**
@@ -51,6 +83,10 @@ export function stopLocalNode(): Promise<number[]> {
  * `silent` marks the launch-time path: it only RESUMES an existing
  * enrollment and returns `skipped_not_enrolled` instead of minting a token,
  * because first-time enrollment is an explicit user action.
+ *
+ * Refuses with [`LOCAL_STACK_OCCUPIED`] when a foreign local Gateway/Node
+ * still owns the shared ports — callers must confirm, call
+ * [`stopLocalGatewayStack`], then retry.
  */
 export function createLocalNode(opts: { silent?: boolean } = {}): Promise<CreateLocalNodeResult> {
   // The Rust command takes `silent: Option<bool>`; an absent argument is the
@@ -58,4 +94,10 @@ export function createLocalNode(opts: { silent?: boolean } = {}): Promise<Create
   return opts.silent
     ? invoke<CreateLocalNodeResult>("create_local_node", { silent: true })
     : invoke<CreateLocalNodeResult>("create_local_node");
+}
+
+/** True when a Tauri/`invoke` error is the local-stack occupancy gate. */
+export function isLocalStackOccupiedError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error ?? "");
+  return text.includes(LOCAL_STACK_OCCUPIED);
 }

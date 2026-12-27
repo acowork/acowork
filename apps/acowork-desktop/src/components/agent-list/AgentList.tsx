@@ -442,7 +442,11 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   // ADR-087: "Create local Node" — spawns the bundled acowork-node on this
   // machine, bound to the signed-in account. The enrollment token is minted
   // and consumed inside the command; it never surfaces in the UI.
-  const { starting: creatingNode, start: handleCreateLocalNode } = useStartLocalNode();
+  const {
+    starting: creatingNode,
+    start: handleCreateLocalNode,
+    conflictDialog: localNodeConflictDialog,
+  } = useStartLocalNode();
 
   const handleStart = async (agentId: string) => {
     // tryStartAgent is the dedup gate — a second click inside the
@@ -1388,6 +1392,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
       className={cn(CAPSULE_PANE_CN, "shrink-0 bg-nav-surface")}
       style={{ width: width ?? 240 }}
     >
+      {localNodeConflictDialog}
       {/* No header row: the Search / + pair moved up into the title bar's
           left zone (`TitleBar`), which let the L1 roots (Chat / Bots / …)
           start one row higher. */}
