@@ -10,9 +10,9 @@
  *
  * What is deliberately NOT here: any invalidation of a terminal block. D5 gives
  * the cache no invalidation path because a terminal projection cannot change, so
- * the only re-reads are a `pending` block's re-read — driven by the round-state
- * signal (ADR-106 revision 2026-11-03), with a slow interval as the loss
- * backstop — and an explicit retry on an `unreachable` one.
+ * the re-reads are a mounted block's own mount read, the chat log gaining a row
+ * ([`noteChatRows`] — ADR-135 §9's signal), and an explicit retry on an
+ * `unreachable` one. There is no interval and no round doorbell.
  *
  * Mobile difference worth naming: the read goes through `lib/api.ts` (the one
  * authenticated ladder this app owns), so a 401 mid-scroll rotates and replays
@@ -23,20 +23,6 @@ import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import { fetchChatBlocks } from '../lib/api'
 import type { ChatBlockEntry } from '../lib/types'
-
-/** How long a `pending` block waits between backstop re-reads. The round-state
- *  signal is what flips a finished block promptly; this interval only mops up a
- *  dropped frame (a phone backgrounded past the keepalive, a bridge that went
- *  half-open), so it is deliberately long: a run of minutes on a phone battery
- *  must cost almost nothing. */
-const PENDING_POLL_MS = 15_000
-
-/** How long after a round-state signal to re-read once more if the block is
- *  still `pending`. The signal is published at the turn boundary, while the
- *  round's terminal record is appended by the session's single writer (ADR-092)
- *  — measured ~8 ms apart on disk — so the first answer can legitimately still
- *  say `pending`. One bounded retry, not a faster poll. */
-const ROUND_SIGNAL_RETRY_MS = 500
 
 /** Batch window: refs requested during one render pass ride one request. */
 const BATCH_MS = 16
@@ -52,7 +38,7 @@ interface ChatBlockState {
   inFlight: Record<string, boolean>
   /** Queue refs this chat needs but does not hold yet. */
   ensure: (chatId: string, refs: string[]) => void
-  /** Re-read refs regardless of what is held (the pending poll, the retry). */
+  /** Re-read refs regardless of what is held (a new chat row, an explicit retry). */
   reload: (chatId: string, refs: string[]) => void
 }
 
@@ -60,13 +46,12 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
 /** Mounted readers: chat → ref → the hook keys watching that ref.
  *
- *  A round-state signal names a round, not a Chat surface, and the store holds
- *  no chat → refs map of its own (the transcript owns that knowledge). Without
- *  this registry the signal would have to request blocks nobody is looking at,
- *  or be dropped; with it, a signal re-reads exactly the mounted block that
- *  named the round. Held outside the store because it is component lifetime,
- *  not cache content — putting it in state would re-render every block on every
- *  mount. */
+ *  A chat gaining rows names a Chat, not a block, and the store holds no
+ *  chat → refs map of its own (the transcript owns that knowledge). Without this
+ *  registry the row signal would have to request blocks nobody is looking at, or
+ *  be dropped; with it, a new row re-reads exactly the blocks that chat has
+ *  mounted. Held outside the store because it is component lifetime, not cache
+ *  content — putting it in state would re-render every block on every mount. */
 const watchers = new Map<string, Map<string, Set<string>>>()
 
 function watchRefs(chatId: string, refs: string[], key: string) {
@@ -149,7 +134,9 @@ export const useChatBlockStore = create<ChatBlockState>((set, get) => {
     if (!chatId || refs.length === 0) return
     const state = get()
     const held = state.blocks
-    const wanted = refs.filter((r) => force || !held[r])
+    const wanted = refs.filter(
+      (r) => force || !held[r] || held[r]!.status !== 'ok' || isLiveBlock(held[r]!),
+    )
     if (wanted.length === 0) return
     const queue = new Set(state.pending[chatId] ?? [])
     wanted.forEach((r) => queue.add(r))
@@ -175,6 +162,18 @@ export const useChatBlockStore = create<ChatBlockState>((set, get) => {
  *  `|` is taken; a newline cannot appear in an id and keeps the key readable. */
 const REF_SET_SEP = '\n'
 
+/** Is this held block still able to change on its own? Same rule as Desktop's
+ *  twin: a round that has not reached a terminal state, that still offers a card,
+ *  or that is terminal with no answer (the shape a read takes when the execution
+ *  record lost its answer coordinate) is provisional, not history. */
+function isLiveBlock(e: ChatBlockEntry): boolean {
+  if (e.status !== 'ok') return false
+  const p = e.projection
+  if (!p) return true
+  if (p.terminal === false || p.card) return true
+  return !p.answer?.body
+}
+
 /**
  * The refs of one block, read on demand (ADR-106 D3/D5/D9).
  *
@@ -185,10 +184,9 @@ const REF_SET_SEP = '\n'
  * render: the effect dependencies and the store read must ride the CONTENT, not
  * the identity.
  *
- * A ref that comes back `pending` is re-read while its block stays mounted: the
- * round-state signal makes that re-read prompt and the interval is the backstop
- * for a frame the phone never saw. Polling stops the moment the block reaches a
- * terminal projection — an in-progress block that never re-reads looks frozen,
+ * Re-read rule: an unsettled ref (unread / not-`ok` / still live) is re-read on
+ * mount and whenever the chat log gains a row ([`noteChatRows`]) — there is no
+ * timer and no doorbell. An in-progress block that never re-reads looks frozen,
  * and a finished one that keeps re-reading is a client that does not believe
  * history (D5).
  */
@@ -197,7 +195,6 @@ export function useChatBlocks(
   refs: readonly string[],
 ): Record<string, ChatBlockEntry | undefined> {
   const ensure = useChatBlockStore((s) => s.ensure)
-  const reload = useChatBlockStore((s) => s.reload)
   // The whole record, not a derived object: a selector that built a new object
   // per call would re-render the block on every store tick.
   const blocks = useChatBlockStore((s) => s.blocks)
@@ -225,46 +222,31 @@ export function useChatBlocks(
     return () => unwatchRefs(chatId, refsList, key)
   }, [chatId, key])
 
-  const anyPending = refs.some((r) => entries[r]?.status === 'pending')
-  useEffect(() => {
-    if (!chatId || !key || !anyPending) return
-    // Recurring, never one-shot. A block that stays `pending` sees no change in
-    // any dependency — ADR-106's zero-write means the transcript gains no row
-    // while a run finishes — so a `setTimeout` armed by this effect fired once
-    // and was never re-armed: the block sat at "running" until an unmount /
-    // remount armed it again.
-    const timer = setInterval(() => {
-      // Read the pending set at fire time: a block whose round settled while the
-      // timer ran must not be re-requested (D5 — a finished round is history).
-      const held = useChatBlockStore.getState().blocks
-      const pending = key.split(REF_SET_SEP).filter((r) => held[r]?.status === 'pending')
-      if (pending.length) reload(chatId, pending)
-    }, PENDING_POLL_MS)
-    return () => clearInterval(timer)
-  }, [chatId, key, anyPending, reload])
-
   return entries
 }
 
-/** Tell the store a round changed state (ADR-106 revision 2026-11-03).
+/** The Chat log gained rows — re-read the live blocks this chat has mounted.
  *
- * Called from the presence channel with the execution coordinates the topic
- * carries plus the Chat the signal names. Re-reads that ref if a mounted block
- * holds it — and only then, so a Chat that is not on screen never pays for a run
- * it is not showing. Returns whether anyone was listening.
+ *  ADR-135 §9: the chat agent writes a row when its turn ends (D22 — receipt and
+ *  answer alike), so a new row IS the signal that a run bubble may have settled
+ *  — no round doorbell needed for that transition, and no runtime machinery:
+ *  the stream the surface already reads is the signal. Mobile's row arrival is
+ *  `chatSessionStore.refresh`, the same place the transcript's tail is replaced.
+ *
+ *  Re-reads only blocks that can still change (`isLiveBlock` / unread / missed),
+ *  so a settled block costs nothing (D5 — a finished round is history), and only
+ *  blocks a mounted surface is showing: a chat that is not on screen asks for
+ *  nothing. Returns how many refs were queued — what makes the wake measurable in
+ *  a test.
  */
-export function noteRoundState(chatId: string, ref: string): boolean {
-  if (!chatId || !ref) return false
-  if (!(watchers.get(chatId)?.has(ref) ?? false)) return false
-  useChatBlockStore.getState().reload(chatId, [ref])
-  setTimeout(() => {
-    // One bounded retry: the signal can outrun the writer's terminal record by a
-    // few ms, and a read that landed in that window still says `pending`.
-    const held = useChatBlockStore.getState().blocks[ref]
-    const stillWatched = watchers.get(chatId)?.has(ref) ?? false
-    if (stillWatched && held?.status === 'pending') {
-      useChatBlockStore.getState().reload(chatId, [ref])
-    }
-  }, ROUND_SIGNAL_RETRY_MS)
-  return true
+export function noteChatRows(chatId: string): number {
+  const watched = watchers.get(chatId)
+  if (!watched || watched.size === 0) return 0
+  const blocks = useChatBlockStore.getState().blocks
+  const live = [...watched.keys()].filter(
+    (ref) => !blocks[ref] || blocks[ref]!.status !== 'ok' || isLiveBlock(blocks[ref]!),
+  )
+  if (live.length === 0) return 0
+  useChatBlockStore.getState().reload(chatId, live)
+  return live.length
 }

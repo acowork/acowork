@@ -42,6 +42,7 @@ import {
   type InflightTurn,
 } from "../lib/chatTurnInflight";
 import { useAuthStore } from "./authStore";
+import { noteChatRows } from "./chatBlockStore";
 import { useLayoutStore } from "./layoutStore";
 
 // ── Wire types (mirror `chat_sessions_api.rs` responses) ──────────────
@@ -1270,6 +1271,9 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
         set((s) => ({
           windows: { ...s.windows, [chatSessionId]: { ...cur, total: page.total } },
         }));
+        // New rows landed while parked (ADR-135 §9): the chat log is the signal
+        // that a run bubble may have settled — see `noteChatRows`.
+        noteChatRows(chatSessionId);
         return;
       }
       // At-tail (or forced) re-read. The log is append-only with immutable
@@ -1321,6 +1325,10 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
           },
         },
       }));
+      // The chat log IS the signal (ADR-135 §9): the chat agent writes a row
+      // when its turn ends, so a new row means the run bubble it refers to may
+      // have settled. Re-read only the live blocks this chat shows.
+      noteChatRows(chatSessionId);
     } catch (e) {
       console.warn("[chatSessionStore] refresh failed:", e);
     }

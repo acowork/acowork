@@ -8,8 +8,6 @@ import { httpChatTransport, fetchAgents, fetchNodes, fetchDirectory, mapBotInbox
 import { initLanguage, applyAccountLanguage } from './i18n'
 import { setRealtimeDeps } from './lib/realtime'
 import { setPresenceDeps, startPresence, stopPresence } from './lib/presence'
-import { blockRefOf } from './lib/chatBlocks'
-import { noteRoundState } from './stores/chatBlockStore'
 import { setChatPushChannel, wakeUserChat } from './stores/userChatStore'
 import { wakeAgentChat } from './stores/chatSessionStore'
 import { wakeGroupChat } from './stores/projectGroupStore'
@@ -81,18 +79,6 @@ setPresenceDeps({
   // Retained `.../inbox` snapshot: one row's title and timestamp, patched in
   // place. Mapped here so the store never sees a wire field name.
   onBotInbox: (agentId, snap) => useAgentStore.getState().applyBotInbox(agentId, mapBotInbox(snap)),
-  // ADR-106 revision (2026-11-03): a round reached a terminal outcome or parked
-  // on a card. The signal is the notification face ADR-106's `exec → chat`
-  // zero-write left out — it names the round and the Chat, never the content, so
-  // the block store re-reads its projection and nothing else moves.
-  onRoundState: (agentId, sessionId, sig) => {
-    const ref = blockRefOf({
-      agent_instance_id: agentId,
-      agent_session_id: sessionId,
-      round_id: sig.roundId,
-    })
-    if (ref) noteRoundState(sig.chatSessionId, ref)
-  },
   chatTopic: () => {
     const me = useAuthStore.getState().me?.user_id
     return me ? userChatChangedTopic(me) : null

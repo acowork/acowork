@@ -1195,22 +1195,20 @@ impl ConversationSession {
     /// reader always folds the live state. Pass `Some(Value::Null)` as the card to
     /// say there is nothing pending anymore.
     ///
-    /// Returns the round the snapshot was written for, so the caller can ring the
-    /// doorbell for exactly that round. `None` means no round was armed and nothing
-    /// was written — there is then nothing for a reader to re-read either. The
-    /// round comes back from the STAMP, not from [`Self::active_round_id`]: the
-    /// stamp is armed synchronously by `begin_round`, while the writer's tracking
-    /// only learns the round when it processes that round's first row, which a
-    /// card opening early in a turn can precede.
-    pub fn note_round_state(
-        &self,
-        status: &str,
-        card: Option<serde_json::Value>,
-    ) -> Option<String> {
-        let guard = self.round_stamp.lock().ok()?;
-        let round_id = guard.as_ref()?.clone();
-        self.enqueue_round_snapshot(round_id.clone(), status, card, false);
-        Some(round_id)
+    /// No round is armed → nothing is written (there is nothing for a reader to
+    /// re-read either). The round comes from the STAMP, not from
+    /// [`Self::active_round_id`]: the stamp is armed synchronously by
+    /// `begin_round`, while the writer's tracking only learns the round when it
+    /// processes that round's first row, which a card opening early in a turn can
+    /// precede.
+    pub fn note_round_state(&self, status: &str, card: Option<serde_json::Value>) {
+        let Ok(guard) = self.round_stamp.lock() else {
+            return;
+        };
+        let Some(round_id) = guard.as_ref().cloned() else {
+            return;
+        };
+        self.enqueue_round_snapshot(round_id, status, card, false);
     }
 
     /// The round the session is currently on, if a turn is active.
@@ -1369,34 +1367,6 @@ impl ConversationSession {
         }
         let _ = rx.await;
         Ok(())
-    }
-
-    /// Synchronous FIFO barrier: block until the writer has processed every
-    /// command enqueued before this call, so any `RoundSnapshot` handed to it is
-    /// durable on the round side table when this returns.
-    ///
-    /// The round doorbell (`publish_round_state`) is synchronous and rides the
-    /// chunk channel, which the writer cannot order against; it calls this before
-    /// ringing so the Chat is never told to re-read a round record that has not
-    /// landed. Safe to block on from any context (async task or not) — see
-    /// [`WriterCommand::SyncBarrier`].
-    pub fn flush_now(&self) {
-        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
-        if self
-            .sender
-            .send(WriterCommand::SyncBarrier { done: done_tx })
-            .is_err()
-        {
-            // Writer gone: there is no thread left to drain, and the interval
-            // backstop is the only remaining path. Saying so is cheaper than
-            // pretending the barrier held.
-            tracing::debug!("rounds index: writer gone, sync barrier skipped");
-            return;
-        }
-        // Ignore a recv error: it only fires if the writer dropped `done`
-        // without replying (panicked mid-command); the doorbell is still worth
-        // ringing in that case.
-        let _ = done_rx.recv();
     }
 
     /// Return the session ID.

@@ -22,7 +22,6 @@ import { verifyAgentsHealth, fetchProviderModels } from "../lib/gateway-api";
 import i18n from "../i18n";
 import { showToast } from "../components/common/ToastProvider";
 import { log } from "../lib/logger";
-import { blockRefOf } from "../lib/chatBlocks";
 import { mergeIfChanged } from "../lib/identityPatch";
 import { isExploreRunRow, isTurnPartMeta } from "../components/chat/messageParts";
 import { EMPTY_LEDGER, applyTurnsPage, pageTurnCount, unknownWindows, type TurnLedger } from "../components/chat/turnLedger";
@@ -70,7 +69,6 @@ const TURN_INDEX_SYNC_MAX_REQUESTS = 60;
 import { fetchTurns, type TurnsWireResponse } from "../lib/turns-api";
 import { turnsPageOf } from "../components/chat/turnLedger";
 import { deliverablesFromRow } from "../lib/deliverableFiles";
-import { noteRoundState } from "./chatBlockStore";
 import type { LlmAvailability } from "../lib/llmAvailability";
 import { llmAvailabilityFromWire } from "../lib/llmAvailability";
 import { compactionSummaryText } from "../lib/compactionMarker";
@@ -5950,38 +5948,6 @@ export function handleMessageEvent(
         node_id: data.node_id,
         instance_id: data.instance_id,
       });
-      break;
-    }
-
-    case "round_state": {
-      // ADR-106 revision (2026-11-03): the round doorbell, published by the
-      // EXECUTION session when one of its rounds reaches a terminal outcome or
-      // parks on a card. Deliberately NOT a content event: `data.session_id` is
-      // the execution session, and nothing here may touch that session's
-      // transcript — the signal only tells the Chat block named by
-      // `chat_session_id` + the round coordinates that its projection read is
-      // worth doing now. The block content itself still comes from the round
-      // read through the reverse proxy (ADR-106 D4), which is what keeps D3's
-      // zero-write rule intact: a notification is not a second copy of the data.
-      const ref = blockRefOf({
-        agent_instance_id: agentId,
-        agent_session_id: (data.session_id as string | undefined) ?? "",
-        round_id: (data.round_id as string | undefined) ?? "",
-      });
-      const chatId = (data.chat_session_id as string | undefined) ?? "";
-      if (ref && chatId) {
-        // `heard` is the measurable gap: false means no mounted block holds
-        // this ref (the Chat surface was away — the re-entry read in
-        // `chatBlockStore.ensure` is what catches up for it), true means the
-        // re-read was queued. Without this the doorbell is invisible in the
-        // logs and a dropped bell is indistinguishable from a dead store.
-        const heard = noteRoundState(chatId, ref);
-        log.debug("[ChatStore] round_state doorbell:", {
-          chatId,
-          ref,
-          heard,
-        });
-      }
       break;
     }
 

@@ -318,24 +318,6 @@ pub enum ChunkEvent {
     SessionStateChanged {
         state: acowork_core::mqtt_proto::SessionState,
     },
-    /// ADR-106 revision (2026-11-03): a round changed state — it reached a
-    /// terminal outcome, or it parked on a card a human must answer.
-    ///
-    /// This is the notification face that D3's `exec → chat` zero-write removed
-    /// and never replaced: with no mirror row to update, a Chat surface that
-    /// does not re-read has no way to learn that a round it is showing as
-    /// in-flight has ended. Published at QoS 1, non-retained, on the execution
-    /// session's `messages/round_state` topic — the block content itself still
-    /// comes from the projection read (D4), because this event fires at the turn
-    /// boundary while the round's terminal record is appended by the session's
-    /// single writer (ADR-092). The event therefore means "worth re-reading
-    /// now", not "here is the final content".
-    RoundState {
-        round_id: String,
-        /// The Chat this round answers to, so the subscriber can confirm the
-        /// D10 binding instead of trusting the topic it received on.
-        chat_session_id: String,
-    },
 }
 
 /// Unified control signal returned by `poll_control()`.
@@ -1263,13 +1245,8 @@ impl AgentLoop {
     }
 
     fn close_turn_round(&self, outcome: Result<String>) -> Result<String> {
-        // ADR-106 revision (2026-11-03): the round id is read *before* the
-        // closure, because closing a round clears the writer's active round —
-        // asking afterwards would return the next turn's id, or none at all.
-        let round_id = self.current_round_id();
         // ADR-119: before the round closes, revoke produced coordinates that
-        // no longer exist (write-then-delete). Must land under this round id
-        // and flush before the doorbell, so live + history both see it.
+        // no longer exist (write-then-delete). Must land under this round id.
         self.emit_artifact_revocations();
         if let Some(conv) = &self.session.conversation {
             match &outcome {
@@ -1280,69 +1257,10 @@ impl AgentLoop {
                 Ok(_) => conv.end_round(self.turn_outcome.as_str(), None),
             }
         }
-        // The doorbell is published for both shapes of the closure above — a
-        // terminal outcome and a round parked on a card are the same notification
-        // hole — and it names the round only: the word a reader sees comes from
-        // the projection read it triggers (D4), not from this event.
-        //
-        // The durability ordering this event owes the reader — the round record
-        // must be on the side table *before* the Chat is told to re-read it — is
-        // enforced inside [`Self::publish_round_state`], the single choke point
-        // every round doorbell passes through, so no call site can forget it.
-        self.publish_round_state(&round_id);
+        // ADR-135 §9: no round doorbell here. The chat agent writes a row when
+        // its turn ends, so the chat log gaining a row (or the surface mounting
+        // again) is what makes a reader re-read the round's projection.
         outcome
-    }
-
-    /// Ring the round doorbell (ADR-106 revision 2026-11-03).
-    ///
-    /// Two states of a round are worth a bell, and both are round state changes:
-    /// the turn boundary (a terminal outcome, or a round parked on a `pause`), and
-    /// a card opening or closing **inside** a live turn
-    /// ([`Self::publish_round_card_state`]) — a question the agent is blocked on
-    /// must not have to wait for the Chat's poll interval to appear.
-    ///
-    /// Routed through the chunk channel like every other session event, which is
-    /// what keeps the relay's call order equal to the broker's enqueue order —
-    /// the Chat must never be told to re-read before the turn's own final events
-    /// have been handed to the publisher.
-    ///
-    /// A no-op when there is no round to name: a turn that never opened one (no
-    /// conversation writer, or the degenerate path where the transport supplied
-    /// no round coordinate) has nothing for a Chat block to re-read.
-    pub(crate) fn publish_round_state(&self, round_id: &str) {
-        if round_id.is_empty() {
-            return;
-        }
-        let chat_session_id = self
-            .session
-            .conversation
-            .as_ref()
-            .and_then(|conv| conv.chat_session_id())
-            .unwrap_or_default();
-        // Durability-before-notification, enforced at the single choke point
-        // every round doorbell passes through. The snapshot the bell announces
-        // rode the writer mailbox (a path the chunk channel cannot order
-        // against); drain the writer first so the Chat's reload-on-bell always
-        // finds the record it is told to re-read. Doing it here — not at each
-        // call site — is what makes "the Chat is never told to re-read before
-        // the fact landed" a property of the code rather than a rule every
-        // producer has to remember (ADR-106 D4/D5; the terminal-card-not-live
-        // defect, problem 3).
-        if let Some(conv) = &self.session.conversation {
-            conv.flush_now();
-        }
-        if !self.session_core.try_send_chunk(ChunkEvent::RoundState {
-            round_id: round_id.to_string(),
-            chat_session_id,
-        }) {
-            // No session id / no chunk channel / channel full: the interval
-            // backstop is the only remaining path, and saying so here is
-            // cheaper than pretending success.
-            tracing::debug!(
-                round_id = %round_id,
-                "round_state: chunk channel unavailable, dropping round doorbell"
-            );
-        }
     }
 
     /// Re-run the agent loop after a debug resume (user message already in history).
@@ -1900,7 +1818,7 @@ impl AgentLoop {
                             // re-read. Without this the block keeps offering a
                             // Continue for a run that already moved on.
                             self.supersede_pause_cards();
-                            self.publish_round_card_state(None);
+                            self.note_round_card(None);
                             // ADR-014: Paused → Streaming
                             // ADR-049: HTTP request not yet sent → LlmAwaitingFirstChunk.
                             self.transition_status(SessionStatus::LlmAwaitingFirstChunk);
@@ -1937,7 +1855,7 @@ impl AgentLoop {
                                     // arm above — the fast channel is another
                                     // way to answer the same pause.
                                     self.supersede_pause_cards();
-                                    self.publish_round_card_state(None);
+                                    self.note_round_card(None);
                                     self.transition_status(SessionStatus::LlmAwaitingFirstChunk);
                                     iteration = 0;
                                     if let Err(e) =
@@ -2115,7 +2033,7 @@ impl AgentLoop {
                                     // applies (the same withdrawal the
                                     // iteration-limit arm performs).
                                     self.supersede_pause_cards();
-                                    self.publish_round_card_state(None);
+                                    self.note_round_card(None);
                                     // ADR-049: HTTP request about to be sent → LlmAwaitingFirstChunk.
                                     self.transition_status(SessionStatus::LlmAwaitingFirstChunk);
                                     iteration = 0;
@@ -3452,17 +3370,15 @@ mod tests {
         panic!("round {round_id} never reached the expected state on the side table");
     }
 
-    /// A question opening **inside** a live turn is a round state change, and it
-    /// must ring the doorbell.
+    /// A question opening **inside** a live turn lands on the round side table
+    /// immediately — the projection a reader folds (ADR-106 D4/D8).
     ///
-    /// Measured failure this pins: the card was recorded on disk and resolved 54 s
-    /// later, while the Chat's block read never happened inside that window —
-    /// the only doorbell was the turn boundary, so the Chat showed a run that was
-    /// silently blocked on a question the human could not see.
+    /// ADR-135 §9 dropped the round doorbell that used to ride this write: the
+    /// chat agent writes a row when its turn ends, and that row is the signal.
     #[test]
-    fn opening_a_card_rings_the_round_doorbell() {
+    fn opening_a_card_records_it_on_the_round_side_table() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut agent_loop, mut chunk_rx, conv) = card_test_loop(dir.path(), "chat-1");
+        let (mut agent_loop, _chunk_rx, conv) = card_test_loop(dir.path(), "chat-1");
         // A round the writer holds: armed, then one row, which is what makes the
         // writer accept a mid-turn snapshot for it.
         conv.begin_round("r:1");
@@ -3475,26 +3391,18 @@ mod tests {
             "options": ["a.md", "b.md"],
         }));
 
-        let bell = chunk_rx.try_recv().expect("the card opening rings");
-        assert!(
-            matches!(&bell.event, ChunkEvent::RoundState { round_id, chat_session_id }
-                if round_id == "r:1" && chat_session_id == "chat-1"),
-            "the bell must name the round and the Chat that owes it, got {:?}",
-            bell.event
-        );
-
         let rec = round_record(&conv, "r:1", |r| r.card.is_some());
         assert_eq!(rec.status.as_deref(), Some("waiting"));
         assert_eq!(rec.card.unwrap()["request_id"], "q-1");
         assert!(!rec.terminal, "a blocked round is not history (D5)");
     }
 
-    /// …and so must the answer arriving, or the Chat keeps showing a button for a
-    /// question that is already answered.
+    /// …and the answer arriving retracts the card on the same side table, or the
+    /// Chat keeps offering a button for a question that is already answered.
     #[test]
-    fn resolving_a_card_rings_the_doorbell_and_retracts_it() {
+    fn resolving_a_card_retracts_it_on_the_round_side_table() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut agent_loop, mut chunk_rx, conv) = card_test_loop(dir.path(), "chat-1");
+        let (mut agent_loop, _chunk_rx, conv) = card_test_loop(dir.path(), "chat-1");
         conv.begin_round("r:1");
         conv.append_message("user", "do the thing", None);
 
@@ -3505,60 +3413,13 @@ mod tests {
             "options": ["a.md"],
         }));
         round_record(&conv, "r:1", |r| r.card.is_some());
-        let _ = chunk_rx.try_recv().expect("opening rang");
 
         agent_loop.forget_interaction("ask_question", "q-1");
 
-        let bell = chunk_rx.try_recv().expect("resolving rings too");
-        assert!(
-            matches!(&bell.event, ChunkEvent::RoundState { round_id, .. } if round_id == "r:1"),
-            "got {:?}",
-            bell.event
-        );
         let rec = round_record(&conv, "r:1", |r| {
             r.card.is_none() && r.status.as_deref() == Some("in_progress")
         });
         assert!(!rec.terminal, "the turn is still running");
-    }
-
-    /// Problem 3 (terminal card not live): the round doorbell must not reach the
-    /// Chat before the round record it announces is durable on the side table,
-    /// or the reload-on-bell re-reads the old "running" state and the block sits
-    /// stuck until the next remount or the interval backstop. The fix is a
-    /// synchronous writer barrier inside `publish_round_state` — the single
-    /// choke point every doorbell passes through. This pins it by reading the
-    /// side table directly with no `round_record` poll: were the snapshot still
-    /// in the writer mailbox when the bell fired, `read_record` would answer
-    /// `None` here.
-    #[test]
-    fn closing_a_turn_makes_the_terminal_record_durable_before_the_doorbell() {
-        let dir = tempfile::tempdir().unwrap();
-        let (agent_loop, mut chunk_rx, conv) = card_test_loop(dir.path(), "chat-1");
-        // A round the writer *holds*: arm the stamp, publish it to the index
-        // (synchronous — this is what production's turn open does, and what makes
-        // `close_turn_round`'s `current_round_id` answer), then write its opener.
-        conv.begin_round("r:1");
-        conv.announce_round("r:1");
-        conv.append_message("user", "do the thing", None);
-
-        agent_loop.close_turn_round(Ok("done".to_string())).ok();
-
-        // The doorbell fired, naming the round and the Chat that owes it.
-        let bell = chunk_rx.try_recv().expect("the closure rings");
-        assert!(
-            matches!(&bell.event, ChunkEvent::RoundState { round_id, chat_session_id }
-                if round_id == "r:1" && chat_session_id == "chat-1"),
-            "got {:?}",
-            bell.event
-        );
-
-        // …and the terminal record was ALREADY durable when it fired. The flush
-        // barrier is what makes this deterministic rather than a race.
-        let rec = crate::middleware::domain::conversation::rounds::read_record(conv.rounds_index_path(), "r:1")
-            .expect("side table readable")
-            .expect("terminal record durable before the doorbell — no writer race");
-        assert!(rec.terminal, "the closed round is terminal (D4)");
-        assert_eq!(rec.status.as_deref(), Some("completed"));
     }
 
     // ── S1.5: Streaming tests ─────────────────────────────────────────

@@ -37,6 +37,7 @@ import {
   putCachedWindow,
 } from '../lib/sessionWindowCache'
 import { useAuthStore } from './authStore'
+import { noteChatRows } from './chatBlockStore'
 import { visibleChat } from '../lib/visibleChat'
 import type { ChatMessageRow, ChatSessionInfo } from '../lib/types'
 
@@ -416,6 +417,9 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
         },
       }))
       putCachedWindow(owner, chatSessionId, { messages: page.messages, total: page.total })
+      // ADR-135 §9: the chat log gained rows — the signal a run bubble's block
+      // re-reads on (no round doorbell, no interval).
+      noteChatRows(chatSessionId)
       return 'ok'
     } catch (e) {
       // Rows this device cached, and the service says the session is gone:

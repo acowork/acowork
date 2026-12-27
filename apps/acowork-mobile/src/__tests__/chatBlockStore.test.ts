@@ -7,9 +7,9 @@
  * deliberately NO invalidation path — a terminal projection cannot change (D5).
  * The two rules pinned here:
  *
- *   1. refs asked in one render pass ride ONE request, and a ref already held is
- *      not re-requested (only `reload` forces, which is what the `pending` poll
- *      and the unreachable-retry use);
+ *   1. refs asked in one render pass ride ONE request, and a settled ref already
+ *      held is not re-requested (only `reload` forces — which is what the chat
+ *      log gaining a row and the unreachable-retry use);
  *   2. a failed BATCH is reported per ref as `unreachable` — never dropped,
  *      because an absent entry a surface would read as "no such round" while the
  *      truth is "we could not reach the host" (D9); and a ref that already has a
@@ -31,7 +31,14 @@ const api = vi.hoisted(() => ({
         agent_session_id,
         round_id,
         status: 'ok' as const,
-        projection: { round_id, terminal: true, status: 'completed' },
+        // A terminal round WITH its answer: that is history (D5). A terminal
+        // round with no answer is still live — see `isLiveBlock`.
+        projection: {
+          round_id,
+          terminal: true,
+          status: 'completed',
+          answer: { body: 'done', ts: '2026-11-03T09:02:43.378Z' },
+        },
       }
     }),
   ),

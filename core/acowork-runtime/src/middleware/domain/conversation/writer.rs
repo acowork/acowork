@@ -66,21 +66,6 @@ pub enum WriterCommand {
     /// the writer awaits via `blocking_recv` and the caller's `.await` on the
     /// returned receiver hops back to the async runtime context.
     Flush { done: oneshot::Sender<()> },
-    /// ADR-106 D4/D5 + the terminal-card doorbell ordering: a *synchronous*
-    /// FIFO barrier. The writer replies on `done` only after it has reached this
-    /// command, which — single-consumer FIFO — means every previously-enqueued
-    /// `RoundSnapshot` has already run its (synchronous) `append_record` into the
-    /// round side table. The round doorbell (`publish_round_state`) rides the
-    /// chunk channel, a path the writer cannot order against; ringing it without
-    /// this barrier lets the Chat be told to re-read before the record it names
-    /// is durable, so a finished block reads its old "running" state until the
-    /// next remount or the interval backstop.
-    ///
-    /// Uses `std::sync::mpsc::SyncSender` (not `tokio::oneshot`) because the
-    /// caller is the synchronous `publish_round_state`, reachable from inside a
-    /// tokio task where `tokio::oneshot::blocking_recv` would panic; a std
-    /// sync_channel is safe to block on from any context.
-    SyncBarrier { done: std::sync::mpsc::SyncSender<()> },
     /// ADR-106 D2/D4: write a round snapshot line into the session's round side
     /// table.
     ///
@@ -516,20 +501,6 @@ impl ConversationWriter {
                     }
                     // Always reply, even on failure, so the caller never
                     // deadlocks waiting for a `done` that never arrives.
-                    let _ = done.send(());
-                }
-                WriterCommand::SyncBarrier { done } => {
-                    // FIFO single-consumer: reaching this arm means every prior
-                    // `RoundSnapshot` already ran its synchronous
-                    // `append_record`. Flush the JSONL too so a caller that
-                    // depends on transcript durability is covered by the same
-                    // barrier, then reply.
-                    if let Err(e) = self.file.flush() {
-                        tracing::error!(
-                            "Failed to flush conversation file on SyncBarrier: {}",
-                            e
-                        );
-                    }
                     let _ = done.send(());
                 }
             }
