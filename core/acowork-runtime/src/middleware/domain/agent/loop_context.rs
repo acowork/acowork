@@ -1890,6 +1890,9 @@ impl AgentLoop {
                 // `call_llm_streaming_inner` happening to leave the slot
                 // untouched (see the reset at the top of that method).
                 let call_perf = self.last_call_perf.take();
+                // ADR-135 §9: the chat ledger funnel feeds the agent counters as
+                // its sink 1, so a call booked there must not be fed twice.
+                let mut booked_to_chat_ledger = false;
                 if let Some(ref conv) = self.session.conversation {
                     // One persisted write for the whole round-trip: token
                     // usage, this call's speed / TTFT sample, and the
@@ -1932,6 +1935,30 @@ impl AgentLoop {
                     // Read back AFTER the round was recorded so the push
                     // carries the averages including this call.
                     patch_perf(&mut ctx_usage, conv.perf().as_ref());
+                    // ADR-135 §9: a chat host turn IS the chat agent, so it
+                    // books its own model calls into the per-chat ledger —
+                    // the funnel the deleted chat router used to feed. Only
+                    // chat host turns have a chat binding, so dialog turns
+                    // (bound to nothing, `in_chat` false) never reach it.
+                    // `chat_kind` stays empty: the chat host turn carries no
+                    // group/private fact, and no reader consumes the column.
+                    // The funnel already feeds the agent counters, hence the
+                    // flag: the unconditional accumulate below would count the
+                    // same call twice.
+                    if self.turn_surface.in_chat
+                        && let Some(chat_id) = conv.chat_session_id()
+                        && let Some(ledger) = self.core.chat_usage()
+                    {
+                        ledger.record_chat_llm_usage(
+                            &chat_id,
+                            "",
+                            usage,
+                            self.current_provider().unwrap_or(""),
+                            current_model,
+                            None,
+                        );
+                        booked_to_chat_ledger = true;
+                    }
                 }
                 // ADR-028: feed the agent-scoped counters and snapshot them
                 // into the push payload so the frontend's Results Panel can
@@ -1941,7 +1968,12 @@ impl AgentLoop {
                 //
                 // ADR-066: agent-scoped cache totals snapshotted alongside
                 // input/output via the 4-tuple return of `agent_token_totals`.
-                self.core.accumulate_llm_usage(usage);
+                //
+                // ADR-135 §9: a call booked into the chat ledger already went
+                // through this accumulate inside the funnel's sink 1.
+                if !booked_to_chat_ledger {
+                    self.core.accumulate_llm_usage(usage);
+                }
                 patch_agent_totals(&mut ctx_usage, self.core.agent_token_totals());
 
                 // ADR-067: populate the per-section byte sizes so the
@@ -2619,6 +2651,85 @@ mod tests {
         assert!(
             last.content.contains("CONTEXT CHECKPOINT COMPACTION"),
             "the compaction instruction is the only novel tail message"
+        );
+    }
+
+    /// ADR-135 §9: a chat host turn books its model call into the per-chat
+    /// ledger, and that funnel's sink 1 is the agent counters themselves — so
+    /// the loop must not accumulate the same call a second time on its way out.
+    #[tokio::test]
+    async fn a_chat_host_turn_charges_the_agent_counters_once() {
+        use crate::middleware::domain::agent::intent_turn::TurnSurface;
+        use crate::middleware::domain::conversation::{ConversationSession, SessionConfig};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (conv, _cfg_rx, _state_rx) = ConversationSession::new(
+            dir.path(),
+            "s-chat-usage",
+            SessionConfig {
+                agent_id: "com.test.compact".to_string(),
+                workspace_id: None,
+                model: None,
+                provider: None,
+            },
+            0,
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        )
+        .unwrap();
+        conv.set_chat_binding("chat-1");
+        let conv = Arc::new(conv);
+
+        let (mut loop_, _inbound_tx) = AgentLoop::new(
+            minimal_config(),
+            minimal_manifest(),
+            Arc::new(MockProvider::single_text("ok")),
+            vec![],
+            Budget {
+                daily_tokens: Some(100_000),
+                monthly_tokens: None,
+                daily_cost_usd: Some(10.0),
+                monthly_cost_usd: None,
+                exceeded_action: "warn".to_string(),
+            },
+            None,
+            Some(conv),
+        );
+        seed_providers(&loop_);
+        loop_.turn_surface = TurnSurface::chat_host_turn("msg-1");
+        // A clone shares the counter Arcs, so the ledger's sink 1 lands on the
+        // same atomics this test reads back.
+        let core = Arc::new(loop_.core.clone());
+        loop_
+            .core
+            .set_chat_usage(crate::middleware::domain::RuntimeChatUsageService::new(&core));
+        assert!(
+            loop_.core.chat_usage().is_some(),
+            "this test is about the booked path"
+        );
+
+        let before = loop_.core.agent_token_totals().0;
+        let response = acowork_core::providers::traits::ChatResponse {
+            content: "ok".to_string(),
+            usage: Some(acowork_core::providers::traits::UsageInfo {
+                prompt_tokens: 100,
+                completion_tokens: 20,
+                total_tokens: 120,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        loop_
+            .process_llm_response_usage(
+                &response,
+                &ContextBuilder::new("test system prompt".to_string()),
+                "deepseek-v4-flash",
+            )
+            .await;
+
+        assert_eq!(
+            loop_.core.agent_token_totals().0 - before,
+            100,
+            "one model call must charge the agent counters once, not twice"
         );
     }
 }

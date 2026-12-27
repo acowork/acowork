@@ -323,6 +323,14 @@ pub struct AgentCore {
     /// this slot to convert `image_upload` items into multimodal
     /// `ContentPart::ImageUrl` payloads before the LLM call.
     pub(crate) attachment_service: Option<Arc<dyn crate::service::AttachmentService>>,
+    /// ADR-135 §9: per-chat token ledger (see [`AgentCore::set_chat_usage`]).
+    ///
+    /// The chat agent is an ordinary host turn now, so its model calls reach
+    /// `chat_token_usage` only because the loop books them here; `None` (no
+    /// chat surface wired) means the loop simply skips the booking. Shared to
+    /// every subagent host by [`Self::share_provider_plane_from`] — the ledger
+    /// belongs to the agent, not to the host that happened to run the turn.
+    pub(crate) chat_usage: Option<Arc<dyn crate::service::ChatUsageService>>,
     /// Approval gate for shell command risk confirmation.
     pub(crate) approval_gate: Option<Arc<dyn ApprovalGate>>,
     /// Shell approval threshold: Low / Medium / High / Auto-approve.
@@ -565,6 +573,9 @@ impl AgentCore {
             // is known. Until then, multimodal image parts cannot be
             // derived — chat messages fall back to plain text.
             attachment_service: None,
+            // ADR-135 §9: bound by `session_init` once the SQLite store is
+            // open; `None` until then (no chat turn can run that early).
+            chat_usage: None,
             // ADR-028: counters start at 0; the next `list_sessions` scan
             // rebuilds the baseline via `merge_token_totals`.
             agent_total_input_tokens: Arc::new(AtomicU64::new(0)),
@@ -810,6 +821,10 @@ impl AgentCore {
         self.responses_compat_cache = parent.responses_compat_cache.clone();
         self.anthropic_compat_cache = parent.anthropic_compat_cache.clone();
         self.default_fallback_models = Arc::clone(&parent.default_fallback_models);
+        // The chat token ledger is the agent's, not the host's: a chat turn
+        // running on a subagent host must book into the same ledger the
+        // parent's chat surface reads back.
+        self.chat_usage = parent.chat_usage.clone();
     }
 
     /// Replace the provider list and rebuild the capability index in one step.
@@ -1615,6 +1630,16 @@ impl AgentCore {
     pub fn set_attachment_service(&mut self, svc: Arc<dyn crate::service::AttachmentService>) {
         self.attachment_service = Some(svc);
     }
+    /// ADR-135 §9: the per-chat token ledger the chat agent's model calls are
+    /// booked into (same funnel the deleted chat router used).
+    pub fn chat_usage(&self) -> Option<&Arc<dyn crate::service::ChatUsageService>> {
+        self.chat_usage.as_ref()
+    }
+    /// Bound by `session_init` while the core is still unshared, before it is
+    /// handed to the session (`Arc::get_mut` has no way back afterwards).
+    pub fn set_chat_usage(&mut self, svc: Arc<dyn crate::service::ChatUsageService>) {
+        self.chat_usage = Some(svc);
+    }
     pub fn shell_approval_threshold(&self) -> &ShellApprovalThreshold {
         &self.shell_approval_threshold
     }
@@ -1741,6 +1766,7 @@ impl Clone for AgentCore {
             // or an adopted model reaches only one of them.
             embedding_provider_shared: Arc::clone(&self.embedding_provider_shared),
             attachment_service: self.attachment_service.clone(),
+            chat_usage: self.chat_usage.clone(),
             // ADR-028: agent-scoped counters are genuinely SHARED across
             // clones — `Arc::clone` keeps all four pointing at the same
             // `AtomicU64`s, so an `accumulate_llm_usage` / `merge_token_totals`

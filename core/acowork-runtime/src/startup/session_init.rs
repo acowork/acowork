@@ -813,7 +813,16 @@ pub(crate) async fn phase_b_init_session(
     // Hoisted like `session_config_impl`: the resume step below needs the
     // same instance the metadata service holds, to fold the Chat ledger into
     // the agent counters on startup (design 29 §4.4).
-    let chat_usage_service: Arc<dyn crate::service::ChatUsageService>;
+    //
+    // ADR-135 §9: built HERE, before the core is published, because the core
+    // also carries it (the chat agent's own turn books its model calls into
+    // the ledger) and `Arc::get_mut` is unavailable once the shared slot below
+    // holds a clone.
+    let chat_usage_service: Arc<dyn crate::service::ChatUsageService> =
+        crate::middleware::domain::RuntimeChatUsageService::new(&core);
+    Arc::get_mut(&mut core)
+        .expect("AgentCore must be unshared at construction")
+        .set_chat_usage(Arc::clone(&chat_usage_service));
     {
         let core_clone = Arc::clone(&core);
         if let Ok(mut slot) = ctx.agent_core_shared.write() {
@@ -826,12 +835,10 @@ pub(crate) async fn phase_b_init_session(
         let agent_token: Arc<dyn crate::service::AgentTokenService> =
             Arc::new(crate::middleware::domain::RuntimeAgentTokenService::new(core_clone));
 
-        // Build the ChatUsageService (Chat Router token ledger funnel).
-        // The same `Arc<AgentCore>` backs both services: the ledger feeds
-        // the agent counters through it.
+        // The ChatUsageService built above (it is a weak reference to this
+        // core, so holding it here adds no cycle).
         let chat_usage: Arc<dyn crate::service::ChatUsageService> =
-            crate::middleware::domain::RuntimeChatUsageService::new(Arc::clone(&core));
-        chat_usage_service = Arc::clone(&chat_usage);
+            Arc::clone(&chat_usage_service);
         // D-006: publish the same Arc HTTP GET/DELETE /chat-usage locks.
         {
             let mut slot = ctx.chat_usage_slot.lock().await;

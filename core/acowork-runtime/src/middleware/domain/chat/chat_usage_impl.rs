@@ -1,6 +1,9 @@
-//! RuntimeChatUsageService — the Chat Router token ledger funnel.
+//! RuntimeChatUsageService — the chat token ledger funnel.
 //!
-//! One funnel, two sinks, per successful router model call:
+//! The caller is the chat agent's own turn (ADR-135 §9 — the chat router that
+//! used to be the only caller is gone; the funnel itself is unchanged).
+//!
+//! One funnel, two sinks, per successful chat model call:
 //!
 //! 1. the agent-level atomic counters (ADR-028) — always fed, process-local,
 //!    so the live `context_usage` push and the agent totals stop
@@ -10,8 +13,8 @@
 //!    ADR-066 recovery scan merges back after a restart.
 //!
 //! The cost estimate is resolved here (from the agent's model capabilities)
-//! rather than at the call site, so the router and the dialog path price a
-//! call through the same `estimate_call_cost` path.
+//! rather than at the call site, so chat and dialog price a call through the
+//! same `estimate_call_cost` path.
 
 use std::sync::Arc;
 
@@ -28,18 +31,25 @@ pub struct RuntimeChatUsageService {
     /// degraded state in which session meta is unwriteable). Recording
     /// then keeps feeding the in-process counters and logs once per call.
     ledger: Option<Arc<SqliteChatUsageStore>>,
-    core: Arc<AgentCore>,
+    /// Weak on purpose (ADR-135 §9): the `AgentCore` holds this service so the
+    /// agent loop can book its chat-agent calls, and two strong edges would be
+    /// a cycle — with it, every reclaimed subagent host's core (D13) would be
+    /// kept alive by the ledger it wrote to.
+    core: std::sync::Weak<AgentCore>,
 }
 
 impl RuntimeChatUsageService {
     /// Build the service for `core`, attaching the ledger to the already
     /// open Runtime-local store when there is one.
-    pub fn new(core: Arc<AgentCore>) -> Arc<Self> {
+    pub fn new(core: &Arc<AgentCore>) -> Arc<Self> {
         let ledger = core
             .sqlite_store()
             .map(SqliteChatUsageStore::new)
             .map(Arc::new);
-        Arc::new(Self { ledger, core })
+        Arc::new(Self {
+            ledger,
+            core: Arc::downgrade(core),
+        })
     }
 }
 
@@ -56,7 +66,10 @@ impl ChatUsageService for RuntimeChatUsageService {
         // Sink 1 — the atomic counters. Unconditional: a ledger-store
         // failure must not silently drop the call from the agent total
         // (same contract as the dialog path's `core.accumulate_llm_usage`).
-        self.core.accumulate_llm_usage(usage);
+        let core = self.core.upgrade();
+        if let Some(core) = core.as_ref() {
+            core.accumulate_llm_usage(usage);
+        }
 
         let Some(store) = &self.ledger else {
             tracing::debug!(
@@ -70,9 +83,9 @@ impl ChatUsageService for RuntimeChatUsageService {
         // `provider_label` is the provider id this call was billed under —
         // the same id names the capability row, so a model reachable through
         // several providers prices from the one that actually ran it.
-        let cost_delta = self
-            .core
-            .model_caps(model_id, Some(provider_label))
+        let cost_delta = core
+            .as_ref()
+            .and_then(|core| core.model_caps(model_id, Some(provider_label)))
             .and_then(|caps| estimate_call_cost(caps.cost.as_ref(), usage));
         // A blank kind is "not known", not a kind: fold it to `None` so the
         // ledger column never stores `""` (an unrecorded and a blank-kind
@@ -239,7 +252,7 @@ mod tests {
     fn record_feeds_counters_ledger_and_aggregate() {
         let temp = tempfile::tempdir().unwrap();
         let core = make_core(temp.path(), true);
-        let svc = RuntimeChatUsageService::new(core.clone());
+        let svc = RuntimeChatUsageService::new(&core);
 
         // One chat, three model calls (the shape of a turn with an
         // information round + a dispatch retry): every call is booked.
@@ -277,7 +290,7 @@ mod tests {
     fn the_history_occupancy_survives_the_ledger_round_trip() {
         let temp = tempfile::tempdir().unwrap();
         let core = make_core(temp.path(), true);
-        let svc = RuntimeChatUsageService::new(core.clone());
+        let svc = RuntimeChatUsageService::new(&core);
 
         svc.record_chat_llm_usage(
             "c-1",
@@ -306,7 +319,7 @@ mod tests {
     fn an_unmeasured_turn_keeps_the_last_occupancy() {
         let temp = tempfile::tempdir().unwrap();
         let core = make_core(temp.path(), true);
-        let svc = RuntimeChatUsageService::new(core.clone());
+        let svc = RuntimeChatUsageService::new(&core);
 
         svc.record_chat_llm_usage(
             "c-1",
@@ -346,7 +359,7 @@ mod tests {
 
         // Process 1: record chat spend.
         let core1 = make_core(temp.path(), true);
-        let svc1 = RuntimeChatUsageService::new(core1.clone());
+        let svc1 = RuntimeChatUsageService::new(&core1);
         svc1.record_chat_llm_usage("c-1", "group", &usage(100, 10, 60, 5), "mock", "test-model", None);
         svc1.record_chat_llm_usage("c-2", "direct", &usage(30, 4, 0, 0), "mock", "test-model", None);
         drop(svc1);
@@ -355,7 +368,7 @@ mod tests {
         // Process 2: fresh core, zero counters, same workspace store.
         let core2 = make_core(temp.path(), true);
         assert_eq!(core2.agent_token_totals(), (0, 0, 0, 0));
-        let svc2 = RuntimeChatUsageService::new(core2.clone());
+        let svc2 = RuntimeChatUsageService::new(&core2);
         let (ci, co, ccr, ccw) = svc2.ledger_totals();
         assert_eq!((ci, co, ccr, ccw), (130, 14, 60, 5));
 
@@ -369,7 +382,7 @@ mod tests {
     fn degraded_without_sqlite_store_still_counts() {
         let temp = tempfile::tempdir().unwrap();
         let core = make_core(temp.path(), false);
-        let svc = RuntimeChatUsageService::new(core.clone());
+        let svc = RuntimeChatUsageService::new(&core);
 
         svc.record_chat_llm_usage("c-1", "group", &usage(50, 5, 0, 0), "mock", "test-model", None);
 
@@ -388,7 +401,7 @@ mod tests {
     fn forget_nets_the_ledger_and_aggregate_but_not_the_counters() {
         let temp = tempfile::tempdir().unwrap();
         let core = make_core(temp.path(), true);
-        let svc = RuntimeChatUsageService::new(core.clone());
+        let svc = RuntimeChatUsageService::new(&core);
 
         svc.record_chat_llm_usage("c-1", "", &usage(100, 10, 0, 0), "mock", "test-model", None);
         svc.record_chat_llm_usage("c-2", "user_group", &usage(30, 4, 0, 0), "mock", "test-model", None);
