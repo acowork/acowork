@@ -122,6 +122,15 @@ pub struct SubagentEntry {
     pub agent_role: AgentRole,
     pub description: String,
     pub capabilities: Vec<SubagentCapabilitySummary>,
+    /// ADR-135 D18: this instance definition is the platform default chat agent
+    /// the runtime seeded itself, still byte-identical to the shipped default.
+    ///
+    /// D2 says instance overrides package — but a definition the *runtime* wrote
+    /// must not shadow one the *package* declares, or a package upgrade that
+    /// ships `subagents/chat/` would be silently ignored forever. The moment
+    /// anyone edits the seeded copy it stops being the platform default and D2
+    /// applies unchanged.
+    pub platform_default: bool,
     /// ADR-135 D19: builtin tools this definition DECLARES and its role drops.
     ///
     /// The drop itself is silent by design (the forbidden face wins over any
@@ -245,6 +254,12 @@ fn scan_subagents_root(root: &Path, origin: SubagentOrigin) -> SubagentScanResul
 }
 
 /// Merge package + instance scans. Same name → **instance overrides package** (D2).
+///
+/// One exception, and it is the runtime's own handwriting: an instance entry
+/// that is still the unmodified platform default (D18) never shadows a package
+/// definition of the same name — otherwise the seed written on first boot would
+/// make a later package-declared `subagents/chat/` dead code forever. Edit the
+/// seeded copy and it is an ordinary instance definition again.
 pub fn merge_subagent_scans(
     package: SubagentScanResult,
     instance: SubagentScanResult,
@@ -254,6 +269,13 @@ pub fn merge_subagent_scans(
         by_name.insert(e.name.clone(), e);
     }
     for e in instance.entries {
+        if e.platform_default && by_name.contains_key(&e.name) {
+            tracing::info!(
+                name = %e.name,
+                "ADR-135 D18: package definition wins over the unmodified platform default seed"
+            );
+            continue;
+        }
         by_name.insert(e.name.clone(), e);
     }
     let mut entries: Vec<SubagentEntry> = by_name.into_values().collect();
@@ -340,13 +362,10 @@ fn load_subagent_entry(
 ) -> Result<SubagentEntry, String> {
     let manifest = load_manifest(dir).map_err(|e| e.to_string())?;
     manifest.validate().map_err(|e| e.to_string())?;
-    Ok(entry_from_manifest(
-        manifest,
-        name,
-        dir_name,
-        dir.to_path_buf(),
-        origin,
-    ))
+    let mut entry = entry_from_manifest(manifest, name, dir_name, dir.to_path_buf(), origin);
+    entry.platform_default =
+        origin == SubagentOrigin::Instance && is_unmodified_platform_default(dir);
+    Ok(entry)
 }
 
 /// ADR-135 D10: at most this many capabilities listed per subagent in prompts.
@@ -505,11 +524,34 @@ pub fn seed_default_chat_agent(package_dir: &Path, parent_work_dir: &Path) -> st
     fs::create_dir_all(dir.join("prompts"))?;
     fs::write(dir.join("manifest.toml"), DEFAULT_CHAT_AGENT_MANIFEST)?;
     fs::write(dir.join("prompts").join("chat.md"), DEFAULT_CHAT_AGENT_PROMPT)?;
+    fs::write(dir.join(PLATFORM_DEFAULT_MARKER), "")?;
     tracing::info!(
         path = %dir.display(),
         "ADR-135 D18: seeded the platform default chat agent"
     );
     Ok(true)
+}
+
+/// Marks a seeded definition as the runtime's own handwriting (D18), so
+/// [`merge_subagent_scans`] can tell it apart from an instance definition a
+/// human (or `self_evolve`) put there.
+const PLATFORM_DEFAULT_MARKER: &str = ".platform-default";
+
+/// Is `dir` a seeded platform default nobody has touched?
+///
+/// Marker **and** byte-identical files: an edited prompt is a deliberate choice
+/// and must win over the package like any other instance definition (D2). The
+/// bytes are compared rather than trusted from the marker alone for exactly
+/// that reason — a stale marker must never outrank a human edit.
+fn is_unmodified_platform_default(dir: &Path) -> bool {
+    if !dir.join(PLATFORM_DEFAULT_MARKER).is_file() {
+        return false;
+    }
+    let same = |rel: &str, expected: &str| {
+        fs::read_to_string(dir.join(rel)).is_ok_and(|got| got == expected)
+    };
+    same("manifest.toml", DEFAULT_CHAT_AGENT_MANIFEST)
+        && same("prompts/chat.md", DEFAULT_CHAT_AGENT_PROMPT)
 }
 
 /// Platform default chat agent manifest (ADR-135 D18). `role` stays the human
@@ -689,6 +731,7 @@ fn entry_from_manifest(
         agent_role,
         description: manifest.description,
         capabilities,
+        platform_default: false,
         dropped_tools,
     }
 }
@@ -783,6 +826,7 @@ description = "Look things up"
                     }
                 })),
             }],
+            platform_default: false,
             dropped_tools: vec![],
         };
         assert!(validate_subagent_params(
@@ -1143,6 +1187,50 @@ description = "Look things up"
         let work2 = temp_pkg();
         assert!(!seed_default_chat_agent(&pkg2, &work2).unwrap());
         assert!(!work2.join("subagents").join("chat").exists());
+    }
+
+    #[test]
+    fn d18_seeded_default_never_shadows_a_package_chat_definition() {
+        let cfg = acowork_core::SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let pkg = temp_pkg();
+        let work = temp_pkg();
+        // First boot: the package declares no chat agent, so the platform seeds
+        // its default into the instance layer.
+        assert!(seed_default_chat_agent(&pkg, &work).unwrap());
+
+        // A later package upgrade ships `subagents/chat/`. The runtime's own
+        // handwriting must not outrank it, or the shipped definition is dead.
+        write_child(&pkg, "chat", &minimal_manifest("com.test.chat", "PkgChat"));
+        let chats = chat_entries(&pkg, &work, &cfg);
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].origin, SubagentOrigin::Package);
+        assert!(!chats[0].platform_default);
+
+        // Edit the seeded copy and it stops being the platform default: D2's
+        // instance-overrides-package applies unchanged.
+        let seeded = work.join("subagents").join("chat");
+        fs::write(seeded.join("prompts").join("chat.md"), "custom prompt").unwrap();
+        let chats = chat_entries(&pkg, &work, &cfg);
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].origin, SubagentOrigin::Instance);
+        assert_eq!(chats[0].display_name, "Chat");
+    }
+
+    /// The merged chat-role entries a boot would register for this pair of roots.
+    fn chat_entries(
+        pkg: &Path,
+        work: &Path,
+        cfg: &acowork_core::SubagentsConfig,
+    ) -> Vec<SubagentEntry> {
+        prepare_subagents_for_boot(pkg, Some(work), cfg)
+            .scan
+            .entries
+            .into_iter()
+            .filter(|e| e.agent_role == AgentRole::Chat)
+            .collect()
     }
 
     #[test]
