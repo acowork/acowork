@@ -386,9 +386,19 @@ describe("control radius pill mode", () => {
     expect(read("lib", "ui-styles.ts")).toMatch(
       /chatCardTitleBarBase = \(border: string\) =>\s*\n?\s*`fixed-radius /,
     );
-    expect(read("components", "chat", "ChatPanel.tsx")).toContain(
+    const chatPanel = read("components", "chat", "ChatPanel.tsx");
+    expect(chatPanel).toContain(
       '"fixed-radius flex items-center w-full px-2.5 py-1.5',
     );
+    // The todo list and the pending queue are divided lists: their rows wear
+    // the row marker (`listRowHover`), and pill mode only squares a row back
+    // off inside a `divide-y` container. One `border-b` per row instead lets
+    // the 8px row corner curl the hairline into a stack of little cards.
+    expect(
+      chatPanel.match(/max-h-32 overflow-y-auto divide-y divide-border-divider/g),
+      "both row stacks must be divide-y containers",
+    ).toHaveLength(2);
+    expect(chatPanel).not.toContain("border-b border-border-divider last:border-b-0");
     // The title bar's 32px glyph buttons are window chrome, not controls:
     // a circle next to the OS window buttons reads as a bug.
     const titleBar = read("components", "layout", "TitleBar.tsx");

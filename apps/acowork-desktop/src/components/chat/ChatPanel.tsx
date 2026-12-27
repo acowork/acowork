@@ -2892,15 +2892,20 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 })()}
               </span>
             </button>
+            {/* `divide-y`, not one `border-b` per row: pill-radius mode squares
+                a `.list-row` back off only inside a divided list (globals.css),
+                otherwise the hairline between two rows curls into a stack of
+                little cards. `h-8` rows + `max-h-32` (4 rows): the scroll cap
+                lands on a row boundary instead of slicing the last one in half. */}
             {!session.todosCollapsed && (
-              <div className="max-h-[7.5rem] overflow-y-auto">
+              <div className="max-h-32 overflow-y-auto divide-y divide-border-divider">
                 {todos.map((item) => {
                   const isCompleted = item.status === "completed";
                   const isInProgress = item.status === "in_progress";
                   return (
                     <div
                       key={item.id}
-                      className={`flex items-start gap-1.5 px-2.5 py-1.5 border-b border-border-divider last:border-b-0 ${listRowHover}`}
+                      className={`flex h-8 items-start gap-1.5 px-2.5 py-1.5 ${listRowHover}`}
                     >
                       <span className={cn(
                         "shrink-0 mt-0.5 select-none",
@@ -2950,11 +2955,11 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 {t("chatPanel.pendingQueue", { count: pendingIntents.length })}
               </span>
             </div>
-            <div className="max-h-[7.5rem] overflow-y-auto">
+            <div className="max-h-32 overflow-y-auto divide-y divide-border-divider">
               {pendingIntents.map((p, i) => (
                 <div
                   key={p.message_id || i}
-                  className={`flex items-start gap-1.5 px-2.5 py-1.5 border-b border-border-divider last:border-b-0 ${listRowHover}`}
+                  className={`flex h-8 items-start gap-1.5 px-2.5 py-1.5 ${listRowHover}`}
                 >
                   <span className="shrink-0 text-10 mt-0.5 text-text-tertiary  select-none">{i + 1}.</span>
                   <span className="flex-1 min-w-0 text-xs text-text-secondary truncate leading-relaxed">
