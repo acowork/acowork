@@ -1,6 +1,6 @@
 # ADR-135：包内子 Agent —— 一主多从，复用 Agent 定义、运行时与 Intent 契约
 
-**状态**：Proposed（2026-12-17）
+**状态**：Accepted（2026-12-17 立；2026-12-27 核落地状态，见 §9.11）
 **日期**：2026-12-17
 **决策者**：admin
 **前置**：
@@ -395,3 +395,15 @@ flowchart TB
 7. **引用即入口**（2026-12-24 定稿）：群日志行上的 `(chat_session_id, seq)` 可点，点开是该 chat session 的**只读**转录并定位到 seq；chat 面的气泡再点开是 execute 会话（R1 第 5 条同一句话往上用一次）。这是**顺指针按需读**，不是投影：无新状态、无新表、无新读接口（`GET /agents/{id}/subagents/{name}/sessions/{sid}/messages` 对 `name = chat` 已成立，`ChildSessionView` 的显式 `target` 入口已有）。**两跳都只读** —— 写入入口只在群日志，详情页能打字就会让同一个对话有两个写者。**入口只对 bot 所有者/操作者可见**：点进去是 bot 的私有记忆，群里的普通成员看不到它。**不做**：`行 → execute 会话` 的直达捷径（一个 chat turn 可能派 0..N 次，要跳就得建映射表，正是 §9.5 在退役的那类表）、面包屑、链路聚合接口。
 
 **被否决**：把「正在做」做成可变状态行（三条规则 / 等待行复活）。
+
+### 9.11 实施状态（2026-12-27 核）
+
+P1–P5 的主体已落地（`chat_router/`、`rounds_cache.rs`、`chat_blocks.rs`、桌面与移动端 `ChatExecutionBlock.tsx` 均已删；`DelegationBubble` / `ChildSessionView` / capsule `/subagents` / `role` 工具面 / 群级路由都在）。以下四点是这次核对补上或记下的差额：
+
+- **D18 与 D2 的冲突（已修）**：`seed_default_chat_agent` 写的平台默认定义落在**实例层**（`{work_dir}/subagents/chat/`），而 D2 规定「同名实例覆盖包」——包升级后新增的包层 `subagents/chat/` 会被早先的 seed 永久遮住。现在 seed 落 `.platform-default` 标记，且仅当 `manifest.toml` / `prompts/chat.md` 与内置默认**字节相同**时才认作「未改动的平台默认」；`merge_subagent_scans` 里这种条目遇到包层同名定义即让位（包层胜出）。断言：`d18_seeded_default_never_shadows_a_package_chat_definition`。
+- **chat 用量重新进账（已补）**：`chat_router/` 删除后 `record_chat_llm_usage` 零调用点，chat 的 token 不再进 `chat_token_usage`。现在 `AgentCore` 持 `chat_usage`（late-bind，`share_provider_plane_from` 复制到子宿主），chat 宿主轮在 `TurnSurface.in_chat` 时按 `conv.chat_session_id()` 把自己每次模型调用记进同一个漏斗。`chat_kind` 留空：chat 宿主轮不带这个事实，且该列无消费方（D22 的会话键已表达 private/group）。
+- **chat 面实时信号（已换源，门铃已退役）**：D3 的零写让「一轮跑完」不产生 chat 行，气泡只能等 15 s 兜底；而 §9 之后 chat agent 每轮结束**都会**往群日志写行（R2）。信号源就用这条已有的流：chat 行到达 → 只重读该 chat 已挂载且仍可变的块（桌面 `chatBlockStore.noteChatRows`，由 `chatSessionStore.refresh` 调用；移动端同名函数，由 `chatSessionStore.refresh` 调用）。`round_state` 门铃的**唯一**剩余价值（轮次停在卡片上）随 R1 #4 一并消失：chat 委托出的 execute 轮 `has_human = Some(false)`、`ask_user_question` 被隐藏，没有东西能让它停住。因此门铃与 `PENDING_POLL_MS` 轮询已删：runtime 的 `ChunkEvent::RoundState` / `publish_round_state` / MQTT 发布、proto 字段 34（`reserved 34` 占位）、Tauri 桥分支、桌面 `chatStore` 的 case 与 `noteRoundState`、移动端 `ROUND_STATE_TOPIC` 订阅与 `decodeRoundSignal`，以及只为「门铃先于读落地」而存在的 `ConversationSession::flush_now` / `WriterCommand::SyncBarrier`。轮次侧表的写入（`note_round_state`）保留——那是投影本身，不是通知。
+- **D28**：脚本已写（临时目录，不入库），`--dry-run` / 幂等 / 按类丢弃计数 / 源整目录快照备份 / `--rollback`（按写入清单只删自己写过的目标文件）。**2026-12-27 在网关机数据的副本上演练通过**：102 个 chat session → 11 个对话方（6 个写出、5 个空群无正文）、幂等重跑全部 `skip (already migrated)`、`--rollback` 6/6 删净且不碰 seed 行、被手改过字节的 jsonl 拒删，源目录 742 文件逐字节未动。真数据尚未跑。**迁移只搬正文**：附件（`files/` 下的图片 + 缩略图 + sidecar）与 `meta`（`message_id` / `task_id` / `in_reply_to` / `mentions` 等）不进新会话——真数据上 273 条保留行**全部**带 `meta`，其中 `task_id` 77 条，是对话与 PM 任务 / 执行产物的追溯链；源目录只读保留，回查靠 manifest 的 `source_sessions`。**回滚要趁早**：迁移之后只要该会话又有新消息，runtime 会往同一个 jsonl 追加行 → 字节变化 → `--rollback` 拒删，需显式 `--force`。
+- **仍未验**：D13 R7 的完整宿主 ΔRSS、§9.8 #27 后半的 chat 面实机渲染。
+
+

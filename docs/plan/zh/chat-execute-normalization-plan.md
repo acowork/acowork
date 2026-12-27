@@ -192,7 +192,7 @@ user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_to
 |---|---|---|
 | 轮次侧表缓存 | `core/acowork-user/src/rounds_cache.rs` | 543 —— **已删** |
 | 轮次投影读接口 | `core/acowork-gateway/src/adapter/http/chat_blocks.rs` | 1659 —— **已删** |
-| 等待行 / `round_state` 门铃 / claim 窗口 / pending 重读 | ADR-106 各修订落点（Desktop + Gateway + user 服务） | 等待行已无实现；门铃 + pending 重读**留着**（无替代信号，见下） |
+| 等待行 / `round_state` 门铃 / claim 窗口 / pending 重读 | ADR-106 各修订落点（Desktop + Gateway + user 服务） | 等待行无实现可删；门铃 + pending 重读**已于 2026-12-27 退役**（替代信号 = chat 行到达，见下） |
 | D28 迁移脚本 | **临时目录，不入库**；见 §5 | — （#26，阻塞在网关机数据） |
 
 **已落地的两片（2026-12-25）**：
@@ -209,7 +209,15 @@ user 消息）上，保留最新若干轮直到 token 合计 ≤ `keep × max_to
 
 **还没做**：D28 迁移脚本。**#27 的「无回归」需要实机开一次 chat 面确认**（桌面单测与 clippy 都过了，没有真的看渲染）。
 
-**结论：`round_state` 门铃 + pending 重读留着，不退役（2026-12-25 核）**。ADR-135 §9.5 把它们列进退役名单，但没有给出替代信号，
+**结论（2026-12-27 更新）：门铃 + pending 重读已退役**。替代信号取「chat 行到达」：§9 之后 chat agent 每轮结束
+都往群日志写一行（R2），所以桌面 `chatBlockStore.noteChatRows` / 移动端 `chatSessionStore.refresh` 在行到达时
+重读该 chat 已挂载且仍可变的块。同一次改动删掉了 runtime 的发布侧（`ChunkEvent::RoundState`、`publish_round_state`、
+`adapter/mqtt/client.rs::publish_round_state` 与 `RoundState` 三个组装用例）、proto 字段 34（`reserved 34` 占位）、
+Tauri 桥的 `round_state` 分支、桌面 `chatStore` 的 case 与 `noteRoundState` + `PENDING_POLL_MS` 轮询、移动端
+`presence.ts` 的 `ROUND_STATE_TOPIC` 订阅 + `proto-wire.ts` 的 `decodeRoundSignal` + `main.tsx` 的接线；
+`ConversationSession::flush_now` / `WriterCommand::SyncBarrier`（只为「门铃先落地」而存在的同步屏障）一并删除。
+
+**（原 2026-12-25 结论，留作记录）`round_state` 门铃 + pending 重读留着，不退役**。ADR-135 §9.5 把它们列进退役名单，但没有给出替代信号，
 而代码里它们仍然是唯一的那条：chat 面的 run 气泡（`ChatRunBubble`）的状态词与「最新答复」读的是轮次投影
 （`runState` / `latestAnswer` 都只看 `entries[ref].projection`），而一轮跑完**不写任何 chat 行**（D3 零写）——
 转录的行集不变 → `useChatBlocks` 的 `ensure` 不会被再叫 → 没有门铃的话气泡只能等 `PENDING_POLL_MS`（15s）兜底。
