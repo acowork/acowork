@@ -66,6 +66,70 @@ pub fn chat_turn_row_text(reply: &str, delegated: bool) -> Option<String> {
     delegated.then(|| CHAT_RECEIPT_TEXT.to_string())
 }
 
+/// ADR-135 D22: Chat-visible text for a chat-host turn that ended without a
+/// model reply (LLM error / timeout / start failure).
+///
+/// The failure is also persisted on the chat agent's own conversation as
+/// `metadata.notice = "turn_failed"`, but the human is looking at the Chat
+/// log — without a row there the send stays "working on it" until the
+/// client deadline, and the conversation file's notice is never painted.
+/// This sentence is that missing row: it answers the human's message so
+/// delivery settles, and it names the failure so the surface is not blank.
+pub fn chat_turn_failure_text(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        "This turn ended without finishing. The session is idle — change its model or provider, or press Retry, to continue."
+            .to_string()
+    } else {
+        format!(
+            "This turn ended without finishing: {reason}. The session is idle — change its model or provider, or press Retry, to continue."
+        )
+    }
+}
+
+/// ADR-135 D22 §9.8 #20: idempotency key for a chat-host inbound row.
+///
+/// Prefer the durable group-log human row (`chat_row_id`); fall back to the
+/// delivery `message_id`. Gateway redelivery of the same key MUST NOT open a
+/// second inbound on the chat session.
+pub fn chat_inbound_idempotency_key(chat_row_id: &str, message_id: &str) -> String {
+    let row = chat_row_id.trim();
+    if !row.is_empty() {
+        row.to_string()
+    } else {
+        message_id.trim().to_string()
+    }
+}
+
+/// Whether a conversation JSONL already carries an entry with this `id`
+/// (ADR-135 D22 inbound idempotency).
+///
+/// ponytail: one full read per chat inbound, O(file size). The raw-text
+/// prefilter keeps the common (new row) case free of serde work; an in-memory
+/// id set or a tail read replaces this if chat transcripts grow large.
+pub fn jsonl_contains_entry_id(path: &std::path::Path, entry_id: &str) -> bool {
+    let id = entry_id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    if !text.contains(id) {
+        return false;
+    }
+    text.lines().any(|line| {
+        let line = line.trim();
+        if line.is_empty() {
+            return false;
+        }
+        serde_json::from_str::<serde_json::Value>(line)
+            .ok()
+            .and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s == id))
+            .unwrap_or(false)
+    })
+}
+
 /// ADR-135 D17: an agent definition's orchestration role.
 ///
 /// Read from **where the definition sits**, never from a manifest field:
@@ -475,6 +539,22 @@ pub fn prepare_subagents_for_boot(
     if !cfg.enabled {
         return PreparedSubagents::default();
     }
+    // Migrate `prompts/chat.md` → `system.md` **before** scan/merge.
+    // `is_unmodified_platform_default` only accepts `system.md`; migrating
+    // after merge would mark a legacy platform seed as a custom instance
+    // override and permanently shadow a later package `subagents/chat/`.
+    for root in [Some(package_dir), parent_work_dir].into_iter().flatten() {
+        let chat_dir = root.join("subagents").join(CHAT_SUBAGENT_NAME);
+        if chat_dir.is_dir()
+            && let Err(e) = migrate_chat_agent_prompt_filename(&chat_dir)
+        {
+            tracing::warn!(
+                path = %chat_dir.display(),
+                error = %e,
+                "ADR-135: chat agent prompt filename migrate failed"
+            );
+        }
+    }
     let package = scan_subagents(package_dir);
     let instance = parent_work_dir
         .map(scan_instance_subagents)
@@ -523,7 +603,11 @@ pub fn seed_default_chat_agent(package_dir: &Path, parent_work_dir: &Path) -> st
     let dir = parent_work_dir.join("subagents").join(CHAT_SUBAGENT_NAME);
     fs::create_dir_all(dir.join("prompts"))?;
     fs::write(dir.join("manifest.toml"), DEFAULT_CHAT_AGENT_MANIFEST)?;
-    fs::write(dir.join("prompts").join("chat.md"), DEFAULT_CHAT_AGENT_PROMPT)?;
+    // Identity is `system.md` (ADR-120 dialog section). Older seeds used
+    // `chat.md`, which ADR-099 had wrongly listed in OVERRIDABLE_PROMPTS so
+    // assemble_dialog_base skipped it — the chat host then fell back to a
+    // generic assistant string. Never seed that filename again.
+    fs::write(dir.join("prompts").join("system.md"), DEFAULT_CHAT_AGENT_PROMPT)?;
     fs::write(dir.join(PLATFORM_DEFAULT_MARKER), "")?;
     tracing::info!(
         path = %dir.display(),
@@ -551,7 +635,57 @@ fn is_unmodified_platform_default(dir: &Path) -> bool {
         fs::read_to_string(dir.join(rel)).is_ok_and(|got| got == expected)
     };
     same("manifest.toml", DEFAULT_CHAT_AGENT_MANIFEST)
-        && same("prompts/chat.md", DEFAULT_CHAT_AGENT_PROMPT)
+        && same("prompts/system.md", DEFAULT_CHAT_AGENT_PROMPT)
+}
+
+/// ADR-135: move a legacy chat-agent `prompts/chat.md` to `prompts/system.md`.
+///
+/// Pre-fix seeds wrote `chat.md`. That name was excluded from the dialog
+/// system prompt (ADR-099 OVERRIDABLE), so the host never saw the ADR-135
+/// identity. Idempotent: prefers an existing `system.md`, then drops leftover
+/// `chat.md`.
+pub fn migrate_chat_agent_prompt_filename(package_dir: &Path) -> std::io::Result<()> {
+    let prompts = package_dir.join("prompts");
+    let system = prompts.join("system.md");
+    let legacy = prompts.join("chat.md");
+    if system.is_file() {
+        if legacy.is_file() {
+            let _ = fs::remove_file(&legacy);
+        }
+        return Ok(());
+    }
+    if legacy.is_file() {
+        fs::create_dir_all(&prompts)?;
+        fs::rename(&legacy, &system)?;
+        tracing::info!(
+            path = %system.display(),
+            "ADR-135: migrated chat agent prompts/chat.md → prompts/system.md"
+        );
+    }
+    Ok(())
+}
+
+/// Delete the execute package's legacy ADR-099 `{package}/prompts/chat.md`.
+///
+/// Chat turns are owned by the chat subagent (ADR-135). The package-root file
+/// was the old router kernel: incompatible, unused by turns, and wrong to keep
+/// beside the new definition. Migration = remove it.
+pub fn retire_legacy_package_root_chat_md(package_dir: &Path) {
+    let path = package_dir.join("prompts").join("chat.md");
+    if !path.is_file() {
+        return;
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => tracing::info!(
+            path = %path.display(),
+            "ADR-135: removed legacy package-root prompts/chat.md (ADR-099 router)"
+        ),
+        Err(e) => tracing::warn!(
+            path = %path.display(),
+            error = %e,
+            "ADR-135: failed to remove legacy package-root prompts/chat.md"
+        ),
+    }
 }
 
 /// Platform default chat agent manifest (ADR-135 D18). `role` stays the human
@@ -566,7 +700,24 @@ runtime_version = "0.1.0"
 "#;
 
 /// Platform default chat agent prompt (ADR-135 §9.3 + D19 + D30).
-const DEFAULT_CHAT_AGENT_PROMPT: &str = include_str!("default_chat_agent.md");
+///
+/// Single source of truth lives in `acowork_core` so the user-service group
+/// seed and Runtime Setup Reset cannot drift.
+pub use acowork_core::chat_prompt::DEFAULT_CHAT_AGENT_PROMPT;
+
+/// Overwrite `{package_dir}/prompts/system.md` with [`DEFAULT_CHAT_AGENT_PROMPT`].
+///
+/// Used by Setup Reset when `?subagent=chat` — must not use the legacy
+/// ADR-099 router kernel in `acowork_core::chat_prompt`.
+pub fn write_default_chat_agent_prompt(package_dir: &Path) -> std::io::Result<usize> {
+    let prompts = package_dir.join("prompts");
+    fs::create_dir_all(&prompts)?;
+    let path = prompts.join("system.md");
+    fs::write(&path, DEFAULT_CHAT_AGENT_PROMPT)?;
+    // Drop a leftover ADR-099-era filename so Setup shows one identity file.
+    let _ = fs::remove_file(prompts.join("chat.md"));
+    Ok(DEFAULT_CHAT_AGENT_PROMPT.len())
+}
 
 /// Boot-time subagent projection (P1).
 #[derive(Debug, Clone, Default)]
@@ -744,6 +895,47 @@ pub fn subagent_workspace_dir(parent_work_dir: &Path, name: &str) -> PathBuf {
 /// Instance definition root: `{parent}/subagents/<name>/`.
 pub fn subagent_instance_definition_dir(parent_work_dir: &Path, name: &str) -> PathBuf {
     parent_work_dir.join("subagents").join(name)
+}
+
+/// ADR-135 D2: the instance layer is the writable one. Give a package-declared
+/// child definition a writable twin at `{parent}/subagents/<name>/` so an
+/// operator's Setup edit survives the next package upgrade instead of being
+/// silently reverted by it — and, from then on, the instance copy is what the
+/// merge picks (D2: same-named instance overrides package).
+///
+/// Idempotent: an existing instance definition is never overwritten.
+///
+/// ponytail: whole-directory copy on the first edit of a package-declared child
+/// (a handful of prompt files). A file-level override map would copy less, and
+/// is not worth the merge rules until a definition grows large.
+pub fn materialize_instance_definition(
+    package_dir: &Path,
+    parent_work_dir: &Path,
+    name: &str,
+) -> std::io::Result<PathBuf> {
+    let dst = subagent_instance_definition_dir(parent_work_dir, name);
+    if dst.join("manifest.toml").is_file() {
+        return Ok(dst);
+    }
+    fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let to = dst.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_tree(&entry.path(), &to)?;
+            } else {
+                fs::copy(entry.path(), &to)?;
+            }
+        }
+        Ok(())
+    }
+    copy_tree(package_dir, &dst)?;
+    tracing::info!(
+        path = %dst.display(),
+        "ADR-135 D2: materialized an instance definition for a Setup edit"
+    );
+    Ok(dst)
 }
 
 #[cfg(test)]
@@ -1142,6 +1334,55 @@ description = "Look things up"
     }
 
     #[test]
+    fn d22_inbound_idempotency_key_prefers_chat_row_id() {
+        assert_eq!(
+            chat_inbound_idempotency_key("row-abc", "delivery-xyz"),
+            "row-abc"
+        );
+        assert_eq!(
+            chat_inbound_idempotency_key("  ", "delivery-xyz"),
+            "delivery-xyz"
+        );
+        assert_eq!(chat_inbound_idempotency_key("", ""), "");
+    }
+
+    #[test]
+    fn d22_jsonl_contains_entry_id_detects_inbound_row() {
+        let dir = temp_pkg();
+        let path = dir.join("s.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                r#"{"id":"human-1","ts":"t","role":"user","content":"hi"}"#,
+                "\n",
+                r#"{"id":"a1","ts":"t","role":"assistant","content":"yo"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        assert!(jsonl_contains_entry_id(&path, "human-1"));
+        assert!(!jsonl_contains_entry_id(&path, "missing"));
+        assert!(!jsonl_contains_entry_id(&path, ""));
+    }
+
+    #[test]
+    fn d22_failure_text_settles_the_chat_send() {
+        // Empty reason still produces a Chat-visible sentence (not `None` —
+        // `chat_turn_row_text("", false)` would write nothing and leave the
+        // human's send "working on it").
+        let empty = chat_turn_failure_text("  ");
+        assert!(empty.contains("ended without finishing"));
+        assert!(empty.contains("idle"));
+        let with_reason = chat_turn_failure_text("Invalid request. Check model/tool config.");
+        assert!(with_reason.contains("Invalid request. Check model/tool config."));
+        // Failure text is always a writeable answer body.
+        assert_eq!(
+            chat_turn_row_text(&with_reason, false).as_deref(),
+            Some(with_reason.as_str())
+        );
+    }
+
+    #[test]
     fn d22_receipt_row_answers_a_delegating_turn_and_names_no_id() {
         // Model answered: its own words, trimmed.
         assert_eq!(
@@ -1212,11 +1453,155 @@ description = "Look things up"
         // Edit the seeded copy and it stops being the platform default: D2's
         // instance-overrides-package applies unchanged.
         let seeded = work.join("subagents").join("chat");
-        fs::write(seeded.join("prompts").join("chat.md"), "custom prompt").unwrap();
+        fs::write(seeded.join("prompts").join("system.md"), "custom prompt").unwrap();
         let chats = chat_entries(&pkg, &work, &cfg);
         assert_eq!(chats.len(), 1);
         assert_eq!(chats[0].origin, SubagentOrigin::Instance);
         assert_eq!(chats[0].display_name, "Chat");
+    }
+
+    #[test]
+    fn d18_setup_reset_writes_adr135_default_chat_agent_prompt() {
+        let pkg = temp_pkg();
+        let work = temp_pkg();
+        assert!(seed_default_chat_agent(&pkg, &work).unwrap());
+        let chat_dir = work.join("subagents").join("chat");
+        let path = chat_dir.join("prompts").join("system.md");
+        fs::write(&path, "operator edited me").unwrap();
+
+        let bytes = write_default_chat_agent_prompt(&chat_dir).unwrap();
+        assert_eq!(bytes, DEFAULT_CHAT_AGENT_PROMPT.len());
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(after, DEFAULT_CHAT_AGENT_PROMPT);
+        assert!(
+            after.starts_with("# You are this bot's chat agent"),
+            "Setup Reset for chat must restore ADR-135 default_chat_agent.md, got: {}",
+            after.chars().take(80).collect::<String>()
+        );
+        assert!(
+            !chat_dir.join("prompts").join("chat.md").exists(),
+            "reset must not leave a leftover prompts/chat.md"
+        );
+    }
+
+    /// ADR-135 D18 + D2: Setup Reset may only overwrite an **instance-layer**
+    /// chat definition. A package-declared `subagents/chat/` is package content
+    /// (ADR-124) — resetting it would silently rewrite deliverable bytes and
+    /// come back only on reinstall.
+    #[test]
+    fn d18_child_prompt_reset_refuses_package_origin_and_writes_nothing() {
+        use crate::middleware::domain::prompt::prompt_ops_impl::RuntimePromptOpsService as Ops;
+        use crate::middleware::domain::package::subagent_host::SetupPromptTarget;
+        use crate::service::PromptOpsService;
+
+        let dir = temp_pkg();
+        let path = dir.join("prompts").join("system.md");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "package-authored chat prompt").unwrap();
+
+        let target = SetupPromptTarget {
+            package_dir: dir.clone(),
+            role: AgentRole::Chat,
+            origin: SubagentOrigin::Package,
+        };
+        let outcome = Ops.reset_subagent_prompt(&target, None).expect("reset");
+        assert!(outcome.reset.is_empty(), "package definition must not reset");
+        assert_eq!(outcome.unsupported, vec!["system.md".to_string()]);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "package-authored chat prompt"
+        );
+
+        // Same definition in the instance layer: Reset is the operator's undo.
+        let target = SetupPromptTarget {
+            package_dir: dir.clone(),
+            role: AgentRole::Chat,
+            origin: SubagentOrigin::Instance,
+        };
+        let outcome = Ops.reset_subagent_prompt(&target, None).expect("reset");
+        assert_eq!(outcome.reset, vec!["system.md".to_string()]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT_CHAT_AGENT_PROMPT);
+
+        // A worker has no framework default at all.
+        let target = SetupPromptTarget {
+            package_dir: dir.clone(),
+            role: AgentRole::Worker,
+            origin: SubagentOrigin::Instance,
+        };
+        let outcome = Ops.reset_subagent_prompt(&target, None).expect("reset");
+        assert!(outcome.reset.is_empty());
+        assert_eq!(outcome.unsupported, vec!["system.md".to_string()]);
+    }
+
+    #[test]
+    fn migrate_chat_agent_prompt_renames_legacy_chat_md_to_system_md() {
+        let dir = temp_pkg();
+        fs::create_dir_all(dir.join("prompts")).unwrap();
+        fs::write(dir.join("prompts").join("chat.md"), DEFAULT_CHAT_AGENT_PROMPT).unwrap();
+        migrate_chat_agent_prompt_filename(&dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("prompts").join("system.md")).unwrap(),
+            DEFAULT_CHAT_AGENT_PROMPT
+        );
+        assert!(!dir.join("prompts").join("chat.md").exists());
+    }
+
+    #[test]
+    fn prepare_migrates_legacy_chat_md_before_merge_so_platform_default_yields() {
+        // Bugbot medium: migrate-after-merge treated `chat.md`+marker as a
+        // custom instance override and shadowed package `subagents/chat/`.
+        let cfg = acowork_core::SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let pkg = temp_pkg();
+        let work = temp_pkg();
+        let seeded = work.join("subagents").join("chat");
+        fs::create_dir_all(seeded.join("prompts")).unwrap();
+        fs::write(seeded.join("manifest.toml"), DEFAULT_CHAT_AGENT_MANIFEST).unwrap();
+        // Legacy filename the first seed generation wrote.
+        fs::write(seeded.join("prompts").join("chat.md"), DEFAULT_CHAT_AGENT_PROMPT).unwrap();
+        fs::write(seeded.join(".platform-default"), "").unwrap();
+
+        write_child(&pkg, "chat", &minimal_manifest("com.test.chat", "PkgChat"));
+        let chats = chat_entries(&pkg, &work, &cfg);
+        assert_eq!(chats.len(), 1);
+        assert_eq!(
+            chats[0].origin,
+            SubagentOrigin::Package,
+            "legacy platform seed must yield to package chat after migrate-before-merge"
+        );
+        assert!(
+            seeded.join("prompts").join("system.md").is_file(),
+            "prepare must have renamed chat.md → system.md before merge"
+        );
+        assert!(!seeded.join("prompts").join("chat.md").exists());
+    }
+
+    #[test]
+    fn retire_legacy_package_root_chat_md_deletes_the_file() {
+        let pkg = temp_pkg();
+        fs::create_dir_all(pkg.join("prompts")).unwrap();
+        fs::write(pkg.join("prompts").join("chat.md"), "old router").unwrap();
+        retire_legacy_package_root_chat_md(&pkg);
+        assert!(!pkg.join("prompts").join("chat.md").exists());
+    }
+
+    #[test]
+    fn seeded_chat_agent_system_prompt_includes_adr135_identity() {
+        let pkg = temp_pkg();
+        let work = temp_pkg();
+        assert!(seed_default_chat_agent(&pkg, &work).unwrap());
+        let chat_dir = work.join("subagents").join("chat");
+        let built = crate::middleware::domain::package::prompt_builder::build_system_prompt(
+            &chat_dir,
+        )
+        .expect("build");
+        assert!(
+            built.contains("# You are this bot's chat agent"),
+            "chat host system prompt must include ADR-135 identity, got: {}",
+            built.chars().take(120).collect::<String>()
+        );
     }
 
     /// The merged chat-role entries a boot would register for this pair of roots.

@@ -136,12 +136,6 @@ pub struct SessionInfo {
     pub participants: Vec<ParticipantRef>,
     #[serde(default)]
     pub repo: Option<String>,
-    /// A group session's `chat.md` chat-prompt override (ADR-099, extended),
-    /// forwarded to the Runtime so the per-chat prompt reaches the chat
-    /// router. Absent for 1:1 kinds and for a group that never had one
-    /// seeded.
-    #[serde(default)]
-    pub chat_prompt: Option<String>,
     /// The group's default responder (ADR-105): the agent instance an
     /// un-addressed human message is delivered to. `None` = no such role, so
     /// an un-addressed group message stays archive-only.

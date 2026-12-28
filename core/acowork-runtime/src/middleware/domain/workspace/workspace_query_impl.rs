@@ -1220,6 +1220,7 @@ mod tests {
             .list_tree(&ListTreeParams {
                 workspace_id: Some("__agent_package__".to_string()),
                 path: Some(String::new()),
+                ..Default::default()
             })
             .await
             .expect("package root");
@@ -1273,6 +1274,7 @@ mod tests {
             .list_tree(&ListTreeParams {
                 workspace_id: None,
                 path: Some(String::new()),
+                ..Default::default()
             })
             .await
             .expect("list_tree");
@@ -1341,6 +1343,7 @@ mod tests {
             .list_tree(&ListTreeParams {
                 workspace_id: None,
                 path: Some(String::new()),
+                ..Default::default()
             })
             .await
             .expect("list_tree");

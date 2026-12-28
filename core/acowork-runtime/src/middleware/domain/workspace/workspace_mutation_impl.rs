@@ -1105,6 +1105,7 @@ mod tests {
             FilePathQuery {
                 workspace_id: Some("__agent_package__".into()),
                 path: "prompts/system.md".into(),
+                ..Default::default()
             },
             crate::service::workspace_mutation::WriteFileBody {
                 content: "ignored".into(),
@@ -1120,6 +1121,7 @@ mod tests {
                 FilePathQuery {
                     workspace_id: Some("__agent_package__".into()),
                     path: "prompts/system.md".into(),
+                    ..Default::default()
                 },
                 crate::service::workspace_mutation::WriteFileBody {
                     content_base64: Some("not base64!!".into()),
@@ -1148,6 +1150,7 @@ mod tests {
             FilePathQuery {
                 workspace_id: Some("__agent_package__".into()),
                 path: "prompts/system.md".into(),
+                ..Default::default()
             },
             crate::service::workspace_mutation::WriteFileBody {
                 content: "new".into(),

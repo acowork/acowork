@@ -279,6 +279,7 @@ async fn workspace_complete(
     let query = FilePathQuery {
         workspace_id: q.get("workspace_id").cloned(),
         path: q.get("path").cloned().unwrap_or_default(),
+        subagent: q.get("subagent").cloned(),
     };
     let staged = completer.path().to_path_buf();
     let svc = state.workspace_mutation.lock().await;

@@ -668,7 +668,16 @@ impl SessionManager {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         if let Some(sid) = &mapped {
-            if self.get_session(sid).is_some() {
+            // Same resume rule as `chat_dispatch`: after a Runtime/host
+            // restart the session is on disk but not in memory. Chat's
+            // D22 key is per-counterparty — opening a fresh file here
+            // would split one human's memory across multiple jsonl files.
+            let alive = self.get_session(sid).is_some()
+                || self
+                    .resume_session(sid)
+                    .await?
+                    .is_some();
+            if alive {
                 // ADR-099: an explicit `session_config` never forces a new
                 // physical session — the router decides whether a message
                 // continues an existing task, and a config change alone is not
@@ -681,12 +690,19 @@ impl SessionManager {
                 // session keeps its own model, reasoning effort and working
                 // directory — changing those belongs to that session's own
                 // surface (its composer, its workspace panel).
+                if let Err(e) = store.intent_reopen(sid) {
+                    tracing::warn!(
+                        session_id = %sid,
+                        error = %e,
+                        "intent terminal-mark reopen failed"
+                    );
+                }
                 return Ok((sid.clone(), false));
             }
             tracing::info!(
                 key,
                 stale_session = %sid,
-                "Intent routing entry points at a non-active session — opening a fresh one"
+                "Intent routing entry points at a session that cannot be resumed — opening a fresh one"
             );
         }
         let new_sid = self
@@ -3964,14 +3980,12 @@ impl SessionManager {
             return (Some(model), Some(provider));
         }
 
-        // Level 3: global provider list.
-        let list = self.core.global_provider_list.read().unwrap();
-        let provider = list.first().map(|p| p.id.clone());
-        let model = list
-            .first()
-            .and_then(|p| p.models.first())
-            .map(|m| m.id.clone());
-        (model, provider)
+        // Level 3: ADR-056兜底链 — never `global_provider_list.first()`.
+        // List order is not a preference (a stale unused provider would win).
+        if let Some((pid, mid)) = self.core.fallback_model_candidates().into_iter().next() {
+            return (Some(mid), Some(pid));
+        }
+        (None, None)
     }
 
     /// The `(model, provider)` a **new** session starts on (ADR-110).

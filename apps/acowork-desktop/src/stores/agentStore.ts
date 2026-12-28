@@ -1181,6 +1181,13 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         // `null` = the query itself failed (Runtime still booting). Fall
         // through to the pointer path below rather than declaring the agent
         // session-less; the latch stays clear, so a later attempt restores.
+        //
+        // Same drill-wins rule as the late noop below: a Chat/PM jump may
+        // have openSession'd the target while we awaited. adoptRuntimeTabs
+        // would otherwise overwrite that foreground.
+        if (useChatStore.getState().agentStates[agentId]?.activeSessionId) {
+          return "noop";
+        }
         if (active) {
           const restored = await chatStore.adoptRuntimeTabs(agentId, active);
           if (restored) {

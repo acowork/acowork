@@ -304,7 +304,7 @@ fn delivery_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat_sessions::IntentMeta;
+    use crate::chat_sessions::{IntentMeta, KIND_AGENT_MESSAGE};
 
     fn row(kind: &str, message_id: &str, in_reply_to: &str) -> SessionMessage {
         SessionMessage {
@@ -405,6 +405,29 @@ mod tests {
     fn an_unanswered_message_says_so_instead_of_omitting_the_field() {
         let view = view(human("m-1"), &answers(&[]), None, true);
         assert_eq!(view.delivery, Some(DeliveryView::default()));
+    }
+
+    /// ADR-135 chat-native settle: an `agent_message` threaded under the human
+    /// row is a first-class answer — the same fact the desktop `turnInflight`
+    /// claim reads as `delivery.answered`. Without this, Chat "working on it"
+    /// never clears even when the child conversation already replied.
+    #[test]
+    fn a_chat_native_agent_message_settles_the_human_row() {
+        let mut reply = row(KIND_AGENT_MESSAGE, "a-1", "m-1");
+        reply.body = "Hello!".into();
+        let map = answers(&[("m-1", reply)]);
+        let delivery = view(human("m-1"), &map, None, true)
+            .delivery
+            .expect("human rows carry delivery");
+        assert!(delivery.answered);
+        assert_eq!(
+            delivery.answered_by.as_ref().map(|a| a.kind.as_str()),
+            Some(KIND_AGENT_MESSAGE)
+        );
+        assert_eq!(
+            delivery.answered_by.map(|a| a.message_id),
+            Some("a-1".into())
+        );
     }
 
     /// A live delivery failure rides on the human's row, and only there.

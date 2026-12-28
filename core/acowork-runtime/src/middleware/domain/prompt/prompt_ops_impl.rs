@@ -7,7 +7,6 @@ use crate::middleware::domain::agent::agent_core::AgentCore;
 use crate::middleware::domain::agent::inbound::InboundMessage;
 use crate::middleware::domain::agent::level_config::{dispatch_agent_level, SharedDispatchSender};
 use crate::middleware::domain::agent::config::AgentToolEntry;
-use crate::middleware::domain::package::framework_defaults::WriteDefaultError;
 use crate::service::prompt_ops::{
     PromptOpError, PromptOpsService, PromptResetOutcome, PromptRuntime,
 };
@@ -48,38 +47,49 @@ impl PromptOpsService for RuntimePromptOpsService {
         Ok(self.rebuild_system_prompt(rt).await)
     }
 
-    fn reset_files(
+    fn reset_subagent_prompt(
         &self,
-        package_dir: &Path,
+        target: &crate::middleware::domain::package::subagent_host::SetupPromptTarget,
         files: Option<Vec<String>>,
-        role: Option<&str>,
-        description: &str,
-    ) -> Result<PromptResetOutcome, WriteDefaultError> {
-        let requested = files.unwrap_or_else(|| {
-            crate::middleware::domain::package::framework_defaults::FRAMEWORK_DEFAULT_PROMPTS
-                .iter()
-                .map(|entry| entry.filename.to_string())
-                .collect()
-        });
+    ) -> Result<PromptResetOutcome, String> {
+        use crate::middleware::domain::package::subagents::{AgentRole, SubagentOrigin};
+
+        // Chat identity is `system.md`; the retired `chat.md` name stays
+        // accepted so an older client still resets the right file.
+        let requested = files.unwrap_or_else(|| vec!["system.md".to_string()]);
         let mut outcome = PromptResetOutcome::default();
         for filename in requested {
-            match crate::middleware::domain::package::framework_defaults::write_default(
-                package_dir,
-                &filename,
-                role,
-                description,
-            ) {
-                Ok(bytes) => {
-                    tracing::info!(file = %filename, bytes, "prompt reset to the framework default");
-                    outcome.reset.push(filename);
-                }
-                Err(WriteDefaultError::NoDefault { filename }) => {
-                    outcome.unsupported.push(filename)
-                }
-                Err(other) => return Err(other),
+            let is_chat_identity = filename == "system.md" || filename == "chat.md";
+            // Only the chat identity has a framework default, and only an
+            // instance-layer definition may be overwritten — a package-declared
+            // `subagents/<name>/` is deliverable content (ADR-124/D2).
+            if !is_chat_identity
+                || target.role != AgentRole::Chat
+                || target.origin != SubagentOrigin::Instance
+            {
+                outcome.unsupported.push(filename);
+                continue;
             }
+            let bytes =
+                crate::middleware::domain::package::subagents::write_default_chat_agent_prompt(
+                    &target.package_dir,
+                )
+                .map_err(|e| format!("reset chat prompt: {e}"))?;
+            tracing::info!(
+                bytes,
+                "prompt reset to the platform chat definition default"
+            );
+            outcome.reset.push("system.md".to_string());
         }
         Ok(outcome)
+    }
+
+    async fn reload_subagent_prompts(
+        &self,
+        mgr: &crate::middleware::domain::package::subagent_host::SubagentHostManager,
+        name: &str,
+    ) -> Result<bool, crate::middleware::domain::package::subagent_host::SetupTargetError> {
+        mgr.reload_live_prompts(name).await
     }
 
     async fn rebuild_skill_instructions(

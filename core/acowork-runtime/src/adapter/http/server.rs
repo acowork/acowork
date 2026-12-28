@@ -2226,6 +2226,21 @@ async fn list_tree(
     Json<crate::service::workspace_query::TreeResponse>,
     (StatusCode, Json<serde_json::Value>),
 > {
+    use crate::service::WorkspaceQueryService;
+    if crate::service::package_workspace::is_package_workspace(params.workspace_id.as_deref())
+        && let Some(name) = params
+            .subagent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        let svc = child_package_query_svc(&state, name).await?;
+        return svc
+            .list_tree(&params)
+            .await
+            .map(Json)
+            .map_err(workspace_error_to_response);
+    }
     let svc = state.workspace_query.lock().await;
     let svc = svc.as_ref().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
@@ -2245,12 +2260,27 @@ async fn read_workspace_file(
     Json<crate::service::workspace_query::WorkspaceFileDto>,
     (StatusCode, Json<serde_json::Value>),
 > {
+    use crate::service::WorkspaceQueryService;
+    let read_params: crate::service::workspace_query::ReadFileParams = (&params).into();
+    if crate::service::package_workspace::is_package_workspace(params.workspace_id.as_deref())
+        && let Some(name) = params
+            .subagent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        let svc = child_package_query_svc(&state, name).await?;
+        return svc
+            .read_file(&read_params)
+            .await
+            .map(Json)
+            .map_err(workspace_error_to_response);
+    }
     let svc = state.workspace_query.lock().await;
     let svc = svc.as_ref().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
         Json(serde_json::json!({"error": "workspace service not ready"})),
     ))?;
-    let read_params: crate::service::workspace_query::ReadFileParams = (&params).into();
     svc.read_file(&read_params)
         .await
         .map(Json)
@@ -2714,15 +2744,31 @@ async fn write_workspace_file(
     Query(params): Query<crate::service::workspace_query::FilePathQuery>,
     Json(body): Json<crate::service::workspace_mutation::WriteFileBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    use crate::service::WorkspaceMutationService;
+    let mutation_query = crate::service::workspace_mutation::FilePathQuery {
+        workspace_id: params.workspace_id.clone(),
+        path: params.path.clone(),
+        subagent: params.subagent.clone(),
+    };
+    if crate::service::package_workspace::is_package_workspace(params.workspace_id.as_deref())
+        && let Some(name) = params
+            .subagent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        let svc = child_package_mutation_svc(&state, name).await?;
+        return svc
+            .write_file(mutation_query, body)
+            .await
+            .map(|r| Json(r.entry.unwrap_or(serde_json::json!({"written": r.ok}))))
+            .map_err(workspace_error_to_response);
+    }
     let svc = state.workspace_mutation.lock().await;
     let svc = svc.as_ref().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
         Json(serde_json::json!({"error": "workspace service not ready"})),
     ))?;
-    let mutation_query = crate::service::workspace_mutation::FilePathQuery {
-        workspace_id: params.workspace_id.clone(),
-        path: params.path.clone(),
-    };
     svc.write_file(mutation_query, body)
         .await
         .map(|r| Json(r.entry.unwrap_or(serde_json::json!({"written": r.ok}))))
@@ -3069,14 +3115,15 @@ async fn read_file(
 /// Returns 503 when the late-bind slot is still empty (Phase B
 /// hasn't run yet) — mirrors every other ADR-040 use-case slot.
 #[derive(Debug, Deserialize, Default)]
-struct SetupTargetQuery {
+pub(crate) struct SetupTargetQuery {
     /// ADR-135 D15: when set, read/write the child workspace under
-    /// `{work_dir}/subagents/<name>/workspace/`.
-    subagent: Option<String>,
+    /// `{work_dir}/subagents/<name>/workspace/` (Tools/MCP/config), or the
+    /// child definition root for `__agent_package__` / prompts (Prompts & Skills).
+    pub(crate) subagent: Option<String>,
 }
 
 impl SetupTargetQuery {
-    fn name(&self) -> Option<&str> {
+    pub(crate) fn name(&self) -> Option<&str> {
         self.subagent
             .as_deref()
             .map(str::trim)
@@ -3084,24 +3131,29 @@ impl SetupTargetQuery {
     }
 }
 
-/// Resolve Setup / tools work_dir. Unknown `subagent` names → 404.
-///
-/// ADR-135 D15: also seeds child `config/` (tools / MCP / agent_config) so
-/// Setup Tools/MCP are populated even before the first in-process dispatch.
-async fn resolve_setup_work_dir(
-    state: &HttpState,
-    subagent: Option<&str>,
-) -> Result<PathBuf, (StatusCode, Json<serde_json::Value>)> {
-    let Some(raw) = subagent.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(state.work_dir.clone());
+/// Map a typed Setup-target failure to an HTTP status. The adapter translates
+/// the domain's verdict; it never reads English prose to guess a code.
+pub(crate) fn setup_target_err(
+    e: crate::middleware::domain::package::subagent_host::SetupTargetError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    use crate::middleware::domain::package::subagent_host::SetupTargetError as E;
+    let status = match e {
+        E::InvalidName(_) => StatusCode::BAD_REQUEST,
+        E::Unknown(_) => StatusCode::NOT_FOUND,
+        E::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    let name = crate::middleware::domain::package::subagents::normalize_subagent_name(raw)
-        .map_err(|e| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": e })),
-            )
-        })?;
+    (status, Json(serde_json::json!({ "error": e.message() })))
+}
+
+async fn with_subagent_host_mgr<T, F>(
+    state: &HttpState,
+    f: F,
+) -> Result<T, (StatusCode, Json<serde_json::Value>)>
+where
+    F: FnOnce(
+        &mut crate::middleware::domain::package::subagent_host::SubagentHostManager,
+    ) -> Result<T, crate::middleware::domain::package::subagent_host::SetupTargetError>,
+{
     let slot = state.subagent_host.read().await;
     let Some(mgr) = slot.as_ref() else {
         return Err((
@@ -3111,19 +3163,107 @@ async fn resolve_setup_work_dir(
             })),
         ));
     };
-    let guard = mgr.lock().await;
-    guard
-        .ensure_setup_workspace(&name, &state.work_dir)
-        .map_err(|e| {
-            let status = if e.starts_with("unknown subagent") {
-                StatusCode::NOT_FOUND
-            } else if e.contains("must match") || e.contains("must be") || e.contains("must not") {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            (status, Json(serde_json::json!({ "error": e })))
-        })
+    let mut guard = mgr.lock().await;
+    f(&mut guard).map_err(setup_target_err)
+}
+
+/// Resolve Setup / tools work_dir. Unknown `subagent` names → 404.
+///
+/// ADR-135 D15: also seeds child `config/` (tools / MCP / agent_config) so
+/// Setup Tools/MCP are populated even before the first in-process dispatch.
+pub(crate) async fn resolve_setup_work_dir(
+    state: &HttpState,
+    subagent: Option<&str>,
+) -> Result<PathBuf, (StatusCode, Json<serde_json::Value>)> {
+    let Some(name) = subagent.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(state.work_dir.clone());
+    };
+    with_subagent_host_mgr(state, |guard| {
+        guard.ensure_setup_workspace(name, &state.work_dir)
+    })
+    .await
+}
+
+/// Resolve the child Setup prompt target (definition root + role + layer).
+pub(crate) async fn resolve_setup_prompt_target(
+    state: &HttpState,
+    name: &str,
+) -> Result<
+    crate::middleware::domain::package::subagent_host::SetupPromptTarget,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    with_subagent_host_mgr(state, |guard| guard.setup_prompt_target(name)).await
+}
+
+/// Resolve Setup Prompts & Skills definition root (`SubagentEntry.package_dir`).
+///
+/// Primary (no `subagent`) → `HttpState.package_dir`. Child → registry
+/// definition dir (seeded instance or package `subagents/<name>/`).
+pub(crate) async fn resolve_setup_package_dir(
+    state: &HttpState,
+    subagent: Option<&str>,
+) -> Result<PathBuf, (StatusCode, Json<serde_json::Value>)> {
+    let Some(name) = subagent.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(state.package_dir.clone());
+    };
+    with_subagent_host_mgr(state, |guard| {
+        guard.setup_prompt_target(name).map(|t| t.package_dir)
+    })
+    .await
+}
+
+/// Resolve the **writable** Setup definition root for a child definition.
+///
+/// A package-layer definition is copied into the instance layer first (D2), and
+/// the registry re-pointed at the copy — see
+/// [`SubagentHostManager::setup_prompt_target_writable`].
+async fn resolve_setup_package_dir_writable(
+    state: &HttpState,
+    name: &str,
+) -> Result<PathBuf, (StatusCode, Json<serde_json::Value>)> {
+    with_subagent_host_mgr(state, |guard| {
+        guard
+            .setup_prompt_target_writable(name, &state.work_dir)
+            .map(|t| t.package_dir)
+    })
+    .await
+}
+
+/// One-shot package-workspace query svc rooted at a child definition dir.
+async fn child_package_query_svc(
+    state: &HttpState,
+    subagent: &str,
+) -> Result<
+    crate::middleware::domain::workspace::workspace_query_impl::RuntimeWorkspaceQueryService,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    let package_dir = resolve_setup_package_dir(state, Some(subagent)).await?;
+    Ok(
+        crate::middleware::domain::workspace::workspace_query_impl::RuntimeWorkspaceQueryService::new_with_package_dir(
+            state.work_dir.clone(),
+            state.agent_id.clone(),
+            package_dir,
+        ),
+    )
+}
+
+/// One-shot package-workspace mutation svc rooted at a child definition dir.
+async fn child_package_mutation_svc(
+    state: &HttpState,
+    subagent: &str,
+) -> Result<
+    crate::middleware::domain::workspace::workspace_mutation_impl::RuntimeWorkspaceMutationService,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    // D2: a write must land in the instance layer, never in the package's own
+    // `subagents/<name>/` (a package upgrade would silently revert it).
+    let package_dir = resolve_setup_package_dir_writable(state, subagent).await?;
+    Ok(
+        crate::middleware::domain::workspace::workspace_mutation_impl::RuntimeWorkspaceMutationService::new_with_package_dir(
+            state.work_dir.clone(),
+            package_dir,
+        ),
+    )
 }
 
 /// Primary late-bound tools svc, or a child-scoped svc when `?subagent=` is set.

@@ -11,9 +11,10 @@
  * `useInitiatorIdentity`, agent header with name+role. It must not invent a
  * second palette (`bg-surface` / forced `speakerKind="agent"`).
  *
- * Two ways to name the child: the capsule strip's active capsule (the execute
- * surface, store-driven) or an explicit `target` (a caller that already holds
- * the child session id, e.g. a chat-side delegation bubble).
+ * Two ways to name the child: the capsule strip's active capsule (Execute →
+ * Worker on the exec surface, store-driven) or an explicit `target` (e.g. the
+ * group → chat citation hop). Chat → Execute itself jumps to the primary
+ * Session tab — it does not open this view.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -46,8 +47,8 @@ type Props = {
   /** Explicit child session — overrides the capsule strip's active capsule. */
   target?: { name: string; sessionId: string };
   /**
-   * ADR-135 §9.10 R2 #7, the second hop: the bot's own (execute) session.
-   * A chat surface's delegation bubble opens it — read-only, like the first.
+   * Explicit primary-agent session id (Execute → Worker capsule overlay, or
+   * a caller that already holds the id). Chat → Execute does not use this.
    */
   agentSession?: string;
   /**
@@ -58,7 +59,7 @@ type Props = {
   /** An explicit caller-owned view closes through the caller's own navigation. */
   onClose?: () => void;
   /**
-   * When the host already draws `ExecSessionCapsuleBar` (chat surface), hide
+   * When the host already draws `DelegationCapsuleBar` (exec surface), hide
    * this view's own title/close chrome — the capsule row owns that job.
    */
   hideChrome?: boolean;

@@ -268,14 +268,6 @@ pub struct AgentCore {
     /// private to the distiller module in `acowork-memory`.
     pub(crate) abstention_prompt: Arc<std::sync::RwLock<Option<String>>>,
 
-    /// ADR-099: optional Chat Router persona (`prompts/chat.md`). Replaces
-    /// ONLY the persona section of the chat-layer system prompt — the
-    /// Runtime-owned role / tool contract / decision rules stay built-in.
-    /// `None` falls back to the manifest's `name` / `role` /
-    /// `description`. Populated in Phase B and hot-reloadable via
-    /// `reload_prompts_into_core`; never folded into the execute prompt.
-    pub(crate) chat_persona: Arc<std::sync::RwLock<Option<String>>>,
-
     /// **The instance's name** — the one name this agent is called by.
     ///
     /// Read by every site that makes the agent talk about itself
@@ -330,7 +322,11 @@ pub struct AgentCore {
     /// chat surface wired) means the loop simply skips the booking. Shared to
     /// every subagent host by [`Self::share_provider_plane_from`] — the ledger
     /// belongs to the agent, not to the host that happened to run the turn.
-    pub(crate) chat_usage: Option<Arc<dyn crate::service::ChatUsageService>>,
+    ///
+    /// `Mutex` (not a bare `Option`): `RuntimeChatUsageService::new` holds a
+    /// `Weak<AgentCore>`, and `Arc::get_mut` refuses to fire while any Weak
+    /// exists — so the late-bind must not need exclusive `Arc` ownership.
+    pub(crate) chat_usage: std::sync::Mutex<Option<Arc<dyn crate::service::ChatUsageService>>>,
     /// Approval gate for shell command risk confirmation.
     pub(crate) approval_gate: Option<Arc<dyn ApprovalGate>>,
     /// Shell approval threshold: Low / Medium / High / Auto-approve.
@@ -438,14 +434,6 @@ impl AgentCore {
         self.abstention_prompt.read().unwrap().clone()
     }
 
-    /// ADR-099: Chat Router persona (`prompts/chat.md`), if the package
-    /// ships one. Only the persona section of the chat prompt is replaced;
-    /// the kernel (role boundary, dispatch contract, decision rules) is not
-    /// overridable.
-    pub fn chat_persona(&self) -> Option<String> {
-        self.chat_persona.read().unwrap().clone()
-    }
-
     /// The instance's name — what the human sees and what the agent is told
     /// about itself.
     pub fn instance_name(&self) -> String {
@@ -543,9 +531,6 @@ impl AgentCore {
             compact_template: Arc::new(std::sync::RwLock::new(None)),
             title_prompt: Arc::new(std::sync::RwLock::new(None)),
             abstention_prompt: Arc::new(std::sync::RwLock::new(None)),
-            // ADR-099: chat router persona — same lazy-fill pattern; the
-            // fallback (manifest metadata) is resolved at prompt build time.
-            chat_persona: Arc::new(std::sync::RwLock::new(None)),
             // The package name is the pre-materialization value: it is what
             // Phase B writes into `agent_config.json` on first boot, so an
             // instance that has not booted yet still answers to a name.
@@ -575,7 +560,7 @@ impl AgentCore {
             attachment_service: None,
             // ADR-135 §9: bound by `session_init` once the SQLite store is
             // open; `None` until then (no chat turn can run that early).
-            chat_usage: None,
+            chat_usage: std::sync::Mutex::new(None),
             // ADR-028: counters start at 0; the next `list_sessions` scan
             // rebuilds the baseline via `merge_token_totals`.
             agent_total_input_tokens: Arc::new(AtomicU64::new(0)),
@@ -824,7 +809,8 @@ impl AgentCore {
         // The chat token ledger is the agent's, not the host's: a chat turn
         // running on a subagent host must book into the same ledger the
         // parent's chat surface reads back.
-        self.chat_usage = parent.chat_usage.clone();
+        *self.chat_usage.lock().unwrap_or_else(|e| e.into_inner()) =
+            parent.chat_usage.lock().unwrap_or_else(|e| e.into_inner()).clone();
     }
 
     /// Replace the provider list and rebuild the capability index in one step.
@@ -1632,13 +1618,17 @@ impl AgentCore {
     }
     /// ADR-135 §9: the per-chat token ledger the chat agent's model calls are
     /// booked into (same funnel the deleted chat router used).
-    pub fn chat_usage(&self) -> Option<&Arc<dyn crate::service::ChatUsageService>> {
-        self.chat_usage.as_ref()
+    pub fn chat_usage(&self) -> Option<Arc<dyn crate::service::ChatUsageService>> {
+        self.chat_usage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
-    /// Bound by `session_init` while the core is still unshared, before it is
-    /// handed to the session (`Arc::get_mut` has no way back afterwards).
-    pub fn set_chat_usage(&mut self, svc: Arc<dyn crate::service::ChatUsageService>) {
-        self.chat_usage = Some(svc);
+    /// Bound by `session_init` after the ledger is built. Takes `&self` so it
+    /// still works once `RuntimeChatUsageService` holds a `Weak` to this core
+    /// (`Arc::get_mut` would refuse).
+    pub fn set_chat_usage(&self, svc: Arc<dyn crate::service::ChatUsageService>) {
+        *self.chat_usage.lock().unwrap_or_else(|e| e.into_inner()) = Some(svc);
     }
     pub fn shell_approval_threshold(&self) -> &ShellApprovalThreshold {
         &self.shell_approval_threshold
@@ -1742,7 +1732,6 @@ impl Clone for AgentCore {
             compact_template: Arc::clone(&self.compact_template),
             title_prompt: Arc::clone(&self.title_prompt),
             abstention_prompt: Arc::clone(&self.abstention_prompt),
-            chat_persona: Arc::clone(&self.chat_persona),
             instance_name: Arc::clone(&self.instance_name),
             sqlite_store: self.sqlite_store.clone(),
             rag_provider: self.rag_provider.clone(),
@@ -1766,7 +1755,12 @@ impl Clone for AgentCore {
             // or an adopted model reaches only one of them.
             embedding_provider_shared: Arc::clone(&self.embedding_provider_shared),
             attachment_service: self.attachment_service.clone(),
-            chat_usage: self.chat_usage.clone(),
+            chat_usage: std::sync::Mutex::new(
+                self.chat_usage
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
             // ADR-028: agent-scoped counters are genuinely SHARED across
             // clones — `Arc::clone` keeps all four pointing at the same
             // `AtomicU64`s, so an `accumulate_llm_usage` / `merge_token_totals`

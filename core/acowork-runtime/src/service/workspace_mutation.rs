@@ -157,6 +157,10 @@ pub struct FilePathQuery {
     pub workspace_id: Option<String>,
     #[serde(default)]
     pub path: String,
+    /// ADR-135: when `workspace_id=__agent_package__`, target a child
+    /// definition root instead of the primary package.
+    #[serde(default)]
+    pub subagent: Option<String>,
 }
 
 // ── Trait ──────────────────────────────────────────────────────────────────

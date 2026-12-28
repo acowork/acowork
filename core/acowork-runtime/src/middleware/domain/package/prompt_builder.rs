@@ -128,11 +128,9 @@ pub const OVERRIDABLE_PROMPTS: &[(&str, &str)] = &[
     // ADR-101 — `distiller-merge.md` retired: the EpisodicDistiller prompt is
     // owned by the memory service, which reads it from its own instance
     // directory. The Runtime no longer lists or dispatches it.
-    // ADR-099 — Chat Router persona. Replaces ONLY the persona section of
-    // the chat-layer system prompt; the Runtime-owned role/tool/decision
-    // kernel is not overridable. Excluded from the execute system prompt by
-    // the same `is_overridable_prompt` rule as the entries above.
-    ("chat.md", "whole chat-layer prompt (ADR-099)"),
+    // ADR-099 `chat.md` removed (ADR-135): chat identity lives on the chat
+    // subagent as `prompts/system.md` and is a normal dialog section — never
+    // an OVERRIDABLE task-instruction slot on the execute package.
 ];
 
 /// O(1) lookup set of overridable filenames. Built lazily on first access
@@ -232,44 +230,6 @@ pub fn load_compaction_prompt(package_dir: &Path) -> Option<String> {
     load_optional_prompt(package_dir, COMPACTION_PROMPT_FILE)
 }
 
-/// Seed `prompts/chat.md` with the built-in default chat prompt when the
-/// package ships none (ADR-099, extended: the file replaces the WHOLE
-/// chat-layer prompt, not just the persona section).
-///
-/// Rendered for the 1:1 surface — the agent's own chat, which is what the
-/// Debug tab's Prompts & Skills card edits; a group chat carries its own
-/// session-scoped file and never reads this one. Best-effort: a read-only
-/// package dir (or a package with no `prompts/`) simply keeps using the
-/// built-in default.
-///
-/// The seeded text names the agent as `{{agent_name}}`, **not** as its
-/// current name. `prompts/chat.md` is package content (one file for every
-/// install of the package, replaced on upgrade), while a name belongs to
-/// one instance and changes when the user renames it. Writing the name in
-/// literally is how a renamed agent ends up with a prompt that opens
-/// "You are SSE" and later mentions "the front desk of SSE.Kevin" — two
-/// names, neither wrong, in one prompt.
-pub fn seed_chat_prompt(package_dir: &Path, role: Option<&str>, description: &str) {
-    let prompts_dir = package_dir.join("prompts");
-    if !prompts_dir.is_dir() {
-        return;
-    }
-    if crate::middleware::domain::package::framework_defaults::path_in(package_dir, "chat.md").exists() {
-        return;
-    }
-    // The bytes and the placeholder rule live in the framework-default table, so
-    // seeding and the panel's reset can never produce different files.
-    if let Err(e) =
-        crate::middleware::domain::package::framework_defaults::write_default(package_dir, "chat.md", role, description)
-    {
-        tracing::warn!(
-            package_dir = %package_dir.display(),
-            error = %e,
-            "failed to seed prompts/chat.md with the built-in chat prompt"
-        );
-    }
-}
-
 /// L2 reload: re-read every file in [`OVERRIDABLE_PROMPTS`] from
 /// `package_dir/prompts/` and write the result into the matching
 /// `Arc<RwLock<Option<String>>>` field on the given [`AgentCore`].
@@ -317,9 +277,6 @@ pub fn reload_prompts_into_core(
             }
             "abstention.md" => {
                 *core.abstention_prompt.write().unwrap() = loaded;
-            }
-            "chat.md" => {
-                *core.chat_persona.write().unwrap() = loaded;
             }
             other => {
                 return Err(format!(
@@ -793,53 +750,10 @@ Be friendly and welcoming.
     }
 
     #[test]
-    fn seed_chat_prompt_writes_the_default_once_and_never_overwrites() {
-        let dir = std::env::temp_dir().join(format!(
-            "acowork-test-seed-chat-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("prompts")).unwrap();
-
-        seed_chat_prompt(&dir, Some("Architect"), "Reviews decisions.");
-        let path = dir.join("prompts").join("chat.md");
-        let seeded = fs::read_to_string(&path).unwrap();
-        // The whole built-in prompt for the 1:1 surface, with the persona
-        // rendered in — not just a persona file.
-        assert!(seeded.contains("You are {{agent_name}}, Architect. Reviews decisions."));
-        assert!(seeded.contains(acowork_core::chat_prompt::SCENARIO_DM));
-        // The name is a placeholder, never a literal: this file is package
-        // content shared by every instance and must survive a rename.
-        assert!(!seeded.contains("Vera"));
-
-        // An existing file belongs to the user: never clobbered on the next boot.
-        fs::write(&path, "Mine.").unwrap();
-        seed_chat_prompt(&dir, Some("Architect"), "Reviews decisions.");
-        assert_eq!(fs::read_to_string(&path).unwrap(), "Mine.");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn seed_chat_prompt_skips_a_package_with_no_prompts_dir() {
-        let dir = std::env::temp_dir().join(format!(
-            "acowork-test-seed-nodir-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-
-        seed_chat_prompt(&dir, None, "d");
-        assert!(!dir.join("prompts").exists());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn test_reload_prompts_into_core_with_all_overrides_writes_each_field() {
         let core = make_test_agent_core();
         let dir = std::env::temp_dir().join(format!(
-            "acowork-test-reload-prompts-all6-{}",
+            "acowork-test-reload-prompts-all-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -847,13 +761,11 @@ Be friendly and welcoming.
 
         // One per `OVERRIDABLE_PROMPTS` entry, in the canonical order
         // (matches the table at the top of this module).
-        // ADR-068: 3 grafeo overrides removed — see module docs.
         let fixtures: &[(&str, &str)] = &[
             ("summary.md", "summary-from-disk"),
             ("compact-template.md", "compact-template-from-disk"),
             ("title.md", "title-from-disk"),
             ("abstention.md", "abstention-from-disk"),
-            ("chat.md", "chat-persona-from-disk"),
         ];
         for (file, content) in fixtures {
             fs::write(dir.join("prompts").join(file), content).unwrap();
@@ -879,10 +791,6 @@ Be friendly and welcoming.
         assert_eq!(
             core.abstention_prompt.read().unwrap().as_deref(),
             Some("abstention-from-disk")
-        );
-        assert_eq!(
-            core.chat_persona.read().unwrap().as_deref(),
-            Some("chat-persona-from-disk")
         );
 
         let _ = fs::remove_dir_all(&dir);
@@ -924,7 +832,7 @@ Be friendly and welcoming.
     }
 
     #[test]
-    fn test_overridable_prompts_stays_at_5_entries() {
+    fn test_overridable_prompts_stays_at_4_entries() {
         // Sanity check: the closed-set invariant holds. A future
         // maintainer who adds an entry to `OVERRIDABLE_PROMPTS` without
         // teaching `reload_prompts_into_core` about the matching field
@@ -932,19 +840,19 @@ Be friendly and welcoming.
         // against the canonical filenames and any new entry triggers
         // an "unknown overridable filename" `Err` at runtime (the
         // match has no `_` arm). Pinning the canonical count here
-        // makes a silent drift (e.g. someone shrinks the list to 4)
-        // immediately visible.
+        // makes a silent drift immediately visible.
         //
         // History: 8 -> 5 (ADR-068 dropped the three grafeo overrides),
         // 5 -> 7 (ADR-071 added distiller-extraction.md + distiller-judge.md),
         // 7 -> 6 (web-search removal), 6 -> 5 (projection + merge rewrite
         // collapsed the two distiller slots into distiller-merge.md),
         // 5 -> 6 (ADR-099 added the chat router persona),
-        // 6 -> 5 (ADR-101 moved the distiller prompt into the memory service).
+        // 6 -> 5 (ADR-101 moved the distiller prompt into the memory service),
+        // 5 -> 4 (ADR-135 retired package-root chat.md / chat_persona).
         assert_eq!(
             OVERRIDABLE_PROMPTS.len(),
-            5,
-            "OVERRIDABLE_PROMPTS must stay at 5 — every entry maps 1:1 to an AgentCore field; drift here breaks reload"
+            4,
+            "OVERRIDABLE_PROMPTS must stay at 4 — every entry maps 1:1 to an AgentCore field; drift here breaks reload"
         );
     }
 

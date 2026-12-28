@@ -1,16 +1,12 @@
 /**
- * ADR-135 §9.10 R2 #7: the chat surface's row of execute-session capsules.
+ * @deprecated Chat → Execute now jumps to the primary Session tab
+ * (`setMode("exec")` + `openSession`). Execute → Worker capsules live in
+ * `DelegationCapsuleBar`. This bar is unused by Chat / Group surfaces;
+ * kept while `openAgentSession` store tests still cover the shape.
  *
- * One capsule per opened execute session. The active one is highlighted and
- * draws its ChildSessionView below; clicking it again clears the foreground
- * and returns to the chat transcript. The X removes that capsule from the row.
- * A back button on the left also returns to the chat list (clears foreground
- * without dropping capsules).
- *
- * Overflow matches SessionTabBar: drag-to-scroll + chevron arrows via
- * `ScrollableTabBar` — no native horizontal scrollbar.
- *
- * Capsule title = prefix of the run's final answer bubble text.
+ * Historical: ADR-135 §9.10 R2 #7 chat-surface execute-session capsule row.
+ * One capsule per opened execute session; active covers the transcript via
+ * ChildSessionView; back/X clear foreground or drop the capsule.
  */
 
 import { useMemo, useRef } from "react";

@@ -141,6 +141,11 @@ pub struct ListTreeParams {
     pub workspace_id: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
+    /// ADR-135: when `workspace_id=__agent_package__`, browse a child
+    /// definition root (`SubagentEntry.package_dir`) instead of the primary
+    /// package.
+    #[serde(default)]
+    pub subagent: Option<String>,
 }
 
 /// Response for `list_workspaces`.

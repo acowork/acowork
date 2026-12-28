@@ -152,7 +152,6 @@ mod tests {
             kind: "project_group".to_string(),
             participants,
             repo: None,
-            chat_prompt: None,
             default_responder: None,
         }
     }

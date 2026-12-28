@@ -859,6 +859,25 @@ pub(crate) async fn route_intent_inbound(
     route_intent_legacy(session_manager, designated_session_id, env, work_dir).await
 }
 
+/// Ids for the Chat answer row that settles a human send.
+///
+/// Returns `(answer_message_id, in_reply_to)`. The answer id is always fresh;
+/// `in_reply_to` is the human row (`chat_row_id`, else the delivery
+/// `message_id`). Reusing the human id as the answer's `message_id` makes the
+/// user-service store return the existing user_message under idempotency and
+/// write nothing — which is exactly how "conversation has a reply, Chat UI
+/// stays working on it" showed up in the wild.
+fn chat_answer_row_ids(message_id: &str, chat_row_id: &str) -> (String, String) {
+    let answer_message_id = uuid::Uuid::new_v4().to_string();
+    let row = chat_row_id.trim();
+    let in_reply_to = if !row.is_empty() {
+        row.to_string()
+    } else {
+        message_id.to_string()
+    };
+    (answer_message_id, in_reply_to)
+}
+
 /// ADR-135 §9 / D22: run a human's chat turn on the chat agent's own session
 /// and write its answer into the group log.
 ///
@@ -900,11 +919,19 @@ fn spawn_chat_agent_turn(
         };
         let conversation_id = format!("chat:{surface}:{peer}");
 
+        // Gateway keys the chat delivery on the human row id (`message_id` ==
+        // `chat_row_id`). The answer row must mint its own id and thread via
+        // `in_reply_to` — reusing the human id is a silent store dedup, so the
+        // Chat log never gains an agent_message and the UI stays on
+        // "working on it" forever (delivery.answered stays false).
+        let (answer_message_id, in_reply_to) =
+            chat_answer_row_ids(&env.message_id, &env.chat_row_id);
+
         let coords =
             crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords {
                 chat_session_id: env.source_chat_session_id.clone(),
                 to: env.from.clone(),
-                chat_row_id: env.chat_row_id.clone(),
+                chat_row_id: in_reply_to.clone(),
                 execute_session_id: String::new(),
             };
         let turn = host
@@ -919,17 +946,59 @@ fn spawn_chat_agent_turn(
             .await;
         let mut turn = match turn {
             Ok(t) => t,
+            // ADR-135 D22 §9.8 #20: Gateway redelivery of the same human row —
+            // the chat session already has that inbound; do not append again.
+            Err(crate::middleware::domain::package::subagent_host::ChatTurnError::AlreadySeen) => {
+                return
+            }
             Err(e) => {
+                // Still write a Chat answer: without it the human's send
+                // stays "working on it" and the failure only lives in logs.
                 tracing::warn!(error = %e, "ADR-135: chat agent turn could not start");
+                let body = crate::middleware::domain::package::subagents::chat_turn_failure_text(
+                    &e.to_string(),
+                );
+                if let Err(write_err) = host
+                    .lock()
+                    .await
+                    .append_chat_answer(
+                        &env.source_chat_session_id,
+                        &env.from,
+                        &body,
+                        &answer_message_id,
+                        &in_reply_to,
+                        "",
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        error = %write_err,
+                        "ADR-135: chat failure answer row was not written"
+                    );
+                }
                 return;
             }
         };
         let wait = wait_for_subagent_turn(&mut turn).await;
+        // A turn that did not reply still owes the Chat a row — otherwise the
+        // human's message never settles (delivery.answered stays false) and
+        // the UI keeps "working on it" while the conversation file alone
+        // holds `turn_failed`. Match the success path: one answer = one row.
         let reply = match &wait {
             SubagentTurnResult::Replied { content } => content.clone(),
-            other => {
-                tracing::warn!(result = ?other, "ADR-135: chat agent turn did not reply");
-                String::new()
+            SubagentTurnResult::Failed { reason } => {
+                tracing::warn!(reason = %reason, "ADR-135: chat agent turn failed");
+                crate::middleware::domain::package::subagents::chat_turn_failure_text(reason)
+            }
+            SubagentTurnResult::Timeout => {
+                tracing::warn!("ADR-135: chat agent turn timed out");
+                crate::middleware::domain::package::subagents::chat_turn_failure_text("timed out")
+            }
+            SubagentTurnResult::ParentInterrupted => {
+                tracing::warn!("ADR-135: chat agent turn interrupted");
+                crate::middleware::domain::package::subagents::chat_turn_failure_text(
+                    "interrupted",
+                )
             }
         };
         // Release the host lock before the Gateway hop.
@@ -939,6 +1008,8 @@ fn spawn_chat_agent_turn(
         // §9.10 R2 #3/#4: a turn that delegated owes the group an answer — when
         // the model gave none, the runtime writes the receipt itself, and the
         // text carries no id of any kind (the group reads it, not a developer).
+        // Failure text above is already non-empty, so this only synthesises
+        // the delegated receipt when a successful turn left the body blank.
         let delegated = host.lock().await.chat_delegated(&chat_session_id).await;
         let Some(reply) =
             crate::middleware::domain::package::subagents::chat_turn_row_text(&reply, delegated)
@@ -952,8 +1023,8 @@ fn spawn_chat_agent_turn(
                 &env.source_chat_session_id,
                 &env.from,
                 &reply,
-                &env.message_id,
-                &env.chat_row_id,
+                &answer_message_id,
+                &in_reply_to,
                 &chat_session_id,
             )
             .await
@@ -1405,5 +1476,41 @@ pub(crate) async fn forward_to_session_inbound(
     handle
         .send_inbound(msg)
         .map_err(|e| RuntimeError::Config(format!("send_inbound failed: {}", e)))
+}
+
+#[cfg(test)]
+mod chat_answer_row_ids_tests {
+    use super::chat_answer_row_ids;
+
+    #[test]
+    fn answer_id_is_not_the_human_row_id() {
+        let human = "892dedf3-38f8-4168-878e-8bdcc144c1f3";
+        // Chat delivery uses one coordinate for message_id and chat_row_id.
+        let (answer, in_reply_to) = chat_answer_row_ids(human, human);
+        assert_ne!(answer, human, "reusing the human id silently dedups the append");
+        assert_eq!(in_reply_to, human);
+        let (answer2, in_reply_to2) = chat_answer_row_ids(human, "");
+        assert_ne!(answer2, human);
+        assert_eq!(in_reply_to2, human);
+        let (answer3, in_reply_to3) = chat_answer_row_ids("intent-x", "row-y");
+        assert_ne!(answer3, "intent-x");
+        assert_ne!(answer3, "row-y");
+        assert_eq!(in_reply_to3, "row-y");
+    }
+
+    #[test]
+    fn chat_give_up_failure_text_settles_like_append() {
+        // After fast-tier GiveUp the dispatch layer still owes a Chat row.
+        // The body is failure text; the ids must still be the settle pair.
+        let human = "m-give-up";
+        let (answer_id, in_reply_to) = chat_answer_row_ids(human, human);
+        let body = crate::middleware::domain::package::subagents::chat_turn_failure_text(
+            "network error after retries",
+        );
+        let row = crate::middleware::domain::package::subagents::chat_turn_row_text(&body, false);
+        assert_eq!(row.as_deref(), Some(body.as_str()));
+        assert_ne!(answer_id, human);
+        assert_eq!(in_reply_to, human);
+    }
 }
 

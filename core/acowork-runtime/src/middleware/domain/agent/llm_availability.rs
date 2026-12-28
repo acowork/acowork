@@ -22,7 +22,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::{MissedTickBehavior, interval};
 
-use acowork_core::mqtt_proto::{AvailableProviders, BootstrapPhase, BootstrapState};
+use acowork_core::mqtt_proto::{
+    AvailableProviders, BootstrapPhase, BootstrapState, ProviderModelRef, ProviderRef,
+};
 
 use crate::adapter::mqtt::SharedAvailableCache;
 
@@ -167,11 +169,81 @@ impl LlmAvailabilityRegistry {
     }
 }
 
+/// Pick the `(provider, model)` a fresh boot / new session should bind.
+///
+/// Preference order:
+/// 1. `preferred_model` on `preferred_provider`, when that provider has a key
+///    and exposes the model (ADR-110 agent_config defaults)
+/// 2. `preferred_model` on any keyed provider that exposes it (so a
+///    `default_model` without a matching `default_provider` still wins)
+/// 3. The first **usable** entry of `default_fallback_models` (ADR-056) —
+///    the operator's explicit兜底链, not Gateway list order
+///
+/// Returns `None` when neither the agent default nor the fallback chain
+/// resolves. **Never** picks `providers.first()` — list order is not a
+/// preference (a stale unused provider the user never deleted would win).
+///
+/// Providers with an empty `api_key` are skipped. Local no-auth providers
+/// (Ollama) need an explicit default or a fallback-chain entry.
+pub fn resolve_preferred_provider_model<'a>(
+    available: &'a AvailableProviders,
+    preferred_provider: Option<&str>,
+    preferred_model: Option<&str>,
+) -> Option<(&'a ProviderRef, &'a ProviderModelRef)> {
+    let preferred_model = preferred_model
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let preferred_provider = preferred_provider
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let keyed = |p: &&ProviderRef| !p.api_key.is_empty();
+
+    let find_pair = |provider_id: &str, model_id: &str| {
+        available.providers.iter().find_map(|p| {
+            if !keyed(&p) || p.id != provider_id {
+                return None;
+            }
+            p.models
+                .iter()
+                .find(|m| m.id == model_id)
+                .map(|m| (p, m))
+        })
+    };
+
+    if let Some(model_id) = preferred_model {
+        if let Some(pid) = preferred_provider
+            && let Some(hit) = find_pair(pid, model_id)
+        {
+            return Some(hit);
+        }
+        for p in available.providers.iter().filter(keyed) {
+            if let Some(m) = p.models.iter().find(|m| m.id == model_id) {
+                return Some((p, m));
+            }
+        }
+    }
+
+    // ADR-056: walk the configured兜底链 in user order.
+    for entry in &available.default_fallback_models {
+        let pid = entry.provider_id.trim();
+        let mid = entry.model_id.trim();
+        if pid.is_empty() || mid.is_empty() {
+            continue;
+        }
+        if let Some(hit) = find_pair(pid, mid) {
+            return Some(hit);
+        }
+    }
+
+    None
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::adapter::mqtt::available_cache::AvailableResourceCache;
-    use acowork_core::mqtt_proto::{BootstrapState, ProviderRef};
 
     fn bs(phase: BootstrapPhase) -> BootstrapState {
         BootstrapState {
@@ -356,4 +428,99 @@ mod tests {
             }
         }
     }
+    fn keyed_provider(id: &str, models: &[&str]) -> ProviderRef {
+        ProviderRef {
+            id: id.to_string(),
+            base_url: format!("https://{id}.example"),
+            protocol_type: 1,
+            models: models
+                .iter()
+                .map(|m| ProviderModelRef {
+                    id: (*m).to_string(),
+                    capabilities: None,
+                    max_output_tokens_limit: 0,
+                    protocol_type: None,
+                    base_url: None,
+                })
+                .collect(),
+            custom: false,
+            api_key: format!("key-{id}"),
+            account_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_preferred_honors_agent_default_over_cache_order() {
+        let available = AvailableProviders {
+            version: 1,
+            providers: vec![
+                keyed_provider("openrouter", &["thinkingmachines/inkling:free"]),
+                keyed_provider("custom-qwenai", &["deepseek-v4.1-flash-1214"]),
+            ],
+            default_fallback_models: vec![],
+        };
+        let (p, m) = resolve_preferred_provider_model(
+            &available,
+            Some("custom-qwenai"),
+            Some("deepseek-v4.1-flash-1214"),
+        )
+        .expect("preferred pair must resolve");
+        assert_eq!(p.id, "custom-qwenai");
+        assert_eq!(m.id, "deepseek-v4.1-flash-1214");
+    }
+
+    #[test]
+    fn resolve_preferred_finds_model_when_provider_omitted() {
+        let available = AvailableProviders {
+            version: 1,
+            providers: vec![
+                keyed_provider("openrouter", &["thinkingmachines/inkling:free"]),
+                keyed_provider("custom-qwenai", &["deepseek-v4.1-flash-1214"]),
+            ],
+            default_fallback_models: vec![],
+        };
+        let (p, m) =
+            resolve_preferred_provider_model(&available, None, Some("deepseek-v4.1-flash-1214"))
+                .expect("model must resolve across providers");
+        assert_eq!(p.id, "custom-qwenai");
+        assert_eq!(m.id, "deepseek-v4.1-flash-1214");
+    }
+
+    #[test]
+    fn resolve_preferred_uses_fallback_chain_not_list_order() {
+        use acowork_core::mqtt_proto::FallbackModelRef;
+        let available = AvailableProviders {
+            version: 1,
+            providers: vec![
+                keyed_provider("openrouter", &["thinkingmachines/inkling:free"]),
+                keyed_provider("custom-qwenai", &["deepseek-v4.1-flash-1214"]),
+            ],
+            default_fallback_models: vec![FallbackModelRef {
+                provider_id: "custom-qwenai".into(),
+                model_id: "deepseek-v4.1-flash-1214".into(),
+            }],
+        };
+        let (p, m) =
+            resolve_preferred_provider_model(&available, Some("missing"), Some("also-missing"))
+                .expect("configured fallback chain must win over list order");
+        assert_eq!(p.id, "custom-qwenai");
+        assert_eq!(m.id, "deepseek-v4.1-flash-1214");
+    }
+
+    #[test]
+    fn resolve_preferred_returns_none_without_default_or_fallback_chain() {
+        let available = AvailableProviders {
+            version: 1,
+            providers: vec![
+                keyed_provider("openrouter", &["thinkingmachines/inkling:free"]),
+                keyed_provider("custom-qwenai", &["deepseek-v4.1-flash-1214"]),
+            ],
+            default_fallback_models: vec![],
+        };
+        assert!(
+            resolve_preferred_provider_model(&available, None, None).is_none(),
+            "list order must not invent a preference"
+        );
+    }
+
 }

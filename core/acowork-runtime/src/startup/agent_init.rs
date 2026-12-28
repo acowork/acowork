@@ -670,16 +670,12 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
     // ADR-101: the distiller moved to the memory service, so the override moved
     // with it — the Runtime no longer loads `prompts/distiller-merge.md`.
 
-    // ADR-099 (extended): `prompts/chat.md` is the whole chat-layer prompt,
-    // not just the persona section. Seed it on first boot with the built-in
-    // default so the Debug tab always opens a real, editable file; a missing
-    // file keeps the built-in default in force.
-    crate::middleware::domain::package::prompt_builder::seed_chat_prompt(
+    // ADR-135: package-root `prompts/chat.md` was the ADR-099 router kernel.
+    // Chat identity lives on the chat subagent; delete the legacy file so
+    // Setup primary never shows / resets the wrong prompt.
+    crate::middleware::domain::package::subagents::retire_legacy_package_root_chat_md(
         &loaded.package_dir,
-        loaded.manifest.role.as_deref(),
-        &loaded.manifest.description,
     );
-    let chat_persona = load_or_trace("chat.md", "chat prompt override");
 
     // ── Step 3.5: Load skill registry ───────────────────────────────
     // Kept alive on the boot context (not discarded) so Phase B injects it
@@ -749,9 +745,21 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                 // used because the Gateway does not inject keys into the
                 // Runtime process environment (bug 1 of the
                 // senior-engineer startup log).
-                let chosen = available_providers.providers.first();
+                //
+                // ADR-110: prefer agent_config.json defaults over the
+                // Gateway list order so Setup's DeepSeek pick is not
+                // silently replaced by the first OpenRouter free model.
+                let boot_defaults =
+                    crate::middleware::domain::agent::config::AgentSessionDefaults::load(
+                        std::path::Path::new(&config.work_dir),
+                    );
+                let chosen = crate::middleware::domain::agent::llm_availability::resolve_preferred_provider_model(
+                    available_providers,
+                    boot_defaults.provider.as_deref(),
+                    boot_defaults.model.as_deref(),
+                );
 
-                if let Some(prov) = chosen {
+                if let Some((prov, chosen_model)) = chosen {
                     gateway_current_provider_id = Some(prov.id.clone());
                     let api_key = prov.api_key.clone();
                     // Empty string means "no key configured" (e.g. local
@@ -763,20 +771,20 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                         Some(api_key.as_str())
                     };
                     let available = prov.models.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
-                    let chosen_model = prov.models.first();
-                    let model_id = chosen_model
-                        .map(|m| m.id.clone())
-                        .unwrap_or_else(|| "default".to_string());
+                    let model_id = chosen_model.id.clone();
                     // ADR-103 D2: consume the Gateway-resolved model-level
                     // protocol / base_url override; absent = inherit the
                     // provider level (never re-derive here).
-                    let proto_str = chosen_model
-                        .and_then(|m| acowork_core::protocol::model_protocol_from_proto(m.protocol_type))
-                        .unwrap_or_else(|| {
-                            acowork_core::protocol::llm_protocol_to_protocol_type(prov.protocol_type)
-                        });
+                    let proto_str =
+                        acowork_core::protocol::model_protocol_from_proto(chosen_model.protocol_type)
+                            .unwrap_or_else(|| {
+                                acowork_core::protocol::llm_protocol_to_protocol_type(
+                                    prov.protocol_type,
+                                )
+                            });
                     let effective_base_url: Option<&str> = chosen_model
-                        .and_then(|m| m.base_url.as_deref())
+                        .base_url
+                        .as_deref()
                         .filter(|u| !u.is_empty())
                         .or((!prov.base_url.is_empty()).then_some(prov.base_url.as_str()));
                     let timeouts = Some(crate::middleware::domain::providers::router::ProviderTimeouts::from(config));
@@ -811,11 +819,10 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                         compat_cache: Some(compat_cache_arc),
                         responses_compat_cache: Some(responses_cache_arc),
                         anthropic_compat_cache: Some(anthropic_cache_arc),
-                        supported_reasoning_levels: chosen_model.and_then(|m| {
-                            m.capabilities
-                                .as_ref()
-                                .map(|c| c.reasoning_efforts.clone())
-                        }),
+                        supported_reasoning_levels: chosen_model
+                            .capabilities
+                            .as_ref()
+                            .map(|c| c.reasoning_efforts.clone()),
                     };
 
                     let provider = crate::middleware::domain::providers::router::create_provider_with_wiring(
@@ -829,6 +836,8 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
                     tracing::info!(
                         provider = %prov.id,
                         model = %model_id,
+                        preferred_provider = ?boot_defaults.provider,
+                        preferred_model = ?boot_defaults.model,
                         num_models = available.len(),
                         has_api_key = api_key_opt.is_some(),
                         source = "mqtt_available_cache",
@@ -984,6 +993,19 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         std::path::Path::new(&config.work_dir),
     ) {
         tracing::warn!(error = %e, "ADR-135 D18: default chat agent seed failed");
+    }
+    // Existing installs may still have `subagents/chat/prompts/chat.md` from
+    // the first seed generation — rename to `system.md` so it enters the
+    // dialog system prompt (OVERRIDABLE no longer swallows it).
+    let chat_def = std::path::Path::new(&config.work_dir)
+        .join("subagents")
+        .join("chat");
+    if chat_def.is_dir()
+        && let Err(e) = crate::middleware::domain::package::subagents::migrate_chat_agent_prompt_filename(
+            &chat_def,
+        )
+    {
+        tracing::warn!(error = %e, "ADR-135: chat agent prompt filename migrate failed");
     }
     let prepared_subagents = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
         &loaded.package_dir,
@@ -1490,7 +1512,6 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         compact_template,
         title_prompt,
         abstention_prompt,
-        chat_persona,
         mcp_notifier,
         instance_changes,
         workspace_resolver,

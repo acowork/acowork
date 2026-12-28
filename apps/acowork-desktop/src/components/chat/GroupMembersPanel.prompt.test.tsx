@@ -66,7 +66,7 @@ function loginAs(userId: string, role: "user" | "admin" = "user") {
 }
 
 beforeEach(() => {
-  // The prompt card reads `chat-md` on mount — stub the transport.
+  // The panel mounts cards that fetch over HTTP — stub the transport.
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => ({

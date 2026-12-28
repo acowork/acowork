@@ -52,8 +52,8 @@ const group = {
 
 beforeEach(() => {
   fetchDirectory.mockClear();
-  // The group chat prompt card reads `chat-md` on mount — stub the transport so
-  // the card resolves without a network.
+  // The panel mounts cards that fetch over HTTP — stub the transport so they
+  // resolve without a network.
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => ({

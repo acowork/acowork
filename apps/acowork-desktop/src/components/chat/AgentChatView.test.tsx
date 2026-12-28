@@ -9,12 +9,11 @@ const GUTTER_SEL = `[style*="width: ${AVATAR_CSS}"]`;
 import type { ChatDeliveryView, ChatMessageRow } from "../../stores/chatSessionStore";
 import type { RunBlock } from "../../lib/chatTranscript";
 import { openAttachedRef } from "../../lib/openWorkspaceRef";
-import { useSubagentCapsuleStore } from "../../stores/subagentCapsuleStore";
 
 const AGENT = "agent-1";
 const SESSION = "chat-1";
 
-// Drill collaborators — the 查看执行 path asserts against these.
+// Drill collaborators — Chat → Execute asserts setMode + openSession.
 let setModeMock: ReturnType<typeof vi.fn>;
 let openSessionMock: ReturnType<typeof vi.fn>;
 let seedTitleMock: ReturnType<typeof vi.fn>;
@@ -324,9 +323,6 @@ describe("AgentChatView event-log wiring", () => {
     openSessionMock = vi.fn().mockResolvedValue(undefined);
     seedTitleMock = vi.fn();
     sendTextMock = vi.fn().mockResolvedValue(undefined);
-    // Execute-session capsules persist across renders — clear so a prior
-    // "open the child transcript" case cannot leave the overlay up.
-    useSubagentCapsuleStore.setState({ agents: {} });
     vi.stubGlobal(
       "fetch",
       vi.fn().mockRejectedValue(new Error("no network in test")),
@@ -881,15 +877,14 @@ describe("AgentChatView event-log wiring", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("clicking a run bubble opens its child transcript read-only (R1 #5)", () => {
+  it("clicking a run bubble jumps to the primary Execute Session tab", () => {
     windows = windowOf(userRow(1, "fix this bug"), roundRow(2));
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
 
-    expect(screen.queryByTestId("subagent-readonly-view")).toBeNull();
     fireEvent.click(screen.getByTestId("bubble-open"));
-    // The same read-only view the execute surface opens — one way in for a run,
-    // whichever surface you are standing on.
-    expect(screen.getByTestId("subagent-readonly-view")).toBeTruthy();
+    // Same path as clicking an exec tab in SessionTabBar — not a RO capsule.
+    expect(setModeMock).toHaveBeenCalledWith(AGENT, "exec");
+    expect(openSessionMock).toHaveBeenCalledWith(AGENT, "exec-9");
   });
 
   it("seeds the optimistic exec title off the round's trigger row (ADR-099)", async () => {

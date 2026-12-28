@@ -4,8 +4,9 @@
  * A delegation is `(parent session, child session, callee, session_state,
  * latest reply)` — both edges (chat → execute, execute → worker) produce the
  * same object, so the drawing lives here and the callers only map their own
- * source onto these props. Read-only: clicking opens the child transcript
- * (`ChildSessionView`); every write entry stays on the parent surface.
+ * source onto these props. Click opens the child: Chat → Execute jumps to the
+ * primary Session tab; Execute → Worker opens a read-only capsule
+ * (`ChildSessionView`). Every write entry stays on the parent surface.
  *
  * Reverse discipline (D25): this bubble never grows a fold, a follow-up
  * composer or a deliverables row — that was the retired block's grammar.
@@ -43,13 +44,14 @@ const BODY_I18N: Record<SubagentLiveStatus, string> = {
   interrupted: "subagent.bodyInterrupted",
 };
 
-/** Arrow-tag palette — solid fill, dark ink on the chevron ribbon. */
+/** Arrow-tag palette — themeable status surface + its own ink (same recipe as
+ *  every other status badge in the app; a theme pack recolours them). */
 const STATUS_NOTE_CLASS: Record<SubagentLiveStatus, string> = {
-  running: "bg-amber-400 text-amber-950 dark:bg-amber-400 dark:text-amber-950",
-  waiting_approval: "bg-rose-400 text-rose-950 dark:bg-rose-400 dark:text-rose-950",
-  idle: "bg-emerald-400 text-emerald-950 dark:bg-emerald-400 dark:text-emerald-950",
-  failed: "bg-red-500 text-white dark:bg-red-500 dark:text-white",
-  interrupted: "bg-stone-400 text-stone-950 dark:bg-stone-400 dark:text-stone-950",
+  running: "bg-info-surface text-info",
+  waiting_approval: "bg-warning-surface text-warning-quiet",
+  idle: "bg-ok-surface text-ok",
+  failed: "bg-danger-surface text-danger-text",
+  interrupted: "bg-surface-strong text-text-secondary",
 };
 
 export interface DelegationBubbleAvatar {

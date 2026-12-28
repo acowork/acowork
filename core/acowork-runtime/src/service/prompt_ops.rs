@@ -9,6 +9,9 @@ use std::sync::Arc;
 use crate::middleware::domain::agent::agent_core::AgentCore;
 use crate::middleware::domain::agent::level_config::SharedDispatchSender;
 use crate::middleware::domain::agent::config::AgentToolEntry;
+use crate::middleware::domain::package::subagent_host::{
+    SetupPromptTarget, SetupTargetError, SubagentHostManager,
+};
 
 #[derive(Debug)]
 pub struct PromptRuntime {
@@ -39,13 +42,25 @@ pub trait PromptOpsService: Send + Sync {
         core: &Arc<AgentCore>,
     ) -> Result<bool, PromptOpError>;
 
-    fn reset_files(
+    /// ADR-135 D18: reset a **child** definition's prompt to the framework
+    /// default (`?subagent=<name>` Setup target).
+    ///
+    /// Refuses (→ `unsupported`) anything that is not the chat identity of an
+    /// instance-layer definition: a package-declared definition's prompt is
+    /// package content (ADR-124), and workers have no framework default.
+    fn reset_subagent_prompt(
         &self,
-        package_dir: &Path,
+        target: &SetupPromptTarget,
         files: Option<Vec<String>>,
-        role: Option<&str>,
-        description: &str,
-    ) -> Result<PromptResetOutcome, crate::middleware::domain::package::framework_defaults::WriteDefaultError>;
+    ) -> Result<PromptResetOutcome, String>;
+
+    /// Push on-disk child prompts into a live child host, no-op when the host
+    /// was never constructed (disk is already authoritative for it).
+    async fn reload_subagent_prompts(
+        &self,
+        mgr: &SubagentHostManager,
+        name: &str,
+    ) -> Result<bool, SetupTargetError>;
 
     async fn rebuild_skill_instructions(
         &self,

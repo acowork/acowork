@@ -94,8 +94,6 @@ import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
 import { ChatRunBubble } from "./ChatRunBubble";
 import { ChildSessionView } from "./ChildSessionView";
-import { ExecSessionCapsuleBar } from "./ExecSessionCapsuleBar";
-import { useSubagentCapsuleStore } from "../../stores/subagentCapsuleStore";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
@@ -869,14 +867,19 @@ export function GroupChatPanel({
       setCitedChat({ agentId, sessionId, seq }),
     [],
   );
-  // ADR-135 §9.10 R1 #5: the child transcript a run's delegation bubble opens
-  // — the same capsule row the 1:1 Chat tab draws, so the store owns it.
-  const capsuleAgents = useSubagentCapsuleStore((s) => s.agents);
-  const openAgentSession = useSubagentCapsuleStore((s) => s.openAgentSession);
+  // ADR-135: Chat → Execute jumps to that member's primary Session tab.
+  // Order matters: `openSession` sync-sets `activeSessionId` before
+  // `selectAgent` → `resolveActiveSession`. Reversing that lets a cold-start
+  // `adoptRuntimeTabs` open a different foreground and yank the drill
+  // (the late noop in resolve only covers the `/latest-session` path).
+  // Capsules stay Execute → Worker; citation hop below stays RO.
   const openExecSession = useCallback(
-    (agentId: string, sessionId: string, label?: string) =>
-      openAgentSession(agentId, sessionId, { label }),
-    [openAgentSession],
+    (agentId: string, sessionId: string) => {
+      useChatSessionStore.getState().setMode(agentId, "exec");
+      void useChatStore.getState().openSession(agentId, sessionId);
+      useAgentStore.getState().selectAgent(agentId);
+    },
+    [],
   );
   // Scroll viewport, captured alongside `useStickToBottom`'s callback ref so
   // the locate effect can query `[data-seq]` rows within it.
@@ -1147,20 +1150,6 @@ export function GroupChatPanel({
       .map((p) => ({ id: p.id, name: nameOf(p.id).name }))
       .filter((p) => nameOf(p.id).isAgent);
   }, [group, me, nameOf]);
-  // One capsule row for the whole group; the store holds one foreground at a
-  // time, so the child transcript on screen is the member's that has one.
-  const agentParticipantIds = useMemo(
-    () => agentParticipants.map((p) => p.id),
-    [agentParticipants],
-  );
-  const execForeground = useMemo(() => {
-    for (const id of agentParticipantIds) {
-      const sessionId = capsuleAgents[id]?.activeAgentSessionId;
-      if (sessionId) return { agentId: id, sessionId };
-    }
-    return null;
-  }, [capsuleAgents, agentParticipantIds]);
-
   // Everything the @ picker lists. Design 27 §5.3.1: @-ing an Agent wakes it,
   // @-ing a person is a mention that triggers nothing — but both are pickable,
   // so the picker shows every participant, not just agents. The fan-out
@@ -1750,10 +1739,6 @@ export function GroupChatPanel({
         </div>
       </header>
 
-      {/* ADR-135 §9.10 R2 #7: the execute-session capsule row — the same one
-          the 1:1 Chat tab draws, one capsule per run a member's bubble opened
-          (the group fans out to several members, so one row covers them all). */}
-      <ExecSessionCapsuleBar agentId={agentParticipantIds} />
       {/* Message stream — a relative box so the "back to bottom" arrow floats
           over the list (and above the composer), matching the execute-session
           affordance. No "to top" arrow: a Chat session grows without bound, so
@@ -1910,9 +1895,10 @@ export function GroupChatPanel({
             <ChevronsDown className="h-4 w-4 text-text-tertiary" />
           </button>
         )}
-        {/* ADR-135 §9.10 R2 #7: the cited chat transcript, read-only, landed on
-            the row the answer came from. The bubble inside it is the way on to
-            the execute session — two hops, both read-only. */}
+        {/* ADR-135 §9.10 R2 #7: group → member chat citation hop — read-only
+            overlay landed on the cited row. Chat → Execute itself is a jump
+            to the member's primary exec tab (`openExecSession`), not a second
+            overlay. */}
         {citedChat && (
           <div className="absolute inset-0 z-20">
             <ChildSessionView
@@ -1922,18 +1908,6 @@ export function GroupChatPanel({
               target={{ name: "chat", sessionId: citedChat.sessionId }}
               citeSeq={citedChat.seq}
               onClose={() => setCitedChat(null)}
-            />
-          </div>
-        )}
-        {/* ADR-135 §9.10 R1 #5: the child transcript a run's bubble points at —
-            the second hop of the same reference-is-the-entry chain, read-only.
-            The capsule row above is its chrome, exactly as on the Chat tab. */}
-        {execForeground && (
-          <div className="absolute inset-0 z-20">
-            <ChildSessionView
-              agentId={execForeground.agentId}
-              agentSession={execForeground.sessionId}
-              hideChrome
             />
           </div>
         )}

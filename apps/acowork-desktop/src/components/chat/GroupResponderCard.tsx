@@ -2,7 +2,7 @@
  * GroupResponderCard — the group's **default responder** as a settings card
  * (ADR-105, design 27 §5.3.1 revision), sharing the right-panel card grammar
  * (`ListBox` box card + `ExpandableRow` collapsible header) with the sibling
- * members card and [GroupChatPromptCard](GroupChatPromptCard.tsx).
+ * members card.
  *
  * The fact it edits is one field of the chat session
  * (`acowork-user`, `chat-sessions/{id}/responder`): which agent instance an
@@ -18,8 +18,8 @@
  * one authority, no drift.
  *
  * Read is open to every participant (a member should be able to see who picks
- * up an un-addressed message); write renders disabled for the rest, which is
- * the same covenant `chat-md` offers.
+ * up an un-addressed message); write renders disabled for the rest — the
+ * ADR-098 governance covenant.
  *
  * The candidate list is the caller's: the panels already resolve participant
  * ids to display names through the agent directory, and re-deriving that here

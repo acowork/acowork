@@ -2170,8 +2170,10 @@ async fn proxy_reload_prompts(
     proxy_prompt_post(&state, &id, "reload", &headers, body).await
 }
 
-/// `POST /api/agents/{id}/prompts/reset` — put the framework-owned prompt files
-/// (today `prompts/chat.md`) back to their built-in bytes and reload them.
+/// `POST /api/agents/{id}/prompts/reset` — put framework-owned prompt files
+/// back to their built-in bytes and reload them. With `?subagent=chat` this
+/// restores the ADR-135 chat-agent identity (`system.md`); the primary
+/// execute package no longer owns a framework `chat.md` (ADR-099 retired).
 ///
 /// Registered beside reload rather than under the `/debug/*` wildcard for the
 /// same reason (ADR-063 §3.7.7): the operator resets a prompt from the Setup

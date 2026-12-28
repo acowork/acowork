@@ -307,6 +307,7 @@ pub(crate) async fn workspace_complete(
     let query = crate::service::workspace_mutation::FilePathQuery {
         workspace_id: q.get("workspace_id").cloned(),
         path: q.get("path").cloned().unwrap_or_default(),
+        subagent: q.get("subagent").cloned(),
     };
     let staged: PathBuf = completer.path().to_path_buf();
     match svc.write_file_from_staged(query, staged).await {

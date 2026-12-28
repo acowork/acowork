@@ -158,8 +158,11 @@ export async function openTaskExecSession(
   // 盖在上面，用户看到的就是"点了没反应"。跳转失败时不收（弹框留着，提示才
   // 有地方显示）。
   useLayoutStore.getState().setPanelsDialogOpen(false);
-  useAgentStore.getState().selectAgent(hit.agentInstanceId);
-  await useChatStore.getState().openSession(hit.agentInstanceId, hit.execSessionId, { prepend: true });
+  // `openSession` / `setMode` before `selectAgent`: openSession sync-sets
+  // `activeSessionId`, so selectAgent → resolveActiveSession early-noops.
+  // selectAgent first races cold-start adoptRuntimeTabs onto another tab.
   useChatSessionStore.getState().setMode(hit.agentInstanceId, "exec");
+  await useChatStore.getState().openSession(hit.agentInstanceId, hit.execSessionId, { prepend: true });
+  useAgentStore.getState().selectAgent(hit.agentInstanceId);
   return "ok";
 }

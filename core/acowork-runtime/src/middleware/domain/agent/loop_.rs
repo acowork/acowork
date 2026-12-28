@@ -1921,7 +1921,9 @@ impl AgentLoop {
             // so it can be unit-tested as a pure function. The loop only owns
             // the side effects (sleeping, transitioning session status,
             // surfacing RetryPauseInfo).
-            use crate::middleware::domain::agent::retry::{MAX_LONG_RETRIES, RetryAction, decide_retry_action};
+            use crate::middleware::domain::agent::retry::{
+                MAX_LONG_RETRIES, RetryAction, decide_retry_action_ex,
+            };
             let mut iteration_retries = 0u32;
             let mut long_retry_count = 0u32;
             // Consecutive persistent (post-budget) network-recovery waits.
@@ -2075,11 +2077,12 @@ impl AgentLoop {
                         // Apply the retry policy. The policy decides which
                         // retry tier (fast/long/persistent) to use, or to
                         // give up. The loop owns the side effects.
-                        match decide_retry_action(
+                        match decide_retry_action_ex(
                             &e,
                             iteration_retries,
                             long_retry_count,
                             persistent_retries,
+                            self.core.chat_session,
                         ) {
                             RetryAction::FastRetry {
                                 backoff_ms,

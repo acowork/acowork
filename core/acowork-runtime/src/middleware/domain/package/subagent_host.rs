@@ -33,7 +33,7 @@ use crate::middleware::domain::package::loader::load_manifest;
 use crate::middleware::domain::package::prompt_builder::build_system_prompt;
 use crate::middleware::domain::package::subagents::{
     normalize_subagent_name, AgentRole, PreparedSubagents, SubagentEntry, SubagentLoadError,
-    CHAT_SUBAGENT_NAME,
+    SubagentOrigin, CHAT_SUBAGENT_NAME,
 };
 use crate::middleware::domain::tools::builtin;
 use crate::middleware::domain::tools::builtin::intent_send::IntentSendConfig;
@@ -367,6 +367,46 @@ pub struct SubagentHost {
     bridge_abort: Option<AbortHandle>,
 }
 
+/// ADR-135 D15/D18: what Setup Prompts & Skills needs to know about one target.
+#[derive(Debug)]
+pub struct SetupPromptTarget {
+    /// Definition root (instance seed or package `subagents/<name>/`).
+    pub package_dir: PathBuf,
+    /// chat / worker — decides whether a framework default exists at all.
+    pub role: AgentRole,
+    /// Which layer the definition came from. A **package** definition is the
+    /// package's own prompt file: Setup may read it but a framework Reset
+    /// would overwrite deliverable bytes (ADR-124), so Reset is refused.
+    pub origin: SubagentOrigin,
+}
+
+/// Why a Setup-targeted lookup failed — typed, so the HTTP adapter maps a
+/// status code instead of guessing from English prose (ADR-133: the adapter
+/// translates, it does not interpret domain wording).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupTargetError {
+    /// The name does not match the `[a-z0-9_-]{1,32}` contract → 400.
+    InvalidName(String),
+    /// No definition with that name in either layer → 404.
+    Unknown(String),
+    /// Filesystem / manifest failure → 500.
+    Io(String),
+}
+
+impl SetupTargetError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::InvalidName(m) | Self::Unknown(m) | Self::Io(m) => m,
+        }
+    }
+}
+
+impl std::fmt::Display for SetupTargetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
 /// Registry + lazy host map for in-package subagents.
 pub struct SubagentHostManager {
     registry: HashMap<String, SubagentEntry>,
@@ -411,6 +451,9 @@ enum TurnBody {
         /// `chat_history_read` reads the group through, and it is deliberately
         /// not an obligation to write there (`TurnSurface::in_chat`).
         chat_log: String,
+        /// ADR-135 D22 §9.8 #20: group-log message id (human row). Gateway
+        /// redelivery of the same id must not open a second inbound row.
+        inbound_message_id: String,
     },
 }
 
@@ -429,6 +472,25 @@ pub struct SubagentDispatchOk {
     pub content: String,
     pub session_id: String,
     pub conversation_id: String,
+}
+
+/// Why a human chat turn did not start. `AlreadySeen` is control flow, not a
+/// fault: Gateway redelivered a human row the chat session already has
+/// (ADR-135 D22 §9.8 #20), so the caller must stay silent instead of writing
+/// a failure answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatTurnError {
+    AlreadySeen,
+    Failed(String),
+}
+
+impl std::fmt::Display for ChatTurnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AlreadySeen => f.write_str("already_seen"),
+            Self::Failed(e) => f.write_str(e),
+        }
+    }
 }
 
 /// In-flight child turn — wait **outside** the host-manager mutex (D12 U4).
@@ -510,8 +572,10 @@ pub async fn wait_for_subagent_turn(turn: &mut SubagentTurnWait) -> SubagentTurn
                 WaitOutcome::ParentInterrupted => SubagentTurnResult::ParentInterrupted,
                 WaitOutcome::Timeout => SubagentTurnResult::Timeout,
                 WaitOutcome::Idle => {
-                    // Done normally precedes Idle; give the chunk bridge a
-                    // short grace so we do not mis-report Incomplete.
+                    // AgentLoop marks Idle inside run() before SessionTask
+                    // emits Done — so Idle arrives first. Brief grace lets
+                    // the chunk bridge deliver the terminal; missing Done
+                    // after a real Active→Idle is an explicit Failed (U7).
                     match tokio::time::timeout(
                         Duration::from_millis(500),
                         terminal_rx,
@@ -669,6 +733,123 @@ impl SubagentHostManager {
         self.registry.contains_key(name)
     }
 
+    /// ADR-135 D15/D18: what Setup Prompts & Skills needs for one target.
+    ///
+    /// [`SetupPromptTarget::package_dir`] is [`SubagentEntry::package_dir`] —
+    /// seeded `{parent_work_dir}/subagents/<name>/` or package
+    /// `{package_dir}/subagents/<name>/` — **not** the child `…/workspace/`
+    /// config dir that Tools/MCP edit.
+    pub fn setup_prompt_target(&self, name: &str) -> Result<SetupPromptTarget, SetupTargetError> {
+        let name = normalize_subagent_name(name).map_err(SetupTargetError::InvalidName)?;
+        let entry = self
+            .registry
+            .get(&name)
+            .ok_or_else(|| SetupTargetError::Unknown(name.clone()))?;
+        Ok(SetupPromptTarget {
+            package_dir: entry.package_dir.clone(),
+            role: entry.agent_role,
+            origin: entry.origin,
+        })
+    }
+
+    /// [`Self::setup_prompt_target`] for a **write**: a package-layer definition
+    /// is first copied into the instance layer and the registry re-pointed at
+    /// the copy (D2), so the edit lands somewhere a package upgrade will not
+    /// overwrite. An instance definition is already writable and returned as-is.
+    pub fn setup_prompt_target_writable(
+        &mut self,
+        name: &str,
+        parent_work_dir: &Path,
+    ) -> Result<SetupPromptTarget, SetupTargetError> {
+        let target = self.setup_prompt_target(name)?;
+        if target.origin == SubagentOrigin::Instance {
+            return Ok(target);
+        }
+        let key = normalize_subagent_name(name).map_err(SetupTargetError::InvalidName)?;
+        let dir = crate::middleware::domain::package::subagents::materialize_instance_definition(
+            &target.package_dir,
+            parent_work_dir,
+            &key,
+        )
+        .map_err(|e| SetupTargetError::Io(format!("materialize instance definition: {e}")))?;
+        let entry = self
+            .registry
+            .get_mut(&key)
+            .ok_or_else(|| SetupTargetError::Unknown(key.clone()))?;
+        entry.package_dir = dir.clone();
+        entry.origin = SubagentOrigin::Instance;
+        entry.platform_default = false;
+        Ok(SetupPromptTarget {
+            package_dir: dir,
+            role: target.role,
+            origin: SubagentOrigin::Instance,
+        })
+    }
+
+    /// Live child host core, when the host has been constructed.
+    pub fn live_host_core(&self, name: &str) -> Option<Arc<AgentCore>> {
+        let name = normalize_subagent_name(name).ok()?;
+        self.hosts.get(&name).map(|h| Arc::clone(&h.core))
+    }
+
+    /// Reload on-disk prompts/skills into a **live child** host.
+    ///
+    /// Updates the child `AgentCore` + its own [`SessionManager`] only.
+    /// Must not use the parent's `dispatch_tx` / `UpdateSystemPrompt` path —
+    /// that would rewrite the **execute** agent's system prompt with the
+    /// child's identity (Setup → Chat → Reload/Reset bug).
+    ///
+    /// Returns `Ok(false)` when the host is not constructed yet (disk is
+    /// already authoritative for the next `ensure_host`).
+    pub async fn reload_live_prompts(&self, name: &str) -> Result<bool, SetupTargetError> {
+        let name = normalize_subagent_name(name).map_err(SetupTargetError::InvalidName)?;
+        let Some(host) = self.hosts.get(&name) else {
+            return Ok(false);
+        };
+        let entry = self
+            .registry
+            .get(&name)
+            .ok_or_else(|| SetupTargetError::Unknown(name.clone()))?;
+        let package_dir = entry.package_dir.clone();
+        let work_dir = host.work_dir.clone();
+        let core = Arc::clone(&host.core);
+        let sessions = Arc::clone(&host.sessions);
+
+        crate::middleware::domain::package::prompt_builder::reload_prompts_into_core(
+            &package_dir,
+            &core,
+        )
+        .map_err(|e| SetupTargetError::Io(format!("reload child prompts: {e}")))?;
+
+        let mut sm = sessions.lock().await;
+        match crate::middleware::domain::skills::SkillLayers::new(&package_dir, &work_dir).load() {
+            Ok(merged) => {
+                sm.apply_skill_registry(merged.into_registry());
+            }
+            Err(error) => {
+                tracing::warn!(
+                    subagent = %name,
+                    %error,
+                    "child skill registry reload failed (system prompt still applied)"
+                );
+            }
+        }
+        let system_prompt = build_system_prompt(&package_dir)
+            .map_err(|e| SetupTargetError::Io(format!("rebuild child system prompt: {e}")))?;
+        sm.apply_system_prompt(&system_prompt);
+        if let Ok(summary) = crate::middleware::domain::package::prompt_builder::compute_skill_instructions_payload(
+            &crate::middleware::domain::skills::SkillLayers::new(&package_dir, &work_dir),
+        ) {
+            sm.apply_skill_instructions(summary.as_deref());
+        }
+        tracing::info!(
+            subagent = %name,
+            prompt_len = system_prompt.len(),
+            "ADR-135: reloaded prompts into live child host (not parent dispatch)"
+        );
+        Ok(true)
+    }
+
     /// ADR-135 D15: ensure the child Setup workspace exists and has seeded
     /// `config/` files **before** the host is ever dispatched.
     ///
@@ -682,22 +863,24 @@ impl SubagentHostManager {
         &self,
         name: &str,
         parent_work_dir: &Path,
-    ) -> Result<PathBuf, String> {
-        let name = normalize_subagent_name(name)?;
+    ) -> Result<PathBuf, SetupTargetError> {
+        let name = normalize_subagent_name(name).map_err(SetupTargetError::InvalidName)?;
         let entry = self
             .registry
             .get(&name)
-            .ok_or_else(|| format!("unknown subagent '{name}'"))?;
+            .ok_or_else(|| SetupTargetError::Unknown(name.clone()))?;
 
         let work_dir = crate::middleware::domain::package::subagents::subagent_workspace_dir(
             parent_work_dir,
             &name,
         );
-        std::fs::create_dir_all(work_dir.join("config"))
-            .map_err(|e| format!("create subagent setup work_dir: {e}"))?;
+        std::fs::create_dir_all(work_dir.join("config")).map_err(|e| {
+            SetupTargetError::Io(format!("create subagent setup work_dir: {e}"))
+        })?;
 
-        let manifest = load_manifest(&entry.package_dir)
-            .map_err(|e| format!("load subagent manifest for Setup seed: {e}"))?;
+        let manifest = load_manifest(&entry.package_dir).map_err(|e| {
+            SetupTargetError::Io(format!("load subagent manifest for Setup seed: {e}"))
+        })?;
         let code_names: Vec<String> = acowork_core::tools::BUILTIN_TOOLS
             .iter()
             .map(|t| t.name.to_string())
@@ -715,7 +898,8 @@ impl SubagentHostManager {
             &code_names,
             &manifest_names,
             &manifest.mcp_servers,
-        )?;
+        )
+        .map_err(SetupTargetError::Io)?;
         Ok(work_dir)
     }
 
@@ -902,8 +1086,12 @@ impl SubagentHostManager {
         content: String,
         attached_items: Option<Vec<acowork_core::protocol::AttachedItem>>,
         coords: crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords,
-    ) -> Result<SubagentTurnWait, String> {
-        let name = normalize_subagent_name(CHAT_SUBAGENT_NAME)?;
+    ) -> Result<SubagentTurnWait, ChatTurnError> {
+        let name = normalize_subagent_name(CHAT_SUBAGENT_NAME).map_err(ChatTurnError::Failed)?;
+        let inbound = crate::middleware::domain::package::subagents::chat_inbound_idempotency_key(
+            &coords.chat_row_id,
+            "",
+        );
         let turn = self
             .begin_child_turn(
                 name,
@@ -911,11 +1099,19 @@ impl SubagentHostManager {
                     content,
                     attached_items,
                     chat_log: coords.chat_session_id.clone(),
+                    inbound_message_id: inbound,
                 },
                 Some(conversation_id),
                 None,
             )
-            .await?;
+            .await
+            .map_err(|e| {
+                if e == "already_seen" {
+                    ChatTurnError::AlreadySeen
+                } else {
+                    ChatTurnError::Failed(e)
+                }
+            })?;
         // ADR-135 D20 R4: the chat host's `intent_send` reads these without the
         // manager lock, so a delegation never waits on a running chat turn.
         self.chat_coords
@@ -946,10 +1142,6 @@ impl SubagentHostManager {
 
         let shares = self.shares.as_ref().expect("checked above").clone();
         let parent_cancel = lookup_parent_cancel(&shares, parent_session_id.as_deref()).await;
-        // Parent exec session's (model, provider, effort, account) — seed the
-        // child so build_provider_for rebuilds against the same key/vault.
-        let parent_seed =
-            lookup_parent_session_seed(&shares, parent_session_id.as_deref()).await;
 
         let sessions = {
             let host = self
@@ -959,7 +1151,30 @@ impl SubagentHostManager {
             Arc::clone(&host.sessions)
         };
 
-        let message_id = Uuid::new_v4().to_string();
+        // ADR-135 D15/D22: Chat owns `{…}/subagents/chat/workspace/config/
+        // agent_config.json` — seed from THAT file, never from the execute
+        // parent's boot/current model. Intent children still inherit the
+        // issuing exec session so build_provider_for sees the same key/vault.
+        let llm_seed = match &body {
+            TurnBody::Chat { .. } => {
+                let work_dir = self
+                    .hosts
+                    .get(&name)
+                    .map(|h| h.work_dir.clone())
+                    .ok_or_else(|| format!("subagent host '{name}' missing after ensure"))?;
+                Some(seed_from_child_agent_config(&work_dir))
+            }
+            TurnBody::Intent { .. } => {
+                lookup_parent_session_seed(&shares, parent_session_id.as_deref()).await
+            }
+        };
+
+        let message_id = match &body {
+            TurnBody::Chat {
+                inbound_message_id, ..
+            } if !inbound_message_id.trim().is_empty() => inbound_message_id.trim().to_string(),
+            _ => Uuid::new_v4().to_string(),
+        };
         let conversation_id = conversation_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         // ADR-135 D7: reuse `route_intent_session` so follow-ups on the same
         // conversation_id land in the same child session (history preserved).
@@ -984,7 +1199,7 @@ impl SubagentHostManager {
             let (sid, opened_new) = sm
                 .route_intent_session(
                     &routing_key,
-                    parent_seed.as_ref().and_then(|s| s.to_session_seed()),
+                    llm_seed.as_ref().and_then(|s| s.to_session_seed()),
                     None,
                     Some(&shares.parent_instance_id),
                     &[],
@@ -997,10 +1212,25 @@ impl SubagentHostManager {
             {
                 conv.bind_chat_context(chat);
             }
-            // Reused child sessions keep their own config (ADR-099) — but a
-            // session created before provider-plane share had an empty model
-            // / wrong account and would keep failing. Stamp when missing.
-            ensure_child_session_llm(&sm, &sid, parent_seed.as_ref());
+            // Re-stamp when the seed differs: Chat must track its own
+            // agent_config; intent children track the parent exec seed.
+            // (A child created under a wrong first-cache pick would otherwise
+            // keep failing forever on reuse.)
+            ensure_child_session_llm(&sm, &sid, llm_seed.as_ref());
+            // ADR-135 D22 §9.8 #20: same group-log message_id must not open a
+            // second inbound row on the chat session (Gateway MQTT redelivery).
+            if matches!(&body, TurnBody::Chat { .. })
+                && let Some(path) = sm.get_session(&sid).and_then(|h| {
+                    h.conversation
+                        .as_ref()
+                        .map(|c| c.session_path().to_path_buf())
+                })
+                && crate::middleware::domain::package::subagents::jsonl_contains_entry_id(
+                    &path, &message_id,
+                )
+            {
+                return Err("already_seen".into());
+            }
             let msg = match body {
                 TurnBody::Intent { action, params } => {
                     let content = render_intent_message(
@@ -1935,15 +2165,16 @@ async fn wait_for_turn_complete(
     // Cleared when a non-UserStop cancel fires so Pause does not spin-select.
     let mut watch_parent = parent_cancel.is_some();
 
-    // If the turn Active→Idle before this future is polled, the watch may
-    // only expose the final Idle — but mark_unchanged()+has_changed still
-    // proves a transition happened after deliver.
+    // Drain a pending watch notify without treating Idle-as-Idle as
+    // turn-complete. `emit_session_state` uses send_modify and can wake the
+    // receiver while status is still Idle (SessionTask startup, config
+    // refresh). That is not Active→Idle. Coalesced Active→Idle before the
+    // first poll is covered by the progress probe (assistant growth) or by
+    // seeing Active on a later changed().
     if !saw_active && status_rx.has_changed().unwrap_or(false) {
         let st = status_rx.borrow_and_update().clone();
         if st.is_active() {
             saw_active = true;
-        } else {
-            return WaitOutcome::Idle;
         }
     }
 
@@ -2085,7 +2316,23 @@ impl ParentLlmSeed {
     }
 }
 
+/// Seed a Chat (or other child) host from **its own** `agent_config.json`
+/// (ADR-135 D15) — not from the execute parent's boot pick.
+fn seed_from_child_agent_config(work_dir: &std::path::Path) -> ParentLlmSeed {
+    let defaults =
+        crate::middleware::domain::agent::config::AgentSessionDefaults::load(work_dir);
+    ParentLlmSeed {
+        model: defaults.model,
+        provider: defaults.provider,
+        reasoning_effort: defaults.reasoning_effort,
+        account_id: None,
+    }
+}
+
 /// Build LLM seed from the parent exec session that issued `intent_send`.
+///
+/// Used for Intent (worker) turns only. Chat uses
+/// [`seed_from_child_agent_config`] instead.
 async fn lookup_parent_session_seed(
     shares: &ParentShares,
     parent_session_id: Option<&str>,
@@ -2118,17 +2365,7 @@ async fn lookup_parent_session_seed(
         }
     }
 
-    if seed.model.is_none() {
-        let (m, p) = sm.current_model_and_provider();
-        seed.model = m.filter(|s| !s.trim().is_empty());
-        if seed.provider.is_none() {
-            seed.provider = p.filter(|s| !s.trim().is_empty());
-        }
-    }
-    if seed.account_id.is_none() {
-        seed.account_id = sm.current_account_id();
-    }
-
+    // ADR-110: parent agent_config defaults, then most-recently-active.
     if seed.model.is_none() {
         let defaults =
             crate::middleware::domain::agent::config::AgentSessionDefaults::load(
@@ -2142,6 +2379,16 @@ async fn lookup_parent_session_seed(
             seed.reasoning_effort = defaults.reasoning_effort;
         }
     }
+    if seed.model.is_none() {
+        let (m, p) = sm.current_model_and_provider();
+        seed.model = m.filter(|s| !s.trim().is_empty());
+        if seed.provider.is_none() {
+            seed.provider = p.filter(|s| !s.trim().is_empty());
+        }
+    }
+    if seed.account_id.is_none() {
+        seed.account_id = sm.current_account_id();
+    }
 
     if seed.model.is_none()
         && seed.provider.is_none()
@@ -2153,7 +2400,10 @@ async fn lookup_parent_session_seed(
     Some(seed)
 }
 
-/// Stamp parent LLM wiring onto a child session that still lacks a model.
+/// Stamp LLM wiring from the turn seed onto a child session.
+///
+/// Re-applied when the seed differs so Chat tracks its own agent_config and
+/// intent children track the parent exec seed.
 fn ensure_child_session_llm(
     sm: &SessionManager,
     session_id: &str,
@@ -2174,7 +2424,17 @@ fn ensure_child_session_llm(
         .as_ref()
         .and_then(|c| c.model())
         .filter(|s| !s.trim().is_empty());
-    if existing.is_some() {
+    let existing_provider = handle
+        .conversation
+        .as_ref()
+        .and_then(|c| c.provider())
+        .filter(|s| !s.trim().is_empty());
+    let seed_provider = seed
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if existing.as_deref() == Some(model) && existing_provider.as_deref() == seed_provider {
         return;
     }
     if let Err(e) = sm.route_model_switch(
@@ -4222,6 +4482,33 @@ type = "Shell"
         );
     }
 
+    /// Spurious Idle→Idle watch wakes (emit_session_state / send_modify) must
+    /// not count as turn-complete before the session ever goes active — that
+    /// was the chat-host false D12 U7 (reply landed, group log got failure).
+    #[tokio::test]
+    async fn wait_ignores_idle_notify_before_saw_active() {
+        let (tx, mut rx) = tokio::sync::watch::channel(SessionStatus::Idle);
+        rx.mark_unchanged();
+        // Same-status Idle notify after mark_unchanged — mirrors SessionTask
+        // startup emit_session_state while the turn has not started.
+        tx.send_modify(|v| *v = SessionStatus::Idle);
+        assert!(rx.has_changed().unwrap_or(false));
+
+        let wait = tokio::spawn(async move {
+            wait_for_turn_complete(rx, None, Duration::from_secs(2), None).await
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(
+            !wait.is_finished(),
+            "Idle→Idle notify must not complete the wait before Active"
+        );
+        let _ = tx.send(SessionStatus::LlmAwaitingFirstChunk);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = tx.send(SessionStatus::Idle);
+        let outcome = wait.await.expect("join");
+        assert_eq!(outcome, WaitOutcome::Idle);
+    }
+
     /// D14 C1: parent Pause must not cascade as ParentInterrupted.
     #[tokio::test]
     async fn wait_parent_pause_does_not_cascade() {
@@ -4346,6 +4633,419 @@ type = "Shell"
         assert!(mgr.hosts.is_empty(), "Setup seed must not construct a host");
     }
 
+    /// ADR-135 settle wire: after a chat turn replies, `append_chat_answer`
+    /// must POST a **fresh** `meta.message_id` with `in_reply_to` = the human
+    /// row. Reusing the human id is a silent store dedup (production hang).
+    #[tokio::test]
+    async fn chat_answer_append_posts_fresh_message_id_to_gateway() {
+        use crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords;
+
+        const INSTANCE: &str = "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c2a";
+        const GROUP: &str = "group-settle-1";
+        const HUMAN: &str = "892dedf3-38f8-4168-878e-8bdcc144c1f3";
+
+        let seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let app = axum::Router::new().route(
+            "/api/intents/chat-append",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let sink = Arc::clone(&sink);
+                async move {
+                    sink.lock().unwrap().push(body);
+                    axum::Json(serde_json::json!({ "ok": true }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let pkg = tempdir().unwrap();
+        write_child_pkg(pkg.path(), CHAT_SUBAGENT_NAME);
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            pkg.path(),
+            None,
+            &cfg,
+        );
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("Hello!")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: INSTANCE.into(),
+                work_dir: work.path().to_string_lossy().into(),
+                gateway_http_base: Some(gateway_base),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: INSTANCE.into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+
+        let coords = ChatExecuteCoords {
+            chat_session_id: GROUP.into(),
+            to: "human-1".into(),
+            chat_row_id: HUMAN.into(),
+            execute_session_id: String::new(),
+        };
+        let mut turn = mgr
+            .start_chat_turn(
+                "chat:group:settle".into(),
+                "hi".into(),
+                None,
+                coords,
+            )
+            .await
+            .expect("chat turn");
+        let chat_sid = turn.session_id.clone();
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        let reply = match &wait {
+            SubagentTurnResult::Replied { content } => content.clone(),
+            other => panic!("expected reply: {other:?}"),
+        };
+        mgr.finish_dispatch(turn, wait).await.expect("finish");
+
+        let answer_id = Uuid::new_v4().to_string();
+        assert_ne!(answer_id, HUMAN);
+        mgr.append_chat_answer(
+            GROUP,
+            "human-1",
+            &reply,
+            &answer_id,
+            HUMAN,
+            &chat_sid,
+        )
+        .await
+        .expect("append");
+
+        let posts = seen.lock().unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0]["meta"]["message_id"].as_str(), Some(answer_id.as_str()));
+        assert_eq!(posts[0]["meta"]["in_reply_to"].as_str(), Some(HUMAN));
+        assert_eq!(posts[0]["kind"].as_str(), Some("agent_message"));
+    }
+
+    /// Chat host must stamp the session from **child** `agent_config.json`,
+    /// not from whatever the parent provider plane / list order would pick.
+    #[tokio::test]
+    async fn chat_turn_seeds_model_from_child_agent_config_not_provider_list_order() {
+        use crate::middleware::domain::agent::config::{save_agent_config, AgentConfig};
+
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), CHAT_SUBAGENT_NAME);
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            dir.path(),
+            None,
+            &cfg,
+        );
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        mgr.install_parent_shares(ParentShares {
+            // Parent plane would prefer this mock model if Chat inherited it.
+            provider: Arc::new(MockProvider::single_text("ok")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c2b".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c2b".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+
+        let child_wd = mgr
+            .ensure_setup_workspace(CHAT_SUBAGENT_NAME, work.path())
+            .expect("chat setup workspace");
+        save_agent_config(
+            &child_wd,
+            &AgentConfig {
+                default_model: Some("deepseek-v4.1-flash-1214".into()),
+                default_provider: Some("custom-qwenai".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let mut turn = mgr
+            .start_chat_turn(
+                "chat:private:u-model".into(),
+                "hi".into(),
+                None,
+                Default::default(),
+            )
+            .await
+            .expect("chat turn");
+        let sid = turn.session_id.clone();
+        let (model, provider) = {
+            let host = mgr.hosts.get(CHAT_SUBAGENT_NAME).expect("chat host");
+            let sm = host.sessions.lock().await;
+            let handle = sm.get_session(&sid).expect("session");
+            let conv = handle.conversation.as_ref().expect("conversation");
+            (conv.model(), conv.provider())
+        };
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        let _ = mgr.finish_dispatch(turn, wait).await;
+
+        assert_eq!(
+            model.as_deref(),
+            Some("deepseek-v4.1-flash-1214"),
+            "chat session must use child agent_config model, got {model:?}"
+        );
+        assert_eq!(
+            provider.as_deref(),
+            Some("custom-qwenai"),
+            "chat session must use child agent_config provider, got {provider:?}"
+        );
+    }
+
+    /// D22 + D13: after a worker host reclaim, the same `conversation_id`
+    /// must resume the same on-disk session (not mint a second jsonl).
+    #[tokio::test]
+    async fn d22_after_idle_reclaim_same_counterparty_resumes_same_conversation_file() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), "researcher");
+        let work = tempdir().unwrap();
+        let mut mgr = boot_mgr(
+            dir.path(),
+            work.path(),
+            SubagentsConfig {
+                enabled: true,
+                host_idle_secs: Some(0),
+                max_live_hosts: Some(3),
+            },
+            "round-one",
+        );
+        let conv = "research:topic-a".to_string();
+        let first = mgr
+            .dispatch(SubagentDispatchRequest {
+                name: "researcher".into(),
+                action: "research".into(),
+                params: serde_json::json!({}),
+                conversation_id: Some(conv.clone()),
+                parent_session_id: None,
+            })
+            .await
+            .expect("first");
+        assert!(!mgr.has_live_host("researcher"), "idle_secs=0 reclaims");
+
+        let second = mgr
+            .dispatch(SubagentDispatchRequest {
+                name: "researcher".into(),
+                action: "research".into(),
+                params: serde_json::json!({}),
+                conversation_id: Some(conv),
+                parent_session_id: None,
+            })
+            .await
+            .expect("second after reclaim");
+        assert_eq!(
+            first.session_id, second.session_id,
+            "same conversation_id must resume the same session after reclaim"
+        );
+        let jsonl = work
+            .path()
+            .join("subagents")
+            .join("researcher")
+            .join("workspace")
+            .join("conversations")
+            .join(format!("{}.jsonl", first.session_id));
+        assert!(
+            jsonl.is_file(),
+            "conversation file must survive reclaim: {}",
+            jsonl.display()
+        );
+    }
+
+    /// ADR-135 D3 / §7 #1: a child host never gets MQTT/HTTP identity — it is
+    /// not a Gateway `/api/agents` entry.
+    #[tokio::test]
+    async fn d3_child_host_has_no_mqtt_or_http_identity() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), "researcher");
+        let work = tempdir().unwrap();
+        let mut mgr = boot_mgr(
+            dir.path(),
+            work.path(),
+            SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            "ok",
+        );
+        mgr.ensure_host("researcher").await.expect("host");
+        let host = mgr.hosts.get("researcher").expect("live");
+        let cfg = host.core.config();
+        assert!(
+            cfg.mqtt_port.is_none() && cfg.http_port.is_none(),
+            "D3: child must not bind MQTT/HTTP (would appear as /api/agents)"
+        );
+        assert_ne!(
+            cfg.agent_instance_id,
+            "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d",
+            "D3: child uses a synthetic instance id, never the parent's"
+        );
+        assert!(
+            cfg.http_advertise_endpoint.is_none(),
+            "D3: child must not advertise an HTTP endpoint"
+        );
+    }
+
+    /// ADR-135 D9 / §7 #3: child cannot gain a permission path the parent lacks.
+    #[tokio::test]
+    async fn d9_child_shell_is_dropped_when_parent_has_no_shell() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), "researcher");
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            dir.path(),
+            None,
+            &SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let mut mgr = SubagentHostManager::from_prepared(
+            &prepared,
+            SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("ok")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            // Parent has Network only — child's Shell in the package is dropped.
+            parent_permissions: vec![Permission::Network(None)],
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+        mgr.ensure_host("researcher").await.expect("host");
+        let host = mgr.hosts.get("researcher").expect("live");
+        let perms = &host.core.manifest().permissions;
+        assert!(
+            !perms.iter().any(|p| matches!(p, Permission::Shell)),
+            "§7 #3: child Shell permission must be dropped when parent lacks it; got {perms:?}"
+        );
+    }
+
+    /// ADR-135 D22 §9.8 #20: same inbound message_id twice → one chat-session row.
+    #[tokio::test]
+    async fn d22_same_inbound_message_id_is_idempotent_on_chat_session() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), CHAT_SUBAGENT_NAME);
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            dir.path(),
+            None,
+            &cfg,
+        );
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("pong")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c2c".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c2c".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+        });
+
+        let human = "human-row-idempotent-1";
+        let coords = crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords {
+            chat_session_id: "group-1".into(),
+            to: "u1".into(),
+            chat_row_id: human.into(),
+            execute_session_id: String::new(),
+        };
+        let mut first = mgr
+            .start_chat_turn(
+                "chat:group:group-1".into(),
+                "hi".into(),
+                None,
+                coords.clone(),
+            )
+            .await
+            .expect("first turn");
+        let sid = first.session_id.clone();
+        let wait = wait_for_subagent_turn(&mut first).await;
+        let _ = mgr.finish_dispatch(first, wait).await;
+
+        let path = mgr
+            .session_messages_path(CHAT_SUBAGENT_NAME, &sid)
+            .await
+            .expect("jsonl");
+        let before = std::fs::read_to_string(&path).unwrap();
+        let user_rows_before = before
+            .lines()
+            .filter(|l| l.contains(&format!(r#""id":"{human}""#)) || l.contains(&format!(r#""id": "{human}""#)))
+            .count();
+        assert_eq!(user_rows_before, 1, "first inbound must land once:\n{before}");
+
+        let second = mgr
+            .start_chat_turn(
+                "chat:group:group-1".into(),
+                "hi again (redelivery)".into(),
+                None,
+                coords,
+            )
+            .await;
+        assert_eq!(
+            second.err(),
+            Some(ChatTurnError::AlreadySeen),
+            "redelivery of the same human row must not start a second turn"
+        );
+        let after = std::fs::read_to_string(&path).unwrap();
+        let user_rows_after = after
+            .lines()
+            .filter(|l| l.contains(&format!(r#""id":"{human}""#)) || l.contains(&format!(r#""id": "{human}""#)))
+            .count();
+        assert_eq!(
+            user_rows_after, 1,
+            "chat session must keep a single inbound for the same message_id:\n{after}"
+        );
+    }
+
     /// D9/D15 + §7 item 13: the child owns its `agent_config.json` — the first
     /// materialization copies the parent's knobs once; a later seed keeps the
     /// child's own edits and never fills in fields from the parent.
@@ -4444,5 +5144,83 @@ type = "Shell"
             second.max_output_tokens, None,
             "second seed must not fill in fields the child left unset"
         );
+    }
+
+    #[tokio::test]
+    async fn setup_package_dir_seeded_chat_lists_adr135_prompt() {
+        use crate::middleware::domain::package::subagents::{
+            seed_default_chat_agent, DEFAULT_CHAT_AGENT_PROMPT,
+        };
+        use crate::middleware::domain::workspace::workspace_query_impl::RuntimeWorkspaceQueryService;
+        use crate::service::workspace_query::{ListTreeParams, ReadFileParams};
+        use crate::service::WorkspaceQueryService;
+
+        let pkg = tempdir().unwrap();
+        let work = tempdir().unwrap();
+        assert!(seed_default_chat_agent(pkg.path(), work.path()).unwrap());
+
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            pkg.path(),
+            Some(work.path()),
+            &SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let mgr = SubagentHostManager::from_prepared(
+            &prepared,
+            SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+
+        let target = mgr
+            .setup_prompt_target("chat")
+            .expect("seeded chat definition root");
+        let package_dir = target.package_dir.clone();
+        assert_eq!(
+            package_dir,
+            work.path().join("subagents").join("chat"),
+            "Setup Prompts must resolve the seeded definition dir, not …/workspace/"
+        );
+        assert_eq!(target.origin, SubagentOrigin::Instance);
+        assert_eq!(
+            mgr.setup_prompt_target("missing").unwrap_err(),
+            SetupTargetError::Unknown("missing".to_string()),
+            "unknown subagent must 404 at the HTTP boundary"
+        );
+
+        let svc = RuntimeWorkspaceQueryService::new_with_package_dir(
+            work.path().to_path_buf(),
+            "test-agent".into(),
+            package_dir.clone(),
+        );
+        let prompts = svc
+            .list_tree(&ListTreeParams {
+                workspace_id: Some("__agent_package__".into()),
+                path: Some("prompts".into()),
+                subagent: Some("chat".into()),
+            })
+            .await
+            .expect("list prompts/");
+        assert!(
+            prompts.entries.iter().any(|e| e.name == "system.md"),
+            "child package tree must expose prompts/system.md: {:?}",
+            prompts.entries
+        );
+        let file = svc
+            .read_file(&ReadFileParams {
+                workspace_id: Some("__agent_package__".into()),
+                path: "prompts/system.md".into(),
+            })
+            .await
+            .expect("read system.md");
+        assert!(
+            file.content.starts_with("# You are this bot's chat agent"),
+            "seeded chat prompt must be ADR-135 default, got prefix {:?}",
+            file.content.chars().take(60).collect::<String>()
+        );
+        assert_eq!(file.content, DEFAULT_CHAT_AGENT_PROMPT);
     }
 }

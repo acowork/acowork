@@ -2480,10 +2480,9 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               it never blocks selection or wheel scrolling. */}
           {selectedAgentId && subagentReadonly && (
             <div className="absolute inset-0 z-20">
-              {/* `hideChrome`: the capsule row above (DelegationCapsuleBar) is
-                  this view's chrome — the same grammar the Chat tab's
-                  execute-session capsules use. The chat surface's own
-                  execute-session overlay is AgentChatView's, not this one's. */}
+              {/* `hideChrome`: DelegationCapsuleBar above owns the chrome
+                  (Execute → Worker). Chat → Execute jumps to this primary
+                  Session tab instead of a RO overlay. */}
               <ChildSessionView agentId={selectedAgentId} hideChrome />
             </div>
           )}

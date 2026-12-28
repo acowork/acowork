@@ -80,11 +80,28 @@ pub enum RetryAction {
 ///
 /// Pure function — no I/O, no time. The caller is responsible for actually
 /// sleeping the backoff and transitioning session status.
+///
+/// `chat_host`: ADR-135 chat agent turns have **no** RetryWaitBanner. A
+/// 5-minute / persistent `Paused` leaves the human on "working on it" with
+/// no skip control and blocks `spawn_chat_agent_turn` from writing the Chat
+/// answer row. After the fast tier, chat hosts GiveUp (→ capacity fallback
+/// / Idle + error) instead of entering long pause.
 pub fn decide_retry_action(
     error: &RuntimeError,
     fast_count: u32,
     long_count: u32,
     persistent_count: u32,
+) -> RetryAction {
+    decide_retry_action_ex(error, fast_count, long_count, persistent_count, false)
+}
+
+/// Same as [`decide_retry_action`], with an explicit chat-host flag.
+pub fn decide_retry_action_ex(
+    error: &RuntimeError,
+    fast_count: u32,
+    long_count: u32,
+    persistent_count: u32,
+    chat_host: bool,
 ) -> RetryAction {
     if !error.is_retryable() {
         return RetryAction::GiveUp;
@@ -98,6 +115,10 @@ pub fn decide_retry_action(
             attempt: fast_count + 1,
             max_attempts: MAX_ITERATION_RETRIES,
         };
+    }
+
+    if chat_host {
+        return RetryAction::GiveUp;
     }
 
     if long_count < MAX_LONG_RETRIES {
@@ -200,6 +221,14 @@ mod tests {
     }
 
     #[test]
+    fn chat_host_gives_up_after_fast_tier_instead_of_long_pause() {
+        // After 3 fast retries, execute would LongRetry (5 min). Chat must
+        // GiveUp so the dispatch layer can settle the Chat answer row.
+        let action = decide_retry_action_ex(&network_err(), 3, 0, 0, true);
+        assert_eq!(action, RetryAction::GiveUp);
+    }
+
+    #[test]
     fn io_error_uses_fast_retry() {
         let action = decide_retry_action(&io_err(), 0, 0, 0);
         assert!(matches!(
@@ -217,6 +246,12 @@ mod tests {
         // throttling — let the retry tier handle both).
         let action = decide_retry_action(&rate_limit_err(), 0, 0, 0);
         assert!(matches!(action, RetryAction::FastRetry { .. }));
+    }
+
+    #[test]
+    fn execute_still_enters_long_retry_after_fast_tier() {
+        let action = decide_retry_action_ex(&network_err(), 3, 0, 0, false);
+        assert!(matches!(action, RetryAction::LongRetry { wait_ms: LONG_RETRY_WAIT_MS, .. }));
     }
 
     // ── Long retry tier ──────────────────────────────────────────────

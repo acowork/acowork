@@ -679,8 +679,8 @@ async fn pin_reference_rounds(
 ///
 /// Both chat entries (`chat-message` 1:1 and `chat-mention` fan-out) hand the
 /// round to the Runtime as `params_json`, and the Runtime reads keys out of it
-/// by name: `message`, `chat_attachment_ids`, `chat_attachments`, `chat_kind`,
-/// `chat_prompt`. There is no shared struct on the wire, so a key renamed (or
+/// by name: `message`, `chat_attachment_ids`, `chat_attachments`, `chat_kind`.
+/// There is no shared struct on the wire, so a key renamed (or
 /// mistyped) on this side is not a compile error — and because the Runtime's
 /// reader is deliberately tolerant, it is not a runtime error either: the turn
 /// simply routes as if it carried nothing. Building both entries here, with the
@@ -725,16 +725,12 @@ fn chat_delivery_params(
     attachment_ids: &[String],
     attachments: &[ChatAttachmentMeta],
     chat_kind: &str,
-    chat_prompt: Option<&str>,
     address: DeliveryAddress<'_>,
 ) -> serde_json::Value {
     let mut params = serde_json::json!({
         "message": text,
         "chat_attachment_ids": attachment_ids,
         "chat_kind": chat_kind,
-        // ADR-099 (extended): a `chat.md` prompt override, when the session
-        // has one, replaces the whole chat-layer prompt for this turn.
-        "chat_prompt": chat_prompt,
     });
     params[CHAT_ATTACHMENTS_PARAM] = serde_json::to_value(attachments)
         // `Vec<ChatAttachmentMeta>` has no map keys to fail on; degrade to
@@ -1148,7 +1144,6 @@ async fn deliver_mentions(
             &req.attachment_ids,
             &chat_attachments,
             &chat_kind,
-            session.chat_prompt.as_deref(),
             address,
         );
         // The Intent's attachment arm, per target: every mentioned agent gets
@@ -1695,7 +1690,6 @@ async fn deliver_chat_message(
         &req.attachment_ids,
         &chat_attachments,
         &session.kind,
-        session.chat_prompt.as_deref(),
         address,
     );
     {
@@ -1899,14 +1893,12 @@ mod chat_params_tests {
             &ids,
             &stored,
             "user_agent",
-            Some("custom"),
             DeliveryAddress::default(),
         );
 
         assert_eq!(params["message"], "look at this");
         assert_eq!(params["chat_attachment_ids"][0], "att-1");
         assert_eq!(params["chat_kind"], "user_agent");
-        assert_eq!(params["chat_prompt"], "custom");
         assert_eq!(
             params[CHAT_ATTACHMENTS_PARAM],
             serde_json::json!([
@@ -1936,12 +1928,9 @@ mod chat_params_tests {
             &[],
             &[],
             "user_group",
-            None,
             DeliveryAddress::default(),
         );
         assert_eq!(params[CHAT_ATTACHMENTS_PARAM], serde_json::json!([]));
-        // An absent `chat.md` override keeps its pre-existing wire shape.
-        assert_eq!(params["chat_prompt"], serde_json::Value::Null);
     }
 
     /// The grant decision, one case at a time. It is a four-line function and
@@ -2038,7 +2027,6 @@ mod chat_params_tests {
             &[],
             &[],
             "user_agent",
-            None,
             DeliveryAddress {
                 session: Some("s-9"),
                 ..DeliveryAddress::default()
@@ -2050,7 +2038,6 @@ mod chat_params_tests {
             &[],
             &[],
             "user_agent",
-            None,
             DeliveryAddress::default(),
         );
         assert!(free.get(TARGET_SESSION_PARAM).is_none());
@@ -2059,7 +2046,6 @@ mod chat_params_tests {
             &[],
             &[],
             "user_agent",
-            None,
             DeliveryAddress {
                 session: Some("  "),
                 ..DeliveryAddress::default()
@@ -2081,7 +2067,6 @@ mod chat_params_tests {
             &[],
             &[],
             "user_agent",
-            None,
             DeliveryAddress {
                 explicit_mention: true,
                 ..DeliveryAddress::default()
@@ -2101,7 +2086,6 @@ mod chat_params_tests {
             &[],
             &[],
             "user_agent",
-            None,
             DeliveryAddress {
                 force_new: true,
                 ..DeliveryAddress::default()
@@ -2300,7 +2284,6 @@ mod mention_refs_tests {
             &[],
             &[],
             "user_group",
-            None,
             DeliveryAddress {
                 refs: std::slice::from_ref(&pinned),
                 ..Default::default()
@@ -2314,7 +2297,6 @@ mod mention_refs_tests {
             &[],
             &[],
             "user_group",
-            None,
             DeliveryAddress::default(),
         );
         assert!(bare.get(CHAT_REFS_PARAM).is_none());

@@ -5,8 +5,9 @@
  * session, the child holds the work. `ChatExecutionBlock` drew that same fact
  * as a fold — steps, an action row, an answer bubble, an in-place reply box —
  * which is the grammar D25 N1 retired. What is left is the delegation itself:
- * the ADR-049 state word and the latest answer. Everything else lives in the
- * child and opens read-only (`ChildSessionView`), which the host owns.
+ * the ADR-049 state word and the latest answer. Opening the run jumps to the
+ * primary agent's Execute Session tab (`setMode("exec")` + `openSession`);
+ * read-only capsules are Execute → Worker only.
  *
  * The state is the newest round's block read: `pending` is the only positive
  * evidence a round is still going (D9), and a round parked on a card is
@@ -65,8 +66,8 @@ export interface ChatRunBubbleProps {
   block: RunBlock;
   /** Every round's block read (`useChatConversation().entries`). */
   entries: Entries;
-  /** Opens the child transcript read-only; the host owns that overlay.
-   *  `label` is the run's final answer prefix — the capsule title. */
+  /** Jump to this run's primary Execute Session tab. `label` is the run's
+   *  final answer prefix (kept for callers that still title a capsule). */
   onOpen?: (instanceId: string, execSessionId: string, label?: string) => void;
 }
 

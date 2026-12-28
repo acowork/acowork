@@ -46,7 +46,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -602,7 +602,7 @@ pub struct ChatSession {
     #[serde(default)]
     pub title: String,
     /// Group owner (ADR-098 governance): the one who may govern the group —
-    /// rename / transfer / the group `chat.md`. For a `user_group` it is the
+    /// rename / transfer / the default responder. For a `user_group` it is the
     /// founder, moved only by [`transfer_owner`]. For a `project_group` it is
     /// the backing PM project's owner, **pushed** by PM through the ensure /
     /// sync routes (PM owns that relation; the chat row caches the fact the
@@ -698,64 +698,6 @@ pub(crate) fn messages_path(dir: &Path) -> PathBuf {
     dir.join("messages.jsonl")
 }
 
-/// The session's editable group-chat prompt override (`chat.md`).
-///
-/// Design 29 §3.1 / ADR-099 (extended): the whole chat-layer system prompt is
-/// replaceable by a `chat.md` file. A package supplies `prompts/chat.md`; a
-/// *group* session supplies its own copy here, and it wins over the package
-/// one for every agent that answers in this chat (a group is one shared
-/// voice). Seeded on first touch with [`default_group_chat_md`] so the group's
-/// settings panel always opens a real file instead of an empty "create it"
-/// state.
-fn chat_md_path(dir: &Path) -> PathBuf {
-    dir.join("chat.md")
-}
-
-/// The hardcoded default a group session's `chat.md` starts from — the
-/// "software's built-in prompt" the operator then edits in place.
-///
-/// It is the **whole** group chat prompt (kernel + a generic persona + the
-/// group scenario) — the built-in default `acowork-runtime` would assemble
-/// when no `chat.md` exists, so a group always opens a real, editable file.
-/// The persona stays generic (not the answering agent's manifest persona)
-/// because any member may answer; `{{agent_name}}` is substituted per
-/// answering agent at turn time.
-pub fn default_group_chat_md() -> String {
-    // Marked, so "never edited" survives a Runtime upgrade: the marker records
-    // the fingerprint of the bytes written here, and `is_default_chat_md`
-    // trusts it instead of comparing against whatever the current release
-    // ships (which would flip every untouched group to "customised" on the
-    // next kernel change).
-    acowork_core::chat_prompt::with_builtin_marker(&acowork_core::chat_prompt::default_chat_prompt(
-        true,
-        acowork_core::chat_prompt::DEFAULT_CHAT_PERSONA,
-    ))
-}
-
-/// True when a stored `chat.md` is still the built-in default — i.e. the
-/// operator never edited it, which is the question the panel badge asks.
-///
-/// Two kinds of evidence, in this order:
-///
-/// 1. the built-in marker written at seed time
-///    ([`acowork_core::chat_prompt::is_builtin_default`]). It carries the
-///    fingerprint of the bytes *this file* was created with, so an untouched
-///    file stays "default" across Runtime releases even though the current
-///    built-in has moved on;
-/// 2. byte equality against the current built-in, marker and the
-///    (Runtime-re-appliable) safety tail stripped. This is the only evidence an
-///    already-seeded, pre-marker file carries, and it also covers a hand edit
-///    that happens to reproduce the default exactly. It drifts with every
-///    kernel change, which is why (1) exists above it.
-pub fn is_default_chat_md(content: &str) -> bool {
-    use acowork_core::chat_prompt as cp;
-    if cp::is_builtin_default(content) {
-        return true;
-    }
-    let body = |text: &str| cp::strip_builtin_marker(cp::strip_chat_prompt_tail(text)).to_string();
-    body(content) == body(&default_group_chat_md())
-}
-
 /// ADR-098 governance gate shared by the group writes (rename / transfer /
 /// chat prompt): the caller must be the group owner or an admin. Both group
 /// kinds carry an owner id — a `user_group`'s founder (moved by
@@ -803,155 +745,6 @@ fn set_title_if_changed(session: &mut ChatSession, title: &str) -> bool {
     true
 }
 
-/// Upper bound on a session `chat.md`, shared with the runtime's own cap
-/// ([`acowork_core::chat_prompt::MAX_CHAT_PROMPT_BYTES`]) so a session file
-/// cannot smuggle in a prompt longer than the runtime would accept anyway.
-pub const MAX_CHAT_MD_BYTES: usize = acowork_core::chat_prompt::MAX_CHAT_PROMPT_BYTES;
-
-/// Kinds whose chat surface carries a group prompt file. 1:1 kinds do not:
-/// a DM uses the agent's own package `prompts/chat.md` (debug panel).
-fn carries_chat_md(kind: SessionKind) -> bool {
-    kind.is_group()
-}
-
-/// Load a group session's `chat.md` from disk, reading at most
-/// [`MAX_CHAT_MD_BYTES`] + 1 so the ceiling holds even for a file written
-/// out of band. `Ok(None)` when the file does not exist.
-///
-/// This is a whole-file read and stays one **by design**: `chat.md` is a
-/// user-authored prompt document, not a session log. ADR-096's red line
-/// forbids full reads of `messages.jsonl` — a file that grows with the
-/// conversation, where every row count / seq / span must come from write-time
-/// derived state. `chat.md` is capped on write ([`write_chat_md`]) and capped
-/// again here, so the request path never allocates more than the cap.
-fn load_chat_md_bounded(path: &Path) -> Result<Option<String>, String> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    let mut text = String::new();
-    file.take(MAX_CHAT_MD_BYTES as u64 + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    if text.len() > MAX_CHAT_MD_BYTES {
-        return Err(format!(
-            "chat.md exceeds the {MAX_CHAT_MD_BYTES}-byte cap"
-        ));
-    }
-    Ok(Some(text))
-}
-
-/// Read a group session's `chat.md`, seeding [`default_group_chat_md`] on the
-/// first touch. `Ok(None)` for kinds without a prompt file; an unreadable file
-/// is surfaced as `Err` (the caller answers 5xx) rather than masked by the
-/// default — same rule as the package loader. A failed seed write is
-/// best-effort: the content is still returned, so a read-only data dir keeps
-/// the surface working.
-pub fn read_chat_md(data_dir: &Path, session: &ChatSession) -> Result<Option<String>, String> {
-    if !carries_chat_md(session.kind) {
-        return Ok(None);
-    }
-    let path = chat_md_path(&session_dir(data_dir, &session.session_id));
-    match load_chat_md_bounded(&path)? {
-        Some(text) => Ok(Some(text)),
-        None => {
-            let seed = default_group_chat_md();
-            let _ = fs::write(&path, &seed);
-            Ok(Some(seed))
-        }
-    }
-}
-
-/// Overwrite a group session's `chat.md` (the per-chat customization).
-///
-/// Governance is checked here, under the session lock, from a freshly loaded
-/// row — not from a caller's stale snapshot, so a concurrent `transfer_owner`
-/// cannot flip the gate mid-write (ADR-098). The caller must be a participant
-/// (else `not_a_participant` → hidden 404) and the group owner or an admin
-/// (else `not_authorized` → 403). Only `user_group` / `project_group` carry the
-/// file.
-///
-/// The stored bytes are normalized with [`with_chat_prompt_tail`](
-/// acowork_core::chat_prompt::with_chat_prompt_tail) so the file always ends
-/// with the non-trimmable safety tail the Runtime re-applies anyway, and the
-/// size cap reserves room for it — a body saved at the cap is never silently
-/// truncated on the next turn. The write is atomic (tmp + rename) under the
-/// lock. Returns the exact bytes now stored.
-pub fn write_chat_md(
-    data_dir: &Path,
-    session_id: &str,
-    content: &str,
-    who: &str,
-    is_admin: bool,
-) -> Result<String, String> {
-    let body_budget =
-        MAX_CHAT_MD_BYTES - acowork_core::chat_prompt::CHAT_PROMPT_TAIL_RESERVE_BYTES;
-    let dir = session_dir(data_dir, session_id);
-    let lock_handle = session_lock(&dir);
-    let _guard = lock(&lock_handle);
-    let session = load(data_dir, session_id)?;
-    if !session.participants.iter().any(|p| p.id == who) {
-        return Err("not_a_participant".to_string());
-    }
-    if !carries_chat_md(session.kind) {
-        return Err("this chat session has no editable chat.md".to_string());
-    }
-    if !can_govern_group(&session, who, is_admin) {
-        return Err("not_authorized".to_string());
-    }
-    let body = acowork_core::chat_prompt::strip_chat_prompt_tail(content);
-    if body.len() > body_budget {
-        return Err(format!(
-            "chat.md exceeds the {MAX_CHAT_MD_BYTES}-byte cap (incl. the safety tail)"
-        ));
-    }
-    let content = acowork_core::chat_prompt::with_chat_prompt_tail(body);
-    let path = chat_md_path(&dir);
-    let tmp = path.with_extension("md.tmp");
-    fs::write(&tmp, &content).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, &path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })?;
-    Ok(content)
-}
-
-/// Reset a group session's `chat.md` to the built-in default by removing the
-/// override file — the next [`read_chat_md`] re-seeds [`default_group_chat_md`]
-/// on first touch, so there is no default text to duplicate on the client. Same
-/// governance as [`write_chat_md`]: a participant (else `not_a_participant` →
-/// hidden 404) who is the group owner or an admin (else `not_authorized` → 403),
-/// checked under the session lock. Only `user_group` / `project_group` carry the
-/// file. `Ok(())` is also returned when no override existed (already default).
-pub fn reset_chat_md(
-    data_dir: &Path,
-    session_id: &str,
-    who: &str,
-    is_admin: bool,
-) -> Result<(), String> {
-    let dir = session_dir(data_dir, session_id);
-    let lock_handle = session_lock(&dir);
-    let _guard = lock(&lock_handle);
-    let session = load(data_dir, session_id)?;
-    if !session.participants.iter().any(|p| p.id == who) {
-        return Err("not_a_participant".to_string());
-    }
-    if !carries_chat_md(session.kind) {
-        return Err("this chat session has no editable chat.md".to_string());
-    }
-    if !can_govern_group(&session, who, is_admin) {
-        return Err("not_authorized".to_string());
-    }
-    let path = chat_md_path(&dir);
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        // No override file: already on the default, nothing to reset.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
-}
-
 fn projects_index_path(data_dir: &Path) -> PathBuf {
     data_dir.join("chat-sessions.projects.json")
 }
@@ -984,8 +777,7 @@ fn session_lock(dir: &Path) -> Arc<Mutex<()>> {
 /// Phase 2). The repeat call is not a pure no-op there: an `owner` that is
 /// given is converged onto the existing row, because PM (the authority on who
 /// owns the project) re-asserts it on every ensure and the chat row must not
-/// keep a stale or missing one — ADR-098 governance of the group's `chat.md`
-/// reads it. Other kinds are created as given; duplicate participant ids are
+/// keep a stale or missing one, because ADR-098 governance reads it. Other kinds are created as given; duplicate participant ids are
 /// rejected, not silently deduped — a caller that passes the same id twice
 /// is confused about the membership it asked for.
 pub fn create_session(
@@ -3150,7 +2942,7 @@ pub fn find_project_group(data_dir: &Path, project_id: &str) -> Option<ChatSessi
 ///
 /// `owner` is the project's current owner as PM reports it (`Project::owner()`).
 /// Given, it is converged onto the session row — that id is what ADR-098
-/// governance of the group's `chat.md` checks — so an ownership transfer
+/// group governance checks — so an ownership transfer
 /// reaches the chat domain through the same call as the roster. `None` leaves
 /// the stored owner alone (a caller that does not know it must not clear it).
 ///
@@ -3574,122 +3366,6 @@ mod tests {
         ensure_pair(dir, human, agent, SessionKind::UserAgent, 100).expect("pair")
     }
 
-    fn group_session(dir: &Path) -> ChatSession {
-        let humans = [Participant::new("u-a", ParticipantIdentity::Human)];
-        create_session(dir, SessionKind::UserGroup, &humans, "G", Some("u-a"), None, 1)
-            .expect("group")
-    }
-
-    #[test]
-    fn group_chat_md_is_seeded_read_and_rewritten_but_one_to_one_has_none() {
-        let dir = temp_dir();
-        let group = group_session(&dir);
-        // First touch writes the built-in default and returns it...
-        let seeded = read_chat_md(&dir, &group).expect("read").expect("group has chat.md");
-        assert_eq!(seeded, default_group_chat_md());
-        assert!(session_dir(&dir, &group.session_id).join("chat.md").exists());
-        // ...and the same bytes come back untouched on the next read (no
-        // re-seed, no drift).
-        assert_eq!(read_chat_md(&dir, &group).unwrap().unwrap(), seeded);
-
-        // A rewrite is stored normalized: the body plus the re-applicable
-        // safety tail, exactly what the Runtime emits for that body.
-        let written = write_chat_md(&dir, &group.session_id, "Custom kernel.", "u-a", false).unwrap();
-        let expected = acowork_core::chat_prompt::with_chat_prompt_tail("Custom kernel.");
-        assert_eq!(written, expected);
-        assert_eq!(read_chat_md(&dir, &group).unwrap().unwrap(), expected);
-
-        // A 1:1 session carries no group prompt file at all: a DM uses the
-        // agent's own package `prompts/chat.md`.
-        let pair = pair_session(&dir);
-        assert!(read_chat_md(&dir, &pair).unwrap().is_none());
-        assert!(write_chat_md(&dir, &pair.session_id, "nope", "human-1", false).is_err());
-    }
-
-    #[test]
-    fn an_untouched_group_prompt_stays_default_after_the_builtin_moves_on() {
-        // A seed from an *older* release: its body is not what the current
-        // kernel produces, but its marker matches its own bytes — so it reads
-        // as unedited, which is what the panel badge asks. Without the marker
-        // every untouched group would flip to "customised" release after
-        // release.
-        let older = acowork_core::chat_prompt::with_builtin_marker(
-            "## Persona\nYou are {{agent_name}}, a kernel from an older release.",
-        );
-        assert!(
-            is_default_chat_md(&older),
-            "an untouched seed must not be reported as a hand edit just because the built-in changed"
-        );
-
-        // Editing it breaks the marker's promise.
-        let edited = acowork_core::chat_prompt::with_chat_prompt_tail(&older.replace("older", "newer"));
-        assert!(!is_default_chat_md(&edited));
-
-        // A pre-marker file (seeded before the marker existed) is still judged
-        // the only way it can be: byte equality with the current built-in.
-        assert!(is_default_chat_md(&acowork_core::chat_prompt::default_chat_prompt(
-            true,
-            acowork_core::chat_prompt::DEFAULT_CHAT_PERSONA,
-        )));
-        assert!(!is_default_chat_md("Something else entirely."));
-    }
-
-    #[test]
-    fn chat_md_write_is_gated_on_owner_or_admin() {
-        let dir = temp_dir();
-        let group = group_session(&dir); // owner = "u-a"
-        // A non-owner member is refused (403 vocabulary), leaving the file
-        // at its seeded default.
-        add_participant(
-            &dir,
-            &group.session_id,
-            &Participant::new("u-b", ParticipantIdentity::Human),
-            1,
-        )
-        .expect("invite");
-        assert_eq!(
-            write_chat_md(&dir, &group.session_id, "Takeover.", "u-b", false).unwrap_err(),
-            "not_authorized"
-        );
-        assert!(is_default_chat_md(&read_chat_md(&dir, &group).unwrap().unwrap()));
-        // The owner writes, and an admin who is a member writes a project group
-        // (a project group has no user-service owner, so only an admin governs
-        // it — participation is still the entry gate, matching rename/transfer).
-        assert!(write_chat_md(&dir, &group.session_id, "Owner edit.", "u-a", false).is_ok());
-        // A project group is governed the same way — its owner is the backing
-        // PM project's, pushed in by PM through the ensure / sync path. A
-        // plain member is refused; the project owner and an admin write. (The
-        // bug this pins: a project owner could delete the project but not edit
-        // its group prompt, because the chat row carried no owner.)
-        let proj = sync_group(
-            &dir,
-            "proj-gate",
-            &[
-                Participant::new("pm-owner", ParticipantIdentity::Human),
-                Participant::new("pm", ParticipantIdentity::Human),
-            ],
-            "",
-            Some("pm-owner"),
-            1,
-        )
-        .expect("project group");
-        assert_eq!(
-            write_chat_md(&dir, &proj.session_id, "nope", "pm", false).unwrap_err(),
-            "not_authorized"
-        );
-        assert!(
-            write_chat_md(&dir, &proj.session_id, "Project owner edit.", "pm-owner", false).is_ok()
-        );
-        add_participant(
-            &dir,
-            &proj.session_id,
-            &Participant::new("admin-1", ParticipantIdentity::Human),
-            1,
-        )
-        .expect("invite admin");
-        assert!(write_chat_md(&dir, &proj.session_id, "Admin edit.", "admin-1", true).is_ok());
-    }
-
     /// The project owner is a fact PM pushes, never one the chat domain
     /// invents. Ensure converges it onto an existing row (so the boot backfill
     /// heals rows written before the owner was carried, and a sync that does
@@ -3751,11 +3427,8 @@ mod tests {
         // member), yet governance moves both ways.
         let moved = sync_group(&dir, "proj-owner", &roster, "", Some("u-new"), 3).unwrap();
         assert_eq!(moved.owner.as_deref(), Some("u-new"));
-        assert!(write_chat_md(&dir, &moved.session_id, "new owns it", "u-new", false).is_ok());
-        assert_eq!(
-            write_chat_md(&dir, &moved.session_id, "stale claim", "u-old", false).unwrap_err(),
-            "not_authorized"
-        );
+        assert!(can_govern_group(&moved, "u-new", false));
+        assert!(!can_govern_group(&moved, "u-old", false));
 
         // A caller that does not know the owner leaves it alone.
         let kept = sync_group(&dir, "proj-owner", &roster, "", None, 4).unwrap();
@@ -3795,39 +3468,6 @@ mod tests {
         // A caller that does not know the title must not blank it.
         let kept = sync_group(&dir, "proj-title", &roster, "", Some("u-a"), 4).unwrap();
         assert_eq!(kept.title, "After again");
-    }
-
-    #[test]
-    fn chat_md_over_the_cap_is_refused() {
-        let dir = temp_dir();
-        let group = group_session(&dir);
-        let too_long = "a".repeat(MAX_CHAT_MD_BYTES + 1);
-        assert!(write_chat_md(&dir, &group.session_id, &too_long, "u-a", false).is_err());
-        // The file is left untouched by a refused write.
-        let _ = read_chat_md(&dir, &group);
-        assert_eq!(
-            fs::read_to_string(session_dir(&dir, &group.session_id).join("chat.md")).unwrap(),
-            default_group_chat_md()
-        );
-    }
-
-    /// A `chat.md` written out of band (not through `write_chat_md`) must not
-    /// turn the request path into an unbounded read: the loader reads at most
-    /// cap + 1 bytes and refuses the result.
-    #[test]
-    fn chat_md_over_the_cap_is_refused_on_read() {
-        let dir = temp_dir();
-        let group = group_session(&dir);
-        let path = session_dir(&dir, &group.session_id).join("chat.md");
-        fs::write(&path, "a".repeat(MAX_CHAT_MD_BYTES + 1)).unwrap();
-        let err = read_chat_md(&dir, &group).expect_err("over the cap must be refused");
-        assert!(err.contains("cap"), "unexpected error: {err}");
-
-        // At the cap the file is served as-is (the tail reserve is a write-side
-        // budget, not a read-side truncation).
-        fs::write(&path, "a".repeat(MAX_CHAT_MD_BYTES)).unwrap();
-        let text = read_chat_md(&dir, &group).unwrap().unwrap();
-        assert_eq!(text.len(), MAX_CHAT_MD_BYTES);
     }
 
     #[test]
@@ -5034,6 +4674,185 @@ mod tests {
         assert_eq!(second.ts, first.ts, "the stored row is returned verbatim");
         let (_, total) = read_messages(&dir, &s.session_id, 0, 10).unwrap();
         assert_eq!(total, 1);
+    }
+
+    /// ADR-135 / desktop "working on it": the Chat Runtime must not reuse the
+    /// human row's `message_id` as the answer row's id. The store's idempotency
+    /// then returns the existing `user_message`, writes nothing, and
+    /// `delivery.answered` stays false — which is exactly the production
+    /// failure where the child conversation already had a reply but Chat UI
+    /// never settled.
+    #[test]
+    fn chat_answer_reusing_human_message_id_is_a_silent_no_op() {
+        let dir = temp_dir();
+        let s = pair_session(&dir);
+        let human_id = "892dedf3-38f8-4168-878e-8bdcc144c1f3";
+        append_message(
+            &dir,
+            &s.session_id,
+            &msg("human-1", KIND_USER_MESSAGE, "hi", human_id),
+            1,
+        )
+        .expect("human send");
+
+        let (returned, wrote) = append_message(
+            &dir,
+            &s.session_id,
+            &answering(
+                msg("agent-1", KIND_AGENT_MESSAGE, "Hello!", human_id),
+                human_id,
+            ),
+            2,
+        )
+        .expect("deduped append still returns Ok");
+        assert!(
+            !wrote,
+            "reusing the human id must not invent a second row"
+        );
+        assert_eq!(
+            returned.kind, KIND_USER_MESSAGE,
+            "idempotency hands back the human row, not an agent answer"
+        );
+        let (rows, total) = read_messages(&dir, &s.session_id, 0, 10).unwrap();
+        assert_eq!(total, 1, "still only the human send: {rows:?}");
+        let answering = answering_rows(&dir, &s.session_id, &[human_id.to_string()]).unwrap();
+        assert!(
+            answering.get(human_id).map(|v| v.is_empty()).unwrap_or(true),
+            "nothing threads under the human row, so delivery cannot settle"
+        );
+    }
+
+    /// The settle contract the Runtime must meet: fresh answer id +
+    /// `in_reply_to` = human id → a real `agent_message` row that
+    /// `is_answer_row` counts.
+    #[test]
+    fn chat_answer_with_fresh_message_id_settles_the_human_row() {
+        let dir = temp_dir();
+        let s = pair_session(&dir);
+        let human_id = "892dedf3-38f8-4168-878e-8bdcc144c1f3";
+        append_message(
+            &dir,
+            &s.session_id,
+            &msg("human-1", KIND_USER_MESSAGE, "hi", human_id),
+            1,
+        )
+        .expect("human send");
+
+        let answer_id = "answer-not-the-human-id";
+        let (stored, wrote) = append_message(
+            &dir,
+            &s.session_id,
+            &answering(
+                msg("agent-1", KIND_AGENT_MESSAGE, "Hello!", answer_id),
+                human_id,
+            ),
+            2,
+        )
+        .expect("chat-native answer");
+        assert!(wrote);
+        assert_eq!(stored.kind, KIND_AGENT_MESSAGE);
+        assert_eq!(stored.meta.message_id, answer_id);
+        assert_eq!(stored.meta.in_reply_to, human_id);
+
+        let (rows, total) = read_messages(&dir, &s.session_id, 0, 10).unwrap();
+        assert_eq!(total, 2, "{rows:?}");
+        let answering = answering_rows(&dir, &s.session_id, &[human_id.to_string()]).unwrap();
+        let under = answering.get(human_id).expect("threaded answers");
+        assert_eq!(under.len(), 1);
+        assert_eq!(under[0].kind, KIND_AGENT_MESSAGE);
+        assert!(acowork_core::intent::chat_kinds::is_answer_row(
+            under[0].kind.as_str(),
+            under[0].meta.notice_type.as_str(),
+        ));
+    }
+
+    /// Glue the Runtime emit shape (fresh answer id + in_reply_to) to the
+    /// read-model surfaces actually consume: `delivery.answered` on the
+    /// human row via [`crate::chat_view::read_page`].
+    #[test]
+    fn chat_append_meta_settles_delivery_answered() {
+        let dir = temp_dir();
+        let s = pair_session(&dir);
+        let human_id = "human-row-for-settle";
+        append_message(
+            &dir,
+            &s.session_id,
+            &msg("human-1", KIND_USER_MESSAGE, "hi", human_id),
+            1,
+        )
+        .expect("human send");
+        append_message(
+            &dir,
+            &s.session_id,
+            &answering(
+                msg(
+                    "agent-1",
+                    KIND_AGENT_MESSAGE,
+                    "Hello! How can I help?",
+                    "fresh-answer-id",
+                ),
+                human_id,
+            ),
+            2,
+        )
+        .expect("runtime-shaped append");
+
+        let alerts = crate::chat_alerts::AlertStore::default();
+        let (page, total) =
+            crate::chat_view::read_page(&dir, &s.session_id, 0, 50, &alerts).unwrap();
+        assert_eq!(total, 2);
+        let human = page
+            .iter()
+            .find(|r| r.row.meta.message_id == human_id)
+            .expect("human row");
+        let delivery = human.delivery.as_ref().expect("delivery projection");
+        assert!(
+            delivery.answered,
+            "fresh agent_message must settle the send: {delivery:?}"
+        );
+        assert_eq!(
+            delivery.answered_by.as_ref().map(|a| a.kind.as_str()),
+            Some(KIND_AGENT_MESSAGE)
+        );
+    }
+
+    /// Failure path of `spawn_chat_agent_turn`: same settle contract, body is
+    /// the failure sentence Runtime writes when the chat turn cannot finish.
+    #[test]
+    fn chat_failure_answer_with_fresh_id_settles_human_row() {
+        let dir = temp_dir();
+        let s = pair_session(&dir);
+        let human_id = "human-row-fail-settle";
+        append_message(
+            &dir,
+            &s.session_id,
+            &msg("human-1", KIND_USER_MESSAGE, "hi", human_id),
+            1,
+        )
+        .expect("human send");
+        let body = "This turn ended without finishing: timed out. The session is idle — change its model or provider, or press Retry, to continue.";
+        append_message(
+            &dir,
+            &s.session_id,
+            &answering(
+                msg("agent-1", KIND_AGENT_MESSAGE, body, "fail-answer-id"),
+                human_id,
+            ),
+            2,
+        )
+        .expect("failure append");
+
+        let alerts = crate::chat_alerts::AlertStore::default();
+        let (page, _) =
+            crate::chat_view::read_page(&dir, &s.session_id, 0, 50, &alerts).unwrap();
+        let human = page
+            .iter()
+            .find(|r| r.row.meta.message_id == human_id)
+            .expect("human row");
+        assert!(
+            human.delivery.as_ref().is_some_and(|d| d.answered),
+            "failure answer must still clear working-on-it"
+        );
     }
 
     #[test]

@@ -2893,7 +2893,7 @@
     "emptyDir": "Empty folder",
     "reset": "Reset prompt files to the built-in default",
     "resetTitle": "Reset to built-in default",
-    "resetMessage": "When Setup targets Chat, this restores the ADR-135 chat-agent identity (system.md). On the primary agent there is no framework-owned chat.md anymore — package-authored prompt files are left untouched.",
+    "resetMessage": "Restores the chat Bot's identity prompt (system.md) to the platform default. Package-authored prompt files are left untouched.",
     "resetConfirm": "Reset",
     "resetFailed": "Reset failed"
   },
@@ -3262,21 +3262,6 @@
   "groupTasks": {
     "title": "Tasks"
   },
-  "groupChatPrompt": {
-    "title": "Group chat prompt (chat.md)",
-    "isDefault": "Default",
-    "unsaved": "Unsaved",
-    "hint": "The whole chat prompt for this group. Saving it replaces the app's built-in default for every bot that answers here. The mandatory `# Safety` guardrail is appended automatically and is not shown or editable here.",
-    "readOnlyHint": "The whole chat prompt for this group. Only the group owner or an admin can edit it. The mandatory `# Safety` guardrail is appended automatically and is not shown here.",
-    "save": "Save",
-    "restore": "Restore default",
-    "saved": "Group chat prompt saved",
-    "saveFailed": "Save failed",
-    "custom": "Custom",
-    "edit": "Edit",
-    "restored": "Group chat prompt restored to default",
-    "restoreFailed": "Restore failed"
-  },
   "groupResponder": {
     "title": "Default responder",
     "valueNone": "Not set",
@@ -3451,9 +3436,9 @@
       "title": "Sign-in required",
       "genericHint": "Finish login in this engine’s own app or CLI, then continue here.",
       "hintLocalLaunch": "Open this engine’s login on this machine, finish in the browser, then come back.",
-      "hintRemote": "This agent runs on {{node}}. Sign in there (SSH/RDP or that machine’s terminal), then refresh.",
+      "hintRemote": "This Bot runs on {{node}}. Sign in there (SSH/RDP or that machine’s terminal), then refresh.",
       "hintEnvLocal": "Set {{env}} in this machine’s User environment, then refresh.",
-      "hintEnvRemote": "Set {{env}} on {{node}} (the Node that hosts this agent), then refresh.",
+      "hintEnvRemote": "Set {{env}} on {{node}} (the Node that hosts this Bot), then refresh.",
       "nodeFallback": "the remote Node",
       "actionLaunch": "Sign in",
       "actionCopy": "Copy command",

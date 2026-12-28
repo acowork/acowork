@@ -96,6 +96,14 @@ describe("openTaskExecSession", () => {
     expect(await openTaskExecSession("p-1", "t-1")).toBe("ok");
     expect(useLayoutStore.getState().panelsDialogOpen).toBe(false);
     expect(h.openSession).toHaveBeenCalledWith("i", "s", { prepend: true });
+    // openSession / setMode before selectAgent — otherwise cold-start
+    // adoptRuntimeTabs can yank the drill onto another foreground tab.
+    expect(h.setMode.mock.invocationCallOrder[0]).toBeLessThan(
+      h.selectAgent.mock.invocationCallOrder[0]!,
+    );
+    expect(h.openSession.mock.invocationCallOrder[0]).toBeLessThan(
+      h.selectAgent.mock.invocationCallOrder[0]!,
+    );
   });
 
   it("leaves the dialog open when there is nothing to jump to", async () => {

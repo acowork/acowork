@@ -71,7 +71,8 @@ describe("DelegationBubble (ADR-135 D25)", () => {
     const bubble = getByTestId("subagent-light-bubble");
     expect(bubble.contains(note)).toBe(true);
     expect(note.style.clipPath).toMatch(/polygon/);
-    expect(note.className).toMatch(/bg-emerald-400/);
+    // Themeable status token, never a bare palette class (CSS red line).
+    expect(note.className).toMatch(/bg-ok-surface/);
     // Float so later lines wrap under the tag (not a flex column indent).
     expect(note.className).toMatch(/\bfloat-left\b/);
     expect(bubble.className).not.toMatch(/\bflex\b/);

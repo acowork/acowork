@@ -44,12 +44,18 @@ pub(crate) async fn phase_b_init_session(
         .unwrap_or_default()
         .unwrap_or_default();
 
-    // ADR-033 + Bug B fix v4: resolve the initial model/provider from
-    // `available_cache` BEFORE creating a new conversation. Without this
-    // a fresh session persisted `model = None, provider = None`, and the
-    // session_task would later bind a noop provider for the entire
+    // ADR-033 + Bug B fix v4 + ADR-110: resolve the initial model/provider
+    // from `available_cache` BEFORE creating a new conversation. Without
+    // this a fresh session persisted `model = None, provider = None`, and
+    // the session_task would later bind a noop provider for the entire
     // session lifetime (Bug B: first chat after onboarding failed with
     // "unexpected error").
+    //
+    // Prefer `agent_config.json::{default_provider, default_model}` when
+    // that pair (or the model alone) is present in the cache — taking
+    // `providers.first()` silently ignored the Setup-panel pick and
+    // bound whatever the Gateway listed first (e.g. an OpenRouter free
+    // model) even when the operator had chosen DeepSeek.
     //
     // The pull loop in `agent_init::phase_a` blocks until either the
     // Gateway returns 200 + a non-empty `AvailableProviders` snapshot,
@@ -59,6 +65,10 @@ pub(crate) async fn phase_b_init_session(
     // cold-start race where the Gateway is still booting when the
     // Runtime spawns (the active pull then keeps retrying and the
     // next session creation picks up the cache automatically).
+    let preferred =
+        crate::middleware::domain::agent::config::AgentSessionDefaults::from_agent_config(
+            &agent_cfg,
+        );
     let cache_initial_provider_model: Option<(String, String)> =
         if let Some(ref cache) = ctx.available_cache {
             // Try once with a short grace period — the pull in phase_a
@@ -72,15 +82,14 @@ pub(crate) async fn phase_b_init_session(
                 {
                     let cache_read = cache.read().await;
                     if let Some(ref available) = cache_read.providers
-                        && let Some(found) = available.providers.iter().find_map(|p| {
-                            if p.api_key.is_empty() {
-                                None
-                            } else {
-                                p.models.first().map(|m| (p.id.clone(), m.id.clone()))
-                            }
-                        })
+                        && let Some((p, m)) =
+                            crate::middleware::domain::agent::llm_availability::resolve_preferred_provider_model(
+                                available,
+                                preferred.provider.as_deref(),
+                                preferred.model.as_deref(),
+                            )
                     {
-                        break Some(found);
+                        break Some((p.id.clone(), m.id.clone()));
                     }
                 }
                 if grace_start.elapsed() >= cache_grace {
@@ -95,6 +104,8 @@ pub(crate) async fn phase_b_init_session(
         tracing::info!(
             provider_id = %pid,
             model_id = %mid,
+            preferred_provider = ?preferred.provider,
+            preferred_model = ?preferred.model,
             "Resolved initial session model/provider from available_cache"
         );
     } else {
@@ -161,8 +172,8 @@ pub(crate) async fn phase_b_init_session(
         // Use the cache-resolved values when present (Bug B fix v4);
         // fall back to None so the legacy validation / noop path
         // takes over on Gateway failure.
-        let (initial_model, initial_provider) = match cache_initial_provider_model {
-            Some((pid, mid)) => (Some(mid), Some(pid)),
+        let (initial_model, initial_provider) = match &cache_initial_provider_model {
+            Some((pid, mid)) => (Some(mid.clone()), Some(pid.clone())),
             None => (None, None),
         };
         let (conv, config_rx, state_rx) = crate::middleware::domain::conversation::ConversationSession::new(
@@ -232,7 +243,7 @@ pub(crate) async fn phase_b_init_session(
                 } else {
                     // Two independent sources can authorize a provider_id:
                     //   1. Phase A default (`gateway_current_provider_id`) —
-                    //      the first provider with a key in the MQTT cache.
+                    //      whatever boot resolved (agent default or ADR-056).
                     //   2. MQTT `available_cache` (ADR-033) — keys
                     //      are shipped inline per `mqtt.md` §3.1.1.
                     ctx.gateway_current_provider_id.as_deref() == Some(provider_id.as_str())
@@ -243,13 +254,17 @@ pub(crate) async fn phase_b_init_session(
         };
 
         if !is_valid {
-            let fallback_model = ctx
-                .provider_config
-                .as_ref()
-                .map(|c| &c.providers)
-                .and_then(|p| p.first())
-                .and_then(|p| p.models.first())
-                .map(|m| m.id.clone());
+            // Prefer the same ADR-110 pair we would seed a new session with
+            // (agent_config default when present in the cache), not the
+            // Gateway list's first entry — that was how an invalid resume
+            // silently landed on an unrelated free model.
+            // Same resolver as new-session seed: agent default → ADR-056
+            // chain. Do not invent `providers.first()` — list order is not
+            // a preference.
+            let (fallback_model, fallback_provider) = cache_initial_provider_model
+                .clone()
+                .map(|(pid, mid)| (Some(mid), Some(pid)))
+                .unwrap_or((None, None));
 
             if let Some(ref fallback) = fallback_model {
                 tracing::warn!(
@@ -257,9 +272,10 @@ pub(crate) async fn phase_b_init_session(
                     invalid_model = ?session_model,
                     invalid_provider = ?session_provider,
                     fallback = %fallback,
+                    fallback_provider = ?fallback_provider,
                     "Session model/provider invalid, falling back"
                 );
-                conv.update_model_provider(fallback, None);
+                conv.update_model_provider(fallback, fallback_provider.as_deref());
             }
         }
     }
@@ -411,10 +427,6 @@ pub(crate) async fn phase_b_init_session(
         *c.compact_template.write().unwrap() = ctx.compact_template.clone();
         *c.title_prompt.write().unwrap() = ctx.title_prompt.clone();
         *c.abstention_prompt.write().unwrap() = ctx.abstention_prompt.clone();
-
-        // ADR-099: chat router persona (prompts/chat.md). Read only by the
-        // chat-layer prompt builder; never folded into the execute prompt.
-        *c.chat_persona.write().unwrap() = ctx.chat_persona.clone();
 
         // Provider list is loaded from agent_provider.json (persisted by the
         // MQTT handler on receiving acowork/global/providers).
@@ -814,15 +826,13 @@ pub(crate) async fn phase_b_init_session(
     // same instance the metadata service holds, to fold the Chat ledger into
     // the agent counters on startup (design 29 §4.4).
     //
-    // ADR-135 §9: built HERE, before the core is published, because the core
-    // also carries it (the chat agent's own turn books its model calls into
-    // the ledger) and `Arc::get_mut` is unavailable once the shared slot below
-    // holds a clone.
+    // ADR-135 §9: built HERE, before the core is published into the shared
+    // slot below. `RuntimeChatUsageService::new` holds a `Weak` to this core,
+    // so binding goes through interior mutability — `Arc::get_mut` would
+    // refuse while that Weak exists.
     let chat_usage_service: Arc<dyn crate::service::ChatUsageService> =
         crate::middleware::domain::RuntimeChatUsageService::new(&core);
-    Arc::get_mut(&mut core)
-        .expect("AgentCore must be unshared at construction")
-        .set_chat_usage(Arc::clone(&chat_usage_service));
+    core.set_chat_usage(Arc::clone(&chat_usage_service));
     {
         let core_clone = Arc::clone(&core);
         if let Ok(mut slot) = ctx.agent_core_shared.write() {

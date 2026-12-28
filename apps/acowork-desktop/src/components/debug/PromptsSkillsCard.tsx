@@ -297,10 +297,10 @@ export function PromptsSkillsCard() {
   }, [agentId, invalidateTree, refresh, setupTarget]);
 
   // The mirror of `reload`: the framework's built-in bytes are written over the
-  // prompt files it owns (today `prompts/chat.md`), then pushed into the live
-  // agent. It is the only way a Runtime upgrade's improved default reaches an
-  // installed package — `chat.md` is seeded once and never overwritten, so the
-  // file otherwise keeps the kernel it was installed with.
+  // prompt file it owns — only the chat subagent has one
+  // (`subagents/chat/prompts/system.md`, ADR-135 D18). It is the only way a
+  // Runtime upgrade's improved default reaches an installed definition, which
+  // is seeded once and never overwritten.
   //
   // Confirm first: the bytes on disk are the operator's, and this deletes them.
   const reset = useCallback(async () => {
@@ -332,6 +332,10 @@ export function PromptsSkillsCard() {
   }, [agentId, invalidateTree, refresh, setupTarget, t]);
 
   const busy = reloading || resetting;
+  // ADR-135 D18: only the chat subagent owns a framework default prompt — the
+  // primary definition and every other child answer `unsupported`, so the
+  // button would only ever fail.
+  const canReset = setupTarget === "chat";
 
   return (
     <>
@@ -339,16 +343,18 @@ export function PromptsSkillsCard() {
         title={t("debugFiles.title")}
         trailing={
           <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              disabled={!agentId || busy}
-              onClick={() => setConfirmReset(true)}
-              aria-label={t("debugFiles.reset")}
-              title={t("debugFiles.reset")}
-              className={ICON_BUTTON_CLASS}
-            >
-              <RotateCcw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />
-            </button>
+            {canReset && (
+              <button
+                type="button"
+                disabled={!agentId || busy}
+                onClick={() => setConfirmReset(true)}
+                aria-label={t("debugFiles.reset")}
+                title={t("debugFiles.reset")}
+                className={ICON_BUTTON_CLASS}
+              >
+                <RotateCcw className={`h-3.5 w-3.5 ${resetting ? "animate-spin" : ""}`} />
+              </button>
+            )}
             <button
               type="button"
               disabled={!agentId || busy}

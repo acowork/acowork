@@ -276,7 +276,12 @@ describe("PromptsSkillsCard", () => {
   // `reset` writes the framework's built-in bytes onto disk. Sharing one icon
   // is what made the panel look inert to an operator who wanted the built-in
   // chat prompt back after a Runtime upgrade.
-  it("offers reset beside reload, and both are separate controls", async () => {
+  //
+  // ADR-135 D18: only the chat subagent owns a framework default, so Reset is
+  // offered there and nowhere else — a button that can only answer
+  // `unsupported` is a trap.
+  it("offers reset beside reload on the chat subagent, and neither on the primary definition", async () => {
+    layoutState().setSetupTarget("chat");
     renderCard();
     await screen.findByText("prompts");
 
@@ -286,7 +291,18 @@ describe("PromptsSkillsCard", () => {
     ).toBeTruthy();
   });
 
+  it("hides reset when setup targets the primary definition", async () => {
+    renderCard();
+    await screen.findByText("prompts");
+
+    expect(screen.getByRole("button", { name: "Reload prompts & skills" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Reset prompt files to the built-in default" }),
+    ).toBeNull();
+  });
+
   it("posts to the reset endpoint only after the overwrite is confirmed", async () => {
+    layoutState().setSetupTarget("chat");
     renderCard();
     await screen.findByText("prompts");
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
@@ -303,7 +319,9 @@ describe("PromptsSkillsCard", () => {
 
     await waitFor(() => {
       const call = fetchMock.mock.calls[0];
-      expect(call[0]).toBe("http://127.0.0.1:19876/api/agents/com.test.agent/prompts/reset");
+      expect(call[0]).toBe(
+        "http://127.0.0.1:19876/api/agents/com.test.agent/prompts/reset?subagent=chat",
+      );
       expect(call[1]).toMatchObject({ method: "POST" });
     });
     // Reset is a write followed by the same reload the other button performs, so
@@ -312,6 +330,7 @@ describe("PromptsSkillsCard", () => {
   });
 
   it("cancelling the confirm leaves the prompt files alone", async () => {
+    layoutState().setSetupTarget("chat");
     renderCard();
     await screen.findByText("prompts");
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;

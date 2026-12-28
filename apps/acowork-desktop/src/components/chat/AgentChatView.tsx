@@ -103,9 +103,6 @@ import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { AttachedContextChips } from "./AttachedContextChips";
 import { ChatRunBubble } from "./ChatRunBubble";
-import { ChildSessionView, useSubagentAgentSession } from "./ChildSessionView";
-import { ExecSessionCapsuleBar } from "./ExecSessionCapsuleBar";
-import { useSubagentCapsuleStore } from "../../stores/subagentCapsuleStore";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
@@ -565,15 +562,15 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // typing `@`. `address` is "what was chosen for this draft".
   const [addressStage, setAddressStage] = useState<"typed" | null>(null);
   const [address, setAddress] = useState<AddressPick | null>(null);
-  /** ADR-135 §9.10 R1 #5: execute-session capsules live in the store — one
-   *  capsule per opened session; the active one covers the transcript. */
-  const openAgentSession = useSubagentCapsuleStore((s) => s.openAgentSession);
-  const activeExecSessionId = useSubagentAgentSession(agentId);
+  /** ADR-135: Chat → Execute jumps to the primary Session tab (same path as
+   *  clicking an exec tab), not a read-only capsule overlay. Capsules are
+   *  Execute → Worker only (`DelegationCapsuleBar` on the exec surface). */
   const openExecSession = useCallback(
-    (_agentInstanceId: string, execSessionId: string, label?: string) => {
-      openAgentSession(agentId, execSessionId, { label });
+    (_agentInstanceId: string, execSessionId: string) => {
+      useChatSessionStore.getState().setMode(agentId, "exec");
+      void useChatStore.getState().openSession(agentId, execSessionId);
     },
-    [agentId, openAgentSession],
+    [agentId],
   );
   // The card asks the person who spoke, and in local mode there is exactly one
   // person but no id to compare against (see `mayAnswerCard`).
@@ -1266,9 +1263,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Execute-session capsules hang under the chat tab strip — one per
-          opened run; clicking the active capsule returns to the chat list. */}
-      <ExecSessionCapsuleBar agentId={agentId} />
       {/* Message stream — a relative box so the "back to bottom" arrow floats
           over the list (and above the composer), matching the execute-session
           affordance. No "to top" arrow: a Chat session grows without bound, so
@@ -1424,17 +1418,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
           >
             <ChevronsDown className="h-4 w-4 text-text-tertiary" />
           </button>
-        )}
-        {/* ADR-135 §9.10 R1 #5: the active execute-session capsule covers the
-            chat transcript. Capsule chrome lives in ExecSessionCapsuleBar. */}
-        {activeExecSessionId && (
-          <div className="absolute inset-0 z-20">
-            <ChildSessionView
-              agentId={agentId}
-              agentSession={activeExecSessionId}
-              hideChrome
-            />
-          </div>
         )}
       </div>
 

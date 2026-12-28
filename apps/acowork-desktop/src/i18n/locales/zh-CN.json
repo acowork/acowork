@@ -2904,7 +2904,7 @@
     "emptyDir": "空文件夹",
     "reset": "将提示词恢复为内置默认",
     "resetTitle": "恢复内置默认",
-    "resetMessage": "当 Setup 指向 Chat 时，会恢复 ADR-135 聊天身份（system.md）。主 Agent 不再有框架托管的 chat.md——包自带的提示词文件不受影响。",
+    "resetMessage": "把聊天 Bot 的身份提示词（system.md）恢复为平台默认。包自带的提示词文件不受影响。",
     "resetConfirm": "恢复",
     "resetFailed": "恢复失败"
   },
@@ -3273,21 +3273,6 @@
   "groupTasks": {
     "title": "任务"
   },
-  "groupChatPrompt": {
-    "title": "群聊提示词 (chat.md)",
-    "isDefault": "默认",
-    "unsaved": "未保存",
-    "hint": "本群聊的整段聊天提示词。保存后覆盖应用内置的默认提示词,对该群里回答的所有 bot 生效。系统会自动追加一段不可删改的 `# Safety` 安全底线,不在此显示、也不可在此编辑。",
-    "readOnlyHint": "本群聊的整段聊天提示词。仅群主或管理员可以编辑。系统会自动追加一段不可删改的 `# Safety` 安全底线,不在此显示。",
-    "save": "保存",
-    "restore": "恢复默认",
-    "saved": "群聊提示词已保存",
-    "saveFailed": "保存失败",
-    "custom": "自定义",
-    "edit": "编辑",
-    "restored": "群聊提示词已恢复默认",
-    "restoreFailed": "恢复失败"
-  },
   "groupResponder": {
     "title": "默认接收 Bot",
     "valueNone": "未指定",
@@ -3462,9 +3447,9 @@
       "title": "需要登录",
       "genericHint": "请先在该引擎自带的应用或 CLI 中完成登录，再回到此处继续。",
       "hintLocalLaunch": "将在本机打开该引擎的登录流程，请在浏览器中完成后回来。",
-      "hintRemote": "此 Agent 跑在 {{node}} 上。请到那台机器（SSH/RDP 或本机终端）完成登录，然后点刷新。",
+      "hintRemote": "此 Bot 跑在 {{node}} 上。请到那台机器（SSH/RDP 或本机终端）完成登录，然后点刷新。",
       "hintEnvLocal": "请在本机用户环境变量中设置 {{env}}，然后刷新。",
-      "hintEnvRemote": "请在托管此 Agent 的节点 {{node}} 上设置 {{env}}，然后刷新。",
+      "hintEnvRemote": "请在托管此 Bot 的节点 {{node}} 上设置 {{env}}，然后刷新。",
       "nodeFallback": "远程节点",
       "actionLaunch": "去登录",
       "actionCopy": "复制命令",

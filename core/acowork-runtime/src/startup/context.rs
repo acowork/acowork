@@ -164,12 +164,6 @@ pub(crate) struct AgentBootContext {
     /// `EpisodicDistiller` owns its own internal prompts.
     pub abstention_prompt: Option<String>,
 
-    /// ADR-099: optional Chat Router persona (package file:
-    /// `prompts/chat.md`). Replaces only the persona section of the
-    /// chat-layer system prompt; `None` falls back to the manifest's
-    /// `display_name` / `role` / `description`.
-    pub chat_persona: Option<String>,
-
     // Shared handles
     pub mcp_notifier: Arc<crate::middleware::domain::tools::mcp::mcp_notify::McpConfigNotifier>,
     /// ADR-124 §6: "this agent's writable layer changed". `self_evolve` rings

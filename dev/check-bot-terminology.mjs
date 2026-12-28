@@ -73,6 +73,13 @@ const LOCALE_WHITELIST = [
     //    Added with the PM activity trail on card "Agent→Bot 文案统一"
     //    (hub dbb2dae / this commit) — see the whitelist rule in the header.
     [/subagents\//g, 'package-contract directory name (ADR-135)'],
+    // ② third-party/ecosystem name — the external runtime "Cursor Agent"
+    //    (`agentSetup.runtimeProfileCursor`, `external.cursor.login`). The
+    //    product is called that; renaming it would misname someone else's
+    //    product. Added with the PM activity trail on card
+    //    "review一下本地修改未提交的代码" (t-aba71c0f) — see the whitelist rule
+    //    in the header.
+    [/Cursor Agent/g, 'third-party product name'],
 ];
 
 function checkLocales() {
