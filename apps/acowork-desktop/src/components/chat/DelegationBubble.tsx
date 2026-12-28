@@ -44,14 +44,14 @@ const BODY_I18N: Record<SubagentLiveStatus, string> = {
   interrupted: "subagent.bodyInterrupted",
 };
 
-/** Arrow-tag palette — themeable status surface + its own ink (same recipe as
- *  every other status badge in the app; a theme pack recolours them). */
+/** Arrow-tag palette — solid fill + white ink, the same recipe as the PM status
+ *  and priority pills (`bg-pill-* text-white`; a theme pack recolours them). */
 const STATUS_NOTE_CLASS: Record<SubagentLiveStatus, string> = {
-  running: "bg-info-surface text-info",
-  waiting_approval: "bg-warning-surface text-warning-quiet",
-  idle: "bg-ok-surface text-ok",
-  failed: "bg-danger-surface text-danger-text",
-  interrupted: "bg-surface-strong text-text-secondary",
+  running: "bg-pill-blue text-white",
+  waiting_approval: "bg-pill-amber text-white",
+  idle: "bg-pill-green text-white",
+  failed: "bg-pill-red text-white",
+  interrupted: "bg-pill-neutral text-white",
 };
 
 export interface DelegationBubbleAvatar {
