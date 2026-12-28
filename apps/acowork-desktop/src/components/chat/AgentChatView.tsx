@@ -103,6 +103,7 @@ import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { AttachedContextChips } from "./AttachedContextChips";
 import { ChatRunBubble } from "./ChatRunBubble";
+import { ChatExecuteJobsFromHost } from "./ChatExecuteJobCard";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
@@ -775,6 +776,14 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     preferLiveActivity(chatHostStatus, waitRunStatus),
     t,
   );
+  // Exec sessions already folded from `execution_round` — skip duplicate bubbles.
+  const coveredExecSessions = useMemo(() => {
+    const ids = new Set<string>();
+    for (const it of items) {
+      if (it.kind === "run") ids.add(it.execSessionId);
+    }
+    return ids;
+  }, [items]);
 
   const askBlock = useMemo(() => activeAsk(items), [items]);
   // Optimistic exec-session title seed (ADR-099). A Router-created execute
@@ -1364,6 +1373,15 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                 onLocateRef={handleLocateRef}
               />
             )}
+          />
+          {/* Chat→execute: host intent_send tool_result → DelegationBubble.
+              Drawn here (after the Chat-log fold) because delegated execute
+              turns no longer write `execution_round` rows into the log. */}
+          <ChatExecuteJobsFromHost
+            agentId={agentId}
+            hostSessionId={chatHostSessionId}
+            excludeSessionIds={coveredExecSessions}
+            onOpen={openExecSession}
           />
           {/* D9, first person only: this claims that a send THIS device made
               has not been answered yet. It starts from the id that send's

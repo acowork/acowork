@@ -1331,6 +1331,12 @@ impl SubagentHostManager {
                         "",
                         "",
                     );
+                    // Same human projection as Gateway inbound / chat→execute
+                    // (IntentDisplayBody: Markdown + foldable source envelope).
+                    let display =
+                        crate::middleware::domain::agent::intent_turn::render_intent_display(
+                            "request", &action, &params,
+                        );
                     let surface = TurnSurface::new(
                         String::new(),
                         &message_id,
@@ -1354,7 +1360,7 @@ impl SubagentHostManager {
                         task_id: String::new(),
                         opened_new: Some(opened_new),
                         context_refs: Vec::new(),
-                        display: None,
+                        display,
                     }
                 }
                 // ADR-135 D22: the chat host's own turn. `chat_host_turn` is

@@ -370,11 +370,35 @@ impl IntentSendTool {
             return Self::fail("The execute agent's session manager is not ready yet.");
         };
         let message_id = uuid::Uuid::new_v4().to_string();
-        let content = serde_json::json!({
-            "action": action,
-            "params": params.get("params").cloned().unwrap_or_else(|| serde_json::json!({})),
-        })
-        .to_string();
+        // Same dual text as Gateway bot↔bot (design 27 §5.4.5 / ADR-102):
+        // `content` is the machine envelope the model reads; `display` is the
+        // Markdown projection + foldable source the human surfaces paint.
+        // `kind: "chat"` still labels the SessionMessage origin, but the
+        // envelope/display renderers take AgentRequest ("request") so
+        // `render_envelope` stays on (wire `user_message` is the human Chat
+        // origin — a bare `"chat"` already parses as AgentRequest, and we
+        // spell `request` here so the stored display.origin matches bot↔bot).
+        let intent_params = params
+            .get("params")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let content = crate::middleware::domain::agent::intent_turn::render_intent_message(
+            &link.instance_id,
+            action,
+            &intent_params,
+            &message_id,
+            "",
+            &coords.chat_session_id,
+            "",
+            "request",
+            "",
+            "",
+        );
+        let display = crate::middleware::domain::agent::intent_turn::render_intent_display(
+            "request",
+            action,
+            &intent_params,
+        );
 
         let mut sm = parent.lock().await;
         let target = if coords.execute_session_id.is_empty() {
@@ -409,7 +433,7 @@ impl IntentSendTool {
             task_id: String::new(),
             opened_new: Some(opened_new),
             context_refs: Vec::new(),
-            display: None,
+            display,
         };
         let delivery = crate::middleware::domain::agent::session::RoutedIntent::NextTurn;
         // §9.10 R2 #5: the relay's progress baseline is sampled **before** the
@@ -1114,6 +1138,47 @@ mod tests {
         assert_eq!(surface.has_human, Some(false));
         assert!(surface.chat_session_id.is_empty(), "writes no group row");
         assert!(!surface.round_id.is_empty(), "still carries its round id");
+    }
+
+    /// Chat→execute dual text: envelope for the model, IntentDisplay for humans
+    /// (same projection Gateway bot↔bot already writes).
+    #[test]
+    fn chat_execute_intent_gets_display_projection() {
+        let action = "develop";
+        let intent_params = serde_json::json!({
+            "brief": "Unify scroll edge shadows on the desktop."
+        });
+        let display = crate::middleware::domain::agent::intent_turn::render_intent_display(
+            "request",
+            action,
+            &intent_params,
+        )
+        .expect("prose params produce a display");
+        assert!(
+            display.body.contains("Unify scroll edge shadows"),
+            "body should carry the brief: {}",
+            display.body
+        );
+        let content = crate::middleware::domain::agent::intent_turn::render_intent_message(
+            "inst-1",
+            action,
+            &intent_params,
+            "m-1",
+            "",
+            "chat-1",
+            "",
+            "request",
+            "",
+            "",
+        );
+        assert!(
+            content.starts_with("[intent:inst-1:develop]"),
+            "content should be the machine envelope, got: {content}"
+        );
+        assert!(
+            !content.starts_with('{'),
+            "content must not be the raw action/params JSON"
+        );
     }
 
     /// ADR-135 D20 R4: `target = "execute"` is chat's alone — a host with no

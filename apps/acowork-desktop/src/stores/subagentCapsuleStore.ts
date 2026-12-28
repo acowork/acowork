@@ -141,6 +141,37 @@ function soleAgentSessionForeground(
   return changed ? out : agents;
 }
 
+/**
+ * Parse chat→execute `intent_send` tool result
+ * (`{ delivery: "in-process/async", session_id, round_id }`).
+ * Returns null for subagent footers / gateway errors / incomplete receipts.
+ */
+export function parseChatExecuteIntentResult(
+  content: string,
+): { sessionId: string; roundId?: string; delivery?: string } | null {
+  const raw = content.trim();
+  if (!raw.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(raw) as {
+      delivery?: unknown;
+      session_id?: unknown;
+      round_id?: unknown;
+    };
+    const sessionId =
+      typeof parsed.session_id === "string" ? parsed.session_id.trim() : "";
+    if (!sessionId) return null;
+    const delivery =
+      typeof parsed.delivery === "string" ? parsed.delivery.trim() : undefined;
+    // Chat→execute receipt is async; reject shapes that belong elsewhere.
+    if (delivery && delivery !== "in-process/async") return null;
+    const roundId =
+      typeof parsed.round_id === "string" ? parsed.round_id.trim() : undefined;
+    return { sessionId, roundId: roundId || undefined, delivery };
+  } catch {
+    return null;
+  }
+}
+
 /** Parse ADR-135 in-process intent_send tool result text. */
 export function parseInProcessSubagentResult(
   content: string,

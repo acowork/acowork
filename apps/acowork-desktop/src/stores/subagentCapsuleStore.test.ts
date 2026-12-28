@@ -1,11 +1,47 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  parseChatExecuteIntentResult,
   parseInProcessSubagentResult,
   parseSubagentTargetFromCall,
   subagentStatusLabel,
   useSubagentCapsuleStore,
 } from "./subagentCapsuleStore";
 import { useChatStore } from "./chatStore";
+
+describe("parseChatExecuteIntentResult", () => {
+  it("parses the async chat→execute receipt", () => {
+    expect(
+      parseChatExecuteIntentResult(
+        JSON.stringify({
+          delivery: "in-process/async",
+          session_id: "20261228_202608_e896f1",
+          round_id: "r:m-1",
+        }),
+      ),
+    ).toEqual({
+      sessionId: "20261228_202608_e896f1",
+      roundId: "r:m-1",
+      delivery: "in-process/async",
+    });
+  });
+
+  it("rejects subagent footers and non-JSON", () => {
+    expect(
+      parseChatExecuteIntentResult(
+        "Subagent 'x' replied (delivery: in-process, session_id: abc):\nok",
+      ),
+    ).toBeNull();
+    expect(parseChatExecuteIntentResult("not json")).toBeNull();
+  });
+
+  it("rejects receipts without session_id", () => {
+    expect(
+      parseChatExecuteIntentResult(
+        JSON.stringify({ delivery: "in-process/async", round_id: "r:1" }),
+      ),
+    ).toBeNull();
+  });
+});
 
 describe("parseSubagentTargetFromCall", () => {
   it("extracts name from subagent: target", () => {
