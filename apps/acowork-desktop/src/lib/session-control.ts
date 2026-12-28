@@ -279,6 +279,49 @@ export async function getEffectiveShellApproval(
 }
 
 /**
+ * The model a NEW round of this agent starts on, read off the agent's own
+ * config (`GET /api/agents/{id}/config` → `default_model` /
+ * `default_provider` / `default_reasoning_effort`, ADR-110) — the same
+ * envelope the Bot Setup panel edits.
+ *
+ * Best-effort by contract: a failed or opinion-less read returns `null` and
+ * the caller keeps its own fallback chain (a composer must still open when
+ * this fails). This replaces the per-agent `GET /api/agents/{id}/model`
+ * read, which has been a dead stub since ADR-033 (it answers empty strings
+ * unconditionally), so a Chat session with no draft pick never resolved a
+ * model — and with it never showed the reasoning control.
+ */
+export async function getAgentModelDefaults(
+  agentId: string,
+): Promise<{ model: string; provider: string; reasoningEffort?: string } | null> {
+  try {
+    const resp = await controlFetch("GET", `/api/agents/${agentId}/config`);
+    if (!resp.ok) return null;
+    const envelope = (await resp.json()) as {
+      config?: {
+        default_model?: string | null;
+        default_provider?: string | null;
+        default_reasoning_effort?: string | null;
+      } | null;
+    };
+    const cfg = envelope?.config;
+    const model = typeof cfg?.default_model === "string" ? cfg.default_model.trim() : "";
+    if (!model) return null;
+    const provider =
+      typeof cfg?.default_provider === "string" ? cfg.default_provider.trim() : "";
+    const reasoningEffort =
+      typeof cfg?.default_reasoning_effort === "string" &&
+      cfg.default_reasoning_effort.trim()
+        ? cfg.default_reasoning_effort.trim().toLowerCase()
+        : undefined;
+    return { model, provider, reasoningEffort };
+  } catch {
+    /* the caller falls back to its own chain */
+    return null;
+  }
+}
+
+/**
  * `GET /api/agents/{id}/sessions/{sid}/tool-policy` — the session layer of the
  * two-layer tool switch (ADR-109).
  *

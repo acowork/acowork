@@ -142,7 +142,7 @@ import { showToast } from "../common/ToastProvider";
 import { useAuthStore } from "../../stores/authStore";
 import { useGatewayStore } from "../../stores/gatewayStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
-import { getGatewayUrl } from "../../lib/config";
+import { getAgentModelDefaults } from "../../lib/session-control";
 import { useComposerSpill } from "./useComposerSpill";
 
 // ── Rows ───────────────────────────────────────────────────────────────
@@ -611,10 +611,18 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // fallbacks (an off-viewport row is NOT in the DOM) and visibility queries.
   const listRef = useRef<VirtualRowListHandle | null>(null);
 
-  // The agent's current model, read-only here (see header comment).
+  // The model the agent's config names for new rounds (ADR-110
+  // `default_model` / `default_provider` / `default_reasoning_effort`), used
+  // only when this Chat holds no draft pick of its own. It used to come from
+  // `GET /api/agents/{id}/model`, a stub that has answered empty strings
+  // since ADR-033 — so a draft-less Chat never resolved a model, and the
+  // composer's reasoning control (whose levels are model-dependent) never
+  // appeared. The bound execution session's live config, read below, wins
+  // over this: it is what the next round actually continues on.
   const [agentModel, setAgentModel] = useState<{
     model: string;
     provider: string;
+    reasoningEffort?: string;
   } | null>(null);
   // Re-run on `gatewayStatus`: this is one of the two conditions that decide
   // whether the model button exists at all (the other is `availableModels`),
@@ -625,30 +633,9 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   useEffect(() => {
     if (!gatewayConnected) return;
     let cancelled = false;
-    void (async () => {
-      try {
-        const token = useAuthStore.getState().accessToken;
-        const resp = await fetch(
-          `${getGatewayUrl()}/api/agents/${encodeURIComponent(agentId)}/model`,
-          {
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
-          },
-        );
-        if (resp.ok && !cancelled) {
-          const data = (await resp.json()) as {
-            model: string;
-            provider: string;
-          };
-          // Re-check after the await: with `gatewayConnected` in the deps,
-          // a flap (connected → error → connected) can overlap two runs for
-          // the same agentId, and the slow older response must not overwrite
-          // the newer one's result.
-          if (!cancelled) setAgentModel(data);
-        }
-      } catch {
-        /* toolbar simply shows no model chip */
-      }
-    })();
+    void getAgentModelDefaults(agentId).then((d) => {
+      if (d && !cancelled) setAgentModel(d);
+    });
     return () => {
       cancelled = true;
     };
@@ -772,6 +759,29 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       ? (s.agentStates?.[agentId]?.sessionStates?.[chatHostSessionId]?.sessionStatus ?? null)
       : null,
   );
+  // The bound execution session's live config (model / provider / reasoning
+  // effort). The Chat composer mirrors it when the Chat holds no draft pick:
+  // a continuing round runs ON this session, so its config — not the agent's
+  // new-session default — is what the next answer is produced with. The
+  // execution composer shows exactly this value; without the mirror the two
+  // menus disagreed on the same conversation.
+  const hostSessionConfig = useChatStore((s) =>
+    chatHostSessionId
+      ? s.agentStates?.[agentId]?.sessionStates?.[chatHostSessionId]
+      : undefined,
+  );
+  // A Chat surface never opened the host session, so its config may not have
+  // been pulled yet (the retained snapshot only lands for subscribed/loaded
+  // sessions). One ADR-047 pull per resolved host session covers that.
+  useEffect(() => {
+    if (!chatHostSessionId || hostSessionConfig?.model) return;
+    void useChatStore
+      .getState()
+      .fetchSessionConfig(agentId, chatHostSessionId)
+      .catch(() => {
+        /* the composer falls back to the agent config */
+      });
+  }, [agentId, chatHostSessionId, hostSessionConfig?.model]);
   const waitActivity = agentActivity(
     preferLiveActivity(chatHostStatus, waitRunStatus),
     t,
@@ -1234,9 +1244,15 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   const availableModels = useChatStore((s) => s.availableModels);
   const providerAccounts = useChatStore((s) => s.providerAccounts);
 
-  // The chip reflects the draft when set, else the agent's current config.
-  const currentModelId = draft.model ?? agentModel?.model ?? null;
-  const currentProviderId = draft.provider ?? agentModel?.provider ?? null;
+  // The chip reflects the draft when set, else the bound execution session's
+  // live config, else the agent's new-session default (ADR-110). The old
+  // last resort — the per-agent `/model` endpoint — has answered empty
+  // strings since ADR-033, which is why a draft-less Chat showed no model
+  // and no reasoning control while its own execution session showed both.
+  const currentModelId =
+    draft.model ?? hostSessionConfig?.model ?? agentModel?.model ?? null;
+  const currentProviderId =
+    draft.provider ?? hostSessionConfig?.provider ?? agentModel?.provider ?? null;
   // Reasoning affordance comes from the model inventory (the Chat surface
   // has no session to read `reasoningEffort` off). The label is resolved
   // through `defaultEffortOf` — the same three-level chain the execution
@@ -1249,8 +1265,19 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     ) ??
     availableModels.find((m) => m.name === currentModelId) ??
     null;
+  // Effort rides the same precedence as the model it belongs to. A draft
+  // MODEL pick must not inherit the host session's effort — a level of the
+  // old model may not exist on the new one — so when the draft names a
+  // model, the level comes from that model's own default instead. A host
+  // session without a resolved model yet contributes no effort either.
   const reasoningEffort =
-    draft.reasoning_effort ?? defaultEffortOf(currentModelEntry);
+    draft.reasoning_effort ??
+    (draft.model
+      ? undefined
+      : hostSessionConfig?.model
+        ? hostSessionConfig.reasoningEffort
+        : agentModel?.reasoningEffort) ??
+    defaultEffortOf(currentModelEntry);
   // The depth levels the current model declares (models.dev
   // `reasoning_options`). Undefined = unknown (custom model) -> the generic
   // level set.

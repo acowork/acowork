@@ -82,6 +82,44 @@ vi.mock("../../stores/chatSessionStore", async (importOriginal) => {
 // comes from here, so a case that wants the agent to look busy sets it.
 let chatStates: Record<string, unknown> = {};
 
+// The host resolve is pinned in its own suite; here it is a plain knob —
+// a case sets `hostSessionId` to stand in for "this Chat is bound to that
+// execution session" without the hook's HTTP round-trips.
+let hostSessionId: string | null = null;
+vi.mock("../../hooks/useChatHostSessionId", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../hooks/useChatHostSessionId")>();
+  return { ...actual, useChatHostSessionId: () => hostSessionId };
+});
+
+// The agent-config read is gated on the Gateway being up; the cases below
+// that exercise the draft-less chip need it connected (the real store's
+// initial status is not, and no MQTT lands in a unit test).
+vi.mock("../../stores/gatewayStore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../stores/gatewayStore")>();
+  return {
+    ...actual,
+    useGatewayStore: Object.assign(
+      (selector: (s: unknown) => unknown) => selector({ status: "connected" }),
+      { getState: () => actual.useGatewayStore.getState() },
+    ),
+  };
+});
+
+// The agent-config read behind the draft-less chip (ADR-110 defaults). The
+// real transport is pinned nowhere else; a case sets `agentModelDefaults` to
+// stand in for "the agent's config names a new-session model".
+let agentModelDefaults:
+  | { model: string; provider: string; reasoningEffort?: string }
+  | null = null;
+let fetchSessionConfigMock: ReturnType<typeof vi.fn> = vi.fn().mockResolvedValue(undefined);
+vi.mock("../../lib/session-control", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/session-control")>();
+  return {
+    ...actual,
+    getAgentModelDefaults: () => Promise.resolve(agentModelDefaults),
+  };
+});
+
 vi.mock("../../stores/chatStore", () => ({
   useChatStore: Object.assign(
     (selector: (state: unknown) => unknown) =>
@@ -92,6 +130,9 @@ vi.mock("../../stores/chatStore", () => ({
         // No execution session in these cases: the spill's workspace falls back
         // to agent home, which is what a Chat session with no draft pick uses.
         getActiveSessionId: () => null,
+        // The host session's config pull the composer fires when the bound
+        // execution session's model has not landed in the store yet.
+        fetchSessionConfig: (...a: unknown[]) => fetchSessionConfigMock(...(a as [])),
         // Optimistic-title seed (ADR-099): the event-row effect calls this once
         // per resolved exec session; stubbed here — the store's own suite
         // (chatStore.sessionTitle.test.ts) covers its real behaviour.
@@ -148,8 +189,10 @@ vi.mock("../../i18n/useTranslation", () => ({
 vi.mock("./ChatPanel", () => ({
   // The reasoning depth now travels WITH the model menu (second-level row), so
   // the stub surfaces it as an attribute — that is what the effort tests read.
-  ModelMenu: ({ effort }: { effort?: string | null }) => (
-    <div data-testid="model-menu" data-effort={effort ?? ""} />
+  // `data-model` is surfaced for the same reason: which model the chip
+  // resolved (draft > bound session > agent config) decides the levels shown.
+  ModelMenu: ({ effort, currentModel }: { effort?: string | null; currentModel?: string | null }) => (
+    <div data-testid="model-menu" data-effort={effort ?? ""} data-model={currentModel ?? ""} />
   ),
 }));
 vi.mock("./CodeBlock", () => ({ CodeBlock: () => <div /> }));
@@ -319,6 +362,8 @@ describe("AgentChatView event-log wiring", () => {
     sendingMap = {};
     inflightMap = {};
     agentRole = undefined;
+    hostSessionId = null;
+    agentModelDefaults = null;
     setModeMock = vi.fn();
     openSessionMock = vi.fn().mockResolvedValue(undefined);
     seedTitleMock = vi.fn();
@@ -912,6 +957,10 @@ describe("AgentChatView reasoning-effort toggle", () => {
     setModeMock = vi.fn();
     openSessionMock = vi.fn().mockResolvedValue(undefined);
     sendTextMock = vi.fn().mockResolvedValue(undefined);
+    hostSessionId = null;
+    agentModelDefaults = null;
+    chatStates = {};
+    fetchSessionConfigMock = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no network in test")));
   });
 
@@ -931,6 +980,93 @@ describe("AgentChatView reasoning-effort toggle", () => {
 
   it("shows no depth for a model that does not support reasoning", () => {
     availableModels = [{ name: "qwen3.8-flash", provider: "custom-loostone", reasoning: false }];
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    expect(screen.getByTestId("model-menu").getAttribute("data-effort")).toBe("");
+  });
+
+  // Regression: with no draft pick the chip resolved its model from
+  // `GET /api/agents/{id}/model`, a stub empty since ADR-033 — so a fresh
+  // Chat session showed a plain model list while its own execution session
+  // showed the reasoning slider. The chip now mirrors the bound session's
+  // live config first, then the agent's ADR-110 new-session defaults.
+  it("mirrors the bound execution session's model and depth with no draft", () => {
+    drafts = {};
+    hostSessionId = "exec-9";
+    chatStates = {
+      [AGENT]: {
+        sessionStates: {
+          "exec-9": {
+            model: "glm-5.4",
+            provider: "custom-loostone",
+            reasoningEffort: "high",
+          },
+        },
+      },
+    };
+    availableModels = [{ name: "glm-5.4", provider: "custom-loostone", reasoning: true }];
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    const menu = screen.getByTestId("model-menu");
+    expect(menu.getAttribute("data-model")).toBe("glm-5.4");
+    expect(menu.getAttribute("data-effort")).toBe("high");
+  });
+
+  it("pulls the bound session's config once when it has not landed", () => {
+    drafts = {};
+    hostSessionId = "exec-9";
+    chatStates = { [AGENT]: { sessionStates: { "exec-9": {} } } };
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    expect(fetchSessionConfigMock).toHaveBeenCalledWith(AGENT, "exec-9");
+  });
+
+  it("uses the agent's new-session defaults when there is no host session", async () => {
+    drafts = {};
+    agentModelDefaults = {
+      model: "qwen3.8-flash",
+      provider: "custom-loostone",
+      reasoningEffort: "medium",
+    };
+    availableModels = [{ name: "qwen3.8-flash", provider: "custom-loostone", reasoning: true }];
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    // The config read resolves asynchronously, like the HTTP it replaces.
+    await waitFor(() =>
+      expect(screen.getByTestId("model-menu").getAttribute("data-effort")).toBe("medium"),
+    );
+    expect(screen.getByTestId("model-menu").getAttribute("data-model")).toBe("qwen3.8-flash");
+  });
+
+  it("a draft model pick does not inherit the host session's depth", () => {
+    // The draft names a different model; `high` was the level of the model
+    // the host session runs, and may not exist on the picked one.
+    hostSessionId = "exec-9";
+    chatStates = {
+      [AGENT]: {
+        sessionStates: {
+          "exec-9": { model: "glm-5.4", provider: "custom-loostone", reasoningEffort: "high" },
+        },
+      },
+    };
+    availableModels = [
+      { name: "glm-5.4", provider: "custom-loostone", reasoning: true },
+      { name: "qwen3.8-flash", provider: "custom-loostone", reasoning: true },
+    ];
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    const menu = screen.getByTestId("model-menu");
+    expect(menu.getAttribute("data-model")).toBe("qwen3.8-flash");
+    expect(menu.getAttribute("data-effort")).toBe("auto");
+  });
+
+  it("a non-reasoning host model shows no depth even if the agent config has one", () => {
+    drafts = {};
+    hostSessionId = "exec-9";
+    chatStates = {
+      [AGENT]: {
+        sessionStates: {
+          "exec-9": { model: "plain-chat", provider: "custom-loostone", reasoningEffort: null },
+        },
+      },
+    };
+    agentModelDefaults = { model: "x", provider: "y", reasoningEffort: "medium" };
+    availableModels = [{ name: "plain-chat", provider: "custom-loostone", reasoning: false }];
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
     expect(screen.getByTestId("model-menu").getAttribute("data-effort")).toBe("");
   });
