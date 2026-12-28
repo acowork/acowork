@@ -1269,8 +1269,8 @@ body {
    `clip-path` `-24px` caps how far the blur can spill: raise that too if the
    blur goes past ~24px. */
 :root {
-  --pane-seam-shadow: 5px 0 10px -8px rgb(0 0 0 / 0.25);
-  --pane-seam-shadow-left: -5px 0 10px -8px rgb(0 0 0 / 0.25);
+  --pane-seam-shadow: 5px 0 14px -8px rgb(0 0 0 / 0.25);
+  --pane-seam-shadow-left: -5px 0 14px -8px rgb(0 0 0 / 0.25);
 }
 
 .dark {

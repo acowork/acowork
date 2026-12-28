@@ -1330,6 +1330,20 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
       const savedTurn = savedLedger && lastFirstVisibleMsgIdxRef.current != null
         ? savedLedger.known.get(lastFirstVisibleMsgIdxRef.current) ?? null
         : null;
+      // TEMP-DIAGNOSTIC (scroll-restore root-cause probe): the decision and the
+      // numbers behind it, written once per session switch away.
+      log.warn("[scroll-restore] snapshot", {
+        key,
+        atBottom: isProcessing(status) || distFromBottom <= 120,
+        distFromBottom: Math.round(distFromBottom),
+        scrollOffset: Math.round(scrollOffset),
+        scrollHeight: Math.round(scrollHeight),
+        clientHeight: Math.round(clientHeight),
+        positioned: scrollController.isPositioned(),
+        status,
+        firstVisibleBlockId,
+        firstVisibleMessageIndex: lastFirstVisibleMsgIdxRef.current,
+      });
       setScrollSnapshot(key, {
         atBottom: isProcessing(status) || distFromBottom <= 120,
         firstVisibleBlockId,

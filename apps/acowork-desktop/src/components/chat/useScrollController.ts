@@ -464,14 +464,19 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
       if (loop.cancelled || initRetryRef.current !== loop) return;
       const cur = vmlRefRef.current.current;
       let landed = false;
+      // TEMP-DIAGNOSTIC (scroll-restore root-cause probe): which branch the
+      // restore took, and whether the viewport is still there two frames later.
+      let branch = "none";
       if (cur) {
         if (initialAtBottom) {
           // User left at the tail — show the latest content.
+          branch = "bottom";
           landed = cur.scrollToBottom();
         } else if (initialFirstVisibleBlockId) {
           // User was browsing — restore the first visible block by stable id.
           // If the block is not in the loaded page (e.g. compaction removed
           // it), fall back to bottom so the user isn't stranded mid-list.
+          branch = "blockId";
           landed =
             cur.scrollToBlockId(initialFirstVisibleBlockId, initialBlockOffset ?? 0) ||
             // Same turn, different block identity: land on the turn's head
@@ -485,12 +490,38 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
             cur.scrollToBottom();
         } else {
           // Fresh open / no useful snapshot — scroll to bottom.
+          branch = "fresh-bottom";
           landed = cur.scrollToBottom();
         }
       }
       if (landed) {
         positionedRef.current = true;
         initRetryRef.current = null;
+        // TEMP-DIAGNOSTIC (scroll-restore root-cause probe).
+        log.warn("[scroll-restore] init-scroll landed", {
+          sessionKey,
+          branch,
+          initialAtBottom,
+          initialFirstVisibleBlockId,
+          initialBlockOffset,
+        });
+        if (initialAtBottom) {
+          // Two frames later: is the viewport still where we put it? A large
+          // gap here means the restore ran before row heights settled.
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const el = containerRefRef.current.current;
+              if (!el) return;
+              log.warn("[scroll-restore] landed-bottom check", {
+                sessionKey,
+                gap: Math.round(contentBottomGap(el)),
+                scrollTop: Math.round(el.scrollTop),
+                scrollHeight: Math.round(el.scrollHeight),
+                clientHeight: Math.round(el.clientHeight),
+              });
+            }),
+          );
+        }
         return;
       }
       if (performance.now() >= deadline) {
