@@ -90,6 +90,8 @@
   --shadow-menu: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
   /* The card elevation step — see globals.css `.card-lift`. */
   --shadow-card: 0 1px 2px rgb(16 24 40 / 0.04), 0 2px 8px rgb(16 24 40 / 0.05);
+  /* Scroll-edge shadow — see globals.css `--color-scroll-shadow`. */
+  --color-scroll-shadow: hsl(240 20% 12% / 0.12);
 }
 
 /* Dark scope. `:root.theme-default` also matches a dark root, so the dark
@@ -142,6 +144,8 @@
   --color-muted-foreground: hsl(215.4 16.3% 65%);
   --shadow-menu-dark: 0 4px 6px -1px rgb(0 0 0 / 0.5), 0 2px 4px -2px rgb(0 0 0 / 0.5);
   --shadow-card-dark: 0 1px 2px rgb(0 0 0 / 0.5), inset 0 0 0 1px rgb(255 255 255 / 0.05);
+  /* Scroll-edge shadow — see globals.css `--color-scroll-shadow`. */
+  --color-scroll-shadow: hsl(240 20% 2% / 0.28);
 }
 
 /* The chat row's capsules wear the SAME `--color-border-outer` outline as

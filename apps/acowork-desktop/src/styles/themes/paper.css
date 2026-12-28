@@ -64,6 +64,8 @@
   --shadow-menu: 0 4px 6px -1px hsl(30 12% 30% / 0.12), 0 2px 4px -2px hsl(30 20% 30% / 0.12);
   /* The card elevation step — see globals.css `.card-lift`. */
   --shadow-card: 0 1px 2px hsl(30 12% 30% / 0.05), 0 2px 8px hsl(30 20% 30% / 0.07);
+  /* Scroll-edge shadow — see globals.css `--color-scroll-shadow`. */
+  --color-scroll-shadow: hsl(30 20% 14% / 0.12);
 }
 
 :root.theme-paper.dark {
@@ -118,4 +120,6 @@
   --color-muted-foreground: hsl(37 16.3% 65%);
   --shadow-menu-dark: 0 4px 6px -1px hsl(25 15% 2% / 0.55), 0 2px 4px -2px hsl(25 15% 2% / 0.55);
   --shadow-card-dark: 0 1px 2px hsl(25 15% 2% / 0.55), inset 0 0 0 1px hsl(25 15% 92% / 0.06);
+  /* Scroll-edge shadow — see globals.css `--color-scroll-shadow`. */
+  --color-scroll-shadow: hsl(25 20% 2% / 0.28);
 }

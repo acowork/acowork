@@ -15,6 +15,7 @@ import {
     type ContextMenuItem,
 } from "../../common/ContextMenu";
 import { OverlayScrollbar } from "../../common/OverlayScrollbar";
+import { ScrollEdgeShadow, SCROLL_EDGE_SHADOW_THRESHOLD_PX } from "../../common/ScrollEdgeShadow";
 import { useToast } from "../../common/ToastProvider";
 import { DocImportTargetDialog } from "../../doc/DocImportTargetDialog";
 import { fetchWorkspaceFileBlob } from "../../../lib/workspaceFileBlob";
@@ -654,7 +655,7 @@ export function FileTree({
                 showXThumb
                 className="file-tree-scroller flex-1 min-h-0 overflow-x-auto"
                 containerClassName="flex-1"
-                onViewportScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
+                onViewportScroll={(e) => setScrolled(e.currentTarget.scrollTop > SCROLL_EDGE_SHADOW_THRESHOLD_PX)}
                 /* Right-click on the empty area (padding / below-the-last-row
                  * space) opens the workspace-root menu. */
                 onContextMenu={handleScrollerContextMenu}
@@ -737,12 +738,7 @@ export function FileTree({
 
             {/* The tree is its own scroll root, so its top edge — the seam under
                 the search block — is where the scroll shadow belongs. */}
-            {scrolled && (
-                <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-0 top-0 z-10 h-2 bg-linear-to-b from-black/3 to-transparent dark:from-black/40"
-                />
-            )}
+            {scrolled && <ScrollEdgeShadow />}
         </div>
     );
 }

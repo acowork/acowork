@@ -61,6 +61,7 @@ import { previewOf, railMarks, turnPositionAtRow } from "./turnLedger";
 import { absoluteMessageIndexAt, firstBlockIdOfTurn, fractionalRawRowAt } from "./blockMessageIndex";
 import { OverlayScrollbar, OverlayScrollTarget } from "../common/OverlayScrollbar";
 import { OVERLAY_SCROLL_HOST_CLASS, OVERLAY_SCROLL_VIEWPORT_CLASS } from "../common/overlayScrollThumb";
+import { ScrollEdgeShadow, SCROLL_EDGE_SHADOW_THRESHOLD_PX } from "../common/ScrollEdgeShadow";
 import { useLiveStream, getChatAdapterSession, releaseAdapterSession } from "./chatAdapterStore";
 import { useChatListAdapter, useChatListActions } from "./chatListAdapter";
 import { useTurnTotalProbe } from "./useTurnTotalProbe";
@@ -173,13 +174,6 @@ const CHAT_PANEL_SHELL_CN = cn(CAPSULE_PANE_CN, "min-w-[338px] flex-1 bg-chat-bo
 // ChatPanel contributes only the flex column inside — a second capsule /
 // tab bar here would double the border.
 const CHAT_PANEL_EMBEDDED_CN = "flex min-h-0 min-w-0 flex-1 flex-col bg-chat-body";
-
-// Monaco-style top-edge shadow: the messages area shows a soft gradient
-// under the session tab bar's hairline whenever it is scrolled away from
-// the very top, so the boundary reads as a depth edge (same affordance as
-// a scrolled code view in Monaco). Dead-zone threshold keeps the shadow
-// from flickering on tiny scrollTop jitter from scroll anchoring.
-const CHAT_TOP_SHADOW_THRESHOLD_PX = 4;
 
 /**
  * Data-driven scroll snapshot.  Stored per session key when the user
@@ -395,10 +389,11 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   );
 
   // ── Chat-top scroll shadow ─────────────────────────────────────
-  // Monaco-style edge shadow (see CHAT_TOP_SHADOW_THRESHOLD_PX above).
-  // Drives a gradient overlay right under the session tab bar. Updated in
-  // the messages container's onScroll; setting the same boolean value is
-  // a no-op re-render, so updating it on every scroll event is cheap.
+  // Drives `ScrollEdgeShadow` right under the session tab bar (see
+  // components/common/ScrollEdgeShadow.tsx for the shared look and the shared
+  // dead zone). Updated in the messages container's onScroll; setting the same
+  // boolean value is a no-op re-render, so updating it on every scroll event
+  // is cheap.
   const [chatScrolledFromTop, setChatScrolledFromTop] = useState(false);
 
 
@@ -2473,11 +2468,11 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             e.preventDefault();
           }}
         >
-          {/* Monaco-style top-edge shadow — fades in when the messages
-              area is scrolled away from the top (chatScrolledFromTop).
-              Sits above the scroll container but below the jump-to-top
-              button (same z-10, earlier in DOM). pointer-events-none so
-              it never blocks selection or wheel scrolling. */}
+          {/* Scroll-edge shadow — fades in when the messages area is scrolled
+              away from the top (chatScrolledFromTop). Sits above the scroll
+              container but below the jump-to-top button (same z-10, earlier in
+              DOM). pointer-events-none so it never blocks selection or wheel
+              scrolling. */}
           {selectedAgentId && subagentReadonly && (
             <div className="absolute inset-0 z-20">
               {/* `hideChrome`: DelegationCapsuleBar above owns the chrome
@@ -2541,12 +2536,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               )}
             </div>
           )}
-          {chatScrolledFromTop && !subagentReadonly && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 top-0 z-10 h-2 bg-linear-to-b from-black/3 to-transparent dark:from-black/40"
-            />
-          )}
+          {chatScrolledFromTop && !subagentReadonly && <ScrollEdgeShadow />}
           {/* ADR-135: parent transcript hidden under read-only child overlay. */}
           <OverlayScrollbar
             containerClassName={subagentReadonly ? "invisible pointer-events-none" : undefined}
@@ -2565,7 +2555,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               scrollController.noteWheelUp(event.deltaY);
             }}
             onViewportScroll={() => {
-                              setChatScrolledFromTop((messagesContainerRef.current?.scrollTop ?? 0) > CHAT_TOP_SHADOW_THRESHOLD_PX);
+                              setChatScrolledFromTop((messagesContainerRef.current?.scrollTop ?? 0) > SCROLL_EDGE_SHADOW_THRESHOLD_PX);
                               lastScrollTopRef.current = (messagesContainerRef.current?.scrollTop ?? 0);
                               lastScrollHeightRef.current = (messagesContainerRef.current?.scrollHeight ?? 0);
                               lastClientHeightRef.current = (messagesContainerRef.current?.clientHeight ?? 0);

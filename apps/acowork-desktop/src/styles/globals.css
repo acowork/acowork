@@ -142,6 +142,14 @@
      with no `dark:` prefix needed — the .dark block below flips the
      value. Independent from --color-chat-border (which drives
      CodeBlock/Mermaid wrappers). Alias of --color-border-outer. */
+  --color-scroll-shadow: var(--color-scroll-shadow);
+  /* The scroll-edge shadow — the band a scrolling region casts on the seam it
+     slides under (components/common/ScrollEdgeShadow.tsx, `from-scroll-shadow`).
+     Declared by every theme pack in both scopes, so the band carries the pack's
+     own hue instead of pure black, and the light/dark pair is tuned in one
+     place: light was black/3 (below what the eye resolves on a white plane) and
+     dark was black/40 (which is not a shadow, it is a black bar). No `.dark`
+     override here — the pack's dark scope flips the value. */
 
   /* Hairline border palette (light) — anchors on the same zinc-200
      family as the existing chat-input / right-panel / agentlist

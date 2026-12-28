@@ -11,6 +11,7 @@ import { computeCacheHitStats, formatCacheHitRate, hasCacheData, getCacheProtoco
 import { AgentSetupTab } from "./AgentSetupTab";
 import { AgentTasksPanel } from "../../views/pm/AgentTasksPanel";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
+import { ScrollEdgeShadow, SCROLL_EDGE_SHADOW_THRESHOLD_PX } from "../common/ScrollEdgeShadow";
 import { MemoryPanel } from "../memory/MemoryPanel";
 import { WorkspaceExplorer } from "../workspace/WorkspaceExplorer";
 import { CAPSULE_PANE_CN } from "../common/capsule";
@@ -62,12 +63,9 @@ interface RightPanelProps {
 // Stable empty array reference to avoid Zustand selector infinite loop
 const EMPTY_MESSAGES: ChatMessage[] = [];
 
-// Monaco-style top-edge shadow for the right panel: the tab content area
-// shows a soft gradient under the title bar's hairline whenever the active
-// tab's primary scroll container is scrolled away from the very top. Dead-
-// zone threshold keeps the shadow from flickering on tiny scrollTop jitter.
-const RIGHT_PANEL_TOP_SHADOW_THRESHOLD_PX = 4;
-
+// Top-edge shadow for the right panel: the tab content area shows
+// `ScrollEdgeShadow` under the title bar's hairline whenever the active tab's
+// primary scroll container is scrolled away from the very top.
 const ALL_PANEL_TABS: readonly PanelTab[] = [
   "workspace",
   "setup",
@@ -303,7 +301,7 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
     const attached = new WeakSet<Element>();
     const onMarkedScroll = (e: Event) => {
       const t = e.target as HTMLElement;
-      setRightPanelScrolled(t.scrollTop > RIGHT_PANEL_TOP_SHADOW_THRESHOLD_PX);
+      setRightPanelScrolled(t.scrollTop > SCROLL_EDGE_SHADOW_THRESHOLD_PX);
     };
     const sync = () => {
       root.querySelectorAll<HTMLElement>("[data-tab-scroll]").forEach((el) => {
@@ -443,12 +441,7 @@ export function RightPanel({ width = 0, onResizeStart, activeTab, onTabChange, o
             workspace tab's scroller is the file tree, which starts below the
             switcher / header / search stack — there the shadow belongs to the
             tree's own top edge (FileTree draws it), not the panel's. */}
-        {rightPanelScrolled && tab !== "workspace" && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-2 bg-linear-to-b from-black/3 to-transparent dark:from-black/40"
-          />
-        )}
+        {rightPanelScrolled && tab !== "workspace" && <ScrollEdgeShadow />}
 
       {/* ── Status tab content ───────────────────────────────────── */}
       {tab === "status" && (
