@@ -56,7 +56,15 @@ vi.mock("../../stores/chatSessionStore", async (importOriginal) => {
 vi.mock("../../stores/chatStore", () => ({
   useChatStore: Object.assign(
     (selector: (state: unknown) => unknown) => selector({ agentStates: {} }),
-    { getState: () => ({ openSession: vi.fn() }) },
+    {
+      getState: () => ({
+        openSession: vi.fn(),
+        // The host resolve hydrates the cited session through the ADR-047
+        // cold-load (`useChatHostSessionId` → `fetchSessionState`); the chip
+        // case here never asserts on it, it only must not throw.
+        fetchSessionState: vi.fn().mockResolvedValue(undefined),
+      }),
+    },
   ),
 }));
 
