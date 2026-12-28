@@ -134,8 +134,9 @@ pub type SharedRagProvider =
     Arc<std::sync::RwLock<Option<Arc<dyn acowork_core::rag::RagProvider>>>>;
 
 /// ADR-135 P3: late-bind slot for the in-process subagent host manager.
-/// Created empty in `RuntimeHttpServer::start`; Phase A fills it when
-/// `[subagents] enabled`. `GET /agents/{id}/subagents` reads the catalog.
+/// Created empty in `RuntimeHttpServer::start`; Phase A always fills it
+/// (chat at minimum; workers when any non-chat `subagents/` entry exists).
+/// `GET /agents/{id}/subagents` reads the catalog for Setup.
 pub type SharedSubagentHostSlot = Arc<
     tokio::sync::RwLock<
         Option<
@@ -4674,9 +4675,9 @@ async fn get_rag_status(
 
 /// `GET /agents/{id}/subagents` — ADR-135 P3 panel catalog.
 ///
-/// Returns package specialists + boot-scan errors. When `[subagents]` is
-/// off (or the host manager was never installed), returns an empty
-/// disabled payload so the Desktop can hide the section without a 404.
+/// Returns chat (always) + worker specialists when any non-chat entry was
+/// scanned, plus boot-scan errors. The empty payload is only a fallback if
+/// the host manager was never installed (boot race / test harness).
 async fn get_agent_subagents(
     State(state): State<HttpState>,
     Path(id): Path<String>,

@@ -854,7 +854,7 @@ pub(crate) async fn route_intent_inbound(
         return Ok(());
     }
 
-    // No chat host (a package with `[subagents] enabled = false`, or a chat
+    // No chat host (boot race / test harness without the manager, or a chat
     // turn the host cannot take): the deterministic route.
     route_intent_legacy(session_manager, designated_session_id, env, work_dir).await
 }

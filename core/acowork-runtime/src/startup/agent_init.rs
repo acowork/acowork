@@ -980,14 +980,13 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
 
     // ── Step 3.5: ADR-135 — subagent catalog + host manager ──────────
     //
-    // Scan when `[subagents] enabled`; otherwise zero behavior change.
-    // Prompt block + intent_send tool description share one source.
-    // Host manager is created here (empty hosts); Phase B installs
-    // parent shares so `subagent:` dispatch can run in-process.
-    // ADR-135 D18: a package that declares no `subagents/chat/` gets the
-    // platform default. Unconditional since the chat agent became the one
-    // handler of a chat turn (C5, 2026-12-25) — there is no router to fall
-    // back to, so there is no switch to leave the seed off.
+    // ADR-135 D18 / §9: every bot has a chat agent. Seed it when absent,
+    // always register it on the host manager so Setup can target it and
+    // chat turns have a host. Worker specialists auto-enable when the
+    // scan finds any non-chat entry under `subagents/` (prompt block +
+    // intent_send catalog). Host manager is created here (empty hosts);
+    // Phase B installs parent shares so `subagent:` / chat dispatch can
+    // run in-process.
     if let Err(e) = crate::middleware::domain::package::subagents::seed_default_chat_agent(
         &loaded.package_dir,
         std::path::Path::new(&config.work_dir),
@@ -1012,34 +1011,33 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
         Some(std::path::Path::new(&config.work_dir)),
         &loaded.manifest.subagents,
     );
-    // Create the manager whenever `[subagents] enabled`, even if every child
-    // failed to load — P3 `GET …/subagents` must still surface `errors`.
+    // Always install the manager (chat at minimum; workers when detected) so
+    // `GET …/subagents` and Setup `?subagent=chat` work on every bot.
+    // Catalog `enabled` mirrors auto-detect, not the legacy manifest flag.
+    let mut subagents_cfg = loaded.manifest.subagents.clone();
+    subagents_cfg.enabled = prepared_subagents.workers_enabled;
+    let mgr_inner =
+        crate::middleware::domain::package::subagent_host::SubagentHostManager::from_prepared(
+            &prepared_subagents,
+            subagents_cfg,
+        );
+    let router = mgr_inner.card_router();
+    let mgr = std::sync::Arc::new(tokio::sync::Mutex::new(mgr_inner));
+    // ADR-135 §9.10 R2 #5: the chat host's `intent_send` needs a way back
+    // into the manager to relay the execution result. Weak — the tool must
+    // not keep its own manager alive.
+    mgr.lock().await.set_self_weak(std::sync::Arc::downgrade(&mgr));
+    if let Some(slot) = subagent_host_slot.as_ref() {
+        *slot.write().await = Some(mgr.clone());
+    }
+    if let Some(slot) = subagent_card_router_slot.as_ref() {
+        *slot.write().await = Some(router);
+    }
     let subagent_host: Option<
         std::sync::Arc<
             tokio::sync::Mutex<crate::middleware::domain::package::subagent_host::SubagentHostManager>,
         >,
-    > = if loaded.manifest.subagents.enabled {
-        let mgr_inner =
-            crate::middleware::domain::package::subagent_host::SubagentHostManager::from_prepared(
-                &prepared_subagents,
-                loaded.manifest.subagents.clone(),
-            );
-        let router = mgr_inner.card_router();
-        let mgr = std::sync::Arc::new(tokio::sync::Mutex::new(mgr_inner));
-        // ADR-135 §9.10 R2 #5: the chat host's `intent_send` needs a way back
-        // into the manager to relay the execution result. Weak — the tool must
-        // not keep its own manager alive.
-        mgr.lock().await.set_self_weak(std::sync::Arc::downgrade(&mgr));
-        if let Some(slot) = subagent_host_slot.as_ref() {
-            *slot.write().await = Some(mgr.clone());
-        }
-        if let Some(slot) = subagent_card_router_slot.as_ref() {
-            *slot.write().await = Some(router);
-        }
-        Some(mgr)
-    } else {
-        None
-    };
+    > = Some(mgr);
 
     // ── Step 4: Build tool registry + activate by manifest ──────────
 

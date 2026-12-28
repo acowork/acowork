@@ -49,13 +49,17 @@ impl SkillsConfig {
 
 /// Manifest `[subagents]` section — ADR-135 in-package subagent hosting.
 ///
-/// Default is fully off (`enabled = false`): a package without this table
-/// behaves exactly as today. Host reclaim knobs (`host_idle_secs`,
-/// `max_live_hosts`) are declared here so packaging can ship defaults;
-/// Runtime applies them when hosts exist (P2+).
+/// The chat agent (`subagents/chat/`) is always on (ADR-135 §9 / D18): seeded
+/// when absent, registered for Setup and chat turns. **Worker** specialists
+/// auto-enable at boot when any non-chat entry exists under `subagents/`
+/// (package or instance); the on-disk tree is the source of truth.
+/// `enabled` is kept for TOML compat / draft builders but Runtime overwrites
+/// it from that scan. Host reclaim knobs (`host_idle_secs`, `max_live_hosts`)
+/// still apply to whatever hosts exist (including chat).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SubagentsConfig {
-    /// Master switch. When false (default), `subagents/` is ignored.
+    /// Legacy / draft field. Runtime sets the live value from whether any
+    /// non-chat `subagents/<name>/` exists after scan.
     #[serde(default)]
     pub enabled: bool,
     /// Idle seconds before an unused host may drop core/MCP (ADR-135 D13).

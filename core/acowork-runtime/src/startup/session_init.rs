@@ -1067,6 +1067,10 @@ pub(crate) async fn phase_b_init_session(
             parent_sessions: ctx.session_manager_slot.clone(),
             // D12 U4: child interactive cards rewrite onto this MQTT plane.
             parent_chunk_tx: ctx.chunk_tx.clone(),
+            // Chat/worker hosts share the parent's project workspaces +
+            // the boot-time user identity block (live updates via gateway_loop).
+            parent_resolver: Some(ctx.workspace_resolver.clone()),
+            identity_context: ctx.identity_context.clone(),
         };
         host.lock().await.install_parent_shares(shares);
         tracing::info!("ADR-135: subagent parent shares installed");

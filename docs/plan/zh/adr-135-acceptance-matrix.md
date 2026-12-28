@@ -13,7 +13,7 @@
 | 3 | 子请求父无权限路径 → 拒（D9） | covered | unit | `d9_child_shell_is_dropped_when_parent_has_no_shell`；`intersect_sets_rejects_broader_child_than_parent` |
 | 4 | 子工具表无 `intent_send`、无 memory（D6/D15）；chat 例外见 §9 | covered | unit | `child_host_omits_intent_send`；`d19_chat_forbidden_face_*` |
 | 5 | 包升级后包层替换；workspace/实例层保留；实例覆盖包（D2） | covered | unit | `instance_overrides_package_same_name` |
-| 6 | 无双源 `subagents/` → 全量回归零变化 | covered | unit | `prepare_disabled_is_noop` |
+| 6 | 仅 chat → workers off；有非 chat subagent → 自动 enable（不靠 manifest 开关） | covered | unit | `prepare_chat_only_keeps_workers_off`；`prepare_non_chat_subagent_auto_enables_workers` |
 | 7 | 子 session 不进主 Session tab / `openSessionIds`；胶囊随父切换（D12 U5/U6）；Chat→Execute 走主 tab | covered | desktop | `DelegationCapsuleBar` + `subagentCapsuleStore.test.ts`「D12 U5」；`AgentChatView.test.tsx`「jumps to the primary Execute Session tab」 |
 | 8 | 主气泡 = 最新 assistant + 状态；子视图无 composer（D12 U1/U3） | covered | desktop | `DelegationBubble.test.tsx`；`ChildSessionView.cite.test.tsx`「does not render a composer」 |
 | 9 | 子授权在父面作答；子面无写入口（D12 U4） | covered | unit | `d12_u4_projects_approval_onto_parent_chunk_tx` |
@@ -51,6 +51,8 @@
 | 失败仍 append 结算行 | covered | `chat_failure_answer_with_fresh_id_settles_human_row` |
 | Chat GiveUp（无长暂停） | covered | `chat_host_gives_up_after_fast_tier_instead_of_long_pause`；`chat_give_up_failure_text_settles_like_append` |
 | Chat 用 child `agent_config` 模型 | covered | `chat_turn_seeds_model_from_child_agent_config_not_provider_list_order` |
+| Chat 宿主共享父 workspace / CWD / identity / Self 名 | covered | `chat_host_inherits_parent_workspaces_and_identity` |
+| Chat 默认开官方 memory（recall on / store off；关后不重开；不继承 execute MCP 全表） | covered | `chat_setup_activates_parent_memory_mcp_for_recall`；`d19_role_face_selects_the_right_forbidden_list`；`chat_drops_only_the_tools_the_server_declares_writers` |
 | 回收后同对话方 resume 同文件 | covered | `d22_after_idle_reclaim_same_counterparty_resumes_same_conversation_file` |
 | 构建产物含 `preferred_provider` | manual-only | script | `dev/common/adr135-runtime-evidence.ps1` 需真机构建产物；`dev/ci.sh` / workflows 零引用，不进 CI |
 | 薄 e2e：私聊 settle + exe profile | covered | `dev/e2e/adr135_chat_settle_smoke.py`（需已启动 Gateway/Runtime；非默认 CI） |

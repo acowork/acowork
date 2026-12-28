@@ -62,6 +62,15 @@ pub struct ParentShares {
     /// Parent MQTT chunk plane (ADR-135 D12 U4). Child card events are
     /// rewritten onto the parent exec `session_id` and sent here.
     pub parent_chunk_tx: Option<mpsc::Sender<SessionChunkEvent>>,
+    /// Parent project workspaces (`agent_workspaces.json`). Shared so chat
+    /// (and workers) inject the same `## Workspace Environment` / AGENTS.md
+    /// and resolve `file_read` / `glob_search` against the bot's configured
+    /// dirs. `None` only in unit tests that do not exercise workspace injection.
+    pub parent_resolver: Option<Arc<std::sync::RwLock<WorkspaceResolver>>>,
+    /// Formatted user identity block (`## User` language/timezone). Seeded
+    /// into child `SessionManagerConfig`; live profile pushes also update
+    /// hosts via [`SubagentHostManager::update_user_identity`].
+    pub identity_context: Option<String>,
 }
 
 /// One projected interactive card awaiting a parent-surface answer (D12 U4).
@@ -898,6 +907,7 @@ impl SubagentHostManager {
             &code_names,
             &manifest_names,
             &manifest.mcp_servers,
+            entry.agent_role,
         )
         .map_err(SetupTargetError::Io)?;
         Ok(work_dir)
@@ -969,6 +979,28 @@ impl SubagentHostManager {
         self.card_router
             .set_parent_chunk_tx(shares.parent_chunk_tx.clone());
         self.shares = Some(shares);
+    }
+
+    /// ADR-042 mirror: push a user-profile update into every live child host
+    /// (and the seed used by the next `ensure_host`), so chat sessions keep
+    /// the same `## User` block the primary SessionManager just applied.
+    pub async fn update_user_identity(
+        &mut self,
+        profile: Option<acowork_core::protocol::UserProfile>,
+    ) {
+        if let Some(shares) = self.shares.as_mut() {
+            shares.identity_context = profile.as_ref().map(|p| {
+                crate::middleware::domain::agent::session::session_manager::format_user_profile_context(
+                    p, None,
+                )
+            });
+        }
+        for host in self.hosts.values() {
+            host.sessions
+                .lock()
+                .await
+                .update_user_identity(profile.clone());
+        }
     }
 
     pub fn shares_installed(&self) -> bool {
@@ -1194,8 +1226,22 @@ impl SubagentHostManager {
         };
         let chat_log = (!chat_log.is_empty()).then_some(chat_log);
 
+        // Read parent CWD *before* taking the child SM lock — never
+        // child-lock → parent-lock (deadlock with parent cancel / HTTP).
+        let parent_ws = if matches!(&body, TurnBody::Chat { .. }) {
+            lookup_parent_default_workspace(&shares).await
+        } else {
+            None
+        };
+
         let (session_id, status_rx, child_cancel, baseline_assistant_fp, terminal_rx) = {
             let mut sm = sessions.lock().await;
+            // Chat turns mirror the parent's current project workspace so
+            // `## Workspace Environment` / AGENTS.md / file_read resolve
+            // against the same dirs the execute surface uses.
+            if let Some(ws) = parent_ws.as_deref() {
+                sm.set_default_workspace_id(ws);
+            }
             let (sid, opened_new) = sm
                 .route_intent_session(
                     &routing_key,
@@ -1206,6 +1252,12 @@ impl SubagentHostManager {
                 )
                 .await
                 .map_err(|e| format!("failed to open subagent session: {e}"))?;
+            if let Some(ws) = parent_ws.as_deref()
+                && sm.session_workspace_id(&sid) != ws
+            {
+                sm.set_session_workspace(&sid, ws);
+                sm.update_session_workspace_context(&sid);
+            }
             if let Some(chat) = chat_log.as_deref()
                 && let Some(handle) = sm.get_session(&sid)
                 && let Some(conv) = &handle.conversation
@@ -1655,6 +1707,10 @@ impl SubagentHostManager {
         }
         crate::middleware::domain::tools::mcp::mcp_status::clear_host(Some(name));
 
+        // Chat memory defaults are seeded once in `seed_child_workspace_configs`
+        // (default-on). Reconnect must honor the user's Tools-panel choice —
+        // do not re-activate here.
+
         let configs =
             crate::middleware::domain::agent::config::load_active_mcp_configs(&work_dir);
         if configs.is_empty() {
@@ -1758,9 +1814,14 @@ impl SubagentHostManager {
         config.http_port = None;
         config.http_advertise_endpoint = None;
 
-        let resolver = Arc::new(std::sync::RwLock::new(WorkspaceResolver::new(
-            work_dir.to_string_lossy().as_ref(),
-        )));
+        // Prefer the parent's workspace registry (project dirs + AGENTS.md).
+        // Child-local empty resolver is only a test / missing-shares fallback —
+        // conversations still live under `work_dir` via SessionManager paths.
+        let resolver = shares.parent_resolver.clone().unwrap_or_else(|| {
+            Arc::new(std::sync::RwLock::new(WorkspaceResolver::new(
+                work_dir.to_string_lossy().as_ref(),
+            )))
+        });
         let shell_jobs = Arc::new(crate::middleware::domain::tools::shell_jobs::ShellJobManager::new(
             &config.work_dir,
         ));
@@ -1825,11 +1886,33 @@ impl SubagentHostManager {
             &code_names,
             &manifest_names,
             &manifest.mcp_servers,
+            entry.agent_role,
         )?;
         let active_tools = registry.activate(&manifest, &resolver, 60, &enabled);
 
         let system_prompt = build_system_prompt(&entry.package_dir)
             .map_err(|e| format!("build subagent system prompt: {e}"))?;
+
+        // Skills at first host build (same path Setup Reload uses). Without
+        // this, `load_skill` is on the chat face but the registry is empty
+        // until someone opens Setup → Reload.
+        let skill_layers =
+            crate::middleware::domain::skills::SkillLayers::new(&entry.package_dir, &work_dir);
+        let skill_summary = crate::middleware::domain::package::prompt_builder::compute_skill_instructions_payload(
+            &skill_layers,
+        )
+        .unwrap_or(None);
+        let skill_registry = match skill_layers.load() {
+            Ok(merged) => Some(merged.into_registry()),
+            Err(error) => {
+                tracing::warn!(
+                    subagent = %name,
+                    %error,
+                    "child skill registry load failed at ensure_host"
+                );
+                None
+            }
+        };
 
         let mut core = AgentCore::new(
             config.clone(),
@@ -1845,6 +1928,12 @@ impl SubagentHostManager {
         // copies kept missing fields (empty model → 403; then vault → 401).
         if let Some(parent) = shares.parent_core.as_ref() {
             core.share_provider_plane_from(parent);
+            // `## Self` must name the bot people address, not the chat
+            // package's "Chat" label + synthetic UUID.
+            let parent_name = parent.instance_name();
+            if !parent_name.trim().is_empty() {
+                core.set_instance_name(parent_name);
+            }
         } else {
             // Fallback when parent_core was not installed (should not happen
             // in production after Phase B) — still try via the SM slot.
@@ -1859,7 +1948,7 @@ impl SubagentHostManager {
         let sm_config = SessionManagerConfig {
             inbound_channel_capacity: 64,
             system_prompt,
-            skill_summary: None,
+            skill_summary,
             history_max_tokens: config.history_max_tokens,
             package_dir: entry.package_dir.clone(),
             full_tool_specs: core
@@ -1875,12 +1964,15 @@ impl SubagentHostManager {
             session_snapshots: None,
             latest_session: None,
             session_configs: None,
-            identity_context: None,
+            identity_context: shares.identity_context.clone(),
             protocol_type: Default::default(),
             ..SessionManagerConfig::default()
         };
         let mut sessions = SessionManager::new(Arc::clone(&core), sm_config);
         sessions.set_resolver(resolver);
+        if let Some(reg) = skill_registry {
+            sessions.apply_skill_registry(reg);
+        }
         // Apply the child's own agent_config (first-init seed or Setup edits)
         // onto the live core — same path the primary uses at Phase B.
         if let Ok(Some(cfg)) =
@@ -1947,8 +2039,12 @@ impl SubagentHostManager {
 /// absent.
 pub(crate) fn is_role_forbidden_tool(role: AgentRole, name: &str) -> bool {
     if role == AgentRole::Chat {
+        // D19 fixed face: `intent_send` + read-only `memory_recall` stay;
+        // every other child-forbidden name (incl. `memory_store`) is dropped.
         return is_chat_forbidden_builtin_tool(name)
-            || (is_child_forbidden_tool(name) && name != "intent_send");
+            || (is_child_forbidden_tool(name)
+                && name != "intent_send"
+                && name != "memory_recall");
     }
     is_child_forbidden_tool(name)
 }
@@ -1991,6 +2087,8 @@ pub fn is_chat_forbidden_builtin_tool(name: &str) -> bool {
 /// When `parent_work_dir` is set, an empty/missing child MCP catalog is
 /// mirrored from the parent so Setup can list the same Gateway catalog
 /// servers the primary sees (ADR-135 D15: child = configurable subset).
+/// Chat hosts additionally activate the parent's official `memory` server
+/// (ADR-135 D19 fixed-face `memory_recall`).
 /// Returns the resolved builtin tool enable list for activate().
 fn seed_child_workspace_configs(
     work_dir: &Path,
@@ -1998,6 +2096,7 @@ fn seed_child_workspace_configs(
     code_names: &[String],
     manifest_names: &[String],
     recommended: &[acowork_core::manifest::McpServerDecl],
+    role: AgentRole,
 ) -> Result<Vec<crate::middleware::domain::agent::config::AgentToolEntry>, String> {
     use crate::middleware::domain::agent::config::{
         all_enabled_tools_config, init_tools_config_from_manifest, load_agent_config,
@@ -2062,18 +2161,25 @@ fn seed_child_workspace_configs(
         }
     }
 
-    // MCP: seed or refresh catalog from parent so Tools panel is not blank.
-    // Preserve the child's active_names / local / dismissed when present.
+    // MCP catalog seed.
+    // Workers (D15): mirror the parent's Gateway catalog so Setup is not blank.
+    // Chat (D19): do **not** inherit execute's MCP list — start empty and let
+    // `seed_chat_memory_defaults` add only the official memory server.
     let parent_mcp = parent_work_dir
         .and_then(|p| load_agent_mcp_config(p).ok().flatten());
     let parent_catalog = parent_mcp
         .as_ref()
         .map(|c| c.catalog.clone())
         .unwrap_or_default();
+    let seed_catalog = if role == AgentRole::Chat {
+        Vec::new()
+    } else {
+        parent_catalog.clone()
+    };
     match load_agent_mcp_config(work_dir) {
         Ok(None) => {
             let seeded = AgentMcpConfig {
-                catalog: parent_catalog,
+                catalog: seed_catalog,
                 local: Vec::new(),
                 active_names: None,
                 recommended: recommended.to_vec(),
@@ -2084,7 +2190,8 @@ fn seed_child_workspace_configs(
         }
         Ok(Some(mut cfg)) => {
             let mut dirty = false;
-            if cfg.catalog.is_empty() && !parent_catalog.is_empty() {
+            // Workers only: fill an empty catalog from the parent once.
+            if role != AgentRole::Chat && cfg.catalog.is_empty() && !parent_catalog.is_empty() {
                 cfg.catalog = parent_catalog;
                 dirty = true;
             }
@@ -2100,7 +2207,7 @@ fn seed_child_workspace_configs(
         Err(e) => {
             tracing::warn!(error = %e, "subagent agent_mcp.json parse failed — reseeding");
             let seeded = AgentMcpConfig {
-                catalog: parent_catalog,
+                catalog: seed_catalog,
                 local: Vec::new(),
                 active_names: None,
                 recommended: recommended.to_vec(),
@@ -2118,7 +2225,96 @@ fn seed_child_workspace_configs(
         let _ = save_agent_mcp_tools_config(work_dir, &AgentMcpToolsConfig::default());
     }
 
+    // ADR-135 D19: chat defaults memory on once (server + recall tool);
+    // a later Tools-panel off stays off.
+    if role == AgentRole::Chat {
+        seed_chat_memory_defaults(work_dir, parent_work_dir)?;
+    }
+
     Ok(enabled)
+}
+
+/// Chat memory defaults (ADR-135 D19): official `memory` MCP in catalog,
+/// activated **once**, with `memory_recall` on / `memory_store` off in
+/// `agent_mcp_tools.json`. Uses `auto_activated` so a user who unticks the
+/// server (or disables the tool) is not force-reopened on the next seed.
+fn seed_chat_memory_defaults(
+    work_dir: &Path,
+    parent_work_dir: Option<&Path>,
+) -> Result<(), String> {
+    use crate::middleware::domain::agent::bootstrap_autobio::MEMORY_MCP_NAME;
+    use crate::middleware::domain::agent::config::{
+        activate_mcp_name, load_agent_mcp_config, load_agent_mcp_tools_config,
+        save_agent_mcp_config, save_agent_mcp_tools_config, AgentMcpToolItem,
+    };
+
+    let parent_memory = parent_work_dir
+        .and_then(|p| load_agent_mcp_config(p).ok().flatten())
+        .and_then(|p| {
+            p.catalog
+                .iter()
+                .find(|c| c.name == MEMORY_MCP_NAME)
+                .or_else(|| p.local.iter().find(|c| c.name == MEMORY_MCP_NAME))
+                .cloned()
+        });
+
+    let mut cfg = load_agent_mcp_config(work_dir)
+        .map_err(|e| format!("load chat agent_mcp.json: {e}"))?
+        .unwrap_or_default();
+
+    if let Some(mem) = parent_memory {
+        let in_catalog = cfg.catalog.iter().any(|c| c.name == MEMORY_MCP_NAME);
+        let in_local = cfg.local.iter().any(|c| c.name == MEMORY_MCP_NAME);
+        if !in_catalog && !in_local {
+            cfg.catalog.push(mem);
+        }
+    }
+
+    let has_memory = cfg.catalog.iter().any(|c| c.name == MEMORY_MCP_NAME)
+        || cfg.local.iter().any(|c| c.name == MEMORY_MCP_NAME);
+    if !has_memory {
+        return Ok(());
+    }
+
+    // Default-on once: same reversible pattern as package `auto_activate`.
+    let already_seeded = cfg.auto_activated.iter().any(|n| n == MEMORY_MCP_NAME);
+    if !already_seeded {
+        activate_mcp_name(&mut cfg.active_names, MEMORY_MCP_NAME);
+        cfg.auto_activated.push(MEMORY_MCP_NAME.to_string());
+        tracing::info!(
+            work_dir = %work_dir.display(),
+            "ADR-135 D19: chat default-activated official memory MCP (user may turn off)"
+        );
+    }
+    save_agent_mcp_config(work_dir, &cfg)
+        .map_err(|e| format!("save chat agent_mcp.json: {e}"))?;
+
+    // Tool defaults: recall on, store off — only when the memory server has
+    // no rows yet, so a Tools-panel edit is never overwritten.
+    let mut tools = load_agent_mcp_tools_config(work_dir)
+        .map_err(|e| format!("load chat agent_mcp_tools.json: {e}"))?
+        .unwrap_or_default();
+    let needs_tool_seed = tools
+        .servers
+        .get(MEMORY_MCP_NAME)
+        .map(|rows| rows.is_empty())
+        .unwrap_or(true);
+    if needs_tool_seed {
+        tools.servers.insert(
+            MEMORY_MCP_NAME.to_string(),
+            vec![
+                AgentMcpToolItem::new("memory_recall", true),
+                AgentMcpToolItem::new("memory_store", false),
+            ],
+        );
+        save_agent_mcp_tools_config(work_dir, &tools)
+            .map_err(|e| format!("save chat agent_mcp_tools.json: {e}"))?;
+        tracing::info!(
+            work_dir = %work_dir.display(),
+            "ADR-135 D19: seeded chat memory tool defaults (recall on, store off)"
+        );
+    }
+    Ok(())
 }
 
 /// ADR-135 D14 C1: only human Stop cascades; Pause / compaction / etc. do not.
@@ -2284,6 +2480,15 @@ async fn adopt_provider_plane_via_sessions(shares: &ParentShares, child: &mut Ag
     };
     let sm = sm.lock().await;
     child.share_provider_plane_from(&sm.core());
+}
+
+/// Parent SessionManager's default workspace id (the project the execute
+/// strip is on). `None` when the parent SM is not installed yet.
+async fn lookup_parent_default_workspace(shares: &ParentShares) -> Option<String> {
+    let guard = shares.parent_sessions.read().await;
+    let sm = guard.as_ref()?;
+    let sm = sm.lock().await;
+    Some(sm.default_workspace_id().to_string())
 }
 
 /// LLM wiring inherited from the parent exec turn for one child dispatch.
@@ -2664,6 +2869,12 @@ mod tests {
         assert!(is_role_forbidden_tool(AgentRole::Worker, "intent_send"));
         assert!(!is_role_forbidden_tool(AgentRole::Chat, "chat_history_read"));
         assert!(!is_role_forbidden_tool(AgentRole::Worker, "chat_history_read"));
+        // D19 fixed face: chat keeps read-only recall; store stays off both
+        // (worker has no memory tools; chat drops the write half).
+        assert!(!is_role_forbidden_tool(AgentRole::Chat, "memory_recall"));
+        assert!(is_role_forbidden_tool(AgentRole::Chat, "memory_store"));
+        assert!(is_role_forbidden_tool(AgentRole::Worker, "memory_recall"));
+        assert!(is_role_forbidden_tool(AgentRole::Worker, "memory_store"));
     }
 
     #[tokio::test]
@@ -2702,6 +2913,8 @@ mod tests {
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
         let file = work
             .path()
@@ -2928,6 +3141,8 @@ mod tests {
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         let coords = ChatExecuteCoords {
@@ -3058,6 +3273,8 @@ mod tests {
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         let mut turn = mgr
@@ -3146,6 +3363,8 @@ mod tests {
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         let mut turn = mgr
@@ -3241,6 +3460,8 @@ mod tests {
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         let coords = crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords {
@@ -3484,6 +3705,8 @@ mod tests {
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         let mut turn = mgr
@@ -3588,6 +3811,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
         let err = mgr
             .dispatch(SubagentDispatchRequest {
@@ -3638,6 +3863,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
         let ok = mgr
             .dispatch(SubagentDispatchRequest {
@@ -3738,6 +3965,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         let err = mgr
@@ -3777,6 +4006,8 @@ type = "Shell"
             parent_work_dir: work.to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
         mgr
     }
@@ -3887,6 +4118,153 @@ type = "Shell"
         assert!(mgr.reclaim_idle().await.is_empty());
         assert!(mgr.has_live_host("chat"));
         assert_eq!(mgr.live_worker_host_count(), 0);
+    }
+
+    /// Chat must inherit the parent's project workspaces + current CWD +
+    /// `## User` identity — otherwise `file_read` / `work_dir_name` say
+    /// "no workspaces are configured" while Execute works fine.
+    #[tokio::test]
+    async fn chat_host_inherits_parent_workspaces_and_identity() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), CHAT_SUBAGENT_NAME);
+        let work = tempdir().unwrap();
+        let project = tempdir().unwrap();
+        std::fs::create_dir_all(work.path().join("config")).unwrap();
+        std::fs::write(
+            work.path().join("config").join("agent_workspaces.json"),
+            format!(
+                r#"{{
+                    "additional_dirs": [{{
+                        "id": "ws-proj",
+                        "path": {},
+                        "alias": "demo-project",
+                        "access": "read-write",
+                        "added_at": "2026-05-01T00:00:00Z",
+                        "last_active": true
+                    }}]
+                }}"#,
+                serde_json::to_string(&project.path().to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let parent_resolver = Arc::new(std::sync::RwLock::new(WorkspaceResolver::new(
+            work.path().to_string_lossy().as_ref(),
+        )));
+        assert!(
+            !parent_resolver
+                .read()
+                .unwrap()
+                .user_workspaces()
+                .is_empty(),
+            "fixture must load a user workspace"
+        );
+
+        let parent_core = Arc::new(AgentCore::new(
+            RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            acowork_core::AgentManifest::from_toml(
+                r#"
+                agent_id = "com.test.parent"
+                version = "1.0.0"
+                name = "ParentBot"
+                description = "p"
+                author = "test"
+                runtime_version = "0.1.0"
+                [llm]
+                provider = "mock"
+                model = "test-model"
+                "#,
+            )
+            .unwrap(),
+            Arc::new(MockProvider::single_text("parent")),
+            vec![],
+        ));
+        parent_core.set_instance_name("ParentBot");
+        let mut parent_sm = SessionManager::new(Arc::clone(&parent_core), SessionManagerConfig::default());
+        parent_sm.set_resolver(Arc::clone(&parent_resolver));
+        parent_sm.set_default_workspace_id("ws-proj");
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(Some(Arc::new(Mutex::new(parent_sm)))));
+
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            dir.path(),
+            None,
+            &cfg,
+        );
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        let identity = "## User\nLanguage: zh-CN\nTimezone: Asia/Shanghai\n";
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("chat ok")),
+            parent_core: Some(Arc::clone(&parent_core)),
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+            parent_resolver: Some(Arc::clone(&parent_resolver)),
+            identity_context: Some(identity.into()),
+        });
+
+        let mut turn = mgr
+            .start_chat_turn(
+                "chat:group:ws-inherit".into(),
+                "工作区有哪些".into(),
+                None,
+                Default::default(),
+            )
+            .await
+            .expect("chat turn");
+        let sid = turn.session_id.clone();
+        let wait = wait_for_subagent_turn(&mut turn).await;
+        let _ = mgr.finish_dispatch(turn, wait).await.expect("chat done");
+
+        let host = mgr.hosts.get(CHAT_SUBAGENT_NAME).expect("chat host");
+        assert_eq!(
+            host.core.instance_name(),
+            "ParentBot",
+            "## Self must name the parent bot, not the Chat package label"
+        );
+        let sm = host.sessions.lock().await;
+        assert_eq!(
+            sm.session_workspace_id(&sid),
+            "ws-proj",
+            "chat session CWD must track the parent's project workspace"
+        );
+        assert_eq!(sm.identity_context(), Some(identity));
+        let resolver = sm.resolver().expect("chat host must have a resolver");
+        assert!(
+            Arc::ptr_eq(&resolver, &parent_resolver),
+            "chat host must share the parent's WorkspaceResolver Arc"
+        );
+        let ctx = crate::middleware::domain::tools::workspace_resolver::format_workspace_context_for_session(
+            &resolver.read().unwrap(),
+            "ws-proj",
+        );
+        assert!(
+            ctx.contains("### Available Workspaces"),
+            "workspace prompt must list Available Workspaces:\n{ctx}"
+        );
+        assert!(
+            ctx.contains("demo-project"),
+            "workspace prompt must include the parent project alias:\n{ctx}"
+        );
+        assert!(
+            !ctx.contains("no workspaces are configured"),
+            "must not claim empty workspaces:\n{ctx}"
+        );
     }
 
     #[tokio::test]
@@ -4018,6 +4396,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: Some(parent_tx),
+            parent_resolver: None,
+            identity_context: None,
         });
         // Empty child SessionManager — deliver path consumes the pending
         // entry even when the child sid is gone (returns true).
@@ -4142,6 +4522,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
         // First dispatch builds the host.
         let _ = mgr
@@ -4219,6 +4601,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
         let conv = "conv-reuse-1".to_string();
         let first = mgr
@@ -4279,6 +4663,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         let mut turn = mgr
@@ -4448,6 +4834,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         // ensure_host via Setup MCP reconnect — avoid a full LLM dispatch
@@ -4633,6 +5021,151 @@ type = "Shell"
         assert!(mgr.hosts.is_empty(), "Setup seed must not construct a host");
     }
 
+    /// ADR-135 D19: chat Setup seeds official `memory` once (default-on),
+    /// writes recall-on/store-off into `agent_mcp_tools.json`, does not inherit
+    /// execute's full MCP catalog, and does not re-activate after the user offs it.
+    #[test]
+    fn chat_setup_activates_parent_memory_mcp_for_recall() {
+        use crate::middleware::domain::agent::bootstrap_autobio::MEMORY_MCP_NAME;
+        use crate::middleware::domain::agent::config::{
+            load_agent_mcp_config, load_agent_mcp_tools_config, save_agent_mcp_config,
+            tool_enabled_in, AgentMcpConfig,
+        };
+        use acowork_core::protocol::{McpServerConfigDef, McpTransportDef};
+
+        let pkg = tempdir().unwrap();
+        write_child_pkg(pkg.path(), CHAT_SUBAGENT_NAME);
+        write_child_pkg(pkg.path(), "researcher");
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            pkg.path(),
+            None,
+            &SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let mgr = SubagentHostManager::from_prepared(
+            &prepared,
+            SubagentsConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+
+        fn mcp_entry(name: &str, url: &str) -> McpServerConfigDef {
+            McpServerConfigDef {
+                name: name.into(),
+                display_name: None,
+                transport: McpTransportDef::Http,
+                url: Some(url.into()),
+                command: String::new(),
+                args: vec![],
+                env: std::collections::HashMap::new(),
+                headers: std::collections::HashMap::new(),
+                tool_timeout_secs: None,
+                install: None,
+                required_secrets: vec![],
+                origin: None,
+            }
+        }
+
+        let parent = tempdir().unwrap();
+        let parent_mcp = AgentMcpConfig {
+            catalog: vec![
+                mcp_entry(MEMORY_MCP_NAME, "http://127.0.0.1:19876/api/memory/mcp"),
+                mcp_entry("pm", "http://127.0.0.1:19876/api/pm/mcp"),
+            ],
+            local: Vec::new(),
+            active_names: Some(vec![MEMORY_MCP_NAME.into(), "pm".into()]),
+            recommended: Vec::new(),
+            dismissed: Vec::new(),
+            auto_activated: Vec::new(),
+        };
+        save_agent_mcp_config(parent.path(), &parent_mcp).unwrap();
+
+        let chat_wd = mgr
+            .ensure_setup_workspace(CHAT_SUBAGENT_NAME, parent.path())
+            .expect("chat setup seed");
+        let chat_mcp = load_agent_mcp_config(&chat_wd)
+            .unwrap()
+            .expect("chat mcp");
+        assert!(
+            chat_mcp
+                .catalog
+                .iter()
+                .any(|c| c.name == MEMORY_MCP_NAME),
+            "chat catalog must include parent memory server"
+        );
+        assert!(
+            !chat_mcp.catalog.iter().any(|c| c.name == "pm"),
+            "D19: chat must not inherit execute's full MCP catalog; got {:?}",
+            chat_mcp.catalog.iter().map(|c| &c.name).collect::<Vec<_>>()
+        );
+        let active = chat_mcp.active_server_names();
+        assert!(
+            active.iter().any(|n| n == MEMORY_MCP_NAME),
+            "D19: chat must default-activate memory; got {active:?}"
+        );
+        assert!(
+            chat_mcp
+                .auto_activated
+                .iter()
+                .any(|n| n == MEMORY_MCP_NAME),
+            "memory must be marked auto_activated so a later off sticks"
+        );
+
+        let tools = load_agent_mcp_tools_config(&chat_wd)
+            .unwrap()
+            .expect("chat mcp tools");
+        let rows = tools
+            .servers
+            .get(MEMORY_MCP_NAME)
+            .expect("memory tool rows seeded");
+        assert_eq!(
+            tool_enabled_in(rows, "memory_recall"),
+            Some(true),
+            "default: memory_recall on"
+        );
+        assert_eq!(
+            tool_enabled_in(rows, "memory_store"),
+            Some(false),
+            "default: memory_store off"
+        );
+
+        // User turns the server off — a second seed must not force it back on.
+        let mut off = chat_mcp.clone();
+        off.active_names = Some(vec![]);
+        save_agent_mcp_config(&chat_wd, &off).unwrap();
+        mgr.ensure_setup_workspace(CHAT_SUBAGENT_NAME, parent.path())
+            .expect("second seed");
+        let after = load_agent_mcp_config(&chat_wd).unwrap().unwrap();
+        assert!(
+            after.active_server_names().is_empty(),
+            "user-off memory must stay off after re-seed; got {:?}",
+            after.active_server_names()
+        );
+
+        let worker_wd = mgr
+            .ensure_setup_workspace("researcher", parent.path())
+            .expect("worker setup seed");
+        let worker_mcp = load_agent_mcp_config(&worker_wd)
+            .unwrap()
+            .expect("worker mcp");
+        assert!(
+            worker_mcp.active_names.is_none()
+                || !worker_mcp
+                    .active_server_names()
+                    .iter()
+                    .any(|n| n == MEMORY_MCP_NAME),
+            "worker must not auto-activate memory; got {:?}",
+            worker_mcp.active_names
+        );
+        assert!(
+            worker_mcp.catalog.iter().any(|c| c.name == "pm"),
+            "worker still mirrors the parent catalog"
+        );
+    }
+
     /// ADR-135 settle wire: after a chat turn replies, `append_chat_answer`
     /// must POST a **fresh** `meta.message_id` with `in_reply_to` = the human
     /// row. Reusing the human id is a silent store dedup (production hang).
@@ -4692,6 +5225,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         let coords = ChatExecuteCoords {
@@ -4772,6 +5307,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         let child_wd = mgr
@@ -4948,6 +5485,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
         mgr.ensure_host("researcher").await.expect("host");
         let host = mgr.hosts.get("researcher").expect("live");
@@ -4989,6 +5528,8 @@ type = "Shell"
             parent_work_dir: work.path().to_path_buf(),
             parent_sessions: slot,
             parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
         });
 
         let human = "human-row-idempotent-1";

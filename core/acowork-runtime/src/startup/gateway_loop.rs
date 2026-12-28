@@ -132,7 +132,7 @@ pub(crate) async fn phase_d_run(
             ));
         };
 
-    // ADR-135 §9: the chat agent's host, when the subagent plane is on. The
+    // ADR-135 §9: the chat agent's host (always installed; chat is mandatory). The
     // boot context holds the manager itself; the dispatch path reads it through
     // the same slot type the HTTP surface uses, so both see one arc.
     let chat_host: crate::adapter::http::server::SharedSubagentHostSlot =
@@ -400,7 +400,7 @@ async fn republish_retained_config(
 /// instead of a bare `None` at position eleven.
 struct LoopDeps<'a> {
     session_manager: &'a Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
-    /// ADR-135 §9: the chat agent's host slot (empty when the subagent plane is off).
+    /// ADR-135 §9: the chat agent's host slot (always filled after boot).
     chat_host: &'a crate::adapter::http::server::SharedSubagentHostSlot,
     lifecycle_publisher: &'a crate::adapter::mqtt::MqttChunkPublisher,
     /// Re-publishes the retained `acowork/agents/{id}/config` snapshot — the
@@ -642,7 +642,14 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
                         language = %profile.language,
                         "Applying acowork/global/user_profile update to SessionManager"
                     );
-                    session_manager.lock().await.update_user_identity(Some(profile));
+                    session_manager
+                        .lock()
+                        .await
+                        .update_user_identity(Some(profile.clone()));
+                    // ADR-135: chat (and other) hosts keep the same ## User block.
+                    if let Some(host) = chat_host.read().await.as_ref() {
+                        host.lock().await.update_user_identity(Some(profile)).await;
+                    }
                 }
             }
 

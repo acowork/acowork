@@ -31,8 +31,9 @@ use serde_json::{json, Map, Value};
 ///
 /// The coupling is keyed on this string alone (ADR-101 decision 12): a
 /// third-party memory MCP is a different server and is deliberately not
-/// inspected.
-const MEMORY_MCP_NAME: &str = "memory";
+/// inspected. Chat hosts (ADR-135 D19) activate this same name for the
+/// fixed-face `memory_recall` tool.
+pub(crate) const MEMORY_MCP_NAME: &str = "memory";
 
 /// What one hand-off attempt achieved.
 ///

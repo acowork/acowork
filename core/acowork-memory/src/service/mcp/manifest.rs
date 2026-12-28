@@ -19,6 +19,7 @@ pub const MEMORY_TOOL_MANIFEST: &str = r#"{
     {
       "name": "memory_store",
       "description": "Store a memory in long-term memory for later recall. After a task is completed, when you are about to output a task completion summary, before outputting the summary, proactively call the `memory_store` tool to persist the task summary / key decisions / reusable experience into long-term memory. Category can be: - 'fact': objective truth about the user or world. - 'preference': user taste / habit. - 'relation': relationship between entities. - 'procedure': behavioural pattern — 'when X, do Y'. Autobiographical feedback about the agent itself should be written the same way as any other observation (it will be recognised offline by the distiller's server-side LLM). Describe what to remember in 'content' (natural language). Estimate your confidence (0.0-1.0). Optionally provide keywords. Also provide 'normalized': a one-sentence, de-contextualised restatement of the durable claim — this is what offline consolidation merges on, so a memory without it can only ever be carried forward verbatim.",
+      "annotations": { "readOnlyHint": false },
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -60,6 +61,7 @@ pub const MEMORY_TOOL_MANIFEST: &str = r#"{
     {
       "name": "memory_recall",
       "description": "Search long-term memory for relevant facts, preferences, or context. Returns scored results ranked by relevance. Supports keyword search, time-only query (since/until), or both. The 'query' text drives both lexical (BM25) and semantic matching, so prefer a phrase that reads like the memory you expect rather than a loose keyword bag. NOTE: use this tool for deeper or targeted recall (different keywords, or time-filtered) instead of repeating the same query, to avoid duplicating context already present.",
+      "annotations": { "readOnlyHint": true },
       "inputSchema": {
         "type": "object",
         "properties": {

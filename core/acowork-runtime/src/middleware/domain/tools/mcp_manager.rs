@@ -143,22 +143,32 @@ fn split_prefixed_tool(prefixed: &str) -> Option<(&str, &str)> {
     stripped.split_once("__")
 }
 
-/// ADR-135 D19: the chat face does not expose an MCP tool the server itself
-/// declares a writer (`annotations.readOnlyHint: false`). The chat agent's MCP
-/// list is the operator's declaration and stays the source of what is wanted;
-/// this only takes away what the server told us it would write with — a
-/// server that says nothing keeps exactly the reach it always had.
+/// ADR-135 D19: the chat face does not expose write tools.
 ///
-/// Scoped to the chat host: an execution agent's face is not narrowed by a
-/// hint (its job is to do the work).
+/// Two teeth:
+/// 1. Server declared `readOnlyHint: false` → drop (trust the annotation).
+/// 2. Official memory write tool `memory_store` → drop even when the server
+///    omits annotations — chat's fixed face is **recall only**
+///    (`memory_recall`), never store.
+///
+/// A server that says nothing about other tools keeps its reach (editable
+/// read-only MCP list). Execution / worker hosts are not narrowed here.
 fn chat_drops_mcp_tool(host: Option<&str>, def: &acowork_mcp::McpToolDef) -> bool {
     let role = host.map(
         crate::middleware::domain::package::subagents::AgentRole::of_subagent,
     );
-    matches!(
+    if !matches!(
         role,
         Some(crate::middleware::domain::package::subagents::AgentRole::Chat)
-    ) && def.is_declared_writer()
+    ) {
+        return false;
+    }
+    if def.is_declared_writer() {
+        return true;
+    }
+    // D19 fixed face: memory recall yes, memory store never.
+    def.name == "memory_store"
+        || (def.name.starts_with("memory_") && def.name != "memory_recall")
 }
 
 /// Decide whether a single `(server, tool)` pair should be exposed to
@@ -467,32 +477,43 @@ mod filter_tests {
 
     /// ADR-135 D19: the chat face drops what the server itself calls a writer,
     /// keeps what it calls read-only, and keeps what it says nothing about;
-    /// an execution agent's face is not narrowed by the hint at all.
+    /// `memory_store` is always dropped (fixed face is recall-only).
+    /// An execution agent's face is not narrowed by the hint at all.
     #[test]
     fn chat_drops_only_the_tools_the_server_declares_writers() {
-        let def = |annotations: Option<acowork_mcp::ToolAnnotations>| acowork_mcp::McpToolDef {
-            name: "t".to_string(),
-            description: None,
-            input_schema: serde_json::json!({}),
-            annotations,
+        let def = |name: &str, annotations: Option<acowork_mcp::ToolAnnotations>| {
+            acowork_mcp::McpToolDef {
+                name: name.to_string(),
+                description: None,
+                input_schema: serde_json::json!({}),
+                annotations,
+            }
         };
         let hint = |v: bool| {
             Some(acowork_mcp::ToolAnnotations {
                 read_only_hint: Some(v),
             })
         };
-        assert!(chat_drops_mcp_tool(Some("chat"), &def(hint(false))));
-        assert!(!chat_drops_mcp_tool(Some("chat"), &def(hint(true))));
+        assert!(chat_drops_mcp_tool(Some("chat"), &def("t", hint(false))));
+        assert!(!chat_drops_mcp_tool(Some("chat"), &def("t", hint(true))));
         assert!(
-            !chat_drops_mcp_tool(Some("chat"), &def(None)),
+            !chat_drops_mcp_tool(Some("chat"), &def("t", None)),
             "a server that says nothing keeps its reach"
         );
         assert!(
-            !chat_drops_mcp_tool(Some("researcher"), &def(hint(false))),
+            chat_drops_mcp_tool(Some("chat"), &def("memory_store", None)),
+            "D19: memory_store is never on the chat face"
+        );
+        assert!(
+            !chat_drops_mcp_tool(Some("chat"), &def("memory_recall", None)),
+            "D19: memory_recall is the fixed recall face"
+        );
+        assert!(
+            !chat_drops_mcp_tool(Some("researcher"), &def("t", hint(false))),
             "an execution agent may write"
         );
         assert!(
-            !chat_drops_mcp_tool(None, &def(hint(false))),
+            !chat_drops_mcp_tool(None, &def("t", hint(false))),
             "the package root is not the chat face"
         );
     }

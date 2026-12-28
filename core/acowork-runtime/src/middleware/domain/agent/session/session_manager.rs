@@ -4378,6 +4378,12 @@ impl SessionManager {
         }
     }
 
+    /// Workspace id new sessions inherit when they have no persisted binding.
+    /// Chat hosts read this to mirror the parent's current project.
+    pub fn default_workspace_id(&self) -> &str {
+        &self.default_workspace_id
+    }
+
     /// Set the default workspace ID for new sessions.
     /// When set to a workspace ID other than "__agent_home__", newly created
     /// sessions will use this workspace instead of agent home.
