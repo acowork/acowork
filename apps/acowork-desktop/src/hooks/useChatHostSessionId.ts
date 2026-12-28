@@ -14,7 +14,14 @@ import {
 } from "../lib/chatHostSession";
 import { useChatStore } from "../stores/chatStore";
 
-/** Same HTTP snapshot pull execute uses on open/switch. */
+/**
+ * Usage/status snapshot for a chat host.
+ *
+ * Capsules are **not** loaded here: the host UUID lives under the chat
+ * subagent SessionManager, so its transcript is
+ * `GET …/subagents/chat/sessions/{sid}/messages` — see
+ * `ChatExecuteJobsFromHost`. The primary `/sessions/{sid}` path 404s.
+ */
 function hydrateChatHostSession(agentId: string, hostSid: string): void {
   void useChatStore.getState().fetchSessionState(agentId, hostSid);
 }

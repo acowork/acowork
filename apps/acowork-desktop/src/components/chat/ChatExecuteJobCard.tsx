@@ -11,12 +11,17 @@
  * `execution_round` rows (when present) still fold into `ChatRunBubble`;
  * callers dedupe by `execSessionId` so the same session is not drawn twice.
  */
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DelegationBubble } from "./DelegationBubble";
 import { useAgentStore } from "../../stores/agentStore";
-import { useChatStore } from "../../stores/chatStore";
-import { getProcessingPhase, type ChatMessage } from "../../lib/types";
+import { convertConversationEntry, useChatStore } from "../../stores/chatStore";
 import {
+  getProcessingPhase,
+  type ChatMessage,
+  type ConversationEntry,
+} from "../../lib/types";
+import {
+  fetchSubagentMessages,
   parseChatExecuteIntentResult,
   parseSubagentTargetFromCall,
   type SubagentLiveStatus,
@@ -184,17 +189,61 @@ export function ChatExecuteJobsFromHost({
   excludeSessionIds?: ReadonlySet<string>;
   onOpen: (agentId: string, execSessionId: string, label?: string) => void;
 }) {
-  const messages = useChatStore((s) =>
-    hostSessionId
-      ? (s.agentStates?.[agentId]?.sessionStates?.[hostSessionId]?.messages ??
-        NO_MESSAGES)
-      : NO_MESSAGES,
-  );
+  // Chat host transcript is under the chat subagent SessionManager — the
+  // primary `/sessions/{sid}/messages` path 404s, so we must use
+  // `…/subagents/chat/sessions/{sid}/messages` (same hop as ChildSessionView).
+  // Relying on chatStore.sessionStates[hostSid] left capsules permanently
+  // empty: hydrate only pulled session_state, and MQTT never filled the host.
+  const [hostMessages, setHostMessages] = useState<ChatMessage[]>(NO_MESSAGES);
+
+  useEffect(() => {
+    if (!hostSessionId) {
+      setHostMessages(NO_MESSAGES);
+      return;
+    }
+    let cancelled = false;
+    const timerBox: { id: ReturnType<typeof setInterval> | null } = { id: null };
+    const load = async (): Promise<boolean> => {
+      const page = await fetchSubagentMessages(agentId, "chat", hostSessionId);
+      if (cancelled) return false;
+      if (!page) {
+        setHostMessages(NO_MESSAGES);
+        return false;
+      }
+      const converted = (page.messages as ConversationEntry[])
+        .map((e) => convertConversationEntry(e, agentId))
+        .filter((m): m is ChatMessage => m !== null);
+      setHostMessages(converted.length > 0 ? converted : NO_MESSAGES);
+      return collectChatExecuteJobsFromMessages(converted).length > 0;
+    };
+    void load().then((hasJobs) => {
+      if (cancelled || hasJobs) return;
+      // Intent_send often finishes after the host UUID first resolves; poll
+      // briefly for a receipt, then stop (ChatExecuteJobCard owns live status).
+      // Cap so a host that never dispatches does not hammer the endpoint.
+      let attempts = 0;
+      const maxAttempts = 24; // ~60s at 2.5s
+      timerBox.id = setInterval(() => {
+        attempts += 1;
+        void load().then((found) => {
+          if ((found || attempts >= maxAttempts) && timerBox.id) {
+            clearInterval(timerBox.id);
+            timerBox.id = null;
+          }
+        });
+      }, 2500);
+    });
+    return () => {
+      cancelled = true;
+      if (timerBox.id) clearInterval(timerBox.id);
+    };
+  }, [agentId, hostSessionId]);
+
   const jobs = useMemo(() => {
-    const all = collectChatExecuteJobsFromMessages(messages);
+    const all = collectChatExecuteJobsFromMessages(hostMessages);
     if (!excludeSessionIds || excludeSessionIds.size === 0) return all;
     return all.filter((job) => !excludeSessionIds.has(job.sessionId));
-  }, [messages, excludeSessionIds]);
+  }, [hostMessages, excludeSessionIds]);
 
   if (jobs.length === 0) return null;
   return (

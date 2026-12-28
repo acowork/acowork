@@ -2864,6 +2864,86 @@ fn last_assistant_text_locked(sm: &SessionManager, session_id: &str) -> String {
         .unwrap_or_default()
 }
 
+/// True when this execute session still has background shell work that will
+/// wake another turn (ADR-126 D8). Relaying on the first Idle while jobs are
+/// still running projects a mid-flight assistant and then never re-fires when
+/// the shell-wake turns finish.
+fn execute_has_background_shell_work(sm: &SessionManager, session_id: &str) -> bool {
+    let jobs = &sm.core().shell_jobs;
+    jobs.has_pending_completions(session_id) || !jobs.list_running(session_id).is_empty()
+}
+
+/// Wait until the execute session is Idle **and** has no running/pending
+/// background shell jobs. Each shell-wake is a new turn; a single
+/// [`wait_for_turn_complete`] returns on the first Idle and would miss the
+/// real answer (measured: first Idle at mid-job, final assistant on a later
+/// `shell-wake-*` round).
+///
+/// `baseline` is the fingerprint **before the original dispatch**. Continuations
+/// advance an internal probe baseline so each wake is waited for, but the
+/// caller's scrape still compares against the original.
+async fn wait_execute_quiescent(
+    parent: &Arc<Mutex<SessionManager>>,
+    session_id: &str,
+    baseline: &(usize, String),
+) -> WaitOutcome {
+    let mut probe_baseline = baseline.clone();
+    let mut last = WaitOutcome::Timeout;
+    // Bound how many wake cycles we chase so a pathological job loop cannot
+    // hold the relay forever. Each cycle still has SUBAGENT_TURN_TIMEOUT.
+    for _ in 0..32 {
+        let status_rx = {
+            let sm = parent.lock().await;
+            match sm.get_session(session_id) {
+                Some(handle) => {
+                    let mut rx = handle.status_rx.clone();
+                    rx.mark_unchanged();
+                    Some(rx)
+                }
+                None => return WaitOutcome::Timeout,
+            }
+        };
+        let Some(status_rx) = status_rx else {
+            return WaitOutcome::Timeout;
+        };
+        last = wait_for_turn_complete(
+            status_rx,
+            None,
+            SUBAGENT_TURN_TIMEOUT,
+            Some(AssistantProgressProbe {
+                sessions: Arc::clone(parent),
+                session_id: session_id.to_string(),
+                baseline: probe_baseline.clone(),
+            }),
+        )
+        .await;
+        match last {
+            WaitOutcome::Timeout | WaitOutcome::ParentInterrupted => return last,
+            WaitOutcome::Idle => {}
+        }
+        let (busy, fp) = {
+            let sm = parent.lock().await;
+            let busy = execute_has_background_shell_work(&sm, session_id);
+            let fp = assistant_fingerprint_locked(&sm, session_id);
+            (busy, fp)
+        };
+        if !busy {
+            return WaitOutcome::Idle;
+        }
+        tracing::info!(
+            session_id = %session_id,
+            "ADR-135: execute Idle with background shell still open — waiting for wake"
+        );
+        // Next wait must see growth past this interim assistant (or a new Active).
+        probe_baseline = fp;
+    }
+    tracing::warn!(
+        session_id = %session_id,
+        "ADR-135: execute shell-wake cycles exhausted — relaying latest assistant"
+    );
+    last
+}
+
 /// ADR-135 §9.10 R1/R2: the execute turn's answer is **not** a group row. It
 /// goes back into the chat host's session, and the answer that session produces
 /// is the result row the group reads (R2 #5).
@@ -2890,57 +2970,38 @@ pub(crate) async fn relay_execute_result(
             CHAT_EXEC_GONE_TEXT.to_string()
         }
         Some(parent) => {
-            let status_rx = {
+            let session_alive = {
                 let sm = parent.lock().await;
-                match sm.get_session(&execute_session_id) {
-                    Some(handle) => {
-                        let mut rx = handle.status_rx.clone();
-                        rx.mark_unchanged();
-                        Some(rx)
-                    }
-                    None => None,
-                }
+                sm.get_session(&execute_session_id).is_some()
             };
-            match status_rx {
-                None => {
-                    tracing::warn!(
-                        session_id = %execute_session_id,
-                        "ADR-135: execute session gone before relay — writing gone fallback"
-                    );
-                    CHAT_EXEC_GONE_TEXT.to_string()
-                }
-                Some(status_rx) => {
-                    let outcome = wait_for_turn_complete(
-                        status_rx,
-                        None,
-                        SUBAGENT_TURN_TIMEOUT,
-                        Some(AssistantProgressProbe {
-                            sessions: Arc::clone(&parent),
-                            session_id: execute_session_id.clone(),
-                            baseline: baseline.clone(),
-                        }),
-                    )
-                    .await;
-                    // `last_assistant_text` is the latest body, not "this turn's"
-                    // body — without a fingerprint growth check a timed-out /
-                    // empty turn reuses the previous assistant as the result.
-                    let (assistant, grew) = {
-                        let sm = parent.lock().await;
-                        let after = assistant_fingerprint_locked(&sm, &execute_session_id);
-                        let grew = assistant_fingerprint_grew(&baseline, &after);
-                        let text = if grew {
-                            last_assistant_text_locked(&sm, &execute_session_id)
-                        } else {
-                            String::new()
-                        };
-                        (text, grew)
-                    };
-                    if !grew || assistant.trim().is_empty() {
-                        chat_exec_empty_outcome_text(matches!(outcome, WaitOutcome::Timeout))
-                            .to_string()
+            if !session_alive {
+                tracing::warn!(
+                    session_id = %execute_session_id,
+                    "ADR-135: execute session gone before relay — writing gone fallback"
+                );
+                CHAT_EXEC_GONE_TEXT.to_string()
+            } else {
+                let outcome =
+                    wait_execute_quiescent(&parent, &execute_session_id, &baseline).await;
+                // `last_assistant_text` is the latest body, not "this turn's"
+                // body — without a fingerprint growth check a timed-out /
+                // empty turn reuses the previous assistant as the result.
+                let (assistant, grew) = {
+                    let sm = parent.lock().await;
+                    let after = assistant_fingerprint_locked(&sm, &execute_session_id);
+                    let grew = assistant_fingerprint_grew(&baseline, &after);
+                    let text = if grew {
+                        last_assistant_text_locked(&sm, &execute_session_id)
                     } else {
-                        assistant
-                    }
+                        String::new()
+                    };
+                    (text, grew)
+                };
+                if !grew || assistant.trim().is_empty() {
+                    chat_exec_empty_outcome_text(matches!(outcome, WaitOutcome::Timeout))
+                        .to_string()
+                } else {
+                    assistant
                 }
             }
         }
