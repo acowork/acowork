@@ -103,7 +103,9 @@ import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { AttachedContextChips } from "./AttachedContextChips";
 import { ChatRunBubble } from "./ChatRunBubble";
-import { ChildSessionView } from "./ChildSessionView";
+import { ChildSessionView, useSubagentAgentSession } from "./ChildSessionView";
+import { ExecSessionCapsuleBar } from "./ExecSessionCapsuleBar";
+import { useSubagentCapsuleStore } from "../../stores/subagentCapsuleStore";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
@@ -457,7 +459,11 @@ interface ItemProps extends Omit<RowProps, "row"> {
   /** Every round's block read — what a run's delegation bubble names. */
   entries: Record<string, ChatBlockEntry | undefined>;
   /** Open a run's child transcript read-only (ADR-135 §9.10 R1 #5). */
-  onOpenExec: (agentInstanceId: string, execSessionId: string) => void;
+  onOpenExec: (
+    agentInstanceId: string,
+    execSessionId: string,
+    label?: string,
+  ) => void;
 }
 
 const ItemView = memo(function ItemView({
@@ -467,7 +473,13 @@ const ItemView = memo(function ItemView({
   ...rowProps
 }: ItemProps) {
   if (item.kind === "run") {
-    return <ChatRunBubble block={item} entries={entries} onOpen={onOpenExec} />;
+    // Same horizontal inset as RowView (`px-4`) — without it the bot avatar
+    // sits flush on the left while the user avatar keeps its right gutter.
+    return (
+      <div className="px-4 py-1">
+        <ChatRunBubble block={item} entries={entries} onOpen={onOpenExec} />
+      </div>
+    );
   }
   return <RowView {...rowProps} row={item.row} />;
 });
@@ -553,13 +565,15 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // typing `@`. `address` is "what was chosen for this draft".
   const [addressStage, setAddressStage] = useState<"typed" | null>(null);
   const [address, setAddress] = useState<AddressPick | null>(null);
-  /** ADR-135 §9.10 R1 #5: the child transcript a run's delegation bubble
-   *  opened — read-only, this surface owns the overlay's navigation. */
-  const [openExec, setOpenExec] = useState<string | null>(null);
+  /** ADR-135 §9.10 R1 #5: execute-session capsules live in the store — one
+   *  capsule per opened session; the active one covers the transcript. */
+  const openAgentSession = useSubagentCapsuleStore((s) => s.openAgentSession);
+  const activeExecSessionId = useSubagentAgentSession(agentId);
   const openExecSession = useCallback(
-    (_agentInstanceId: string, execSessionId: string) =>
-      setOpenExec(execSessionId),
-    [],
+    (_agentInstanceId: string, execSessionId: string, label?: string) => {
+      openAgentSession(agentId, execSessionId, { label });
+    },
+    [agentId, openAgentSession],
   );
   // The card asks the person who spoke, and in local mode there is exactly one
   // person but no id to compare against (see `mayAnswerCard`).
@@ -1252,6 +1266,9 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {/* Execute-session capsules hang under the chat tab strip — one per
+          opened run; clicking the active capsule returns to the chat list. */}
+      <ExecSessionCapsuleBar agentId={agentId} />
       {/* Message stream — a relative box so the "back to bottom" arrow floats
           over the list (and above the composer), matching the execute-session
           affordance. No "to top" arrow: a Chat session grows without bound, so
@@ -1408,14 +1425,14 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
             <ChevronsDown className="h-4 w-4 text-text-tertiary" />
           </button>
         )}
-        {/* ADR-135 §9.10 R1 #5: a run's bubble opens its child transcript,
-            read-only. Same view the group's citation hop lands in. */}
-        {openExec && (
+        {/* ADR-135 §9.10 R1 #5: the active execute-session capsule covers the
+            chat transcript. Capsule chrome lives in ExecSessionCapsuleBar. */}
+        {activeExecSessionId && (
           <div className="absolute inset-0 z-20">
             <ChildSessionView
               agentId={agentId}
-              agentSession={openExec}
-              onClose={() => setOpenExec(null)}
+              agentSession={activeExecSessionId}
+              hideChrome
             />
           </div>
         )}

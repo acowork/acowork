@@ -1,11 +1,7 @@
 /**
- * GroupMembersPanel (project path) — the group chat prompt card gate.
- *
- * A `project_group` has no user-service owner: its owner is the backing PM
- * project's (`owner_id ?? created_by`, the same id `MemberManagerDialog`
- * transfers against). The prompt card is owner-or-admin only (ADR-098
- * governance) — a plain member of the channel gets no card at all, not even
- * a read of the prompt.
+ * GroupMembersPanel (project path) — ADR-135 retired the per-group chat.md
+ * card (chat identity is the bot's chat subagent). These pins keep the card
+ * from coming back on the project channel surface.
  *
  * The stores are the real ones, seeded through `setState` (no network): the
  * group row (a `project_group`), the PM project behind it, and the logged-in
@@ -83,29 +79,19 @@ beforeEach(() => {
   usePmProjectStore.setState({ projects: [project] } as never);
 });
 
-describe("GroupMembersPanel — project group prompt card", () => {
-  it("hides the card from a plain member of the channel", async () => {
-    loginAs(ME);
-    await act(async () => {
-      render(<GroupMembersPanel width={260} />);
-    });
-    expect(screen.queryByTestId("group-chat-prompt")).toBeNull();
-  });
-
-  it("shows the card to the project owner", async () => {
-    loginAs(OWNER);
-    await act(async () => {
-      render(<GroupMembersPanel width={260} />);
-    });
-    expect(screen.getByTestId("group-chat-prompt")).toBeTruthy();
-  });
-
-  it("shows the card to an admin who is not the project owner", async () => {
-    loginAs(ME, "admin");
-    await act(async () => {
-      render(<GroupMembersPanel width={260} />);
-    });
-    expect(screen.getByTestId("group-chat-prompt")).toBeTruthy();
+describe("GroupMembersPanel — project group prompt card retired (ADR-135)", () => {
+  it("never shows the group chat prompt card", async () => {
+    for (const who of [
+      () => loginAs(ME),
+      () => loginAs(OWNER),
+      () => loginAs(ME, "admin"),
+    ] as const) {
+      who();
+      await act(async () => {
+        render(<GroupMembersPanel width={260} />);
+      });
+      expect(screen.queryByTestId("group-chat-prompt")).toBeNull();
+    }
   });
 });
 

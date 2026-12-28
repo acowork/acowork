@@ -5,6 +5,7 @@ import { DEFAULT_GATEWAY_URL } from "../lib/config";
 import { invalidateWorkspaceFileBlob } from "../lib/workspaceFileBlob";
 import { HOSTED_PREVIEW_EXT_RE } from "../components/editor/filePreview";
 import { log } from "../lib/logger";
+import { withSetupTargetQuery } from "../lib/setupTarget";
 import { DocApiError, getDoc, updateDoc } from "../lib/doc-api";
 import { invalidateDocFileBlob } from "../lib/docFileBlob";
 import {
@@ -143,6 +144,12 @@ export interface OpenFile {
     id: string;
     agentId: string;
     workspaceId: string;
+    /**
+     * ADR-135 D15/D18: when this tab was opened from Setup targeting a child
+     * definition (`?subagent=`), keep the name so read/save/refresh hit the
+     * child package_dir rather than the primary package root.
+     */
+    setupTarget?: string | null;
     relPath: string;
     fileName: string;
     /** Current content (may differ from originalContent when dirty) */
@@ -269,8 +276,15 @@ interface FileEditorState {
     activeFileId: string | null;
 
     /** Open a file in edit mode (or activate if already open). Fetches content from Gateway.
-     * @param line - Optional 1-based line number to reveal after opening */
-    openFile: (agentId: string, workspaceId: string, relPath: string, line?: number) => Promise<void>;
+     * @param line - Optional 1-based line number to reveal after opening
+     * @param setupTarget - ADR-135 Setup child name; appends `?subagent=` on file URLs */
+    openFile: (
+        agentId: string,
+        workspaceId: string,
+        relPath: string,
+        line?: number,
+        setupTarget?: string | null,
+    ) => Promise<void>;
     /** Open a file in read-only preview mode. Re-fetches content from disk.
      *  - If the file is already open in preview mode, just activates it.
      *  - If the file is open in edit mode, switches that tab to preview mode. */
@@ -451,14 +465,35 @@ function getGatewayUrl(): string {
  * Centralised so all callers (openFile, openPreview, saveFile, refreshFile)
  * stay in sync on workspace_id handling and the `path` query param.
  */
-function buildFileUrl(agentId: string, workspaceId: string, relPath: string): string {
+function buildFileUrl(
+    agentId: string,
+    workspaceId: string,
+    relPath: string,
+    setupTarget?: string | null,
+): string {
     const baseUrl = getGatewayUrl();
     const params = new URLSearchParams();
     if (workspaceId && workspaceId !== "__agent_home__") {
         params.set("workspace_id", workspaceId);
     }
     params.set("path", relPath);
-    return `${baseUrl}/api/agents/${agentId}/workspaces/file?${params.toString()}`;
+    return withSetupTargetQuery(
+        `${baseUrl}/api/agents/${agentId}/workspaces/file?${params.toString()}`,
+        setupTarget,
+    );
+}
+
+/** Tab id for a workspace file; Setup child targets stay distinct from primary. */
+function workspaceFileId(
+    agentId: string,
+    workspaceId: string,
+    relPath: string,
+    setupTarget?: string | null,
+): string {
+    if (setupTarget) {
+        return `${agentId}:${workspaceId}::sub:${setupTarget}:${relPath}`;
+    }
+    return `${agentId}:${workspaceId}:${relPath}`;
 }
 
 /**
@@ -584,8 +619,14 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
     openFiles: [],
     activeFileId: null,
 
-    openFile: async (agentId: string, workspaceId: string, relPath: string, line?: number) => {
-        const fileId = `${agentId}:${workspaceId}:${relPath}`;
+    openFile: async (
+        agentId: string,
+        workspaceId: string,
+        relPath: string,
+        line?: number,
+        setupTarget?: string | null,
+    ) => {
+        const fileId = workspaceFileId(agentId, workspaceId, relPath, setupTarget);
         const existing = get().openFiles.find((f) => f.id === fileId);
         if (existing) {
             // Already open — activate, switch to edit mode if it was preview,
@@ -620,6 +661,7 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
             id: fileId,
             agentId,
             workspaceId,
+            ...(setupTarget ? { setupTarget } : {}),
             relPath,
             fileName,
             content: "",
@@ -658,7 +700,7 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
 
         // Fetch content from Gateway
         try {
-            const url = buildFileUrl(agentId, workspaceId, relPath);
+            const url = buildFileUrl(agentId, workspaceId, relPath, setupTarget);
             const resp = await fetch(url);
             if (!resp.ok) {
                 log.error("[FileEditorStore] read_file failed:", resp.status);
@@ -1312,7 +1354,12 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
                 ? buildGroupChatMdUrl(chatMdSession)
                 : isRiskRules
                     ? buildShellRiskRulesUrl(file.agentId)
-                    : buildFileUrl(file.agentId, file.workspaceId, file.relPath);
+                    : buildFileUrl(
+                        file.agentId,
+                        file.workspaceId,
+                        file.relPath,
+                        file.setupTarget,
+                    );
             // The user-service chat-prompt route authenticates from the bearer
             // the Gateway forwards; workspace / agent saves ride the trusted
             // localhost surface and carry no token.
@@ -1419,7 +1466,12 @@ export const useFileEditorStore = create<FileEditorState>((set, get) => ({
         }));
 
         try {
-            const url = buildFileUrl(file.agentId, file.workspaceId, file.relPath);
+            const url = buildFileUrl(
+                file.agentId,
+                file.workspaceId,
+                file.relPath,
+                file.setupTarget,
+            );
             const resp = await fetch(url);
             if (!resp.ok) {
                 log.error("[FileEditorStore] refreshFile failed:", resp.status);

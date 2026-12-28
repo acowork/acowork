@@ -89,6 +89,18 @@ describe("chatTurnInflight", () => {
     expect(turnSettled([row(ANSWERED)], TURN)).toBe(true);
   });
 
+  it("ADR-135 chat-native agent_message settles the same as an execution_round", () => {
+    // Production hang: child conversation already replied, but Chat stayed on
+    // "working on it" until delivery.answered flipped. An agent_message answer
+    // is first-class — same claim key, same clear.
+    const chatNative: ChatDeliveryView = {
+      answered: true,
+      answered_by: { message_id: "fresh-answer-id", kind: "agent_message" },
+    };
+    expect(turnInflight([row(chatNative)], TURN)).toBe(false);
+    expect(turnSettled([row(chatNative)], TURN)).toBe(true);
+  });
+
   it("another row's answer never settles this send", () => {
     // Two sends in the same chat: the claim is keyed by this device's own id,
     // so the other turn's projection is not evidence about this one.

@@ -71,4 +71,21 @@ describe("ChildSessionView citation landing", () => {
     const cited = await findByTestId("subagent-cited-row");
     expect(cited.textContent).toContain("第四个");
   });
+
+  // ADR-135 D12 U3 / §7 #8: the child view is read-only — no composer.
+  it("does not render a composer or send control", async () => {
+    stubTranscript([entry("m0", "user", "hi"), entry("m1", "assistant", "yo")], 2);
+    const { container, findByText } = render(
+      <ChildSessionView
+        agentId="agent-1"
+        target={{ name: "researcher", sessionId: "child-1" }}
+      />,
+    );
+    await findByText("yo");
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(container.querySelector("form")).toBeNull();
+    expect(
+      container.querySelector("[data-testid='composer'], [data-testid='chat-composer']"),
+    ).toBeNull();
+  });
 });

@@ -61,7 +61,6 @@ import { OutlineSettingsIcon } from "../common/SettingsIcon";
 import { OutlineGaugeIcon } from "../common/GaugeIcon";
 import { OutlineDatabaseIcon } from "../common/DatabaseIcon";
 import { OutlineBugIcon } from "../common/BugIcon";
-import { Dropdown } from "../common/Dropdown";
 import { AgentDebugPanel } from "../debug/AgentDebugPanel";
 import { RightPanel } from "./RightPanel";
 
@@ -275,37 +274,10 @@ export function AgentPanelsDialog() {
             workflow canvas sit on, so the settings ladder (rail / plane /
             face) matches the main window instead of inverting it. */}
         <div className="dialog-content-pane dialog-panel-surface relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-page-bg">
-          <div className="flex shrink-0 items-center justify-between gap-2 px-7 pb-4 pt-[22px] pr-14">
+          <div className="flex shrink-0 items-center gap-2 px-7 pb-4 pt-[22px] pr-14">
             <h2 className="min-w-0 flex-1 truncate text-xl font-bold tracking-tight text-text-primary">
               {t(`rightPanel.${current}`)}
             </h2>
-            {subagents.length > 0 && (
-              <div className="flex shrink-0 items-center gap-2 text-[length:var(--ui-text-chrome)] text-text-secondary">
-                <span className="shrink-0">{t("agentSetup.setupTarget")}</span>
-                <Dropdown
-                  data-testid="setup-target-select"
-                  aria-label={t("agentSetup.setupTarget")}
-                  size="small"
-                  className="w-auto min-w-[8rem] max-w-[14rem]"
-                  value={setupTarget ?? ""}
-                  onChange={(v) => setSetupTarget(v === "" ? null : v)}
-                  options={[
-                    {
-                      value: "",
-                      label: t("agentSetup.setupTargetPrimary"),
-                    },
-                    ...subagents.map((s) => ({
-                      value: s.name,
-                      label: s.display_name
-                        ? `${s.display_name}${s.origin ? ` · ${s.origin}` : ""}`
-                        : s.origin
-                          ? `${s.name} · ${s.origin}`
-                          : s.name,
-                    })),
-                  ]}
-                />
-              </div>
-            )}
           </div>
           <button
             type="button"

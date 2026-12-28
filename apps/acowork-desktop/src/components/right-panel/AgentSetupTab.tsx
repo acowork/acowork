@@ -178,6 +178,12 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
   const { agents, selectedAgentId, applyAgentIdentity } = useAgentStore();
   const { getProfile, setProfile, resetProfile } = useAgentStore();
   const setupTarget = useLayoutStore((s) => s.setupTarget);
+  const setSetupTarget = useLayoutStore((s) => s.setSetupTarget);
+
+  /** ADR-135 D15: Primary | subagent catalog for the Bot Info picker. */
+  const [subagents, setSubagents] = useState<
+    Array<{ name: string; display_name?: string; origin?: string }>
+  >([]);
 
   const storage = selectedAgentId ? agents[selectedAgentId] : null;
   const selectedAgent = storage?.meta ?? null;
@@ -352,6 +358,36 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
       .catch((err) => { if (!cancelled) log.debug("[AgentSetup] Avatar assets fetch failed:", err); });
 
     return () => { cancelled = true; };
+  }, [selectedAgentId]);
+
+  // ADR-135 D15: catalog for the Bot Info "which bot" row (Primary | subagent).
+  useEffect(() => {
+    if (!selectedAgentId) {
+      setSubagents([]);
+      return;
+    }
+    let cancelled = false;
+    fetch(`${getGatewayUrl()}/api/agents/${selectedAgentId}/subagents`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => {
+        if (cancelled || !body) return;
+        const list = Array.isArray(body.subagents) ? body.subagents : [];
+        setSubagents(
+          list
+            .filter((e: { name?: string }) => e?.name)
+            .map((e: { name: string; display_name?: string; origin?: string }) => ({
+              name: e.name,
+              display_name: e.display_name,
+              origin: e.origin,
+            })),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setSubagents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedAgentId]);
 
   // Fetch agent runtime config on mount (and when Setup target changes).
@@ -1196,6 +1232,39 @@ export function AgentSetupTab({ section }: { section: AgentSetupSection }) {
             />
           }
         />
+        {/* ADR-135 D15: which bot this Setup page edits — Primary or a
+            packaged subagent. Lives under Bot Name so the identity card
+            owns the target, not the dialog header. */}
+        {subagents.length > 0 && (
+          <SettingsRow
+            controlGrow
+            title={t("agentSetup.setupTarget")}
+            control={
+              <Dropdown
+                data-testid="setup-target-select"
+                aria-label={t("agentSetup.setupTarget")}
+                size="small"
+                className="w-auto min-w-[8rem] max-w-[14rem]"
+                value={setupTarget ?? ""}
+                onChange={(v) => setSetupTarget(v === "" ? null : v)}
+                options={[
+                  {
+                    value: "",
+                    label: t("agentSetup.setupTargetPrimary"),
+                  },
+                  ...subagents.map((s) => ({
+                    value: s.name,
+                    label: s.display_name
+                      ? `${s.display_name}${s.origin ? ` · ${s.origin}` : ""}`
+                      : s.origin
+                        ? `${s.name} · ${s.origin}`
+                        : s.name,
+                  })),
+                ]}
+              />
+            }
+          />
+        )}
       </SettingsSection>
 
       {/* The bot's package / runtime facts — this page's replacement for the

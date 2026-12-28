@@ -115,6 +115,7 @@ describe("PromptsSkillsCard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     layoutState().setPanelsDialogOpen(false);
+    layoutState().setSetupTarget(null);
     h.fetchTreeNode.mockImplementation(async (_agent: string, _ws: string, relPath: string) => {
       if (relPath === "") return ROOT;
       if (relPath === "skills") return SKILL_DIR;
@@ -165,8 +166,18 @@ describe("PromptsSkillsCard", () => {
     expect(await screen.findByText("greeting")).toBeTruthy();
     expect(await screen.findByText("SKILL.md")).toBeTruthy();
 
-    expect(h.fetchTreeNode).toHaveBeenCalledWith("com.test.agent", "__agent_package__", "prompts");
-    expect(h.fetchTreeNode).toHaveBeenCalledWith("com.test.agent", "__agent_package__", "skills");
+    expect(h.fetchTreeNode).toHaveBeenCalledWith(
+      "com.test.agent",
+      "__agent_package__",
+      "prompts",
+      null,
+    );
+    expect(h.fetchTreeNode).toHaveBeenCalledWith(
+      "com.test.agent",
+      "__agent_package__",
+      "skills",
+      null,
+    );
     // The initial expansion is presentation only — nothing reaches the editor.
     expect(h.openFile).not.toHaveBeenCalled();
   });
@@ -202,7 +213,13 @@ describe("PromptsSkillsCard", () => {
     renderCard();
     fireEvent.dblClick(await screen.findByText("SKILL.md"));
 
-    expect(h.openFile).toHaveBeenCalledWith("com.test.agent", "__agent_package__", "skills/greeting/SKILL.md");
+    expect(h.openFile).toHaveBeenCalledWith(
+      "com.test.agent",
+      "__agent_package__",
+      "skills/greeting/SKILL.md",
+      undefined,
+      null,
+    );
   });
 
   it("closes the setup dialog on a double click — the tab opens behind it", async () => {
@@ -319,5 +336,62 @@ describe("PromptsSkillsCard", () => {
     renderCard();
     expect(await screen.findByText("Failed to load prompts & skills")).toBeTruthy();
     expect(screen.queryByText("prompts")).toBeNull();
+  });
+
+  // ADR-135 D15/D18: Setup → Chat must browse/reload/reset the child
+  // definition root, not the primary package's legacy prompts/chat.md.
+  it("forwards setupTarget=chat on tree, reload, and reset URLs", async () => {
+    layoutState().setSetupTarget("chat");
+    renderCard();
+    await screen.findByText("prompts");
+
+    expect(h.fetchTreeNode).toHaveBeenCalledWith(
+      "com.test.agent",
+      "__agent_package__",
+      "",
+      "chat",
+    );
+    expect(h.fetchTreeNode).toHaveBeenCalledWith(
+      "com.test.agent",
+      "__agent_package__",
+      "prompts",
+      "chat",
+    );
+
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+
+    await fireEvent.click(screen.getByRole("button", { name: "Reload prompts & skills" }));
+    await waitFor(() => {
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        "http://127.0.0.1:19876/api/agents/com.test.agent/prompts/reload?subagent=chat",
+      );
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reset prompt files to the built-in default" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Reset" }));
+    await waitFor(() => {
+      const resetCall = fetchMock.mock.calls.find((c) =>
+        String(c[0]).includes("/prompts/reset"),
+      );
+      expect(resetCall?.[0]).toBe(
+        "http://127.0.0.1:19876/api/agents/com.test.agent/prompts/reset?subagent=chat",
+      );
+    });
+  });
+
+  it("opens a file with setupTarget when Setup targets chat", async () => {
+    layoutState().setSetupTarget("chat");
+    renderCard();
+    fireEvent.dblClick(await screen.findByText("SKILL.md"));
+
+    expect(h.openFile).toHaveBeenCalledWith(
+      "com.test.agent",
+      "__agent_package__",
+      "skills/greeting/SKILL.md",
+      undefined,
+      "chat",
+    );
   });
 });

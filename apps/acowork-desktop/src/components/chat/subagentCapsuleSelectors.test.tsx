@@ -48,7 +48,11 @@ describe("subagent capsule selectors", () => {
   });
 
   it("no subscriber selector builds a literal", () => {
-    for (const file of ["./DelegationCapsuleBar.tsx", "./ChildSessionView.tsx"]) {
+    for (const file of [
+      "./DelegationCapsuleBar.tsx",
+      "./ChildSessionView.tsx",
+      "./ExecSessionCapsuleBar.tsx",
+    ]) {
       const src = read(file);
       // A selector body that ends in `?? {}` / `?? []` is the bug, by shape.
       expect(src).not.toMatch(/Store\(\(s\)[\s\S]{0,120}\?\? (\{\}|\[\])/);

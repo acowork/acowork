@@ -196,30 +196,21 @@ describe("UserGroupMembersPanel", () => {
     );
   });
 
-  it("hides the group chat prompt card from a plain member", async () => {
-    // Bob owns the group; ME is a plain member. The prompt is the group's to
-    // read and change — a plain member gets neither, so no card at all.
-    await act(async () => {
-      render(<UserGroupMembersPanel group={{ ...group, owner: "u-bob" }} width={260} />);
-    });
-    expect(screen.queryByTestId("group-chat-prompt")).toBeNull();
-  });
-
-  it("shows the group chat prompt card to the owner", async () => {
+  it("does not show the retired group chat prompt card (ADR-135)", async () => {
+    // Chat identity is Setup → Chat → Prompts on the bot subagent; the
+    // per-group ADR-099 chat.md card is gone for every role.
     await act(async () => {
       render(<UserGroupMembersPanel group={{ ...group, owner: ME }} width={260} />);
     });
-    expect(screen.getByTestId("group-chat-prompt")).toBeTruthy();
-  });
+    expect(screen.queryByTestId("group-chat-prompt")).toBeNull();
 
-  it("shows the group chat prompt card to an admin member", async () => {
     useAuthStore.setState((s) => ({
       account: { ...s.account!, role: "admin" },
     }));
     await act(async () => {
       render(<UserGroupMembersPanel group={{ ...group, owner: "u-bob" }} width={260} />);
     });
-    expect(screen.getByTestId("group-chat-prompt")).toBeTruthy();
+    expect(screen.queryByTestId("group-chat-prompt")).toBeNull();
   });
 });
 

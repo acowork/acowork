@@ -9,6 +9,7 @@ const GUTTER_SEL = `[style*="width: ${AVATAR_CSS}"]`;
 import type { ChatDeliveryView, ChatMessageRow } from "../../stores/chatSessionStore";
 import type { RunBlock } from "../../lib/chatTranscript";
 import { openAttachedRef } from "../../lib/openWorkspaceRef";
+import { useSubagentCapsuleStore } from "../../stores/subagentCapsuleStore";
 
 const AGENT = "agent-1";
 const SESSION = "chat-1";
@@ -178,7 +179,7 @@ vi.mock("./ChatRunBubble", () => ({
   ChatRunBubble: (props: {
     block: RunBlock;
     entries: Record<string, unknown>;
-    onOpen?: (instanceId: string, execSessionId: string) => void;
+    onOpen?: (instanceId: string, execSessionId: string, label?: string) => void;
   }) => (
     <div
       data-testid="run-bubble"
@@ -189,7 +190,7 @@ vi.mock("./ChatRunBubble", () => ({
       <button
         data-testid="bubble-open"
         onClick={() =>
-          props.onOpen?.(props.block.instanceId, props.block.execSessionId)
+          props.onOpen?.(props.block.instanceId, props.block.execSessionId, "final answer")
         }
       >
         open
@@ -323,6 +324,9 @@ describe("AgentChatView event-log wiring", () => {
     openSessionMock = vi.fn().mockResolvedValue(undefined);
     seedTitleMock = vi.fn();
     sendTextMock = vi.fn().mockResolvedValue(undefined);
+    // Execute-session capsules persist across renders — clear so a prior
+    // "open the child transcript" case cannot leave the overlay up.
+    useSubagentCapsuleStore.setState({ agents: {} });
     vi.stubGlobal(
       "fetch",
       vi.fn().mockRejectedValue(new Error("no network in test")),

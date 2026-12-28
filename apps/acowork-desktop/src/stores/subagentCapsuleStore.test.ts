@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   parseInProcessSubagentResult,
   parseSubagentTargetFromCall,
   subagentStatusLabel,
+  useSubagentCapsuleStore,
 } from "./subagentCapsuleStore";
+import { useChatStore } from "./chatStore";
 
 describe("parseSubagentTargetFromCall", () => {
   it("extracts name from subagent: target", () => {
@@ -59,5 +61,28 @@ describe("parseInProcessSubagentResult", () => {
 describe("subagentStatusLabel", () => {
   it("labels waiting_approval for U8", () => {
     expect(subagentStatusLabel("waiting_approval")).toBe("waiting approval");
+  });
+});
+
+describe("D12 U5: capsules never enter openSessionIds", () => {
+  afterEach(() => {
+    useSubagentCapsuleStore.setState({ agents: {} });
+  });
+
+  it("openCapsule does not push into agentStates.openSessionIds", () => {
+    const before = useChatStore.getState().agentStates;
+    useSubagentCapsuleStore.getState().openCapsule("agent-1", {
+      name: "researcher",
+      childSessionId: "child-sid",
+      summary: "done",
+      parentSessionId: "parent-sid",
+    });
+    expect(useSubagentCapsuleStore.getState().agents["agent-1"]?.byParent["parent-sid"]).toHaveLength(
+      1,
+    );
+    // Capsule store is a separate map — chatStore openSessionIds must stay untouched.
+    expect(useChatStore.getState().agentStates).toEqual(before);
+    const openIds = useChatStore.getState().agentStates["agent-1"]?.openSessionIds;
+    expect(openIds ?? []).not.toContain("child-sid");
   });
 });

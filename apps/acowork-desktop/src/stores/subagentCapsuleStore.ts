@@ -9,12 +9,14 @@
 import { create } from "zustand";
 import { getGatewayUrl } from "../lib/config";
 
-/** ADR-135 D12 U1 / U8 — session_state vocabulary on the light bubble / capsule. */
+/** ADR-135 D12 U1 / U8 — session_state vocabulary on the light bubble / capsule.
+ *  `interrupted` is a human stop (not a fault); keep it distinct from `failed`. */
 export type SubagentLiveStatus =
   | "running"
   | "waiting_approval"
   | "idle"
-  | "failed";
+  | "failed"
+  | "interrupted";
 
 export type SubagentCapsule = {
   name: string;
@@ -26,16 +28,26 @@ export type SubagentCapsule = {
   liveStatus?: SubagentLiveStatus;
 };
 
+/** One execute-session capsule on the chat surface (ADR-135 §9.10 R2 #7). */
+export type AgentExecCapsule = {
+  sessionId: string;
+  /** Capsule label — latest reply snippet, else a short session id. */
+  label?: string;
+  liveStatus?: SubagentLiveStatus;
+};
+
 type AgentCapsuleState = {
   /** Capsules opened under each parent exec session id. */
   byParent: Record<string, SubagentCapsule[]>;
   /** Active capsule key `${parentSessionId}::${name}`, or null = parent view. */
   activeKey: string | null;
   /**
-   * ADR-135 §9.10 R2 #7, the second hop: the execute session a chat surface's
-   * delegation bubble opened, drawn read-only over the transcript. Null = none.
+   * Chat-surface opened execute sessions. One capsule per session; the
+   * foreground one is `activeAgentSessionId` (null = chat transcript).
    */
-  agentSessionId: string | null;
+  agentSessions: AgentExecCapsule[];
+  /** Foreground execute session on the chat surface; null = chat list. */
+  activeAgentSessionId: string | null;
 };
 
 type SubagentCapsuleStore = {
@@ -50,9 +62,25 @@ type SubagentCapsuleStore = {
     name: string,
   ) => void;
   setActive: (agentId: string, key: string | null) => void;
-  /** Open / close the read-only execute-session view (R2 #7 second hop). */
-  openAgentSession: (agentId: string, sessionId: string) => void;
-  closeAgentSession: (agentId: string) => void;
+  /**
+   * Open / focus a read-only execute-session capsule on the chat surface.
+   * Re-opening an already-listed session just brings it to the foreground.
+   */
+  openAgentSession: (
+    agentId: string,
+    sessionId: string,
+    opts?: { label?: string },
+  ) => void;
+  /**
+   * Remove one execute-session capsule (or all, when `sessionId` omitted).
+   * Clearing the foreground capsule returns the chat transcript.
+   */
+  closeAgentSession: (agentId: string, sessionId?: string) => void;
+  /**
+   * Foreground an execute-session capsule, or `null` to show the chat list.
+   * Clicking the already-active capsule passes `null` (toggle off).
+   */
+  setActiveAgentSession: (agentId: string, sessionId: string | null) => void;
   clearParent: (agentId: string, parentSessionId: string) => void;
   /** ADR-135 U8: update live status / attention on an open capsule. */
   patchCapsule: (
@@ -63,7 +91,15 @@ type SubagentCapsuleStore = {
   ) => void;
 };
 
-const EMPTY: AgentCapsuleState = { byParent: {}, activeKey: null, agentSessionId: null };
+const EMPTY: AgentCapsuleState = {
+  byParent: {},
+  activeKey: null,
+  agentSessions: [],
+  activeAgentSessionId: null,
+};
+
+/** Stable empty for selectors — never return a fresh `[]` from a store read. */
+export const NO_AGENT_SESSIONS: AgentExecCapsule[] = EMPTY.agentSessions;
 
 /**
  * Stable empties for subscribers.
@@ -81,6 +117,28 @@ export const NO_CAPSULES: SubagentCapsule[] = [];
 
 function capsuleKey(parentSessionId: string, name: string): string {
   return `${parentSessionId}::${name}`;
+}
+
+/**
+ * One execute-session foreground at a time: the chat surface draws one child
+ * transcript, and a group chat's members each hold their own bucket — so
+ * foregrounding one bucket's session steps every other bucket's back.
+ */
+function soleAgentSessionForeground(
+  agents: Record<string, AgentCapsuleState>,
+  keepId: string,
+): Record<string, AgentCapsuleState> {
+  let changed = false;
+  const out: Record<string, AgentCapsuleState> = {};
+  for (const [id, a] of Object.entries(agents)) {
+    if (id === keepId || a.activeAgentSessionId == null) {
+      out[id] = a;
+      continue;
+    }
+    out[id] = { ...a, activeAgentSessionId: null };
+    changed = true;
+  }
+  return changed ? out : agents;
 }
 
 /** Parse ADR-135 in-process intent_send tool result text. */
@@ -135,6 +193,8 @@ export function subagentStatusLabel(status: SubagentLiveStatus): string {
       return "idle";
     case "failed":
       return "failed";
+    case "interrupted":
+      return "interrupted";
   }
 }
 
@@ -215,12 +275,12 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
       agents: {
         ...get().agents,
         [agentId]: {
+          ...agent,
           byParent: {
             ...agent.byParent,
             [capsule.parentSessionId]: nextList,
           },
           activeKey: key,
-          agentSessionId: agent.agentSessionId,
         },
       },
     });
@@ -238,12 +298,12 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
       agents: {
         ...get().agents,
         [agentId]: {
+          ...agent,
           byParent: {
             ...agent.byParent,
             [parentSessionId]: list,
           },
           activeKey,
-          agentSessionId: agent.agentSessionId,
         },
       },
     });
@@ -260,24 +320,83 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
     });
   },
 
-  openAgentSession: (agentId, sessionId) => {
+  openAgentSession: (agentId, sessionId, opts) => {
     const agent = get().agents[agentId] ?? EMPTY;
+    const label = opts?.label?.trim() || undefined;
+    const existing = agent.agentSessions.find((c) => c.sessionId === sessionId);
+    const nextSessions = existing
+      ? agent.agentSessions.map((c) =>
+          c.sessionId === sessionId
+            ? { ...c, label: label ?? c.label }
+            : c,
+        )
+      : [...agent.agentSessions, { sessionId, label }];
+    set({
+      agents: soleAgentSessionForeground(
+        {
+          ...get().agents,
+          [agentId]: {
+            ...agent,
+            agentSessions: nextSessions,
+            activeAgentSessionId: sessionId,
+          },
+        },
+        agentId,
+      ),
+    });
+  },
+
+  closeAgentSession: (agentId, sessionId) => {
+    const agent = get().agents[agentId] ?? EMPTY;
+    if (sessionId == null) {
+      if (agent.agentSessions.length === 0 && agent.activeAgentSessionId == null) {
+        return;
+      }
+      set({
+        agents: {
+          ...get().agents,
+          [agentId]: {
+            ...agent,
+            agentSessions: [],
+            activeAgentSessionId: null,
+          },
+        },
+      });
+      return;
+    }
+    const nextSessions = agent.agentSessions.filter((c) => c.sessionId !== sessionId);
+    if (nextSessions.length === agent.agentSessions.length) return;
+    const activeAgentSessionId =
+      agent.activeAgentSessionId === sessionId
+        ? null
+        : agent.activeAgentSessionId;
     set({
       agents: {
         ...get().agents,
-        [agentId]: { ...agent, agentSessionId: sessionId },
+        [agentId]: { ...agent, agentSessions: nextSessions, activeAgentSessionId },
       },
     });
   },
 
-  closeAgentSession: (agentId) => {
+  setActiveAgentSession: (agentId, sessionId) => {
     const agent = get().agents[agentId] ?? EMPTY;
-    if (agent.agentSessionId === null) return;
+    if (agent.activeAgentSessionId === sessionId) return;
+    if (
+      sessionId != null &&
+      !agent.agentSessions.some((c) => c.sessionId === sessionId)
+    ) {
+      return;
+    }
+    const next = {
+      ...get().agents,
+      [agentId]: { ...agent, activeAgentSessionId: sessionId },
+    };
     set({
-      agents: {
-        ...get().agents,
-        [agentId]: { ...agent, agentSessionId: null },
-      },
+      // Clearing the foreground (`null`) leaves the other buckets alone.
+      agents:
+        sessionId == null
+          ? next
+          : soleAgentSessionForeground(next, agentId),
     });
   },
 
@@ -289,7 +408,7 @@ export const useSubagentCapsuleStore = create<SubagentCapsuleStore>((set, get) =
     set({
       agents: {
         ...get().agents,
-        [agentId]: { byParent: rest, activeKey, agentSessionId: agent.agentSessionId },
+        [agentId]: { ...agent, byParent: rest, activeKey },
       },
     });
   },

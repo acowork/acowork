@@ -35,7 +35,6 @@ import { ListBox, ExpandableRow } from "../common/list";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { UserAvatar } from "../common/UserAvatar";
 import { showToast } from "../common/ToastProvider";
-import { GroupChatPromptCard } from "./GroupChatPromptCard";
 import { GroupResponderCard } from "./GroupResponderCard";
 import { canGovern } from "../../views/pm/pmMembers";
 import { useAuthStore } from "../../stores/authStore";
@@ -349,11 +348,8 @@ export function UserGroupMembersPanel({ group, width, onResizeStart, overlay = f
           </div>
             </ExpandableRow>
           </ListBox>
-          {/* Group chat prompt — its own card (same `ListBox`/`ExpandableRow`
-              grammar as the members card). Owner-or-admin only (ADR-098): a
-              plain member gets no card at all — neither a read of the prompt
-              nor an edit the backend would refuse. */}
-          {governs && <GroupChatPromptCard sessionId={group.session_id} />}
+          {/* ADR-135: group `chat.md` card removed — chat identity is Setup →
+              Chat → Prompts on the bot's chat subagent. */}
           {/* Default responder (ADR-105) — visible to every member (the read is
               open to participants), writable only for owner-or-admin, which the
               card mirrors from the server's `editable` answer. Candidates are

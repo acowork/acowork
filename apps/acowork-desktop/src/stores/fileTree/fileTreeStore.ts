@@ -55,7 +55,12 @@ interface FileTreeState {
    * showing the pre-mutation tree and the next action will race against
    * stale state (issue: ea819127 introduced this regression).
    */
-  fetch: (agentId: string, workspaceId: string, relPath?: string) => Promise<TreeNode>;
+  fetch: (
+    agentId: string,
+    workspaceId: string,
+    relPath?: string,
+    setupTarget?: string | null,
+  ) => Promise<TreeNode>;
   /**
    * Authoritative refresh for one directory, **bypassing SWR**, with no UI
    * blank. Use this after a successful server-side mutation (create /
@@ -74,7 +79,12 @@ interface FileTreeState {
    * toast and, for `requestRenameFor(...)`, bail out instead of entering
    * rename mode on a node that may not exist yet.
    */
-  refresh: (agentId: string, workspaceId: string, relPath?: string) => Promise<TreeNode>;
+  refresh: (
+    agentId: string,
+    workspaceId: string,
+    relPath?: string,
+    setupTarget?: string | null,
+  ) => Promise<TreeNode>;
   /** Drop everything belonging to one agent. Aborts in-flight fetches. */
   invalidate: (agentId: string) => void;
   /** Drop everything. Use on logout / hard reset. */
@@ -107,9 +117,14 @@ cache.subscribe((key, node) => {
 export const useFileTreeStore = create<FileTreeState>((set) => ({
   nodes: {},
 
-  async fetch(agentId, workspaceId, relPath) {
-    const key = treeKey(agentId, workspaceId, relPath ?? "");
-    const node = await cache.fetch(key, (signal) => fetchFor(agentId, workspaceId, relPath ?? "")(signal));
+  async fetch(agentId, workspaceId, relPath, setupTarget) {
+    // Cache key must distinguish Setup child definition roots from the
+    // primary package — same `__agent_package__` workspace id on the wire.
+    const cacheWs = setupTarget ? `${workspaceId}::sub:${setupTarget}` : workspaceId;
+    const key = treeKey(agentId, cacheWs, relPath ?? "");
+    const node = await cache.fetch(key, (signal) =>
+      fetchFor(agentId, workspaceId, relPath ?? "", setupTarget)(signal),
+    );
     return node;
   },
 
@@ -118,10 +133,13 @@ export const useFileTreeStore = create<FileTreeState>((set) => ({
    * mutation. Bypasses the SWR windows without dropping the cached entry,
    * so the visible rows are never cleared. See the interface comment.
    */
-  async refresh(agentId, workspaceId, relPath) {
+  async refresh(agentId, workspaceId, relPath, setupTarget) {
     const path = relPath ?? "";
-    const key = treeKey(agentId, workspaceId, path);
-    return cache.revalidate(key, (signal) => fetchFor(agentId, workspaceId, path)(signal));
+    const cacheWs = setupTarget ? `${workspaceId}::sub:${setupTarget}` : workspaceId;
+    const key = treeKey(agentId, cacheWs, path);
+    return cache.revalidate(key, (signal) =>
+      fetchFor(agentId, workspaceId, path, setupTarget)(signal),
+    );
   },
 
   invalidate(agentId) {
@@ -163,9 +181,10 @@ export async function fetchTreeNode(
   agentId: string,
   workspaceId: string,
   relPath?: string,
+  setupTarget?: string | null,
 ): Promise<TreeNode> {
   try {
-    return await useFileTreeStore.getState().fetch(agentId, workspaceId, relPath);
+    return await useFileTreeStore.getState().fetch(agentId, workspaceId, relPath, setupTarget);
   } catch (e) {
     log.error("[FileTreeStore] fetch failed:", e);
     return { kind: "error", error: { cause: "network", message: String(e) } };

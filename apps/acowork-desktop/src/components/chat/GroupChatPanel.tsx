@@ -94,6 +94,8 @@ import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
 import { ChatRunBubble } from "./ChatRunBubble";
 import { ChildSessionView } from "./ChildSessionView";
+import { ExecSessionCapsuleBar } from "./ExecSessionCapsuleBar";
+import { useSubagentCapsuleStore } from "../../stores/subagentCapsuleStore";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
@@ -687,7 +689,7 @@ interface GroupItemProps extends Omit<RowProps, "row"> {
   /** Every round's block read — what a run's delegation bubble names. */
   entries: Record<string, ChatBlockEntry | undefined>;
   /** Open a run's child transcript read-only (ADR-135 §9.10 R1 #5). */
-  onOpenExec: (agentId: string, execSessionId: string) => void;
+  onOpenExec: (agentId: string, execSessionId: string, label?: string) => void;
 }
 
 /**
@@ -711,7 +713,13 @@ const GroupItemView = memo(function GroupItemView({
   ...rowProps
 }: GroupItemProps) {
   if (item.kind === "run") {
-    return <ChatRunBubble block={item} entries={entries} onOpen={onOpenExec} />;
+    // Same horizontal inset as GroupRowView — keep left/right avatar gutters
+    // symmetric with the human side of the transcript.
+    return (
+      <div className="px-4 py-1">
+        <ChatRunBubble block={item} entries={entries} onOpen={onOpenExec} />
+      </div>
+    );
   }
   return <GroupRowView {...rowProps} row={item.row} />;
 });
@@ -861,15 +869,14 @@ export function GroupChatPanel({
       setCitedChat({ agentId, sessionId, seq }),
     [],
   );
-  /** ADR-135 §9.10 R1 #5: the child transcript a run's delegation bubble
-   *  opened — read-only, the same view as the citation hop's second step. */
-  const [openExec, setOpenExec] = useState<{
-    agentId: string;
-    sessionId: string;
-  } | null>(null);
+  // ADR-135 §9.10 R1 #5: the child transcript a run's delegation bubble opens
+  // — the same capsule row the 1:1 Chat tab draws, so the store owns it.
+  const capsuleAgents = useSubagentCapsuleStore((s) => s.agents);
+  const openAgentSession = useSubagentCapsuleStore((s) => s.openAgentSession);
   const openExecSession = useCallback(
-    (agentId: string, sessionId: string) => setOpenExec({ agentId, sessionId }),
-    [],
+    (agentId: string, sessionId: string, label?: string) =>
+      openAgentSession(agentId, sessionId, { label }),
+    [openAgentSession],
   );
   // Scroll viewport, captured alongside `useStickToBottom`'s callback ref so
   // the locate effect can query `[data-seq]` rows within it.
@@ -1140,6 +1147,19 @@ export function GroupChatPanel({
       .map((p) => ({ id: p.id, name: nameOf(p.id).name }))
       .filter((p) => nameOf(p.id).isAgent);
   }, [group, me, nameOf]);
+  // One capsule row for the whole group; the store holds one foreground at a
+  // time, so the child transcript on screen is the member's that has one.
+  const agentParticipantIds = useMemo(
+    () => agentParticipants.map((p) => p.id),
+    [agentParticipants],
+  );
+  const execForeground = useMemo(() => {
+    for (const id of agentParticipantIds) {
+      const sessionId = capsuleAgents[id]?.activeAgentSessionId;
+      if (sessionId) return { agentId: id, sessionId };
+    }
+    return null;
+  }, [capsuleAgents, agentParticipantIds]);
 
   // Everything the @ picker lists. Design 27 §5.3.1: @-ing an Agent wakes it,
   // @-ing a person is a mention that triggers nothing — but both are pickable,
@@ -1730,6 +1750,10 @@ export function GroupChatPanel({
         </div>
       </header>
 
+      {/* ADR-135 §9.10 R2 #7: the execute-session capsule row — the same one
+          the 1:1 Chat tab draws, one capsule per run a member's bubble opened
+          (the group fans out to several members, so one row covers them all). */}
+      <ExecSessionCapsuleBar agentId={agentParticipantIds} />
       {/* Message stream — a relative box so the "back to bottom" arrow floats
           over the list (and above the composer), matching the execute-session
           affordance. No "to top" arrow: a Chat session grows without bound, so
@@ -1902,13 +1926,14 @@ export function GroupChatPanel({
           </div>
         )}
         {/* ADR-135 §9.10 R1 #5: the child transcript a run's bubble points at —
-            the second hop of the same reference-is-the-entry chain, read-only. */}
-        {openExec && (
+            the second hop of the same reference-is-the-entry chain, read-only.
+            The capsule row above is its chrome, exactly as on the Chat tab. */}
+        {execForeground && (
           <div className="absolute inset-0 z-20">
             <ChildSessionView
-              agentId={openExec.agentId}
-              agentSession={openExec.sessionId}
-              onClose={() => setOpenExec(null)}
+              agentId={execForeground.agentId}
+              agentSession={execForeground.sessionId}
+              hideChrome
             />
           </div>
         )}

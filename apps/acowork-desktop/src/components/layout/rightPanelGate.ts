@@ -108,7 +108,6 @@ const DIALOG_PANEL_TABS: readonly PanelTab[] = [
 const EXTERNAL_PENDING_HIDE: ReadonlySet<PanelTab> = new Set([
   "sessionParams",
   "modelParams",
-  "chatRouter",
   "schedules",
   "builtinTools",
   "mcpServers",
@@ -172,7 +171,6 @@ export function panelsDialogTabs(
     switch (id) {
       case "sessionParams":
       case "modelParams":
-      case "chatRouter":
         return surfaces.hostLlm;
       case "schedules":
         return surfaces.schedules;

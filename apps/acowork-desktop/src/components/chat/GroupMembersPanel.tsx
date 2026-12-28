@@ -23,7 +23,6 @@ import { ListBox, ExpandableRow } from "../common/list";
 import {
   MemberAvatar,
   canGovern,
-  canGovernContainer,
   useResolvedMembers,
   withOwner,
   type PmMemberContainer,
@@ -31,7 +30,6 @@ import {
 } from "../../views/pm/pmMembers";
 import { MemberManagerDialog } from "../../views/pm/MemberManagerDialog";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
-import { GroupChatPromptCard } from "./GroupChatPromptCard";
 import { GroupResponderCard } from "./GroupResponderCard";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
@@ -123,9 +121,6 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
 
   const members = useResolvedMembers(withOwner(container));
   const filtered = useMemo(() => filterMembers(members, query), [members, query]);
-  // Channel owner = container `owner_id ?? created_by` (PM pushes it onto the
-  // session). Owner-or-admin only for the prompt card (ADR-098).
-  const canSeePrompt = canGovernContainer(container, self);
   // The channel is deletable only once its container is archived (design 27
   // §4.4) — while it lives, PM's `ensure_group` would just re-create it.
   // `group.owner` is the gate: after archive the container leaves the PM
@@ -230,13 +225,9 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
               )}
             </ExpandableRow>
           </ListBox>
-          {/* Group chat prompt — its own card (same grammar as the members
-              card). Owner-or-admin only (ADR-098): a plain member gets no card
-              at all — neither a read of the prompt nor an edit the backend
-              would refuse. A project channel's owner is the PM project's. */}
-          {canSeePrompt && group?.session_id && (
-            <GroupChatPromptCard sessionId={group.session_id} />
-          )}
+          {/* ADR-135: group `chat.md` card removed — chat identity is the
+              bot's chat subagent (Setup → Chat → Prompts), not a per-group
+              ADR-099 router file the Runtime no longer applies. */}
           {/* Default responder (ADR-105) — shown to every participant (the read
               is open to members), writable only for owner-or-admin, which the
               card mirrors from the server's `editable` answer. Candidates are

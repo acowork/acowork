@@ -34,6 +34,9 @@ export function SubagentJobCard({
   isSuccess,
 }: SubagentJobCardProps) {
   const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
+  const agent = useAgentStore((s) =>
+    selectedAgentId ? s.agents[selectedAgentId]?.meta : undefined,
+  );
   const parentSessionId = useChatStore((s) =>
     selectedAgentId ? s.agentStates[selectedAgentId]?.activeSessionId ?? null : null,
   );
@@ -51,7 +54,6 @@ export function SubagentJobCard({
   const fromCall = parseSubagentTargetFromCall(callContent);
   const parsed = resultContent ? parseInProcessSubagentResult(resultContent) : null;
   const name = parsed?.name ?? fromCall;
-  if (!name || !selectedAgentId || !parentSessionId) return null;
 
   const hasProjectedCard =
     !!pendingApproval && Object.keys(pendingApproval).length > 0;
@@ -69,14 +71,25 @@ export function SubagentJobCard({
   const summary = parsed?.reply.trim() ?? "";
 
   useEffect(() => {
+    if (!name || !selectedAgentId || !parentSessionId) return;
     patchCapsule(selectedAgentId, parentSessionId, name, { liveStatus: status });
   }, [selectedAgentId, parentSessionId, name, status, patchCapsule]);
+
+  if (!name || !selectedAgentId || !parentSessionId) return null;
 
   return (
     <DelegationBubble
       callee={`subagent:${name}`}
       state={status}
       summary={summary}
+      avatar={{
+        agentId: selectedAgentId,
+        displayName: agent?.name,
+        role: agent?.role,
+        avatarUrl: agent?.avatar,
+        builtinAvatarId: agent?.builtin_avatar ?? null,
+        version: agent?.version,
+      }}
       onOpen={
         parsed?.sessionId
           ? () =>

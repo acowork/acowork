@@ -6,6 +6,11 @@
  * ChatMessage → foldMessages → MessageBubble / ExploreBlock pipeline as the
  * parent exec session. No composer, no approval write path (U3/U4).
  *
+ * Chrome / colours: this is the ordinary execution transcript with the write
+ * entry ripped out — `bg-chat-body`, initiator-side identity via
+ * `useInitiatorIdentity`, agent header with name+role. It must not invent a
+ * second palette (`bg-surface` / forced `speakerKind="agent"`).
+ *
  * Two ways to name the child: the capsule strip's active capsule (the execute
  * surface, store-driven) or an explicit `target` (a caller that already holds
  * the child session id, e.g. a chat-side delegation bubble).
@@ -21,6 +26,8 @@ import {
 } from "../../stores/subagentCapsuleStore";
 import { useChatStore, convertConversationEntry } from "../../stores/chatStore";
 import { useAgentStore } from "../../stores/agentStore";
+import { useUserProfileStore } from "../../stores/userProfileStore";
+import { useInitiatorIdentity } from "../../lib/sessionInitiator";
 import type { ChatMessage, ConversationEntry } from "../../lib/types";
 import { foldMessages, type MessageBlock } from "./messageFolder";
 import { MessageBubble } from "./MessageBubble";
@@ -32,6 +39,7 @@ import { CHAT_INDENT_CSS } from "./blockLayout";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { AVATAR_CSS } from "../../lib/ui-styles";
 import { shouldShowAgentAvatar } from "./avatarAnchor";
+import type { SpeakerKind } from "./speakerBubble";
 
 type Props = {
   agentId: string;
@@ -49,6 +57,11 @@ type Props = {
   citeSeq?: number;
   /** An explicit caller-owned view closes through the caller's own navigation. */
   onClose?: () => void;
+  /**
+   * When the host already draws `ExecSessionCapsuleBar` (chat surface), hide
+   * this view's own title/close chrome — the capsule row owns that job.
+   */
+  hideChrome?: boolean;
 };
 
 function entriesToMessages(
@@ -66,32 +79,76 @@ function ReadonlyBlock({
   blocks,
   agentId,
   agentName,
+  agentRole,
+  agentAvatar,
+  agentBuiltinAvatar,
+  agentVersion,
   childSessionId,
+  liveUserName,
+  liveUserAvatarUrl,
+  liveUserBuiltinAvatarId,
+  speakerKind,
+  senderAgentId,
+  senderAgentVersion,
 }: {
   block: MessageBlock;
   blockIndex: number;
   blocks: readonly MessageBlock[];
   agentId: string;
   agentName: string;
+  agentRole?: string | null;
+  agentAvatar?: string | null;
+  agentBuiltinAvatar?: string | null;
+  agentVersion?: string | null;
   childSessionId: string;
+  liveUserName: string | null | undefined;
+  liveUserAvatarUrl: string | null | undefined;
+  liveUserBuiltinAvatarId: string | null | undefined;
+  speakerKind: SpeakerKind;
+  senderAgentId: string | null;
+  senderAgentVersion: string | null;
 }) {
-  const agent = useAgentStore((s) => s.agents[agentId]?.meta);
+  // Same column grammar as VirtualMessageList: avatar header ABOVE the first
+  // agent block of a turn, then every body row shares one left edge via
+  // `CHAT_INDENT_CSS` (a length — never a className).
+  const avatarHeader = shouldShowAgentAvatar(blocks, blockIndex) ? (
+    <div className="mb-2 mt-1 flex items-center gap-2">
+      <AgentAvatar
+        agentId={agentId}
+        displayName={agentName}
+        avatarUrl={agentAvatar ?? null}
+        builtinAvatarId={agentBuiltinAvatar}
+        version={agentVersion}
+        size={AVATAR_CSS}
+        className="shrink-0"
+      />
+      <div className="flex flex-col">
+        <span className="text-xs font-medium text-text-tertiary">{agentName}</span>
+        {agentRole ? (
+          <span className="text-10 leading-tight text-text-tertiary">{agentRole}</span>
+        ) : null}
+      </div>
+    </div>
+  ) : null;
 
   if (block.type === "explore_group" || block.type === "explore_stub") {
     return (
-      <div className={CHAT_INDENT_CSS}>
-        <ExploreBlock
-          items={block.items}
-          isStreaming={false}
-          settled={!block.open}
-          currentSessionId={childSessionId}
-          stub={
-            block.type === "explore_stub"
-              ? block.items[0]?.exploreStub
-              : undefined
-          }
-        />
-      </div>
+      <>
+        {avatarHeader}
+        <div style={{ marginLeft: CHAT_INDENT_CSS }}>
+          <ExploreBlock
+            items={block.items}
+            isStreaming={false}
+            settled={!block.open}
+            currentSessionId={childSessionId}
+            stub={
+              block.type === "explore_stub"
+                ? block.items[0]?.exploreStub
+                : undefined
+            }
+          />
+        </div>
+      </>
     );
   }
 
@@ -102,14 +159,14 @@ function ReadonlyBlock({
       <UserWithAttachmentsBubble
         userMessage={userMessage}
         parts={block.items.slice(1)}
-        liveUserName={agentName}
-        liveUserAvatarUrl={agent?.avatar}
-        liveUserBuiltinAvatarId={agent?.builtin_avatar}
+        liveUserName={liveUserName}
+        liveUserAvatarUrl={liveUserAvatarUrl}
+        liveUserBuiltinAvatarId={liveUserBuiltinAvatarId}
         currentSessionId={childSessionId}
         agentId={agentId}
-        speakerKind="agent"
-        senderAgentId={agentId}
-        senderAgentVersion={agent?.version ?? null}
+        speakerKind={speakerKind}
+        senderAgentId={senderAgentId}
+        senderAgentVersion={senderAgentVersion}
       />
     );
   }
@@ -117,39 +174,31 @@ function ReadonlyBlock({
   const message = block.items[0];
   if (!message) return null;
 
-  const showAvatar = shouldShowAgentAvatar(blocks, blockIndex);
-
   return (
-    <div className="flex gap-2">
-      {showAvatar ? (
-        <div className={AVATAR_CSS}>
-          <AgentAvatar
-            agentId={agentId}
-            displayName={agentName}
-            avatarUrl={agent?.avatar ?? null}
-            builtinAvatarId={agent?.builtin_avatar}
-            version={agent?.version}
-            size={28}
-          />
-        </div>
-      ) : message.type === "user" || message.type === "assistant" ? (
-        <div className="w-7 shrink-0" />
-      ) : null}
-      <div className={`min-w-0 flex-1 ${CHAT_INDENT_CSS}`}>
-        <MessageBubble
-          message={message}
-          currentSessionId={childSessionId}
-          speakerKind="agent"
-          senderAgentId={agentId}
-          senderAgentVersion={agent?.version ?? null}
-          liveUserName={agentName}
-        />
-      </div>
-    </div>
+    <>
+      {avatarHeader}
+      <MessageBubble
+        message={message}
+        currentSessionId={childSessionId}
+        liveUserName={liveUserName ?? undefined}
+        liveUserAvatarUrl={liveUserAvatarUrl}
+        liveUserBuiltinAvatarId={liveUserBuiltinAvatarId}
+        speakerKind={speakerKind}
+        senderAgentId={senderAgentId}
+        senderAgentVersion={senderAgentVersion}
+      />
+    </>
   );
 }
 
-export function ChildSessionView({ agentId, target, agentSession, citeSeq, onClose }: Props) {
+export function ChildSessionView({
+  agentId,
+  target,
+  agentSession,
+  citeSeq,
+  onClose,
+  hideChrome = false,
+}: Props) {
   const { t } = useTranslation();
   const parentSessionId = useChatStore((s) => s.agentStates[agentId]?.activeSessionId ?? null);
   const activeKey = useSubagentCapsuleStore((s) => s.agents[agentId]?.activeKey ?? null);
@@ -158,7 +207,8 @@ export function ChildSessionView({ agentId, target, agentSession, citeSeq, onClo
   );
   const setActive = useSubagentCapsuleStore((s) => s.setActive);
   const closeAgentSession = useSubagentCapsuleStore((s) => s.closeAgentSession);
-  const agentName = useAgentStore((s) => s.agents[agentId]?.meta?.name) ?? "subagent";
+  const agentMeta = useAgentStore((s) => s.agents[agentId]?.meta);
+  const agentName = agentMeta?.name ?? "subagent";
 
   const capsule: SubagentCapsule | null = (() => {
     if (agentSession) {
@@ -183,6 +233,35 @@ export function ChildSessionView({ agentId, target, agentSession, citeSeq, onClo
     const name = activeKey.slice(parentSessionId.length + 2);
     return (byParent[parentSessionId] ?? []).find((c) => c.name === name) ?? null;
   })();
+
+  // Same initiator wiring as ChatPanel — the own-side bubble skin follows
+  // who started THIS child session, not a hard-coded "agent".
+  const childSessionId = capsule?.childSessionId ?? null;
+  const sessionInitiator = useAgentStore((s) => {
+    if (!childSessionId) return null;
+    return (
+      s.agents[agentId]?.sessions?.find((x) => x.session_id === childSessionId)
+        ?.initiator ?? null
+    );
+  });
+  const initiatorIdentity = useInitiatorIdentity(sessionInitiator);
+  const profileDisplayName = useUserProfileStore((s) => s.profile.displayName);
+  const profileAvatarUrl = useUserProfileStore((s) => s.profile.backendAvatarUrl);
+  const profileBuiltinAvatarId = useUserProfileStore(
+    (s) => s.profile.backendBuiltinAvatarId,
+  );
+  const liveUserName = initiatorIdentity?.displayName ?? profileDisplayName;
+  const liveUserAvatarUrl = initiatorIdentity
+    ? initiatorIdentity.avatarUrl
+    : profileAvatarUrl;
+  const liveUserBuiltinAvatarId = initiatorIdentity
+    ? initiatorIdentity.builtinAvatarId
+    : (profileBuiltinAvatarId ?? undefined);
+  const speakerKind: SpeakerKind = initiatorIdentity?.kind ?? "user";
+  const senderAgentId =
+    initiatorIdentity?.kind === "agent" ? sessionInitiator : null;
+  const senderAgentVersion =
+    initiatorIdentity?.kind === "agent" ? initiatorIdentity.version : null;
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
@@ -241,50 +320,54 @@ export function ChildSessionView({ agentId, target, agentSession, citeSeq, onClo
 
   return (
     <div
-      className="flex h-full flex-col overflow-hidden bg-surface"
+      className="flex h-full flex-col overflow-hidden bg-chat-body"
       data-testid="subagent-readonly-view"
     >
-      <div className="flex items-center gap-2 border-b border-border px-4 py-2">
-        <span className="text-sm font-medium text-fg">
-          {capsule.name ? `subagent:${capsule.name}` : t("subagent.agentSession")}
-        </span>
-        <span className="rounded bg-surface-muted px-1.5 py-0.5 text-10 uppercase text-fg-quiet">
-          {t("subagent.readOnly")}
-        </span>
-        {/* A caller-owned overlay closes through the caller's navigation; only
-            a capsule the store picked has a store to go back to. An explicit
-            target with no `onClose` gets no button — it has no way back. */}
-        {onClose ? (
-          <button
-            type="button"
-            className="ml-auto text-xs text-accent hover:underline"
-            onClick={onClose}
-          >
-            {t("common.close")}
-          </button>
-        ) : !target ? (
-          <button
-            type="button"
-            className="ml-auto text-xs text-accent hover:underline"
-            onClick={() =>
-              agentSession ? closeAgentSession(agentId) : setActive(agentId, null)
-            }
-          >
-            {t("subagent.backToParent")}
-          </button>
-        ) : null}
-      </div>
+      {!hideChrome && (
+        <div className="flex items-center gap-2 border-b border-border-divider px-4 py-2">
+          <span className="text-sm font-medium text-text-secondary">
+            {capsule.name ? `subagent:${capsule.name}` : t("subagent.agentSession")}
+          </span>
+          <span className="rounded bg-chat-bubble px-1.5 py-0.5 text-10 uppercase text-text-tertiary">
+            {t("subagent.readOnly")}
+          </span>
+          {/* A caller-owned overlay closes through the caller's navigation; only
+              a capsule the store picked has a store to go back to. An explicit
+              target with no `onClose` gets no button — it has no way back. */}
+          {onClose ? (
+            <button
+              type="button"
+              className="ml-auto text-xs text-accent hover:underline"
+              onClick={onClose}
+            >
+              {t("common.close")}
+            </button>
+          ) : !target ? (
+            <button
+              type="button"
+              className="ml-auto text-xs text-accent hover:underline"
+              onClick={() =>
+                agentSession
+                  ? closeAgentSession(agentId, agentSession)
+                  : setActive(agentId, null)
+              }
+            >
+              {t("subagent.backToParent")}
+            </button>
+          ) : null}
+        </div>
+      )}
       <OverlayScrollbar
         fill="flex"
         containerClassName="min-h-0 flex-1"
-        className="px-4 py-3 space-y-3"
+        className="px-4 py-3 space-y-3 select-text"
       >
-        {loading && <p className="text-sm text-fg-quiet">{t("subagent.loading")}</p>}
+        {loading && <p className="text-sm text-text-tertiary">{t("subagent.loading")}</p>}
         {error && (
-          <div className="rounded border border-border bg-surface-muted p-3 text-sm text-fg-quiet">
+          <div className="rounded border border-border-outer bg-chat-bubble p-3 text-sm text-text-tertiary">
             <p>{t(`subagent.${error}`)}</p>
             {capsule.summary ? (
-              <pre className="mt-2 whitespace-pre-wrap text-fg">{capsule.summary}</pre>
+              <pre className="mt-2 whitespace-pre-wrap text-text-secondary">{capsule.summary}</pre>
             ) : null}
           </div>
         )}
@@ -307,12 +390,22 @@ export function ChildSessionView({ agentId, target, agentSession, citeSeq, onClo
                 blocks={blocks}
                 agentId={agentId}
                 agentName={agentName}
+                agentRole={agentMeta?.role}
+                agentAvatar={agentMeta?.avatar}
+                agentBuiltinAvatar={agentMeta?.builtin_avatar}
+                agentVersion={agentMeta?.version}
                 childSessionId={capsule.childSessionId}
+                liveUserName={liveUserName}
+                liveUserAvatarUrl={liveUserAvatarUrl}
+                liveUserBuiltinAvatarId={liveUserBuiltinAvatarId}
+                speakerKind={speakerKind}
+                senderAgentId={senderAgentId}
+                senderAgentVersion={senderAgentVersion}
               />
             </div>
           ))}
         {!loading && !error && blocks.length === 0 && (
-          <p className="text-sm text-fg-quiet">{t("subagent.noMessages")}</p>
+          <p className="text-sm text-text-tertiary">{t("subagent.noMessages")}</p>
         )}
       </OverlayScrollbar>
       {/* D12 U3: no composer */}
@@ -333,5 +426,7 @@ export function useSubagentReadonlyActive(agentId: string): boolean {
  * delegation bubble opened. Null = the parent transcript is what shows.
  */
 export function useSubagentAgentSession(agentId: string): string | null {
-  return useSubagentCapsuleStore((s) => s.agents[agentId]?.agentSessionId ?? null);
+  return useSubagentCapsuleStore(
+    (s) => s.agents[agentId]?.activeAgentSessionId ?? null,
+  );
 }

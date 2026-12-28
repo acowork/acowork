@@ -13,6 +13,11 @@
 // is always "which prompt / which skill am I editing?". The `__agent_package__`
 // workspace id stays in the code — that IS the storage fact this card reads.
 //
+// ADR-135 D15/D18: when Setup targets a child (`setupTarget`), the same
+// workspace id is kept but every tree/file/reload/reset URL carries
+// `?subagent=` so Runtime resolves the child definition root
+// (`SubagentEntry.package_dir`) instead of the primary package.
+//
 // Card grammar: SettingsSection (Settings dialog clean style) + inset file
 // rows. The tree opens already expanded (see AUTO_EXPAND_DEPTH) — a collapsed
 // tree showed two rows ("prompts", "skills") inside a 600px-tall dialog pane,
@@ -29,6 +34,7 @@ import { useLayoutStore } from "../../stores/layoutStore";
 import { fetchTreeNode, useFileTreeStore } from "../../stores/fileTree/fileTreeStore";
 import type { TreeEntry } from "../../stores/fileTree/types";
 import { getGatewayUrl } from "../../lib/config";
+import { withSetupTargetQuery } from "../../lib/setupTarget";
 import { cn } from "../../lib/utils";
 import { ListRow, EmptyState } from "../common/list";
 import { ConfirmDialog } from "../common/ConfirmDialog";
@@ -74,6 +80,7 @@ function FileNode({
   selectedPath,
   onSelect,
   onCollapse,
+  setupTarget,
   t,
 }: {
   agentId: string;
@@ -83,6 +90,7 @@ function FileNode({
   selectedPath: string | null;
   onSelect: (relPath: string) => void;
   onCollapse: (dirPath: string) => void;
+  setupTarget: string | null;
   t: Translate;
 }) {
   const [expanded, setExpanded] = useState(depth <= AUTO_EXPAND_DEPTH);
@@ -100,17 +108,24 @@ function FileNode({
       cn(DEPTH_INDENT[Math.min(depth, DEPTH_INDENT.length - 1)], FILE_INDENT_BUMP);
 
   // Loading is driven by the expanded state, not by the click: a directory
-  // that starts open needs the same fetch a clicked one gets.
+  // that starts open needs the same fetch a clicked one gets. Reset the
+  // one-shot flag when Setup retargets so the new definition root is listed.
+  useEffect(() => {
+    requested.current = false;
+    setState({ loading: false, entries: [] });
+    setExpanded(depth <= AUTO_EXPAND_DEPTH);
+  }, [setupTarget, depth]);
+
   useEffect(() => {
     if (!isDir || !expanded || requested.current) return;
     requested.current = true;
     setState({ loading: true, entries: [] });
-    void fetchTreeNode(agentId, PACKAGE_WORKSPACE, path).then((node) => {
+    void fetchTreeNode(agentId, PACKAGE_WORKSPACE, path, setupTarget).then((node) => {
       const loaded = node.kind === "ready" || node.kind === "stale";
       if (!loaded) requested.current = false;
       setState({ loading: false, entries: loaded ? node.entries : [] });
     });
-  }, [agentId, expanded, isDir, path]);
+  }, [agentId, expanded, isDir, path, setupTarget]);
 
   const toggle = useCallback(() => {
     const willExpand = !expanded;
@@ -135,11 +150,11 @@ function FileNode({
     // file under `prompts/` and `skills/` is Markdown, which that rule routes
     // to preview mode — where Save is disabled (FileEditorPanel). This card
     // exists to edit and save these files, so they always open in Monaco.
-    void openFile(agentId, PACKAGE_WORKSPACE, path);
+    void openFile(agentId, PACKAGE_WORKSPACE, path, undefined, setupTarget);
     // 文件在主区的 tab 里打开，而这棵树长在 Setup 弹框里 —— 弹框不收起，用户
     // 只看到"双击了没反应"。收起是这颗双击唯一的可见结果。
     useLayoutStore.getState().setPanelsDialogOpen(false);
-  }, [agentId, isDir, openFile, path]);
+  }, [agentId, isDir, openFile, path, setupTarget]);
 
   return (
     <div>
@@ -191,6 +206,7 @@ function FileNode({
                 selectedPath={selectedPath}
                 onSelect={onSelect}
                 onCollapse={onCollapse}
+                setupTarget={setupTarget}
                 t={t}
               />
             ))
@@ -206,6 +222,7 @@ export function PromptsSkillsCard() {
   const debugAgentId = useDebugStore((s) => s.debugAgentId);
   const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
   const agentId = debugAgentId ?? selectedAgentId;
+  const setupTarget = useLayoutStore((s) => s.setupTarget);
   const [entries, setEntries] = useState<TreeEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [reloading, setReloading] = useState(false);
@@ -218,11 +235,11 @@ export function PromptsSkillsCard() {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const invalidateTree = useFileTreeStore((s) => s.invalidate);
 
-  // Switching agents invalidates the selection — the highlighted path belongs
-  // to the previously browsed package.
+  // Switching agents / Setup targets invalidates the selection — the
+  // highlighted path belongs to the previously browsed package.
   useEffect(() => {
     setSelectedPath(null);
-  }, [agentId]);
+  }, [agentId, setupTarget]);
 
   // Collapsing a subtree must clear the selection when the selected file lived
   // inside it, or the highlight survives on a row that is no longer on screen
@@ -240,14 +257,14 @@ export function PromptsSkillsCard() {
     }
     setLoading(true);
     setError(null);
-    const node = await fetchTreeNode(agentId, PACKAGE_WORKSPACE, "");
+    const node = await fetchTreeNode(agentId, PACKAGE_WORKSPACE, "", setupTarget);
     if (node.kind === "ready" || node.kind === "stale") setEntries(node.entries);
     else {
       setEntries([]);
       if (node.kind === "error") setError(t("debugFiles.loadError"));
     }
     setLoading(false);
-  }, [agentId, t]);
+  }, [agentId, setupTarget, t]);
 
   useEffect(() => {
     void refresh();
@@ -258,11 +275,17 @@ export function PromptsSkillsCard() {
     setReloading(true);
     setError(null);
     try {
-      const response = await fetch(`${getGatewayUrl()}/api/agents/${agentId}/prompts/reload`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
+      const response = await fetch(
+        withSetupTargetQuery(
+          `${getGatewayUrl()}/api/agents/${agentId}/prompts/reload`,
+          setupTarget,
+        ),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+      );
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
       invalidateTree(agentId);
       await refresh();
@@ -271,7 +294,7 @@ export function PromptsSkillsCard() {
     } finally {
       setReloading(false);
     }
-  }, [agentId, invalidateTree, refresh]);
+  }, [agentId, invalidateTree, refresh, setupTarget]);
 
   // The mirror of `reload`: the framework's built-in bytes are written over the
   // prompt files it owns (today `prompts/chat.md`), then pushed into the live
@@ -285,11 +308,17 @@ export function PromptsSkillsCard() {
     setResetting(true);
     setError(null);
     try {
-      const response = await fetch(`${getGatewayUrl()}/api/agents/${agentId}/prompts/reset`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
+      const response = await fetch(
+        withSetupTargetQuery(
+          `${getGatewayUrl()}/api/agents/${agentId}/prompts/reset`,
+          setupTarget,
+        ),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+      );
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
       invalidateTree(agentId);
       await refresh();
@@ -300,7 +329,7 @@ export function PromptsSkillsCard() {
       setResetting(false);
       setConfirmReset(false);
     }
-  }, [agentId, invalidateTree, refresh, t]);
+  }, [agentId, invalidateTree, refresh, setupTarget, t]);
 
   const busy = reloading || resetting;
 
@@ -354,7 +383,7 @@ export function PromptsSkillsCard() {
             ) : (
               entries.map((entry) => (
                 <FileNode
-                  key={entry.name}
+                  key={`${setupTarget ?? "primary"}:${entry.name}`}
                   agentId={agentId ?? ""}
                   entry={entry}
                   parentPath=""
@@ -362,6 +391,7 @@ export function PromptsSkillsCard() {
                   selectedPath={selectedPath}
                   onSelect={setSelectedPath}
                   onCollapse={collapseUnder}
+                  setupTarget={setupTarget}
                   t={t}
                 />
               ))

@@ -14,6 +14,7 @@
 import type { TreeResponse } from "./types";
 import { with503Retry } from "../../lib/httpRetry";
 import { log } from "../../lib/logger";
+import { withSetupTargetQuery } from "../../lib/setupTarget";
 
 /**
  * Injected by the consumer. In production this is `globalThis.fetch`;
@@ -49,15 +50,25 @@ export interface TreeClientOptions {
  *   - Retry-After / SHUTTING_DOWN / budget exhaustion live in
  *     httpRetry.with503Retry (no cache concerns)
  */
-export function createTreeClient(opts: TreeClientOptions): (a: string, w: string, p: string) => (signal: AbortSignal) => Promise<TreeResponse> {
-  return (agentId, workspaceId, relPath) => async (signal) => {
+export function createTreeClient(
+  opts: TreeClientOptions,
+): (
+  a: string,
+  w: string,
+  p: string,
+  setupTarget?: string | null,
+) => (signal: AbortSignal) => Promise<TreeResponse> {
+  return (agentId, workspaceId, relPath, setupTarget) => async (signal) => {
     const params = new URLSearchParams();
     if (workspaceId && workspaceId !== "__agent_home__") {
       params.set("workspace_id", workspaceId);
     }
     if (relPath) params.set("path", relPath);
     const qs = params.toString();
-    const url = `${opts.gatewayUrl()}/api/agents/${agentId}/workspaces/tree${qs ? `?${qs}` : ""}`;
+    const url = withSetupTargetQuery(
+      `${opts.gatewayUrl()}/api/agents/${agentId}/workspaces/tree${qs ? `?${qs}` : ""}`,
+      setupTarget,
+    );
 
     const f = opts.fetch ?? globalThis.fetch;
     const resp = await with503Retry(

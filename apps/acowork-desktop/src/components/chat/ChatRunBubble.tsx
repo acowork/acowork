@@ -10,9 +10,11 @@
  *
  * The state is the newest round's block read: `pending` is the only positive
  * evidence a round is still going (D9), and a round parked on a card is
- * waiting for the human instead (D8).
+ * waiting for the human instead (D8). A human stop is `interrupted`, not
+ * `failed` — the run has a transcript, it just did not finish.
  */
 import { DelegationBubble } from "./DelegationBubble";
+import { useAgentStore } from "../../stores/agentStore";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import type { RunBlock } from "../../lib/chatTranscript";
 import type { SubagentLiveStatus } from "../../stores/subagentCapsuleStore";
@@ -39,9 +41,10 @@ export function runState(
       return "running";
     case "waiting":
       return "waiting_approval";
-    case "failed":
     case "aborted":
     case "interrupted":
+      return "interrupted";
+    case "failed":
       return "failed";
     default:
       return "idle";
@@ -62,18 +65,32 @@ export interface ChatRunBubbleProps {
   block: RunBlock;
   /** Every round's block read (`useChatConversation().entries`). */
   entries: Entries;
-  /** Opens the child transcript read-only; the host owns that overlay. */
-  onOpen?: (instanceId: string, execSessionId: string) => void;
+  /** Opens the child transcript read-only; the host owns that overlay.
+   *  `label` is the run's final answer prefix — the capsule title. */
+  onOpen?: (instanceId: string, execSessionId: string, label?: string) => void;
 }
 
 export function ChatRunBubble({ block, entries, onOpen }: ChatRunBubbleProps) {
+  const agent = useAgentStore((s) => s.agents[block.instanceId]?.meta);
+  const answer = latestAnswer(block, entries);
   return (
     <DelegationBubble
+      // Fallback only — the title row prefers the bot's name + role.
       callee="execute"
       state={runState(block, entries)}
-      summary={latestAnswer(block, entries)}
+      summary={answer}
+      avatar={{
+        agentId: block.instanceId,
+        displayName: agent?.name,
+        role: agent?.role,
+        avatarUrl: agent?.avatar,
+        builtinAvatarId: agent?.builtin_avatar ?? null,
+        version: agent?.version,
+      }}
       onOpen={
-        onOpen ? () => onOpen(block.instanceId, block.execSessionId) : undefined
+        onOpen
+          ? () => onOpen(block.instanceId, block.execSessionId, answer || undefined)
+          : undefined
       }
     />
   );
