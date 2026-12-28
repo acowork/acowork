@@ -75,10 +75,12 @@ pub struct IntentSendConfig {
 pub struct ChatExecuteLink {
     /// Parent (execute) session manager — late-bound by the runtime at boot.
     pub parent_sessions: crate::adapter::http::server::SharedSessionManagerSlot,
-    /// The chat turn's group-log coordinates, keyed by chat-host session id
-    /// (written by `SubagentHostManager` when a chat turn starts).
+    /// Per chat-host session: where this turn's answers project into the
+    /// user-service chat log (written by `SubagentHostManager` when a chat
+    /// turn starts). Not an execute-session router — continuation is the
+    /// LLM's `conversation_id` parameter.
     pub coords: std::sync::Arc<
-        tokio::sync::RwLock<std::collections::HashMap<String, ChatExecuteCoords>>,
+        tokio::sync::RwLock<std::collections::HashMap<String, ChatLogProjection>>,
     >,
     /// The bot's instance identity — the `from` on the execute turn.
     pub instance_id: String,
@@ -90,17 +92,19 @@ pub struct ChatExecuteLink {
     >,
 }
 
-/// Where one chat-host session's answer belongs in the group log.
+/// Where one chat-host turn projects its answers into the user-service chat
+/// log (private or group). Chat sessions are ordinary agent sessions; this
+/// object is only the write-back coordinate for that projection.
 #[derive(Clone, Default)]
-pub struct ChatExecuteCoords {
+pub struct ChatLogProjection {
     pub chat_session_id: String,
     pub to: String,
-    /// The group row the human's message opened — the row both answers hang
+    /// The chat row the human's message opened — the row both answers hang
     /// under (`in_reply_to`).
     pub chat_row_id: String,
-    /// The execute session this chat delegates into; filled on first use so
-    /// follow-ups keep talking to the same execute session.
-    pub execute_session_id: String,
+    /// Set when this turn successfully delegated to execute — used only to
+    /// decide whether a blank chat reply still owes the group a receipt row.
+    pub delegated: bool,
 }
 
 /// ADR-135 §9.10: the surface of a chat-delegated execute turn.
@@ -164,8 +168,11 @@ impl IntentSendTool {
                     "Delegate work to this bot's execute agent. The runtime \
                      routes the call in-process; do not name a target, instance \
                      UUID, or other bot. Returns a receipt \
-                     `{delivery, session_id, round_id}` — the execute answer \
-                     comes back later on this chat session, not in this result.",
+                     `{delivery, session_id, conversation_id, round_id}` — the \
+                     execute answer comes back later on this chat session, not \
+                     in this result. On a follow-up to the same execute session, \
+                     pass that receipt's `conversation_id` (same value as \
+                     `session_id`); omit it to start a new execute session.",
                 ),
                 input_schema: serde_json::json!({
                     "type": "object",
@@ -189,7 +196,7 @@ impl IntentSendTool {
                         },
                         "conversation_id": {
                             "type": "string",
-                            "description": "Optional conversation coordinate for a follow-up on the same execute session. Omit on the first delegation."
+                            "description": "Execute session to continue: pass the `conversation_id` (or `session_id`) from a prior receipt. Omit on the first delegation to open a new execute session. The model chooses; the runtime does not remember a sticky execute session across turns."
                         }
                     },
                     "required": ["action"]
@@ -360,9 +367,15 @@ impl IntentSendTool {
         use crate::middleware::domain::agent::session::intent_routing::Target;
         use crate::middleware::domain::agent::session::SessionMessage;
 
-        let Some(coords) = link.coords.read().await.get(ctx.session_id.as_deref().unwrap_or_default()).cloned() else {
+        let Some(projection) = link
+            .coords
+            .read()
+            .await
+            .get(ctx.session_id.as_deref().unwrap_or_default())
+            .cloned()
+        else {
             return Self::fail(
-                "This chat turn has no group-log coordinates yet (ADR-135 R4); \
+                "This chat turn has no chat-log projection yet (ADR-135 R4); \
                  nothing to delegate to.",
             );
         };
@@ -388,7 +401,7 @@ impl IntentSendTool {
             &intent_params,
             &message_id,
             "",
-            &coords.chat_session_id,
+            &projection.chat_session_id,
             "",
             "request",
             "",
@@ -400,14 +413,27 @@ impl IntentSendTool {
             &intent_params,
         );
 
-        let mut sm = parent.lock().await;
-        let target = if coords.execute_session_id.is_empty() {
-            Target::New
-        } else {
-            Target::Existing(coords.execute_session_id.clone())
+        // Continuation is the LLM's choice: pass a prior receipt's
+        // conversation_id/session_id, or omit to open a new execute session.
+        // The projection object never remembers an execute session.
+        let continue_sid = params
+            .get("conversation_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let target = match continue_sid {
+            Some(sid) => Target::Existing(sid),
+            None => Target::New,
         };
+        let mut sm = parent.lock().await;
         let (session_id, opened_new) = match sm
-            .chat_dispatch(&coords.chat_session_id, target, None, Some(&coords.to))
+            .chat_dispatch(
+                &projection.chat_session_id,
+                target,
+                None,
+                Some(&projection.to),
+            )
             .await
         {
             Ok(v) => v,
@@ -448,12 +474,19 @@ impl IntentSendTool {
             return Self::fail(format!("execute dispatch failed: {e}"));
         }
         drop(sm);
-        // Remember the execute session so the next delegation continues it.
-        if let Some(c) = link.coords.write().await.get_mut(ctx.session_id.as_deref().unwrap_or_default()) {
-            c.execute_session_id = session_id.clone();
+        // Mark this chat turn as having delegated — receipt-row duty only.
+        if let Some(p) = link
+            .coords
+            .write()
+            .await
+            .get_mut(ctx.session_id.as_deref().unwrap_or_default())
+        {
+            p.delegated = true;
         }
         // §9.10 R2 #5: watch the execute turn and bring its answer back to the
         // chat session — that session's answer is the group's result row.
+        // The execute session id is this dispatch's return value, captured for
+        // the relay only — not stored as sticky routing state.
         if let Some(mgr) = link.host.upgrade() {
             let parent_sessions = link.parent_sessions.clone();
             let chat_host_session_id = ctx.session_id.clone().unwrap_or_default();
@@ -463,7 +496,7 @@ impl IntentSendTool {
                     mgr,
                     parent_sessions,
                     chat_host_session_id,
-                    coords,
+                    projection,
                     execute_session_id,
                     baseline,
                 )
@@ -476,7 +509,10 @@ impl IntentSendTool {
             ok: true,
             content: serde_json::json!({
                 "delivery": "in-process/async",
-                "session_id": session_id,
+                "session_id": &session_id,
+                // Same value as session_id so follow-ups can pass either field
+                // from this receipt as conversation_id.
+                "conversation_id": &session_id,
                 "round_id": round_id,
             })
             .to_string(),
@@ -948,6 +984,153 @@ mod tests {
         assert!(spec.input_schema["properties"].get("target").is_none());
         assert_eq!(spec.input_schema["required"], serde_json::json!(["action"]));
         assert!(spec.description.contains("execute agent"));
+        assert!(
+            spec.description.contains("conversation_id"),
+            "receipt contract must teach follow-up conversation_id"
+        );
+        assert!(
+            spec.input_schema["properties"]["conversation_id"]
+                .get("description")
+                .and_then(|d| d.as_str())
+                .is_some_and(|d| d.contains("Omit on the first")),
+            "conversation_id is the LLM's continue knob"
+        );
+    }
+
+    /// Chat→execute continuation is the LLM's `conversation_id`, never a
+    /// sticky field on the chat-log projection.
+    #[tokio::test]
+    async fn chat_delegate_routes_by_conversation_id_not_sticky_projection() {
+        use crate::middleware::domain::agent::agent_core::AgentCore;
+        use crate::middleware::domain::agent::session::{SessionManager, SessionManagerConfig};
+        use crate::middleware::domain::tools::wrappers::WorkspaceResolver;
+        use crate::model::config::RuntimeConfig;
+        use std::sync::Arc;
+        use uuid::Uuid;
+
+        let work_dir =
+            std::env::temp_dir().join(format!("acowork-chat-delegate-{}", Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&work_dir);
+        let config = RuntimeConfig {
+            work_dir: work_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let manifest = acowork_core::AgentManifest::from_toml(
+            r#"
+            agent_id = "com.test.chat_delegate"
+            version = "1.0.0"
+            name = "Test chat delegate"
+            description = "LLM chooses execute session"
+            author = "test"
+            runtime_version = "0.1.0"
+            [llm]
+            provider = "mock"
+            model = "test-model"
+            "#,
+        )
+        .unwrap();
+        let provider = Arc::new(acowork_core::providers::mock::MockProvider::single_text("ok"));
+        let core = Arc::new(AgentCore::new(
+            config,
+            manifest,
+            provider,
+            Vec::<crate::middleware::domain::agent::agent_core::BuiltinToolEntry>::new(),
+        ));
+        let mut manager = SessionManager::new(core, SessionManagerConfig::default());
+        manager.set_resolver(Arc::new(std::sync::RwLock::new(
+            WorkspaceResolver::new_for_test(vec![]),
+        )));
+        let parent_sessions: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(Some(Arc::new(tokio::sync::Mutex::new(
+                manager,
+            )))));
+
+        let chat_host_sid = "chat-host-session-1";
+        let projections = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::from([(
+            chat_host_sid.to_string(),
+            ChatLogProjection {
+                chat_session_id: "cs-group-1".into(),
+                to: "u-alice".into(),
+                chat_row_id: "row-1".into(),
+                delegated: false,
+            },
+        )])));
+        let tool = IntentSendTool::new(IntentSendConfig {
+            instance_id: "synthetic-chat-host".into(),
+            gateway_host: "localhost.invalid.acowork.test".into(),
+            gateway_http_base: None,
+            node_token: String::new(),
+            subagents_catalog: None,
+            subagent_host: None,
+            chat_execute: Some(ChatExecuteLink {
+                parent_sessions,
+                coords: Arc::clone(&projections),
+                instance_id: "parent-instance".into(),
+                host: std::sync::Weak::new(),
+            }),
+        });
+        let ctx = ToolContext {
+            session_id: Some(chat_host_sid.into()),
+            ..ToolContext::default()
+        };
+
+        let first = tool
+            .execute_with_context(
+                serde_json::json!({ "action": "develop", "params": { "brief": "one" } }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(first.ok, "first dispatch: {:?}", first.error);
+        let first_body: serde_json::Value = serde_json::from_str(&first.content).unwrap();
+        let sid1 = first_body["session_id"].as_str().unwrap().to_string();
+        assert_eq!(
+            first_body["conversation_id"].as_str(),
+            Some(sid1.as_str()),
+            "receipt echoes conversation_id == session_id"
+        );
+        assert!(
+            projections.read().await[chat_host_sid].delegated,
+            "successful dispatch marks this turn delegated"
+        );
+
+        // Same projection, no conversation_id → a new execute session (no sticky).
+        let second = tool
+            .execute_with_context(
+                serde_json::json!({ "action": "develop", "params": { "brief": "two" } }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(second.ok, "second dispatch: {:?}", second.error);
+        let second_body: serde_json::Value = serde_json::from_str(&second.content).unwrap();
+        let sid2 = second_body["session_id"].as_str().unwrap().to_string();
+        assert_ne!(
+            sid1, sid2,
+            "omitting conversation_id must not reuse a sticky execute session"
+        );
+
+        // LLM names sid1 → continue that session.
+        let resumed = tool
+            .execute_with_context(
+                serde_json::json!({
+                    "action": "develop",
+                    "params": { "brief": "continue" },
+                    "conversation_id": sid1,
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(resumed.ok, "resume dispatch: {:?}", resumed.error);
+        let resumed_body: serde_json::Value = serde_json::from_str(&resumed.content).unwrap();
+        assert_eq!(
+            resumed_body["session_id"].as_str(),
+            Some(sid1.as_str()),
+            "conversation_id continues the named execute session"
+        );
+
+        let _ = std::fs::remove_dir_all(&work_dir);
     }
 
     #[tokio::test]
@@ -1047,7 +1230,7 @@ mod tests {
         assert!(!result.ok);
         let err = result.error.unwrap_or_default();
         assert!(
-            err.contains("group-log coordinates") || err.contains("session manager"),
+            err.contains("chat-log projection") || err.contains("session manager"),
             "must stay on inject path, not Gateway; got: {err}"
         );
         assert!(

@@ -32,8 +32,9 @@ use crate::middleware::domain::conversation::read::read_messages_paginated;
 use crate::middleware::domain::package::loader::load_manifest;
 use crate::middleware::domain::package::prompt_builder::build_system_prompt;
 use crate::middleware::domain::package::subagents::{
-    normalize_subagent_name, AgentRole, PreparedSubagents, SubagentEntry, SubagentLoadError,
-    SubagentOrigin, CHAT_SUBAGENT_NAME,
+    chat_exec_empty_outcome_text, normalize_subagent_name, AgentRole, PreparedSubagents,
+    SubagentEntry, SubagentLoadError, SubagentOrigin, CHAT_EXEC_GONE_TEXT,
+    CHAT_EXEC_RELAY_FAIL_TEXT, CHAT_SUBAGENT_NAME,
 };
 use crate::middleware::domain::tools::builtin;
 use crate::middleware::domain::tools::builtin::intent_send::IntentSendConfig;
@@ -465,12 +466,13 @@ pub struct SubagentHostManager {
     card_router: Arc<SubagentCardRouter>,
     /// ADR-135 D8: Done/Error/Stopped → in-process tool result body.
     terminal_hub: Arc<TurnTerminalHub>,
-    /// ADR-135 D20 R4: per chat-host session, where its group-log answer
-    /// belongs and which execute session it delegates into. Shared with the
-    /// chat host's `intent_send` tool (which reads it without the manager lock).
+    /// ADR-135 D20 R4: per chat-host session, where this turn projects into
+    /// the user-service chat log. Shared with the chat host's `intent_send`
+    /// tool (which reads it without the manager lock). Not an execute-session
+    /// router — continuation is the LLM's `conversation_id`.
     chat_coords: Arc<
         tokio::sync::RwLock<
-            HashMap<String, crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords>,
+            HashMap<String, crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection>,
         >,
     >,
     /// Self-reference for the chat host's `intent_send` return trip (§9.10 R2
@@ -1151,7 +1153,7 @@ impl SubagentHostManager {
         conversation_id: String,
         content: String,
         attached_items: Option<Vec<acowork_core::protocol::AttachedItem>>,
-        coords: crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords,
+        coords: crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection,
     ) -> Result<SubagentTurnWait, ChatTurnError> {
         let name = normalize_subagent_name(CHAT_SUBAGENT_NAME).map_err(ChatTurnError::Failed)?;
         let inbound = crate::middleware::domain::package::subagents::chat_inbound_idempotency_key(
@@ -1178,8 +1180,10 @@ impl SubagentHostManager {
                     ChatTurnError::Failed(e)
                 }
             })?;
-        // ADR-135 D20 R4: the chat host's `intent_send` reads these without the
-        // manager lock, so a delegation never waits on a running chat turn.
+        // ADR-135 D20 R4: chat-log projection for this turn (write-back +
+        // delegated flag). `intent_send` reads it without the manager lock.
+        // Execute-session continuation is NOT stored here — the LLM passes
+        // `conversation_id` on follow-ups.
         self.chat_coords
             .write()
             .await
@@ -1502,7 +1506,7 @@ impl SubagentHostManager {
             .read()
             .await
             .get(chat_host_session_id)
-            .is_some_and(|c| !c.execute_session_id.is_empty())
+            .is_some_and(|c| c.delegated)
     }
 
     /// Map a user-service Chat log id → the chat host's conversation session
@@ -1510,8 +1514,9 @@ impl SubagentHostManager {
     /// `context_usage` for the wait line and the usage menu — the two ids are
     /// not the same, and there is no side mapping table.
     ///
-    /// Prefer the in-memory `chat_coords` (filled on every `start_chat_turn`);
-    /// fall back to a live host session whose `bind_chat_context` matches.
+    /// Prefer the in-memory chat-log projection map (filled on every
+    /// `start_chat_turn`); fall back to a live host session whose
+    /// `bind_chat_context` matches.
     pub async fn resolve_chat_host_session(&self, chat_log_id: &str) -> Option<String> {
         let chat = chat_log_id.trim();
         if chat.is_empty() {
@@ -1586,74 +1591,148 @@ impl SubagentHostManager {
     /// ADR-135 §9.10 R2 #5: hand the execution result to the chat agent as its
     /// next turn, then write that turn's answer as the group's **result row**
     /// (the receipt row was written when the chat turn that delegated ended).
+    ///
+    /// If the chat host cannot take the turn or answers empty, still write a
+    /// procedural result row from `result` (or [`CHAT_EXEC_RELAY_FAIL_TEXT`])
+    /// so the human is never left staring at only the receipt.
+    ///
+    /// Ordering matters: a fast execute can finish while the chat host is still
+    /// Active on the *receipt* turn. Injecting then waiting for Active→Idle
+    /// would scrape that receipt answer as the result row. Drain to Idle
+    /// before sampling the baseline / injecting, and only accept a scrape
+    /// whose assistant fingerprint grew past that baseline.
     pub(crate) async fn deliver_result_to_chat(
         &mut self,
         chat_host_session_id: &str,
-        coords: &crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords,
+        coords: &crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection,
         result: &str,
     ) -> Result<(), String> {
-        let sessions = Arc::clone(
-            &self
-                .hosts
-                .get(CHAT_SUBAGENT_NAME)
-                .ok_or_else(|| "chat host is not live".to_string())?
-                .sessions,
-        );
         let message_id = Uuid::new_v4().to_string();
-        let (status_rx, baseline) = {
-            let mut sm = sessions.lock().await;
-            let baseline = assistant_fingerprint_locked(&sm, chat_host_session_id);
-            let mut rx = sm
-                .get_session(chat_host_session_id)
-                .ok_or_else(|| "chat host session is gone".to_string())?
-                .status_rx
-                .clone();
-            rx.mark_unchanged();
-            sm.send_routed_intent(
-                chat_host_session_id,
-                SessionMessage::ChatMessage {
-                    content: format!(
-                        "[execution side finished this work]\n{result}\n\n\
-                         Tell the group what came of it."
-                    ),
-                    message_id: message_id.clone(),
-                    chat_trigger_row_id: String::new(),
-                    active_skill: None,
-                    attached_items: None,
-                    content_parts: None,
-                    surface: TurnSurface::chat_host_turn(&message_id),
-                    speaker: None,
-                },
-                RoutedIntent::NextTurn,
-            )
-            .map_err(|e| format!("result delivery into the chat session failed: {e}"))?;
-            (rx, baseline)
+        let fallback_body = {
+            let t = result.trim();
+            if t.is_empty() {
+                CHAT_EXEC_RELAY_FAIL_TEXT.to_string()
+            } else {
+                t.to_string()
+            }
         };
-        let _ = wait_for_turn_complete(
-            status_rx,
-            None,
-            SUBAGENT_TURN_TIMEOUT,
-            Some(AssistantProgressProbe {
-                sessions: Arc::clone(&sessions),
-                session_id: chat_host_session_id.to_string(),
-                baseline,
-            }),
-        )
-        .await;
-        let reply = {
-            let sm = sessions.lock().await;
-            last_assistant_text_locked(&sm, chat_host_session_id)
+
+        let Some(host) = self.hosts.get(CHAT_SUBAGENT_NAME) else {
+            return self
+                .append_chat_answer(
+                    &coords.chat_session_id,
+                    &coords.to,
+                    &fallback_body,
+                    &message_id,
+                    &coords.chat_row_id,
+                    "",
+                )
+                .await
+                .map_err(|e| format!("chat host is not live; fallback row failed: {e}"));
         };
-        if reply.trim().is_empty() {
-            return Err("chat agent produced no answer to the execution result".into());
+        let sessions = Arc::clone(&host.sessions);
+
+        // Drain the receipt / delegating turn before inject so wait_for_turn
+        // cannot treat that turn's Idle as the inject turn completing.
+        {
+            let draining = {
+                let sm = sessions.lock().await;
+                sm.get_session(chat_host_session_id).and_then(|handle| {
+                    let mut rx = handle.status_rx.clone();
+                    if !rx.borrow().is_active() {
+                        return None;
+                    }
+                    rx.mark_unchanged();
+                    Some(rx)
+                })
+            };
+            if let Some(rx) = draining {
+                let _ = wait_for_turn_complete(rx, None, SUBAGENT_TURN_TIMEOUT, None).await;
+            }
         }
+
+        let inject = {
+            let mut sm = sessions.lock().await;
+            let prepared = sm.get_session(chat_host_session_id).map(|handle| {
+                let baseline = assistant_fingerprint_locked(&sm, chat_host_session_id);
+                let mut rx = handle.status_rx.clone();
+                rx.mark_unchanged();
+                (rx, baseline)
+            });
+            match prepared {
+                None => None,
+                Some((rx, baseline)) => match sm.send_routed_intent(
+                    chat_host_session_id,
+                    SessionMessage::ChatMessage {
+                        content: format!(
+                            "[execution side finished this work]\n{result}\n\n\
+                             Tell the group what came of it."
+                        ),
+                        message_id: message_id.clone(),
+                        chat_trigger_row_id: String::new(),
+                        active_skill: None,
+                        attached_items: None,
+                        content_parts: None,
+                        surface: TurnSurface::chat_host_turn(&message_id),
+                        speaker: None,
+                    },
+                    RoutedIntent::NextTurn,
+                ) {
+                    Ok(()) => Some((rx, baseline)),
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "ADR-135: result inject into chat session failed — writing fallback row"
+                        );
+                        None
+                    }
+                },
+            }
+        };
+
+        let reply = if let Some((status_rx, baseline)) = inject {
+            let _ = wait_for_turn_complete(
+                status_rx,
+                None,
+                SUBAGENT_TURN_TIMEOUT,
+                Some(AssistantProgressProbe {
+                    sessions: Arc::clone(&sessions),
+                    session_id: chat_host_session_id.to_string(),
+                    baseline: baseline.clone(),
+                }),
+            )
+            .await;
+            let sm = sessions.lock().await;
+            let after = assistant_fingerprint_locked(&sm, chat_host_session_id);
+            if assistant_fingerprint_grew(&baseline, &after) {
+                last_assistant_text_locked(&sm, chat_host_session_id)
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        let cited_host = if reply.trim().is_empty() {
+            ""
+        } else {
+            chat_host_session_id
+        };
+        let body = {
+            let t = reply.trim();
+            if t.is_empty() {
+                fallback_body
+            } else {
+                t.to_string()
+            }
+        };
         self.append_chat_answer(
             &coords.chat_session_id,
             &coords.to,
-            &reply,
+            &body,
             &message_id,
             &coords.chat_row_id,
-            chat_host_session_id,
+            cited_host,
         )
         .await
     }
@@ -2504,9 +2583,7 @@ async fn wait_for_turn_complete(
                     && !status_rx.borrow().is_active()
                 {
                     let fp = assistant_fingerprint(&p.sessions, &p.session_id).await;
-                    if fp.0 > p.baseline.0
-                        || (fp.0 > 0 && fp.0 == p.baseline.0 && fp.1 != p.baseline.1)
-                    {
+                    if assistant_fingerprint_grew(&p.baseline, &fp) {
                         return WaitOutcome::Idle;
                     }
                 }
@@ -2761,6 +2838,12 @@ pub(crate) fn assistant_fingerprint_locked(sm: &SessionManager, session_id: &str
     assistant_fingerprint_from_path(&path)
 }
 
+/// True when `after` reflects a new assistant relative to `baseline`
+/// (count grew, or same count with a different last id — e.g. replace-in-place).
+fn assistant_fingerprint_grew(baseline: &(usize, String), after: &(usize, String)) -> bool {
+    after.0 > baseline.0 || (after.0 > 0 && after.0 == baseline.0 && after.1 != baseline.1)
+}
+
 /// Last assistant body of a session, read off its transcript.
 fn last_assistant_text_locked(sm: &SessionManager, session_id: &str) -> String {
     let Some(path) = sm.get_session(session_id).and_then(|h| {
@@ -2793,52 +2876,88 @@ pub(crate) async fn relay_execute_result(
     mgr: Arc<Mutex<SubagentHostManager>>,
     parent_sessions: crate::adapter::http::server::SharedSessionManagerSlot,
     chat_host_session_id: String,
-    coords: crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords,
+    coords: crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection,
     execute_session_id: String,
     baseline: (usize, String),
 ) {
-    let Some(parent) = parent_sessions.read().await.clone() else {
-        return;
-    };
-    let status_rx = {
-        let sm = parent.lock().await;
-        let Some(handle) = sm.get_session(&execute_session_id) else {
-            return;
-        };
-        let mut rx = handle.status_rx.clone();
-        rx.mark_unchanged();
-        rx
-    };
-    let outcome = wait_for_turn_complete(
-        status_rx,
-        None,
-        SUBAGENT_TURN_TIMEOUT,
-        Some(AssistantProgressProbe {
-            sessions: Arc::clone(&parent),
-            session_id: execute_session_id.clone(),
-            baseline,
-        }),
-    )
-    .await;
-    let text = {
-        let sm = parent.lock().await;
-        last_assistant_text_locked(&sm, &execute_session_id)
-    };
-    let text = if text.trim().is_empty() {
-        match outcome {
-            WaitOutcome::Timeout => "The execution side ran out of time on this request.".into(),
-            _ => "The execution side finished without an answer.".into(),
+    // R2 #5: whatever happens below, the group must get a result row. Silent
+    // return used to leave the human on the receipt alone.
+    let text = match parent_sessions.read().await.clone() {
+        None => {
+            tracing::warn!(
+                "ADR-135: execute parent SessionManager missing — writing gone fallback"
+            );
+            CHAT_EXEC_GONE_TEXT.to_string()
         }
-    } else {
-        text
+        Some(parent) => {
+            let status_rx = {
+                let sm = parent.lock().await;
+                match sm.get_session(&execute_session_id) {
+                    Some(handle) => {
+                        let mut rx = handle.status_rx.clone();
+                        rx.mark_unchanged();
+                        Some(rx)
+                    }
+                    None => None,
+                }
+            };
+            match status_rx {
+                None => {
+                    tracing::warn!(
+                        session_id = %execute_session_id,
+                        "ADR-135: execute session gone before relay — writing gone fallback"
+                    );
+                    CHAT_EXEC_GONE_TEXT.to_string()
+                }
+                Some(status_rx) => {
+                    let outcome = wait_for_turn_complete(
+                        status_rx,
+                        None,
+                        SUBAGENT_TURN_TIMEOUT,
+                        Some(AssistantProgressProbe {
+                            sessions: Arc::clone(&parent),
+                            session_id: execute_session_id.clone(),
+                            baseline: baseline.clone(),
+                        }),
+                    )
+                    .await;
+                    // `last_assistant_text` is the latest body, not "this turn's"
+                    // body — without a fingerprint growth check a timed-out /
+                    // empty turn reuses the previous assistant as the result.
+                    let (assistant, grew) = {
+                        let sm = parent.lock().await;
+                        let after = assistant_fingerprint_locked(&sm, &execute_session_id);
+                        let grew = assistant_fingerprint_grew(&baseline, &after);
+                        let text = if grew {
+                            last_assistant_text_locked(&sm, &execute_session_id)
+                        } else {
+                            String::new()
+                        };
+                        (text, grew)
+                    };
+                    if !grew || assistant.trim().is_empty() {
+                        chat_exec_empty_outcome_text(matches!(outcome, WaitOutcome::Timeout))
+                            .to_string()
+                    } else {
+                        assistant
+                    }
+                }
+            }
+        }
     };
+
     if let Err(e) = mgr
         .lock()
         .await
         .deliver_result_to_chat(&chat_host_session_id, &coords, &text)
         .await
     {
-        tracing::warn!(error = %e, "ADR-135: the execution result did not reach the chat agent");
+        // deliver_result_to_chat already tries a procedural group row; a
+        // failure here means even that append failed.
+        tracing::warn!(
+            error = %e,
+            "ADR-135: execution result could not be settled into the chat log"
+        );
     }
 }
 
@@ -3135,7 +3254,7 @@ mod tests {
     /// Runtime's only peer on that path.
     #[tokio::test]
     async fn r2_a_delegated_chat_turn_writes_a_receipt_and_a_result_row() {
-        use crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords;
+        use crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection;
 
         const INSTANCE: &str = "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d";
         const GROUP: &str = "group-chat-7";
@@ -3226,11 +3345,11 @@ mod tests {
             session_snapshots: None,
         });
 
-        let coords = ChatExecuteCoords {
+        let coords = ChatLogProjection {
             chat_session_id: GROUP.into(),
             to: "human-1".into(),
             chat_row_id: "row-1".into(),
-            execute_session_id: String::new(),
+            delegated: false,
         };
         let mut turn = mgr
             .lock()
@@ -3548,11 +3667,11 @@ mod tests {
             session_snapshots: None,
         });
 
-        let coords = crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords {
+        let coords = crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection {
             chat_session_id: GROUP.into(),
             to: "human-1".into(),
             chat_row_id: "row-1".into(),
-            execute_session_id: String::new(),
+            delegated: false,
         };
         let mut turn = mgr
             .start_chat_turn("chat:group:g-bound".into(), "大家怎么看".into(), None, coords)
@@ -5020,6 +5139,19 @@ type = "Shell"
         );
     }
 
+    #[test]
+    fn assistant_fingerprint_grew_detects_count_and_id_change() {
+        let base = (1usize, "a".to_string());
+        assert!(!assistant_fingerprint_grew(&base, &(1, "a".into())));
+        assert!(!assistant_fingerprint_grew(&base, &(0, String::new())));
+        assert!(assistant_fingerprint_grew(&base, &(2, "b".into())));
+        // Same count, different last id (in-place replace of the tail assistant).
+        assert!(assistant_fingerprint_grew(&base, &(1, "b".into())));
+        // Empty→empty is not growth.
+        assert!(!assistant_fingerprint_grew(&(0, String::new()), &(0, String::new())));
+        assert!(assistant_fingerprint_grew(&(0, String::new()), &(1, "x".into())));
+    }
+
     /// Spurious Idle→Idle watch wakes (emit_session_state / send_modify) must
     /// not count as turn-complete before the session ever goes active — that
     /// was the chat-host false D12 U7 (reply landed, group log got failure).
@@ -5321,7 +5453,7 @@ type = "Shell"
     /// row. Reusing the human id is a silent store dedup (production hang).
     #[tokio::test]
     async fn chat_answer_append_posts_fresh_message_id_to_gateway() {
-        use crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords;
+        use crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection;
 
         const INSTANCE: &str = "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c2a";
         const GROUP: &str = "group-settle-1";
@@ -5380,11 +5512,11 @@ type = "Shell"
             session_snapshots: None,
         });
 
-        let coords = ChatExecuteCoords {
+        let coords = ChatLogProjection {
             chat_session_id: GROUP.into(),
             to: "human-1".into(),
             chat_row_id: HUMAN.into(),
-            execute_session_id: String::new(),
+            delegated: false,
         };
         let mut turn = mgr
             .start_chat_turn(
@@ -5687,11 +5819,11 @@ type = "Shell"
         });
 
         let human = "human-row-idempotent-1";
-        let coords = crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords {
+        let coords = crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection {
             chat_session_id: "group-1".into(),
             to: "u1".into(),
             chat_row_id: human.into(),
-            execute_session_id: String::new(),
+            delegated: false,
         };
         let mut first = mgr
             .start_chat_turn(

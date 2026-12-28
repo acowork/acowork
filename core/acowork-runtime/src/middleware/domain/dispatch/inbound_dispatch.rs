@@ -928,11 +928,11 @@ fn spawn_chat_agent_turn(
             chat_answer_row_ids(&env.message_id, &env.chat_row_id);
 
         let coords =
-            crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords {
+            crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection {
                 chat_session_id: env.source_chat_session_id.clone(),
                 to: env.from.clone(),
                 chat_row_id: in_reply_to.clone(),
-                execute_session_id: String::new(),
+                delegated: false,
             };
         let turn = host
             .lock()

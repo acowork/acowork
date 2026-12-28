@@ -56,6 +56,25 @@ pub const CHAT_SUBAGENT_NAME: &str = "chat";
 /// developers. (§9.10 quotes this exact sentence as the example.)
 pub const CHAT_RECEIPT_TEXT: &str = "已交给执行面，正在做";
 
+/// Result-row fallbacks when the execute side ends without a usable answer
+/// (R2 #5: the group must still get a second line, not sit on the receipt).
+/// Same discipline as the receipt: human language, **no session / round id**.
+pub const CHAT_EXEC_TIMEOUT_TEXT: &str = "执行面这一轮超时了，没有给出结论。";
+pub const CHAT_EXEC_NO_ANSWER_TEXT: &str = "执行面这一轮结束了，但没有给出结论。";
+pub const CHAT_EXEC_GONE_TEXT: &str = "执行面会话已经不在了，这一轮没有结论。";
+pub const CHAT_EXEC_RELAY_FAIL_TEXT: &str = "执行结果没能回到对话，这一轮没有结论。";
+
+/// Pick the procedural result-row body for an execute turn that left no
+/// assistant text. `timed_out` distinguishes the 600s soft ceiling from a
+/// normal idle-with-empty-answer (stop, crash, empty Done).
+pub fn chat_exec_empty_outcome_text(timed_out: bool) -> &'static str {
+    if timed_out {
+        CHAT_EXEC_TIMEOUT_TEXT
+    } else {
+        CHAT_EXEC_NO_ANSWER_TEXT
+    }
+}
+
 /// ADR-135 §9.10 R2 #1/#3: the one rule deciding what a finished chat turn
 /// writes into the group log. `None` = write nothing (a turn that neither
 /// answered nor delegated leaves no row).
@@ -1497,6 +1516,24 @@ description = "Look things up"
         );
         // Silence without delegating: nothing to say, write nothing.
         assert!(chat_turn_row_text("", false).is_none());
+    }
+
+    #[test]
+    fn r2_exec_empty_outcome_texts_are_human_and_id_free() {
+        assert_eq!(chat_exec_empty_outcome_text(true), CHAT_EXEC_TIMEOUT_TEXT);
+        assert_eq!(chat_exec_empty_outcome_text(false), CHAT_EXEC_NO_ANSWER_TEXT);
+        for t in [
+            CHAT_EXEC_TIMEOUT_TEXT,
+            CHAT_EXEC_NO_ANSWER_TEXT,
+            CHAT_EXEC_GONE_TEXT,
+            CHAT_EXEC_RELAY_FAIL_TEXT,
+        ] {
+            assert!(
+                !t.chars().any(|c| c.is_ascii_digit()),
+                "result-row fallback must carry no id: {t}"
+            );
+            assert!(!t.is_empty());
+        }
     }
 
     #[test]
