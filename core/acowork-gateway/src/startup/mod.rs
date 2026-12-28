@@ -298,16 +298,16 @@ impl Gateway {
         // value (config > auto-detected non-loopback IP > 127.0.0.1).
         let resolved_advertise_host = crate::config::resolve_advertise_host(&self.config);
 
-        // Try to spawn the local embedding service (acowork-embed).
-        // This is optional — if the binary is not found, embedding will
-        // fall back to remote providers (Ollama / OpenAI-compatible API).
-        // The embed process state is stored in GatewayState for the
-        // HTTP embedding API to reference.
-        let mut embed_child = None;
-        let mut embed_supervisor_cfg: Option<
-            crate::lifecycle::embed_supervisor::EmbedSupervisorConfig,
-        > = None;
+        // Bring the local embedding service up OFF the boot main line.
+        // Embed is optional: remote fallback is a designed-in state and the
+        // bootstrap registry registers it `Optional`, so it can never block
+        // READY. Inline it cost ~2 s of dead time in front of the HTTP
+        // listener — the "is one already running?" probe connects to :18080
+        // and a closed loopback port takes ~2 s to refuse on Windows (3 SYN
+        // retries, measured 2.09 s). Backgrounding it keeps the Gateway
+        // connectable inside 1 s.
         {
+            let embed_state_handle = shared_state.clone();
             let data_dir = std::path::PathBuf::from(&self.config.data_dir);
             let models_dir = data_dir.join("models");
             let embed_port = 18080; // Default port for embedding service
@@ -325,85 +325,150 @@ impl Gateway {
             // — see `bind_host_for_advertise` for the loopback rule.
             let embed_bind_host =
                 crate::lifecycle::embed::bind_host_for_advertise(&resolved_advertise_host);
-            let existing_health = crate::lifecycle::embed::check_embed_health(embed_port).await;
-            if existing_health.is_some() {
-                let embed_state = crate::lifecycle::embed::attach_existing_embed_process(
-                    embed_port,
-                    existing_health,
-                );
-                tracing::info!(
-                    port = embed_state.port,
-                    ready = embed_state.ready,
-                    "Reusing existing embedding service"
-                );
-                self.state.write().await.embed_process = Some(embed_state);
-                // ADR-059 Phase 1.2: a healthy pre-existing embed counts
-                // as ready for the bootstrap aggregation (optional
-                // subsystem — it never blocks READY, only demotes to
-                // DEGRADED if it later fails).
-                embed_handle.mark_ready(Some("existing embed process attached".to_string()));
-                embed_supervisor_cfg =
-                    Some(crate::lifecycle::embed_supervisor::EmbedSupervisorConfig {
-                        data_dir,
-                        models_dir,
-                        port: embed_port,
-                        bind_host: embed_bind_host.to_string(),
-                        hf_mirrors,
-                        onnx_variant: onnx_variant.to_string(),
-                        model_id: embedding_model.clone(),
-                    });
-            } else {
-                match crate::lifecycle::embed::spawn_embed_process(
-                    &data_dir,
-                    &models_dir,
-                    embed_port,
-                    embed_bind_host,
-                    &hf_mirrors,
-                    onnx_variant,
-                    embedding_model.as_deref(),
-                )
-                .await
-                {
-                    Ok((embed_state, child)) => {
-                        tracing::info!(
-                            pid = embed_state.pid,
-                            port = embed_state.port,
-                            "Embedding service process spawned"
-                        );
-                        self.state.write().await.embed_process = Some(embed_state);
-                        embed_child = Some(child);
-                        // ADR-059 Phase 1.2: the embed process is up
-                        // (process-level readiness; model loading is
-                        // tracked by the supervisor, not the bootstrap
-                        // registry).
-                        embed_handle.mark_ready(Some("embed process spawned".to_string()));
-                        embed_supervisor_cfg =
-                            Some(crate::lifecycle::embed_supervisor::EmbedSupervisorConfig {
-                                data_dir,
-                                models_dir,
-                                port: embed_port,
-                                bind_host: embed_bind_host.to_string(),
-                                hf_mirrors,
-                                onnx_variant: onnx_variant.to_string(),
-                                model_id: embedding_model.clone(),
-                            });
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            error = %e,
-                            "Failed to spawn embedding service (local ONNX embedding unavailable, will use remote fallback)"
-                        );
-                        // ADR-059 Phase 1.2: embed is optional and its
-                        // absence is a designed-in state (remote
-                        // fallback). Mark it skipped so the aggregated
-                        // phase can reach READY without treating the
-                        // missing binary as a failure.
-                        embed_handle.mark_skipped(Some(
-                            "local embed unavailable; remote fallback".to_string(),
-                        ));
+
+            tokio::spawn(async move {
+                let mut embed_child = None;
+                let mut embed_supervisor_cfg: Option<
+                    crate::lifecycle::embed_supervisor::EmbedSupervisorConfig,
+                > = None;
+                let existing_health = crate::lifecycle::embed::check_embed_health(embed_port).await;
+                if existing_health.is_some() {
+                    let embed_state = crate::lifecycle::embed::attach_existing_embed_process(
+                        embed_port,
+                        existing_health,
+                    );
+                    tracing::info!(
+                        port = embed_state.port,
+                        ready = embed_state.ready,
+                        "Reusing existing embedding service"
+                    );
+                    embed_state_handle.write().await.embed_process = Some(embed_state);
+                    // ADR-059 Phase 1.2: a healthy pre-existing embed counts
+                    // as ready for the bootstrap aggregation (optional
+                    // subsystem — it never blocks READY, only demotes to
+                    // DEGRADED if it later fails).
+                    embed_handle.mark_ready(Some("existing embed process attached".to_string()));
+                    embed_supervisor_cfg =
+                        Some(crate::lifecycle::embed_supervisor::EmbedSupervisorConfig {
+                            data_dir,
+                            models_dir,
+                            port: embed_port,
+                            bind_host: embed_bind_host.to_string(),
+                            hf_mirrors,
+                            onnx_variant: onnx_variant.to_string(),
+                            model_id: embedding_model.clone(),
+                        });
+                } else {
+                    match crate::lifecycle::embed::spawn_embed_process(
+                        &data_dir,
+                        &models_dir,
+                        embed_port,
+                        embed_bind_host,
+                        &hf_mirrors,
+                        onnx_variant,
+                        embedding_model.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok((embed_state, child)) => {
+                            tracing::info!(
+                                pid = embed_state.pid,
+                                port = embed_state.port,
+                                "Embedding service process spawned"
+                            );
+                            embed_state_handle.write().await.embed_process = Some(embed_state);
+                            embed_child = Some(child);
+                            // ADR-059 Phase 1.2: the embed process is up
+                            // (process-level readiness; model loading is
+                            // tracked by the supervisor, not the bootstrap
+                            // registry).
+                            embed_handle.mark_ready(Some("embed process spawned".to_string()));
+                            embed_supervisor_cfg =
+                                Some(crate::lifecycle::embed_supervisor::EmbedSupervisorConfig {
+                                    data_dir,
+                                    models_dir,
+                                    port: embed_port,
+                                    bind_host: embed_bind_host.to_string(),
+                                    hf_mirrors,
+                                    onnx_variant: onnx_variant.to_string(),
+                                    model_id: embedding_model.clone(),
+                                });
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                "Failed to spawn embedding service (local ONNX embedding unavailable, will use remote fallback)"
+                            );
+                            // ADR-059 Phase 1.2: embed is optional and its
+                            // absence is a designed-in state (remote
+                            // fallback). Mark it skipped so the aggregated
+                            // phase can reach READY without treating the
+                            // missing binary as a failure.
+                            embed_handle.mark_skipped(Some(
+                                "local embed unavailable; remote fallback".to_string(),
+                            ));
+                        }
                     }
                 }
-            }
+
+                // Spawn embed process reaper — clears state when the child
+                // exits. This is the single source of truth for embed
+                // process lifecycle: when the child process exits (normally
+                // or by crash), the shared state is updated atomically. HTTP
+                // handlers see embed_process=None on the very next request,
+                // with no defensive PID polling needed.
+                //
+                // The reaper is PID-aware: if the supervisor has already
+                // replaced this child with a new embed (different PID), we
+                // leave the new state alone.
+                if let Some(mut child) = embed_child {
+                    // Capture the PID before moving child into the async
+                    // block. `child.id()` returns Option<u32>; if the child
+                    // has already been reaped (None) we skip the reaper
+                    // entirely.
+                    let child_pid = child.id();
+                    let state_for_reaper = embed_state_handle.clone();
+                    tokio::spawn(async move {
+                        let Some(target_pid) = child_pid else {
+                            return;
+                        };
+                        let exit_status = child.wait().await;
+                        tracing::warn!(
+                            pid = target_pid,
+                            exit_status = ?exit_status,
+                            "Embedding service process exited"
+                        );
+                        let mut gw = state_for_reaper.write().await;
+                        let still_ours = gw
+                            .embed_process
+                            .as_ref()
+                            .map(|eps| eps.pid == target_pid)
+                            .unwrap_or(false);
+                        if still_ours {
+                            gw.embed_process = None;
+                        } else {
+                            tracing::debug!(
+                                old_pid = target_pid,
+                                current_pid = ?gw.embed_process.as_ref().map(|e| e.pid),
+                                "Embed reaper: state already replaced by supervisor; leaving alone"
+                            );
+                        }
+                    });
+                }
+
+                // Start the embed supervisor. It watches the embed's SSE
+                // event stream, updates `shared_state.embed_process.
+                // {active_model_id, active_dimension, ready}` from the
+                // embed's state events, and restarts the embed process on
+                // heartbeat timeout or connection loss (with exponential
+                // backoff and a 5-attempts/5-min cap).
+                if let Some(sup_cfg) = embed_supervisor_cfg {
+                    crate::lifecycle::embed_supervisor::start_embed_supervisor(
+                        sup_cfg,
+                        embed_state_handle,
+                    );
+                }
+            });
         }
 
         // Load resource cache (provider_list.json + mcp_list.json) into memory.
@@ -418,49 +483,6 @@ impl Gateway {
         // `shared_state` was constructed *earlier* in this function
         // (see `let shared_state: SharedState = self.state.clone();`)
         // so the System Agent's reaper can be wired up.
-
-        // Spawn embed process reaper — clears state when the child exits.
-        // This is the single source of truth for embed process lifecycle:
-        // when the child process exits (normally or by crash), the shared
-        // state is updated atomically. HTTP handlers see embed_process=None
-        // on the very next request, with no defensive PID polling needed.
-        //
-        // The reaper is PID-aware: if the supervisor has already replaced
-        // this child with a new embed (different PID), we leave the new
-        // state alone.
-        if let Some(mut child) = embed_child {
-            // Capture the PID before moving child into the async block.
-            // `child.id()` returns Option<u32>; if the child has already
-            // been reaped (None) we skip the reaper entirely.
-            let child_pid = child.id();
-            let state_for_reaper = shared_state.clone();
-            tokio::spawn(async move {
-                let Some(target_pid) = child_pid else {
-                    return;
-                };
-                let exit_status = child.wait().await;
-                tracing::warn!(
-                    pid = target_pid,
-                    exit_status = ?exit_status,
-                    "Embedding service process exited"
-                );
-                let mut gw = state_for_reaper.write().await;
-                let still_ours = gw
-                    .embed_process
-                    .as_ref()
-                    .map(|eps| eps.pid == target_pid)
-                    .unwrap_or(false);
-                if still_ours {
-                    gw.embed_process = None;
-                } else {
-                    tracing::debug!(
-                        old_pid = target_pid,
-                        current_pid = ?gw.embed_process.as_ref().map(|e| e.pid),
-                        "Embed reaper: state already replaced by supervisor; leaving alone"
-                    );
-                }
-            });
-        }
 
         // S3.2: Open CronStore and load persisted cron entries
         {
@@ -867,17 +889,6 @@ impl Gateway {
         // The HTTP-server task captures its own Arc clone; the original
         // stays with this scope for the boot auto-enable below.
         let http_relay_client = relay_client.clone();
-
-        // Start the embed supervisor. It watches the embed's SSE event
-        // stream, updates `shared_state.embed_process.{active_model_id,
-        // active_dimension, ready}` from the embed's state events, and
-        // restarts the embed process on heartbeat timeout or connection
-        // loss (with exponential backoff and a 5-attempts/5-min cap).
-        if let (Some(sup_cfg), Some(shared_arc)) =
-            (embed_supervisor_cfg.take(), Some(shared_state.clone()))
-        {
-            crate::lifecycle::embed_supervisor::start_embed_supervisor(sup_cfg, shared_arc);
-        }
 
         // ADR-055 §6.7 (Phase 4): the LSP relay is NO LONGER hosted
         // here — each Node hosts its own node-local relay and publishes
