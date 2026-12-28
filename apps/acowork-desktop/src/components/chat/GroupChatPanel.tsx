@@ -90,6 +90,8 @@ import {
 } from "../../lib/chatCardAnswer";
 import { ChatTurnStatusLine } from "./ChatTurnStatusLine";
 import { agentActivity, liveActivityStatus } from "../../lib/agentActivity";
+import { rememberChatHostSessionId } from "../../lib/chatHostSession";
+import { useChatHostSessionMap } from "../../hooks/useChatHostSessionId";
 import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
 import { ChatRunBubble } from "./ChatRunBubble";
@@ -1075,17 +1077,56 @@ export function GroupChatPanel({
     }
     return out;
   }, [items, turnHeaderIdentities]);
-  // Returns one of the store's own status objects (or null), so the selector's
-  // result identity is stable across unrelated store writes.
-  const waitRunStatus = useChatStore((s) =>
-    liveActivityStatus(
-      waitRunSessions.map(
-        (c) =>
-          s.agentStates?.[c.instanceId]?.sessionStates?.[c.execSessionId]
-            ?.sessionStatus ?? null,
-      ),
-    ),
+  // Citation → chat-host UUID per bot (ADR-135 §9.10 R2 #7). Newest wins
+  // per agent; used by the wait line and the group usage list.
+  const citedHostByAgent = useMemo(() => {
+    const out: Record<string, string> = {};
+    if (!activeGroupId) return out;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      const sid = r?.meta?.chat_session_id;
+      if (
+        typeof sid === "string" &&
+        sid.trim() &&
+        r?.from &&
+        !out[r.from]
+      ) {
+        out[r.from] = sid.trim();
+        rememberChatHostSessionId(r.from, activeGroupId, sid.trim());
+      }
+    }
+    return out;
+  }, [rows, activeGroupId]);
+  // Same resolve + fetchSessionState path as ChatUsageIcon / 1:1 chat.
+  // Poll while the turn is live — first @ may mint the host mid-turn.
+  const hostRosterIds = turnHeaderIdentities.map((i) => i.id);
+  const hostByResponder = useChatHostSessionMap(
+    hostRosterIds,
+    activeGroupId ?? undefined,
+    citedHostByAgent,
+    { pollWhileMissing: composerLocked },
   );
+  // Prefer chat-host status (the bot calling tools on this surface) over a
+  // delegated execute run. Both layers go through `liveActivityStatus` so a
+  // group fan-out with two busy responders still refuses to name one bot's
+  // tool (design 27 §5.3.1) — `preferLiveActivity` would pick the first.
+  // Citation for this group wins over the resolved map (stale-safe on switch).
+  const waitRunStatus = useChatStore((s) => {
+    const chatStatuses = turnHeaderIdentities.map((i) => {
+      const host = citedHostByAgent[i.id] ?? hostByResponder[i.id];
+      return host
+        ? (s.agentStates?.[i.id]?.sessionStates?.[host]?.sessionStatus ?? null)
+        : null;
+    });
+    const execStatuses = waitRunSessions.map(
+      (c) =>
+        s.agentStates?.[c.instanceId]?.sessionStates?.[c.execSessionId]
+          ?.sessionStatus ?? null,
+    );
+    return (
+      liveActivityStatus(chatStatuses) ?? liveActivityStatus(execStatuses)
+    );
+  });
   const waitActivity = agentActivity(waitRunStatus, t);
   // A question the router asks about a run is drawn at that run's block, which
   // stays where the exchange began — this is what brings the reader there.
@@ -2163,6 +2204,11 @@ export function GroupChatPanel({
                   agentIds={agentParticipants.map((p) => p.id)}
                   chatSessionId={activeGroupId ?? ""}
                   resolveName={(id) => nameOf(id).name}
+                  citedHostByAgent={citedHostByAgent}
+                  pollWhileMissing={
+                    composerLocked &&
+                    agentParticipants.some((p) => !hostByResponder[p.id] && !citedHostByAgent[p.id])
+                  }
                 />
                 <Tooltip
                   content={

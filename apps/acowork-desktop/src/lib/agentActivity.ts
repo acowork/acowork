@@ -137,6 +137,21 @@ export function liveActivityStatus(
   if (busy.length !== 1) return null;
   return busy[0];
 }
+
+/**
+ * Prefer the first busy status in order. Chat surfaces pass the chat-host
+ * status first, then the delegated execute run — so a tool call on the chat
+ * agent itself ("recalling…", "reading history…") wins over a generic wait,
+ * and a quiet chat host still yields to a busy execute child.
+ */
+export function preferLiveActivity(
+  ...statuses: (SessionStatus | null | undefined)[]
+): SessionStatus | null {
+  for (const s of statuses) {
+    if (s && s.status !== "idle" && s.status !== "paused") return s;
+  }
+  return null;
+}
 /**
  * Outcome copy for a settled round. The settled outcomes reuse the turn-tier
  * notice keys — "how a round ended" reads the same whether it is a status line

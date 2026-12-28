@@ -3712,6 +3712,24 @@ impl SessionManager {
             .collect()
     }
 
+    /// ADR-135 D22: find the resident session bound to a user-service Chat
+    /// log id (`ConversationSession::chat_session_id`). Used by the chat-host
+    /// resolve endpoint so Desktop can attach live status / context_usage to
+    /// the Chat surface without a side mapping table.
+    pub fn find_session_by_chat_log(&self, chat_log_id: &str) -> Option<String> {
+        let chat = chat_log_id.trim();
+        if chat.is_empty() {
+            return None;
+        }
+        self.sessions.iter().find_map(|(sid, handle)| {
+            handle.conversation.as_ref().and_then(|c| {
+                c.chat_session_id()
+                    .filter(|id| id == chat)
+                    .map(|_| sid.clone())
+            })
+        })
+    }
+
     /// Returns `true` when **any** session is currently in
     /// [`SessionStatus::is_active()`] state (Working / Thinking /
     /// Streaming / ToolExecuting / WaitingApproval / Paused).

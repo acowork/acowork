@@ -305,6 +305,12 @@ pub fn proxy_routes() -> Router<AppState> {
         // ADR-135 P3: in-package subagent catalog + capsule pin + read-only
         // child transcript (Runtime owns hosts; Gateway forwards).
         .route("/api/agents/{id}/subagents", get(proxy_list_subagents))
+        // Literal `chat/resolve` before `{name}/…` so axum never treats
+        // "resolve" as a session id under name=chat.
+        .route(
+            "/api/agents/{id}/subagents/chat/resolve",
+            get(proxy_chat_host_resolve),
+        )
         .route(
             "/api/agents/{id}/subagents/{name}/capsule/{action}",
             post(proxy_subagent_capsule),
@@ -1616,6 +1622,19 @@ async fn proxy_subagent_capsule(
         &headers,
     )
     .await
+}
+
+/// Reverse-proxy ADR-135 D22 chat-host resolve
+/// (`GET …/subagents/chat/resolve?chat_session_id=`).
+async fn proxy_chat_host_resolve(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/agents/{}/subagents/chat/resolve", id);
+    let query = build_query_string(&params);
+    proxy_to_runtime(&state, &id, &path, &query, &headers).await
 }
 
 /// Reverse-proxy read-only child transcript (ADR-135 D12 U3).

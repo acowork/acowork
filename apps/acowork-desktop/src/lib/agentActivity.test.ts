@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { agentActivity, liveActivityStatus } from "./agentActivity";
+import { agentActivity, liveActivityStatus, preferLiveActivity } from "./agentActivity";
 import type { SessionStatus } from "./types";
 
 // `check-i18n.mjs` resolves statically analysable `t("a.b")` call sites, and
@@ -174,5 +174,24 @@ describe("liveActivityStatus — only speak for the run this turn is", () => {
       detail: { tools: ["bash"] },
     };
     expect(liveActivityStatus([busy, other])).toBeNull();
+  });
+});
+
+describe("preferLiveActivity — first busy wins (chat host before exec)", () => {
+  const chatBusy: SessionStatus = {
+    status: "tool_executing",
+    detail: { tools: ["chat_history_read"] },
+  };
+  const execBusy: SessionStatus = { status: "thinking" };
+  const idle: SessionStatus = { status: "idle" };
+
+  it("prefers the first busy status in order", () => {
+    expect(preferLiveActivity(chatBusy, execBusy)).toBe(chatBusy);
+    expect(preferLiveActivity(idle, execBusy)).toBe(execBusy);
+  });
+
+  it("returns null when nothing is working", () => {
+    expect(preferLiveActivity(idle, null, undefined)).toBeNull();
+    expect(preferLiveActivity()).toBeNull();
   });
 });

@@ -71,6 +71,12 @@ pub struct ParentShares {
     /// into child `SessionManagerConfig`; live profile pushes also update
     /// hosts via [`SubagentHostManager::update_user_identity`].
     pub identity_context: Option<String>,
+    /// Parent process `SharedSessionSnapshots` — child hosts register their
+    /// session Arcs here so `GET /sessions/{sid}` can return persisted
+    /// `context_usage` (same cold-load path execute sessions use). `None`
+    /// only in unit tests that do not exercise HTTP session state.
+    pub session_snapshots:
+        Option<crate::middleware::domain::agent::session_state::SharedSessionSnapshots>,
 }
 
 /// One projected interactive card awaiting a parent-surface answer (D12 U4).
@@ -141,26 +147,19 @@ impl SubagentCardRouter {
             return;
         };
         let child_sid = evt.session_id.clone();
-        let (parent_sid, subagent_name) = {
-            let map = self.projections.lock().await;
-            match map.get(&child_sid) {
-                Some((p, n)) => (p.clone(), n.clone()),
-                None => return,
-            }
-        };
 
+        // Live telemetry (status + context window) always republishes under the
+        // CHILD session id on the parent MQTT plane. Chat-host turns never bind
+        // a U4 projection (`parent_session_id` is None), so the projection gate
+        // below used to drop every SessionStateChanged / ContextUsage for them
+        // — Desktop then had no phase word and fell back to "working on it".
+        // Keep the child sid (do NOT rewrite onto a parent exec session): the
+        // chat / worker session is its own node in the four-layer stack.
         match evt.event {
-            event @ (ChunkEvent::ToolApprovalNeeded { .. } | ChunkEvent::AskQuestion { .. }) => {
-                let request_id = match &event {
-                    ChunkEvent::ToolApprovalNeeded { request_id, .. }
-                    | ChunkEvent::AskQuestion { request_id, .. } => request_id.clone(),
-                    _ => unreachable!(),
-                };
-                // Register only after the parent plane accepts the event —
-                // a dropped card must not leave a write-back slot with no UI.
+            event @ (ChunkEvent::SessionStateChanged { .. } | ChunkEvent::ContextUsage(_)) => {
                 if tx
                     .send(SessionChunkEvent {
-                        session_id: parent_sid,
+                        session_id: child_sid.clone(),
                         event,
                     })
                     .await
@@ -168,43 +167,78 @@ impl SubagentCardRouter {
                 {
                     tracing::warn!(
                         child_session = %child_sid,
-                        subagent = %subagent_name,
-                        "ADR-135 U4: parent chunk channel closed — card not projected"
-                    );
-                    return;
-                }
-                self.pending.lock().await.insert(
-                    request_id,
-                    PendingCard {
-                        subagent_name,
-                        child_session_id: child_sid,
-                        sessions: Arc::clone(sessions),
-                    },
-                );
-            }
-            ChunkEvent::ClearRetainedEvent { event_type }
-                if event_type == "tool_approval_needed" || event_type == "ask_question" =>
-            {
-                // Drop write-back slots for this child — the UI card is gone.
-                self.pending
-                    .lock()
-                    .await
-                    .retain(|_, p| p.child_session_id != child_sid);
-                if tx
-                    .send(SessionChunkEvent {
-                        session_id: parent_sid,
-                        event: ChunkEvent::ClearRetainedEvent { event_type },
-                    })
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!(
-                        child_session = %child_sid,
-                        "ADR-135 U4: parent chunk channel closed — clear not projected"
+                        "ADR-135: parent chunk channel closed — child telemetry not forwarded"
                     );
                 }
+                return;
             }
-            _ => {}
+            event => {
+                let (parent_sid, subagent_name) = {
+                    let map = self.projections.lock().await;
+                    match map.get(&child_sid) {
+                        Some((p, n)) => (p.clone(), n.clone()),
+                        None => return,
+                    }
+                };
+                match event {
+                    event @ (ChunkEvent::ToolApprovalNeeded { .. }
+                    | ChunkEvent::AskQuestion { .. }) => {
+                        let request_id = match &event {
+                            ChunkEvent::ToolApprovalNeeded { request_id, .. }
+                            | ChunkEvent::AskQuestion { request_id, .. } => request_id.clone(),
+                            _ => unreachable!(),
+                        };
+                        // Register only after the parent plane accepts the event —
+                        // a dropped card must not leave a write-back slot with no UI.
+                        if tx
+                            .send(SessionChunkEvent {
+                                session_id: parent_sid,
+                                event,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            tracing::warn!(
+                                child_session = %child_sid,
+                                subagent = %subagent_name,
+                                "ADR-135 U4: parent chunk channel closed — card not projected"
+                            );
+                            return;
+                        }
+                        self.pending.lock().await.insert(
+                            request_id,
+                            PendingCard {
+                                subagent_name,
+                                child_session_id: child_sid,
+                                sessions: Arc::clone(sessions),
+                            },
+                        );
+                    }
+                    ChunkEvent::ClearRetainedEvent { event_type }
+                        if event_type == "tool_approval_needed" || event_type == "ask_question" =>
+                    {
+                        // Drop write-back slots for this child — the UI card is gone.
+                        self.pending
+                            .lock()
+                            .await
+                            .retain(|_, p| p.child_session_id != child_sid);
+                        if tx
+                            .send(SessionChunkEvent {
+                                session_id: parent_sid,
+                                event: ChunkEvent::ClearRetainedEvent { event_type },
+                            })
+                            .await
+                            .is_err()
+                        {
+                            tracing::warn!(
+                                child_session = %child_sid,
+                                "ADR-135 U4: parent chunk channel closed — clear not projected"
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -1465,6 +1499,42 @@ impl SubagentHostManager {
             .is_some_and(|c| !c.execute_session_id.is_empty())
     }
 
+    /// Map a user-service Chat log id → the chat host's conversation session
+    /// id (D22). Desktop needs this to read live `session_state` /
+    /// `context_usage` for the wait line and the usage menu — the two ids are
+    /// not the same, and there is no side mapping table.
+    ///
+    /// Prefer the in-memory `chat_coords` (filled on every `start_chat_turn`);
+    /// fall back to a live host session whose `bind_chat_context` matches.
+    pub async fn resolve_chat_host_session(&self, chat_log_id: &str) -> Option<String> {
+        let chat = chat_log_id.trim();
+        if chat.is_empty() {
+            return None;
+        }
+        {
+            let coords = self.chat_coords.read().await;
+            if let Some((sid, _)) = coords
+                .iter()
+                .find(|(_, c)| c.chat_session_id.trim() == chat)
+            {
+                return Some(sid.clone());
+            }
+        }
+        let host = self.hosts.get(CHAT_SUBAGENT_NAME)?;
+        let sm = host.sessions.lock().await;
+        sm.find_session_by_chat_log(chat)
+    }
+
+    /// Live status of a chat-host session, when the host is resident.
+    pub async fn chat_host_session_status(
+        &self,
+        host_session_id: &str,
+    ) -> Option<SessionStatus> {
+        let host = self.hosts.get(CHAT_SUBAGENT_NAME)?;
+        let sm = host.sessions.lock().await;
+        sm.get_session(host_session_id).map(|h| h.status())
+    }
+
     pub async fn append_chat_answer(
         &self,
         chat_session_id: &str,
@@ -1961,7 +2031,10 @@ impl SubagentHostManager {
                 .collect(),
             chunk_tx: Some(child_chunk_tx),
             session_events: None,
-            session_snapshots: None,
+            // Share the parent's snapshot map so Desktop can
+            // `fetchSessionState` the chat/worker host UUID and see
+            // historical context_usage (ADR-135 D22 cold load).
+            session_snapshots: shares.session_snapshots.clone(),
             latest_session: None,
             session_configs: None,
             identity_context: shares.identity_context.clone(),
@@ -2915,6 +2988,7 @@ mod tests {
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
         let file = work
             .path()
@@ -3143,6 +3217,7 @@ mod tests {
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         let coords = ChatExecuteCoords {
@@ -3275,6 +3350,7 @@ mod tests {
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         let mut turn = mgr
@@ -3365,6 +3441,7 @@ mod tests {
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         let mut turn = mgr
@@ -3462,6 +3539,7 @@ mod tests {
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         let coords = crate::middleware::domain::tools::builtin::intent_send::ChatExecuteCoords {
@@ -3707,6 +3785,7 @@ mod tests {
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         let mut turn = mgr
@@ -3813,6 +3892,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
         let err = mgr
             .dispatch(SubagentDispatchRequest {
@@ -3865,6 +3945,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
         let ok = mgr
             .dispatch(SubagentDispatchRequest {
@@ -3967,6 +4048,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         let err = mgr
@@ -4008,6 +4090,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
         mgr
     }
@@ -4216,6 +4299,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: Some(Arc::clone(&parent_resolver)),
             identity_context: Some(identity.into()),
+            session_snapshots: None,
         });
 
         let mut turn = mgr
@@ -4359,6 +4443,61 @@ type = "Shell"
         );
     }
 
+    /// Chat-host turns never bind a U4 projection — telemetry must still
+    /// reach the parent MQTT plane under the CHILD session id, or Desktop
+    /// has no phase word and falls back to "working on it".
+    #[tokio::test]
+    async fn child_telemetry_forwards_without_a_projection_binding() {
+        let (parent_tx, mut parent_rx) = mpsc::channel::<SessionChunkEvent>(8);
+        let router = SubagentCardRouter::new();
+        router.set_parent_chunk_tx(Some(parent_tx));
+        let sessions = Arc::new(Mutex::new(SessionManager::new(
+            Arc::new(AgentCore::new(
+                RuntimeConfig::default(),
+                acowork_core::AgentManifest::from_toml(
+                    r#"
+                    agent_id = "com.test.parent"
+                    version = "1.0.0"
+                    name = "Parent"
+                    description = "p"
+                    author = "test"
+                    runtime_version = "0.1.0"
+                    [llm]
+                    provider = "mock"
+                    model = "test-model"
+                    "#,
+                )
+                .unwrap(),
+                Arc::new(MockProvider::single_text("ok")),
+                vec![],
+            )),
+            SessionManagerConfig::default(),
+        )));
+        // No bind_projection — mirrors start_chat_turn (parent_session_id = None).
+        router
+            .project_child_event(
+                SessionChunkEvent {
+                    session_id: "chat-host-sid".into(),
+                    event: ChunkEvent::SessionStateChanged {
+                        state: acowork_core::mqtt_proto::SessionState {
+                            agent_id: "parent".into(),
+                            session_id: "chat-host-sid".into(),
+                            status: r#"{"status":"tool_executing","detail":{"tools":["chat_history_read"]}}"#.into(),
+                            ..Default::default()
+                        },
+                    },
+                },
+                &sessions,
+            )
+            .await;
+        let evt = parent_rx.recv().await.expect("telemetry forwarded");
+        assert_eq!(evt.session_id, "chat-host-sid", "must keep the child sid");
+        assert!(matches!(
+            evt.event,
+            ChunkEvent::SessionStateChanged { .. }
+        ));
+    }
+
     #[tokio::test]
     async fn d12_u4_projects_approval_onto_parent_chunk_tx() {
         let dir = tempdir().unwrap();
@@ -4398,6 +4537,7 @@ type = "Shell"
             parent_chunk_tx: Some(parent_tx),
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
         // Empty child SessionManager — deliver path consumes the pending
         // entry even when the child sid is gone (returns true).
@@ -4524,6 +4664,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
         // First dispatch builds the host.
         let _ = mgr
@@ -4603,6 +4744,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
         let conv = "conv-reuse-1".to_string();
         let first = mgr
@@ -4665,6 +4807,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         let mut turn = mgr
@@ -4836,6 +4979,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         // ensure_host via Setup MCP reconnect — avoid a full LLM dispatch
@@ -5227,6 +5371,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         let coords = ChatExecuteCoords {
@@ -5309,6 +5454,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         let child_wd = mgr
@@ -5487,6 +5633,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
         mgr.ensure_host("researcher").await.expect("host");
         let host = mgr.hosts.get("researcher").expect("live");
@@ -5530,6 +5677,7 @@ type = "Shell"
             parent_chunk_tx: None,
             parent_resolver: None,
             identity_context: None,
+            session_snapshots: None,
         });
 
         let human = "human-row-idempotent-1";

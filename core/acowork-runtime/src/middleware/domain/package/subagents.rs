@@ -440,7 +440,7 @@ pub const SUBAGENTS_PROMPT_BUDGET_CHARS: usize = 6_000;
 pub const DESCRIPTION_TRUNCATE_CHARS: usize = 200;
 
 /// ADR-135 D21 R3: the execute agent MUST NOT address the chat agent, so the
-/// chat definition is never advertised as a callable `subagent:<name>` — not in
+/// chat definition is never advertised as a callable specialist name — not in
 /// the prompt block, not in the `intent_send` tool description.
 fn callable_subagents(scan: &SubagentScanResult) -> impl Iterator<Item = &SubagentEntry> {
     scan.entries
@@ -458,8 +458,8 @@ pub fn format_available_subagents_block(scan: &SubagentScanResult) -> Option<Str
     entries.peek()?;
     let mut out = String::from(
         "## Available subagents\n\
-         In-package specialists addressed as `subagent:<name>` via `intent_send`.\n\
-         A `subagent:` call returns the specialist's reply in the same tool result.\n",
+         In-package specialists addressed by name via `intent_send` (`target` = name).\n\
+         The runtime delivers in-process and returns the specialist's reply in the same tool result.\n",
     );
     let mut truncated = false;
     for entry in entries {
@@ -474,7 +474,7 @@ pub fn format_available_subagents_block(scan: &SubagentScanResult) -> Option<Str
             .unwrap_or(entry.display_name.as_str());
         let desc = truncate_chars(&entry.description, DESCRIPTION_TRUNCATE_CHARS);
         out.push_str(&format!(
-            "\n### subagent:{}\n- display: {}\n- role: {}\n- description: {}\n",
+            "\n### {}\n- display: {}\n- role: {}\n- description: {}\n",
             entry.name, entry.display_name, role, desc
         ));
         if entry.capabilities.is_empty() {
@@ -507,7 +507,7 @@ pub fn format_subagents_tool_catalog(scan: &SubagentScanResult) -> Option<String
     let mut entries = callable_subagents(scan).peekable();
     entries.peek()?;
     let mut out = String::from(
-        " In-package subagents (ADR-135; `subagent:<name>` returns the reply in this tool call):",
+        " In-package specialists (ADR-135; name them as `target` — reply returns in this tool call):",
     );
     for entry in entries {
         let caps: Vec<&str> = entry
@@ -521,7 +521,7 @@ pub fn format_subagents_tool_catalog(scan: &SubagentScanResult) -> Option<String
         } else {
             format!("actions: [{}]", caps.join(", "))
         };
-        out.push_str(&format!(" `subagent:{}` ({}; {});", entry.name, entry.display_name, cap_list));
+        out.push_str(&format!(" `{}` ({}; {});", entry.name, entry.display_name, cap_list));
     }
     Some(out)
 }
@@ -1350,7 +1350,7 @@ description = "Look things up"
         assert!(names.contains(&"researcher"));
         assert!(names.contains(&CHAT_SUBAGENT_NAME));
         let block = prep.prompt_block.expect("worker prompt block");
-        assert!(block.contains("subagent:researcher"));
+        assert!(block.contains("researcher"));
         assert!(prep.tool_catalog.is_some());
     }
 
@@ -1369,10 +1369,10 @@ description = "Look things up"
         let prep = prepare_subagents_for_boot(&pkg, None, &cfg);
         assert_eq!(prep.scan.entries.len(), 1);
         let block = prep.prompt_block.expect("prompt block");
-        assert!(block.contains("subagent:researcher"));
+        assert!(block.contains("### researcher\n"));
         assert!(block.contains("research"));
         let catalog = prep.tool_catalog.expect("tool catalog");
-        assert!(catalog.contains("subagent:researcher"));
+        assert!(catalog.contains("`researcher`"));
     }
 
     #[test]

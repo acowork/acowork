@@ -1123,6 +1123,12 @@ impl RuntimeHttpServer {
             .route("/agents/{id}/rag/query", post(post_rag_query))
             // ADR-135 P3: in-package subagent catalog (+ load errors).
             .route("/agents/{id}/subagents", get(get_agent_subagents))
+            // Literal `chat/resolve` before `{name}/…` so axum never treats
+            // "resolve" as a session id under name=chat.
+            .route(
+                "/agents/{id}/subagents/chat/resolve",
+                get(get_chat_host_resolve),
+            )
             .route(
                 "/agents/{id}/subagents/{name}/capsule/{action}",
                 post(post_subagent_capsule),
@@ -4730,6 +4736,58 @@ async fn post_subagent_capsule(
         }
     }
     Ok(Json(serde_json::json!({ "ok": true, "name": name, "action": action })))
+}
+
+/// `GET /agents/{id}/subagents/chat/resolve?chat_session_id=` — ADR-135 D22.
+///
+/// The Chat surface's composers key on the user-service Chat log id; the
+/// chat agent's live `session_state` / `context_usage` publish under the
+/// host conversation UUID. This endpoint is the one-hop map between them
+/// (find-or-create key, no side table). 404 when the host has never been
+/// opened for that chat, or subagents are disabled.
+async fn get_chat_host_resolve(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.instance_matches(&id) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "agent not found" })),
+        ));
+    }
+    let chat = params
+        .get("chat_session_id")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "chat_session_id required" })),
+            )
+        })?;
+    let guard = state.subagent_host.read().await;
+    let Some(host) = guard.as_ref() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "subagents not enabled" })),
+        ));
+    };
+    let mgr = host.lock().await;
+    let Some(session_id) = mgr.resolve_chat_host_session(chat).await else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "chat host session not found",
+                "chat_session_id": chat,
+            })),
+        ));
+    };
+    let status = mgr.chat_host_session_status(&session_id).await;
+    Ok(Json(serde_json::json!({
+        "session_id": session_id,
+        "status": status,
+    })))
 }
 
 /// `GET /agents/{id}/subagents/{name}/sessions/{sid}/messages` — read-only

@@ -246,6 +246,45 @@ pub fn read_session_meta(
     }
 }
 
+/// Read session meta from the agent tree: primary `conversations/`, then
+/// ADR-135 child hosts under `subagents/<name>/workspace/conversations/`.
+///
+/// Chat-host UUIDs are not written into the parent's meta store; without this
+/// fallback `GET /sessions/{hostSid}` 404s in `authorize_read` before shared
+/// `session_snapshots` (and Desktop `fetchSessionState`) can serve usage.
+pub fn read_session_meta_in_agent_tree(
+    work_dir: &Path,
+    session_id: &str,
+) -> std::io::Result<SessionMeta> {
+    let primary = work_dir.join("conversations");
+    match read_session_meta(&primary, session_id) {
+        Ok(meta) => Ok(meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(meta) = read_session_meta_under_subagents(work_dir, session_id) {
+                return Ok(meta);
+            }
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn read_session_meta_under_subagents(work_dir: &Path, session_id: &str) -> Option<SessionMeta> {
+    let root = work_dir.join("subagents");
+    let entries = std::fs::read_dir(&root).ok()?;
+    for ent in entries.flatten() {
+        let ft = ent.file_type().ok()?;
+        if !ft.is_dir() {
+            continue;
+        }
+        let conv = ent.path().join("workspace").join("conversations");
+        if let Ok(meta) = read_session_meta(&conv, session_id) {
+            return Some(meta);
+        }
+    }
+    None
+}
+
 /// `true` when the session-meta store holds a row for `session_id`.
 ///
 /// Unlike [`read_session_meta`] this keeps "absent" (`Ok(None)`) distinct from
@@ -423,6 +462,66 @@ mod tests {
         let stores: Vec<usize> = handles.into_iter().map(|h| h.join().unwrap()).collect();
 
         assert!(stores.iter().all(|s| *s == stores[0]), "one workspace, one store");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-135: chat-host meta lives under subagents/chat/workspace/conversations,
+    /// not the parent's conversations/. Cold-load must find it there.
+    #[test]
+    fn read_session_meta_in_agent_tree_finds_chat_host() {
+        let dir = std::env::temp_dir().join(format!(
+            "acowork-test-meta-subagent-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let chat_conv = dir
+            .join("subagents")
+            .join("chat")
+            .join("workspace")
+            .join("conversations");
+        std::fs::create_dir_all(&chat_conv).unwrap();
+        std::fs::create_dir_all(dir.join("conversations")).unwrap();
+
+        let meta = SessionMeta {
+            interveners: Vec::new(),
+            aware_users: Vec::new(),
+            version: 1,
+            session_id: "host-sid-1".into(),
+            agent_id: "a".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            initiator: None,
+            visibility: None,
+            chat_session_id: None,
+            title: None,
+            workspace_id: None,
+            model: None,
+            provider: None,
+            account_id: None,
+            reasoning_effort: None,
+            temperature: None,
+            context_window: None,
+            shell_approval_threshold: None,
+            todos: None,
+            tool_policy: None,
+            message_count: 0,
+            last_active_at: "2026-01-01T00:00:00Z".into(),
+            tokens: None,
+            llm_call_counter: None,
+            perf: None,
+            model_ratio: None,
+            last_compaction_offset: None,
+            corrupted: false,
+            model_usage: None,
+            title_source: None,
+        };
+        write_session_meta(&chat_conv, &meta).unwrap();
+
+        assert!(
+            read_session_meta(&dir.join("conversations"), "host-sid-1").is_err(),
+            "must not be in the parent store"
+        );
+        let found = read_session_meta_in_agent_tree(&dir, "host-sid-1").expect("child meta");
+        assert_eq!(found.session_id, "host-sid-1");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

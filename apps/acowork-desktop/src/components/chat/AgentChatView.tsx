@@ -120,7 +120,8 @@ import {
   type CardChoice,
 } from "../../lib/chatCardAnswer";
 import { ChatTurnStatusLine } from "./ChatTurnStatusLine";
-import { agentActivity, liveActivityStatus } from "../../lib/agentActivity";
+import { agentActivity, preferLiveActivity } from "../../lib/agentActivity";
+import { useChatHostSessionId } from "../../hooks/useChatHostSessionId";
 import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
 import { useLocateMessage } from "../../lib/useLocateMessage";
@@ -734,16 +735,46 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     }
     return "";
   }, [items, agentId]);
+  // Citation rows name the chat-host conversation UUID (ADR-135 §9.10 R2 #7).
+  // Prefer the newest — D22 keeps one host session per counterparty.
+  const citedHostIds = useMemo(() => {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      const sid = r?.meta?.chat_session_id;
+      if (typeof sid === "string" && sid.trim() && r?.from === agentId) {
+        return [sid.trim()];
+      }
+    }
+    return [] as string[];
+  }, [rows, agentId]);
+  // First pass — may be null before the host is minted on send.
+  const chatHostSessionId = useChatHostSessionId(
+    agentId,
+    sessionId,
+    citedHostIds,
+    // Poll only while waiting and still unresolved; once hostSid lands the
+    // expression flips false and the hook drops its interval.
+    composerLocked,
+  );
   // Read off the pushed `session_state`, never off cached transcript records:
   // whether a background session's rows landed in this client's window depends
   // on when it was loaded, and a word that comes and goes with cache warmth
-  // reads as a glitch, not as liveness.
+  // reads as a glitch, not as liveness. Prefer the chat-host status (the agent
+  // calling tools on this surface) over a delegated execute run.
   const waitRunStatus = useChatStore((s) =>
     waitRunSessionId
       ? (s.agentStates?.[agentId]?.sessionStates?.[waitRunSessionId]?.sessionStatus ?? null)
       : null,
   );
-  const waitActivity = agentActivity(liveActivityStatus([waitRunStatus]), t);
+  const chatHostStatus = useChatStore((s) =>
+    chatHostSessionId
+      ? (s.agentStates?.[agentId]?.sessionStates?.[chatHostSessionId]?.sessionStatus ?? null)
+      : null,
+  );
+  const waitActivity = agentActivity(
+    preferLiveActivity(chatHostStatus, waitRunStatus),
+    t,
+  );
 
   const askBlock = useMemo(() => activeAsk(items), [items]);
   // Optimistic exec-session title seed (ADR-099). A Router-created execute
@@ -1698,6 +1729,10 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                 agentIds={[agentId]}
                 chatSessionId={sessionId}
                 editableAgentId={agentId}
+                citedHostByAgent={
+                  citedHostIds[0] ? { [agentId]: citedHostIds[0] } : undefined
+                }
+                pollWhileMissing={composerLocked && !chatHostSessionId}
               />
               <Tooltip
                 content={

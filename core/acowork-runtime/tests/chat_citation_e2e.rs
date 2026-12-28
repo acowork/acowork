@@ -118,6 +118,9 @@ async fn a_group_answer_row_cites_the_chat_row_it_came_from() {
         parent_work_dir: work.path().to_path_buf(),
         parent_sessions: slot,
         parent_chunk_tx: None,
+        parent_resolver: None,
+        identity_context: None,
+        session_snapshots: None,
     });
 
     // ① the real chat turn: one session per counterparty (D22), real provider.

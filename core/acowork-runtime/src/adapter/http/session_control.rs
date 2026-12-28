@@ -90,8 +90,12 @@ pub(crate) fn scope_from_headers(headers: &HeaderMap) -> SessionScope {
 }
 
 /// Read a session's meta off disk, mapping "not found" to 404.
+///
+/// Looks in the primary `conversations/` store and ADR-135 child host
+/// workspaces (`subagents/*/workspace/conversations/`) so chat-host UUIDs
+/// authorize the same way execute sessions do.
 pub(crate) fn load_meta(state: &HttpState, sid: &str) -> Result<SessionMeta, ApiError> {
-    crate::middleware::domain::conversation::read_session_meta(&state.work_dir.join("conversations"), sid)
+    crate::middleware::domain::conversation::read_session_meta_in_agent_tree(&state.work_dir, sid)
         .map_err(|_| not_found(sid))
 }
 

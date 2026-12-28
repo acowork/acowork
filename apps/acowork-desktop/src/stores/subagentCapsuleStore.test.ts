@@ -14,12 +14,22 @@ describe("parseSubagentTargetFromCall", () => {
     ).toBe("researcher");
   });
 
+  it("extracts bare specialist name", () => {
+    expect(
+      parseSubagentTargetFromCall(JSON.stringify({ target: "researcher", action: "go" })),
+    ).toBe("researcher");
+  });
+
   it("returns null for gateway instance targets", () => {
     expect(
       parseSubagentTargetFromCall(
         JSON.stringify({ target: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d" }),
       ),
     ).toBeNull();
+  });
+
+  it("returns null for chat-injected execute destination", () => {
+    expect(parseSubagentTargetFromCall(JSON.stringify({ target: "execute", action: "go" }))).toBeNull();
   });
 });
 

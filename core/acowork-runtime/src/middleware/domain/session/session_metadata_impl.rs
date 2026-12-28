@@ -267,8 +267,10 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
     }
 
     async fn get_session(&self, session_id: &str) -> Result<SessionDetail> {
-        let meta =
-            conversation::read_session_meta(&self.work_dir.join("conversations"), session_id)?;
+        // Primary + ADR-135 child host workspaces — same lookup as
+        // `session_control::load_meta`, so chat-host UUIDs cold-load
+        // `context_usage` via `GET /sessions/{sid}` like execute sessions.
+        let meta = conversation::read_session_meta_in_agent_tree(&self.work_dir, session_id)?;
 
         // Live state snapshot from SessionManager's shared snapshots.
         // Construct the full JSON object the desktop panel expects

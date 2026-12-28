@@ -170,14 +170,27 @@ export function parseInProcessSubagentResult(
   };
 }
 
-/** `intent_send` call JSON → specialist name when `target` is `subagent:<name>`. */
+/**
+ * `intent_send` call JSON → specialist name.
+ * Accepts bare addressing names and legacy `subagent:<name>`; instance UUIDs
+ * and the chat-injected `execute` destination are not specialists.
+ */
 export function parseSubagentTargetFromCall(content: string): string | null {
   try {
     const params = JSON.parse(content || "{}") as { target?: unknown };
     const target = typeof params.target === "string" ? params.target.trim() : "";
-    if (!target.startsWith("subagent:")) return null;
-    const name = target.slice("subagent:".length).trim();
-    return name || null;
+    if (!target || target === "execute") return null;
+    if (target.startsWith("subagent:")) {
+      const name = target.slice("subagent:".length).trim();
+      return name || null;
+    }
+    // Instance UUID → Gateway destination, not a specialist.
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target)) {
+      return null;
+    }
+    // ADR-135 addressing: a-z0-9_-, length 1..=32.
+    if (/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(target)) return target;
+    return null;
   } catch {
     return null;
   }

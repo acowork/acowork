@@ -73,7 +73,13 @@ let agentStates: Record<string, unknown> = {};
 vi.mock("../../stores/chatStore", () => ({
   useChatStore: Object.assign(
     (selector: (state: unknown) => unknown) => selector({ agentStates }),
-    { getState: () => ({ openSession: vi.fn() }) },
+    {
+      getState: () => ({
+        openSession: vi.fn(),
+        // Chat-host map reuses execute's fetchSessionState cold-load.
+        fetchSessionState: vi.fn().mockResolvedValue(undefined),
+      }),
+    },
   ),
 }));
 

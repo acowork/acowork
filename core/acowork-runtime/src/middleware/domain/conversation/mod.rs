@@ -52,8 +52,8 @@ pub use log_index::physical_line_count;
 
 pub use meta::{
     SessionInfo, delete_session_meta, generate_session_id, install_session_meta_backend,
-    install_session_sqlite_backend, read_session_meta, scan_sessions_from_meta, session_meta_exists,
-    write_session_meta,
+    install_session_sqlite_backend, read_session_meta, read_session_meta_in_agent_tree,
+    scan_sessions_from_meta, session_meta_exists, write_session_meta,
 };
 pub(crate) use meta::{session_meta_store, working_time_store};
 // Used by `tests` via `use super::*` (and by `session` via `super::meta`); keep the

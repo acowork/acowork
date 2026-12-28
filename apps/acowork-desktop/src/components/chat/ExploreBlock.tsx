@@ -257,9 +257,10 @@ export function summarizeToolCall(
       return k != null ? `${q} (top ${k})` : q;
     }
     case "intent_send": {
-      const target = asString(params.target);
+      // Chat host omits `target` (runtime injects execute); show that destination.
+      const target = asString(params.target) || "execute";
       const action = asString(params.action);
-      return target && action ? `${target} → ${action}` : target || action;
+      return action ? `${target} → ${action}` : target;
     }
     case "ask_user_question": {
       const q = clipSummary(asString(params.question));

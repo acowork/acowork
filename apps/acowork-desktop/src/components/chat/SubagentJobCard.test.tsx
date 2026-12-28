@@ -20,7 +20,10 @@ describe("collectSubagentJobsFromExploreItems", () => {
         type: "tool_call",
         toolName: "intent_send",
         toolCallId: "c2",
-        content: JSON.stringify({ target: "other-agent", action: "ping" }),
+        content: JSON.stringify({
+          target: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d",
+          action: "ping",
+        }),
       },
       {
         type: "tool_call",
