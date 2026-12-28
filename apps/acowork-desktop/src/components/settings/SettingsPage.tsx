@@ -24,7 +24,7 @@ import { HelpHint, SettingsBlock, SettingsRow, SettingsSection } from "./Setting
 import { RenderHealthRow } from "./RenderHealthRow";
 import { RadioGroup } from "../common/RadioGroup";
 import { Switch } from "../common/Switch";
-import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_ACCENT_COLOR, DEFAULT_CONTROL_RADIUS } from "../../lib/config";
+import { getGatewayUrl, DEFAULT_THEME, DEFAULT_FONT_SIZE, DEFAULT_CONTENT_WIDTH, DEFAULT_ACCENT_COLOR, DEFAULT_CONTROL_RADIUS, DEFAULT_CARD_STYLE } from "../../lib/config";
 import { AccentSwatches } from "../common/AccentSwatches";
 import { Bug, User, SlidersHorizontal, Palette, Globe, Cpu, Plug, Database, Braces, X } from "lucide-react";
 import { ThemeModeIcon } from "../../lib/themeModeIcons";
@@ -175,7 +175,10 @@ export function SettingsPage({
     return (
       <div className="flex h-full min-h-0 w-full flex-1" data-testid="settings-dialog-shell">
         <nav
-          className="flex w-[200px] shrink-0 flex-col gap-0.5 bg-nav-surface px-2.5 py-4"
+          // `relative z-10` + `pane-shadow-right`: the nav's seam shadow has
+          // to paint over the content column, which comes after it in the DOM
+          // and would otherwise cover it.
+          className="pane-shadow-right relative z-10 flex w-[200px] shrink-0 flex-col gap-0.5 bg-nav-surface px-2.5 py-4"
           aria-label={t("navBar.settings")}
         >
           {tabs.map((item) => {
@@ -207,7 +210,7 @@ export function SettingsPage({
           })}
         </nav>
 
-        <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-page-bg">
+        <div className="dialog-content-pane relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-page-bg">
           {onClose && (
             <button
               type="button"
@@ -1067,7 +1070,7 @@ export function AppearanceTab() {
   // clean-style: Control Radius is capsule-only — no UI toggle. Store still
   // owns `setControlRadius` so Reset / hydrate keep writing `pill`.
   // Opacity / frosted glass are retired — Reset still forces opacity to 1.
-  const { theme, setTheme, fontSize, setFontSize, contentWidth, setContentWidth, setOpacity, setControlRadius, accentColor, customAccent, setAccentColor } = useSettingsStore();
+  const { theme, setTheme, fontSize, setFontSize, contentWidth, setContentWidth, setOpacity, setControlRadius, cardStyle, setCardStyle, accentColor, customAccent, setAccentColor } = useSettingsStore();
   const [showResetConfirm, setShowResetConfirm] = useState(false);
 
   // Theme packs are plain DOM state (a class on <html>), not store state.
@@ -1095,6 +1098,11 @@ export function AppearanceTab() {
     { label: "80%", value: 80 },
     { label: "90%", value: 90 },
     { label: "100%", value: 100 },
+  ];
+
+  const cardStyleOptions = [
+    { label: t("settings.cardStyleShadow"), value: "shadow" as const },
+    { label: t("settings.cardStyleFlat"), value: "flat" as const },
   ];
 
   // Font size options: M = previous default (text-sm = 0.875rem)
@@ -1165,6 +1173,18 @@ export function AppearanceTab() {
         </SettingsBlock>
       </SettingsSection>
 
+      <SettingsSection title={t("settings.cardStyle")}>
+        <SettingsBlock>
+          <p className="mb-2 text-xs text-text-tertiary">{t("settings.cardStyleHint")}</p>
+          <RadioGroup
+            name="cardStyle"
+            value={cardStyle}
+            options={cardStyleOptions}
+            onChange={setCardStyle}
+          />
+        </SettingsBlock>
+      </SettingsSection>
+
       <SettingsSection title={t("settings.resetAppearance")}>
         <SettingsRow
           title={t("settings.resetToDefaults")}
@@ -1185,7 +1205,7 @@ export function AppearanceTab() {
           confirmLabel={t("settings.reset")}
           destructive
           onConfirm={() => {
-            setTheme(DEFAULT_THEME); setFontSize(DEFAULT_FONT_SIZE); setContentWidth(DEFAULT_CONTENT_WIDTH); setOpacity(1); setControlRadius(DEFAULT_CONTROL_RADIUS); setAccentColor(DEFAULT_ACCENT_COLOR); setThemePack(DEFAULT_THEME_PACK);
+            setTheme(DEFAULT_THEME); setFontSize(DEFAULT_FONT_SIZE); setContentWidth(DEFAULT_CONTENT_WIDTH); setOpacity(1); setControlRadius(DEFAULT_CONTROL_RADIUS); setCardStyle(DEFAULT_CARD_STYLE); setAccentColor(DEFAULT_ACCENT_COLOR); setThemePack(DEFAULT_THEME_PACK);
             setShowResetConfirm(false);
           }}
           onCancel={() => setShowResetConfirm(false)}

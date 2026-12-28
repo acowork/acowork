@@ -129,6 +129,10 @@ function drawArrow(
 
   const headLen = Math.max(10, stroke * 3.5);
   const angle = Math.atan2(dy, dx);
+  // Same rule the SVG preview draws (see `AnnotationSvg`): stop the shaft at
+  // the head's midpoint — stroked to the tip, the round cap's nose covers the
+  // apex and the point reads blunt.
+  const shaftEnd = headLen / 2;
 
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
@@ -138,7 +142,7 @@ function drawArrow(
 
   ctx.beginPath();
   ctx.moveTo(x1, y1);
-  ctx.lineTo(x2, y2);
+  ctx.lineTo(x2 - shaftEnd * Math.cos(angle), y2 - shaftEnd * Math.sin(angle));
   ctx.stroke();
 
   ctx.beginPath();

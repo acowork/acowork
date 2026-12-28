@@ -56,7 +56,7 @@ export function ShellJobCompletedCard({
           // header — no gray pill chip.
           nested
             ? "bg-transparent text-text-tertiary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
-            : "bg-surface-subtle text-text-secondary hover:bg-[var(--color-accent)]/10 dark:bg-zinc-800/30 dark:hover:bg-[var(--color-accent)]/10",
+            : "bg-chat-bubble text-text-secondary hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/10",
         )}
         style={{ fontSize: CARD_FONT_SIZE }}
         aria-expanded={open}
@@ -77,7 +77,7 @@ export function ShellJobCompletedCard({
         <div
           className={cn(
             "mt-1.5 max-w-[var(--content-max-width)] border-l-2 border-border-outer pl-3 pr-2 py-2",
-            nested ? "ml-2 bg-transparent" : "bg-surface-subtle",
+            nested ? "ml-2 bg-transparent" : "bg-chat-bubble",
           )}
           style={{ fontSize: DETAIL_FONT_SIZE }}
         >

@@ -63,7 +63,7 @@ export function DocumentChip({
   // padding, radius, background or font the way the two surfaces once did.
   const statusFrame =
     status === "uploading"
-      ? "border-border-divider bg-surface-subtle animate-pulse"
+      ? "border-border-divider bg-chat-bubble animate-pulse"
       : status === "error"
         ? "border-danger-border bg-danger-surface"
         : undefined;

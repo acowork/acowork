@@ -1226,6 +1226,85 @@ body {
   box-shadow: var(--shadow-card-dark);
 }
 
+/* Appearance → Card style: flat. `:root` outranks the two rules above (three
+   classes to their two), so this lands in light AND dark without a `:root.dark`
+   twin. The side-pane seams go with it (see `:root.card-flat .pane-seam`);
+   menus and dialogs keep theirs, they still have to read as floating. */
+:root.card-flat .card-lift {
+  box-shadow: none;
+}
+
+/* The seam a side pane casts on the column beside it — the drawer's sideways
+   box-shadow, one step smaller, and one full WINDOW height instead of pane
+   height: on the pane itself it stopped at the title bar (a separate box
+   above the pane row), and the shadow the bar then cast to bridge the gap
+   had a bottom edge of its own — a horizontal line that split the shell.
+
+   So the caster IS the side column's own box, drawn at the window root: same
+   width, same edge, same shadow. `clip-path` throws its fill away and keeps
+   just the 1px edge plus the shadow that spills past it; without that, the
+   half of a box-shadow that sits under its own box would tint the whole
+   column. The negative inset is what lets the kept strip run past the box —
+   the shadow lives outside it. */
+.pane-seam {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  /* Above the title bar (z-20) so the seam crosses it; below the hover
+     drawer and every menu (`--z-overlay` = 30). */
+  z-index: 25;
+}
+
+.seam-cast-right {
+  left: 0;
+  box-shadow: 6px 0 14px -8px rgb(0 0 0 / 0.25);
+  clip-path: inset(0 -24px 0 calc(100% - 1px));
+}
+
+.seam-cast-left {
+  right: 0;
+  box-shadow: -6px 0 14px -8px rgb(0 0 0 / 0.25);
+  clip-path: inset(0 calc(100% - 1px) 0 -24px);
+}
+
+.dark .seam-cast-right {
+  box-shadow: 6px 0 14px -8px rgb(0 0 0 / 0.55);
+}
+
+.dark .seam-cast-left {
+  box-shadow: -6px 0 14px -8px rgb(0 0 0 / 0.55);
+}
+
+/* Flat card style drops these too — the seam is the side panes' shadow, and
+   the setting means "no drop shadows on the shell's surfaces". Three classes
+   to the two above, so it lands in light AND dark. */
+:root.card-flat .pane-seam {
+  box-shadow: none;
+}
+
+/* The same seam, straight on a box that IS the side column: the settings
+   dialog's nav and the bot-panel dialog's nav. They are short (dialog height)
+   and sit inside an `overflow-hidden` sheet, so the pane-row problem above —
+   the column ending at a separate box — cannot happen here; the shadow simply
+   paints over the content column beside it. Same numbers as `.seam-cast-*`. */
+.pane-shadow-right {
+  box-shadow: 6px 0 14px -8px rgb(0 0 0 / 0.25);
+  /* A box-shadow blurs in every direction, and this box ends at the dialog's
+     bottom edge — its bleed there drew a horizontal smudge that the sheet's
+     rounded corner clipped into a stray arc under the seam. Clip the shadow to
+     the nav's own height and let it run right only. */
+  clip-path: inset(0 -24px 0 0);
+}
+
+.dark .pane-shadow-right {
+  box-shadow: 6px 0 14px -8px rgb(0 0 0 / 0.55);
+}
+
+:root.card-flat .pane-shadow-right {
+  box-shadow: none;
+}
+
 /* Chat panel grid gradient background — crisp at top, fading toward bottom */
 .chat-grid-bg {
   position: relative;
@@ -2237,10 +2316,15 @@ input[type="radio"]:checked {
  * radius (9999px) makes the vertical radii exceed the button's height, so
  * the browser scales them all down — the top corners stay round and the
  * bottom corners collapse to square. That is the "action lost its rounded
- * ends" bug d483d11f7 fixed for the frame, not for the action. */
+ * ends" bug d483d11f7 fixed for the frame, not for the action.
+ *
+ * NOT a split pane: a content column beside a dialog's nav (seam shadow
+ * pair, `.dialog-content-pane`) inherits the sheet's bottom-left corner and
+ * curves away from the seam, showing the nav's background as an arc. Its
+ * seam corner must stay square. */
 :root.radius-pill
   :is(.dialog-radius, .pane-radius, [role="dialog"], [role="alertdialog"])
-  > :last-child:not(button) {
+  > :last-child:not(button):not(.dialog-content-pane) {
   border-bottom-left-radius: inherit;
   border-bottom-right-radius: inherit;
 }

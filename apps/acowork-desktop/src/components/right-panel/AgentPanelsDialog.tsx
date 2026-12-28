@@ -217,7 +217,9 @@ export function AgentPanelsDialog() {
         )}
       >
         <nav
-          className="flex w-[200px] shrink-0 flex-col gap-0.5 bg-nav-surface px-2.5 py-4"
+          // `relative z-10` + `pane-shadow-right`: the seam shadow has to
+          // paint over the content column after it in the DOM.
+          className="pane-shadow-right relative z-10 flex w-[200px] shrink-0 flex-col gap-0.5 bg-nav-surface px-2.5 py-4"
           aria-label={t("rightPanel.panelsDialog")}
         >
           {tabs.map((id) => {
@@ -272,7 +274,7 @@ export function AgentPanelsDialog() {
             well, not a lift. 95 = the same plane the chat body and the
             workflow canvas sit on, so the settings ladder (rail / plane /
             face) matches the main window instead of inverting it. */}
-        <div className="dialog-panel-surface relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-page-bg">
+        <div className="dialog-content-pane dialog-panel-surface relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-page-bg">
           <div className="flex shrink-0 items-center justify-between gap-2 px-7 pb-4 pt-[22px] pr-14">
             <h2 className="min-w-0 flex-1 truncate text-xl font-bold tracking-tight text-text-primary">
               {t(`rightPanel.${current}`)}

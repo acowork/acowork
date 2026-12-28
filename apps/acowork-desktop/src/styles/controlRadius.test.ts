@@ -208,11 +208,22 @@ describe("control radius pill mode", () => {
     // context-usage popover's compress button) would lose its bottom
     // corners to the frame radius.
     const child = css.match(
-      /:root\.radius-pill\s+:is\([^)]*\.dialog-radius[^)]*\)\s*>\s*:last-child(?::not\(button\))?\s*\{([^}]*)\}/,
+      /:root\.radius-pill\s+:is\([^)]*\.dialog-radius[^)]*\)\s*>\s*:last-child(?::not\([^)]*\))*\s*\{([^}]*)\}/,
     );
     expect(child, "no frame-child corner rule").not.toBeNull();
     expect(child![1]).toContain("border-bottom-left-radius: inherit");
     expect(child![0]).toContain(":not(button)");
+    // A dialog content column beside the nav must stay square at the seam,
+    // or it inherits the sheet's bottom-left corner and arcs into the nav.
+    expect(child![0]).toContain(":not(.dialog-content-pane)");
+    expect(
+      read("components", "settings", "SettingsPage.tsx"),
+      "settings dialog content column must opt out",
+    ).toContain("dialog-content-pane");
+    expect(
+      read("components", "right-panel", "AgentPanelsDialog.tsx"),
+      "bot-setup dialog content column must opt out",
+    ).toContain("dialog-content-pane");
   });
 
   it("rounds every interactive element by default", () => {

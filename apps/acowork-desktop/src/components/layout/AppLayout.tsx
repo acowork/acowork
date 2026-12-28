@@ -1247,7 +1247,7 @@ export function AppLayout() {
       : 0;
 
   return (
-    <div className="flex h-full w-full flex-col bg-page-bg">
+    <div className="relative flex h-full w-full flex-col bg-page-bg">
       {/* Custom title bar — on macOS, sits under the native traffic lights
           (titleBarStyle:"Overlay"). On Windows/Linux, decorations are
           disabled in Rust setup() so this is the only title bar. */}
@@ -1256,6 +1256,27 @@ export function AppLayout() {
         rightZoneWidth={titleRightZone > 0 ? titleRightZone : undefined}
         view={currentView}
       />
+
+      {/* The two seam shadows, one per side pane. Each is a copy of that side
+          column's box (same width), sitting at the window's root so the shadow
+          runs from the window's top edge to its bottom — through the title
+          bar, which is a separate box above the pane row. `clip-path` hides
+          the copy's own fill and keeps only its edge shadow; see `.pane-seam`
+          in globals.css. */}
+      {treeShellViews && (
+        <div
+          aria-hidden="true"
+          className="pane-seam seam-cast-right"
+          style={{ width: sidebarWidth }}
+        />
+      )}
+      {titleRightZone > 0 && (
+        <div
+          aria-hidden="true"
+          className="pane-seam seam-cast-left"
+          style={{ width: titleRightZone }}
+        />
+      )}
 
       {/* ADR-052: the Gateway outage indicator only renders for
           *steady-state* drops. AppLayout is gated by `gatewayReady` in

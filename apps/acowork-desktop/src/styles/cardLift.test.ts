@@ -43,6 +43,18 @@ describe('the card elevation step', () => {
     expect(STYLES).toMatch(/\.dark \.card-lift\s*\{[^}]*box-shadow: var\(--shadow-card-dark\)/)
   })
 
+  it('turns every card shadow off in flat mode, in both scopes', () => {
+    // Appearance → Card style: flat. `:root.card-flat .card-lift` is three
+    // classes to `.dark .card-lift`'s two, so ONE rule covers light and dark —
+    // a `:root.dark.card-flat` twin would mean the specificity argument broke.
+    expect(STYLES).toMatch(/:root\.card-flat \.card-lift\s*\{[^}]*box-shadow: none/)
+    // The side-pane seam shadows go too — they are the shell's drop shadows.
+    expect(STYLES).toMatch(/:root\.card-flat \.pane-seam\s*\{[^}]*box-shadow: none/)
+    // Same for the dialog navs' seam (settings, bot panels).
+    expect(STYLES).toMatch(/:root\.card-flat \.pane-shadow-right\s*\{[^}]*box-shadow: none/)
+    expect(STYLES).not.toMatch(/card-flat\.dark|\.dark\.card-flat/)
+  })
+
   it('gives the content card a face, not the plane colour', () => {
     // The face is its OWN token (`--color-card-face`), so "how bright is a
     // card" is one number per pack. It deliberately is not `panel-inset` (the

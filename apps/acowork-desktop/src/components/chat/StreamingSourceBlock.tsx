@@ -163,7 +163,7 @@ export const StreamingSourceBlock = React.memo(function StreamingSourceBlock({
 
       {expanded && (
         <div
-          className="w-full ml-5 mt-1 pl-3 py-2 bg-surface-subtle text-text-tertiary  border-l-2 border-border-strong overflow-hidden"
+          className="w-full ml-5 mt-1 pl-3 py-2 bg-chat-bubble text-text-tertiary  border-l-2 border-border-strong overflow-hidden"
           style={{ maxHeight: `${maxVisibleLines * LINE_HEIGHT_REM}rem` }}
         >
           {showTruncationNotice && (

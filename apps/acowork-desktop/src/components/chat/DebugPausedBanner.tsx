@@ -86,7 +86,7 @@ export function DebugPausedBanner() {
       <div
         role="status"
         aria-live="polite"
-        className="inline-flex flex-wrap items-center gap-x-2 gap-y-2 rounded-md border border-border-outer bg-surface-subtle px-4 py-2 text-text-secondary select-none  "
+        className="inline-flex flex-wrap items-center gap-x-2 gap-y-2 rounded-md border border-border-outer bg-chat-bubble px-4 py-2 text-text-secondary select-none  "
         style={{ fontSize: "var(--ui-font-size, 0.875rem)" }}
       >
         <span className="flex shrink-0 items-center gap-1.5">

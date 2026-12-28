@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
-import type { Theme, GatewayMode, ControlRadius } from "../lib/types";
+import type { Theme, GatewayMode, ControlRadius, CardStyle } from "../lib/types";
 import {
   DEFAULT_GATEWAY_URL,
   DEFAULT_THEME,
@@ -10,6 +10,7 @@ import {
   DEFAULT_OPACITY,
   DEFAULT_ACCENT_COLOR,
   DEFAULT_CONTROL_RADIUS,
+  DEFAULT_CARD_STYLE,
   DEFAULT_LOG_FILE_SIZE_MB,
   DEFAULT_LOG_FILE_COUNT,
   DEFAULT_FRONTEND_LOG_LEVEL,
@@ -77,6 +78,8 @@ const STORAGE_KEY_OPACITY = "acowork-opacity";
 const STORAGE_KEY_ACCENT_COLOR = "acowork-accent-color";
 /** Corner radius mode of the control vocabulary — "rounded" | "pill". */
 const STORAGE_KEY_CONTROL_RADIUS = "acowork-control-radius";
+/** Card elevation — "flat" | "shadow" (see `applyCardStyle`). */
+const STORAGE_KEY_CARD_STYLE = "acowork-card-style";
 /** Last user-picked custom accent, kept separately from `acowork-accent-color`
  *  so selecting a shipped preset does not destroy it. */
 const STORAGE_KEY_ACCENT_CUSTOM = "acowork-accent-custom";
@@ -127,6 +130,15 @@ function applyOpacity(opacity: number) {
  * setting never touches call-site `rounded*` utilities. */
 function applyControlRadius(mode: ControlRadius) {
   document.documentElement.classList.toggle("radius-pill", mode === "pill");
+}
+
+/** Apply the card elevation style.
+ *
+ * Same plain-DOM shape as the radius mode: a class on <html>, with the rule
+ * in globals.css (`:root.card-flat .card-lift`), so the setting never has to
+ * reach into the components that draw a card. */
+function applyCardStyle(style: CardStyle) {
+  document.documentElement.classList.toggle("card-flat", style === "flat");
 }
 
 /** Apply accent preset to the DOM.
@@ -219,6 +231,14 @@ function getPersistedControlRadius(): ControlRadius {
     }
   } catch { }
   return DEFAULT_CONTROL_RADIUS;
+}
+
+function getPersistedCardStyle(): CardStyle {
+  try {
+    const stored = readPref(STORAGE_KEY_CARD_STYLE);
+    if (stored === "flat" || stored === "shadow") return stored;
+  } catch { }
+  return DEFAULT_CARD_STYLE;
 }
 
 /** A `#rrggbb` in the exact shape `--color-accent` requires. */
@@ -331,6 +351,7 @@ interface SettingsStore {
   contentWidth: number;
   opacity: number;
   controlRadius: ControlRadius;
+  cardStyle: CardStyle;
   accentColor: string;
   customAccent: string | null;
 
@@ -358,6 +379,7 @@ interface SettingsStore {
   setContentWidth: (width: number) => void;
   setOpacity: (opacity: number) => void;
   setControlRadius: (mode: ControlRadius) => void;
+  setCardStyle: (style: CardStyle) => void;
   setAccentColor: (color: string) => void;
   /** Low-level address write for runtime auto-heal / boot retry. Does NOT
    *  restart the boot pipeline or drop the session. */
@@ -393,6 +415,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
   const initialFrontendLogLevel = getPersistedFrontendLogLevel();
   const initialOpacity = getPersistedOpacity();
   const initialControlRadius = getPersistedControlRadius();
+  const initialCardStyle = getPersistedCardStyle();
   const initialContentWidth = getPersistedContentWidth();
   const initialAccentColor = getPersistedAccentColor();
   const initialCustomAccent = getPersistedAccentCustom();
@@ -402,6 +425,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
   applyFontSize(initialFontSize);
   applyOpacity(initialOpacity);
   applyControlRadius(initialControlRadius);
+  applyCardStyle(initialCardStyle);
   applyContentWidth(initialContentWidth);
   applyAccentPreset(resolveAccentPreset(initialAccentColor));
   // NOT `pushAccentColorToRust` here: this block runs at module evaluation,
@@ -473,6 +497,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     contentWidth: initialContentWidth,
     opacity: initialOpacity,
     controlRadius: initialControlRadius,
+    cardStyle: initialCardStyle,
     accentColor: initialAccentColor,
     customAccent: initialCustomAccent,
     gatewayUrl: initialGatewayUrl,
@@ -513,6 +538,12 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
       applyControlRadius(controlRadius);
       writePref(STORAGE_KEY_CONTROL_RADIUS, controlRadius);
       set({ controlRadius });
+    },
+
+    setCardStyle: (cardStyle) => {
+      applyCardStyle(cardStyle);
+      writePref(STORAGE_KEY_CARD_STYLE, cardStyle);
+      set({ cardStyle });
     },
 
     setAccentColor: (accentColor) => {
@@ -638,16 +669,18 @@ function rehydrateUserPrefs(): void {
   const contentWidth = getPersistedContentWidth();
   const opacity = getPersistedOpacity();
   const controlRadius = getPersistedControlRadius();
+  const cardStyle = getPersistedCardStyle();
   const accentColor = getPersistedAccentColor();
   const customAccent = getPersistedAccentCustom();
   applyTheme(theme, osTheme);
   applyFontSize(fontSize);
   applyOpacity(opacity);
   applyControlRadius(controlRadius);
+  applyCardStyle(cardStyle);
   applyContentWidth(contentWidth);
   applyAccentPreset(resolveAccentPreset(accentColor));
   pushAccentColorToRust(accentColor);
-  useSettingsStore.setState({ theme, osTheme, fontSize, contentWidth, opacity, controlRadius, accentColor, customAccent });
+  useSettingsStore.setState({ theme, osTheme, fontSize, contentWidth, opacity, controlRadius, cardStyle, accentColor, customAccent });
 }
 
 onScopeChange(() => rehydrateUserPrefs());

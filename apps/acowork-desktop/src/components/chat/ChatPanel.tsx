@@ -2712,7 +2712,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
 {/* Iteration limit pause — hint + Continue button */}
             {iterationLimitPaused && (
               <div className="mt-1.5 flex justify-center px-6">
-                <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-2 rounded-md border border-border-outer bg-surface-subtle px-4 py-2 text-text-secondary select-none  ">
+                <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-2 rounded-md border border-border-outer bg-chat-bubble px-4 py-2 text-text-secondary select-none  ">
                   <span
                     style={{ fontSize: "calc(var(--ui-font-size, 0.875rem) * 0.85)" }}
                   >
@@ -2733,7 +2733,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
             )}
             {loopDetectedPaused && (
               <div className="mt-1.5 flex justify-center px-6">
-                <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-2 rounded-md border border-border-outer bg-surface-subtle px-4 py-2 text-text-secondary select-none  ">
+                <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-2 rounded-md border border-border-outer bg-chat-bubble px-4 py-2 text-text-secondary select-none  ">
                   <span
                     style={{ fontSize: "calc(var(--ui-font-size, 0.875rem) * 0.85)" }}
                   >
@@ -2966,7 +2966,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
           no 1px for the old hairline. The same arithmetic the bottom strip uses
           as `pl-[38px]`, plus the `mx-6` outside it. */}
         {todos.length > 0 && (
-          <div className="mx-[61px] mb-0 rounded-t-md border border-b-0 border-border-outer bg-surface-subtle/80 overflow-hidden">
+          <div className="mx-[61px] mb-0 rounded-t-md border border-b-0 border-border-outer bg-chat-bubble/80 overflow-hidden">
             <button
               className={cn(
                 "fixed-radius flex items-center w-full px-2.5 py-1.5 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 transition-colors",
@@ -3056,7 +3056,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
           from the local draft queue below (which is frontend-only). */}
         {pendingIntents.length > 0 && (
           <div className={cn(
-            "mx-[61px] mb-0 border border-b-0 border-border-outer bg-surface-subtle/80 overflow-hidden",
+            "mx-[61px] mb-0 border border-b-0 border-border-outer bg-chat-bubble/80 overflow-hidden",
             todos.length > 0 ? "" : "rounded-t-md"
           )}>
             <div className="flex items-center px-2.5 py-1.5 border-b border-border-divider">

@@ -19,7 +19,7 @@
  *      root, so a token only the light scope sets would leak its white
  *      value into dark mode.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -214,5 +214,22 @@ describe("theme pack chat bubble", () => {
       const { bubble: painted, plane } = bubbleOverPlane(scope);
       expect(contrast(painted, plane), `${pack.id} dark bubble vs plane`).toBeGreaterThan(1.03);
     }
+  });
+
+  it("paints every chat-plane card with the bubble token, not a packless neutral", () => {
+    // `--color-surface-subtle` is declared once in globals.css (#fafafa) and
+    // no theme pack overrides it, so any chat card that used it kept that
+    // neutral while every bubble beside it took the pack's hue — the two
+    // stopped matching the moment a pack was active. The bubble's token is
+    // the pack's chat-plane card colour: folded pills (compaction, message
+    // ref, shell job, explore), their expanded bodies, tool rows, the todo /
+    // pending-queue boxes and the pause banners all share it, so one pack
+    // switch recolours the whole family.
+    const chatDir = resolve(__dirname, "..", "components", "chat");
+    const offenders = readdirSync(chatDir, { recursive: true })
+      .map(String)
+      .filter((f) => /\.(tsx|ts)$/.test(f) && !/\.(test|spec)\.(tsx|ts)$/.test(f))
+      .filter((f) => readFileSync(resolve(chatDir, f), "utf8").includes("bg-surface-subtle"));
+    expect(offenders).toEqual([]);
   });
 });

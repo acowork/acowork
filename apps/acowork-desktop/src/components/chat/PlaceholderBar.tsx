@@ -13,7 +13,7 @@ interface Props {
 export function PlaceholderBar({ text }: Props) {
   return (
     <div
-      className="flex items-center gap-2 border-b border-border-outer bg-surface-subtle px-4 py-2 rounded-t-lg"
+      className="flex items-center gap-2 border-b border-border-outer bg-chat-bubble px-4 py-2 rounded-t-lg"
       role="status"
       aria-live="polite"
       data-testid="llm-availability-placeholder"

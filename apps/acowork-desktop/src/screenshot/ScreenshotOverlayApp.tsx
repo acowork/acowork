@@ -777,6 +777,13 @@ function AnnotationSvg({ ann }: { ann: Annotation }) {
     const dy = ann.y2 - ann.y1;
     const angle = Math.atan2(dy, dx);
     const head = Math.max(10, ann.stroke * 3.5);
+    // The shaft stops INSIDE the head, not at the tip: stroked to the tip with
+    // a round cap, its half-stroke nose pokes past the apex and rounds the
+    // point off. Half the head back, the cap fits inside the triangle
+    // (head/2 * sin(π/7) = 0.76 * stroke > the 0.5 * stroke cap radius).
+    const shaftEnd = head / 2;
+    const sx = ann.x2 - shaftEnd * Math.cos(angle);
+    const sy = ann.y2 - shaftEnd * Math.sin(angle);
     const hx1 = ann.x2 - head * Math.cos(angle - Math.PI / 7);
     const hy1 = ann.y2 - head * Math.sin(angle - Math.PI / 7);
     const hx2 = ann.x2 - head * Math.cos(angle + Math.PI / 7);
@@ -786,8 +793,8 @@ function AnnotationSvg({ ann }: { ann: Annotation }) {
         <line
           x1={ann.x1}
           y1={ann.y1}
-          x2={ann.x2}
-          y2={ann.y2}
+          x2={sx}
+          y2={sy}
           stroke={ann.color}
           strokeWidth={ann.stroke}
           strokeLinecap="round"
