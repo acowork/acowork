@@ -1256,24 +1256,30 @@ body {
   z-index: 25;
 }
 
+/* The seam shadow itself — the ONE knob behind both side panes (and the
+   dialogs' nav below). Same numbers as `.pane-shadow-right`. Note the
+   `clip-path` `-24px` caps how far the blur can spill: raise that too if the
+   blur goes past ~24px. */
+:root {
+  --pane-seam-shadow: 5px 0 10px -8px rgb(0 0 0 / 0.25);
+  --pane-seam-shadow-left: -5px 0 10px -8px rgb(0 0 0 / 0.25);
+}
+
+.dark {
+  --pane-seam-shadow: 6px 0 14px -8px rgb(0 0 0 / 0.55);
+  --pane-seam-shadow-left: -6px 0 14px -8px rgb(0 0 0 / 0.55);
+}
+
 .seam-cast-right {
   left: 0;
-  box-shadow: 6px 0 14px -8px rgb(0 0 0 / 0.25);
+  box-shadow: var(--pane-seam-shadow);
   clip-path: inset(0 -24px 0 calc(100% - 1px));
 }
 
 .seam-cast-left {
   right: 0;
-  box-shadow: -6px 0 14px -8px rgb(0 0 0 / 0.25);
+  box-shadow: var(--pane-seam-shadow-left);
   clip-path: inset(0 calc(100% - 1px) 0 -24px);
-}
-
-.dark .seam-cast-right {
-  box-shadow: 6px 0 14px -8px rgb(0 0 0 / 0.55);
-}
-
-.dark .seam-cast-left {
-  box-shadow: -6px 0 14px -8px rgb(0 0 0 / 0.55);
 }
 
 /* Flat card style drops these too — the seam is the side panes' shadow, and
@@ -1287,18 +1293,14 @@ body {
    dialog's nav and the bot-panel dialog's nav. They are short (dialog height)
    and sit inside an `overflow-hidden` sheet, so the pane-row problem above —
    the column ending at a separate box — cannot happen here; the shadow simply
-   paints over the content column beside it. Same numbers as `.seam-cast-*`. */
+   paints over the content column beside it. Same `--pane-seam-shadow` token. */
 .pane-shadow-right {
-  box-shadow: 6px 0 14px -8px rgb(0 0 0 / 0.25);
+  box-shadow: var(--pane-seam-shadow);
   /* A box-shadow blurs in every direction, and this box ends at the dialog's
      bottom edge — its bleed there drew a horizontal smudge that the sheet's
      rounded corner clipped into a stray arc under the seam. Clip the shadow to
      the nav's own height and let it run right only. */
   clip-path: inset(0 -24px 0 0);
-}
-
-.dark .pane-shadow-right {
-  box-shadow: 6px 0 14px -8px rgb(0 0 0 / 0.55);
 }
 
 :root.card-flat .pane-shadow-right {
