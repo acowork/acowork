@@ -465,22 +465,6 @@ export function SplashScreen({ onReady }: SplashScreenProps) {
                     : { key: "splashScreen.connectingToGateway", params: { url: bootUrl } },
             );
 
-            // Fallback: if the persisted URL hasn't connected within the
-            // shared budget, probe the URL history through the
-            // connectivity module — the SAME candidate probe the runtime
-            // chip uses (lib/connectivity/gatewayConnectivity.ts). Fires
-            // on a parallel track; doesn't cancel the main boot pipeline.
-            // The helper re-reads the store at fire time (a retry may
-            // have moved the URL), skips local mode / an already-connected
-            // Gateway, and folds results in per host.
-            if (!candidatesOffered) {
-                candidateTimer = setTimeout(async () => {
-                    if (!mountedRef.current) return;
-                    const found = await probeKnownCandidates();
-                    if (mountedRef.current && found > 0) setCandidatesOffered(true);
-                }, UNREACHABLE_HINT_MS);
-            }
-
             // Push persisted settings into Rust and (for local mode)
             // spawn the child Gateway. The previous architecture did
             // this in Rust's setup hook, which ignored the user's
@@ -501,6 +485,29 @@ export function SplashScreen({ onReady }: SplashScreenProps) {
                     setTimedOut(true);
                 }
                 return;
+            }
+
+            // Fallback: if the persisted URL hasn't connected within the
+            // shared budget, probe the URL history through the
+            // connectivity module — the SAME candidate probe the runtime
+            // chip uses (lib/connectivity/gatewayConnectivity.ts). Fires
+            // on a parallel track; doesn't cancel the main boot pipeline.
+            // The helper re-reads the store at fire time (a retry may
+            // have moved the URL), skips local mode / an already-connected
+            // Gateway, and folds results in per host.
+            //
+            // Armed AFTER `bootGateway()` on purpose: in local mode that
+            // call only returns once the child Gateway reached READY, so a
+            // healthy local boot can never offer "other reachable Gateways"
+            // mid-boot — the budget means "this address is dead", and an
+            // address we are still spawning is not dead. Remote/relay mode
+            // returns immediately and keeps the old timing.
+            if (!candidatesOffered) {
+                candidateTimer = setTimeout(async () => {
+                    if (!mountedRef.current) return;
+                    const found = await probeKnownCandidates();
+                    if (mountedRef.current && found > 0) setCandidatesOffered(true);
+                }, UNREACHABLE_HINT_MS);
             }
 
             // ADR-059 §5.1: readiness is the /api/bootstrap phase, not a

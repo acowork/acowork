@@ -492,4 +492,36 @@ describe("SplashScreen 5s candidate chooser", () => {
         }) as HTMLButtonElement;
         expect(secondBtn.disabled).toBe(true);
     });
+
+    /**
+     * The fallback budget means "this address is dead". In local mode the
+     * address is not dead — the child Gateway is still spawn+bootstrapping —
+     * so offering "other reachable Gateways" mid-boot is a lie the user sees
+     * as a relay chip flashing for a second before the home view appears.
+     * The fallback is armed only after `init_local_gateway` returns.
+     */
+    it("offers no candidates while a local Gateway boot is still in flight", async () => {
+        useSettingsStore.setState({
+            gatewayMode: "local",
+            gatewayUrl: LOCAL_GATEWAY_URL,
+            gatewayUrlHistory: [LOCAL_GATEWAY_URL, CANDIDATE_URL],
+            lastGoodUrl: null,
+        });
+        invokeMock.mockImplementation(async (cmd: string) => {
+            // The local Gateway never reaches READY inside this window.
+            if (cmd === "init_local_gateway") return new Promise(() => {});
+            return {};
+        });
+        render(<SplashScreen onReady={vi.fn()} />);
+        await flushMicrotasks();
+
+        // Well past the 5s budget, still inside the 30s local budget.
+        await act(async () => {
+            vi.advanceTimersByTime(CANDIDATE_FALLBACK_MS * 2 + 1_000);
+        });
+        await flushMicrotasks();
+
+        expect(useGatewayStore.getState().candidates).toHaveLength(0);
+        expect(screen.queryByText(/reachable/i)).toBeNull();
+    });
 });

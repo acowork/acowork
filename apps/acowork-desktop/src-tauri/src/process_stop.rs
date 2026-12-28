@@ -121,19 +121,50 @@ pub(crate) fn stop_gateway_pid(pid: u32) {
 /// install directory to the installer (`commands/update.rs`).
 #[cfg(target_os = "windows")]
 pub(crate) fn reap_sidecars() {
-    for image in SIDECAR_IMAGES {
-        let target = format!("{image}.exe");
-        let output = Command::new("taskkill")
-            .args(["/IM", &target, "/T", "/F"])
-            .output();
-        match output {
-            // `/IM` exits non-zero when no such process exists — that is the
-            // common, benign case (the sidecar was in the tree or never
-            // spawned), so only log the rare successful reaps.
-            Ok(o) if o.status.success() => {
-                tracing::info!(image, "Reaped detached sidecar process left by the Gateway");
-            }
-            _ => {}
-        }
+    // Each `taskkill` costs ~225 ms even when the image is not running, and
+    // this runs *before* the owned Gateway is spawned — seven of them in a
+    // row put 1.5 s of housekeeping on the boot path. Only the first entry
+    // (the Node) has to settle before the ones it supervises, so kill it
+    // alone and fan the rest out concurrently.
+    let (node, rest) = match SIDECAR_IMAGES.split_first() {
+        Some((node, rest)) => (*node, rest),
+        None => return,
+    };
+    reap_one(node);
+    let children: Vec<(&str, std::process::Child)> = rest
+        .iter()
+        .filter_map(|image| {
+            Command::new("taskkill")
+                .args(["/IM", &format!("{image}.exe"), "/T", "/F"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok()
+                .map(|child| (*image, child))
+        })
+        .collect();
+    for (image, child) in children {
+        log_reap(image, child.wait_with_output().ok());
+    }
+}
+
+/// Kill one sidecar image by name, blocking until `taskkill` exits.
+#[cfg(target_os = "windows")]
+fn reap_one(image: &str) {
+    let output = Command::new("taskkill")
+        .args(["/IM", &format!("{image}.exe"), "/T", "/F"])
+        .output();
+    log_reap(image, output.ok());
+}
+
+/// `/IM` exits non-zero when no such process exists — that is the common,
+/// benign case (the sidecar was in the tree or never spawned), so only log
+/// the rare successful reaps.
+#[cfg(target_os = "windows")]
+fn log_reap(image: &str, output: Option<std::process::Output>) {
+    if let Some(o) = output
+        && o.status.success()
+    {
+        tracing::info!(image, "Reaped detached sidecar process left by the Gateway");
     }
 }
