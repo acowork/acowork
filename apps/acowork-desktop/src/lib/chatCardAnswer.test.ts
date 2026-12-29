@@ -59,7 +59,6 @@ function facts(over: Partial<CardAnswerFacts> = {}): CardAnswerFacts {
     messageId: "m-1",
     text: "go on with the release note",
     attachmentIds: [],
-    refs: [],
     ...over,
   };
 }
@@ -87,41 +86,6 @@ describe("answerWithChoice", () => {
       { forceNew: true },
     );
     expect(answer?.attachmentIds).toEqual(["att-1"]);
-  });
-
-  it("echoes the original row's pinned material back verbatim", () => {
-    // ADR-106 revision 2026-11-04: a re-delivery is the SAME utterance, so the
-    // `@session` material it carried travels with its RESOLVED coordinates —
-    // the Gateway passes the echo through rather than re-pinning a sentence
-    // already written. Which refs are "the answering agent's own" is decided
-    // where the log is read (`chat_card::refs_for`), not here.
-    const pinned = [
-      {
-        agentInstanceId: "agent-a",
-        sessionId: "s-9",
-        roundId: "r-1",
-        terminal: true,
-      },
-    ];
-    const answer = answerWithChoice(facts({ refs: pinned }), {
-      sessionId: "s-1",
-    })!;
-    expect(answer.refs).toEqual(pinned);
-    expect(groupCardAddress(answer)).toEqual({
-      targetSessions: { "agent-a": "s-1" },
-      messageId: "m-1",
-      refs: pinned,
-    });
-    expect(directCardAddress(answer)).toEqual({
-      targetSession: "s-1",
-      messageId: "m-1",
-      refs: pinned,
-    });
-  });
-
-  it("omits an empty material list — absence is not `[]`-noise", () => {
-    const answer = answerWithChoice(facts(), { sessionId: "s-1" })!;
-    expect("refs" in answer).toBe(false);
   });
 
   it("refuses an answer the service could not attribute to an agent", () => {

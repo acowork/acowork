@@ -19,7 +19,6 @@ import type {
   CardAnswerFacts,
   ChatAddress,
   ChatMessageRow,
-  ChatRefPick,
 } from "../stores/chatSessionStore";
 
 /** What the human clicked. */
@@ -61,11 +60,6 @@ export interface CardAnswer {
   messageId: string;
   sessionId?: string;
   forceNew?: boolean;
-  /** ADR-106 revision 2026-11-04: the original row's `@session` material,
-   *  pinned coordinates and all, re-sent verbatim so a re-delivery of the SAME
-   *  utterance does not lose (or re-decide) the reference the human attached.
-   *  Only the answering agent's own refs — a card is that agent's question. */
-  refs?: ChatRefPick[];
 }
 
 /**
@@ -95,10 +89,6 @@ export function answerWithChoice(
     messageId: facts.messageId,
     sessionId,
     forceNew,
-    // An empty material list is omitted, not sent as `[]`-noise: "the original
-    // row carried no reference" is the absence, and every consumer already
-    // reads `refs?.length`.
-    ...(facts.refs.length > 0 ? { refs: facts.refs } : {}),
   };
 }
 
@@ -130,12 +120,10 @@ export function groupCardAddress(answer: CardAnswer): ChatAddress {
     ? {
         targetSessions: { [answer.agentId]: answer.sessionId },
         messageId: answer.messageId,
-        ...(answer.refs?.length ? { refs: answer.refs } : {}),
       }
     : {
         forceNewFor: [answer.agentId],
         messageId: answer.messageId,
-        ...(answer.refs?.length ? { refs: answer.refs } : {}),
       };
 }
 
@@ -145,11 +133,9 @@ export function directCardAddress(answer: CardAnswer): ChatAddress {
     ? {
         targetSession: answer.sessionId,
         messageId: answer.messageId,
-        ...(answer.refs?.length ? { refs: answer.refs } : {}),
       }
     : {
         forceNew: true,
         messageId: answer.messageId,
-        ...(answer.refs?.length ? { refs: answer.refs } : {}),
       };
 }

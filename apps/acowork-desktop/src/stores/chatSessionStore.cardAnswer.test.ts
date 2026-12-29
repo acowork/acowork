@@ -27,13 +27,15 @@ describe("fetchCardAnswer", () => {
     vi.unstubAllGlobals();
   });
 
-  it("hands back the original words, coordinates and pinned material", async () => {
+  it("hands back the original words, coordinates and attachments", async () => {
     vi.mocked(fetch).mockResolvedValue(
       reply(200, {
         agent_id: "agent-a",
         message_id: "m-1",
         text: "run the migration on staging",
         attachment_ids: ["att-1"],
+        // ADR-135 D27 retired the `@session` material channel; an older service
+        // that still echoes `refs` must not put it back on the answer.
         refs: [
           {
             agent_instance_id: "agent-a",
@@ -41,9 +43,6 @@ describe("fetchCardAnswer", () => {
             round_id: "r-1",
             terminal: true,
           },
-          // A quadruple without coordinates is not a reference; it must not
-          // become a half-empty picker entry.
-          { agent_instance_id: "agent-b" },
         ],
       }),
     );
@@ -55,14 +54,6 @@ describe("fetchCardAnswer", () => {
         messageId: "m-1",
         text: "run the migration on staging",
         attachmentIds: ["att-1"],
-        refs: [
-          {
-            agentInstanceId: "agent-a",
-            sessionId: "s-9",
-            roundId: "r-1",
-            terminal: true,
-          },
-        ],
       },
     });
     // The card's own row is the address — not the message it asks about.

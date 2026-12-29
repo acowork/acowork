@@ -11,9 +11,10 @@
  * Send channels (§5.3, ADR-106 D6/D7):
  * - plain text  -> `/api/intents/mentions` with no targets: the Gateway
  *   delivers to the group's default responder, or archives the row;
- * - `@Agent`    -> the same entry with `targets` (one row + one turn each);
- * - `@Agent@session` / "new task" -> the same entry plus `target_sessions`
- *   / `force_new`, the second-level address;
+ * - `@Agent`    -> the same entry with `targets` (one row + one turn each).
+ *   That is the whole mention gesture: ADR-135 D27 retired the second level
+ *   (naming one of the agent's execution sessions) — `target_sessions` /
+ *   `force_new_for` are left to the card-answer path only;
  * - reply to a block -> `/api/intents/chat-message` with `in_reply_to`, which
  *   the Gateway resolves into that round's agent and session (level 1).
  * A card is answered inside its block, against the execution session (D8) —
@@ -35,7 +36,6 @@ import {
   memo,
   useRef,
   useState,
-  Fragment,
   type UIEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
@@ -109,7 +109,6 @@ import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
 import { useTranscriptLayout } from "./useTranscriptLayout";
 import { useChatConversation } from "../../hooks/useChatConversation";
-import { ChatAddressPicker, type AddressPick } from "./ChatAddressPicker";
 import { detectPaste } from "./pasteDetect";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CollapsibleChatContent } from "./CollapsibleChatContent";
@@ -128,8 +127,6 @@ import {
   fetchCardAnswer,
   useChatSessionStore,
   type ChatMessageRow,
-  type ChatAddress,
-  type ChatRefPick,
   type GroupExecTab,
 } from "../../stores/chatSessionStore";
 import { useChatStore } from "../../stores/chatStore";
@@ -819,41 +816,6 @@ export function applyMention(
   return { value: next, caret: mentionStart + inserted.length };
 }
 
-/**
- * Turn the composer's address picks into the wire address (ADR-106 D6/D7,
- * redrawn by the 2026-11-04 revision).
- *
- * A typed `@session` is MATERIAL now, not a delivery: the picker hands back
- * `refs` (the runs attached as quoted context), which ride the send as the flat
- * `ChatAddress.refs` the Gateway pins per round. `target_sessions` is no longer
- * produced here — it survives only on the addressing-card answer path
- * (`chatCardAnswer`), where the human is genuinely choosing a delivery.
- * "new task" is still a per-agent `force_new_for` refusal to continue.
- *
- * An address rides ONLY the targets this message actually mentions: a chip
- * whose `@` the human later deleted must never reach the body. `undefined`
- * (nothing chosen, or nothing still mentioned) is not an empty object — the
- * absence of an address is what keeps the turn on the ladder's lower levels.
- */
-export function buildChatAddress(
-  targets: string[],
-  addresses: Record<string, AddressPick>,
-): ChatAddress | undefined {
-  const refs: ChatRefPick[] = [];
-  const forceNewFor: string[] = [];
-  for (const target of targets) {
-    const pick = addresses[target];
-    if (!pick) continue;
-    if (pick.refs?.length) refs.push(...pick.refs);
-    else if (pick.forceNew) forceNewFor.push(target);
-  }
-  if (refs.length === 0 && forceNewFor.length === 0) return undefined;
-  return {
-    ...(refs.length > 0 ? { refs } : {}),
-    ...(forceNewFor.length > 0 ? { forceNewFor } : {}),
-  };
-}
-
 // ── View ──────────────────────────────────────────────────────────────
 
 export function GroupChatPanel({
@@ -996,17 +958,6 @@ export function GroupChatPanel({
   } | null>(null);
   const [mentionActive, setMentionActive] = useState(0);
   const pickerRef = useRef<HTMLDivElement>(null);
-  // Second level of the `@` (ADR-106 D7): the agent whose task list is open.
-  // It is a stage, not a choice — choosing is `addresses`.
-  const [addressStage, setAddressStage] = useState<{
-    instanceId: string;
-    name: string;
-  } | null>(null);
-  // Reference picks the human has made for this draft, per agent instance. They
-  // ride the send as `refs` (material) / `force_new_for` (a refusal to
-  // continue), which is the one fact the Router is never allowed to re-decide
-  // (D6: an address is an instruction).
-  const [addresses, setAddresses] = useState<Record<string, AddressPick>>({});
 
   // Virtualized transcript handle (see the adapters below). Declared before the
   // follow hook: the hook delegates bottom-positioning to the list's
@@ -1347,72 +1298,15 @@ export function GroupChatPanel({
       // Every path leaves the caret just past the token, before anything else
       // renders. The WebView fires `select` when a focused textarea's value
       // changes under it, and a caret still sitting inside the old `@` makes the
-      // picker re-open on top of the second level — the same question, asked
-      // twice, with the answer already given.
+      // picker re-open — the same question, asked twice, with the answer
+      // already given.
       requestAnimationFrame(() => {
         ta.focus();
         ta.setSelectionRange(nextCaret, nextCaret);
       });
-      // Only an agent has a second level: a person is a mention that triggers
-      // nothing, so asking "which of their tasks" would offer a delivery that
-      // cannot happen — and the popup would be the surface promising it.
-      if (candidate.isAgent) {
-        setAddressStage({ instanceId: candidate.id, name: candidate.name });
-      }
     },
     [draft, mention],
   );
-
-  // The second level's answer. "Nothing chosen" is an answer (D7 keeps the
-  // ladder's lower levels reachable), and it clears the chip rather than storing
-  // an empty address — an empty address is the absence, not a decision.
-  const applyAddress = useCallback(
-    (pick: AddressPick) => {
-      const stage = addressStage;
-      if (stage) {
-        setAddresses((prev) => {
-          const next = { ...prev };
-          if (pick.refs?.length || pick.forceNew) {
-            next[stage.instanceId] = pick;
-          } else {
-            delete next[stage.instanceId];
-          }
-          return next;
-        });
-      }
-      setAddressStage(null);
-      const ta = textareaRef.current;
-      requestAnimationFrame(() => ta?.focus());
-    },
-    [addressStage],
-  );
-
-  const clearAddress = useCallback((instanceId: string) => {
-    setAddresses((prev) => {
-      const next = { ...prev };
-      delete next[instanceId];
-      return next;
-    });
-  }, []);
-
-  // Remove ONE reference from an agent's pick. Dropping the last one clears the
-  // chip entirely (unless a `forceNew` refusal still stands) — swallowing a
-  // picked reference would make it indistinguishable from one never given.
-  const removeRef = useCallback((instanceId: string, key: string) => {
-    setAddresses((prev) => {
-      const pick = prev[instanceId];
-      if (!pick) return prev;
-      const refs = (pick.refs ?? []).filter(
-        (x) => `${x.agentInstanceId}|${x.sessionId}` !== key,
-      );
-      const labels = { ...pick.labels };
-      delete labels[key];
-      const next = { ...prev };
-      if (refs.length === 0 && !pick.forceNew) delete next[instanceId];
-      else next[instanceId] = { ...pick, refs, labels };
-      return next;
-    });
-  }, []);
 
   // ADR-106 revision 2026-11-04: "去续投" / a source-chip click locate the run's
   // block. The block is the newest `execution_round` row whose session matches;
@@ -1422,7 +1316,6 @@ export function GroupChatPanel({
   // it was pointing at is already on the row regardless.
   const handleLocateRef = useCallback(
     (sessionId: string) => {
-      setAddressStage(null);
       const rows = rowsRef.current;
       let seq: number | null = null;
       for (const r of rows) {
@@ -1498,16 +1391,6 @@ export function GroupChatPanel({
     [activeGroupId, agentParticipants, t],
   );
 
-  // Chips follow the draft: an address whose `@` the human deleted stops being
-  // an instruction for this message, so it stops being shown (and, via
-  // `buildChatAddress`, stops being sent).
-  const addressRows = useMemo(() => {
-    const mentioned = new Set(resolveMentions(draft, agentParticipants));
-    return Object.entries(addresses)
-      .filter(([id]) => mentioned.has(id))
-      .map(([id, pick]) => ({ instanceId: id, name: nameOf(id).name, pick }));
-  }, [addresses, draft, agentParticipants, nameOf]);
-
   const submit = useCallback(async () => {
     const body = draft.trim();
     const attachmentIds = pendingAttachments.map((a) => a.id);
@@ -1522,16 +1405,9 @@ export function GroupChatPanel({
       return;
     const sentAttachments = pendingAttachments;
     const sentReplyTo = replyTarget?.id;
-    const sentAddresses = addresses;
     clearComposerDraft();
-    setAddresses({});
     stickNow();
     const targets = resolveMentions(body, agentParticipants);
-    // A reply to a block is already level 1 — the round it points at names its
-    // own session, so a second-level address must not ride the same send.
-    const address = sentReplyTo
-      ? undefined
-      : buildChatAddress(targets, sentAddresses);
     // The claim's expected responders (ADR-106 revision 2026-11-08): the
     // delivery decision's own inputs, handed to the one function that writes
     // the ladder down — `resolveExpectedResponders`. The addressed row goes
@@ -1553,17 +1429,15 @@ export function GroupChatPanel({
         targets,
         sentReplyTo,
         attachmentIds,
-        address,
+        undefined,
         responders,
       );
     if (ok) setReplyTarget(null);
-    // Refund the composer on failure so nothing typed, attached or addressed is
-    // lost — an address is as much the human's input as the text is. parkDraft
-    // also re-writes the cache so a leave-and-return after a failed send
-    // still sees the refunded text.
+    // Refund the composer on failure so nothing typed or attached is lost.
+    // parkDraft also re-writes the cache so a leave-and-return after a failed
+    // send still sees the refunded text.
     if (!ok) {
       parkDraft({ text: body, attachments: sentAttachments });
-      setAddresses(sentAddresses);
     }
   }, [
     draft,
@@ -1572,7 +1446,6 @@ export function GroupChatPanel({
     stickNow,
     pendingAttachments,
     replyTarget,
-    addresses,
     uploading,
     composerLocked,
     rows,
@@ -1756,8 +1629,8 @@ export function GroupChatPanel({
   // @-icon next to it doubles the glyph.
   //
   // Right-clicking a participant is the same intent as picking it from the `@`
-  // popup, so it opens the second level too — otherwise the two entry points
-  // would deliver different routing for one gesture's worth of words.
+  // popup, so it inserts the same token — otherwise the two entry points would
+  // deliver one gesture's worth of words as two different messages.
   const mentionMenuItems = useMemo<ContextMenuItem<{ id: string }>[]>(() => {
     const id = mentionMenu.payload?.id;
     if (!id) return [];
@@ -1768,9 +1641,6 @@ export function GroupChatPanel({
         label: t("groupChat.mentionMenu", { name: who.name }),
         onClick: () => {
           insertTextAtCaret(`@${who.name} `);
-          if (who.isAgent) {
-            setAddressStage({ instanceId: id, name: who.name });
-          }
         },
       },
     ];
@@ -1790,9 +1660,7 @@ export function GroupChatPanel({
                 role="listbox"
                 aria-label={t("groupChat.mentionLabel")}
                 /** Inset from the shell so the cursor row's wash floats
-                 *  inside the hairline — same popup grammar as the second
-                 *  level (`ChatAddressPicker`), which the two levels must
-                 *  match to read as one interaction. */
+                 *  inside the hairline. */
                 className="px-1 py-1"
                 maxHeight={224}
               >
@@ -2100,49 +1968,6 @@ export function GroupChatPanel({
                 </span>
               </div>
             )}
-            {/* Second-level references the human attached (ADR-106 D7, revision
-                2026-11-04). Each is its own chip because a reference is an
-                instruction, and an instruction the surface swallowed would be
-                indistinguishable from one never given. */}
-            {addressRows.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 pt-1">
-                {addressRows.map(({ instanceId, name, pick }) => (
-                  <Fragment key={instanceId}>
-                    {pick.forceNew && (
-                      <span className={composerChip}>
-                        @{name} · {t("chatView.block.newTask")}
-                        <button
-                          type="button"
-                          onClick={() => clearAddress(instanceId)}
-                          className="ml-0.5 inline-flex items-center justify-center rounded-sm hover:bg-[var(--color-accent)]/15"
-                          aria-label={t("chatView.address.clear")}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                    {(pick.refs ?? []).map((r) => {
-                      const key = `${r.agentInstanceId}|${r.sessionId}`;
-                      return (
-                        <span key={key} className={composerChip}>
-                          @{name} ·{" "}
-                          <Quote className="h-3 w-3 shrink-0" />{" "}
-                          {pick.labels?.[key] || r.sessionId}
-                          <button
-                            type="button"
-                            onClick={() => removeRef(instanceId, key)}
-                            className="ml-0.5 inline-flex items-center justify-center rounded-sm hover:bg-[var(--color-accent)]/15"
-                            aria-label={t("chatView.address.clear")}
-                          >
-                            ×
-                          </button>
-                        </span>
-                      );
-                    })}
-                  </Fragment>
-                ))}
-              </div>
-            )}
             {/* Pending-attachment tray — chips with a remove affordance,
                 same grammar as the 1:1 chat composer. */}
             {(uploadingFiles.length > 0 || pendingAttachments.length > 0) && (
@@ -2165,26 +1990,6 @@ export function GroupChatPanel({
             <div className="absolute bottom-full left-3 z-20 mb-2">
               {mentionPopup}
             </div>
-            {/* Second level of the `@` (ADR-106 D7) — the agent's task list,
-                opened by picking the agent. Same anchor as the first level, so
-                the two read as one interaction. Unlike the first level, this
-                shell must NOT cancel `mousedown`: the picker carries a search
-                box, and a cancelled mousedown is a focus the input never gets. */}
-            {addressStage && activeGroupId && (
-              <div className="absolute bottom-full left-3 z-20 mb-2">
-                <ChatAddressPicker
-                  instanceId={addressStage.instanceId}
-                  /** Multi-party surface, addressed from this group: the Runtime
-                   *  admits only work bound to this chat that I started. */
-                  chatSessionId={activeGroupId}
-                  surface="group"
-                  agentName={addressStage.name}
-                  onPick={applyAddress}
-                  onLocate={(sid) => handleLocateRef(sid)}
-                  onClose={() => setAddressStage(null)}
-                />
-              </div>
-            )}
             {/* Text row — the 1:1 chat composer's grammar: `+` on the
                 left (attach and screenshot inside it), the field between,
                 ledger read + send on the right. One line tall until the draft wraps, then it grows to
@@ -2224,17 +2029,6 @@ export function GroupChatPanel({
                     syncMention(ta.value, ta.selectionStart ?? ta.value.length);
                   }}
                   onKeyDown={(e) => {
-                    // A second level left open is a question on the screen: Enter
-                    // closes it instead of sending, or the send would go out
-                    // un-addressed while the human believed they were naming a
-                    // session.
-                    if (addressStage) {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        setAddressStage(null);
-                      }
-                      return;
-                    }
                     // While the picker is open it owns Enter / arrows / Tab / Esc
                     // — Enter picks the highlighted member instead of sending.
                     if (mention && mentionCandidates.length > 0) {

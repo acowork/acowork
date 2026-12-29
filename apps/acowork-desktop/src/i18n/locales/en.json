@@ -274,29 +274,8 @@
       "displayTruncated": "Body truncated — the raw envelope holds the whole message"
     },
     "address": {
-      "label": "Which task should this go to?",
-      "subject": "{{name}} — which task?",
-      "composerHint": "Type a message... (@ picks which task to send it to)",
-      "noPreference": "No preference — let the bot decide",
-      "empty": "Nothing to continue here yet",
-      "failed": "Could not read this chat's tasks",
-      "clear": "Clear",
-      "continuing": "Continue",
-      "statusWorking": "Running",
-      "statusIdle": "Idle",
-      "statusErrored": "Needs a look",
-      "search": "Search sessions…",
-      "untitled": "Untitled session",
-      "pagerOf": "Page {{current}} of {{total}}",
-      "prevPage": "Previous page",
-      "nextPage": "Next page",
-      "referenceAction": "Reference",
-      "goContinue": "Go continue",
-      "refCount": "{{count}} / {{max}} referenced",
-      "done": "Done",
-      "blockNotLoaded": "That task block is not in the loaded history",
-      "refLimit": "A message can reference up to {{max}} runs",
-      "notAddressable": "This bot is no longer part of this chat, so it cannot be mentioned"
+      "composerHint": "Type a message...",
+      "blockNotLoaded": "That task block is not in the loaded history"
     },
     "execSessionGone": "This execution session has been deleted"
   },

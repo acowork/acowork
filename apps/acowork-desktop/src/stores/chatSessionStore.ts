@@ -395,14 +395,17 @@ export interface ChatSessionConfig {
   reasoning_effort?: string;
 }
 
-/** ADR-106 D6/D7's explicit address - the fact the human supplied, which no
- *  client and no model may re-decide. It is sent only when the composer (or the
- *  answer to a choice card) actually carries one: an absent address is what puts
- *  a turn on the ladder's lower levels, and inventing one here would take the
- *  Router's `answer` act away from a message that needs it. */
+/** ADR-106 D6's explicit address — the fact the human supplied, which no client
+ *  and no model may re-decide. Sent only when the composer (or the answer to a
+ *  choice card) actually carries one: an absent address is what puts a turn on
+ *  the ladder's lower levels.
+ *
+ *  ADR-135 D27 retired the `@` address picker, so what is left producing this
+ *  is the card answer (levels 3/5) and the execution block's own inline input
+ *  (`targetSession`, the 1:1 block-continuation path). */
 export interface ChatAddress {
-  /** Group form of the second-level `@`: agent instance id -> the session the
-   *  human named for that agent. Keys must be inside `targets`. */
+  /** Group form: agent instance id -> the session the human named for that
+   *  agent. Keys must be inside `targets`. */
   targetSessions?: Record<string, string>;
   /** 1:1 form: the first level is degenerate there, so the pick is a single
    *  session id. */
@@ -421,15 +424,6 @@ export interface ChatAddress {
    *  and the backend dedupes on this id - so the transcript keeps one message
    *  instead of drawing the same sentence twice. */
   messageId?: string;
-  /** ADR-106 revision 2026-11-04 (reference redrawing): the execution-session
-   *  rounds the human attached as **material** via the second level of the `@`.
-   *  A reference is not a delivery — it never becomes `targetSessions`. Each
-   *  entry carries the coordinates the picker knows (`agentInstanceId` +
-   *  `sessionId`); the round is pinned server-side at send time. A card-answer
-   *  re-delivery instead echoes the ORIGINAL row's already-pinned `meta.refs`
-   *  verbatim, so it fills `roundId`/`terminal` too and the Gateway must not
-   *  re-decide the material of a sentence already written. */
-  refs?: ChatRefPick[];
   /** One-step send (ADR-044 §4.5): what this message should do while the run it
    *  addresses is still going. `true` = take effect now, aborting that run;
    *  `false` = park it in the session's pending queue (ADR-099 §5.5.5);
@@ -443,15 +437,6 @@ export interface ChatAddress {
   interrupt?: boolean;
 }
 
-/** One `@session` reference as the client states it. `roundId`/`terminal` are
- *  only present on a card-answer echo — a freshly picked reference names just
- *  the agent and session and lets the Gateway pin the round. */
-export interface ChatRefPick {
-  agentInstanceId: string;
-  sessionId: string;
-  roundId?: string;
-  terminal?: boolean;
-}
 
 /** `POST /api/intents/chat-message` response. `message_id` is the durable id
  *  the Gateway gave the human's row — the key every outcome row threads itself
@@ -476,22 +461,6 @@ interface MentionSendResponse {
   results?: Array<{ target?: string; message_id?: string; status?: string }>;
 }
 
-/** Map the client's reference picks to the wire `refs` array (snake_case). A
- *  fresh pick sends `{agent_instance_id, session_id}`; a card-answer echo also
- *  carries `round_id`/`terminal` so the Gateway passes it through instead of
- *  re-pinning the material of a sentence already written. Empty is not sent —
- *  its absence is "the human attached no material" on the wire. */
-function toWireRefs(
-  refs?: ChatRefPick[],
-): Array<Record<string, string | boolean>> | undefined {
-  if (!refs || refs.length === 0) return undefined;
-  return refs.map((r) => ({
-    agent_instance_id: r.agentInstanceId,
-    session_id: r.sessionId,
-    ...(r.roundId ? { round_id: r.roundId } : {}),
-    ...(r.terminal !== undefined ? { terminal: r.terminal } : {}),
-  }));
-}
 
 /** ADR-106 revision (2026-11-16): append the human's own words to a Chat
  *  session as an ordinary archive-only `user_message`, keyed by a
@@ -556,13 +525,6 @@ function sendChatMessage(
     // (design 27 §4.2.1) — they are paths, not bytes, so nothing is copied
     // into the Chat store.
     ...(attachedItems && attachedItems.length > 0 ? { attached_items: attachedItems } : {}),
-    // ADR-106 revision 2026-11-04: `@session` reference material. The Gateway
-    // pins each round before writing the row, so a bare pick sends only
-    // (agent, session); a card-answer echo arrives pre-pinned.
-    ...(() => {
-      const wireRefs = toWireRefs(address?.refs);
-      return wireRefs ? { refs: wireRefs } : {};
-    })(),
   });
 }
 
@@ -608,13 +570,6 @@ function fanoutMentions(
     // One-step send, group form: one declaration for the utterance, never
     // per target (see the 1:1 entry).
     ...(address?.interrupt === undefined ? {} : { interrupt: address.interrupt }),
-    // ADR-106 revision 2026-11-04: `@session` reference material (see the 1:1
-    // entry). A reference is not a delivery, so it never overlaps the (now
-    // answer-only) `target_sessions`.
-    ...(() => {
-      const wireRefs = toWireRefs(address?.refs);
-      return wireRefs ? { refs: wireRefs } : {};
-    })(),
   });
 }
 
@@ -804,15 +759,14 @@ export async function createChatAttachmentObjectUrl(
 }
 
 /** The service's answer to "what would answering this card send?" — the
- *  human's own words, the card's coordinates, and the original row's pinned
- *  `@session` material (design 31 §7.2, ADR-106 D6). No address: which session
- *  the words go to is the click, and only the surface knows it. */
+ *  human's own words and the card's coordinates (design 31 §7.2, ADR-106 D6).
+ *  No address: which session the words go to is the click, and only the
+ *  surface knows it. */
 export interface CardAnswerFacts {
   agentId: string;
   messageId: string;
   text: string;
   attachmentIds: string[];
-  refs: ChatRefPick[];
 }
 
 /** Why a card could not be answered, when it could not be.
@@ -855,12 +809,6 @@ export async function fetchCardAnswer(
     message_id?: string;
     text?: string;
     attachment_ids?: string[];
-    refs?: Array<{
-      agent_instance_id?: string;
-      session_id?: string;
-      round_id?: string;
-      terminal?: boolean;
-    }>;
   };
   return {
     ok: true,
@@ -869,20 +817,6 @@ export async function fetchCardAnswer(
       messageId: v.message_id ?? "",
       text: v.text ?? "",
       attachmentIds: v.attachment_ids ?? [],
-      // Echoed back verbatim (the quadruples were pinned when the row was
-      // written); only the names are translated to the picker's spelling.
-      refs: (v.refs ?? []).flatMap((r) =>
-        r.agent_instance_id && r.session_id
-          ? [
-              {
-                agentInstanceId: r.agent_instance_id,
-                sessionId: r.session_id,
-                ...(r.round_id ? { roundId: r.round_id } : {}),
-                ...(r.terminal !== undefined ? { terminal: r.terminal } : {}),
-              },
-            ]
-          : [],
-      ),
     },
   };
 }
@@ -1017,8 +951,10 @@ interface ChatSessionStore {
    *  default responder, or archives when the group has none. `inReplyTo`
    *  addresses a round's block (ADR-106 D6 level 1): it rides the 1:1 channel,
    *  which the backend also accepts for group sessions and resolves to the
-   *  round's own agent and execution session. `address` is the second-level `@`
-   *  (D7) - the session the human named, or the refusal to continue anything. */
+   *  round's own agent and execution session. `address` is the card-answer
+   *  address (D6 levels 3/5) — the session the human named, or the refusal to
+   *  continue anything. The `@` second level that used to fill it was retired
+   *  by ADR-135 D27. */
   sendGroupText(
     chatSessionId: string,
     text: string,

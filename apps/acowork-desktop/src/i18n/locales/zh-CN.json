@@ -369,29 +369,8 @@
       "displayTruncated": "正文已截断，完整内容见原始信封"
     },
     "address": {
-      "label": "这条消息投给哪个任务？",
-      "subject": "{{name}} — 投给哪个任务？",
-      "composerHint": "输入消息...（@ 可选择投给哪个任务）",
-      "noPreference": "不指定 — 由 bot 决定",
-      "empty": "这里还没有可继续的任务",
-      "failed": "读不到本会话的任务列表",
-      "clear": "清除",
-      "continuing": "继续",
-      "statusWorking": "进行中",
-      "statusIdle": "空闲",
-      "statusErrored": "需要你看一眼",
-      "search": "搜索会话…",
-      "untitled": "未命名会话",
-      "pagerOf": "第 {{current}} / {{total}} 页",
-      "prevPage": "上一页",
-      "nextPage": "下一页",
-      "referenceAction": "引用",
-      "goContinue": "去续投",
-      "refCount": "已引用 {{count}} / {{max}}",
-      "done": "完成",
-      "blockNotLoaded": "该任务块不在已加载的历史中",
-      "refLimit": "一条消息最多引用 {{max}} 个执行会话",
-      "notAddressable": "该 bot 已不在本会话中，无法 @ 它"
+      "composerHint": "输入消息...",
+      "blockNotLoaded": "该任务块不在已加载的历史中"
     },
     "execSessionGone": "该执行会话已被删除，无法查看"
   },

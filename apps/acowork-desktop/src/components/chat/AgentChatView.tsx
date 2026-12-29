@@ -118,7 +118,6 @@ import { TRANSCRIPT_VIEWPORT_ANCHOR_CLASS } from "./transcriptViewportClass";
 import { useRevealPendingAsk } from "./useRevealPendingAsk";
 import { useTranscriptLayout } from "./useTranscriptLayout";
 import { useChatConversation } from "../../hooks/useChatConversation";
-import { ChatAddressPicker, type AddressPick } from "./ChatAddressPicker";
 import {
   answerWithChoice,
   directCardAddress,
@@ -137,7 +136,6 @@ import {
   useChatSessionStore,
   type ChatMessageRow,
   type ChatSessionConfig,
-  type ChatAddress,
 } from "../../stores/chatSessionStore";
 import { DeliveryAlertLine } from "./DeliveryAlertLine";
 import { useChatStore } from "../../stores/chatStore";
@@ -580,12 +578,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     clearDraft: clearComposerDraft,
   } = usePersistedChatComposerDraft(sessionId);
   const [replyTarget, setReplyTarget] = useState<ReplyTarget | null>(null);
-  // The second level of the `@` (ADR-106 D7). On this surface the first level is
-  // degenerate — one agent — so the human names only the task. `addressStage` is
-  // whether the list is open (`null` = closed); the one gesture that opens it is
-  // typing `@`. `address` is "what was chosen for this draft".
-  const [addressStage, setAddressStage] = useState<"typed" | null>(null);
-  const [address, setAddress] = useState<AddressPick | null>(null);
   /** ADR-135: Chat → Execute jumps to the primary Session tab (same path as
    *  clicking an exec tab), not a read-only capsule overlay. Capsules are
    *  Execute → Worker only (`DelegationCapsuleBar` on the exec surface). */
@@ -1007,7 +999,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // it was pointing at is already on the row regardless.
   const handleLocateRef = useCallback(
     (sessionId: string) => {
-      setAddressStage(null);
       const rows = rowsRef.current;
       let seq: number | null = null;
       for (const r of rows) {
@@ -1109,21 +1100,8 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       : Object.keys(draft).length > 0
         ? draft
         : undefined;
-    // A level-1 reply already names its session, so the address the human picked
-    // for a plain message must not ride that send — the two are contradictory
-    // instructions and the refusal belongs to the backend, not to a guess here.
-    const chosen = replyTo ? null : address;
-    // ADR-106 revision 2026-11-04: a typed `@session` is now material, never a
-    // delivery — the composer carries `refs` (the picked coordinates) and the
-    // Gateway pins each round at send time. "new task" is still `forceNew`.
-    const wire: ChatAddress | undefined = chosen?.refs?.length
-      ? { refs: chosen.refs }
-      : chosen?.forceNew
-        ? { forceNew: true }
-        : undefined;
     clearComposerDraft();
     setReplyTarget(null);
-    setAddress(null);
     stickNow();
     // A pasted wall of text does not ride the message: past the threshold it
     // becomes a workspace file and the turn carries an "Add to Chat" reference
@@ -1147,7 +1125,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       replyTo,
       sessionConfig,
       attachmentIds,
-      wire,
+      undefined,
       resolveExpectedResponders({ peer: agentId }),
     );
   };
@@ -1390,28 +1368,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     }
   };
 
-  // The task list the typed `@` opens above the composer. One gesture, one
-  // anchor: nothing else can reach it, so there is no toggle to exempt from the
-  // picker's outside-click close.
-  const addressPicker = (
-    <ChatAddressPicker
-      instanceId={agentId}
-      /** The pair's own chat: the listing is narrowed to what this conversation
-       *  may address, so the id is part of the request, not a label. */
-      chatSessionId={sessionId}
-      onPick={(pick) => {
-        setAddress(pick.refs?.length || pick.forceNew ? pick : null);
-        setAddressStage(null);
-        textareaRef.current?.focus();
-      }}
-      onLocate={(sid) => handleLocateRef(sid)}
-      onClose={() => {
-        setAddressStage(null);
-        textareaRef.current?.focus();
-      }}
-    />
-  );
-
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Message stream — a relative box so the "back to bottom" arrow floats
@@ -1574,9 +1530,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
         )}
       </div>
 
-      {/* Composer — same chrome as the execution view (plan 5.4). `relative`
-          so the address picker floats above the card like the group's `@`
-          popup does. */}
+      {/* Composer — same chrome as the execution view (plan 5.4). */}
       {/* Two-layer composer, same shape as the execution composer: the outer
           box is the BOTTOM layer's colour and frames everything, the raised
           card is the write surface (text field + the icon buttons that act on
@@ -1620,75 +1574,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                   ×
                 </button>
               </span>
-            </div>
-          )}
-          {/* The task this message is addressed to (ADR-106 D7). Shown because an
-              address the surface swallowed would be indistinguishable from one
-              never given — and it is the one fact no model may re-decide. */}
-          {address && !replyTarget && (
-            <div className="flex flex-wrap items-center gap-1 px-3 pt-2">
-              {address.forceNew && (
-                <span className={composerChip}>
-                  {t("chatView.block.newTask")}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAddress((a) => {
-                        if (!a) return null;
-                        const next = { ...a, forceNew: false };
-                        return next.refs?.length ? next : null;
-                      })
-                    }
-                    className="ml-0.5 inline-flex items-center justify-center rounded-sm hover:bg-[var(--color-accent)]/15"
-                    aria-label={t("chatView.address.clear")}
-                  >
-                    ×
-                  </button>
-                </span>
-              )}
-              {/* ADR-106 revision 2026-11-04: each attached reference is its own
-                  removable chip — swallowing one the human picked would make it
-                  indistinguishable from never picked, and it is a fact no model
-                  may re-decide. */}
-              {(address.refs ?? []).map((r) => {
-                const key = `${r.agentInstanceId}|${r.sessionId}`;
-                return (
-                  <span key={key} className={composerChip}>
-                    <Quote className="h-3 w-3 shrink-0" />
-                    {address.labels?.[key] || r.sessionId}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAddress((a) => {
-                          if (!a) return null;
-                          const refs = (a.refs ?? []).filter(
-                            (x) => `${x.agentInstanceId}|${x.sessionId}` !== key,
-                          );
-                          const labels = { ...a.labels };
-                          delete labels[key];
-                          if (refs.length === 0 && !a.forceNew) return null;
-                          return { refs, labels, forceNew: a.forceNew };
-                        })
-                      }
-                      className="ml-0.5 inline-flex items-center justify-center rounded-sm hover:bg-[var(--color-accent)]/15"
-                      aria-label={t("chatView.address.clear")}
-                    >
-                      ×
-                    </button>
-                  </span>
-                );
-              })}
-            </div>
-          )}
-          {/* Second level of the `@` — the agent's own routable tasks, opened by
-              typing `@` in the composer: it belongs above the text it was typed
-              into. No `mousedown` preventDefault on this shell: the picker holds a
-              search box, and cancelling a mousedown is precisely what cancels the
-              focus it would hand the input. Every pick path refocuses the
-              composer. */}
-          {addressStage === "typed" && (
-            <div className="absolute bottom-full left-3 z-20 mb-2">
-              {addressPicker}
             </div>
           )}
           {/* Workspace references picked with "Add to Chat" in the right-hand
@@ -1749,28 +1634,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                 )}
                 style={{ fontSize: "var(--ui-font-size, 0.875rem)", height: COMPOSER_FIELD_ONE_LINE_PX }}
                 onKeyDown={(e) => {
-                  /** Typing `@` at the start of a word opens the task list (ADR-106
-                   *  D7) — one gesture on both chats, and the only one: the toolbar
-                   *  has no `@` button any more. The character is NOT inserted: here
-                   *  the address rides the chip above the composer, not the message
-                   *  text, so a leftover `@` would be noise the model has to read. A
-                   *  mid-word `@` (an email) stays literal, the rule the group's
-                   *  `detectMention` uses. */
-                  if (
-                    e.key === "@" &&
-                    !e.ctrlKey &&
-                    !e.metaKey &&
-                    !e.altKey &&
-                    !e.nativeEvent.isComposing
-                  ) {
-                    const caret = e.currentTarget.selectionStart ?? input.length;
-                    const prev = input[caret - 1];
-                    if (!prev || /\s/.test(prev)) {
-                      e.preventDefault();
-                      setAddressStage("typed");
-                      return;
-                    }
-                  }
                   if (e.key !== "Enter" || e.shiftKey) return;
                   const elapsed = Date.now() - lastCompositionEndRef.current;
                   if (elapsed < 300) return; // IME confirmation — do not send

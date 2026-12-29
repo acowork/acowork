@@ -217,12 +217,6 @@ vi.mock("../common/AgentAvatar", () => ({ AgentAvatar: () => <div /> }));
 vi.mock("../common/Tooltip", () => ({
   Tooltip: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
 }));
-// The task list reads the agent store's paging state; its own behaviour is
-// pinned in ChatAddressPicker.test.tsx. Here it is a marker so the cases below
-// stay about one thing: does the gesture open it.
-vi.mock("./ChatAddressPicker", () => ({
-  ChatAddressPicker: () => <div data-testid="address-picker" />,
-}));
 vi.mock("../editor/markdownLinkResolver", () => ({
   handleChatMarkdownLinkClick: vi.fn(),
   markdownUrlTransform: (x: string) => x,
@@ -1153,13 +1147,11 @@ describe("AgentChatView reasoning-effort toggle", () => {
   });
 });
 
-// The `@` gesture on the 1:1 composer (ADR-106 D7). It used to advertise
-// "Enter to send, Shift+Enter for a new line" — mechanics every IM user already
-// knows — while the one thing this surface actually offers (name the task the
-// message continues) was reachable only through an unlabeled toolbar glyph.
-// That glyph is gone: typing `@` is the gesture, and the composer hint is
-// where it is advertised.
-describe("AgentChatView `@` composer gesture", () => {
+// ADR-135 D27 retired the second level of the `@` (the execution-session
+// picker). The 1:1 composer no longer has an address gesture at all: typing
+// `@` is ordinary text, nothing floats above the field, and the placeholder no
+// longer advertises a pick.
+describe("AgentChatView composer (D27: no execution-session address)", () => {
   beforeEach(() => {
     windows = {};
     drafts = {};
@@ -1173,9 +1165,15 @@ describe("AgentChatView `@` composer gesture", () => {
   const composer = () =>
     screen.getByPlaceholderText("chatView.address.composerHint") as HTMLTextAreaElement;
 
-  it("advertises the `@` gesture where the Enter hint used to be", () => {
+  it("leaves `@` to the browser: nothing opens and no key is swallowed", () => {
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    expect(composer()).toBeTruthy();
+    const ta = composer();
+    // `fireEvent` returns false only when a handler cancelled the default —
+    // the retired picker used to cancel exactly this key.
+    expect(fireEvent.keyDown(ta, { key: "@" })).toBe(true);
+    expect(screen.queryByTestId("address-picker")).toBeNull();
+    expect(screen.queryByLabelText("chatView.address.pick")).toBeNull();
+    expect(ta.value).toBe("");
   });
 
   // Regression: the text row was flipped to `items-center`, so a wrapped draft
@@ -1186,58 +1184,6 @@ describe("AgentChatView `@` composer gesture", () => {
   it("pins the + / send circles to the row's bottom edge", () => {
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
     expect(composer().closest(".items-end")).toBeTruthy();
-  });
-
-  it("typing `@` opens the task list and writes nothing into the draft", () => {
-    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    const ta = composer();
-    expect(screen.queryByTestId("address-picker")).toBeNull();
-    // `fireEvent` returns false once a handler cancels the default action —
-    // here that cancellation IS the contract: the `@` must not land in the body,
-    // because the address rides the chip above the composer instead.
-    expect(fireEvent.keyDown(ta, { key: "@" })).toBe(false);
-    expect(screen.getByTestId("address-picker")).toBeTruthy();
-    expect(ta.value).toBe("");
-  });
-
-  it("leaves a mid-word `@` alone, so an email address stays an email", () => {
-    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    const ta = composer();
-    fireEvent.change(ta, { target: { value: "mail me at nick" } });
-    ta.setSelectionRange(ta.value.length, ta.value.length);
-    expect(fireEvent.keyDown(ta, { key: "@" })).toBe(true);
-    expect(screen.queryByTestId("address-picker")).toBeNull();
-
-    // Same key after a space is a word opening, so it is the gesture again.
-    fireEvent.change(ta, { target: { value: "mail me at " } });
-    ta.setSelectionRange(ta.value.length, ta.value.length);
-    expect(fireEvent.keyDown(ta, { key: "@" })).toBe(false);
-    expect(screen.getByTestId("address-picker")).toBeTruthy();
-  });
-
-  it("does not hijack `@` while an IME is still composing it", () => {
-    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    const ta = composer();
-    expect(
-      fireEvent.keyDown(ta, { key: "@", isComposing: true }),
-    ).toBe(true);
-    expect(screen.queryByTestId("address-picker")).toBeNull();
-  });
-
-  it("no longer offers a toolbar button for it", () => {
-    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    // One gesture only: typing `@`. The button was removed with its label.
-    expect(screen.queryByLabelText("chatView.address.pick")).toBeNull();
-  });
-
-  it("anchors the list to the composer, not the toolbar", () => {
-    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
-    fireEvent.keyDown(screen.getByRole("textbox"), {
-      key: "@",
-      target: { selectionStart: 0 },
-    });
-    const typed = screen.getByTestId("address-picker");
-    expect(typed.closest('[data-toolbar-cluster="right"]')).toBeNull();
   });
 
   it("the composer's left control is the `+` menu, and it has no Skills entry", () => {

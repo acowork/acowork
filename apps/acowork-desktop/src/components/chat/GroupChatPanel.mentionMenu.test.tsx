@@ -80,10 +80,8 @@ vi.mock("../../stores/chatStore", () => ({
 }));
 
 // The agent record has the shape the store actually guarantees (`createStorage`
-// always seeds `sessions` / `pagination`): it names the agent for the first
-// level. The second level (`ChatAddressPicker`) reads its own chat-scoped
-// listing slice, so the mock carries that too — including `chatListKey`, the one
-// spelling of the key both writer and reader must agree on.
+// always seeds `sessions` / `pagination`): it names the agent the mention token
+// resolves to.
 const AGENT_STORAGE = vi.hoisted(() => ({
   meta: { name: "Agent A" },
   sessions: [],
@@ -95,7 +93,6 @@ const AGENT_STORAGE = vi.hoisted(() => ({
 // so the fakes it hands out cannot be created there.
 const AGENT_STORE_MOCKS = vi.hoisted(() => ({
   fetchSessions: vi.fn(async () => {}),
-  fetchChatSessions: vi.fn(async () => {}),
   selectAgent: vi.fn(),
 }));
 
@@ -104,13 +101,9 @@ vi.mock("../../stores/agentStore", () => {
   // factory runs before that line has executed.
   const agentStoreState = () => ({
     agents: { [AGENT]: AGENT_STORAGE },
-    chatSessionLists: {},
     fetchSessions: AGENT_STORE_MOCKS.fetchSessions,
-    fetchChatSessions: AGENT_STORE_MOCKS.fetchChatSessions,
   });
   return {
-    chatListKey: (agentId: string, surface: string, chatSessionId: string) =>
-      `${agentId}|${surface}|${chatSessionId}`,
     useAgentStore: Object.assign(
       (selector: (state: unknown) => unknown) => selector(agentStoreState()),
       { getState: () => ({ selectAgent: AGENT_STORE_MOCKS.selectAgent, ...agentStoreState() }) },
@@ -273,10 +266,10 @@ describe("GroupChatPanel @-mention right-click menu", () => {
     // focused textarea's value change would re-open the picker on top.
     await waitFor(() => expect(composer().value).toBe("@Agent A "));
     expect(composer().selectionStart).toBe("@Agent A ".length);
-    // ...and the next question is the agent's sessions, i.e. the second level —
-    // not the first level asking "which agent?" all over again.
-    expect(await screen.findByPlaceholderText("chatView.address.search")).toBeTruthy();
-    expect(screen.getAllByRole("listbox")).toHaveLength(1);
+    // ADR-135 D27: that is the whole gesture. The address level below it (which
+    // of the agent's sessions to continue) is gone, so the token just sits there
+    // as text and the picker closes.
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   });
 
   it("inserts at the caret, keeping the text before it", async () => {
