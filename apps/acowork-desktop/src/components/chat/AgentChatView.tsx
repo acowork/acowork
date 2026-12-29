@@ -773,8 +773,13 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   );
   // A Chat surface never opened the host session, so its config may not have
   // been pulled yet (the retained snapshot only lands for subscribed/loaded
-  // sessions). One ADR-047 pull per resolved host session covers that.
+  // sessions). One ADR-047 pull per resolved host session covers that — and
+  // it is re-armed on `gatewayStatus` like the agent-config read above: on a
+  // cold boot the first pull can fire while the Gateway is still coming up,
+  // and without a retry the menu stayed empty until some execution-surface
+  // visit happened to hydrate the same session.
   useEffect(() => {
+    if (!gatewayConnected) return;
     if (!chatHostSessionId || hostSessionConfig?.model) return;
     void useChatStore
       .getState()
@@ -782,7 +787,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       .catch(() => {
         /* the composer falls back to the agent config */
       });
-  }, [agentId, chatHostSessionId, hostSessionConfig?.model]);
+  }, [agentId, chatHostSessionId, hostSessionConfig?.model, gatewayConnected]);
   const waitActivity = agentActivity(
     preferLiveActivity(chatHostStatus, waitRunStatus),
     t,

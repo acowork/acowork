@@ -14,6 +14,7 @@ import {
 } from "../lib/chatHostSession";
 import { useAgentStore } from "../stores/agentStore";
 import { useChatStore } from "../stores/chatStore";
+import { useGatewayStore } from "../stores/gatewayStore";
 
 /**
  * Usage/status snapshot for a chat host.
@@ -131,22 +132,37 @@ export function useChatHostSessionMap(
 /**
  * The execution session ADR-100 bound to this Chat, read from the session
  * list's `chat_session_id` meta. The subagent `chat/resolve` endpoint only
- * knows hosts the chat subagent itself opened; a Chat whose rounds run in a
- * primary execution session (the common 1:1 case) answers 404 there, and the
- * binding is visible only on the list row. Rows arrive most-recently-active
- * first, so the first match is the session the next round continues on.
+ * knows hosts the chat subagent itself opened; a Chat whose rounds run in
+ * a primary execution session (the common 1:1 case) answers 404 there, and
+ * the binding is visible only on the list row. `fetchSessions` sorts rows
+ * newest-created first, so for the usual one-binding chat the first match
+ * IS the session the next round continues on.
+ *
+ * The list is a cold-boot race like every other Gateway read: the mount-time
+ * `fetchSessions` can fail (or land before the agent entry exists, which
+ * `patchAgent` drops), and the store does not retry — so this re-arms one
+ * fetch per Gateway connection while the list is still empty.
  */
 function useBoundHostSessionId(
   agentId: string | undefined,
   chatSessionId: string | undefined,
 ): string | undefined {
-  return useAgentStore((s) =>
+  const gatewayConnected = useGatewayStore((s) => s.status === "connected");
+  const bound = useAgentStore((s) =>
     agentId && chatSessionId
       ? s.agents?.[agentId]?.sessions?.find(
           (x) => x.chat_session_id === chatSessionId,
         )?.session_id
       : undefined,
   );
+  useEffect(() => {
+    if (!agentId || !gatewayConnected) return;
+    const entry = useAgentStore.getState().agents?.[agentId];
+    if (entry && (entry.sessions?.length ?? 0) === 0) {
+      void useAgentStore.getState().fetchSessions(agentId);
+    }
+  }, [agentId, gatewayConnected]);
+  return bound;
 }
 
 /** Single-agent form of {@link useChatHostSessionMap}, plus the ADR-100

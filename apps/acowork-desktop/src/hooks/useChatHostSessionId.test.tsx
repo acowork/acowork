@@ -6,9 +6,10 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 
-const { resolveHost, fetchSessionState, agentState } = vi.hoisted(() => ({
+const { resolveHost, fetchSessionState, fetchSessions, agentState } = vi.hoisted(() => ({
   resolveHost: vi.fn(),
   fetchSessionState: vi.fn(),
+  fetchSessions: vi.fn(),
   agentState: { agents: {} as Record<string, { sessions: unknown[] }> },
 }));
 
@@ -20,8 +21,15 @@ vi.mock("../lib/chatHostSession", () => ({
 }));
 
 vi.mock("../stores/agentStore", () => ({
-  useAgentStore: (selector: (s: unknown) => unknown) =>
-    selector({ agents: agentState.agents }),
+  useAgentStore: Object.assign(
+    (selector: (s: unknown) => unknown) => selector({ agents: agentState.agents }),
+    { getState: () => ({ agents: agentState.agents, fetchSessions }) },
+  ),
+}));
+
+vi.mock("../stores/gatewayStore", () => ({
+  useGatewayStore: (selector: (s: unknown) => unknown) =>
+    selector({ status: "connected" }),
 }));
 
 vi.mock("../stores/chatStore", () => ({
@@ -36,6 +44,7 @@ const CHAT = "f4e46820-5f49-4b13-9fa9-00da60a58d67";
 beforeEach(() => {
   resolveHost.mockReset().mockResolvedValue(null);
   fetchSessionState.mockReset();
+  fetchSessions.mockReset();
   agentState.agents = {};
 });
 

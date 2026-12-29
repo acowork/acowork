@@ -86,6 +86,9 @@ let chatStates: Record<string, unknown> = {};
 // a case sets `hostSessionId` to stand in for "this Chat is bound to that
 // execution session" without the hook's HTTP round-trips.
 let hostSessionId: string | null = null;
+// The Gateway connection state the cold-boot retries arm on; cases flip it
+// to "connecting" to stand in for a boot before the Gateway answers.
+let gatewayStatus = "connected";
 vi.mock("../../hooks/useChatHostSessionId", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../hooks/useChatHostSessionId")>();
   return {
@@ -105,7 +108,7 @@ vi.mock("../../stores/gatewayStore", async (importOriginal) => {
   return {
     ...actual,
     useGatewayStore: Object.assign(
-      (selector: (s: unknown) => unknown) => selector({ status: "connected" }),
+      (selector: (s: unknown) => unknown) => selector({ status: gatewayStatus }),
       { getState: () => actual.useGatewayStore.getState() },
     ),
   };
@@ -369,6 +372,7 @@ describe("AgentChatView event-log wiring", () => {
     inflightMap = {};
     agentRole = undefined;
     hostSessionId = null;
+    gatewayStatus = "connected";
     agentModelDefaults = null;
     setModeMock = vi.fn();
     openSessionMock = vi.fn().mockResolvedValue(undefined);
@@ -964,6 +968,7 @@ describe("AgentChatView reasoning-effort toggle", () => {
     openSessionMock = vi.fn().mockResolvedValue(undefined);
     sendTextMock = vi.fn().mockResolvedValue(undefined);
     hostSessionId = null;
+    gatewayStatus = "connected";
     agentModelDefaults = null;
     chatStates = {};
     fetchSessionConfigMock = vi.fn().mockResolvedValue(undefined);
@@ -1021,6 +1026,21 @@ describe("AgentChatView reasoning-effort toggle", () => {
     hostSessionId = "exec-9";
     chatStates = { [AGENT]: { sessionStates: { "exec-9": {} } } };
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    expect(fetchSessionConfigMock).toHaveBeenCalledWith(AGENT, "exec-9");
+  });
+
+  it("re-arms the host config fetch when the Gateway connects after a cold-boot miss", () => {
+    // Fresh boot: the mount-time pull fires before the Gateway answers and
+    // fails; without re-arming, the reasoning row stayed hidden until an
+    // execution-surface visit happened to hydrate the same session.
+    drafts = {};
+    gatewayStatus = "connecting";
+    hostSessionId = "exec-9";
+    chatStates = { [AGENT]: { sessionStates: { "exec-9": {} } } };
+    const { rerender } = render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    expect(fetchSessionConfigMock).not.toHaveBeenCalled();
+    gatewayStatus = "connected";
+    rerender(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
     expect(fetchSessionConfigMock).toHaveBeenCalledWith(AGENT, "exec-9");
   });
 
