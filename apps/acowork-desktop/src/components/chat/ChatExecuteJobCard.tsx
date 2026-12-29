@@ -36,8 +36,10 @@ export interface ChatExecuteJob {
   roundId?: string;
   /** tool_result reported an error — bubble stays failed even if session idled. */
   isError: boolean;
-  /** When the delegation was made — its `intent_send` call row's timestamp.
-   *  This is what places the bubble at its own turn instead of the tail. */
+  /** When the delegation was made — its `intent_send` call row's timestamp,
+   *  epoch **ms** (the Runtime log's clock). This is what places the bubble at
+   *  its own turn instead of the tail; `groupJobsByAnchor` converts it to the
+   *  transcript rows' seconds. */
   anchorTs?: number;
 }
 
@@ -178,7 +180,14 @@ export function collectChatExecuteJobsFromMessages(
   return jobs;
 }
 
-/** The row an item draws — what a delegation's call time is compared against. */
+/**
+ * The time an item draws on, in **Unix seconds** — the Chat log's own clock
+ * (`SessionMessage.ts`, the user service; the surfaces format it as
+ * `row.ts * 1000`). A job's `anchorTs` is epoch **milliseconds** (a Runtime log
+ * row's `ts` parsed with `new Date`), so the two only compare after conversion:
+ * `seconds <= milliseconds` is true for every row, which anchored every
+ * delegation on the newest item and kept the card sinking with the transcript.
+ */
 function itemTs(item: TranscriptItem): number {
   return item.kind === "run" ? item.anchorRow.ts : item.row.ts;
 }
@@ -210,8 +219,9 @@ export function groupJobsByAnchor(
   for (const job of jobs) {
     let anchor: TranscriptItem | undefined;
     if (job.anchorTs !== undefined) {
+      const at = job.anchorTs / 1000; // ms → the row clock's seconds
       for (let i = items.length - 1; i >= 0; i -= 1) {
-        if (itemTs(items[i]!) <= job.anchorTs) {
+        if (itemTs(items[i]!) <= at) {
           anchor = items[i];
           break;
         }

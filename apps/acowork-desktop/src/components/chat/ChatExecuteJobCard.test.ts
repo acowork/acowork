@@ -149,6 +149,7 @@ describe("collectChatExecuteJobsFromMessages", () => {
 
 // ── Placement (regression: a finished delegation followed every new message) ──
 
+/** A Chat row: `ts` is Unix SECONDS (the user service's `SessionMessage.ts`). */
 function row(seq: number, ts: number): TranscriptItem {
   return {
     kind: "row",
@@ -156,14 +157,20 @@ function row(seq: number, ts: number): TranscriptItem {
   };
 }
 
+/** A delegation's call time: epoch MILLISECONDS (a Runtime log row's `ts`). */
+function ms(seconds: number): number {
+  return seconds * 1000;
+}
+
 describe("groupJobsByAnchor", () => {
   it("keeps a finished delegation at its own turn when a new message lands", () => {
-    const oldUser = row(1, 1000);
-    const chatAnswer = row(2, 2000);
-    const newUser = row(3, 9000);
+    const oldUser = row(1, 1_700_000_100);
+    const chatAnswer = row(2, 1_700_000_900);
+    const newUser = row(3, 1_700_009_000);
     const items = [oldUser, chatAnswer, newUser];
+    // The host's intent_send call, seconds after the human's sentence.
     const jobs: ChatExecuteJob[] = [
-      { sessionId: "exec-old", isError: false, anchorTs: 1500 },
+      { sessionId: "exec-old", isError: false, anchorTs: ms(1_700_000_105) },
     ];
 
     const placed = groupJobsByAnchor(items, jobs);
@@ -175,17 +182,24 @@ describe("groupJobsByAnchor", () => {
   });
 
   it("anchors under an execution-round block when that is the turn's last item", () => {
-    const user = row(1, 1000);
+    const user = row(1, 1_700_000_100);
     const run: TranscriptItem = {
       kind: "run",
       instanceId: "a1",
       execSessionId: "s1",
       rounds: [],
-      anchorRow: { seq: 2, ts: 3000, from: "a1", to: "", kind: "execution_round", body: "" },
+      anchorRow: {
+        seq: 2,
+        ts: 1_700_000_300,
+        from: "a1",
+        to: "",
+        kind: "execution_round",
+        body: "",
+      },
     };
-    const later = row(3, 9000);
+    const later = row(3, 1_700_009_000);
     const jobs: ChatExecuteJob[] = [
-      { sessionId: "exec-1", isError: false, anchorTs: 4000 },
+      { sessionId: "exec-1", isError: false, anchorTs: ms(1_700_000_400) },
     ];
 
     const placed = groupJobsByAnchor([user, run, later], jobs);
@@ -194,10 +208,27 @@ describe("groupJobsByAnchor", () => {
     expect(placed.tail).toEqual([]);
   });
 
-  it("leaves at the tail only a delegation older than every loaded row", () => {
-    const items = [row(1, 5000), row(2, 9000)];
+  it("compares the call's milliseconds against the rows' seconds", () => {
+    // Same instant, two clocks: the human's row is 1_700_000_100 *seconds* and
+    // the call is 1_700_000_100_000 *milliseconds*. Comparing them raw made
+    // every row look older than every call, so each delegation anchored on the
+    // newest item — the card sank with the transcript.
+    const oldUser = row(1, 1_700_000_100);
+    const newest = row(2, 1_700_005_000);
     const jobs: ChatExecuteJob[] = [
-      { sessionId: "exec-ancient", isError: false, anchorTs: 1000 },
+      { sessionId: "exec-same-second", isError: false, anchorTs: ms(1_700_000_100) },
+    ];
+
+    const placed = groupJobsByAnchor([oldUser, newest], jobs);
+
+    expect(placed.byItem.get(oldUser)).toEqual(jobs);
+    expect(placed.byItem.get(newest)).toBeUndefined();
+  });
+
+  it("leaves at the tail only a delegation older than every loaded row", () => {
+    const items = [row(1, 1_700_005_000), row(2, 1_700_009_000)];
+    const jobs: ChatExecuteJob[] = [
+      { sessionId: "exec-ancient", isError: false, anchorTs: ms(1_700_000_100) },
       { sessionId: "exec-undated", isError: false },
     ];
 
