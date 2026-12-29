@@ -5,6 +5,8 @@
   var TAGGED="data-acowork-canvas",observed=null,appReady=false,saidHello=false;
   var pending=null,opened=null,lastDark=null,applied=null,themeTimer=null,seen={};
   var MAX_TRIES=6;
+  // Design doc 39: SSE live snapshots from Gateway `/api/apps/__APP__/live`.
+  var liveEs=null,livePath=null,liveRev=0;
 
   function post(m){try{if(PAGE)PAGE.postMessage(m,"*");}catch(e){}}
   function api(){try{return window[APP]||null;}catch(e){return null;}}
@@ -34,7 +36,7 @@
   // DOM ever sees it, with a check on the style attribute as a second net.
   // Bump this rev whenever anything in this bridge changes: ACowork's app_ui cache
   // re-weaves an installed app's index.html only when the woven copy lacks it.
-  /*acowork-bridge-rev:3*/
+  /*acowork-bridge-rev:4*/
   var NO_POINTER="url(\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\") 0 0, auto";
   try{
     var decl=CSSStyleDeclaration.prototype,setp=decl.setProperty;
@@ -484,7 +486,8 @@ __CAPTURE__
     if(!b)return;
     var bytes=(b instanceof Uint8Array)?b:new Uint8Array(b);
     var name=d.name||"document";
-    pending={name:name,bytes:bytes,id:d.id,key:name+":"+bytes.length,tries:0};
+    var path=d.path||name;
+    pending={name:name,path:path,bytes:bytes,id:d.id,key:name+":"+bytes.length,tries:0};
     attempt(pending);
   }
 
@@ -524,11 +527,61 @@ __CAPTURE__
     if(opened===p.key)return;
     opened=p.key;
     post({channel:"acowork",type:"opened",id:p.id,name:p.name});
+    // Subscribe after the first successful open so Agent MCP edits fan out here.
+    startLive(p.path||p.name);
     // No font is loaded here on a guess. A family reaches the app only when the document
     // reports it missing (`settleFonts` below). A machine face is one whole file: 宋体 is
     // 63.8 MB on macOS, 85 MB once base64'd into the page, and the app decodes and parses it
     // on its own wasm thread — peak ~1.3 GB and a multi-second freeze that even a blank new
     // document paid, because the guess ran on every delivery.
+  }
+
+  function liveUrl(relPath){
+    var base=String(location.pathname||"").replace(/\/ui(\/.*)?$/,"/live");
+    if(base.indexOf("/live")<0)base="/live";
+    return base+"?path="+encodeURIComponent(relPath);
+  }
+
+  function stopLive(){
+    if(liveEs){try{liveEs.close();}catch(e){}liveEs=null;}
+    livePath=null;
+  }
+
+  function startLive(relPath){
+    if(!relPath)return;
+    if(livePath===relPath&&liveEs)return;
+    stopLive();
+    livePath=relPath;
+    try{
+      liveEs=new EventSource(liveUrl(relPath));
+      liveEs.onmessage=function(ev){
+        var d=null;
+        try{d=JSON.parse(ev.data);}catch(e){return;}
+        if(!d||d.type!=="snapshot")return;
+        if(typeof d.rev==="number"&&d.rev<=liveRev)return;
+        liveRev=typeof d.rev==="number"?d.rev:liveRev;
+        var b64=d.bytesBase64;
+        if(!b64)return;
+        var bin;
+        try{
+          var s=atob(b64),u=new Uint8Array(s.length);
+          for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);
+          bin=u;
+        }catch(e){return;}
+        // Re-open without resetting the live subscription path.
+        var name=d.name||relPath.split("/").pop()||"document";
+        var a=api();
+        if(a&&typeof a.openFile==="function"){
+          try{a.openFile(name,bin);settleFonts(a,function(){});return;}catch(e){}
+        }
+        dispatchOpen({name:name,bytes:bin});
+      };
+      liveEs.onerror=function(){
+        // Browser will retry EventSource; keep livePath so we do not stack.
+      };
+    }catch(e){
+      post({channel:"acowork",type:"notify",message:"live subscribe failed: "+String(e&&e.message||e)});
+    }
   }
 
   function retry(p){
