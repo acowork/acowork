@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
+import { usePaneAgentId, usePaneSessionId } from "../../lib/chatPaneScope";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { openAttachedRef } from "../../lib/openWorkspaceRef";
@@ -32,7 +32,8 @@ const EMPTY_CTX: never[] = [];
  *     `button-in-button` DOM structure.
  */
 export function AttachedContextChips({ surface = "exec" }: { surface?: "exec" | "chat" }) {
-  const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
+  const selectedAgentId = usePaneAgentId();
+  const activeSessionId = usePaneSessionId();
 
   const chatSessionId = useChatSessionStore((s) =>
     selectedAgentId ? s.byAgent[selectedAgentId]?.chatSessionId ?? null : null,
@@ -41,10 +42,9 @@ export function AttachedContextChips({ surface = "exec" }: { surface?: "exec" | 
     chatSessionId ? s.attachedContext[chatSessionId] ?? EMPTY_CTX : EMPTY_CTX,
   );
   const execAttached = useChatStore((s) => {
-    if (!selectedAgentId) return EMPTY_CTX;
+    if (!selectedAgentId || !activeSessionId) return EMPTY_CTX;
     const agent = s.agentStates[selectedAgentId];
-    if (!agent?.activeSessionId) return EMPTY_CTX;
-    const ss = agent.sessionStates[agent.activeSessionId];
+    const ss = agent?.sessionStates[activeSessionId];
     return ss?.attachedContext ?? EMPTY_CTX;
   });
   const attachedContext = surface === "chat" ? chatAttached : execAttached;
@@ -58,9 +58,7 @@ export function AttachedContextChips({ surface = "exec" }: { surface?: "exec" | 
   const workspaceId =
     surface === "chat"
       ? ""
-      : useWorkspaceStore.getState().getSessionWorkspaceId(
-          useChatStore.getState().getActiveSessionId(selectedAgentId) ?? "",
-        );
+      : useWorkspaceStore.getState().getSessionWorkspaceId(activeSessionId ?? "");
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 pt-1">
@@ -78,9 +76,8 @@ export function AttachedContextChips({ surface = "exec" }: { surface?: "exec" | 
             if (chatSessionId) useChatSessionStore.getState().removeAttachedContext(chatSessionId, item.id);
             return;
           }
-          const sessionId = useChatStore.getState().getActiveSessionId(selectedAgentId);
-          if (!sessionId) return;
-          useChatStore.getState().removeAttachedContext(selectedAgentId, sessionId, item.id);
+          if (!activeSessionId) return;
+          useChatStore.getState().removeAttachedContext(selectedAgentId, activeSessionId, item.id);
         };
         // Folders can't be opened by fileTab yet (silent no-op), so don't
         // pretend they're clickable — keep the body plain and let users

@@ -23,7 +23,6 @@ import { SpeakerBadge } from "./speakerNames";
 import { AttachmentChipRow } from "./AttachmentChipRow";
 import type { AttachedItem, ChatMessage } from "../../lib/types";
 import { useChatStore } from "../../stores/chatStore";
-import { useAgentStore } from "../../stores/agentStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { openAttachedRef } from "../../lib/openWorkspaceRef";
 import { formatBubbleTime } from "../../lib/formatTime";
@@ -147,25 +146,26 @@ export const UserWithAttachmentsBubble = memo(function UserWithAttachmentsBubble
     (item: AttachedItem) => {
       // Open workspace refs (attached_file / attached_selection) in the
       // in-app fileTab. Matches the handler in MessageBubble.tsx.
-      const agentIdFromStore = useAgentStore.getState().selectedAgentId;
-      if (!agentIdFromStore) return;
+      // The `agentId` prop is the pane's (ChatPanel's scope-aware selection),
+      // so a group chat exec tab resolves its own bot's workspace.
+      if (!agentId) return;
       const workspaceId = useWorkspaceStore
         .getState()
         .getSessionWorkspaceId(currentSessionId);
       void openAttachedRef({
         item,
-        agentId: agentIdFromStore,
+        agentId,
         currentWorkspaceId: workspaceId,
       });
     },
-    [currentSessionId],
+    [agentId, currentSessionId],
   );
 
   // Re-send this turn's text. Same helper as the plain user bubble's
   // right-click Resend, so the two entry points stay one behaviour.
   const handleResend = useCallback(
-    () => resendUserMessageText(userMessage.content),
-    [userMessage.content],
+    () => resendUserMessageText(userMessage.content, agentId),
+    [userMessage.content, agentId],
   );
 
   const fontSizeStyle: React.CSSProperties = { fontSize: "var(--ui-font-size, 0.875rem)" };

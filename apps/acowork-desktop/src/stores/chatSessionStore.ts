@@ -908,6 +908,20 @@ interface AgentChatState {
   mode: "chat" | "exec";
 }
 
+/** One member's execution session on a group's tab strip. The PAIR is the
+ *  identity: a group holds several bots, and one bot may hold several
+ *  sessions. */
+export interface GroupExecTab {
+  agentId: string;
+  sessionId: string;
+}
+
+export interface GroupPaneState {
+  tabs: GroupExecTab[];
+  /** The tab in front; `null` = the pinned group conversation. */
+  active: GroupExecTab | null;
+}
+
 interface Window {
   /** Older pages, ascending, prepended by `loadOlder` / a mid-history jump. */
   older: ChatMessageRow[];
@@ -969,6 +983,33 @@ interface ChatSessionStore {
   /** Project group chats currently on screen (keyed by session id) —
    *  doorbell `wake()` re-reads these windows too. */
   openGroupIds: Record<string, true>;
+  /** A group's execution-session tabs, keyed by group chat session id.
+   *
+   *  `(agentId, sessionId)` pairs, deliberately NOT the agents'
+   *  `openSessionIds`: that list is one bot's own tab strip, and a group
+   *  must not inherit tabs opened from the bot's page (nor give its tabs
+   *  away). The pair is also why a group may hold two sessions of the same
+   *  bot — `chatStore.agentStates[a].activeSessionId` is a single slot and
+   *  cannot name both.
+   *
+   *  In-memory only, like every other tab list in the Desktop (the 1:1 strip
+   *  restores from the Runtime's Active set, which carries no group
+   *  membership): after a reload a group opens on its pinned tab and the
+   *  first capsule click brings a member tab back.
+   *
+   *  ponytail: ceiling — a session closed elsewhere (idle timeout, the bot's
+   *  own page) leaves its tab standing until the user closes it; nothing
+   *  prunes this list. Upgrade path: prune in `chatStore.syncActiveTabs`. */
+  groupTabs: Record<string, GroupPaneState>;
+  /** Open (or bring to front) a member's execution session in a group's tab
+   *  strip. Pure state: the panel does the cold-loading, since loading an
+   *  agent's sessions and opening them belong to those stores, not this one. */
+  openGroupExecTab(groupId: string, tab: GroupExecTab): void;
+  /** Front a group tab; `null` = the pinned group conversation. */
+  setGroupActiveTab(groupId: string, tab: GroupExecTab | null): void;
+  /** Drop a member tab from the strip and fall back to the neighbor, or to
+   *  the pinned tab when it was the last one. */
+  closeGroupExecTab(groupId: string, tab: GroupExecTab): void;
   openGroup(chatSessionId: string): Promise<void>;
   /** Send into a group: every send takes the intent channel, which writes the
    *  row and fans out. `targets` = the agents the human @-ed; an EMPTY list is
@@ -1084,11 +1125,56 @@ function pinChatSession(s: ChatSessionStore, chatSessionId: string) {
 export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   byAgent: {},
   openGroupIds: {},
+  groupTabs: {},
   windows: {},
   sending: {},
   inflight: {},
   draft: {},
   attachedContext: {},
+
+  openGroupExecTab: (groupId, tab) => {
+    set((s) => {
+      const cur = s.groupTabs[groupId] ?? { tabs: [], active: null };
+      const exists = cur.tabs.some(
+        (t) => t.agentId === tab.agentId && t.sessionId === tab.sessionId,
+      );
+      return {
+        groupTabs: {
+          ...s.groupTabs,
+          [groupId]: {
+            tabs: exists ? cur.tabs : [...cur.tabs, tab],
+            active: tab,
+          },
+        },
+      };
+    });
+  },
+
+  setGroupActiveTab: (groupId, tab) => {
+    set((s) => {
+      const cur = s.groupTabs[groupId];
+      if (!cur) return {};
+      return { groupTabs: { ...s.groupTabs, [groupId]: { ...cur, active: tab } } };
+    });
+  },
+
+  closeGroupExecTab: (groupId, tab) => {
+    set((s) => {
+      const cur = s.groupTabs[groupId];
+      if (!cur) return {};
+      const tabs = cur.tabs.filter(
+        (t) => !(t.agentId === tab.agentId && t.sessionId === tab.sessionId),
+      );
+      const wasActive =
+        cur.active?.agentId === tab.agentId && cur.active?.sessionId === tab.sessionId;
+      return {
+        groupTabs: {
+          ...s.groupTabs,
+          [groupId]: { tabs, active: wasActive ? (tabs[tabs.length - 1] ?? null) : cur.active },
+        },
+      };
+    });
+  },
 
   settleTurn: (chatSessionId, messageId) => dropTurn(chatSessionId, messageId),
 

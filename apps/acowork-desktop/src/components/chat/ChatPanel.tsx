@@ -32,6 +32,7 @@ import { COMPOSER_SHELL_CN, COMPOSER_WRAP_CN, composerChip, composerModelPill, c
 import { AddProviderFlow } from "../harness/AddProviderFlow";
 import * as sessionControl from "../../lib/session-control";
 import { useActiveSessionReadOnly } from "../../lib/session-write-access";
+import { useChatPaneScope } from "../../lib/chatPaneScope";
 import { useInitiatorIdentity } from "../../lib/sessionInitiator";
 import type { SpeakerKind } from "./speakerBubble";
 import { Bot, Play, Send, ChevronDown, ChevronRight, ChevronLeft, ChevronsDown, ChevronsUp, Wrench, AlertTriangle, X, Square, Plus, Layers, Loader, Image, Brain, Circle, CircleDot, Clipboard, Upload, Check, Clock, RefreshCw } from "lucide-react";
@@ -371,7 +372,14 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   const shellCn = embedded ? CHAT_PANEL_EMBEDDED_CN : CHAT_PANEL_SHELL_CN;
   const { t } = useTranslation();
   const { addToast } = useToast();
-  const { selectedAgentId } = useAgentStore();
+  // Pane scope (lib/chatPaneScope): a surface that owns a fixed pair — the
+  // group chat's exec tab — hands one down; no scope means this is the 1:1
+  // page and the globally selected agent is the answer, exactly as before.
+  // Everything below reads THIS `selectedAgentId`, so one line scopes the
+  // whole panel.
+  const paneScope = useChatPaneScope();
+  const { selectedAgentId: globalSelectedAgentId } = useAgentStore();
+  const selectedAgentId = paneScope?.agentId ?? globalSelectedAgentId;
   // An oversize paste becomes a workspace file and the send carries a reference
   // to it instead of the words (`useComposerSpill` owns the one-spill-at-a-time
   // gate, the same one the Chat composer uses).
@@ -414,7 +422,16 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   // selectors (including the adapter live hook) see a stable session
   // id.  This is the same `useChatStore` selector that used to live
   // ~310 lines lower.
-  const currentSessionId = useChatStore((s) => selectedAgentId ? s.agentStates[selectedAgentId]?.activeSessionId ?? null : null);
+  const currentSessionId = useChatStore((s) =>
+    paneScope
+      // A scoped pane is pinned to its tab's session: the agent's
+      // `activeSessionId` is one slot, and a second tab of the same bot
+      // would fight over it.
+      ? paneScope.sessionId
+      : selectedAgentId
+        ? s.agentStates[selectedAgentId]?.activeSessionId ?? null
+        : null,
+  );
   /** ADR-135 D12 U3: child capsule selected — parent transcript + composer hide. */
   const subagentReadonly = useSubagentReadonlyActive(selectedAgentId ?? "");
   /**

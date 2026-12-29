@@ -1,8 +1,8 @@
 import { useEffect, useState, useRef } from "react";
 import { Clock, SkipForward, RefreshCw } from "lucide-react";
-import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
 import { bannerSlot } from "../../lib/ui-styles";
+import { usePaneAgentId, usePaneSessionId } from "../../lib/chatPaneScope";
 
 /**
  * Threshold (ms) above which the retry wait is treated as a "timeout retry"
@@ -38,10 +38,8 @@ const TIMEOUT_RETRY_THRESHOLD_MS = 5 * 60 * 1000;
  * scroll viewport and causing a phantom scrollbar on empty sessions.
  */
 export function RetryWaitBanner() {
-  const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
-  const currentSessionId = useChatStore((s) =>
-    selectedAgentId ? s.agentStates[selectedAgentId]?.activeSessionId ?? null : null,
-  );
+  const selectedAgentId = usePaneAgentId();
+  const currentSessionId = usePaneSessionId();
   const sessionStatus = useChatStore((s) => {
     if (!selectedAgentId || !currentSessionId) return null;
     return s.agentStates[selectedAgentId]?.sessionStates[currentSessionId]?.sessionStatus ?? null;

@@ -3,6 +3,17 @@ import { cn } from "../../lib/utils";
 
 // ── TabUnderline — animated center-expanding accent line ──────────────
 
+/**
+ * The chat-side tab strip band. `pt-[5px]` (not `mt-[5px]`) + the strip's OWN
+ * `border-b` is what puts `TabUnderline`'s `-bottom-px` ON the hairline and
+ * keeps this strip the same height as the file pane's beside it
+ * (`FileEditorPanel`). Every chat strip wears this one constant — a second
+ * copy is how the two drifted apart before.
+ */
+export const TAB_STRIP_CN =
+    "flex select-none items-center gap-0.5 px-0.5 pt-[5px] border-b border-border-divider";
+
+
 function TabUnderline({ active }: { active: boolean }) {
     // 2px tall + shifted down 1px so the accent line fully overlaps the
     // 1px `border-b` divider drawn by the tab container. Because this span

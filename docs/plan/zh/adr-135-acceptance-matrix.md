@@ -41,7 +41,7 @@
 | 26 | 迁移 `--dry-run` 计数 + 幂等（D28） | manual-only | script | 离线演练；不进默认 CI |
 | 27 | `chat-blocks` / `rounds_cache` 已删 + 实机渲染 | manual-only | structural | 文件已删；实机渲染不进 CI |
 | 28 | 任务派发链路零变化（D30） | covered | unit+desktop | `TurnPolicy::PmTask`；`GroupChatPanel.pmDispatch.test.tsx` |
-| 29 | 引用即入口；群→chat 引用只读 hop；Chat→Execute 跳主 tab；仅所有者（R2#7） | covered | desktop | `GroupChatPanel.chatCitation.test.tsx`；`ChildSessionView.cite.test.tsx`；`AgentChatView.test.tsx` primary-tab jump |
+| 29 | 引用即入口；群→chat 引用只读 hop；群内 Chat→Execute 在**本群 tab 条**开成员 tab（2026-12-29 起，不再跳该 bot 页面）；仅所有者（R2#7） | covered | desktop | `GroupChatPanel.chatCitation.test.tsx`；`ChildSessionView.cite.test.tsx`；`GroupChatTabs.test.tsx` |
 
 ## 生产故障闭环（矩阵外强制项）
 

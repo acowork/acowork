@@ -7,7 +7,7 @@
 import { useCallback } from "react";
 import { FileText } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
-import { useAgentStore } from "../../stores/agentStore";
+import { usePaneAgentId } from "../../lib/chatPaneScope";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
 import { useWorkspaceFileBlob } from "../../hooks/useWorkspaceFileBlob";
@@ -23,7 +23,7 @@ export interface VisualCanvasCardProps {
 
 export function VisualCanvasCard({ relPath, sessionId, reloadSeq = 0 }: VisualCanvasCardProps) {
   const { t } = useTranslation();
-  const agentId = useAgentStore((s) => s.selectedAgentId);
+  const agentId = usePaneAgentId();
   const workspaceId = useWorkspaceStore((s) =>
     sessionId ? s.getSessionWorkspaceId(sessionId) : "",
   );

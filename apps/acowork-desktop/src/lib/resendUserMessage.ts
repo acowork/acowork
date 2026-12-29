@@ -15,8 +15,11 @@
 import { useAgentStore } from "../stores/agentStore";
 import { useChatStore } from "../stores/chatStore";
 
-export function resendUserMessageText(content: string): void {
-  const agentId = useAgentStore.getState().selectedAgentId;
+export function resendUserMessageText(content: string, agentIdOverride?: string | null): void {
+  // The bubble's pane, when it has one: a group chat exec tab shows a bot
+  // that is not the globally selected agent, and a resend that landed in the
+  // other bot's session would send words nobody typed there.
+  const agentId = agentIdOverride ?? useAgentStore.getState().selectedAgentId;
   if (!agentId) return;
   if (!content) return;
   void useChatStore.getState().sendMessage(content, agentId);

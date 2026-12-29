@@ -62,7 +62,7 @@
 | # | 面 | 决策 |
 |---|---|---|
 | U1 | 主 transcript 气泡 | 主 agent 对 `subagent:` 的一次派发，在**父执行 session** transcript 里落一条**独立气泡**。气泡是轻量入口，**不做**成 Chat 里 `ChatExecutionBlock` 那套回合折叠 / 块内续投 / 交付物行。气泡只展示：子 agent 名、**最新一条 assistant 消息**摘要、子 session 的**实时状态**（ADR-049 `session_state` 词汇：running / waiting_approval / idle / failed 等） |
-| U2 | 点击气泡 | 打开该次子执行 session 的只读视图，并把该子 session 加入当前父执行 session 的二级胶囊条（见 U6） |
+| U2 | 点击气泡 | 打开该次子执行 session 的只读视图，并把该子 session 加入当前父执行 session 的二级胶囊条（见 U6）。**群聊面例外（2026-12-29）**：群聊顶部的 tab 条 = 钉住的「群聊」+ 各成员**可写**执行会话 tab，点群聊里的执行会话胶囊就在**本群**的 tab 条里开/切一个 tab，**不再** `selectAgent` 跳去该 bot 的页面（群维度 tab 状态住在 `chatSessionStore.groupTabs`，形如 `(agentId, sessionId)` 二元组；单聊的「Chat→Execute 走该 agent 主执行 tab」不变） |
 | U3 | 子 transcript 只读 | 用户 **MUST NOT** 向子执行 session 插入 `user_message`：无 composer、无块内续投、无 `can_write` 写入口。可滚动、可复制。干预只发生在父面（U4） |
 | U4 | 授权透传 | 子 session 上的工具审批 / 提问卡 **不在子面回答**。卡片投影到**父执行 session**（父若绑定 Chat，再按 ADR-106 投影进 Chat 块）。用户在父面点批准/作答，写回走父发起人身份，再下传到子宿主。形状对齐「Chat → 执行 session」透传：决策写入口始终在**上一层**拥有 `answerable_by` 的执行面，子面永不成为写入口 |
 | U5 | Session tab | **不变**：仍是 Chat + 主执行 session。子执行 session **MUST NOT** 进入 `openSessionIds` / 主 strip / 历史下拉 |

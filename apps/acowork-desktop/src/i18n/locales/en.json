@@ -3217,6 +3217,7 @@
     "deleteFailed": "Failed to delete the node"
   },
   "groupChat": {
+    "tabLabel": "Group Chat",
     "members": "{{count}} members",
     "directMessage": "Direct message",
     "loadEarlier": "Load earlier messages",

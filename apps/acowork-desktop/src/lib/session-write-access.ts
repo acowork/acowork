@@ -26,7 +26,7 @@
 
 import { useMemo } from "react";
 import { useAgentStore } from "../stores/agentStore";
-import { useChatStore } from "../stores/chatStore";
+import { usePaneAgentId, usePaneSessionId } from "./chatPaneScope";
 
 /**
  * Raw predicate over a `SessionInfo.can_write` value. Split out so tests
@@ -37,12 +37,11 @@ export function isReadOnlySession(canWrite: boolean | undefined): boolean {
   return canWrite === false;
 }
 
-/** Read-only status of the session currently active on the selected agent. */
+/** Read-only status of the session the chat pane in front is showing — the
+ *  pane scope's pair, else the selected agent's active session. */
 export function useActiveSessionReadOnly(): boolean {
-  const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
-  const activeSessionId = useChatStore((s) =>
-    selectedAgentId ? (s.agentStates[selectedAgentId]?.activeSessionId ?? null) : null,
-  );
+  const selectedAgentId = usePaneAgentId();
+  const activeSessionId = usePaneSessionId();
   return useAgentStore((s) => {
     if (!selectedAgentId || !activeSessionId) return false;
     const sessions = s.agents[selectedAgentId]?.sessions;

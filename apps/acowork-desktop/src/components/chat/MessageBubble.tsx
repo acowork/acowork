@@ -4,8 +4,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ChatMessage } from "../../lib/types";
 import { useTranslation } from "../../i18n/useTranslation";
-import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
+import { usePaneAgentId } from "../../lib/chatPaneScope";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { ThinkBlock } from "./ThinkBlock";
 import { MermaidBlock } from "./MermaidBlock";
@@ -197,36 +197,36 @@ const MessageBubble = React.memo(function MessageBubble({
   // `src/components/common/ContextMenu/useContextMenu.ts` for the
   // cross-cutting implementation.
   const menu = useContextMenu();
+  // The bubble's pane, not the global selection: a group chat exec tab shows
+  // a bot that is not the selected one, and these writes must land in the
+  // session the reader is looking at.
+  const paneAgentId = usePaneAgentId();
 
   // ── Attachment chip handlers ────────────────────────────────────────
   // Stable per (currentSessionId) so re-renders don't churn React.memo
-  // peers. Reads agentId / workspaceId via `getState()` to avoid wiring
-  // every store into the bubble's reactive deps — same pattern used by
-  // the `<a>` markdown-link handler further down.
+  // peers. Reads workspaceId via `getState()` to avoid wiring every store
+  // into the bubble's reactive deps — same pattern used by the `<a>`
+  // markdown-link handler further down.
   const handleChipClick = useCallback((item: AttachedItem) => {
-    const agentId = useAgentStore.getState().selectedAgentId;
-    if (!agentId) return;
+    if (!paneAgentId) return;
     const workspaceId = useWorkspaceStore.getState().getSessionWorkspaceId(currentSessionId);
-    void openAttachedRef({ item, agentId, currentWorkspaceId: workspaceId });
-  }, [currentSessionId]);
+    void openAttachedRef({ item, agentId: paneAgentId, currentWorkspaceId: workspaceId });
+  }, [currentSessionId, paneAgentId]);
 
   const handleChipRemove = useCallback(() => {
-    const agentId = useAgentStore.getState().selectedAgentId;
-    if (!agentId) return;
-    useChatStore.getState().removeMessageAttachment(agentId, currentSessionId, message.id);
-  }, [currentSessionId, message.id]);
+    if (!paneAgentId) return;
+    useChatStore.getState().removeMessageAttachment(paneAgentId, currentSessionId, message.id);
+  }, [currentSessionId, message.id, paneAgentId]);
 
   // ── Resend handler (user bubbles only) ─────────────────────────────
   // Reuses `sendMessage` which already handles message-id allocation,
-  // optimistic insert, attached-item clearing and MQTT publish.  Reading
-  // agentId via `getState()` keeps this callback's deps narrow and
-  // stable — same pattern used by the chip handlers above.
+  // optimistic insert, attached-item clearing and MQTT publish.
   const handleResend = useCallback(() => {
     // The rule lives in `resendUserMessageText`, shared with the hover-meta
     // resend and the with-parts bubble, so the two entry points — and the
     // two user bubbles — cannot drift apart.
-    resendUserMessageText(message.content);
-  }, [message.content]);
+    resendUserMessageText(message.content, paneAgentId);
+  }, [message.content, paneAgentId]);
 
   // ── Copy handler ────────────────────────────────────────────────────
   // Copies whatever the user had selected when the menu opened. If the
@@ -675,9 +675,9 @@ const MessageBubble = React.memo(function MessageBubble({
     }
 
     if (metaType === "image_upload") {
-      // Need the selected agent ID for the blob fetch. Use the global
-      // store rather than threading a prop through every bubble.
-      const selectedAgentId = useAgentStore.getState().selectedAgentId;
+      // Need the pane's agent ID for the blob fetch — the scope's, else the
+      // globally selected one (see `usePaneAgentId`).
+      const selectedAgentId = paneAgentId;
       return (
         <>
           <div className="flex justify-center" onContextMenu={onContextMenu}>

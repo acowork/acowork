@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { Bug, Pause, Play, StepForward } from "lucide-react";
 import { useAgentStore } from "../../stores/agentStore";
-import { useChatStore } from "../../stores/chatStore";
 import { useDebugStore } from "../../stores/debugStore";
+import { usePaneAgentId, usePaneSessionId } from "../../lib/chatPaneScope";
 import { useTranslation } from "../../i18n/useTranslation";
 import { bannerSlot } from "../../lib/ui-styles";
 
@@ -22,16 +22,14 @@ import { bannerSlot } from "../../lib/ui-styles";
  */
 export function DebugPausedBanner() {
   const { t } = useTranslation();
-  const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
+  const selectedAgentId = usePaneAgentId();
   // ADR-048 follow-up: key off `debug_state` (current capability), not
   // `dev_mode` (startup intent) — DevMode can be flipped on at runtime.
   const devMode = useAgentStore((s) => {
-    if (!s.selectedAgentId) return false;
-    return s.agents[s.selectedAgentId]?.meta?.debug_state === "enabled";
+    if (!selectedAgentId) return false;
+    return s.agents[selectedAgentId]?.meta?.debug_state === "enabled";
   });
-  const currentSessionId = useChatStore((s) =>
-    selectedAgentId ? s.agentStates[selectedAgentId]?.activeSessionId ?? null : null,
-  );
+  const currentSessionId = usePaneSessionId();
   const sessionDebugState = useDebugStore((s) =>
     currentSessionId ? s.sessionStates[currentSessionId] ?? null : null,
   );

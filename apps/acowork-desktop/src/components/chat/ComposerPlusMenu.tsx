@@ -29,8 +29,7 @@ import { menuItemHover, toolbarIconButton } from "../../lib/ui-styles";
 import { Tooltip } from "../common/Tooltip";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { Switch } from "../common/Switch";
-import { useAgentStore } from "../../stores/agentStore";
-import { useChatStore } from "../../stores/chatStore";
+import { usePaneAgentId, usePaneSessionId } from "../../lib/chatPaneScope";
 import { selectPolicyEntry, useToolPolicyStore } from "../../stores/toolPolicyStore";
 import {
   deriveBuiltinState,
@@ -266,10 +265,8 @@ export function ComposerPlusMenu({
   // Selector form, not a bare destructure: the bare call subscribes to the
   // whole store (every agent mutation re-renders the menu) and assumes the
   // hook is always invoked with a selector.
-  const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
-  const activeSessionId = useChatStore((s) =>
-    selectedAgentId ? (s.agentStates[selectedAgentId]?.activeSessionId ?? null) : null,
-  );
+  const selectedAgentId = usePaneAgentId();
+  const activeSessionId = usePaneSessionId();
   // The override-or-global pair: every read/write below targets THIS menu's
   // session, which on the exec composer is the global selection (props absent)
   // and on a Chat execution block is the block's own run (props present).

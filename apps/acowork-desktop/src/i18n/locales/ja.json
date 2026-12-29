@@ -2599,6 +2599,7 @@
     "deleteFailed": "ノードの削除に失敗しました"
   },
   "groupChat": {
+    "tabLabel": "グループチャット",
     "members": "{{count}} 人のメンバー",
     "directMessage": "ダイレクトメッセージ",
     "loadEarlier": "以前のメッセージを読み込む",

@@ -124,18 +124,27 @@ import {
   type ChatMessageRow,
   type ChatAddress,
   type ChatRefPick,
+  type GroupExecTab,
 } from "../../stores/chatSessionStore";
 import { useChatStore } from "../../stores/chatStore";
+import { GroupChatTabBar } from "./GroupChatTabBar";
+import { ChatPanel } from "./ChatPanel";
+import { DelegationCapsuleBar } from "./DelegationCapsuleBar";
+import { ChatPaneScopeProvider } from "../../lib/chatPaneScope";
 import { useChatBlockStore } from "../../stores/chatBlockStore";
 import { showToast } from "../common/ToastProvider";
 import { ChatHistoryDialog } from "./ChatHistoryDialog";
-import { OutlineChatHistoryIcon } from "../common/ChatHistoryIcon";
 import { useLocateMessage } from "../../lib/useLocateMessage";
 import {
   ContextMenu,
   useContextMenu,
   type ContextMenuItem,
 } from "../common/ContextMenu";
+
+// Stable empty tab list so the strip keeps its children identity while the
+// group has no member tabs open (AGENTS.md store rule: no fresh array per
+// render).
+const NO_GROUP_TABS: GroupExecTab[] = [];
 
 // Same markdown shell as AgentChatView's bubbles (kept local on purpose:
 // extracting a shared component would touch two surfaces for one class
@@ -843,6 +852,15 @@ export function GroupChatPanel({
       null,
   );
   const me = useAuthStore((s) => s.account?.user_id ?? "");
+  // The group's own tab strip: member execution sessions opened from a
+  // capsule, each a (bot, session) pair. `null` active = this conversation.
+  // `?.` because a store mock in the white-box tests hands over a partial
+  // state (no `groupTabs`) — a group with no tab state is "no member tabs",
+  // not a crash.
+  const groupTabs = useChatSessionStore((s) =>
+    activeGroupId ? s.groupTabs?.[activeGroupId] : undefined,
+  );
+  const execTab = groupTabs?.active ?? null;
   const win = useChatSessionStore((s) =>
     activeGroupId ? s.windows[activeGroupId] : undefined,
   );
@@ -870,20 +888,49 @@ export function GroupChatPanel({
       setCitedChat({ agentId, sessionId, seq }),
     [],
   );
-  // ADR-135: Chat → Execute jumps to that member's primary Session tab.
-  // Order matters: `openSession` sync-sets `activeSessionId` before
-  // `selectAgent` → `resolveActiveSession`. Reversing that lets a cold-start
-  // `adoptRuntimeTabs` open a different foreground and yank the drill
-  // (the late noop in resolve only covers the `/latest-session` path).
-  // Capsules stay Execute → Worker; citation hop below stays RO.
+  // Chat → Execute opens that member's execution session as a TAB IN THIS
+  // GROUP'S STRIP (ADR-135 D12, revised: no more jumping to the bot's page).
+  // Nothing here selects the agent — leaving the group surface is exactly what
+  // the old drill did and what the tab strip replaces.
+  //
+  // The cold-load is the panel's job because neither store knows this tab
+  // exists: `fetchSessions` first (the tab's title and `can_write`, and it
+  // prunes the agent's own strip to the Runtime's Active set — it must not run
+  // after the open it would prune), then `openSession` (history window +
+  // Runtime activation; it also pins the agent's `activeSessionId` to this
+  // session, which is what a send from the tab uses).
   const openExecSession = useCallback(
     (agentId: string, sessionId: string) => {
-      useChatSessionStore.getState().setMode(agentId, "exec");
+      if (!activeGroupId) return;
+      const groupId = activeGroupId;
+      useChatSessionStore.getState().openGroupExecTab(groupId, { agentId, sessionId });
+      void useAgentStore.getState().fetchSessions(agentId, 1);
       void useChatStore.getState().openSession(agentId, sessionId);
-      useAgentStore.getState().selectAgent(agentId);
+    },
+    [activeGroupId],
+  );
+  /** Front an already-open member tab: no re-open, no re-fetch. */
+  const selectExecTab = useCallback(
+    (groupId: string, tab: GroupExecTab) => {
+      useChatSessionStore.getState().setGroupActiveTab(groupId, tab);
+      // The execution surface reads the agent's active session for its sends.
+      useChatStore.getState().setActiveTab(tab.agentId, tab.sessionId);
     },
     [],
   );
+  const selectGroupTab = useCallback((groupId: string) => {
+    useChatSessionStore.getState().setGroupActiveTab(groupId, null);
+  }, []);
+  const closeExecTab = useCallback((groupId: string, tab: GroupExecTab) => {
+    useChatSessionStore.getState().closeGroupExecTab(groupId, tab);
+    // Same two steps the 1:1 strip takes: close it for real, then drop the
+    // execution surface's own tab.
+    void useAgentStore
+      .getState()
+      .closeSession(tab.agentId, tab.sessionId)
+      .then(() => useChatStore.getState().closeTab(tab.agentId, tab.sessionId))
+      .catch(() => {});
+  }, []);
   // Scroll viewport, captured alongside `useStickToBottom`'s callback ref so
   // the locate effect can query `[data-seq]` rows within it.
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1785,24 +1832,29 @@ export function GroupChatPanel({
 
   return (
     <div className={cn(CAPSULE_PANE_CN, "min-w-0 flex-1 bg-chat-body")}>
-      {/* Toolbar only — the group's / DM's own name and avatar live in the
-          title bar's centre capsule now, so repeating them here put two
-          identical titles on one screen. */}
-      <header className="flex min-h-[34px] shrink-0 items-center justify-end gap-2 px-3.5">
-        <div className="inline-flex shrink-0 items-center">
-          <Tooltip content={t("chatHistory.title")} variant="plain">
-            <button
-              type="button"
-              className={cn(toolbarIconButton, "h-6 w-6")}
-              onClick={() => setHistoryOpen(true)}
-              aria-label={t("chatHistory.title")}
-            >
-              <OutlineChatHistoryIcon size={14} />
-            </button>
-          </Tooltip>
-        </div>
-      </header>
+      {/* The group's tab strip — `SessionTabBar`'s geometry (same constant, same
+          TabItem underline, same ScrollableTabBar) over a different tab model:
+          the pinned group conversation first, then the member execution
+          sessions a capsule opened. The group's / DM's own name and avatar live
+          in the title bar's centre capsule, so the pinned tab is the generic
+          label rather than the group's name. */}
+      <GroupChatTabBar
+        groupLabel={t("groupChat.tabLabel")}
+        tabs={groupTabs?.tabs ?? NO_GROUP_TABS}
+        active={execTab}
+        onSelectGroup={() => activeGroupId && selectGroupTab(activeGroupId)}
+        onSelect={(tab) => activeGroupId && selectExecTab(activeGroupId, tab)}
+        onClose={(tab) => activeGroupId && closeExecTab(activeGroupId, tab)}
+        onOpenChatHistory={() => setHistoryOpen(true)}
+      />
 
+      {/* Everything under the strip: the group surface stays MOUNTED while a
+          member tab is in front (the exec surface is laid over it, the same
+          overlay shape the citation hop uses). Unmounting it instead would send
+          its FollowController + VirtualRowList geometry back to a fresh mount,
+          and the reader's place in the group transcript would be gone every
+          time they glanced at a member session. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
       {/* Message stream — a relative box so the "back to bottom" arrow floats
           over the list (and above the composer), matching the execute-session
           affordance. No "to top" arrow: a Chat session grows without bound, so
@@ -2291,6 +2343,22 @@ export function GroupChatPanel({
         onClose={mentionMenu.close}
         compact
       />
+
+      {/* The member execution session, in front: the SAME surface the 1:1 page
+          renders for an exec tab — capsule bar + `ChatPanel`, composer, model
+          menu, usage and every approval / question card included. The pane
+          scope pins the (bot, session) pair this tab names, so the panel reads
+          that member instead of the globally selected agent. Keyed on the pair:
+          a tab switch is a different session's geometry (AgentPage's rule). */}
+      {execTab && (
+        <div className="absolute inset-0 z-30 flex min-h-0 flex-col bg-chat-body">
+          <ChatPaneScopeProvider value={execTab}>
+            <DelegationCapsuleBar agentId={execTab.agentId} />
+            <ChatPanel key={`${execTab.agentId}:${execTab.sessionId}`} embedded />
+          </ChatPaneScopeProvider>
+        </div>
+      )}
+      </div>
     </div>
   );
 }

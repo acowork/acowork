@@ -19,7 +19,7 @@ import { OutlineChatHistoryIcon } from "../common/ChatHistoryIcon";
 import { StyledInput } from "../common/StyledInput";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { ScrollableTabBar, type ScrollableTabBarHandle } from "../common/ScrollableTabBar";
-import { TabItem } from "../common/tab";
+import { TabItem, TAB_STRIP_CN } from "../common/tab";
 import { Tooltip } from "../common/Tooltip";
 import { RightPanelToggle } from "../common/RightPanelToggle";
 import { useReadOnlySessionIds } from "../../lib/session-write-access";
@@ -771,8 +771,9 @@ export function SessionTabBar({
     // That is what puts `TabUnderline`'s `-bottom-px` ON the hairline, and it
     // is why both strips are the same height — with `min-h-[42px] pb-1` this
     // one was taller, so its underline floated a few pixels above a hairline
-    // that also did not line up with the file pane's beside it.
-    <div className="flex select-none items-center gap-0.5 px-0.5 pt-[5px] border-b border-border-divider">
+    // that also did not line up with the file pane's beside it. Shared
+    // verbatim with the group chat's strip (`TAB_STRIP_CN`).
+    <div className={TAB_STRIP_CN}>
       <ScrollableTabBar
         ref={scrollableRef}
         activeItemSelector={

@@ -9,6 +9,7 @@
 import { useEffect } from "react";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
+import { usePaneAgentId, usePaneSessionId } from "../../lib/chatPaneScope";
 import { getProcessingPhase } from "../../lib/types";
 import { DelegationBubble } from "./DelegationBubble";
 import {
@@ -33,13 +34,11 @@ export function SubagentJobCard({
   isError,
   isSuccess,
 }: SubagentJobCardProps) {
-  const selectedAgentId = useAgentStore((s) => s.selectedAgentId);
+  const selectedAgentId = usePaneAgentId();
   const agent = useAgentStore((s) =>
     selectedAgentId ? s.agents[selectedAgentId]?.meta : undefined,
   );
-  const parentSessionId = useChatStore((s) =>
-    selectedAgentId ? s.agentStates[selectedAgentId]?.activeSessionId ?? null : null,
-  );
+  const parentSessionId = usePaneSessionId();
   const sessionStatus = useChatStore((s) => {
     if (!selectedAgentId || !parentSessionId) return null;
     return s.agentStates[selectedAgentId]?.sessionStates[parentSessionId]?.sessionStatus ?? null;

@@ -3228,6 +3228,7 @@
     "deleteFailed": "删除节点失败"
   },
   "groupChat": {
+    "tabLabel": "群聊",
     "members": "{{count}} 名成员",
     "directMessage": "私信",
     "loadEarlier": "加载更早的消息",
