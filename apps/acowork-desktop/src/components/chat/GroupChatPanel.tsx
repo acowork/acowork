@@ -1934,7 +1934,11 @@ export function GroupChatPanel({
             }}
           />
           {/* Chat→execute bubbles from each responder's host intent_send
-              tool_result (same path as AgentChatView). */}
+              tool_result (same path as AgentChatView).
+              ponytail: still stacked at the tail here — a group has one host
+              per responder so the hooks cannot be lifted in a loop the way the
+              1:1 panel did it (`useChatExecuteJobs` + `groupJobsByAnchor`).
+              Upgrade path: collect the hosts' jobs in one selector. */}
           {chatExecuteHosts.map(([agentId, hostSid]) => (
             <ChatExecuteJobsFromHost
               key={`chat-exec-host-${agentId}`}

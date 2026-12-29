@@ -26,6 +26,7 @@ import {
   parseSubagentTargetFromCall,
   type SubagentLiveStatus,
 } from "../../stores/subagentCapsuleStore";
+import type { TranscriptItem } from "../../lib/chatTranscript";
 
 /** Stable empty for zustand selectors — never `?? []` (identity loop). */
 const NO_MESSAGES: ChatMessage[] = [];
@@ -35,6 +36,9 @@ export interface ChatExecuteJob {
   roundId?: string;
   /** tool_result reported an error — bubble stays failed even if session idled. */
   isError: boolean;
+  /** When the delegation was made — its `intent_send` call row's timestamp.
+   *  This is what places the bubble at its own turn instead of the tail. */
+  anchorTs?: number;
 }
 
 export interface ChatExecuteJobCardProps {
@@ -135,6 +139,7 @@ export function collectChatExecuteJobsFromMessages(
     toolCallId?: string;
     content?: string;
     toolStatus?: string;
+    timestamp?: number;
   }[],
 ): ChatExecuteJob[] {
   const resultsByCallId = new Map<
@@ -167,28 +172,77 @@ export function collectChatExecuteJobsFromMessages(
       sessionId: parsed.sessionId,
       roundId: parsed.roundId,
       isError: result.toolStatus === "error",
+      ...(typeof m.timestamp === "number" ? { anchorTs: m.timestamp } : {}),
     });
   }
   return jobs;
 }
 
+/** The row an item draws — what a delegation's call time is compared against. */
+function itemTs(item: TranscriptItem): number {
+  return item.kind === "run" ? item.anchorRow.ts : item.row.ts;
+}
+
+export interface AnchoredJobs {
+  /** Jobs bucketed under the item whose turn made the delegation. */
+  byItem: Map<TranscriptItem, ChatExecuteJob[]>;
+  /** Jobs older than every loaded row (their turn is above the window) or
+   *  carrying no timestamp — the only ones left at the tail. */
+  tail: ChatExecuteJob[];
+}
+
 /**
- * Subscribe to one chat-host session and draw its execute-delegation bubbles.
- * Used by 1:1 and group chat surfaces so each host keeps its own zustand
- * selector (stable message-array identity) instead of rebuilding a bag.
+ * Place each delegation at the END of its own turn: the last transcript item
+ * that predates the `intent_send` call.
+ *
+ * Rendering them all below the list (the old shape) pinned a finished
+ * delegation under the newest message forever — it sank one row further down
+ * with every message the human sent, reading as this turn's card.
  */
-export function ChatExecuteJobsFromHost({
-  agentId,
-  hostSessionId,
-  excludeSessionIds,
-  onOpen,
-}: {
-  agentId: string;
-  hostSessionId: string | null | undefined;
+export function groupJobsByAnchor(
+  items: TranscriptItem[],
+  jobs: ChatExecuteJob[],
+): AnchoredJobs {
+  const byItem = new Map<TranscriptItem, ChatExecuteJob[]>();
+  const tail: ChatExecuteJob[] = [];
+  if (jobs.length === 0) return { byItem, tail };
+  if (items.length === 0) return { byItem, tail: [...jobs] };
+  for (const job of jobs) {
+    let anchor: TranscriptItem | undefined;
+    if (job.anchorTs !== undefined) {
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        if (itemTs(items[i]!) <= job.anchorTs) {
+          anchor = items[i];
+          break;
+        }
+      }
+    }
+    if (!anchor) {
+      tail.push(job);
+      continue;
+    }
+    const bucket = byItem.get(anchor);
+    if (bucket) bucket.push(job);
+    else byItem.set(anchor, [job]);
+  }
+  return { byItem, tail };
+}
+
+/** Stable empty job list — a fresh `[]` per render would re-bucket forever. */
+const NO_JOBS: ChatExecuteJob[] = [];
+
+/**
+ * Read one chat-host session's execute-delegation jobs.
+ *
+ * Split out of the drawing component so a surface can place each bubble at its
+ * own turn (`groupJobsByAnchor`) instead of stacking them all below the list.
+ */
+export function useChatExecuteJobs(
+  agentId: string,
+  hostSessionId: string | null | undefined,
   /** Exec sessions already drawn as `ChatRunBubble` from `execution_round`. */
-  excludeSessionIds?: ReadonlySet<string>;
-  onOpen: (agentId: string, execSessionId: string, label?: string) => void;
-}) {
+  excludeSessionIds?: ReadonlySet<string>,
+): ChatExecuteJob[] {
   // Chat host transcript is under the chat subagent SessionManager — the
   // primary `/sessions/{sid}/messages` path 404s, so we must use
   // `…/subagents/chat/sessions/{sid}/messages` (same hop as ChildSessionView).
@@ -241,10 +295,34 @@ export function ChatExecuteJobsFromHost({
 
   const jobs = useMemo(() => {
     const all = collectChatExecuteJobsFromMessages(hostMessages);
-    if (!excludeSessionIds || excludeSessionIds.size === 0) return all;
-    return all.filter((job) => !excludeSessionIds.has(job.sessionId));
+    const kept =
+      !excludeSessionIds || excludeSessionIds.size === 0
+        ? all
+        : all.filter((job) => !excludeSessionIds.has(job.sessionId));
+    return kept.length > 0 ? kept : NO_JOBS;
   }, [hostMessages, excludeSessionIds]);
+  return jobs;
+}
 
+/**
+ * Draw every execute-delegation bubble this host made, stacked at the tail.
+ *
+ * Kept for surfaces that have not moved to per-turn placement yet; a Chat
+ * surface calls `useChatExecuteJobs` + `groupJobsByAnchor` instead, so a
+ * finished delegation stays under the message that made it.
+ */
+export function ChatExecuteJobsFromHost({
+  agentId,
+  hostSessionId,
+  excludeSessionIds,
+  onOpen,
+}: {
+  agentId: string;
+  hostSessionId: string | null | undefined;
+  excludeSessionIds?: ReadonlySet<string>;
+  onOpen: (agentId: string, execSessionId: string, label?: string) => void;
+}) {
+  const jobs = useChatExecuteJobs(agentId, hostSessionId, excludeSessionIds);
   if (jobs.length === 0) return null;
   return (
     <>

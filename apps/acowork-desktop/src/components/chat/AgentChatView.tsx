@@ -104,7 +104,12 @@ import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { AttachedContextChips } from "./AttachedContextChips";
 import { ChatRunBubble } from "./ChatRunBubble";
-import { ChatExecuteJobsFromHost } from "./ChatExecuteJobCard";
+import {
+  ChatExecuteJobCard,
+  groupJobsByAnchor,
+  useChatExecuteJobs,
+  type ChatExecuteJob,
+} from "./ChatExecuteJobCard";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
@@ -464,24 +469,40 @@ interface ItemProps extends Omit<RowProps, "row"> {
     execSessionId: string,
     label?: string,
   ) => void;
+  /** Host delegations whose turn this item ends (`groupJobsByAnchor`). */
+  delegations?: ChatExecuteJob[];
 }
 
 const ItemView = memo(function ItemView({
   item,
   entries,
   onOpenExec,
+  delegations,
   ...rowProps
 }: ItemProps) {
-  if (item.kind === "run") {
-    // Same horizontal inset as RowView (`px-4`) — without it the bot avatar
-    // sits flush on the left while the user avatar keeps its right gutter.
-    return (
-      <div className="px-4 py-1">
-        <ChatRunBubble block={item} entries={entries} onOpen={onOpenExec} />
-      </div>
-    );
-  }
-  return <RowView {...rowProps} row={item.row} />;
+  return (
+    <>
+      {item.kind === "run" ? (
+        // Same horizontal inset as RowView (`px-4`) — without it the bot avatar
+        // sits flush on the left while the user avatar keeps its right gutter.
+        <div className="px-4 py-1">
+          <ChatRunBubble block={item} entries={entries} onOpen={onOpenExec} />
+        </div>
+      ) : (
+        <RowView {...rowProps} row={item.row} />
+      )}
+      {/* The turn's own delegation — placed with the rows that made it, never
+          stacked below the list (where it followed every new message). */}
+      {delegations?.map((job) => (
+        <ChatExecuteJobCard
+          key={`chat-exec-${rowProps.agentId}-${job.sessionId}`}
+          agentId={rowProps.agentId}
+          job={job}
+          onOpen={onOpenExec}
+        />
+      ))}
+    </>
+  );
 });
 
 // ── View ───────────────────────────────────────────────────────────────
@@ -821,6 +842,14 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   }, [items]);
 
   const askBlock = useMemo(() => activeAsk(items), [items]);
+  // Chat→execute delegations this host made (`intent_send` receipts) — each one
+  // hangs off the item its turn ended at, so a finished delegation stays where
+  // it happened instead of riding the bottom of every later turn.
+  const execJobs = useChatExecuteJobs(agentId, subagentHostId, coveredExecSessions);
+  const anchoredJobs = useMemo(
+    () => groupJobsByAnchor(items, execJobs),
+    [items, execJobs],
+  );
   // Optimistic exec-session title seed (ADR-099). A Router-created execute
   // session has no list row and often no open tab, so it would read "Untitled"
   // until the backend's generated title arrives over MQTT. The round's
@@ -1455,18 +1484,20 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                 entries={entries}
                 onOpenExec={openExecSession}
                 onLocateRef={handleLocateRef}
+                delegations={anchoredJobs.byItem.get(item)}
               />
             )}
           />
-          {/* Chat→execute: host intent_send tool_result → DelegationBubble.
-              Drawn here (after the Chat-log fold) because delegated execute
-              turns no longer write `execution_round` rows into the log. */}
-          <ChatExecuteJobsFromHost
-            agentId={agentId}
-            hostSessionId={subagentHostId}
-            excludeSessionIds={coveredExecSessions}
-            onOpen={openExecSession}
-          />
+          {/* Delegations whose turn is above the loaded window: with no item to
+              hang on they can only sit at the tail ((`groupJobsByAnchor`). */}
+          {anchoredJobs.tail.map((job) => (
+            <ChatExecuteJobCard
+              key={`chat-exec-${agentId}-${job.sessionId}`}
+              agentId={agentId}
+              job={job}
+              onOpen={openExecSession}
+            />
+          ))}
           {/* D9, first person only: this claims that a send THIS device made
               has not been answered yet. It starts from the id that send's
               response carried and ends at the first row answering it — the

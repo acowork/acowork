@@ -878,7 +878,11 @@ export const VirtualMessageList = React.forwardRef<
                       </div>
                       {subagentJobs.map((job, i) => (
                         <SubagentJobCard
-                          key={`subagent-job-${virtualRow.index}-${i}`}
+                          // The block's own identity + the call id: a virtual
+                          // row index changes when a page prepends, which
+                          // remounted the card (and its capsule patch) for no
+                          // reason.
+                          key={job.callId ?? `${item.blockId}-job-${i}`}
                           {...job}
                         />
                       ))}

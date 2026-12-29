@@ -20,6 +20,8 @@ import {
 } from "../../stores/subagentCapsuleStore";
 
 export interface SubagentJobCardProps {
+  /** The pairing `intent_send` call id — a stable render key inside its block. */
+  callId?: string;
   callContent: string;
   resultContent?: string;
   isPending: boolean;
@@ -126,6 +128,7 @@ export function collectSubagentJobsFromExploreItems(
     if (!name) continue;
     const result = m.toolCallId ? resultsByCallId.get(m.toolCallId) : undefined;
     jobs.push({
+      ...(m.toolCallId ? { callId: m.toolCallId } : {}),
       callContent: m.content ?? "",
       resultContent: result?.content,
       isPending: !result,
