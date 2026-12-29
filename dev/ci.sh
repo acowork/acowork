@@ -1874,6 +1874,13 @@ run_output_budget_redline() {
     for d in "$SCRIPT_DIR"/../bots/*/; do
         # `bots/bot-packages/` is a directory of artifacts, not a bot source.
         [ -f "$d/manifest.toml" ] || continue
+        # An external-engine bot (`package_kind = "external"`, e.g.
+        # dsh-external-bot) is a role bound to somebody else's harness: its
+        # prompt is the engine's, so there is no rules.md of ours to carry the
+        # section. Skipping on the manifest field, not on a missing prompts/,
+        # keeps a prompt-driven bot that lost its directory failing.
+        grep -qE '^package_kind[[:space:]]*=[[:space:]]*"external"' "$d/manifest.toml" \
+            && continue
         grep -qF "## Output Budget" "$d/prompts/rules.md" 2>/dev/null \
             || missing="$missing $(basename "$d")"
     done
