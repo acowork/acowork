@@ -14,7 +14,6 @@ import {
 } from "../lib/chatHostSession";
 import { useAgentStore } from "../stores/agentStore";
 import { useChatStore } from "../stores/chatStore";
-import { useGatewayStore } from "../stores/gatewayStore";
 
 /**
  * Usage/status snapshot for a chat host.
@@ -141,13 +140,16 @@ export function useChatHostSessionMap(
  * The list is a cold-boot race like every other Gateway read: the mount-time
  * `fetchSessions` can fail (or land before the agent entry exists, which
  * `patchAgent` drops), and the store does not retry — so this re-arms one
- * fetch per Gateway connection while the list is still empty.
+ * fetch per ADR-085 `sessions_ready` flip while the list is still empty.
  */
 function useBoundHostSessionId(
   agentId: string | undefined,
   chatSessionId: string | undefined,
 ): string | undefined {
-  const gatewayConnected = useGatewayStore((s) => s.status === "connected");
+  const sessionsReady = useAgentStore(
+    (s) =>
+      !!agentId && s.agents?.[agentId]?.meta?.lifecycle === "sessions_ready",
+  );
   const bound = useAgentStore((s) =>
     agentId && chatSessionId
       ? s.agents?.[agentId]?.sessions?.find(
@@ -156,12 +158,12 @@ function useBoundHostSessionId(
       : undefined,
   );
   useEffect(() => {
-    if (!agentId || !gatewayConnected) return;
+    if (!agentId || !sessionsReady) return;
     const entry = useAgentStore.getState().agents?.[agentId];
     if (entry && (entry.sessions?.length ?? 0) === 0) {
       void useAgentStore.getState().fetchSessions(agentId);
     }
-  }, [agentId, gatewayConnected]);
+  }, [agentId, sessionsReady]);
   return bound;
 }
 

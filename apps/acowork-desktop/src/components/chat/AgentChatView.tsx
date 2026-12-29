@@ -141,7 +141,6 @@ import type { WorkspaceRef } from "../../lib/types";
 import { useAgentStore } from "../../stores/agentStore";
 import { showToast } from "../common/ToastProvider";
 import { useAuthStore } from "../../stores/authStore";
-import { useGatewayStore } from "../../stores/gatewayStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { getAgentModelDefaults } from "../../lib/session-control";
 import { useComposerSpill } from "./useComposerSpill";
@@ -628,14 +627,17 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     provider: string;
     reasoningEffort?: string;
   } | null>(null);
-  // Re-run on `gatewayStatus`: this is one of the two conditions that decide
-  // whether the model button exists at all (the other is `availableModels`),
-  // and a Gateway HTTP call issued before the connection is up fails. Keyed on
-  // the status so an early failure retries once the Gateway answers, instead
-  // of leaving the toolbar model-less until the surface remounts.
-  const gatewayConnected = useGatewayStore((s) => s.status === "connected");
+  // ADR-085 capability gate: this agent's sessions are addressable. Both
+  // model reads below ride Gateway→Runtime proxies, so "the Gateway is
+  // connected" is not enough — for the bot auto-opened at boot the reads
+  // fire while its lifecycle is still `starting`, fail once, and the
+  // composer stays model-less until something remounts it. Keyed on the
+  // lifecycle flip so reaching `sessions_ready` re-arms both reads.
+  const agentSessionsReady = useAgentStore(
+    (s) => s.agents?.[agentId]?.meta?.lifecycle === "sessions_ready",
+  );
   useEffect(() => {
-    if (!gatewayConnected) return;
+    if (!agentSessionsReady) return;
     let cancelled = false;
     void getAgentModelDefaults(agentId).then((d) => {
       if (d && !cancelled) setAgentModel(d);
@@ -643,7 +645,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [agentId, gatewayConnected]);
+  }, [agentId, agentSessionsReady]);
 
   // The conversation is BOUND here by the same middleware the grid card uses
   // (`useChatConversation`): the window, the fold and the block reads are one
@@ -783,7 +785,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // and without a retry the menu stayed empty until some execution-surface
   // visit happened to hydrate the same session.
   useEffect(() => {
-    if (!gatewayConnected) return;
+    if (!agentSessionsReady) return;
     if (!chatHostSessionId || hostSessionConfig?.model) return;
     void useChatStore
       .getState()
@@ -791,7 +793,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       .catch(() => {
         /* the composer falls back to the agent config */
       });
-  }, [agentId, chatHostSessionId, hostSessionConfig?.model, gatewayConnected]);
+  }, [agentId, chatHostSessionId, hostSessionConfig?.model, agentSessionsReady]);
   const waitActivity = agentActivity(
     preferLiveActivity(chatHostStatus, waitRunStatus),
     t,

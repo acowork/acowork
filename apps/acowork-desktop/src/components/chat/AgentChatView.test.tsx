@@ -89,6 +89,10 @@ let hostSessionId: string | null = null;
 // The Gateway connection state the cold-boot retries arm on; cases flip it
 // to "connecting" to stand in for a boot before the Gateway answers.
 let gatewayStatus = "connected";
+// ADR-085 lifecycle of the mocked agent; the model reads arm on
+// "sessions_ready". Cases drop it to "starting" to stand in for the
+// bot auto-opened at boot, before its Runtime answers.
+let agentLifecycle = "sessions_ready";
 vi.mock("../../hooks/useChatHostSessionId", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../hooks/useChatHostSessionId")>();
   return {
@@ -161,7 +165,9 @@ vi.mock("../../stores/agentStore", () => ({
   useAgentStore: (selector: (state: unknown) => unknown) =>
     selector({
       agents: {
-        [AGENT]: { meta: { name: "Agent A", role: agentRole } },
+        [AGENT]: {
+          meta: { name: "Agent A", role: agentRole, lifecycle: agentLifecycle },
+        },
       },
     }),
 }));
@@ -373,6 +379,7 @@ describe("AgentChatView event-log wiring", () => {
     agentRole = undefined;
     hostSessionId = null;
     gatewayStatus = "connected";
+    agentLifecycle = "sessions_ready";
     agentModelDefaults = null;
     setModeMock = vi.fn();
     openSessionMock = vi.fn().mockResolvedValue(undefined);
@@ -969,6 +976,7 @@ describe("AgentChatView reasoning-effort toggle", () => {
     sendTextMock = vi.fn().mockResolvedValue(undefined);
     hostSessionId = null;
     gatewayStatus = "connected";
+    agentLifecycle = "sessions_ready";
     agentModelDefaults = null;
     chatStates = {};
     fetchSessionConfigMock = vi.fn().mockResolvedValue(undefined);
@@ -1029,17 +1037,18 @@ describe("AgentChatView reasoning-effort toggle", () => {
     expect(fetchSessionConfigMock).toHaveBeenCalledWith(AGENT, "exec-9");
   });
 
-  it("re-arms the host config fetch when the Gateway connects after a cold-boot miss", () => {
-    // Fresh boot: the mount-time pull fires before the Gateway answers and
-    // fails; without re-arming, the reasoning row stayed hidden until an
+  it("re-arms the host config fetch when the agent reaches sessions_ready", () => {
+    // Fresh boot with this bot auto-opened: the mount-time pull fires while
+    // its lifecycle is still `starting` and fails; without re-arming on the
+    // ADR-085 flip, the reasoning row stayed hidden until an
     // execution-surface visit happened to hydrate the same session.
     drafts = {};
-    gatewayStatus = "connecting";
+    agentLifecycle = "starting";
     hostSessionId = "exec-9";
     chatStates = { [AGENT]: { sessionStates: { "exec-9": {} } } };
     const { rerender } = render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
     expect(fetchSessionConfigMock).not.toHaveBeenCalled();
-    gatewayStatus = "connected";
+    agentLifecycle = "sessions_ready";
     rerender(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
     expect(fetchSessionConfigMock).toHaveBeenCalledWith(AGENT, "exec-9");
   });
