@@ -96,7 +96,12 @@ import { useChatHostSessionMap } from "../../hooks/useChatHostSessionId";
 import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
 import { ChatRunBubble } from "./ChatRunBubble";
-import { ChatExecuteJobsFromHost } from "./ChatExecuteJobCard";
+import {
+  ChatExecuteEventGroupView,
+  groupEventsByRow,
+  useChatExecuteEvents,
+  type ChatExecuteEventGroup,
+} from "./ChatExecuteEvents";
 import { ChildSessionView } from "./ChildSessionView";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
@@ -701,6 +706,8 @@ interface GroupItemProps extends Omit<RowProps, "row"> {
   entries: Record<string, ChatBlockEntry | undefined>;
   /** Open a run's child transcript read-only (ADR-135 §9.10 R1 #5). */
   onOpenExec: (agentId: string, execSessionId: string, label?: string) => void;
+  /** The delegations this item's row opened (`groupEventsByRow`). */
+  delegations?: ChatExecuteEventGroup[];
 }
 
 /**
@@ -721,6 +728,7 @@ const GroupItemView = memo(function GroupItemView({
   item,
   entries,
   onOpenExec,
+  delegations,
   ...rowProps
 }: GroupItemProps) {
   if (item.kind === "run") {
@@ -732,7 +740,18 @@ const GroupItemView = memo(function GroupItemView({
       </div>
     );
   }
-  return <GroupRowView {...rowProps} row={item.row} />;
+  return (
+    <>
+      <GroupRowView {...rowProps} row={item.row} />
+      {delegations?.map((group) => (
+        <ChatExecuteEventGroupView
+          key={group.key}
+          group={group}
+          onOpen={onOpenExec}
+        />
+      ))}
+    </>
+  );
 });
 
 // ── Mention resolution ────────────────────────────────────────────────
@@ -1180,28 +1199,20 @@ export function GroupChatPanel({
     );
   });
   const waitActivity = agentActivity(waitRunStatus, t);
-  // Host sessions that may have chat→execute intent_send receipts.
-  const chatExecuteHosts = useMemo(() => {
-    const merged: Record<string, string> = {
-      ...citedHostByAgent,
-      ...hostByResponder,
-    };
-    return Object.entries(merged).filter(([, sid]) => !!sid.trim());
-  }, [citedHostByAgent, hostByResponder]);
-  // Per-agent exec sessions already folded from `execution_round`.
-  const coveredExecByAgent = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const it of items) {
-      if (it.kind !== "run") continue;
-      let set = map.get(it.instanceId);
-      if (!set) {
-        set = new Set();
-        map.set(it.instanceId, set);
-      }
-      set.add(it.execSessionId);
-    }
-    return map;
-  }, [items]);
+  // Host sessions that may have chat→execute intent_send receipts — one host
+  // per responder, so this is a list, not a single id (the 1:1 panel's case).
+  const chatExecuteHosts = useMemo(
+    () =>
+      Object.entries({ ...citedHostByAgent, ...hostByResponder })
+        .filter(([, sid]) => !!sid.trim())
+        .map(([agentId, hostSessionId]) => ({ agentId, hostSessionId })),
+    [citedHostByAgent, hostByResponder],
+  );
+  const execEvents = useChatExecuteEvents(chatExecuteHosts);
+  const anchoredEvents = useMemo(
+    () => groupEventsByRow(items, execEvents),
+    [items, execEvents],
+  );
   // A question the router asks about a run is drawn at that run's block, which
   // stays where the exchange began — this is what brings the reader there.
   // Declared AFTER the follow hook, the same rule `useLocateMessage` follows
@@ -1929,25 +1940,11 @@ export function GroupChatPanel({
                   onOpenExec={openExecSession}
                   onLocateRef={handleLocateRef}
                   onOpenCitation={openCitation}
+                  delegations={anchoredEvents.get(item)}
                 />
               );
             }}
           />
-          {/* Chat→execute bubbles from each responder's host intent_send
-              tool_result (same path as AgentChatView).
-              ponytail: still stacked at the tail here — a group has one host
-              per responder so the hooks cannot be lifted in a loop the way the
-              1:1 panel did it (`useChatExecuteJobs` + `groupJobsByAnchor`).
-              Upgrade path: collect the hosts' jobs in one selector. */}
-          {chatExecuteHosts.map(([agentId, hostSid]) => (
-            <ChatExecuteJobsFromHost
-              key={`chat-exec-host-${agentId}`}
-              agentId={agentId}
-              hostSessionId={hostSid}
-              excludeSessionIds={coveredExecByAgent.get(agentId)}
-              onOpen={openExecSession}
-            />
-          ))}
           {/* The one "still working" statement this surface may add for
             itself: a send THIS device made has not been answered yet. The
             claim starts at that send's response id and ends at the first row

@@ -3518,6 +3518,11 @@
       "cancel": "取消"
     }
   },
+  "chatExecEvent": {
+    "dispatched": "已派发任务",
+    "done": "已完成",
+    "failed": "未完成"
+  },
   "subagent": {
     "readOnly": "只读",
     "agentSession": "执行会话",

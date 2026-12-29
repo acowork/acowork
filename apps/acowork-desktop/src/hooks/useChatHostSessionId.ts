@@ -22,7 +22,7 @@ import { useChatStore } from "../stores/chatStore";
  * Capsules are **not** loaded here: the host UUID lives under the chat
  * subagent SessionManager, so its transcript is
  * `GET …/subagents/chat/sessions/{sid}/messages` — see
- * `ChatExecuteJobsFromHost`. The primary `/sessions/{sid}` path 404s.
+ * `useChatExecuteEvents`. The primary `/sessions/{sid}` path 404s.
  */
 function hydrateChatHostSession(agentId: string, hostSid: string): void {
   void useChatStore.getState().fetchSessionState(agentId, hostSid);

@@ -30,3 +30,16 @@ export function formatBubbleTime(ms: number | undefined | null): string {
   if (Number.isNaN(d.getTime())) return "";
   return bubbleFormatter.format(d);
 }
+
+const clockFormatter = new Intl.DateTimeFormat([], {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+/** Wall clock of an event (HH:MM) — what an inline card prints beside its tag. */
+export function formatClockTime(ms: number | undefined | null): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
+  return clockFormatter.format(d);
+}

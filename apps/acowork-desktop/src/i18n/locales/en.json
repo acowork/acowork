@@ -3507,6 +3507,11 @@
       "cancel": "Cancel"
     }
   },
+  "chatExecEvent": {
+    "dispatched": "Task dispatched",
+    "done": "Done",
+    "failed": "Not finished"
+  },
   "subagent": {
     "readOnly": "read-only",
     "agentSession": "execute session",
