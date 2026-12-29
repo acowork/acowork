@@ -19,9 +19,11 @@
 
 import { t as tr } from '../../i18n'
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react'
-import { BookOpen, Send } from 'lucide-react'
+import { BookOpen } from 'lucide-react'
 import { NavBar } from '../../components/NavBar'
+import { Composer } from '../../components/Composer'
 import { ComposerPlus, ComposerUploadChips } from '../../components/ComposerPlus'
+import { composerButtonState } from '../../lib/composerButton'
 import { GroupDocsSheet } from '../../components/GroupPanelSheets'
 import { useComposerUploads } from '../../lib/useComposerUploads'
 import { uploadUserChatAttachment, userChatId } from '../../lib/api'
@@ -290,30 +292,29 @@ export function UserChatScreen() {
 
         <ComposerUploadChips items={uploads} onRemove={removeUpload} />
 
-        <div className="composer">
-          <ComposerPlus
-            label={tr('添加')}
-            disabled={!me || !peer}
-            onPick={(files) => addFiles(files)}
-          />
-          <textarea
-            className="composer-input"
-            rows={1}
-            placeholder={tr('发送消息')}
-            aria-label={tr('消息输入框')}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-          <button
-            type="button"
-            className="composer-send"
-            aria-label={tr('发送')}
-            disabled={sending || !me}
-            onClick={() => void submit()}
-          >
-            <Send className="composer-send-icon" aria-hidden />
-          </button>
-        </div>
+        <Composer
+          value={draft}
+          placeholder={tr('发送消息')}
+          onChange={setDraft}
+          leading={
+            <ComposerPlus
+              label={tr('添加')}
+              disabled={!me || !peer}
+              onPick={(files) => addFiles(files)}
+            />
+          }
+          button={composerButtonState(
+            {
+              // A person-to-person thread has no turn to stop: this circle is
+              // only ever Send.
+              live: false,
+              hasDraft: draft.trim().length > 0 || readyIds().length > 0,
+              blocked: sending || !me || uploads.some((u) => u.status === 'uploading'),
+            },
+            { send: () => void submit(), stop: () => {} },
+            { stop: tr('停止'), send: tr('发送'), sendNow: tr('发送并打断当前回答') },
+          )}
+        />
 
         {docsOpen ? <GroupDocsSheet onClose={() => setDocsOpen(false)} /> : null}
         {attachmentSource && viewing ? (

@@ -487,7 +487,7 @@ describe('poll loop', () => {
     expect(ok).toBe(true)
     // ADR-100 Rev. 8: one write only — the session endpoint, with the skill
     // name as the fourth argument (empty here). There is no chat pin to pass.
-    expect(okT.send).toHaveBeenCalledWith('a1', 's1', 'hello', '')
+    expect(okT.send).toHaveBeenCalledWith('a1', 's1', 'hello', '', undefined)
     expect(useChatStore.getState().agentStates.a1?.pendingSend).toBeNull()
     expect(useChatStore.getState().agentStates.a1?.messages.at(-1)?.content).toBe('hello')
 
@@ -501,7 +501,7 @@ describe('poll loop', () => {
     setChatTransport(okT)
     const retried = await useChatStore.getState().sendMessage('a1', 's1')
     expect(retried).toBe(true)
-    expect(okT.send).toHaveBeenLastCalledWith('a1', 's1', 'retry me', '')
+    expect(okT.send).toHaveBeenLastCalledWith('a1', 's1', 'retry me', '', undefined)
   })
 
   it('sendMessage: retry replays the originally picked skill (command survives the failure)', async () => {
@@ -521,7 +521,7 @@ describe('poll loop', () => {
     setChatTransport(okT)
     const retried = await useChatStore.getState().sendMessage('a1', 's1') // no content, no command
     expect(retried).toBe(true)
-    expect(okT.send).toHaveBeenLastCalledWith('a1', 's1', 'weekly report please', 'weekly-report')
+    expect(okT.send).toHaveBeenLastCalledWith('a1', 's1', 'weekly report please', 'weekly-report', undefined)
   })
 
   it('openSession clears the previous session status', async () => {

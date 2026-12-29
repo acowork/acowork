@@ -96,6 +96,7 @@ describe('chatSessionStore freshness loop', () => {
       undefined,
       undefined,
       undefined,
+      undefined,
     )
     expect(api.fetchChatMessages).toHaveBeenCalledTimes(1)
   })
@@ -112,6 +113,7 @@ describe('chatSessionStore freshness loop', () => {
       ['a-1'],
       { targetSession: 's-9', messageId: 'm-1' },
       undefined,
+      undefined,
     )
     await sendText('cs-1', '换个话题', undefined, undefined, { forceNew: true, messageId: 'm-2' })
     expect(api.sendChatMessage).toHaveBeenLastCalledWith(
@@ -121,6 +123,7 @@ describe('chatSessionStore freshness loop', () => {
       undefined,
       undefined,
       { forceNew: true, messageId: 'm-2' },
+      undefined,
       undefined,
     )
   })
@@ -265,6 +268,7 @@ describe("the composer's references (Add to Chat)", () => {
       // The tag is snake_case, the inner fields camelCase — reversed and the
       // Runtime drops the item without a word.
       [{ type: 'attached_file', absPath: 'Projects/p-1/设计.md', name: '设计.md' }],
+      undefined,
     )
     expect(useChatSessionStore.getState().attachedRefs['cs-1']).toEqual([])
   })

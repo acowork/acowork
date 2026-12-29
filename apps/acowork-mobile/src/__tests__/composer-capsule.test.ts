@@ -116,8 +116,20 @@ describe('composer capsule', () => {
 
   it('leaves send enabled while the composer is empty', () => {
     // `composerButtonState`: an empty click is a silent no-op, so the draft
-    // length must not be one of the button's gates on any chat surface — that
-    // is what kept the circle grey (and now dimmed) in the common case.
+    // length must not be one of the button's gates — that is what kept the
+    // circle grey (and now dimmed) in the common case.
+    const row = readFileSync(resolve(__dirname, '..', 'components', 'Composer.tsx'), 'utf8')
+    const at = row.indexOf('className="composer-send"')
+    expect(at, 'the shared row renders the send circle').toBeGreaterThan(-1)
+    expect(row.slice(at, at + 400), 'gates send on the draft').not.toMatch(
+      /draft\.trim\(\)|!canSend|hasDraft/,
+    )
+  })
+
+  it('all four chat surfaces render the ONE composer row', () => {
+    // Four copies had drifted (only three had a leading button, none could
+    // stop a turn) — the row is shared now, so a button added to one is added
+    // to all of them.
     for (const screen of [
       'GroupChatScreen',
       'AgentChatScreen',
@@ -125,10 +137,8 @@ describe('composer capsule', () => {
       'ChatDetailScreen',
     ]) {
       const src = readFileSync(resolve(__dirname, '..', 'screens', 'chat', `${screen}.tsx`), 'utf8')
-      const at = src.indexOf('className="composer-send"')
-      expect(at, `${screen} renders the send circle`).toBeGreaterThan(-1)
-      const block = src.slice(at, at + 400)
-      expect(block, `${screen} gates send on the draft`).not.toMatch(/draft\.trim\(\)|!canSend/)
+      expect(src, `${screen} renders the shared row`).toContain('<Composer')
+      expect(src, `${screen} keeps no private copy`).not.toContain('className="composer-input"')
     }
   })
 })

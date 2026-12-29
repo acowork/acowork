@@ -127,15 +127,20 @@ describe('AgentChatScreen in-flight turn claim', () => {
     vi.unstubAllGlobals()
   })
 
-  it('the claim past the POST holds the line up and locks the composer', () => {
+  it('the claim past the POST holds the line up, and the circle becomes Stop', () => {
     // The window this exists for: the send has returned, the router is still
     // deciding, the transcript holds only the human's own row. Nothing here
-    // says "busy" but this device's own send — and a second send would race it.
+    // says "busy" but this device's own send.
+    // Desktop parity (composerButtonState): a live turn does NOT lock the
+    // field — a second message goes out with `interrupt`. What changes is the
+    // circle: while the draft is empty it means Stop, and Stop is never
+    // disabled, because it is the only way out of the turn.
     seed([HUMAN], { [SESSION]: { messageId: 'm-1', at: 1 } })
     mount()
     expect(statusLine()?.textContent).toContain('小助手')
-    expect(composer().disabled).toBe(true)
-    expect(sendButton().disabled).toBe(true)
+    expect(composer().disabled).toBe(false)
+    expect(sendButton().disabled).toBe(false)
+    expect(sendButton().getAttribute('aria-label')).toBe('停止')
   })
 
   it('a claim that names its responder wears the turn header (ADR-106 rev. 2026-11-08)', () => {
@@ -151,7 +156,7 @@ describe('AgentChatScreen in-flight turn claim', () => {
     expect(header!.textContent).toContain('正在处理')
     expect(container.querySelector('.msg-avatar')).toBeTruthy()
     expect(container.querySelector('.chat-turn-status')).toBeNull()
-    expect(composer().disabled).toBe(true)
+    expect(sendButton().getAttribute('aria-label')).toBe('停止')
   })
 
   it('the turn header shows the peer role, as the regular message header does', () => {
@@ -178,7 +183,7 @@ describe('AgentChatScreen in-flight turn claim', () => {
     mount()
     expect(container.querySelector('.chat-turn-header')).toBeNull()
     expect(statusLine()?.textContent).toContain('小助手')
-    expect(composer().disabled).toBe(true)
+    expect(sendButton().getAttribute('aria-label')).toBe('停止')
   })
 
   it('the round’s reference row settles the claim: line gone, composer live', () => {

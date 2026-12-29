@@ -77,7 +77,7 @@ describe('the store sends to the session it shows', () => {
 
     await useChatStore.getState().sendMessage(AGENT, SESSION, 'run it again')
 
-    expect(t.send).toHaveBeenCalledWith(AGENT, SESSION, 'run it again', '')
+    expect(t.send).toHaveBeenCalledWith(AGENT, SESSION, 'run it again', '', undefined)
   })
 
   it('sends the same way for an unbound session', async () => {
@@ -87,7 +87,7 @@ describe('the store sends to the session it shows', () => {
 
     await useChatStore.getState().sendMessage(AGENT, SESSION, 'plain')
 
-    expect(t.send).toHaveBeenCalledWith(AGENT, SESSION, 'plain', '')
+    expect(t.send).toHaveBeenCalledWith(AGENT, SESSION, 'plain', '', undefined)
   })
 
   it('sends the same way without an account', async () => {
@@ -98,7 +98,7 @@ describe('the store sends to the session it shows', () => {
 
     await useChatStore.getState().sendMessage(AGENT, SESSION, 'plain')
 
-    expect(t.send).toHaveBeenCalledWith(AGENT, SESSION, 'plain', '')
+    expect(t.send).toHaveBeenCalledWith(AGENT, SESSION, 'plain', '', undefined)
   })
 
   it('keeps the picked skill on the send', async () => {
@@ -108,7 +108,7 @@ describe('the store sends to the session it shows', () => {
 
     await useChatStore.getState().sendMessage(AGENT, SESSION, 'draft it', 'weekly-report')
 
-    expect(t.send).toHaveBeenCalledWith(AGENT, SESSION, 'draft it', 'weekly-report')
+    expect(t.send).toHaveBeenCalledWith(AGENT, SESSION, 'draft it', 'weekly-report', undefined)
   })
 
   it('paints the optimistic bubble under the id the transport minted', async () => {

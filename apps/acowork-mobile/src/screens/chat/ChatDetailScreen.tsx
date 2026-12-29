@@ -23,16 +23,18 @@
 
 import { t as tr } from '../../i18n'
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Ellipsis, Send, Settings2, Brain, Briefcase, Sparkles, Cpu, ChevronRight, Wrench, Image as ImageIcon, Check } from 'lucide-react'
+import { Ellipsis, Settings2, Brain, Briefcase, Sparkles, Cpu, ChevronRight, Wrench, Image as ImageIcon, Check } from 'lucide-react'
 import { useAgentStore } from '../../stores/agentStore'
 import { isActiveStatus, useChatStore } from '../../stores/chatStore'
 import { useNavStore } from '../../stores/navStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useSessionReadOnly } from '../../lib/session-write-access'
-import { setSessionVisibility, fetchWorkspaces, attachWorkspace, type WorkspaceEntry, listKeys, fetchProviderModels, fetchSkills, patchSessionConfig, fetchSessionConfig, type VaultKeyEntry, type ProviderModel, type SkillEntry, type SessionConfigSnapshot } from '../../lib/api'
+import { setSessionVisibility, stopSession, fetchWorkspaces, attachWorkspace, type WorkspaceEntry, listKeys, fetchProviderModels, fetchSkills, patchSessionConfig, fetchSessionConfig, type VaultKeyEntry, type ProviderModel, type SkillEntry, type SessionConfigSnapshot } from '../../lib/api'
 import { useForegroundRefresh } from '../../lib/foreground'
 import { useStickToBottom } from '../../lib/stickToBottom'
 import { Banner, ListRow, Sheet } from '../../components/ui'
+import { Composer } from '../../components/Composer'
+import { composerButtonState } from '../../lib/composerButton'
 import { NavBar } from '../../components/NavBar'
 import { Bubble } from '../../components/Bubble'
 import { ExploreBlock } from '../../components/ExploreBlock'
@@ -367,6 +369,10 @@ export function ChatDetailScreen() {
     if (!pop()) return
   }, [pop, stopWatching])
 
+  /** The turn the Runtime says is running on this session — the same fact
+   *  the status line reads, so the line and the button can never disagree. */
+  const live = isActiveStatus(state?.status ?? null)
+
   const send = async () => {
     const text = draft.trim()
     if (!text || !agentId || !activeId || readOnly) return
@@ -377,12 +383,35 @@ export function ChatDetailScreen() {
     // parity (clearActiveSkill in chatStore). command="", not undefined,
     // so the wire field is sent explicitly even when no skill is active.
     const skillName = activeSkill?.name
-    const ok = await sendMessage(agentId, activeId, text, skillName)
+    // One-step send (desktop's rule): a live turn does not lock the composer;
+    // the message goes out with `interrupt` and aborts the run it lands on.
+    const ok = await sendMessage(agentId, activeId, text, skillName, live)
     if (ok) {
       setDraft('')
       setActiveSkill(null)
     }
   }
+
+  /** Desktop's Stop circle — this session is the only one it can be about. */
+  const stop = () => {
+    if (!agentId || !activeId) return
+    void stopSession(agentId, activeId).catch((e: unknown) =>
+      console.warn('[ChatDetailScreen] stop failed:', e),
+    )
+  }
+
+  const button = composerButtonState(
+    {
+      // Before a session exists there is no turn to stop: the only thing the
+      // circle can do is send the first message.
+      live: activeId ? live : false,
+      hasDraft: draft.trim().length > 0,
+      blocked: false,
+      readOnly,
+    },
+    { send: () => void (activeId ? send() : sendFirst()), stop },
+    { stop: tr('停止'), send: tr('发送'), sendNow: tr('发送并打断当前回答') },
+  )
 
   const approvalRequestId =
     state?.status?.status === 'waiting_approval'
@@ -631,40 +660,29 @@ export function ChatDetailScreen() {
 
         {/* Read-only sessions render NO composer at all. */}
         {readOnly ? null : (
-          <div className="composer">
-            {/* Settings cog sits on the LEFT, mirroring Desktop's
-             *  bottom-of-input toolbar (Model / Reasoning / Workspace
-             *  / Skill are leading cluster). Hidden before the user
-             *  has any session — the "send first message creates a
-             *  session" path has nothing to configure. */}
-            {activeId ? (
-              <button
-                type="button"
-                className="composer-settings"
-                aria-label={tr('会话设置')}
-                onClick={() => setComposerMenu(true)}
-              >
-                <Settings2 className="composer-send-icon" aria-hidden />
-              </button>
-            ) : null}
-            <textarea
-              className="composer-input"
-              rows={1}
-              placeholder={activeId ? tr('发送消息') : tr('发送第一条消息将自动新建会话')}
-              aria-label={tr('消息输入框')}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-            />
-            <button
-              type="button"
-              className="composer-send"
-              aria-label={tr('发送')}
-              disabled={state?.pendingSend?.state === 'sending'}
-              onClick={() => void (activeId ? send() : sendFirst())}
-            >
-              <Send className="composer-send-icon" aria-hidden />
-            </button>
-          </div>
+          <Composer
+            value={draft}
+            placeholder={activeId ? tr('发送消息') : tr('发送第一条消息将自动新建会话')}
+            onChange={setDraft}
+            /* Settings cog sits on the LEFT, mirroring Desktop's
+             * bottom-of-input toolbar (Model / Reasoning / Workspace
+             * / Skill are leading cluster). Hidden before the user
+             * has any session — the "send first message creates a
+             * session" path has nothing to configure. */
+            leading={
+              activeId ? (
+                <button
+                  type="button"
+                  className="composer-settings"
+                  aria-label={tr('会话设置')}
+                  onClick={() => setComposerMenu(true)}
+                >
+                  <Settings2 className="composer-send-icon" aria-hidden />
+                </button>
+              ) : null
+            }
+            button={button}
+          />
         )}
 
         <Sheet open={switcherOpen} onClose={() => setSwitcherOpen(false)} title={agent?.name}>

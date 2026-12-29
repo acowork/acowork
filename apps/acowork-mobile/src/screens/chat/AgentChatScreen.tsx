@@ -46,8 +46,8 @@
  */
 
 import { t as tr } from '../../i18n'
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, History, Quote, Send } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ChevronDown, History, Quote } from 'lucide-react'
 import { NavBar } from '../../components/NavBar'
 import { useNavStore } from '../../stores/navStore'
 import { useAuthStore } from '../../stores/authStore'
@@ -60,6 +60,8 @@ import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from '../../lib/builtinIcons'
 import { daySeparator, timeGapSeparator } from '../../lib/time'
 import { useStickToBottom } from '../../lib/stickToBottom'
 import { Banner } from '../../components/ui'
+import { Composer } from '../../components/Composer'
+import { ComposerPlus, ComposerUploadChips } from '../../components/ComposerPlus'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
 import { AttachmentViewer } from '../../components/AttachmentViewer'
 import { MessageAttachments } from '../../components/MessageAttachments'
@@ -69,7 +71,9 @@ import { RoundCardDock } from '../../components/RoundCardDock'
 import { ChatNoticeRow } from '../../components/ChatNoticeRow'
 import { DeliveryAlertLine } from '../../components/DeliveryAlertLine'
 import { answerWithChoice, directCardAddress, mayAnswerCard, type CardChoice } from '../../lib/chatCardAnswer'
-import { fetchCardAnswer } from '../../lib/api'
+import { fetchCardAnswer, uploadChatAttachment } from '../../lib/api'
+import { composerButtonState } from '../../lib/composerButton'
+import { useComposerUploads } from '../../lib/useComposerUploads'
 import { turnInflight, resolveExpectedResponders } from '../../lib/chatTurnInflight'
 import {
   hostTurnState,
@@ -143,6 +147,18 @@ export function AgentChatScreen() {
   /** The uploaded file whose viewer is open. Held here, above the list, so a
    *  poll tick that re-renders (or re-keys) a row cannot close the overlay. */
   const [viewing, setViewing] = useState<ChatAttachment | null>(null)
+  // The composer's `+`: the same pending-upload tray the group chat has, so
+  // the two chat surfaces offer the same files. The bytes belong to the Chat
+  // session, which is the id the upload route takes.
+  const uploadOne = useCallback(
+    (file: File, onProgress: (sent: number) => void, signal: AbortSignal) =>
+      sessionId
+        ? uploadChatAttachment(sessionId, file, onProgress, signal)
+        : Promise.reject(new Error('no session')),
+    [sessionId],
+  )
+  const { uploads, addFiles, remove: removeUpload, readyIds, clear: clearUploads } =
+    useComposerUploads(uploadOne)
 
   useEffect(() => {
     if (agentId) void useChatSessionStore.getState().openAgent(agentId)
@@ -156,7 +172,7 @@ export function AgentChatScreen() {
   const hostFact = useChatHostStatus(agentId ?? undefined, hostSid)
   // The claim is the device's own guess; an idle host is positive evidence the
   // turn is over — the same D9 rule read the other way round.
-  const { turnLive, composerLocked, working } = hostTurnState(
+  const { turnLive, working } = hostTurnState(
     turnInflight(rows, inflightTurn),
     hostFact,
     sending,
@@ -206,25 +222,68 @@ export function AgentChatScreen() {
 
   /** The one write path of this surface. No trim guard: a re-delivered message
    *  may legitimately be attachment-only, and the composer gates itself. */
-  const deliver = (text: string, inReplyTo?: string, attachmentIds?: string[], addr?: ChatAddress) => {
+  const deliver = (
+    text: string,
+    inReplyTo?: string,
+    attachmentIds?: string[],
+    addr?: ChatAddress,
+    interrupt?: boolean,
+  ) => {
     if (!sessionId) return
     setDraft('')
     setReplyTo(null)
+    if (attachmentIds?.length) clearUploads()
     // Sending re-claims the follow (the IM convention), before the echo lands.
     stickNow()
     void useChatSessionStore
       .getState()
-      .sendText(sessionId, text, inReplyTo, attachmentIds, addr, resolveExpectedResponders({ peer: agentId }))
+      .sendText(
+        sessionId,
+        text,
+        inReplyTo,
+        attachmentIds,
+        addr,
+        resolveExpectedResponders({ peer: agentId }),
+        interrupt,
+      )
   }
 
   const send = () => {
     const text = draft.trim()
-    if (!text || composerLocked || !sessionId) return
+    const attachmentIds = readyIds()
+    // Desktop's rule: while a turn runs the button still SENDS — the message
+    // goes out with `interrupt` and aborts the run it lands on. Only the POST
+    // this device is already waiting on (or an empty composer) is a no-op.
+    if ((!text && attachmentIds.length === 0) || sending || !sessionId) return
     // ADR-135 D27 retired the second level of the `@`: the composer names no
     // execution session at all, so the send carries only the words and, when
     // the human replied to a round, that reply's coordinate.
-    deliver(text, replyTo?.id)
+    deliver(
+      text,
+      replyTo?.id,
+      attachmentIds.length > 0 ? attachmentIds : undefined,
+      undefined,
+      working,
+    )
   }
+
+  /** Desktop's Stop circle: the chat host's own session is what is running
+   *  (ADR-135 D22), so that is what gets the stop — and this device's claim
+   *  comes back at once. */
+  const stop = () => {
+    if (!agentId || !hostSid) return
+    void useChatSessionStore.getState().stopTurn(agentId, hostSid, sessionId ?? undefined)
+  }
+
+  const button = composerButtonState(
+    {
+      live: working,
+      hasDraft: draft.trim().length > 0 || readyIds().length > 0,
+      blocked: uploads.some((u) => u.status === 'uploading'),
+    },
+    { send, stop },
+    { stop: tr('停止'), send: tr('发送'), sendNow: tr('发送并打断当前回答') },
+  )
 
   /** Answering an addressing card (ADR-106 D6): re-send the human's OWN words
    *  with the address they just chose, keyed by the original row's id so the
@@ -515,27 +574,21 @@ export function AgentChatScreen() {
           onReplyToRound={replyToRound}
         />
 
-        <div className="composer">
-          <textarea
-            className="composer-input"
-            rows={1}
-            placeholder={tr('发送消息')}
-            aria-label={tr('消息输入框')}
-            value={draft}
-            disabled={composerLocked}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-          <button
-            type="button"
-            className="composer-send"
-            aria-label={tr('发送')}
-            title={turnLive ? tr('上一条消息正在处理中') : tr('发送')}
-            disabled={composerLocked || !sessionId}
-            onClick={send}
-          >
-            <Send className="composer-send-icon" aria-hidden />
-          </button>
-        </div>
+        <Composer
+          value={draft}
+          placeholder={tr('发送消息')}
+          disabled={!sessionId}
+          onChange={setDraft}
+          leading={
+            <ComposerPlus
+              label={tr('添加')}
+              disabled={!sessionId}
+              onPick={(files) => addFiles(files)}
+            />
+          }
+          button={button}
+        />
+        <ComposerUploadChips items={uploads} onRemove={removeUpload} />
 
         {/* An uploaded file's viewer. Desktop parity: the same attachment the
             chat received is tappable on both surfaces. Only rendered with a

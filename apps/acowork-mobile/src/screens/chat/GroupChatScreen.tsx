@@ -36,9 +36,11 @@
 
 import { t as tr } from '../../i18n'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Ellipsis, Quote, Send } from 'lucide-react'
+import { Ellipsis, Quote } from 'lucide-react'
 import { NavBar } from '../../components/NavBar'
+import { Composer } from '../../components/Composer'
 import { ComposerPlus, ComposerUploadChips } from '../../components/ComposerPlus'
+import { composerButtonState } from '../../lib/composerButton'
 import { useComposerUploads } from '../../lib/useComposerUploads'
 import { uploadChatAttachment } from '../../lib/api'
 import {
@@ -275,7 +277,7 @@ export function GroupChatScreen() {
   // the claim-driven line it already had (the group rule is not narrowed here).
   const hostMap = useChatHostSessionMap(agentParticipants.map((c) => c.id), activeGroupId ?? undefined)
   const hostFact = useChatHostStatus(turnHeaderId ?? undefined, turnHeaderId ? hostMap[turnHeaderId] : null)
-  const { turnLive, composerLocked, working } = hostTurnState(
+  const { turnLive, working } = hostTurnState(
     turnInflight(rows, inflightTurn),
     hostFact,
     sending,
@@ -328,6 +330,8 @@ export function GroupChatScreen() {
       /** The level-1 reply's addressed row, as the window has it (`null` =
        *  not loaded — an unresolved fact, not an absent one). */
       repliedRow?: ChatMessageRow | null
+      /** One-step send: take effect now and abort the running turn. */
+      interrupt?: boolean
     } = {},
   ) => {
     if (!activeGroupId) return
@@ -349,7 +353,16 @@ export function GroupChatScreen() {
     stickNow()
     void useChatSessionStore
       .getState()
-      .sendGroupText(activeGroupId, text, targets, opts.inReplyTo, opts.attachmentIds, opts.address, responders)
+      .sendGroupText(
+        activeGroupId,
+        text,
+        targets,
+        opts.inReplyTo,
+        opts.attachmentIds,
+        opts.address,
+        responders,
+        opts.interrupt,
+      )
   }
 
   /** What the send button and the send entry agree on: a sentence, an
@@ -361,7 +374,10 @@ export function GroupChatScreen() {
   const send = () => {
     const text = draft.trim()
     const attachmentIds = readyIds()
-    if (!canSend || composerLocked) return
+    // Desktop's rule: a running turn does not lock the composer — the message
+    // goes out with `interrupt` and aborts the run it lands on. Only the POST
+    // already in flight (or an empty composer) is a no-op.
+    if (!canSend || sending) return
     // ADR-135 D27 retired the second level of the `@`: a mention is a name, a
     // reply is a round, and nothing else about the draft is an address.
     const repliedRow = replyTo
@@ -371,8 +387,27 @@ export function GroupChatScreen() {
       inReplyTo: replyTo?.id,
       repliedRow,
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+      ...(working ? { interrupt: true } : {}),
     })
   }
+
+  /** Desktop's Stop circle. The group has one host per agent, and the claim
+   *  names who it is waiting on — that agent's host is what gets stopped. */
+  const stop = () => {
+    const host = turnHeaderId ? hostMap[turnHeaderId] : undefined
+    if (!turnHeaderId || !host) return
+    void useChatSessionStore.getState().stopTurn(turnHeaderId, host, activeGroupId ?? undefined)
+  }
+
+  const button = composerButtonState(
+    {
+      live: working,
+      hasDraft: draft.trim().length > 0 || hasPendingRefs || readyIds().length > 0,
+      blocked: uploads.some((u) => u.status === 'uploading'),
+    },
+    { send, stop },
+    { stop: tr('停止'), send: tr('发送'), sendNow: tr('发送并打断当前回答') },
+  )
 
   /** Answering an addressing card: re-deliver the human's OWN words, now
    *  addressed, and make sure the card's author is among the targets (the
@@ -592,36 +627,24 @@ export function GroupChatScreen() {
           </div>
         ) : null}
 
-        <div className="composer">
-          <ComposerPlus
-            label={tr('添加')}
-            disabled={!activeGroupId}
-            onPick={(files) => addFiles(files)}
-          />
-          <textarea
-            ref={textareaRef}
-            className="composer-input"
-            rows={1}
-            placeholder={tr('发送消息（@ 提及成员）')}
-            aria-label={tr('消息输入框')}
-            value={draft}
-            disabled={composerLocked}
-            onChange={(e) => {
-              setDraft(e.target.value)
-              syncMention(e.target.value, e.target.selectionStart ?? e.target.value.length)
-            }}
-          />
-          <button
-            type="button"
-            className="composer-send"
-            aria-label={tr('发送')}
-            title={turnLive ? tr('上一条消息正在处理中') : tr('发送')}
-            disabled={composerLocked}
-            onClick={() => void send()}
-          >
-            <Send className="composer-send-icon" aria-hidden />
-          </button>
-        </div>
+        <Composer
+          value={draft}
+          placeholder={tr('发送消息（@ 提及成员）')}
+          disabled={!activeGroupId}
+          textareaRef={textareaRef}
+          onChange={(value, caret) => {
+            setDraft(value)
+            syncMention(value, caret)
+          }}
+          leading={
+            <ComposerPlus
+              label={tr('添加')}
+              disabled={!activeGroupId}
+              onPick={(files) => addFiles(files)}
+            />
+          }
+          button={button}
+        />
 
         <ComposerUploadChips items={uploads} onRemove={removeUpload} />
         {activeGroupId ? <AttachedRefChips chatSessionId={activeGroupId} /> : null}

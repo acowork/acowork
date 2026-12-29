@@ -25,6 +25,7 @@ import {
   fetchChatMessages,
   fetchDefaultChatSession,
   sendChatMessage,
+  stopSession,
 } from '../lib/api'
 import { TURN_INFLIGHT_DEADLINE_MS, type InflightTurn } from '../lib/chatTurnInflight'
 import { toWireAttachedItems, type WorkspaceRef } from '../lib/attachedItems'
@@ -143,6 +144,8 @@ interface ChatSessionStore {
     /** See Desktop's `sendGroupText` — the ids this send is expected to reach,
      *  read off the ladder's inputs at send time (ADR-106 revision 2026-11-08). */
     responders?: string[],
+    /** One-step send: take effect now and abort the run this lands on. */
+    interrupt?: boolean,
   ): Promise<boolean>
   refresh(chatSessionId: string): Promise<RefreshOutcome>
   loadOlder(chatSessionId: string): Promise<void>
@@ -156,7 +159,13 @@ interface ChatSessionStore {
      *  2026-11-08) — recorded on the claim so the surface can render the
      *  turn header. For a 1:1 chat this is its peer. */
     responders?: string[],
+    /** One-step send: take effect now and abort the run this lands on. */
+    interrupt?: boolean,
   ): Promise<boolean>
+  /** The composer's Stop circle: interrupt the running turn and hand back this
+   *  device's send claim. `claimKey` is the Chat session that owns the claim
+   *  (absent on the execution surface, which keeps its own pending state). */
+  stopTurn(agentId: string, execSessionId: string, claimKey?: string): Promise<void>
   /** The doorbell reaction: re-read the one session that can be on screen. */
   wake(): Promise<void>
 }
@@ -309,7 +318,16 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
     await get().refresh(chatSessionId)
   },
 
-  sendGroupText: async (chatSessionId, text, targets, inReplyTo, attachmentIds, address, responders) => {
+  sendGroupText: async (
+    chatSessionId,
+    text,
+    targets,
+    inReplyTo,
+    attachmentIds,
+    address,
+    responders,
+    interrupt,
+  ) => {
     const me = useAuthStore.getState().me?.user_id
     if (!me || get().sending[chatSessionId]) return false
     set((s) => ({ sending: { ...s.sending, [chatSessionId]: true } }))
@@ -336,6 +354,7 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
           attachmentIds,
           address,
           attachedItems,
+          interrupt,
         )
         if (resp.status === 'delivered') claimed = resp.message_id
       } else {
@@ -351,6 +370,7 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
           attachmentIds,
           address,
           attachedItems,
+          interrupt,
         )
         // One row, N deliveries: the claim is on the ROW's id, and any target
         // that took the turn owes that row an answer. `archived` (no target)
@@ -451,7 +471,15 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
     }
   },
 
-  sendText: async (chatSessionId, text, inReplyTo, attachmentIds, address, responders) => {
+  sendText: async (
+    chatSessionId,
+    text,
+    inReplyTo,
+    attachmentIds,
+    address,
+    responders,
+    interrupt,
+  ) => {
     const me = useAuthStore.getState().me?.user_id
     if (!me || get().sending[chatSessionId]) return false
     set((s) => ({ sending: { ...s.sending, [chatSessionId]: true } }))
@@ -466,6 +494,7 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
         attachmentIds,
         address,
         attachedItems,
+        interrupt,
       )
       ok = true
       // The claim starts here, from the id the Gateway gave THIS row. A failed
@@ -488,6 +517,19 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
       await get().refresh(chatSessionId)
     }
     return ok
+  },
+
+  stopTurn: async (agentId, execSessionId, claimKey) => {
+    // Optimistic, exactly like Desktop's `sendStop`: the claim goes first so
+    // the surface stops saying "正在处理…" the moment the human says stop, and
+    // the Runtime's own Stop row settles the transcript a beat later.
+    const cur = claimKey ? get().inflight[claimKey] : undefined
+    if (claimKey && cur) dropTurn(claimKey, cur.messageId)
+    try {
+      await stopSession(agentId, execSessionId)
+    } catch (e) {
+      console.warn('[chatSessionStore] stop failed:', e)
+    }
   },
 
   wake: async () => {

@@ -756,14 +756,31 @@ export async function sendMessage(
   sessionId: string,
   content: string,
   command?: string,
+  /** One-step send (ADR-044 §4.5): `true` aborts the run this message lands
+   *  on. Desktop's composer has always done this; absent = the Runtime decides
+   *  from the turn's origin. */
+  interrupt?: boolean,
 ): Promise<string> {
   const messageId = newId()
   await req('POST', `/api/agents/${agentId}/sessions/${sessionId}/messages`, {
     content,
     message_id: messageId,
     command: command ?? '',
+    ...(interrupt ? { interrupt: true } : {}),
   })
   return messageId
+}
+
+/** `POST .../sessions/{sid}/stop` — interrupt the current generation
+ *  (Desktop `session-control.stopSession`). The HTTP twin of the old MQTT
+ *  `stop`; the Runtime answers with a `Stopped` row, so the surface settles
+ *  through the transcript, not through a local flag. */
+export async function stopSession(
+  agentId: string,
+  sessionId: string,
+  reason = 'user_requested',
+): Promise<void> {
+  await req<void>('POST', `/api/agents/${agentId}/sessions/${sessionId}/stop`, { reason })
 }
 
 export async function sendApproval(agentId: string, sessionId: string, requestId: string, approved: boolean): Promise<void> {
@@ -1170,6 +1187,8 @@ export async function sendChatMessage(
   address?: ChatAddress,
   /** ADR-046 references picked with "Add to Chat" (`lib/attachedItems.ts`). */
   attachedItems?: unknown[],
+  /** One-step send: `true` = take effect now and abort the running turn. */
+  interrupt?: boolean,
 ): Promise<ChatSendResponse> {
   return req<ChatSendResponse>('POST', '/api/intents/chat-message', {
     chat_session_id: chatSessionId,
@@ -1183,6 +1202,7 @@ export async function sendChatMessage(
     ...(address?.targetSession ? { target_session: address.targetSession } : {}),
     ...(address?.forceNew ? { force_new: true } : {}),
     ...(address?.messageId ? { message_id: address.messageId } : {}),
+    ...(interrupt ? { interrupt: true } : {}),
   })
 }
 
@@ -1215,6 +1235,8 @@ export async function fanoutMentions(
   address?: ChatAddress,
   /** See `sendChatMessage` — the group form carries them to EVERY target. */
   attachedItems?: unknown[],
+  /** One-step send, group form: declared once for the utterance. */
+  interrupt?: boolean,
 ): Promise<MentionSendResponse> {
   const targetSessions = address?.targetSessions ?? {}
   // A refusal to continue is only ever sent for a target with no address: the
@@ -1236,6 +1258,7 @@ export async function fanoutMentions(
     ...(Object.keys(targetSessions).length > 0 ? { target_sessions: targetSessions } : {}),
     ...(forceNewFor.length > 0 ? { force_new_for: forceNewFor } : {}),
     ...(address?.messageId ? { message_id: address.messageId } : {}),
+    ...(interrupt ? { interrupt: true } : {}),
   })
 }
 
@@ -1390,8 +1413,8 @@ export const httpChatTransport: ChatTransport = {
     }
   },
 
-  async send(agentId, sessionId, content, command) {
-    return sendMessage(agentId, sessionId, content, command)
+  async send(agentId, sessionId, content, command, interrupt) {
+    return sendMessage(agentId, sessionId, content, command, interrupt)
   },
 
   async approval(agentId, sessionId, requestId, approved) {

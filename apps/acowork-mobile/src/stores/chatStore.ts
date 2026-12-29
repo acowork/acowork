@@ -111,7 +111,14 @@ interface ChatStore {
   stopWatching: () => void
 
   /** Send (or retry the failed draft). `retry` reuses the pending content. */
-  sendMessage: (agentId: string, sessionId: string, content?: string, command?: string) => Promise<boolean>
+  sendMessage: (
+    agentId: string,
+    sessionId: string,
+    content?: string,
+    command?: string,
+    /** One-step send: take effect now and abort the run this lands on. */
+    interrupt?: boolean,
+  ) => Promise<boolean>
 
   /**
    * ADR-050 scroll-up pagination (the Desktop `loadBefore` equivalent):
@@ -213,6 +220,8 @@ export interface ChatTransport {
     sessionId: string,
     content: string,
     command?: string,
+    /** One-step send: take effect now and abort the run this lands on. */
+    interrupt?: boolean,
   ): Promise<string>
   /** v1 approval decision (generic card; tool details ride the WS channel). */
   approval(agentId: string, sessionId: string, requestId: string, approved: boolean): Promise<void>
@@ -354,7 +363,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     stopWatching()
   },
 
-  sendMessage: async (agentId, sessionId, content, command) => {
+  sendMessage: async (agentId, sessionId, content, command, interrupt) => {
     if (!transport) return false
     const view = get().agentStates[agentId] ?? emptyView()
     const text = (content ?? view.pendingSend?.content ?? '').trim()
@@ -380,7 +389,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
       // One entry point: the session on screen. The bound Chat (if any) never
       // receives a copy of these words, so there is no second surface to keep
       // the turn on and no pin to ask for one.
-      const mid = await transport.send(agentId, sessionId, text, cmd)
+      const mid = await transport.send(agentId, sessionId, text, cmd, interrupt)
       // Optimistic bubble: the authoritative copy arrives with the idle
       // reload and merges over this entry; this keeps the echo instant.
       set((s) => {
