@@ -145,6 +145,9 @@ button {
 .navbar-title {
   font-size: 17px;
   font-weight: 600;
+  /* The bar's title is the largest recurring text in the app, and at 17px the
+   * font's own spacing is already too loose for it. */
+  letter-spacing: var(--tracking-display);
   text-align: center;
   /* Without min-width:0 a long session title widens the grid column and
    * pushes the back button off-screen. */
@@ -358,6 +361,10 @@ button {
   font-size: 13px;
   color: var(--color-label-secondary);
   text-transform: uppercase;
+  /* The two uppercase rules in the app are exactly where wide tracking
+   * belongs: capitals are uniform blocks once the lowercase ascenders are
+   * gone, and the eye needs the gaps to find the word boundary. */
+  letter-spacing: var(--tracking-caps);
   /* The label sits on the PAGE, not on a card — it names the card below it. */
   background: var(--color-page-bg);
   display: flex;
@@ -1494,6 +1501,9 @@ button {
 .empty-title {
   font-size: 17px;
   font-weight: 600;
+  /* Same 17/600 family as the navbar and drawer titles: either all three take
+   * the display value or the app has two ideas about what a heading is. */
+  letter-spacing: var(--tracking-display);
 }
 .empty-sub {
   font-size: 13px;
@@ -1511,6 +1521,9 @@ button {
   font-size: 13px;
   color: var(--color-label-secondary);
   text-transform: uppercase;
+  /* Uppercasing a 13px caption is what makes it a caption; the tracking is
+   * what makes it readable once the lowercase shapes are gone. */
+  letter-spacing: var(--tracking-caps);
 }
 .menu-row {
   display: flex;
@@ -1807,6 +1820,9 @@ button {
 .boot-title {
   font-size: 22px;
   font-weight: 600;
+  /* The largest text the app paints, and the one place the display value is
+   * fully earned rather than defensive. */
+  letter-spacing: var(--tracking-display);
 }
 .boot-sub {
   font-size: 14px;
@@ -2540,6 +2556,7 @@ button {
 .drawer-title {
   font-size: 17px;
   font-weight: 600;
+  letter-spacing: var(--tracking-display);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
