@@ -312,7 +312,6 @@ export function UserChatScreen() {
               blocked: sending || !me || uploads.some((u) => u.status === 'uploading'),
             },
             { send: () => void submit(), stop: () => {} },
-            { stop: tr('停止'), send: tr('发送'), sendNow: tr('发送并打断当前回答') },
           )}
         />
 

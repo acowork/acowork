@@ -172,7 +172,7 @@ export function AgentChatScreen() {
   const hostFact = useChatHostStatus(agentId ?? undefined, hostSid)
   // The claim is the device's own guess; an idle host is positive evidence the
   // turn is over — the same D9 rule read the other way round.
-  const { turnLive, working } = hostTurnState(
+  const { turnLive, running, working } = hostTurnState(
     turnInflight(rows, inflightTurn),
     hostFact,
     sending,
@@ -277,12 +277,14 @@ export function AgentChatScreen() {
 
   const button = composerButtonState(
     {
-      live: working,
+      // `running`, not `working`: the POST this device has in flight is not a
+      // turn yet, so the circle must not offer Stop over it. And a Stop needs
+      // a session to stop — an unresolved host means the circle stays Send.
+      live: hostSid ? running : false,
       hasDraft: draft.trim().length > 0 || readyIds().length > 0,
-      blocked: uploads.some((u) => u.status === 'uploading'),
+      blocked: sending || uploads.some((u) => u.status === 'uploading'),
     },
     { send, stop },
-    { stop: tr('停止'), send: tr('发送'), sendNow: tr('发送并打断当前回答') },
   )
 
   /** Answering an addressing card (ADR-106 D6): re-send the human's OWN words

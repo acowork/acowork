@@ -277,7 +277,7 @@ export function GroupChatScreen() {
   // the claim-driven line it already had (the group rule is not narrowed here).
   const hostMap = useChatHostSessionMap(agentParticipants.map((c) => c.id), activeGroupId ?? undefined)
   const hostFact = useChatHostStatus(turnHeaderId ?? undefined, turnHeaderId ? hostMap[turnHeaderId] : null)
-  const { turnLive, working } = hostTurnState(
+  const { turnLive, running, working } = hostTurnState(
     turnInflight(rows, inflightTurn),
     hostFact,
     sending,
@@ -391,22 +391,27 @@ export function GroupChatScreen() {
     })
   }
 
+  /** Whose host a Stop would hit: the claim names the responder, and that
+   *  agent's own host session is what is running (ADR-135 D22). */
+  const stopHost = (turnHeaderId && hostMap[turnHeaderId]) || null
+
   /** Desktop's Stop circle. The group has one host per agent, and the claim
    *  names who it is waiting on — that agent's host is what gets stopped. */
   const stop = () => {
-    const host = turnHeaderId ? hostMap[turnHeaderId] : undefined
-    if (!turnHeaderId || !host) return
-    void useChatSessionStore.getState().stopTurn(turnHeaderId, host, activeGroupId ?? undefined)
+    if (!turnHeaderId || !stopHost) return
+    void useChatSessionStore.getState().stopTurn(turnHeaderId, stopHost, activeGroupId ?? undefined)
   }
 
   const button = composerButtonState(
     {
-      live: working,
+      // `running`, not `working`: the POST this device has in flight is not a
+      // turn yet, so the circle must not offer Stop over it. And a Stop needs
+      // a session to stop — an unresolved host means the circle stays Send.
+      live: stopHost ? running : false,
       hasDraft: draft.trim().length > 0 || hasPendingRefs || readyIds().length > 0,
-      blocked: uploads.some((u) => u.status === 'uploading'),
+      blocked: sending || uploads.some((u) => u.status === 'uploading'),
     },
     { send, stop },
-    { stop: tr('停止'), send: tr('发送'), sendNow: tr('发送并打断当前回答') },
   )
 
   /** Answering an addressing card: re-deliver the human's OWN words, now

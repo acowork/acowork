@@ -406,11 +406,12 @@ export function ChatDetailScreen() {
       // circle can do is send the first message.
       live: activeId ? live : false,
       hasDraft: draft.trim().length > 0,
-      blocked: false,
+      // The POST already in flight: the draft is still in the box until it
+      // answers, so an unblocked circle would send the same words twice.
+      blocked: state?.pendingSend?.state === 'sending',
       readOnly,
     },
     { send: () => void (activeId ? send() : sendFirst()), stop },
-    { stop: tr('停止'), send: tr('发送'), sendNow: tr('发送并打断当前回答') },
   )
 
   const approvalRequestId =

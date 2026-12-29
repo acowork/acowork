@@ -99,11 +99,17 @@ export function useChatHostStatus(
 
 /** What one Chat surface may claim about the turn it is in. */
 export interface HostTurnState {
-  /** The turn is still going: the device's own claim, vetoed by an idle host. */
+  /** The turn is still going: the device's own claim, vetoed by an idle host.
+   *  This is what the turn header names. */
   turnLive: boolean
-  /** The composer takes no second message while a turn is live. */
-  composerLocked: boolean
-  /** The "正在处理…" line — the ONE state both the lock and the line read. */
+  /** The backend really runs a turn — the composer's Send/Stop circle reads
+   *  this one. Desktop's `isProcessing(sessionStatus)`: the POST this device
+   *  has in flight is NOT a running turn, or a second tap on the circle (the
+   *  draft is already gone) would stop the turn it just started. */
+  running: boolean
+  /** The "正在处理…" line and the one-step send's `interrupt`. The claim this
+   *  device still holds counts here, so the line stays up between the POST
+   *  and the host's own status. */
   working: boolean
 }
 
@@ -123,6 +129,6 @@ export function hostTurnState(
 ): HostTurnState {
   const hostBusy = hostFact ? isWorking(hostFact.status) : null
   const turnLive = claimLive && hostBusy !== false
-  const composerLocked = sending || turnLive
-  return { turnLive, composerLocked, working: composerLocked || hostBusy === true }
+  const running = turnLive || hostBusy === true
+  return { turnLive, running, working: sending || running }
 }

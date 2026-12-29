@@ -13,11 +13,15 @@
  * running turn), while SEND is.
  */
 
+import { t as tr } from '../i18n'
+
 export type ComposerButtonMode = 'send' | 'stop'
 
 export interface ComposerButtonInput {
-  /** A turn is running on this surface (the host's `session_state`, or the
-   *  send claim the surface is still waiting on). */
+  /** A turn is really running on this surface — Desktop's
+   *  `isProcessing(sessionStatus)`. NOT the POST this device has in flight:
+   *  the draft is already gone by then, and Stop over it would halt the turn
+   *  the human just started. */
   live: boolean
   /** The composer holds text or a resolved attachment. */
   hasDraft: boolean
@@ -38,10 +42,18 @@ export interface ComposerButtonState {
   onPress: () => void
 }
 
+/** The three things the circle can say — always these three keys, so they
+ *  default here instead of being spelled out at every call site. */
+export type ComposerButtonLabels = { stop: string; send: string; sendNow: string }
+
 export function composerButtonState(
   input: ComposerButtonInput,
   actions: { send: () => void; stop: () => void },
-  labels: { stop: string; send: string; sendNow: string },
+  labels: ComposerButtonLabels = {
+    stop: tr('停止'),
+    send: tr('发送'),
+    sendNow: tr('发送并打断当前回答'),
+  },
 ): ComposerButtonState {
   const mode: ComposerButtonMode = input.live && !input.hasDraft ? 'stop' : 'send'
   const disabled = input.readOnly === true || (mode === 'stop' ? false : input.blocked)

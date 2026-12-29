@@ -118,10 +118,10 @@ describe('M1 — chat host session coordinates', () => {
     expect(api.resolveChatHostSession).not.toHaveBeenCalled()
   })
 
-  it('an idle host vetoes the send claim — no "working" line, unlocked composer', () => {
+  it('an idle host vetoes the send claim — no "working" line, no running turn', () => {
     expect(hostTurnState(true, { status: 'idle' }, false)).toEqual({
       turnLive: false,
-      composerLocked: false,
+      running: false,
       working: false,
     })
   })
@@ -135,15 +135,21 @@ describe('M1 — chat host session coordinates', () => {
   it('no host fact keeps the claim-only behaviour exactly as before', () => {
     expect(hostTurnState(true, undefined, false)).toEqual({
       turnLive: true,
-      composerLocked: true,
+      running: true,
       working: true,
     })
     expect(hostTurnState(false, undefined, false)).toEqual({
       turnLive: false,
-      composerLocked: false,
+      running: false,
       working: false,
     })
     expect(hostTurnState(false, undefined, true).working).toBe(true)
+  })
+
+  it('the POST this device has in flight is working but NOT running — the Stop circle never covers it', () => {
+    const inFlight = hostTurnState(false, undefined, true)
+    expect(inFlight.working).toBe(true)
+    expect(inFlight.running).toBe(false)
   })
 })
 

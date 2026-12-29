@@ -21,6 +21,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
+;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+
 const api = vi.hoisted(() => ({
   fetchDefaultChatSession: vi.fn(async () => ({
     session_id: 'cs-1',
@@ -44,7 +46,7 @@ const api = vi.hoisted(() => ({
     ) => ({ message_id: 'm-1', status: 'delivered' }),
   ),
   stopSession: vi.fn(async () => undefined),
-  resolveChatHostSession: vi.fn(async () => null),
+  resolveChatHostSession: vi.fn(async (): Promise<string | null> => null),
   fetchChatBlocks: vi.fn(async () => []),
 }))
 
@@ -190,5 +192,30 @@ describe('the 1:1 chat composer carries the `+` too', () => {
     expect(row!.querySelector('[aria-label="添加"]')).toBeTruthy()
     const field = container.querySelector<HTMLTextAreaElement>('.composer-input')!
     expect(field.disabled).toBe(false)
+  })
+
+  const sendLabel = () => container.querySelector('.composer-send')!.getAttribute('aria-label')
+
+  it('no host to stop → the circle stays Send, never a dead Stop', async () => {
+    // `resolveChatHostSession` answers null here (the fixture default): the
+    // claim alone would light Stop, and stop() would return without a word.
+    useChatSessionStore.setState({ inflight: { 'cs-1': { messageId: 'm-1', at: Date.now() } } })
+    await act(async () => root.render(<AgentChatScreen />))
+    expect(sendLabel()).toBe('发送')
+  })
+
+  it('the POST in flight is not a running turn — Stop only once the host runs', async () => {
+    api.resolveChatHostSession.mockResolvedValueOnce('host-9')
+    // Nothing published for host-9 yet: `hostBusy` is unknown, so only a real
+    // claim may light Stop. The send POST sets `sending` — not a turn.
+    await act(async () => root.render(<AgentChatScreen />))
+    await act(async () => {
+      useChatSessionStore.setState({ sending: { 'cs-1': true } })
+    })
+    expect(sendLabel()).toBe('发送')
+    await act(async () => {
+      useChatSessionStore.setState({ inflight: { 'cs-1': { messageId: 'm-1', at: Date.now() } } })
+    })
+    expect(sendLabel()).toBe('停止')
   })
 })

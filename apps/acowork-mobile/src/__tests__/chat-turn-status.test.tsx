@@ -21,6 +21,7 @@ import { useAuthStore } from '../stores/authStore'
 import { useAgentStore } from '../stores/agentStore'
 import { useChatStore } from '../stores/chatStore'
 import { useChatSessionStore } from '../stores/chatSessionStore'
+import { rememberChatHostSessionId } from '../lib/chatHostSession'
 import type { InflightTurn } from '../lib/chatTurnInflight'
 import type { ChatMessageRow } from '../lib/types'
 
@@ -74,6 +75,9 @@ let root: Root
 
 /** Seed the surface with a window and (optionally) the claim of a send. */
 function seed(tail: ChatMessageRow[], inflight: Record<string, InflightTurn | undefined>): void {
+  // The chat host this Chat's turns run on: the Stop circle needs a session to
+  // stop, and the cache is what makes that known on the first paint.
+  rememberChatHostSessionId(AGENT, SESSION, 'host-1')
   useChatSessionStore.setState({
     byAgent: { [AGENT]: { sessionId: SESSION, resolved: true } },
     windows: {
