@@ -43,6 +43,8 @@ interface BotTokenDonutProps {
   page: number;
   pageCount: number;
   onPageChange: (page: number) => void;
+  /** 点一行图例 = 打开那只 bot 的聊天（行就是 bot 清单的一行）。 */
+  onSelectBot: (instanceId: string) => void;
   /** 本周工时的文案（调用方已经绑好了 i18n，这里只管画）。 */
   durationLabel: (ms: number) => string;
 }
@@ -66,6 +68,7 @@ export function BotTokenDonut({
   page,
   pageCount,
   onPageChange,
+  onSelectBot,
   durationLabel,
 }: BotTokenDonutProps) {
   const { t } = useTranslation();
@@ -78,11 +81,13 @@ export function BotTokenDonut({
   });
 
   const legendRow = (e: BotTokenSlice) => (
-    <div
+    <button
       key={e.row.instanceId}
+      type="button"
+      onClick={() => onSelectBot(e.row.instanceId)}
       data-testid={`pm-dashboard-bot-history-${e.row.instanceId}`}
       className={cn(
-        "flex items-center gap-2 rounded-md px-1 py-0.5",
+        "flex w-full items-center gap-2 rounded-md px-1 py-0.5 text-left",
         hovered === e.row.instanceId && "bg-surface-hover",
       )}
       onMouseEnter={() => setHovered(e.row.instanceId)}
@@ -113,7 +118,7 @@ export function BotTokenDonut({
           {formatTokens(e.value)}
         </span>
       </span>
-    </div>
+    </button>
   );
 
   return (

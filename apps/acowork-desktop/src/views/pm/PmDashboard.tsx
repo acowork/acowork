@@ -507,6 +507,13 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
     void openDocInDocsView(row.docId);
     useLayoutStore.getState().requestNavView("docs");
   }, []);
+  /** Bot 行跳到它的聊天页：契约与侧栏的 bot 叶子一致（`showChatPane()` +
+   *  `selectAgent(id)`）—— `selectAgent` 自己会 pin 会话并关掉正开着的群聊 /
+   *  私聊，再 `requestNavView("chat")` 把中栏从 PM 视图切回聊天。 */
+  const openBot = useCallback((instanceId: string) => {
+    useAgentStore.getState().selectAgent(instanceId);
+    useLayoutStore.getState().requestNavView("chat");
+  }, []);
 
   const [rejecting, setRejecting] = useState<string | null>(null);
   const approvalList = approvals.data ?? [];
@@ -720,10 +727,10 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                   botRows
                     .filter((row) => row.working)
                     .map((row) => (
-                      <div
+                      <RowButton
                         key={row.instanceId}
-                        data-testid={`pm-dashboard-bot-${row.instanceId}`}
-                        className="list-row flex w-full items-center gap-2 rounded-lg px-2 py-1.5"
+                        testId={`pm-dashboard-bot-${row.instanceId}`}
+                        onClick={() => openBot(row.instanceId)}
                       >
                         <span className="shrink-0 rounded-full ring-2 ring-[var(--color-accent)]/60">
                           <AgentAvatar
@@ -747,7 +754,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                         >
                           {workingLabel(row.workingSince)}
                         </span>
-                      </div>
+                      </RowButton>
                     ))
                 )}
               </Card>
@@ -793,6 +800,7 @@ export function PmDashboard({ onOpenTask }: { onOpenTask: (taskId: string) => vo
                       page={data.page}
                       pageCount={data.pageCount}
                       onPageChange={setBotPage}
+                      onSelectBot={openBot}
                       durationLabel={durationLabel}
                     />
                   )}

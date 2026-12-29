@@ -41,6 +41,7 @@ describe("BotTokenDonut", () => {
         page={0}
         pageCount={1}
         onPageChange={() => {}}
+        onSelectBot={() => {}}
         durationLabel={durationLabel}
       />,
     );
@@ -58,6 +59,7 @@ describe("BotTokenDonut", () => {
       top,
       total: all.length,
       totalTokens: all.reduce((s, r) => s + r.tokens, 0),
+      onSelectBot: () => {},
       durationLabel,
     };
 
@@ -103,10 +105,35 @@ describe("BotTokenDonut", () => {
         page={0}
         pageCount={1}
         onPageChange={() => {}}
+        onSelectBot={() => {}}
         durationLabel={durationLabel}
       />,
     );
     fireEvent.mouseEnter(screen.getByTestId("pm-dashboard-bot-history-a"));
     expect(screen.getByTestId("pm-dashboard-bot-history-a").className).toContain("bg-surface-hover");
+  });
+
+  /** 图例行就是 bot 清单的一行：点它 = 打开那只 bot 的聊天。行必须是按钮
+   *  （键盘可达），且回调拿到的是那一行的 instanceId。 */
+  it("hands the clicked legend row's bot id to onSelectBot", () => {
+    const rows = [row("a", 900), row("b", 100)];
+    const onSelectBot = vi.fn();
+    render(
+      <BotTokenDonut
+        rows={rows}
+        top={rows}
+        total={rows.length}
+        totalTokens={1000}
+        page={0}
+        pageCount={1}
+        onPageChange={() => {}}
+        onSelectBot={onSelectBot}
+        durationLabel={durationLabel}
+      />,
+    );
+    const rowB = screen.getByTestId("pm-dashboard-bot-history-b");
+    expect(rowB.tagName).toBe("BUTTON");
+    fireEvent.click(rowB);
+    expect(onSelectBot).toHaveBeenCalledWith("b");
   });
 });

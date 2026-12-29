@@ -111,11 +111,14 @@ vi.mock("../../lib/dashboard/botWorkload", async (importOriginal) => {
 import { PmDashboard } from "./PmDashboard";
 import { useAgentStore } from "../../stores/agentStore";
 import { useAuthStore } from "../../stores/authStore";
+import { useChatStore } from "../../stores/chatStore";
 import { useDashboardStore } from "../../stores/dashboardStore";
 import { useDocEditorStore } from "../../stores/doc/editorStore";
+import { useLayoutStore } from "../../stores/layoutStore";
 import { usePmApprovalStore } from "../../stores/pm/approvalStore";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
+import { useWorkingClockStore } from "../../stores/workingClockStore";
 
 const ME = "u-me";
 
@@ -232,7 +235,10 @@ beforeEach(() => {
   useAuthStore.setState({
     account: { user_id: ME, username: "me", display_name: "Me" } as never,
   });
-  useAgentStore.setState({ agents: {} } as never);
+  useAgentStore.setState({ agents: {}, selectedAgentId: null } as never);
+  useChatStore.setState({ agentStates: {} } as never);
+  useWorkingClockStore.setState({ workingSince: {} } as never);
+  useLayoutStore.setState({ navViewRequest: null, navViewRequestSeq: 0 });
   usePmProjectStore.setState({
     projects: [
       {
@@ -718,6 +724,39 @@ describe("PmDashboard", () => {
     const card = screen.getByTestId("pm-dashboard-bots-stats");
     // `footer={...}` 写在 `>` 之后就不是属性，而是正文里的字面文本 `footer=`。
     expect(card.textContent).not.toContain("footer=");
+  });
+
+  /**
+   * 行是 bot 清单的一行 —— 点它必须**跳进那只 bot 的聊天**，而不是只把数字
+   * 读一遍。契约与侧栏的 bot 叶子同一条：`selectAgent(id)`（它自己会 pin 会话、
+   * 关掉正开着的群聊/私聊）+ `requestNavView("chat")`（把中栏从 PM 切回聊天）。
+   */
+  it("opens the bot's chat from a working row and from a workload legend row", async () => {
+    useAgentStore.setState({
+      agents: {
+        "inst-a": { meta: { instance_id: "inst-a", name: "Alpha bot", alive: true } },
+      },
+    } as never);
+    // 会话已经在场 → `selectAgent` 的 resolveActiveSession 直接 noop，测试不发请求。
+    useChatStore.setState({ agentStates: { "inst-a": { activeSessionId: "s-1" } } } as never);
+    useWorkingClockStore.setState({ workingSince: { "inst-a": null } });
+    workloadMocks.fetchBotWorkload.mockResolvedValue(workloadPage());
+
+    render(<PmDashboard onOpenTask={() => {}} />);
+
+    const row = await vi.waitFor(() => screen.getByTestId("pm-dashboard-bot-inst-a"));
+    expect(row.tagName).toBe("BUTTON");
+    fireEvent.click(row);
+    expect(useAgentStore.getState().selectedAgentId).toBe("inst-a");
+    expect(useLayoutStore.getState().navViewRequest).toBe("chat");
+
+    // 图例行同理：先清掉选中，再点一次，证明是这一行自己在起作用。
+    useAgentStore.setState({ selectedAgentId: null } as never);
+    useLayoutStore.setState({ navViewRequest: null, navViewRequestSeq: 0 });
+    const legend = await vi.waitFor(() => screen.getByTestId("pm-dashboard-bot-history-inst-a"));
+    fireEvent.click(legend);
+    expect(useAgentStore.getState().selectedAgentId).toBe("inst-a");
+    expect(useLayoutStore.getState().navViewRequest).toBe("chat");
   });
 
 });
