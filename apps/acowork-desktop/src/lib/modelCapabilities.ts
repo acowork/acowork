@@ -90,3 +90,35 @@ export function isStaleModelPick(
   if (models.length === 0) return false;
   return !models.some((m) => m.name === name);
 }
+
+/** The part of a Chat draft that names a model and the level it runs at.
+ *  Structural on purpose: `lib` never imports the store's `ChatSessionConfig`,
+ *  and every other draft field (`workspace`) passes through untouched. */
+export interface DraftModelPick {
+  model?: string;
+  provider?: string;
+  reasoning_effort?: string;
+}
+
+/**
+ * The write-back half of `isStaleModelPick`: drops a stale model pick from a
+ * Chat draft so the caller can persist the pruned value.
+ *
+ * `model` / `provider` / `reasoning_effort` only mean something together — a
+ * level of the old model need not exist on the one that replaces it — so all
+ * three go, and the rest of the draft is returned as it was. Dropping the pick
+ * for display but leaving it stored is the half-fix that made the chips and the
+ * persisted seed disagree; persisting THIS result is what keeps the stored
+ * `session_config`, what the menu shows and what a turn carries one fact.
+ */
+export function pruneStaleDraftModel<T extends DraftModelPick>(
+  models: readonly ModelEntry[],
+  draft: T,
+): { draft: T; changed: boolean } {
+  if (!isStaleModelPick(models, draft.model)) return { draft, changed: false };
+  const next: DraftModelPick = { ...draft };
+  delete next.model;
+  delete next.provider;
+  delete next.reasoning_effort;
+  return { draft: next as T, changed: true };
+}

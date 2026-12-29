@@ -3,6 +3,7 @@ import {
   resolveDefaultReasoningEffort,
   defaultEffortOf,
   isStaleModelPick,
+  pruneStaleDraftModel,
 } from "./modelCapabilities";
 import type { ModelEntry } from "./types";
 
@@ -185,5 +186,45 @@ describe("isStaleModelPick", () => {
 
   it("never flags while the inventory has not loaded", () => {
     expect(isStaleModelPick([], "deepseek-v4.1-flash")).toBe(false);
+  });
+});
+
+describe("pruneStaleDraftModel", () => {
+  const inventory: ModelEntry[] = [
+    { name: "deepseek-v4.1-flash-1214", provider: "custom-qwenai", reasoning: true },
+  ];
+
+  it("drops the whole stale pick and keeps the rest of the draft", () => {
+    const draft = {
+      model: "deepseek-v4.1-flash",
+      provider: "custom-qwenai",
+      reasoning_effort: "high",
+      workspace: "/w",
+    };
+    expect(pruneStaleDraftModel(inventory, draft)).toEqual({
+      draft: { workspace: "/w" },
+      changed: true,
+    });
+  });
+
+  it("returns the same draft untouched when the pick is still listed", () => {
+    const draft = {
+      model: "deepseek-v4.1-flash-1214",
+      provider: "custom-qwenai",
+      reasoning_effort: "medium",
+    };
+    const out = pruneStaleDraftModel(inventory, draft);
+    expect(out.changed).toBe(false);
+    expect(out.draft).toBe(draft);
+  });
+
+  it("does nothing while the inventory has not loaded", () => {
+    const draft = { model: "deepseek-v4.1-flash", provider: "custom-qwenai" };
+    expect(pruneStaleDraftModel([], draft)).toEqual({ draft, changed: false });
+  });
+
+  it("does nothing to a draft that names no model", () => {
+    const draft = { workspace: "/w" };
+    expect(pruneStaleDraftModel(inventory, draft)).toEqual({ draft, changed: false });
   });
 });

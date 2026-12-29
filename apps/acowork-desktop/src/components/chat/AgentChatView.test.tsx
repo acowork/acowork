@@ -35,6 +35,7 @@ let settleTurnMock: ReturnType<typeof vi.fn> = vi.fn();
 let drafts: Record<string, unknown> = {};
 let availableModels: unknown[] = [];
 let sendTextMock: ReturnType<typeof vi.fn> = vi.fn();
+let saveDraftMock: ReturnType<typeof vi.fn> = vi.fn();
 // Pending "Add to Chat" references the spill landed on the composer, in call
 // order (`addAttachedContext(chatSessionId, ref)`).
 let attachedRefCalls: unknown[][] = [];
@@ -68,7 +69,7 @@ vi.mock("../../stores/chatSessionStore", async (importOriginal) => {
           loadNewer: vi.fn().mockResolvedValue(undefined),
           clearLocate: vi.fn(),
           setMode: (...a: unknown[]) => setModeMock(...(a as [])),
-          saveDraft: vi.fn().mockResolvedValue(undefined),
+          saveDraft: (...a: unknown[]) => saveDraftMock(...(a as [])),
           settleTurn: (...a: unknown[]) => settleTurnMock(...(a as [])),
           upload: vi.fn().mockResolvedValue({ id: "a1", filename: "f", mime: "image/png", size: 1 }),
         }),
@@ -385,6 +386,7 @@ describe("AgentChatView event-log wiring", () => {
     openSessionMock = vi.fn().mockResolvedValue(undefined);
     seedTitleMock = vi.fn();
     sendTextMock = vi.fn().mockResolvedValue(undefined);
+    saveDraftMock = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal(
       "fetch",
       vi.fn().mockRejectedValue(new Error("no network in test")),
@@ -1004,7 +1006,12 @@ describe("AgentChatView reasoning-effort toggle", () => {
   // menu showed a model with no slider while the execution menu showed one.
   it("ignores a draft model the inventory no longer lists", async () => {
     drafts = {
-      [SESSION]: { model: "deepseek-v4.1-flash", provider: "custom-qwenai" },
+      [SESSION]: {
+        model: "deepseek-v4.1-flash",
+        provider: "custom-qwenai",
+        reasoning_effort: "high",
+        workspace: "/w",
+      },
     };
     agentModelDefaults = {
       model: "deepseek-v4.1-flash-1214",
@@ -1028,6 +1035,12 @@ describe("AgentChatView reasoning-effort toggle", () => {
     expect(screen.getByTestId("model-menu").getAttribute("data-effort")).toBe(
       "medium",
     );
+    // And the stale pick is written back, not only hidden: the session row's
+    // `session_config`, the chips and the seed a turn carries stay one fact.
+    await waitFor(() =>
+      expect(saveDraftMock).toHaveBeenCalledWith(AGENT, { workspace: "/w" }),
+    );
+    expect(saveDraftMock).toHaveBeenCalledTimes(1);
   });
 
   it("shows no depth for a model that does not support reasoning", () => {

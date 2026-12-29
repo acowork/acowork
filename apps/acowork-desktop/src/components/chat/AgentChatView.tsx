@@ -98,7 +98,7 @@ import {
 } from "../common/VirtualRowList";
 import { ModelMenu } from "./ChatPanel";
 import { ConfigureModelButton } from "./ConfigureModelButton";
-import { defaultEffortOf, isStaleModelPick } from "../../lib/modelCapabilities";
+import { defaultEffortOf, pruneStaleDraftModel } from "../../lib/modelCapabilities";
 import { policyFromAgentMeta } from "../../lib/externalUi";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
@@ -1280,10 +1280,27 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // select and would kill the reasoning control with it. Treat the stale
   // pick as absent and let the bound session / agent default (what the
   // backend would run with anyway) resolve instead.
-  const draftStale = isStaleModelPick(availableModels, draft.model);
-  const draftModelPick = draftStale ? undefined : draft.model;
-  const draftProviderPick = draftStale ? undefined : draft.provider;
-  const draftEffortPick = draftStale ? undefined : draft.reasoning_effort;
+  const { draft: draftPick, changed: draftPickPruned } = pruneStaleDraftModel(
+    availableModels,
+    draft,
+  );
+  const draftModelPick = draftPick.model;
+  const draftProviderPick = draftPick.provider;
+  const draftEffortPick = draftPick.reasoning_effort;
+  // Ignoring the stale pick on screen is only half of it: the stored
+  // `session_config` would keep naming a model that does not exist, so the
+  // chips, the seed a turn carries and the session row would be three
+  // different facts. Write the pruned draft back once. The ref is what keeps
+  // a failed PATCH from looping: `saveDraft` reverts its cache on failure,
+  // which re-renders with the same stale draft.
+  const stalePickWriteRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!draftPickPruned) return;
+    const key = `${agentId}:${JSON.stringify(draft)}`;
+    if (stalePickWriteRef.current === key) return;
+    stalePickWriteRef.current = key;
+    void saveDraft(agentId, draftPick);
+  }, [agentId, draft, draftPick, draftPickPruned, saveDraft]);
   const currentModelId =
     draftModelPick ?? hostSessionConfig?.model ?? agentModel?.model ?? null;
   const currentProviderId =
