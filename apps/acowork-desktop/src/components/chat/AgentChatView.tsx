@@ -98,7 +98,7 @@ import {
 } from "../common/VirtualRowList";
 import { ModelMenu } from "./ChatPanel";
 import { ConfigureModelButton } from "./ConfigureModelButton";
-import { defaultEffortOf } from "../../lib/modelCapabilities";
+import { defaultEffortOf, isStaleModelPick } from "../../lib/modelCapabilities";
 import { policyFromAgentMeta } from "../../lib/externalUi";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { ChatUsageIcon } from "./ChatUsageIcon";
@@ -1274,10 +1274,23 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // last resort — the per-agent `/model` endpoint — has answered empty
   // strings since ADR-033, which is why a draft-less Chat showed no model
   // and no reasoning control while its own execution session showed both.
+  // A draft model the provider's list no longer offers (the model id was
+  // renamed after the draft was saved) is stale: it cannot be matched to an
+  // inventory entry, so honoring it would show a model the menu cannot
+  // select and would kill the reasoning control with it. Treat the stale
+  // pick as absent and let the bound session / agent default (what the
+  // backend would run with anyway) resolve instead.
+  const draftStale = isStaleModelPick(availableModels, draft.model);
+  const draftModelPick = draftStale ? undefined : draft.model;
+  const draftProviderPick = draftStale ? undefined : draft.provider;
+  const draftEffortPick = draftStale ? undefined : draft.reasoning_effort;
   const currentModelId =
-    draft.model ?? hostSessionConfig?.model ?? agentModel?.model ?? null;
+    draftModelPick ?? hostSessionConfig?.model ?? agentModel?.model ?? null;
   const currentProviderId =
-    draft.provider ?? hostSessionConfig?.provider ?? agentModel?.provider ?? null;
+    draftProviderPick ??
+    hostSessionConfig?.provider ??
+    agentModel?.provider ??
+    null;
   // Reasoning affordance comes from the model inventory (the Chat surface
   // has no session to read `reasoningEffort` off). The label is resolved
   // through `defaultEffortOf` — the same three-level chain the execution
@@ -1296,8 +1309,8 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // model, the level comes from that model's own default instead. A host
   // session without a resolved model yet contributes no effort either.
   const reasoningEffort =
-    draft.reasoning_effort ??
-    (draft.model
+    draftEffortPick ??
+    (draftModelPick
       ? undefined
       : hostSessionConfig?.model
         ? hostSessionConfig.reasoningEffort

@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { resolveDefaultReasoningEffort, defaultEffortOf } from "./modelCapabilities";
+import {
+  resolveDefaultReasoningEffort,
+  defaultEffortOf,
+  isStaleModelPick,
+} from "./modelCapabilities";
 import type { ModelEntry } from "./types";
 
 // resolveDefaultReasoningEffort is the single source of truth used by both
@@ -156,5 +160,30 @@ describe("defaultEffortOf", () => {
         resolveDefaultReasoningEffort(MODELS, m.name, m.provider),
       );
     }
+  });
+});
+
+describe("isStaleModelPick", () => {
+  const inventory: ModelEntry[] = [
+    { name: "deepseek-v4.1-flash-1214", provider: "custom-qwenai", reasoning: true },
+  ];
+
+  it("flags a name the loaded inventory does not list", () => {
+    // Field case: the saved draft still says `deepseek-v4.1-flash` after the
+    // provider renamed it to the dated id.
+    expect(isStaleModelPick(inventory, "deepseek-v4.1-flash")).toBe(true);
+  });
+
+  it("keeps a pick the inventory still lists", () => {
+    expect(isStaleModelPick(inventory, "deepseek-v4.1-flash-1214")).toBe(false);
+  });
+
+  it("keeps an absent pick (draft names no model)", () => {
+    expect(isStaleModelPick(inventory, undefined)).toBe(false);
+    expect(isStaleModelPick(inventory, "")).toBe(false);
+  });
+
+  it("never flags while the inventory has not loaded", () => {
+    expect(isStaleModelPick([], "deepseek-v4.1-flash")).toBe(false);
   });
 });

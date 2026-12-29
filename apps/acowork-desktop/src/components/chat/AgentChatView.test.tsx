@@ -997,6 +997,39 @@ describe("AgentChatView reasoning-effort toggle", () => {
     expect(screen.getByTestId("model-menu").getAttribute("data-effort")).toBe("medium");
   });
 
+  // Field regression (Ponytail.TB.Dev): the chat draft still named the model
+  // id the provider had before the rename (`deepseek-v4.1-flash`, no
+  // inventory entry). It shadowed the agent default and — capability lookup
+  // keyed on the name — the reasoning control vanished entirely: the chat
+  // menu showed a model with no slider while the execution menu showed one.
+  it("ignores a draft model the inventory no longer lists", async () => {
+    drafts = {
+      [SESSION]: { model: "deepseek-v4.1-flash", provider: "custom-qwenai" },
+    };
+    agentModelDefaults = {
+      model: "deepseek-v4.1-flash-1214",
+      provider: "custom-qwenai",
+      reasoningEffort: "medium",
+    };
+    availableModels = [
+      {
+        name: "deepseek-v4.1-flash-1214",
+        provider: "custom-qwenai",
+        reasoning: true,
+        default_reasoning_effort: "medium",
+      },
+    ];
+    render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("model-menu").getAttribute("data-model")).toBe(
+        "deepseek-v4.1-flash-1214",
+      ),
+    );
+    expect(screen.getByTestId("model-menu").getAttribute("data-effort")).toBe(
+      "medium",
+    );
+  });
+
   it("shows no depth for a model that does not support reasoning", () => {
     availableModels = [{ name: "qwen3.8-flash", provider: "custom-loostone", reasoning: false }];
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);

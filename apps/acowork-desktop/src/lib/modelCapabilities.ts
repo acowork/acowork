@@ -69,3 +69,24 @@ export function defaultEffortOf(
   // Level 3: model doesn't support reasoning.
   return null;
 }
+
+/**
+ * A Chat draft's model pick is stale when the inventory has loaded and no
+ * longer lists it — the provider's model list was edited after the draft was
+ * saved (field report: `deepseek-v4.1-flash` → `deepseek-v4.1-flash-1214`).
+ * Honoring such a pick shows a model the menu cannot select AND, because the
+ * capability lookup is keyed on the name, drops the reasoning control
+ * entirely: the draft shadows the bound session and the agent default that
+ * the backend would actually run with.
+ *
+ * An EMPTY inventory means "not loaded yet", never stale — dropping the pick
+ * on a cold start would flash the chip to the agent default and back.
+ */
+export function isStaleModelPick(
+  models: readonly ModelEntry[],
+  name: string | undefined,
+): boolean {
+  if (!name) return false;
+  if (models.length === 0) return false;
+  return !models.some((m) => m.name === name);
+}
