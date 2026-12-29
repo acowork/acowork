@@ -924,10 +924,12 @@ export function SessionTabBar({
                   <button
                     onClick={(e) => handleClose(e, sessionId)}
                     className={cn(
+                      // Always occupy close-btn width — `hidden`→`flex` on hover
+                      // used to widen the tab and jump the title (and neighbors).
                       "shrink-0 rounded p-0.5 transition-opacity",
-                      // No reserved space when hidden — appears on hover, same
-                      // model as the file-editor tabs (see FileEditorPanel).
-                      isActive ? "opacity-60 hover:opacity-100 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15" : "hidden group-hover:flex opacity-60 hover:!opacity-100 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
+                      isActive
+                        ? "opacity-60 hover:opacity-100 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15"
+                        : "opacity-0 group-hover:opacity-60 hover:!opacity-100 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15",
                     )}
                   >
                     <X className="h-3 w-3" />
