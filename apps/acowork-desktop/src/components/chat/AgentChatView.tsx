@@ -143,6 +143,7 @@ import { showToast } from "../common/ToastProvider";
 import { useAuthStore } from "../../stores/authStore";
 import { useUserProfileStore } from "../../stores/userProfileStore";
 import { getAgentModelDefaults } from "../../lib/session-control";
+import { retryUntil } from "../../lib/retryUntil";
 import { useComposerSpill } from "./useComposerSpill";
 
 // ── Rows ───────────────────────────────────────────────────────────────
@@ -638,13 +639,20 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   );
   useEffect(() => {
     if (!agentSessionsReady) return;
-    let cancelled = false;
-    void getAgentModelDefaults(agentId).then((d) => {
-      if (d && !cancelled) setAgentModel(d);
+    // Retry-until-settled, not just re-arm-once: the flip can land in the
+    // Gateway's status→endpoint registration gap, where the read fails or
+    // cold-answers empty without being a retryable 503.
+    let settled = false;
+    return retryUntil({
+      isSettled: () => settled,
+      attempt: async () => {
+        const d = await getAgentModelDefaults(agentId);
+        if (d) {
+          settled = true;
+          setAgentModel(d);
+        }
+      },
     });
-    return () => {
-      cancelled = true;
-    };
   }, [agentId, agentSessionsReady]);
 
   // The conversation is BOUND here by the same middleware the grid card uses
@@ -780,19 +788,24 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // A Chat surface never opened the host session, so its config may not have
   // been pulled yet (the retained snapshot only lands for subscribed/loaded
   // sessions). One ADR-047 pull per resolved host session covers that — and
-  // it is re-armed on `gatewayStatus` like the agent-config read above: on a
-  // cold boot the first pull can fire while the Gateway is still coming up,
-  // and without a retry the menu stayed empty until some execution-surface
-  // visit happened to hydrate the same session.
+  // like the agent-config read above it rides the ADR-085 flip with a
+  // bounded settle-loop: on a cold boot or a manual start the first pull
+  // can fire before the Runtime answers, and without a retry the menu
+  // stayed empty until some surface visit happened to re-run the effect.
   useEffect(() => {
     if (!agentSessionsReady) return;
     if (!chatHostSessionId || hostSessionConfig?.model) return;
-    void useChatStore
-      .getState()
-      .fetchSessionConfig(agentId, chatHostSessionId)
-      .catch(() => {
-        /* the composer falls back to the agent config */
-      });
+    // Same gap as the agent-config read: a flip-armed one-shot pull can
+    // miss (registration race, non-503 cold shape) and never re-runs
+    // without a remount. Bounded settle-loop until the model lands.
+    return retryUntil({
+      isSettled: () =>
+        !!useChatStore.getState().agentStates?.[agentId]?.sessionStates?.[
+          chatHostSessionId
+        ]?.model,
+      attempt: () =>
+        useChatStore.getState().fetchSessionConfig(agentId, chatHostSessionId),
+    });
   }, [agentId, chatHostSessionId, hostSessionConfig?.model, agentSessionsReady]);
   const waitActivity = agentActivity(
     preferLiveActivity(chatHostStatus, waitRunStatus),

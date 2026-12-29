@@ -12,6 +12,7 @@ import {
   rememberChatHostSessionId,
   resolveChatHostSessionId,
 } from "../lib/chatHostSession";
+import { retryUntil } from "../lib/retryUntil";
 import { useAgentStore } from "../stores/agentStore";
 import { useChatStore } from "../stores/chatStore";
 
@@ -171,11 +172,24 @@ function useBoundHostSessionId(
   );
   useEffect(() => {
     if (!agentId || !sessionsReady) return;
-    const entry = useAgentStore.getState().agents?.[agentId];
-    if (entry && (entry.sessions?.length ?? 0) === 0) {
-      void useAgentStore.getState().fetchSessions(agentId);
-    }
-  }, [agentId, sessionsReady]);
+    // The flip-armed fetch can answer 200 with a list that proves nothing
+    // yet (Runtime registered its endpoint before its session index
+    // loaded), and `with503Retry` cannot see that — without a settle-loop
+    // the host stays unresolved until the surface remounts. A loaded list
+    // that simply lacks this chat's row is a fact, not a race, and settles.
+    const isSettled = () => {
+      const list = useAgentStore.getState().agents?.[agentId]?.sessions;
+      if (list === undefined) return false;
+      if (!chatSessionId) return true;
+      return (
+        list.some((x) => x.chat_session_id === chatSessionId) || list.length > 0
+      );
+    };
+    return retryUntil({
+      isSettled,
+      attempt: () => useAgentStore.getState().fetchSessions(agentId),
+    });
+  }, [agentId, chatSessionId, sessionsReady]);
   return bound;
 }
 

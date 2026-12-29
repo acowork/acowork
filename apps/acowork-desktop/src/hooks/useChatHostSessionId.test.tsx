@@ -112,6 +112,43 @@ describe("useChatHostSession", () => {
     await waitFor(() => expect(result.current.hostSessionId).toBe("host-sub"));
   });
 
+  it("re-fetches the session list until the bound row lands", async () => {
+    // Manual-start gap: the sessions_ready flip arms the fetch inside the
+    // Runtime's registration window — the read answers 200 with an empty
+    // list (or fails non-503), so a one-shot fetch strands the host until
+    // remount. The loop must retry until the binding row is visible.
+    vi.useFakeTimers();
+    try {
+      agentState.agents[AGENT] = {
+        meta: { lifecycle: "sessions_ready" },
+        sessions: [],
+      };
+      fetchSessions.mockImplementation(async () => {
+        if (fetchSessions.mock.calls.length >= 2) {
+          agentState.agents[AGENT] = {
+            meta: { lifecycle: "sessions_ready" },
+            sessions: [{ session_id: "primary-1", chat_session_id: CHAT }],
+          };
+        }
+      });
+      const { result, rerender } = renderHook(() =>
+        useChatHostSession(AGENT, CHAT),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchSessions).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fetchSessions).toHaveBeenCalledTimes(2);
+      rerender();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(result.current.hostSessionId).toBe("primary-1");
+      // Settled — no further retries.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(fetchSessions).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("picks the first bound row (most recently active first)", async () => {
     agentState.agents[AGENT] = {
       sessions: [
