@@ -16,6 +16,7 @@
 import { useTranslation } from "../../i18n/useTranslation";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
+import type { GroupExecTab } from "../../stores/chatSessionStore";
 import { isProcessing } from "../../lib/types";
 import { needsAttention } from "../../lib/sessionAttention";
 import { cn } from "../../lib/utils";
@@ -26,13 +27,6 @@ import { OutlineChatHistoryIcon } from "../common/ChatHistoryIcon";
 import { ScrollableTabBar } from "../common/ScrollableTabBar";
 import { TabItem, TAB_STRIP_CN } from "../common/tab";
 import { Tooltip } from "../common/Tooltip";
-
-/** One open execution session in the group's strip. The pair IS the identity:
- *  two members never share an id, and one bot may appear twice. */
-export interface GroupExecTab {
-  agentId: string;
-  sessionId: string;
-}
 
 const tabKey = (t: GroupExecTab) => `${t.agentId}:${t.sessionId}`;
 

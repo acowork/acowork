@@ -43,7 +43,7 @@ import { useFileTreeStore, treeKey, isReadyNode } from "../stores/fileTree";
 import { useFileEditorStore } from "../stores/fileEditorStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useGitStore } from "../stores/gitStore";
-import { useAgentStore } from "../stores/agentStore";
+import { currentPaneAgentId } from "./chatPaneScope";
 import { useChatStore } from "../stores/chatStore";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { DEFAULT_GATEWAY_URL } from "./config";
@@ -349,7 +349,7 @@ export async function handleFsChanged(ev: WorkspaceFsChangeEvent): Promise<void>
  * later save does not steal the tab the reader already has open.
  */
 function maybeAutoOpenVisualCanvas(ev: WorkspaceFsChangeEvent): void {
-    const selectedAgentId = useAgentStore.getState().selectedAgentId;
+    const selectedAgentId = currentPaneAgentId();
     const sessionId = selectedAgentId
         ? useChatStore.getState().getActiveSessionId(selectedAgentId)
         : null;

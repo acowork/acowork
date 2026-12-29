@@ -27,7 +27,7 @@
 // every render.
 
 import { defaultUrlTransform } from "react-markdown";
-import { useAgentStore } from "../../stores/agentStore";
+import { currentPaneAgentId } from "../../lib/chatPaneScope";
 import { useChatStore } from "../../stores/chatStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { useFileEditorStore } from "../../stores/fileEditorStore";
@@ -450,7 +450,7 @@ export function handleChatMarkdownLinkClick(href: string): void {
     const link = classifyMarkdownLink(href);
     if (link.kind === "anchor" || link.kind === "passthrough") return;
 
-    const agentId = useAgentStore.getState().selectedAgentId;
+    const agentId = currentPaneAgentId();
     if (link.kind === "external") {
         if (agentId) useFileEditorStore.getState().openUrl(agentId, link.url ?? href);
         return;

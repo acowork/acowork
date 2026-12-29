@@ -10,7 +10,7 @@
 //! scope in the tree the answer is the global selection, character for
 //! character what it was before: the 1:1 page and its tests go down the old
 //! path untouched.
-import { createContext, useContext } from "react";
+import { createContext, useContext, useEffect, type ReactNode } from "react";
 import { useAgentStore } from "../stores/agentStore";
 import { useChatStore } from "../stores/chatStore";
 
@@ -22,7 +22,34 @@ export interface ChatPaneScopeValue {
 
 const ChatPaneScopeContext = createContext<ChatPaneScopeValue | null>(null);
 
-export const ChatPaneScopeProvider = ChatPaneScopeContext.Provider;
+/** The mounted scope, mirrored for the callers that are not components — the
+ *  chat markdown link handler and the workspace watch reporter are reached
+ *  from deep inside the surface and read the selection off the store. They read
+ *  this instead, so a group exec tab's links and file watches land on the bot
+ *  that tab shows. Cleared on unmount: a stale mirror would outlive the tab. */
+let mountedScope: ChatPaneScopeValue | null = null;
+
+export function ChatPaneScopeProvider({
+  value,
+  children,
+}: {
+  value: ChatPaneScopeValue;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    mountedScope = value;
+    return () => {
+      if (mountedScope === value) mountedScope = null;
+    };
+  }, [value]);
+  return <ChatPaneScopeContext.Provider value={value}>{children}</ChatPaneScopeContext.Provider>;
+}
+
+/** `usePaneAgentId` for code that runs outside React (event handlers, timers,
+ *  module-level watchers). */
+export function currentPaneAgentId(): string | null {
+  return mountedScope?.agentId ?? useAgentStore.getState().selectedAgentId;
+}
 
 /** The scope itself, or null outside one. */
 export function useChatPaneScope(): ChatPaneScopeValue | null {

@@ -31,6 +31,7 @@ import { useChatStore } from "../stores/chatStore";
 import { useAgentStore } from "../stores/agentStore";
 import { useWorkspaceStore } from "../stores/workspaceStore";
 import { useGitStore } from "../stores/gitStore";
+import { currentPaneAgentId } from "./chatPaneScope";
 import { getGatewayUrl } from "./config";
 import { log } from "./logger";
 
@@ -78,7 +79,7 @@ export function deriveWatchGroups(): Map<GroupKey, string[]> {
     // hovered for is missing from it.
     const layout = useLayoutStore.getState();
     if (workspacePanelVisible(layout)) {
-        const agentId = useAgentStore.getState().selectedAgentId;
+        const agentId = currentPaneAgentId();
         if (agentId) {
             const sessionId = useChatStore.getState().getActiveSessionId(agentId);
             if (sessionId) {

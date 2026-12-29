@@ -23,6 +23,7 @@ import { useChatStore } from "../../stores/chatStore";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
 import {
   ChatPaneScopeProvider,
+  currentPaneAgentId,
   usePaneAgentId,
   usePaneSessionId,
 } from "../../lib/chatPaneScope";
@@ -197,6 +198,39 @@ describe("chat pane scope", () => {
     seedStores();
     const { getByTestId } = render(<Probe />);
     expect(getByTestId("probe").textContent).toBe(`${BOT_B}|${SESSION_2}`);
+  });
+
+  it("hands non-React callers the pane's agent, and forgets it on unmount", () => {
+    // A group selection clears `selectedAgentId` (MiddleChatPane does that on
+    // purpose), so the mirror is the ONLY way a link click or a file watch
+    // inside a member tab knows which bot it belongs to.
+    useAgentStore.setState({ selectedAgentId: null });
+    seedStores();
+    const { unmount } = render(
+      <ChatPaneScopeProvider value={{ agentId: BOT_A, sessionId: SESSION_1 }}>
+        <Probe />
+      </ChatPaneScopeProvider>,
+    );
+    expect(currentPaneAgentId()).toBe(BOT_A);
+    unmount();
+    // Stale mirror after the tab closes would send the next 1:1 interaction to
+    // a bot nobody is looking at.
+    expect(currentPaneAgentId()).toBeNull();
+  });
+});
+
+describe("non-React readers follow the pane, not the global selection", () => {
+  // Same source-assertion trade-off as below: these three are called from
+  // timers / event handlers, so each one's only contract is "which accessor it
+  // reads". `selectedAgentId` is null on a group page, so reading the store
+  // directly silently does nothing there.
+  it.each([
+    ["the chat markdown link handler", "src/components/editor/markdownLinkResolver.ts"],
+    ["the visible-tree watch reporter", "src/lib/workspaceFsWatch.ts"],
+    ["the visual-canvas auto-open", "src/lib/workspaceFsEvents.ts"],
+  ])("%s asks the pane", (_label, rel) => {
+    const text = readFileSync(resolve(__dirname, "../../..", rel), "utf8");
+    expect(text).toContain("currentPaneAgentId");
   });
 });
 
