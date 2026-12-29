@@ -122,7 +122,7 @@ import {
 } from "../../lib/chatCardAnswer";
 import { ChatTurnStatusLine } from "./ChatTurnStatusLine";
 import { agentActivity, preferLiveActivity } from "../../lib/agentActivity";
-import { useChatHostSessionId } from "../../hooks/useChatHostSessionId";
+import { useChatHostSession } from "../../hooks/useChatHostSessionId";
 import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
 import { useLocateMessage } from "../../lib/useLocateMessage";
@@ -736,14 +736,15 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     return [] as string[];
   }, [rows, agentId]);
   // First pass — may be null before the host is minted on send.
-  const chatHostSessionId = useChatHostSessionId(
-    agentId,
-    sessionId,
-    citedHostIds,
-    // Poll only while waiting and still unresolved; once hostSid lands the
-    // expression flips false and the hook drops its interval.
-    composerLocked,
-  );
+  const { hostSessionId: chatHostSessionId, subagentHostId } =
+    useChatHostSession(
+      agentId,
+      sessionId,
+      citedHostIds,
+      // Poll only while waiting and still unresolved; once hostSid lands the
+      // expression flips false and the hook drops its interval.
+      composerLocked,
+    );
   // Read off the pushed `session_state`, never off cached transcript records:
   // whether a background session's rows landed in this client's window depends
   // on when it was loaded, and a word that comes and goes with cache warmth
@@ -1406,7 +1407,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
               turns no longer write `execution_round` rows into the log. */}
           <ChatExecuteJobsFromHost
             agentId={agentId}
-            hostSessionId={chatHostSessionId}
+            hostSessionId={subagentHostId}
             excludeSessionIds={coveredExecSessions}
             onOpen={openExecSession}
           />

@@ -28,7 +28,7 @@ vi.mock("../stores/chatStore", () => ({
   useChatStore: { getState: () => ({ fetchSessionState }) },
 }));
 
-import { useChatHostSessionId } from "./useChatHostSessionId";
+import { useChatHostSession } from "./useChatHostSessionId";
 
 const AGENT = "bd68e6a7-7dd4-4ca7-82a2-e65745c4d198";
 const CHAT = "f4e46820-5f49-4b13-9fa9-00da60a58d67";
@@ -39,16 +39,17 @@ beforeEach(() => {
   agentState.agents = {};
 });
 
-describe("useChatHostSessionId", () => {
+describe("useChatHostSession", () => {
   it("returns the subagent host when chat/resolve finds one", async () => {
     resolveHost.mockResolvedValue("host-sub");
     agentState.agents[AGENT] = {
       sessions: [{ session_id: "primary-1", chat_session_id: CHAT }],
     };
-    const { result } = renderHook(() => useChatHostSessionId(AGENT, CHAT));
-    await waitFor(() => expect(result.current).toBe("host-sub"));
-    // The subagent host wins the returned id even though the bound row may
-    // have been cold-loaded while resolve was still in flight.
+    const { result } = renderHook(() => useChatHostSession(AGENT, CHAT));
+    await waitFor(() =>
+      expect(result.current.hostSessionId).toBe("host-sub"),
+    );
+    expect(result.current.subagentHostId).toBe("host-sub");
   });
 
   it("falls back to the bound primary session and cold-loads it", async () => {
@@ -60,8 +61,13 @@ describe("useChatHostSessionId", () => {
         { session_id: "primary-1", chat_session_id: CHAT },
       ],
     };
-    const { result } = renderHook(() => useChatHostSessionId(AGENT, CHAT));
-    await waitFor(() => expect(result.current).toBe("primary-1"));
+    const { result } = renderHook(() => useChatHostSession(AGENT, CHAT));
+    await waitFor(() =>
+      expect(result.current.hostSessionId).toBe("primary-1"),
+    );
+    // Capsule readers must NOT ride the bound id: its transcript lives on
+    // the primary path, not under …/subagents/chat/sessions/….
+    expect(result.current.subagentHostId).toBeNull();
     expect(fetchSessionState).toHaveBeenCalledWith(AGENT, "primary-1");
   });
 
@@ -69,11 +75,11 @@ describe("useChatHostSessionId", () => {
     agentState.agents[AGENT] = {
       sessions: [{ session_id: "primary-1", chat_session_id: null }],
     };
-    const { result } = renderHook(() => useChatHostSessionId(AGENT, CHAT));
+    const { result } = renderHook(() => useChatHostSession(AGENT, CHAT));
     await act(async () => {
       await Promise.resolve();
     });
-    expect(result.current).toBeNull();
+    expect(result.current.hostSessionId).toBeNull();
     expect(fetchSessionState).not.toHaveBeenCalled();
   });
 
@@ -84,7 +90,9 @@ describe("useChatHostSessionId", () => {
         { session_id: "primary-old", chat_session_id: CHAT },
       ],
     };
-    const { result } = renderHook(() => useChatHostSessionId(AGENT, CHAT));
-    await waitFor(() => expect(result.current).toBe("primary-new"));
+    const { result } = renderHook(() => useChatHostSession(AGENT, CHAT));
+    await waitFor(() =>
+      expect(result.current.hostSessionId).toBe("primary-new"),
+    );
   });
 });

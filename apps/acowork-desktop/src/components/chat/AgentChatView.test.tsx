@@ -88,7 +88,13 @@ let chatStates: Record<string, unknown> = {};
 let hostSessionId: string | null = null;
 vi.mock("../../hooks/useChatHostSessionId", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../hooks/useChatHostSessionId")>();
-  return { ...actual, useChatHostSessionId: () => hostSessionId };
+  return {
+    ...actual,
+    useChatHostSession: () => ({
+      hostSessionId,
+      subagentHostId: hostSessionId,
+    }),
+  };
 });
 
 // The agent-config read is gated on the Gateway being up; the cases below

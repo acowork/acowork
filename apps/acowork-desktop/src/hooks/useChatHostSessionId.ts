@@ -149,15 +149,22 @@ function useBoundHostSessionId(
   );
 }
 
-/** Single-agent form of {@link useChatHostSessionMap}. */
-export function useChatHostSessionId(
+/** Single-agent form of {@link useChatHostSessionMap}, plus the ADR-100
+ *  bound-primary fallback.
+ *
+ *  Returns BOTH ids: `hostSessionId` is the session the next round continues
+ *  on (composer mirror, status), while `subagentHostId` is only the host the
+ *  chat subagent opened — the transcript of a bound primary session lives on
+ *  the primary path, so consumers that read `…/subagents/chat/sessions/…`
+ *  MUST key on `subagentHostId` and never on the merged id. */
+export function useChatHostSession(
   agentId: string | undefined,
   chatSessionId: string | undefined,
   /** Optional host UUIDs already known from transcript citations. */
   citedHostIds: string[] = [],
   /** When true and unresolved, poll until the host session appears (first turn). */
   pollWhileMissing = false,
-): string | null {
+): { hostSessionId: string | null; subagentHostId: string | null } {
   const citedKey = citedHostIds.filter(Boolean).join("|");
   const citedByAgent = useMemo(() => {
     if (!agentId) return {};
@@ -172,15 +179,18 @@ export function useChatHostSessionId(
     citedByAgent,
     { pollWhileMissing },
   );
-  const resolved = agentId ? map[agentId] ?? null : null;
+  const subagentHostId = agentId ? map[agentId] ?? null : null;
   const boundSessionId = useBoundHostSessionId(agentId, chatSessionId);
 
   // The bound host never went through the map's hydrate pass — run the same
   // cold-load so its status/usage land in `sessionStates` too.
   useEffect(() => {
-    if (!agentId || !boundSessionId || resolved) return;
+    if (!agentId || !boundSessionId || subagentHostId) return;
     hydrateChatHostSession(agentId, boundSessionId);
-  }, [agentId, boundSessionId, resolved]);
+  }, [agentId, boundSessionId, subagentHostId]);
 
-  return resolved ?? boundSessionId ?? null;
+  return {
+    hostSessionId: subagentHostId ?? boundSessionId ?? null,
+    subagentHostId,
+  };
 }
