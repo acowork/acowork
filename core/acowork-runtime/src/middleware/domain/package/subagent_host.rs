@@ -1141,6 +1141,92 @@ impl SubagentHostManager {
         .await
     }
 
+    /// ADR-135 §9 / design 27 §4.2.1: pull the files the human uploaded into
+    /// this Chat turn (a pasted screenshot, a paperclip file) out of the Chat
+    /// store and into the chat host's own `files/` dir.
+    ///
+    /// The Intent carries ids only — the bytes live in the Chat store — so the
+    /// chat face has to make the same node-auth HTTP hop an execution session
+    /// makes, then write them through its own [`AttachmentService`]. That is
+    /// what makes the path the turn's attachment hint names a file that is
+    /// actually on disk, and what lets a picture's pixels ride the turn instead
+    /// of only its filename. Without this the agent is told a name and finds
+    /// nothing.
+    ///
+    /// A failed pull degrades that ONE attachment to "invisible this turn" (the
+    /// durable chat row still records it); the turn must still run.
+    ///
+    /// ponytail: the caller holds the host-manager mutex across the HTTP pull,
+    /// so a slow upload stalls the other chat turns. Upgrade path: split out a
+    /// `&self` prepare step that hands back `(svc, gateway coords)` and pull
+    /// after the lock is released.
+    ///
+    /// [`AttachmentService`]: crate::service::AttachmentService
+    pub async fn pull_chat_uploads(
+        &mut self,
+        chat_session_id: &str,
+        attachment_ids: &[String],
+        message_id: &str,
+    ) -> Vec<acowork_core::protocol::AttachedItem> {
+        if attachment_ids.is_empty() || chat_session_id.is_empty() {
+            return Vec::new();
+        }
+        let Some(shares) = self.shares.clone() else {
+            return Vec::new();
+        };
+        if let Err(e) = self.ensure_host(CHAT_SUBAGENT_NAME).await {
+            tracing::warn!(error = %e, "chat uploads: chat host unavailable — pull skipped");
+            return Vec::new();
+        }
+        let Some(svc) = self
+            .hosts
+            .get(CHAT_SUBAGENT_NAME)
+            .and_then(|h| h.core.attachment_service().cloned())
+        else {
+            tracing::warn!("chat uploads: chat host has no attachment store — pull skipped");
+            return Vec::new();
+        };
+        let gateway_host = shares
+            .parent_config
+            .gateway_host
+            .clone()
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let node_token = shares.parent_config.mqtt_password.clone().unwrap_or_default();
+        let mut pulled = Vec::new();
+        for aid in attachment_ids {
+            match crate::middleware::domain::agent::intent_turn::pull_chat_attachment(
+                &gateway_host,
+                shares.parent_config.gateway_http_base.as_deref(),
+                &node_token,
+                &shares.parent_instance_id,
+                chat_session_id,
+                aid,
+                message_id,
+            )
+            .await
+            {
+                Ok((filename, mime, bytes)) => pulled.push(
+                    crate::middleware::domain::agent::session::session_task::PulledAttachment {
+                        filename,
+                        mime,
+                        bytes,
+                    },
+                ),
+                Err(e) => tracing::warn!(
+                    attachment_id = %aid,
+                    error = %e,
+                    "chat upload pull failed, turn continues without it"
+                ),
+            }
+        }
+        crate::middleware::domain::agent::session::session_task::materialize_pulled_attachments(
+            Some(&svc),
+            chat_session_id,
+            pulled,
+        )
+        .await
+    }
+
     /// ADR-135 D22 / D23: a human's chat turn runs on the chat agent's own
     /// session — the same machinery as an in-process dispatch, except that the
     /// message is the human's words and there is no capability to validate.
@@ -2075,9 +2161,18 @@ impl SubagentHostManager {
             Arc::clone(&shares.provider),
             active_tools,
         );
-        // ADR-135 D24: the chat agent's sessions never summarize — at the
-        // compaction line the window moves forward instead.
+        // ADR-135 D24: the chat agent's sessions never LLM-summarize — at
+        // the compaction line they fold prior-round tools then shift to ≤10%.
         core.chat_session = entry.agent_role == AgentRole::Chat;
+        // ADR-046: the child's own `<work_dir>/files/` blob store. Without it
+        // the session task can neither inline an attached picture's pixels nor
+        // write a Chat upload to disk — the hint would name a path nothing
+        // ever created, which is the "找不到这张图片" the chat face reported.
+        core.set_attachment_service(Arc::new(
+            crate::middleware::domain::chat::attachment_impl::RuntimeAttachmentService::new(
+                work_dir.clone(),
+            ),
+        ));
         // Adopt the full parent provider plane (vault + list + fallback +
         // compat + health) — same Arcs the primary sessions use. Content
         // copies kept missing fields (empty model → 403; then vault → 401).
@@ -3565,6 +3660,98 @@ mod tests {
                 .await
                 .is_some(),
             "the chat session kept a transcript for the turn"
+        );
+    }
+
+    /// ADR-135 §9 + design 27 §4.2.1: a pasted screenshot reaches the chat
+    /// agent as a REAL file in the chat host's own `files/` dir. The Intent
+    /// carries the attachment id only, so the chat face has to pull the bytes
+    /// over the Gateway hop and write them through its own blob store — the
+    /// regression was a chat turn whose hint named a path nothing ever created,
+    /// so the agent answered "找不到这张图片".
+    #[tokio::test]
+    async fn a_chat_upload_lands_in_the_chat_hosts_files_dir() {
+        let app = axum::Router::new().route(
+            "/api/intents/chat-attachments/{target}/{sid}/{aid}/{mid}",
+            axum::routing::get(|| async {
+                (
+                    [
+                        (axum::http::header::CONTENT_TYPE, "image/png"),
+                        (
+                            axum::http::header::CONTENT_DISPOSITION,
+                            "attachment; filename=\"screenshot-1.png\"",
+                        ),
+                    ],
+                    b"\x89PNG\r\n\x1a\n".to_vec(),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), CHAT_SUBAGENT_NAME);
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            dir.path(),
+            None,
+            &cfg,
+        );
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::single_text("看到了")),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                gateway_http_base: Some(gateway_base),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
+            session_snapshots: None,
+        });
+
+        let items = mgr
+            .pull_chat_uploads("cs-1", &["att-1".to_string()], "m-1")
+            .await;
+        let document_id = match items.as_slice() {
+            [acowork_core::protocol::AttachedItem::ImageUpload { document_id, .. }] => {
+                document_id.clone()
+            }
+            other => panic!("the uploaded screenshot never became an image attachment: {other:?}"),
+        };
+        let work_dir = mgr
+            .live_host_core(CHAT_SUBAGENT_NAME)
+            .expect("chat host built")
+            .config
+            .work_dir
+            .clone();
+        let on_disk = std::path::PathBuf::from(&work_dir).join("files").join(
+            crate::service::attachment::on_disk_name(
+                &document_id,
+                "png",
+                "screenshot-1.png",
+            ),
+        );
+        assert!(
+            on_disk.exists(),
+            "the path the turn's hint names must be on disk: {}",
+            on_disk.display()
         );
     }
 

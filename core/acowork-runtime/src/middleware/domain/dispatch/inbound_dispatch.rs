@@ -934,13 +934,40 @@ fn spawn_chat_agent_turn(
                 chat_row_id: in_reply_to.clone(),
                 delegated: false,
             };
+        // Design 27 §4.2.1: an uploaded Chat attachment (a pasted screenshot, a
+        // paperclip file) rides the envelope as an id only, so the chat face
+        // pulls the bytes into the chat host's `files/` dir — the same hop an
+        // execution session takes — and hands them to the turn beside the
+        // human's workspace references. Without it the agent is told a filename
+        // that exists nowhere and answers "找不到这张图片".
+        // A group fan-out's per-target `message_id` names no durable row; the
+        // shared `user_message` (`in_reply_to`) carries the attachments there.
+        let attach_coord = if env.in_reply_to.trim().is_empty() {
+            env.message_id.as_str()
+        } else {
+            env.in_reply_to.as_str()
+        };
+        let uploads = host
+            .lock()
+            .await
+            .pull_chat_uploads(
+                &env.source_chat_session_id,
+                &env.chat_attachment_ids,
+                attach_coord,
+            )
+            .await;
+        let mut attached = uploads;
+        attached.extend(
+            crate::middleware::domain::agent::intent_turn::attached_items_from_params(&env.params)
+                .unwrap_or_default(),
+        );
         let turn = host
             .lock()
             .await
             .start_chat_turn(
                 conversation_id,
                 text,
-                crate::middleware::domain::agent::intent_turn::attached_items_from_params(&env.params),
+                (!attached.is_empty()).then_some(attached),
                 coords,
             )
             .await;

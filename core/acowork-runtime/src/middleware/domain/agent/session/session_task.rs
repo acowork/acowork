@@ -2832,7 +2832,7 @@ fn forwarded_format(filename: &str, mime: &str) -> String {
 /// rejection degrades that ONE blob to "invisible this turn" (a warning,
 /// not an error): the durable chat row already records it, and the turn
 /// must still run.
-async fn materialize_pulled_attachments(
+pub(crate) async fn materialize_pulled_attachments(
     svc: Option<&Arc<dyn crate::service::AttachmentService>>,
     session_id: &str,
     pulled: Vec<PulledAttachment>,
