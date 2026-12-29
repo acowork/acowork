@@ -6442,7 +6442,6 @@ name"] {
             password: None,
             http_advertise_endpoint: None,
             http_port: None,
-            gateway_http_base: None,
         })
         .await
         .expect("RuntimeMqttClient connect");

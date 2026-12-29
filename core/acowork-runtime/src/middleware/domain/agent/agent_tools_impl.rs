@@ -454,6 +454,7 @@ mod tests {
             install: None,
             required_secrets: vec![],
             origin: None,
+            gateway_hosted: false,
         }
     }
 

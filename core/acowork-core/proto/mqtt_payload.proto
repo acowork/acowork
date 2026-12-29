@@ -434,6 +434,18 @@ message McpRef {
   /// must land on the machine where the Runtime spawns it. Empty string =
   /// no install spec (custom server, or npm/uvx lazy-spawn needing none).
   string install_spec_json = 11;
+  /// Role of the endpoint, set by the Gateway at publish time and read by the
+  /// Runtime as *behaviour* — not provenance, not an inference (ADR-134 §5.8,
+  /// MCP URL rules):
+  ///   true  = this server IS the Gateway (pm / doc / an app installed into
+  ///           the Gateway). Its `url` is a path on the Gateway; the origin
+  ///           is whatever the Runtime currently reaches the Gateway at.
+  ///   false = a third-party server (mcp_list / user / package). Its `url`
+  ///           is opaque and must be dialled verbatim.
+  /// The kind is declared here, never inferred downstream from the URL shape
+  /// or from the presence of `X-ACowork-Node-Token` — that header is a
+  /// credential a user can type, not a type tag.
+  bool gateway_hosted = 12;
 }
 
 /// MCP transport type (mirrors McpTransportDef).

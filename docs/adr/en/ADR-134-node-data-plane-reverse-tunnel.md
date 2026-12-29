@@ -156,7 +156,7 @@ P1 does **TOFU binding only**; key rotation (mirror relay `RotateKey` semantics 
 |---|---|
 | `--gateway host:port` | **Unchanged**: MQTT broker address (LAN / direct). Still parsed by `split_gateway` (`adapter/cli.rs`). |
 | `--gateway-tunnel <ws\|wss URL>` | **Sole tunnel opt-in**. When set: MQTT dials **only** the Node-local bridge; `--gateway`'s host:port is **not** used for dialling (may remain for display/logs, or be omitted with the tunnel URL host used as the display name). |
-| `--gateway-http-base <http URL>` (Runtime) | **Gateway HTTP callback base** (env `ACOWORK_GATEWAY_HTTP_BASE`). **Both modes** now inject `http://127.0.0.1:<http_bridge_port>` from the Node (unconditional since §5.7; tunnel-only before that); when absent the Runtime derives `http://{--gateway-host}:{gateway_http_port}` exactly as before (byte-identical fallback). When set: every Gateway HTTP callback URL uses that base as its origin, and HTTP(S) URLs in `acowork/global/mcps` MCP catalog entries get their origin rewritten to that base (path/query preserved); on a direct connection the catalog URLs stay verbatim. |
+| `--gateway-http-base <http URL>` (Runtime) | **Gateway HTTP callback base** (env `ACOWORK_GATEWAY_HTTP_BASE`). **Both modes** now inject `http://127.0.0.1:<http_bridge_port>` from the Node (unconditional since §5.7; tunnel-only before that); when absent the Runtime derives `http://{--gateway-host}:{gateway_http_port}` exactly as before (byte-identical fallback). When set: every Gateway HTTP callback URL uses that base as its origin, and — **only for catalog entries the Gateway publishes as `gateway_hosted`** — the origin is rewritten to that base at connect time (path/query preserved, nothing written to disk). Third-party MCP URLs keep their own origin (§5.8). |
 
 Do **not** overload `--gateway` with `wss://` — that would fork the existing `host:port` contract. In tunnel mode
 `--gateway-http` does not participate in data-plane reachability (the Gateway hits `:19900` through the tunnel); a
@@ -172,8 +172,10 @@ HTTP calls (memory migration, …) override `config.gateway_http` with that brid
   Runtime changes in two places only: Gateway HTTP callback URLs go through
   `model::config::{gateway_http_origin, gateway_http_url}` (explicit `--gateway-http-base` first, fallback
   `http://{gateway_host or 127.0.0.1}:{defaults::gateway_http_port()}` byte-identical to the old formula);
-  `acowork/global/mcps` rewrites HTTP(S) origins with `rewrite_http_origin` before persisting the MCP catalog (only
-  with an explicit base; path/query kept). Desktop sees no breaking change: `link_mode` gains `unavailable` and
+  at connect time — never on the way to disk — `resolve_gateway_hosted_urls` rewrites the origin of catalog entries
+  the Gateway declares `gateway_hosted` (only with an explicit base; path/query kept). Third-party MCP URLs are
+  passed through byte-for-byte: their origin is the vendor's, not the Gateway's (§5.8). Desktop sees no breaking
+  change: `link_mode` gains `unavailable` and
   `LspTab` filters both `tunnel` and `unavailable`.
 - Config on both sides: `node_tunnel.enabled` (Gateway refuses the handshake / Node does not dial).
   Gateway defaults to **true** — relay mode works out of the box with no server config edit; the gate is the handshake
@@ -309,6 +311,35 @@ fix. The bridge is promoted from tunnel-only plumbing to the **sole data-plane e
   not forever.
 - **Still open**: automatic (untriggered) failover — deciding the current upstream is dead and moving to the tunnel on its
   own — remains in §7 P2; this change is Desktop-triggered only.
+
+### 5.8 Which URLs follow the bridge: decided in one place by `gateway_hosted` (2026-12-29)
+
+§5.7 made the bridge unconditional, so `--gateway-http-base` is injected unconditionally — which retires the premise that
+"a base means this hop is tunnelled". The catalog URL rewrite was built on exactly that premise, so it also rewrote
+third-party MCPs (dashscope's TextGenerateImage / EnhancedSearch / WebFetch) to
+`http://127.0.0.1:<http_bridge>/api/v1/mcps/<name>/mcp`, where they hit the Gateway's own `auth_middleware` and got 401
+`malformed token`. The root cause is not a misplaced rewrite, it is the absence of a rule:
+
+- **R1 Classification is an explicit field, never an inference**: `McpRef.gateway_hosted` (proto field 12) and
+  `McpServerConfigDef.gateway_hosted` (serde, default false) mark "this MCP is installed on the Gateway and served by
+  it" (pm / doc / memory / app …). **The Gateway stamps it on publish, the Runtime only reads it** — never inferred from
+  the url's shape, the presence of a node token, or an empty base. Entries the Gateway builds from `resource_cache` are
+  always `false`, and in the catalog edit API the field is server-owned: a client edit may not raise it from false to true.
+- **R2 Only hosted entries get a new origin**: a `gateway_hosted` entry's origin is always the Gateway's (at connect time
+  the current `gateway_http_base`, path/query kept); every other entry is a third party's, keeps its own url, and is
+  passed through byte-for-byte.
+- **R3 The rewrite happens at connect time; transient addresses never reach disk**: `resolve_gateway_hosted_urls` runs
+  beside the existing `resolve_node_token_template` in `mcp_manager`'s single funnel and only touches the in-memory copy,
+  so `agent_mcp.json` keeps the canonical url (`https://dashscope.aliyuncs.com/...`) and no `127.0.0.1:<bridge port>`
+  is ever written out.
+- **R4 Identity excludes the resolved origin**: an entry's identity is still its name plus the publisher's canonical url,
+  so a changing bridge port never changes identity — hence `is_gateway_published`'s name+url anchor stays as it is and
+  its existing anti-escalation guarantee is not weakened by this section.
+- **R5 The new topology only changes how the Gateway is reached**: bridge / tunnel / direct swap the path to the Gateway;
+  none of them changes who or where any MCP service itself is.
+
+The shapes that violate R2/R3 (`rewrite_http_origin` on a persistence path, or applied to a non-`gateway_hosted` entry)
+are held out by a redline in `dev/ci.sh`.
 
 ## 6. Rejected
 

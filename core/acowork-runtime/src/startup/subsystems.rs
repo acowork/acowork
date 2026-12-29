@@ -264,6 +264,9 @@ pub(crate) async fn phase_c_spawn_subsystems(
             // reuse it as the machine credential that lets pm / doc MCP
             // pass the Gateway's `auth_middleware`. `None` standalone.
             let node_token = config.mqtt_password.clone();
+            // ADR-134 §5.8: the same funnel rebases Gateway-hosted MCP
+            // entries onto however this Runtime reaches the Gateway today.
+            let gateway_http_base = config.gateway_http_base.clone();
             tokio::spawn(async move {
                 // ADR-069: startup MCP auto-connect goes through the
                 // reconcile+filter path — reconcile agent_mcp_tools.json
@@ -273,6 +276,7 @@ pub(crate) async fn phase_c_spawn_subsystems(
                     &reload_work_dir,
                     &mcp_configs,
                     node_token.as_deref(),
+                    gateway_http_base.as_deref(),
                 )
                 .await;
                 let _ = tx.send(pass).await;

@@ -1940,6 +1940,10 @@ impl SubagentHostManager {
             .shares
             .as_ref()
             .and_then(|s| s.parent_config.mqtt_password.clone());
+        let gateway_http_base = self
+            .shares
+            .as_ref()
+            .and_then(|s| s.parent_config.gateway_http_base.clone());
 
         {
             let mut sm = sessions.lock().await;
@@ -1965,6 +1969,7 @@ impl SubagentHostManager {
             &work_dir,
             &configs,
             node_token.as_deref(),
+            gateway_http_base.as_deref(),
             Some(name),
         )
         .await;
@@ -2102,6 +2107,10 @@ impl SubagentHostManager {
                 dispatch: Arc::new(tokio::sync::Mutex::new(None)),
                 core_slot: Arc::new(std::sync::RwLock::new(None)),
                 subagent_host: None,
+                // ADR-134 §5.8: a subagent's MCP probe resolves exactly like
+                // its host's (same Node credential, same path to the Gateway).
+                node_token: config.mqtt_password.clone(),
+                gateway_http_base: config.gateway_http_base.clone(),
             },
             Arc::clone(&shell_jobs),
         ) {
@@ -5506,6 +5515,7 @@ type = "Shell"
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
             local: Vec::new(),
             active_names: Some(vec!["pm".into()]),
@@ -5595,6 +5605,7 @@ type = "Shell"
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }
         }
 

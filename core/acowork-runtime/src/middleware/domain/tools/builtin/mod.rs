@@ -228,6 +228,8 @@ mod tests {
                 dispatch: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
                 core_slot: std::sync::Arc::new(std::sync::RwLock::new(None)),
                 subagent_host: None,
+                node_token: None,
+                gateway_http_base: None,
             },
             Arc::new(crate::middleware::domain::tools::shell_jobs::ShellJobManager::new(dir.path())),
         )

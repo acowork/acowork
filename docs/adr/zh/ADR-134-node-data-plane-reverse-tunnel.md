@@ -101,14 +101,14 @@ P1 **只做 TOFU 绑定**；密钥轮换（镜像 relay 的 `RotateKey` 语义�
 |---|---|
 | `--gateway host:port` | **不变**：MQTT broker 地址（LAN / direct）。解析仍走 `split_gateway`（`adapter/cli.rs`）。 |
 | `--gateway-tunnel <ws\|wss URL>` | **隧道唯一开关**。出现即隧道模式：MQTT **只**连 Node 本地桥；`--gateway` 的 host:port **不再用于拨号**（仍可写，供展示/日志，或省略时用 tunnel URL 的 host 作展示名）。 |
-| `--gateway-http-base <http URL>`（Runtime） | **Gateway HTTP 回调基址**（环境变量 `ACOWORK_GATEWAY_HTTP_BASE`）。**两种模式都由 Node 注入** `http://127.0.0.1:<http_bridge_port>`（§5.7 起无条件注入，此前只有隧道模式）；缺省时 Runtime 仍按 `http://{--gateway-host}:{gateway_http_port}` 推导（与旧公式逐字节一致）。显式设置时：所有 Gateway HTTP 回调 URL 以该 base 为 origin；`acowork/global/mcps` 的 MCP catalog 条目中 HTTP(S) URL 亦把 origin 重写为该 base（保留 path/query），直连时 catalog URL 原样保留。 |
+| `--gateway-http-base <http URL>`（Runtime） | **Gateway HTTP 回调基址**（环境变量 `ACOWORK_GATEWAY_HTTP_BASE`）。**两种模式都由 Node 注入** `http://127.0.0.1:<http_bridge_port>`（§5.7 起无条件注入，此前只有隧道模式）；缺省时 Runtime 仍按 `http://{--gateway-host}:{gateway_http_port}` 推导（与旧公式逐字节一致）。显式设置时：所有 Gateway HTTP 回调 URL 以该 base 为 origin；**仅 Gateway 标记 `gateway_hosted` 的 catalog 条目**在连接期把 origin 重写为该 base（保留 path/query，不落盘），第三方 MCP 的 URL 保留自己的 origin（§5.8）。 |
 
 不把 `wss://` 塞进 `--gateway`，避免与现有 `host:port` 合约分叉。`--gateway-http` 在隧道模式下不参与数据面抵达（Gateway 经隧道打 `:19900`）；Runtime 的回调出口由 `--gateway-http-base` 指向 Node 本地 HTTP 桥，Node 自身的 Gateway HTTP 调用（memory migration 等）也把 `config.gateway_http` 覆盖为该桥地址。
 
 ### 5.5 其余落点
 
 - **前置项（P1 内）**：`NodeIdentity` 加设备密钥字段落盘；`NodeEnroll`（`mqtt_payload.proto`）加可选 `device_pubkey`。
-- **改动收敛**：Gateway `proxy.rs` / `shell_proxy.rs`（tunnel 走 yamux）/ `lsp_proxy.rs`（tunnel → 503；可选纵深：Node 隧道落点拒 `/lsp/*`、`/relay/*`）。**Node 反代 router 不动**；Runtime 只做两处：Gateway HTTP 回调地址统一走 `model::config::{gateway_http_origin, gateway_http_url}`（显式 `--gateway-http-base` 优先，缺省回退 `http://{gateway_host或127.0.0.1}:{defaults::gateway_http_port()}`，直连逐字节不变）；`acowork/global/mcps` 写入 MCP catalog 前用 `rewrite_http_origin` 重写 HTTP(S) origin（仅显式 base 生效，保留 path/query）。Desktop 无破坏性变更：`link_mode` 联合类型增加 `unavailable`，`LspTab` 同时过滤 `tunnel` 与 `unavailable`。
+- **改动收敛**：Gateway `proxy.rs` / `shell_proxy.rs`（tunnel 走 yamux）/ `lsp_proxy.rs`（tunnel → 503；可选纵深：Node 隧道落点拒 `/lsp/*`、`/relay/*`）。**Node 反代 router 不动**；Runtime 只做两处：Gateway HTTP 回调地址统一走 `model::config::{gateway_http_origin, gateway_http_url}`（显式 `--gateway-http-base` 优先，缺省回退 `http://{gateway_host或127.0.0.1}:{defaults::gateway_http_port()}`，直连逐字节不变）；连接期（绝不在写盘路径上）由 `resolve_gateway_hosted_urls` 重写 Gateway 声明为 `gateway_hosted` 的 catalog 条目 origin（仅显式 base 生效，保留 path/query）；第三方 MCP URL 逐字节透传，它们的 origin 是厂商的、不是 Gateway 的（§5.8）。Desktop 无破坏性变更：`link_mode` 联合类型增加 `unavailable`，`LspTab` 同时过滤 `tunnel` 与 `unavailable`。
 - 两侧配置：`node_tunnel.enabled`（Gateway 拒绝握手 / Node 不拨号）。Gateway **默认 true** —— relay 模式开箱即用，不为隧道改服务器配置；门禁由握手凭证 + 设备密钥挑战-应答承担（§5.2），`enabled = false` 时路由答 503（整特性回滚开关）。Node 侧仍以 `--gateway-tunnel` 为拨号开关（只接受 `ws://` / `wss://`，非法值启动即报错）；Desktop 启动本地 Node 时按 **Gateway 自报的来源**（`/api/status.remote_origin`，§4）决定：只有**经 relay** 抵达 Gateway 的这台机器才追加 `--gateway-tunnel wss|ws://<host>[:port]/node-tunnel`（`https→wss`、`http→ws`，保留显式端口）；直连的（loopback 与内网地址一视同仁）保持 `--gateway` 直连。**不得**用 URL 形状（是否 loopback / 是否 `https`）判断：内网地址同样是非 loopback，自建内网 Gateway 也可以是 `https`，两者都会被误投到隧道上。
 - **握手硬化**：控制流、`Hello`、`Proof` 各步都有 10s 超时；并发隧道上限 512、握手在途上限 512（超出均 503）；`Hello` 无/错凭证即 `Rejected` —— 路由在 bearer 之外，不能让未鉴权对端靠「不发帧」长期占用 yamux driver 与任务，也不能让其抢先 TOFU 占坑。
 - **会话世代**：`NodeTunnelRegistry` 为每条隧道分配单调 epoch，`touch` / `remove_if_current` 必须 epoch 匹配，旧控制循环不能摘掉新会话。
@@ -144,6 +144,18 @@ ADR-134 落地后发现两个方向各有漏网，症状不同、根因同源：
 - **孤儿 Runtime 的归属按 `--node-id`，不按端口**：Runtime 拨的端口是 Node 桥的端口，传输一变就变（本条把直连也挪到桥上），拿端口当身份会在同一次升级里把自己的孩子判成别人的。`RuntimeCandidate` 因此解析 `--node-id`，`is_own_runtime` 优先比 node id，只有老 Runtime（无该参数）才退回端口比较（ADR-055 §6.19）。
 - **Runtimes 由自己的 MQTT keepalive 带到新上游**：桥下的连接在换上游时断开（隧道会话被 abort，或旧直连 TCP 已死），Runtime 的客户端重连仍是同一个 `127.0.0.1:<bridge>`，无一需要重启，进行中的任务不受影响。接管上来的延迟是它的 keepalive 间隔，不是无限。
 - **仍然开着**：自动（无人触发）故障切换 —— 判定「当前上游已死」并自行换到隧道，属 §7 P2 剩余部分；本次只由 Desktop 触发。
+
+### 5.8 哪些 URL 走桥：由 `gateway_hosted` 一处定夺（2026-12-29）
+
+§5.7 让桥无条件存在、`--gateway-http-base` 无条件注入，于是「有 base 就说明这一条在走隧道」这个前提不再成立 —— 而 catalog URL 改写正是建立在这个前提上的，结果把第三方 MCP（dashscope 的 TextGenerateImage / EnhancedSearch / WebFetch）也改写成 `http://127.0.0.1:<http_bridge>/api/v1/mcps/<name>/mcp`，打个 Gateway 自己的 `auth_middleware` 上，401 `malformed token`。根因不是改错了地方，是**没有规则**：
+
+- **R1 分类是显式字段，不是推断**：`McpRef.gateway_hosted`（proto 字段 12）与 `McpServerConfigDef.gateway_hosted`（serde，缺省 false）标出「这条 MCP 是装在 Gateway 上、由 Gateway 提供服务的」（pm / doc / memory / app 之类）。**Gateway 发布时打标，Runtime 只读**；不从 url 长相、有没有 node token、base 是否为空反推。Gateway 从 `resource_cache` 构造的条目一律为 `false`，catalog 编辑接口里该字段服务端持有，客户端编辑不得把它从 false 改成 true。
+- **R2 只有 hosted 条目换 origin**：`gateway_hosted` 的条目，其 origin 恒等于 Gateway 的 origin（连接期取当前 `gateway_http_base`，保留 path/query）；其余条目是第三方的，用自己的 url，逐字节透传。
+- **R3 改写只在连接期，瞬态地址不落盘**：`resolve_gateway_hosted_urls` 与既有的 `resolve_node_token_template` 并排跑在 `mcp_manager` 的唯一 funnel 上，只作用于内存副本；`agent_mcp.json` 里保留规范 url（`https://dashscope.aliyuncs.com/...`），任何 `127.0.0.1:<桥端口>` 都不会被写进磁盘。
+- **R4 身份不含解析后的 origin**：条目身份仍是名字 + 发布方的规范 url，桥端口变化不改变身份 —— 因此 `is_gateway_published` 的 name+url 锚点维持原样，既有的防提权约束不因本条被削弱。
+- **R5 新拓扑只改「怎么到达 Gateway」**：桥 / 隧道 / 直连换的是到达 Gateway 的路径，不改变任何一个 MCP 服务自身是谁、在哪。
+
+违反 R2/R3 的形态（`rewrite_http_origin` 出现在持久化路径上、或对非 `gateway_hosted` 条目生效）由 `dev/ci.sh` 的 redline 拦住。
 
 ## 6. 被否决
 

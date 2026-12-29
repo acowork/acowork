@@ -87,6 +87,8 @@ impl McpPreset {
             }),
             required_secrets: self.required_env.iter().map(|s| s.to_string()).collect(),
             origin: Some(origin.to_string()),
+            // Presets are third-party servers the user installs locally.
+            gateway_hosted: false,
         }
     }
 

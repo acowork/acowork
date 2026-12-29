@@ -420,7 +420,6 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             password: config.mqtt_password.as_deref(),
             http_advertise_endpoint: config.http_advertise_endpoint.as_deref(),
             http_port: runtime_http_port,
-            gateway_http_base: config.gateway_http_base.as_deref(),
         })
         .await
         {
@@ -1085,6 +1084,10 @@ pub(crate) async fn phase_a_init_agent(config: &RuntimeConfig) -> Result<AgentBo
             dispatch: http_dispatch_shared.clone(),
             core_slot: agent_core_shared.clone(),
             subagent_host: subagent_host.clone(),
+            // ADR-134 §5.8: the same two facts the MCP funnel resolves with —
+            // the install probe dials a Gateway-hosted entry the same way.
+            node_token: config.mqtt_password.clone(),
+            gateway_http_base: config.gateway_http_base.clone(),
         },
         std::sync::Arc::clone(&shell_jobs),
     ) {

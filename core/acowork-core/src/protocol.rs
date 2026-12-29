@@ -2220,6 +2220,19 @@ pub struct McpServerConfigDef {
     /// Format: `<kind>:<id>`, `None` = added by hand / pre-ADR-104 entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// The endpoint IS the Gateway (pm / doc / an app installed into the
+    /// Gateway) rather than a third-party server (ADR-134 §5.8, MCP URL
+    /// rules). Behaviour, unlike `origin` above: a `true` entry's `url` is
+    /// only a path on the Gateway and its origin is resolved at connect time
+    /// to whatever the Runtime currently reaches the Gateway at; a `false`
+    /// entry's `url` is opaque and dialled byte-for-byte.
+    ///
+    /// Set by the Gateway when it publishes the catalog (`McpRef`), defaults
+    /// to `false` for every locally-added entry. Never derived from the URL
+    /// shape or from the presence of `X-ACowork-Node-Token`: that header is a
+    /// credential a user can type, not a type tag.
+    #[serde(default)]
+    pub gateway_hosted: bool,
 }
 
 /// MCP transport type (wire format).

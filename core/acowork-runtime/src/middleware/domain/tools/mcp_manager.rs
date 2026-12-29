@@ -124,6 +124,7 @@ mod tests {
             install: None,
             required_secrets: vec![],
             origin: None,
+            gateway_hosted: false,
         };
         assert_eq!(def.name, "test-server");
         assert_eq!(def.command, "test-cmd");
@@ -355,6 +356,81 @@ fn resolve_node_token_template(
         .collect()
 }
 
+/// Point every `gateway_hosted` entry at the origin this Runtime currently
+/// reaches the Gateway at (ADR-134 §5.8, MCP URL rules).
+///
+/// The rule this encodes: a Gateway-hosted server's origin is not data. pm /
+/// doc / an app installed into the Gateway is *the Gateway*, so the only
+/// correct origin is the one the Runtime is using right now — the tunnel
+/// bridge under a relayed Node, the Gateway's own address otherwise. A
+/// third-party entry is dialled verbatim, whatever `gateway_http_base` says:
+/// rewriting it sends the request to the Gateway, which has no such route and
+/// answers 401 (the 2026-12-29 `EnhancedSearch` / `WebFetch` /
+/// `TextGenerateImage` outage).
+///
+/// Kind comes from the entry (`McpServerConfigDef::gateway_hosted`, set by
+/// the Gateway at publish time), never from the URL shape or from the
+/// presence of an identity header. Like [`resolve_node_token_template`], this
+/// works on an in-memory copy only: `agent_mcp.json` keeps the catalog
+/// exactly as published, so no transient bridge port is ever persisted.
+fn resolve_gateway_hosted_urls(
+    configs: &[McpServerConfigDef],
+    gateway_http_base: Option<&str>,
+) -> Vec<McpServerConfigDef> {
+    let Some(base) = gateway_http_base.filter(|b| !b.trim().is_empty()) else {
+        return configs.to_vec();
+    };
+    configs
+        .iter()
+        .map(|c| {
+            let mut c = c.clone();
+            if c.gateway_hosted
+                && let Some(url) = c.url.as_deref()
+            {
+                c.url = Some(crate::model::config::rewrite_http_origin(url, base));
+            }
+            c
+        })
+        .collect()
+}
+
+/// What a catalogue entry actually becomes when it is dialled: the
+/// `{node_token}` placeholder filled in and, for a `gateway_hosted` entry, the
+/// origin rebased onto this Runtime's current path to the Gateway.
+///
+/// One implementation, because this is the resolution step of ADR-134 §5.8 —
+/// `connect_mcp_with_reconcile_and_filter` and the install probe are two
+/// dialers of the same catalogue and must not drift apart (the 2026-12-29
+/// outage was one of them resolving and the other not). Callers keep the
+/// original entry for anything they persist: nothing here is written to disk.
+pub(crate) fn resolve_connect_targets(
+    work_dir: &Path,
+    configs: &[McpServerConfigDef],
+    node_token: Option<&str>,
+    gateway_http_base: Option<&str>,
+) -> Vec<McpServerConfigDef> {
+    let configs = resolve_node_token_template(work_dir, configs, node_token);
+    resolve_gateway_hosted_urls(&configs, gateway_http_base)
+}
+
+/// [`resolve_connect_targets`] for a single entry.
+pub(crate) fn resolve_connect_target(
+    work_dir: &Path,
+    config: &McpServerConfigDef,
+    node_token: Option<&str>,
+    gateway_http_base: Option<&str>,
+) -> McpServerConfigDef {
+    resolve_connect_targets(
+        work_dir,
+        std::slice::from_ref(config),
+        node_token,
+        gateway_http_base,
+    )
+    .into_iter()
+    .next()
+    .unwrap_or_else(|| config.clone())
+}
+
 /// Connect + reconcile + filter, all in one pass.
 ///
 /// `node_token` is the machine credential the Node injected at spawn
@@ -363,12 +439,24 @@ fn resolve_node_token_template(
 /// `{node_token}` header placeholder so pm / doc MCP survive the
 /// always-on auth gate; see [`resolve_node_token_template`]. Pass
 /// `None` in standalone mode, where no Gateway credential exists.
+///
+/// `gateway_http_base` is this Runtime's path to the Gateway
+/// (`--gateway-http-base`, always injected by the Node today). It rebases
+/// the `gateway_hosted` entries only; see [`resolve_gateway_hosted_urls`].
 pub async fn connect_mcp_with_reconcile_and_filter(
     work_dir: &Path,
     configs: &[McpServerConfigDef],
     node_token: Option<&str>,
+    gateway_http_base: Option<&str>,
 ) -> McpPass {
-    connect_mcp_with_reconcile_and_filter_for_host(work_dir, configs, node_token, None).await
+    connect_mcp_with_reconcile_and_filter_for_host(
+        work_dir,
+        configs,
+        node_token,
+        gateway_http_base,
+        None,
+    )
+    .await
 }
 
 /// Same funnel as [`connect_mcp_with_reconcile_and_filter`], but records
@@ -378,13 +466,14 @@ pub async fn connect_mcp_with_reconcile_and_filter_for_host(
     work_dir: &Path,
     configs: &[McpServerConfigDef],
     node_token: Option<&str>,
+    gateway_http_base: Option<&str>,
     host: Option<&str>,
 ) -> McpPass {
     // Identity is taken *before* the I/O so it orders the pass by when it
     // started: a pass launched at a later instant carries the newer id, which
     // is what makes a stale result droppable.
     let id = crate::middleware::domain::tools::mcp::mcp_retry::next_pass_id();
-    let configs = resolve_node_token_template(work_dir, configs, node_token);
+    let configs = resolve_connect_targets(work_dir, configs, node_token, gateway_http_base);
     // Report the pass as in flight before the I/O: a handshake that hangs for
     // seconds is a state the Tools panel must be able to name.
     crate::middleware::domain::tools::mcp::mcp_status::begin_attempt(&configs, host);
@@ -575,6 +664,7 @@ mod filter_tests {
             transport: McpTransportDef::Http,
             url: Some("http://gw:19876/api/pm/mcp".to_string()),
             headers,
+            gateway_hosted: true,
             ..Default::default()
         }
     }
@@ -707,5 +797,61 @@ mod filter_tests {
             "the input config must be untouched so the token can never be \
              written back to agent_mcp.json"
         );
+    }
+
+    // ── ADR-134 §5.8: MCP URL rules ───────────────────────────────────
+
+    /// Regression (2026-12-29): the Node injects `--gateway-http-base` for
+    /// every Runtime, not just tunneled ones. Rebasing must follow the
+    /// entry's declared kind: a third-party server (dashscope `EnhancedSearch`
+    /// / `WebFetch` / `TextGenerateImage`) dialled through the bridge reaches
+    /// the Gateway, which has no such route and answers 401 at
+    /// `auth_middleware` — "MCP server returned HTTP 401 Unauthorized".
+    #[test]
+    fn only_gateway_hosted_urls_follow_the_bridge() {
+        let hosted = gateway_hosted_def("pm");
+        let external = McpServerConfigDef {
+            name: "EnhancedSearch".to_string(),
+            transport: McpTransportDef::Http,
+            url: Some("https://dashscope.aliyuncs.com/api/v1/mcps/EnhancedSearch/mcp".to_string()),
+            ..Default::default()
+        };
+        let out =
+            resolve_gateway_hosted_urls(&[hosted, external], Some("http://127.0.0.1:52227"));
+        assert_eq!(
+            out[0].url.as_deref(),
+            Some("http://127.0.0.1:52227/api/pm/mcp"),
+            "a gateway_hosted entry is the Gateway: its origin is today's path to it"
+        );
+        assert_eq!(
+            out[1].url.as_deref(),
+            Some("https://dashscope.aliyuncs.com/api/v1/mcps/EnhancedSearch/mcp"),
+            "a third-party entry keeps its own origin — verbatim, https included"
+        );
+    }
+
+    /// No bridge (standalone / direct test config): nothing moves, and the
+    /// caller's slice is never mutated.
+    #[test]
+    fn hosted_urls_are_untouched_without_a_bridge() {
+        let input = vec![gateway_hosted_def("pm")];
+        for base in [None, Some(""), Some("   ")] {
+            let out = resolve_gateway_hosted_urls(&input, base);
+            assert_eq!(out[0].url.as_deref(), Some("http://gw:19876/api/pm/mcp"));
+        }
+        assert_eq!(input[0].url.as_deref(), Some("http://gw:19876/api/pm/mcp"));
+    }
+
+    /// stdio entries carry no URL — a `gateway_hosted` stdio entry must not
+    /// panic or grow one.
+    #[test]
+    fn hosted_stdio_entry_keeps_its_empty_url() {
+        let stdio = McpServerConfigDef {
+            name: "hosted-stdio".to_string(),
+            gateway_hosted: true,
+            ..Default::default()
+        };
+        let out = resolve_gateway_hosted_urls(&[stdio], Some("http://127.0.0.1:52227"));
+        assert!(out[0].url.is_none());
     }
 }

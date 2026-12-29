@@ -100,7 +100,6 @@ fn integration_gateway_and_runtime_connect() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
-            gateway_http_base: None,
             work_dir: std::env::temp_dir().join(format!("acowork-test-{}", uuid::Uuid::new_v4())),
             username: None,
             password: None,
@@ -157,7 +156,6 @@ fn integration_control_message_flow() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
-            gateway_http_base: None,
             work_dir: std::env::temp_dir().join(format!("acowork-test-{}", uuid::Uuid::new_v4())),
             username: None,
             password: None,
@@ -298,7 +296,6 @@ fn integration_control_intent_flow() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
-            gateway_http_base: None,
             work_dir: std::env::temp_dir().join(format!("acowork-test-{}", uuid::Uuid::new_v4())),
             username: None,
             password: None,
@@ -434,7 +431,6 @@ fn integration_multiple_messages() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
-            gateway_http_base: None,
             work_dir: std::env::temp_dir().join(format!("acowork-test-{}", uuid::Uuid::new_v4())),
             username: None,
             password: None,
@@ -548,7 +544,6 @@ fn integration_lwt_offline_on_disconnect() {
                 node_proxy_update_tx: None,
                 http_advertise_endpoint: None,
                 http_port: None,
-                gateway_http_base: None,
                 work_dir: std::env::temp_dir()
                     .join(format!("acowork-test-{}", uuid::Uuid::new_v4())),
                 username: None,
@@ -679,7 +674,6 @@ fn integration_catalog_retained_persists_to_agent_mcp_json() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
-            gateway_http_base: None,
             work_dir: work_dir.clone(),
             username: None,
             password: None,
@@ -710,6 +704,7 @@ fn integration_catalog_retained_persists_to_agent_mcp_json() {
                     tool_timeout_secs: 0,
                     auth_token: "redacted-secret".into(), // wire-only; never persisted
                     install_spec_json: String::new(),
+                    gateway_hosted: false,
                 },
                 McpRef {
                     id: "openapi".into(),
@@ -723,6 +718,7 @@ fn integration_catalog_retained_persists_to_agent_mcp_json() {
                     tool_timeout_secs: 30,
                     auth_token: String::new(),
                     install_spec_json: String::new(),
+                    gateway_hosted: false,
                 },
             ],
         };
@@ -858,7 +854,6 @@ fn integration_providers_retained_persists_to_agent_provider_json() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
-            gateway_http_base: None,
             work_dir: work_dir.clone(),
             username: None,
             password: None,
@@ -1027,7 +1022,6 @@ fn integration_mcp_template_instance_id_substituted_at_runtime() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
-            gateway_http_base: None,
             work_dir: work_dir.clone(),
             username: None,
             password: None,
@@ -1058,6 +1052,9 @@ fn integration_mcp_template_instance_id_substituted_at_runtime() {
                 tool_timeout_secs: 60,
                 auth_token: String::new(),
                 install_spec_json: String::new(),
+                // pm is served by the Gateway itself — rebasable to the
+                // runtime's current path to it (ADR-134 §5.8).
+                gateway_hosted: true,
             }],
         };
         let envelope = DataEnvelope {
@@ -1183,7 +1180,6 @@ fn record_complete_metadata_json_round_trips() {
             node_proxy_update_tx: None,
             http_advertise_endpoint: None,
             http_port: None,
-            gateway_http_base: None,
             work_dir: std::env::temp_dir().join(format!("acowork-test-{}", uuid::Uuid::new_v4())),
             username: None,
             password: None,

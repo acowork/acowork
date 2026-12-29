@@ -214,14 +214,39 @@ enum Origin {
 pub struct McpInstallService {
     work_dir: PathBuf,
     notifier: McpNotifyRef,
+    /// The two facts the connect funnel resolves a catalogue entry with
+    /// (ADR-134 §5.8): the machine credential the Node injected, and how this
+    /// Runtime reaches the Gateway. Held so the probe dials a Gateway-hosted
+    /// entry the same way the funnel does — see [`Self::connect_target`].
+    node_token: Option<String>,
+    gateway_http_base: Option<String>,
 }
 
 impl McpInstallService {
-    pub fn new(work_dir: impl Into<PathBuf>, notifier: McpNotifyRef) -> Self {
+    pub fn new(
+        work_dir: impl Into<PathBuf>,
+        notifier: McpNotifyRef,
+        node_token: Option<String>,
+        gateway_http_base: Option<String>,
+    ) -> Self {
         Self {
             work_dir: work_dir.into(),
             notifier,
+            node_token,
+            gateway_http_base,
         }
+    }
+
+    /// The entry as it will actually be dialled — token template filled in,
+    /// Gateway-hosted origin rebased. Never persisted: the `def` this service
+    /// writes to `agent_mcp.json` stays the catalogue's own copy.
+    fn connect_target(&self, def: &McpServerConfigDef) -> McpServerConfigDef {
+        crate::middleware::domain::tools::mcp_manager::resolve_connect_target(
+            &self.work_dir,
+            def,
+            self.node_token.as_deref(),
+            self.gateway_http_base.as_deref(),
+        )
     }
 
     /// Resolve `req` through the three-tier chain, prove it works, and record
@@ -264,8 +289,13 @@ impl McpInstallService {
             (outcome.tools, outcome.installed)
         } else {
             // A remote endpoint has no command to install and no PATH to hit:
-            // one connect is the whole check.
-            (probe(&def, None).await.map_err(|e| failure(&def, e))?, false)
+            // one connect is the whole check. The connect goes through the
+            // funnel's resolution: a catalogue entry served by the Gateway
+            // itself has to be dialled where this Runtime reaches the Gateway,
+            // with the node token filled in, or it 401s like any stranger.
+            (probe(&self.connect_target(&def), None)
+                .await
+                .map_err(|e| failure(&def, e))?, false)
         };
         let resolved_by = tier_that_answered(origin, &def.transport, installed);
 
@@ -729,7 +759,7 @@ mod tests {
     async fn rejected_spec_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         write_config(dir.path(), &AgentMcpConfig::default());
-        let service = McpInstallService::new(dir.path(), None);
+        let service = McpInstallService::new(dir.path(), None, None, None);
 
         let err = service
             .install(InstallMcpRequest {
@@ -749,6 +779,57 @@ mod tests {
         assert!(cfg.active_names.unwrap_or_default().is_empty());
     }
 
+    /// ADR-134 §5.8: the probe dials exactly what the connect funnel would
+    /// dial. A catalogue entry served by the Gateway itself is rebased onto
+    /// this Runtime's path to the Gateway and gets the node token filled in —
+    /// in the dialled copy only. `agent_mcp.json` keeps the canonical entry, so
+    /// no bridge address or credential is ever persisted.
+    #[test]
+    fn gateway_hosted_catalog_entry_is_dialled_through_the_funnel_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosted = def("pm", "", &[]);
+        hosted.url = Some("http://192.168.1.9:19876/api/pm/mcp".into());
+        hosted.gateway_hosted = true;
+        hosted.headers.insert(
+            acowork_core::auth::NODE_TOKEN_HEADER.to_string(),
+            acowork_core::auth::NODE_TOKEN_TEMPLATE.to_string(),
+        );
+        write_config(
+            dir.path(),
+            &AgentMcpConfig {
+                catalog: vec![hosted.clone()],
+                ..Default::default()
+            },
+        );
+
+        let service = McpInstallService::new(
+            dir.path(),
+            None,
+            Some("node-token-value".into()),
+            Some("http://127.0.0.1:52227".into()),
+        );
+        let target = service.connect_target(&hosted);
+
+        assert_eq!(
+            target.url.as_deref(),
+            Some("http://127.0.0.1:52227/api/pm/mcp"),
+            "a Gateway-hosted entry is dialled where this Runtime reaches the Gateway"
+        );
+        assert_eq!(
+            target
+                .headers
+                .get(acowork_core::auth::NODE_TOKEN_HEADER)
+                .map(String::as_str),
+            Some("node-token-value"),
+            "the node token template must be filled in or the probe 401s"
+        );
+        assert_eq!(
+            hosted.url.as_deref(),
+            Some("http://192.168.1.9:19876/api/pm/mcp"),
+            "the entry handed to persist stays the catalogue's own copy"
+        );
+    }
+
     // ── Tier 1: catalogue hit activates, adds no local copy ──────────
 
     #[tokio::test]
@@ -761,7 +842,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let service = McpInstallService::new(dir.path(), None);
+        let service = McpInstallService::new(dir.path(), None, None, None);
 
         let outcome = service
             .install(InstallMcpRequest {
@@ -808,7 +889,7 @@ mod tests {
             },
         );
         mcp_ensure::clear_status(&fake.name);
-        let service = McpInstallService::new(dir.path(), None);
+        let service = McpInstallService::new(dir.path(), None, None, None);
 
         let outcome = service
             .install(InstallMcpRequest {
@@ -837,7 +918,7 @@ mod tests {
     #[test]
     fn spec_tier_writes_the_local_entry_and_activates_it() {
         let dir = tempfile::tempdir().unwrap();
-        let service = McpInstallService::new(dir.path(), None);
+        let service = McpInstallService::new(dir.path(), None, None, None);
         let spec = InstallMcpSpec {
             command: "uvx".into(),
             args: vec!["docling-mcp-server".into()],
@@ -883,7 +964,7 @@ mod tests {
             },
         );
         let before = config_bytes(dir.path());
-        let service = McpInstallService::new(dir.path(), None);
+        let service = McpInstallService::new(dir.path(), None, None, None);
 
         let err = service
             .install(InstallMcpRequest {
@@ -929,7 +1010,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let service = McpInstallService::new(dir.path(), None);
+        let service = McpInstallService::new(dir.path(), None, None, None);
 
         let hit = service.find("fake", None).await;
         assert_eq!(hit.matches.len(), 1);

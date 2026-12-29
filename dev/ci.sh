@@ -2142,12 +2142,39 @@ $hits
     echo "Device-node shell red line: OK"
 }
 
+# ADR-134 §5.8 (R3): a catalog URL's origin may be rewritten only at connect
+# time, on the in-memory copy inside mcp_manager's single funnel — never on a
+# path that persists it. The 2026-12-29 401 on third-party MCPs came from a
+# rewrite that ran while writing the catalog, so `agent_mcp.json` ended up
+# pointing at `127.0.0.1:<bridge port>`.
+run_mcp_hosted_url_redline() {
+    echo "Checking ADR-134 §5.8 MCP catalog URL rewrite red line..."
+    local root="$SCRIPT_DIR/../core"
+    local hits bad
+    hits=$(grep -rn 'rewrite_http_origin(' --include='*.rs' \
+        "$root/acowork-core/src" "$root/acowork-gateway/src" \
+        "$root/acowork-runtime/src" "$root/acowork-node/src" \
+        | grep -vE ':[0-9]+:[[:space:]]*//' \
+        | grep -vE 'acowork-runtime/src/model/config\.rs:' \
+        || true)
+    bad=$(printf '%s\n' "$hits" \
+        | grep -v 'acowork-runtime/src/middleware/domain/tools/mcp_manager\.rs:' || true)
+    if [ -n "$bad" ]; then
+        echo "ERROR: rewrite_http_origin outside the connect-time funnel (ADR-134 §5.8 R3):"
+        echo "$bad"
+        echo "  Only mcp_manager may re-origin a catalog URL, and only in memory."
+        exit 1
+    fi
+    echo "MCP catalog URL rewrite red line: OK"
+}
+
 run_all_redlines() {
     run_node_redline
     run_node_layer_redline
     run_runtime_layer_redline
     run_gateway_layer_redline
     run_mqtt_redline
+    run_mcp_hosted_url_redline
     run_ws_sink_writer_redline
     run_gateway_fs_redline
     run_user_boundary_redline

@@ -85,6 +85,9 @@ fn gateway_hosted_mcp_ref(name: &str, url: String) -> McpRef {
         auth_token: String::new(),
         // pm/doc are Gateway-hosted HTTP servers — nothing to install (ADR-090).
         install_spec_json: String::new(),
+        // The endpoint IS this Gateway: the Runtime resolves the origin to
+        // whatever it currently reaches the Gateway at (ADR-134 §5.8).
+        gateway_hosted: true,
     }
 }
 
@@ -365,6 +368,9 @@ pub(crate) fn build_available_mcps(gw: &GatewayState) -> AvailableMcps {
                 tool_timeout_secs: s.tool_timeout_secs.unwrap_or(0),
                 auth_token,
                 install_spec_json,
+                // Relayed from the user's own `mcp_list` — a third-party
+                // endpoint. Its URL is opaque; the Runtime dials it verbatim.
+                gateway_hosted: false,
             })
         })
         .collect();

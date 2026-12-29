@@ -110,6 +110,7 @@ runtime_version = "0.1.0"
             install: None,
             required_secrets: vec![],
             origin: None,
+            gateway_hosted: false,
         }
     }
 

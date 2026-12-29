@@ -153,6 +153,12 @@ pub struct SelfEvolveTool {
     core_slot: SharedAgentCore,
     /// ADR-135 D16: refresh the in-process subagent registry after install.
     subagent_host: Option<Arc<Mutex<SubagentHostManager>>>,
+    /// ADR-134 §5.8: what an MCP catalogue entry is resolved with before it is
+    /// dialled — the Node-injected machine credential and this Runtime's path
+    /// to the Gateway. Forwarded to [`McpInstallService`] so its probe dials a
+    /// Gateway-hosted entry the same way the connect funnel does.
+    node_token: Option<String>,
+    gateway_http_base: Option<String>,
 }
 
 /// Everything `self_evolve` needs from the runtime that is not a plain path:
@@ -178,6 +184,11 @@ pub struct SelfEvolveDeps {
     pub core_slot: SharedAgentCore,
     /// ADR-135 D16: optional host manager for live catalog refresh.
     pub subagent_host: Option<Arc<Mutex<SubagentHostManager>>>,
+    /// Node-injected machine credential (`--mqtt-password`), `None` standalone.
+    /// Only [`SelfEvolveTool`]'s MCP probe needs it (ADR-134 §5.8).
+    pub node_token: Option<String>,
+    /// How this Runtime reaches the Gateway (`--gateway-http-base`).
+    pub gateway_http_base: Option<String>,
 }
 
 impl SelfEvolveTool {
@@ -195,6 +206,8 @@ impl SelfEvolveTool {
             dispatch: deps.dispatch,
             core_slot: deps.core_slot,
             subagent_host: deps.subagent_host,
+            node_token: deps.node_token,
+            gateway_http_base: deps.gateway_http_base,
         }
     }
 
@@ -282,7 +295,12 @@ impl SelfEvolveTool {
     }
 
     fn mcp_service(&self) -> McpInstallService {
-        McpInstallService::new(&self.agent_home, self.mcp_notifier.clone())
+        McpInstallService::new(
+            &self.agent_home,
+            self.mcp_notifier.clone(),
+            self.node_token.clone(),
+            self.gateway_http_base.clone(),
+        )
     }
 
     fn skill_layers(&self) -> SkillLayers {
@@ -1163,6 +1181,8 @@ mod tests {
                     dispatch,
                     core_slot,
                     subagent_host: None,
+                    node_token: None,
+                    gateway_http_base: None,
                 },
             ),
             dir,
@@ -1196,6 +1216,8 @@ mod tests {
                     dispatch: Arc::new(tokio::sync::Mutex::new(None)),
                     core_slot: Arc::new(RwLock::new(None)),
                     subagent_host: None,
+                    node_token: None,
+                    gateway_http_base: None,
                 },
             ),
             dir,

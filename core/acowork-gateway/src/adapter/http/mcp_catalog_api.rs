@@ -145,6 +145,7 @@ fn mask_sensitive_env(config: &McpServerConfigDef) -> McpServerConfigDef {
         // Masking hides secret *values*; provenance is not a secret and
         // dropping it would make the masked read-back look hand-added.
         origin: config.origin.clone(),
+        gateway_hosted: config.gateway_hosted,
     }
 }
 
@@ -278,6 +279,8 @@ impl MaterializeDeclarationRequest {
                     install: None,
                     required_secrets: inline.required_secrets.clone(),
                     origin: Some(origin),
+                    // A catalog entry is a user / package MCP: third-party.
+                    gateway_hosted: false,
                 })
             }
         }
@@ -532,6 +535,9 @@ pub async fn update_catalog_entry(
     // ADR-104: provenance is server-owned — captured before the entry is
     // rebuilt so an edit cannot launder "added by package X" into "manual".
     let old_origin = catalog[idx].origin.clone();
+    // Server-owned like `origin`: an edit cannot promote a user catalog entry
+    // to "this endpoint IS the Gateway" (ADR-134 §5.8).
+    let old_gateway_hosted = catalog[idx].gateway_hosted;
 
     // Preserve sensitive env values that were sent as "••••" (masked)
     // If the user didn't change a secret field, keep the old value
@@ -586,6 +592,7 @@ pub async fn update_catalog_entry(
         // entry was created with, so "added by package X" cannot be laundered
         // into "added by hand" by a later edit.
         origin: old_origin,
+        gateway_hosted: old_gateway_hosted,
     };
 
     save_mcp_catalog(&data_dir, &catalog).map_err(|e| ApiError::internal(&e))?;

@@ -116,6 +116,7 @@ mod tests {
             install: None,
             required_secrets: vec![],
             origin: None,
+            gateway_hosted: false,
         }
     }
 
@@ -147,6 +148,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
             local: vec![McpServerConfigDef {
                 name: "local-b".into(),
@@ -161,6 +163,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
 
             active_names: None,
@@ -192,6 +195,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
             local: vec![McpServerConfigDef {
                 name: "dup-name".into(),
@@ -206,6 +210,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
 
             active_names: None,
@@ -236,6 +241,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
             local: vec![McpServerConfigDef {
                 name: "loc".into(),
@@ -250,6 +256,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
 
             active_names: None,
@@ -279,6 +286,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
             local: vec![McpServerConfigDef {
                 name: "loc".into(),
@@ -293,6 +301,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
 
             active_names: None,
@@ -337,6 +346,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
             local: vec![McpServerConfigDef {
                 name: "local1".into(),
@@ -355,6 +365,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
 
             active_names: None,
@@ -423,6 +434,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
             local: vec![McpServerConfigDef {
                 name: "orig-loc".into(),
@@ -437,6 +449,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
 
             active_names: None,
@@ -459,6 +472,7 @@ mod tests {
             install: None,
             required_secrets: vec![],
             origin: None,
+            gateway_hosted: false,
         }];
         save_agent_mcp_config_catalog(dir.path(), &new_catalog).unwrap();
 
@@ -500,6 +514,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             }],
             local: vec![],
             active_names: Some(vec!["context7".into()]),
@@ -524,6 +539,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             },
             McpServerConfigDef {
                 name: "new-mcp".into(),
@@ -538,6 +554,7 @@ mod tests {
                 install: None,
                 required_secrets: vec![],
                 origin: None,
+                gateway_hosted: false,
             },
         ];
         save_agent_mcp_config_catalog(dir.path(), &new_catalog).unwrap();
@@ -772,6 +789,7 @@ auto_activate = true
             install: None,
             required_secrets: vec![],
             origin: None,
+            gateway_hosted: false,
         }
     }
 

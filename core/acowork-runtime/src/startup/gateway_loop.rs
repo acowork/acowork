@@ -166,6 +166,7 @@ pub(crate) async fn phase_d_run(
         lsps_update_rx: ctx.lsps_update_rx.take(),
         work_dir: &config.work_dir,
         node_token: config.mqtt_password.as_deref(),
+        gateway_http_base: config.gateway_http_base.as_deref(),
         acceptance: &acceptance_reporter,
     })
     .await;
@@ -249,12 +250,14 @@ fn spawn_mcp_connect(
     tx: &tokio::sync::mpsc::Sender<crate::middleware::domain::tools::mcp_manager::McpPass>,
     work_dir: &std::path::Path,
     node_token: Option<&str>,
+    gateway_http_base: Option<&str>,
 ) {
     let merged = crate::middleware::domain::agent::config::load_active_mcp_configs(work_dir);
     let tx = tx.clone();
     let reload_work_dir = work_dir.to_path_buf();
     // Owned so the spawned task outlives the `&str` borrow.
     let node_token = node_token.map(str::to_string);
+    let gateway_http_base = gateway_http_base.map(str::to_string);
     tokio::spawn(async move {
         // ADR-069: hot reload goes through the same reconcile+filter path as
         // startup — reconcile agent_mcp_tools.json against the live
@@ -263,6 +266,7 @@ fn spawn_mcp_connect(
             &reload_work_dir,
             &merged,
             node_token.as_deref(),
+            gateway_http_base.as_deref(),
         )
         .await;
         let _ = tx.send(pass).await;
@@ -443,6 +447,10 @@ struct LoopDeps<'a> {
     /// authenticate to Gateway-hosted MCP (pm / doc) like the startup connect
     /// does. `None` standalone.
     node_token: Option<&'a str>,
+    /// ADR-134 §5.8: how this Runtime reaches the Gateway today
+    /// (`--gateway-http-base`). Threaded in only so the MCP hot-reload branch
+    /// rebases Gateway-hosted entries the same way the startup connect does.
+    gateway_http_base: Option<&'a str>,
     /// Design 27 §4.5 / plan D3: tells the Gateway whether each inbound Intent
     /// could be routed (`POST /api/intents/{id}/accept`). Without it a routing
     /// failure is visible only in this process's own log, while the sender's
@@ -468,6 +476,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
         mut lsps_update_rx,
         work_dir,
         node_token,
+        gateway_http_base,
         acceptance,
     } = deps;
     tracing::info!("MQTT-only gateway loop started");
@@ -580,7 +589,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
                 // obsolete the moment someone asks for a connect on purpose.
                 mcp_retry.reset();
                 mcp_retry.note_pass_started();
-                spawn_mcp_connect(&mcp_runtime_tx, &work_dir, node_token);
+                spawn_mcp_connect(&mcp_runtime_tx, &work_dir, node_token, gateway_http_base);
             }
 
             // An automatic retry of the last failed pass is due (mcp_retry).
@@ -593,7 +602,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
                             attempt,
                             "MCP automatic retry — reconnecting MCP servers (background)"
                         );
-                        spawn_mcp_connect(&mcp_runtime_tx, &work_dir, node_token);
+                        spawn_mcp_connect(&mcp_runtime_tx, &work_dir, node_token, gateway_http_base);
                     }
                     // The pass we were waiting on never returned. Start a new
                     // one rather than wait forever on a task that may be gone;
@@ -603,7 +612,7 @@ async fn mqtt_only_loop(deps: LoopDeps<'_>) -> Result<()> {
                             since_ms = crate::middleware::domain::tools::mcp::mcp_retry::PASS_ABANDON_MS,
                             "Previous MCP connect pass never returned — starting a new one"
                         );
-                        spawn_mcp_connect(&mcp_runtime_tx, &work_dir, node_token);
+                        spawn_mcp_connect(&mcp_runtime_tx, &work_dir, node_token, gateway_http_base);
                     }
                     RetryTick::Postponed => {
                         tracing::debug!("MCP retry postponed: another connect pass is still running");
