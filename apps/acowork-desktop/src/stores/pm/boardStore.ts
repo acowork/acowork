@@ -34,6 +34,7 @@ import { clampBoardPageSize, DEFAULT_BOARD_PAGE_SIZE } from "../../lib/pm-board-
 import { usePmApprovalStore } from "./approvalStore";
 import { BOARD_COLUMNS } from "../../lib/pm-types";
 import type { PmTaskResponse, TaskStatus } from "../../lib/pm-types";
+import { PM_TASKS_REVIEWED } from "../../lib/pm-events";
 
 /** 看板树节点：任务 + 其直接子任务列表 */
 export interface PmBoardTree {
@@ -87,6 +88,60 @@ export function sameScope(a: PmBoardScope | null, b: PmBoardScope | null): boole
   if (a.id !== b.id) return false;
   if (a.kind === "project") return b.kind === "project";
   return b.kind === "assignee" && a.taskKind === b.taskKind;
+}
+
+/**
+ * 这张卡在 `status` 列里算不算列头的一格 —— 与 [`columnRoots`] / 服务端
+ * `roots_page` 同一条规则：列根算一格，父也在本列的子任务跟着父走、不另算。
+ * 算就返回 `status`，不算返回 `null`（`shiftColumnTotals` 直接吃得下）。
+ * `byId` 是本次 `tasks` 的索引。
+ *
+ * ponytail: 判定只看 store 里已装载的那一页。父不在 `tasks` 里时按"无父"算
+ * 一格 —— 服务端看的是整份过滤结果集，差一张时要等一次 `load` 才对平。
+ */
+function countedIn(
+  task: PmTaskResponse,
+  status: TaskStatus,
+  byId: Map<string, PmTaskResponse>,
+): TaskStatus | null {
+  if (task.parent_id === null) return status;
+  const parent = byId.get(task.parent_id);
+  return !parent || parent.status !== status ? status : null;
+}
+
+/**
+ * 列头计数的唯一维护口：一次「离开 `from` 列、进入 `to` 列」该做的增减。
+ *
+ * `columnTotals` 是服务端信封的 `total`，本来只在 `load` 里写 —— 于是卡片
+ * 走了、数字还留在原处（右侧面板待审核列头是 1，卡批完消失，数字还是 1）。
+ * 两侧给 `null` 表示那一侧不动：新建没有 `from`，删除没有 `to`，或者卡在
+ * 那列本来就不算一格。`rejected` / `cancelled` 不在 `BOARD_COLUMNS` 里，
+ * 也就不在计数里，自动跳过；下限 0。
+ *
+ * 没有一格真的变化时返回**原对象**（identity-preserving，订阅者不白重渲染）。
+ *
+ * ponytail: 只算被操作的那张卡。拖动一张父任务会让同列的子任务升级成列根
+ * （各 +1），这里不管 —— 下一次 `load` / 静默刷新会把数字拉回服务端的账。
+ */
+function shiftColumnTotals(
+  totals: Partial<Record<TaskStatus, number>>,
+  from: TaskStatus | null,
+  to: TaskStatus | null,
+): Partial<Record<TaskStatus, number>> {
+  if (from === to) return totals;
+  let next = totals;
+  for (const [status, delta] of [
+    [from, -1],
+    [to, 1],
+  ] as const) {
+    if (!status || !BOARD_COLUMNS.some((c) => c.status === status)) continue;
+    const cur = next[status] ?? 0;
+    const value = Math.max(0, cur + delta);
+    if (value === cur) continue;
+    if (next === totals) next = { ...totals };
+    next[status] = value;
+  }
+  return next;
 }
 
 interface PmBoardState {
@@ -337,11 +392,21 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
 
     moveTask: async (taskId, toStatus) => {
       const prev = get().tasks;
+      const prevTotals = get().columnTotals;
+      const byId = new Map(prev.map((t) => [t.id, t]));
+      const moving = byId.get(taskId);
       // 乐观更新：本地改 status（并同步 childrenCache 无需变更，parent 不变）
       set({
         tasks: prev.map((t) =>
           t.id === taskId ? { ...t, status: toStatus } : t,
         ),
+        columnTotals: moving
+          ? shiftColumnTotals(
+              prevTotals,
+              countedIn(moving, moving.status, byId),
+              countedIn(moving, toStatus, byId),
+            )
+          : prevTotals,
       });
       try {
         const updated = await pmApi.updateTask(taskId, { status: toStatus });
@@ -352,7 +417,7 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
         return true;
       } catch (e) {
         // 回滚
-        set({ tasks: prev, error: e instanceof Error ? e.message : String(e) });
+        set({ tasks: prev, columnTotals: prevTotals, error: e instanceof Error ? e.message : String(e) });
         showToast({ type: "error", message: `状态变更失败: ${e instanceof Error ? e.message : e}` });
         return false;
       }
@@ -360,20 +425,32 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
 
     reviewTask: async (taskId, approved, comment) => {
       const prev = get().tasks;
+      const prevTotals = get().columnTotals;
       // 乐观更新。服务端有两种审核语义，status 走向不同：
       //  - submitted（Agent 交活待验收）：approve → done
       //  - pending + review_status=pending（Agent 新建待批准开工）：approve 只翻
       //    review_status，status 留在 pending 等 Agent 自己 claim —— 若这里也乐观
       //    写成 done，卡片会闪跳到"已完成"列再弹回待办列。
       // 两种情况 reject 都是 → rejected。
-      const cur = prev.find((t) => t.id === taskId);
+      const byId = new Map(prev.map((t) => [t.id, t]));
+      const cur = byId.get(taskId);
       const keepsStatus = cur?.status === "pending";
+      const toStatus: TaskStatus = approved ? "done" : "rejected";
       set({
         tasks: prev.map((t) => {
           if (t.id !== taskId) return t;
           if (approved && keepsStatus) return { ...t, review_status: "approved" };
-          return { ...t, status: (approved ? "done" : "rejected") as TaskStatus };
+          return { ...t, status: toStatus };
         }),
+        // 只翻 review_status 的那种没换列，列头不该动（卡还在 pending 列里）。
+        columnTotals:
+          cur && !(approved && keepsStatus)
+            ? shiftColumnTotals(
+                prevTotals,
+                countedIn(cur, cur.status, byId),
+                countedIn(cur, toStatus, byId),
+              )
+            : prevTotals,
       });
       try {
         const updated = await pmApi.reviewTask(taskId, approved, comment);
@@ -389,7 +466,7 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
         showToast({ type: "success", message: approved ? "已批准" : "已拒绝" });
         return true;
       } catch (e) {
-        set({ tasks: prev, error: e instanceof Error ? e.message : String(e) });
+        set({ tasks: prev, columnTotals: prevTotals, error: e instanceof Error ? e.message : String(e) });
         showToast({ type: "error", message: `审核失败: ${e instanceof Error ? e.message : e}` });
         return false;
       }
@@ -417,20 +494,32 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
 
     upsertTask: (task) => {
       set((s) => {
-        const exists = s.tasks.some((t) => t.id === task.id);
-        const tasks = exists
+        const prev = s.tasks.find((t) => t.id === task.id);
+        const tasks = prev
           ? s.tasks.map((t) => (t.id === task.id ? task : t))
           : [...s.tasks, task];
         rebuildCache(tasks);
-        return { tasks, updatedAt: Date.now() };
+        // 新建：它那一列 +1。编辑：已经在计数里了，同一列不再加；换了列才挪。
+        const byId = new Map(tasks.map((t) => [t.id, t]));
+        const columnTotals = shiftColumnTotals(
+          s.columnTotals,
+          prev ? countedIn(task, prev.status, byId) : null,
+          countedIn(task, task.status, byId),
+        );
+        return { tasks, columnTotals, updatedAt: Date.now() };
       });
     },
 
     removeTask: (taskId) => {
       set((s) => {
+        const gone = s.tasks.find((t) => t.id === taskId);
         const tasks = s.tasks.filter((t) => t.id !== taskId);
         rebuildCache(tasks);
-        return { tasks, updatedAt: Date.now() };
+        const byId = new Map(tasks.map((t) => [t.id, t]));
+        const columnTotals = gone
+          ? shiftColumnTotals(s.columnTotals, countedIn(gone, gone.status, byId), null)
+          : s.columnTotals;
+        return { tasks, columnTotals, updatedAt: Date.now() };
       });
     },
 
@@ -461,3 +550,25 @@ export const usePmBoardStore = create<PmBoardState>((set, get) => {
     },
   };
 });
+
+/**
+ * 审批不止看板一扇门 —— 任务弹窗和 dashboard 也批同一批卡，它们批完只按
+ * `pm-api.reviewTask` 的约定广播 `PM_TASKS_REVIEWED`。`columnTotals` 是服务端
+ * 的数，本地那点增量猜不出别的门做了什么，所以收到门铃就静默重取一轮（与
+ * `dashboardStore` 同一套做法），批量批准的一串响铃合并成一次。
+ *
+ * 模块级单例 store：只注册一次，生命周期与页面一致。
+ */
+const REVIEW_RELOAD_DELAY_MS = 250;
+let reviewReloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleReloadAfterReview(): void {
+  if (reviewReloadTimer !== null) clearTimeout(reviewReloadTimer);
+  reviewReloadTimer = setTimeout(() => {
+    reviewReloadTimer = null;
+    // 还没装过数据（看板没开过）时 `reload()` 自己会返回。
+    void usePmBoardStore.getState().reload();
+  }, REVIEW_RELOAD_DELAY_MS);
+}
+
+window.addEventListener(PM_TASKS_REVIEWED, scheduleReloadAfterReview);
