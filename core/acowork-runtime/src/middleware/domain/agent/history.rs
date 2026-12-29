@@ -1277,6 +1277,46 @@ impl HistoryManager {
         }
     }
 
+    /// ADR-135 D24 (chat path): fold every tool result that is **not** in the
+    /// current round — placeholders only, schema intact. The current round
+    /// (from the newest plain user message) stays full so an in-flight turn
+    /// still sees the tools it just ran. Caller then `shift_window` to ≤10%;
+    /// fold alone is not a stopping point (folding breaks the prefix cache).
+    pub(crate) fn fold_tools_before_current_round(&mut self) -> FoldToolsReport {
+        let before_tokens = self.current_tokens;
+        let head = self
+            .messages
+            .iter()
+            .take_while(|m| matches!(m.role, MessageRole::System))
+            .count();
+        let last_start = (head..self.messages.len())
+            .rfind(|&i| is_round_start(&self.messages[i]))
+            .unwrap_or(head);
+
+        let mut folded_tool_ids: Vec<String> = Vec::new();
+        let mut rounds_folded: u32 = 0;
+        while let Some(idx) = self.next_foldable_round_from_start() {
+            // Assistants at/after the current round's user open stay intact.
+            if idx >= last_start {
+                break;
+            }
+            let report = self.clear_round(idx);
+            if report.cleared_tool_ids.is_empty() {
+                break;
+            }
+            rounds_folded = rounds_folded.saturating_add(1);
+            folded_tool_ids.extend(report.cleared_tool_ids);
+        }
+
+        FoldToolsReport {
+            rounds_folded,
+            folded_tool_ids,
+            before_tokens,
+            after_tokens: self.current_tokens,
+            reached_target: true,
+        }
+    }
+
     /// LLM-summary failure fallback: fold tool results oldest-first until
     /// `current_tokens <= target_tokens` (or nothing left to fold).
     ///
@@ -4837,5 +4877,64 @@ mod shift_window_tests {
 
         assert_eq!(hm.len(), 2);
         assert!(hm.messages()[0].content.contains("the question being worked on"));
+    }
+
+    /// D24 chat path: fold prior-round tool bodies, leave the current round's
+    /// tools intact (caller then always shifts to ≤10%).
+    #[test]
+    fn fold_tools_before_current_round_spares_the_live_round() {
+        use acowork_core::providers::traits::{FunctionCall, ToolCall};
+
+        let mut hm = HistoryManager::new(50_000);
+        hm.append(ChatMessage::user("old question"));
+        hm.append(ChatMessage::assistant_with_tools(
+            "",
+            vec![ToolCall {
+                id: "old-tc".into(),
+                call_type: "function".into(),
+                function: FunctionCall {
+                    name: "file_read".into(),
+                    arguments: "{}".into(),
+                },
+            }],
+        ));
+        hm.append(ChatMessage::tool("old-tc", "BIG RESULT ".repeat(200)));
+        hm.append(ChatMessage::user("current question"));
+        hm.append(ChatMessage::assistant_with_tools(
+            "",
+            vec![ToolCall {
+                id: "cur-tc".into(),
+                call_type: "function".into(),
+                function: FunctionCall {
+                    name: "file_read".into(),
+                    arguments: "{}".into(),
+                },
+            }],
+        ));
+        hm.append(ChatMessage::tool("cur-tc", "live tool body that must stay"));
+
+        let before = hm.token_count();
+        let report = hm.fold_tools_before_current_round();
+
+        assert_eq!(report.rounds_folded, 1);
+        assert_eq!(report.folded_tool_ids, vec!["old-tc".to_string()]);
+        assert!(hm.token_count() < before);
+        let msgs = hm.messages();
+        let old_tool = msgs
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("old-tc"))
+            .expect("old tool row");
+        assert!(
+            old_tool
+                .content
+                .starts_with(COMPRESSED_TOOL_PLACEHOLDER_PREFIX),
+            "prior-round tool must be folded: {}",
+            old_tool.content
+        );
+        let cur_tool = msgs
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("cur-tc"))
+            .expect("current tool row");
+        assert_eq!(cur_tool.content, "live tool body that must stay");
     }
 }

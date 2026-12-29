@@ -653,8 +653,8 @@ impl SessionTask {
             streaming_lines,
             Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         );
-        // ADR-135 D24: the chat agent's sessions move the window instead of
-        // summarizing; the flag rides the core template it was built from.
+        // ADR-135 D24: the chat agent's sessions fold tools + shift the
+        // window (never LLM-summarize); the flag rides the core template.
         session_core.chat_session = core.chat_session;
 
         // Build per-session AgentCore clone from the shared template.

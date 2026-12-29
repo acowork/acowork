@@ -203,8 +203,8 @@ pub struct AgentCore {
     /// UI language (i18n stays bound to `UserProfile.language`).
     pub(crate) session_language_override: Option<String>,
     /// ADR-135 D24: this core belongs to the package's **chat** agent, so its
-    /// sessions never summarize — at the compaction line the context window
-    /// moves forward instead (`HistoryManager::shift_window`). Set once by the
+    /// sessions never LLM-summarize — at the compaction line they fold
+    /// prior-round tool results then `shift_window` to ≤10%. Set once by the
     /// subagent host that owns the chat definition; every session created from
     /// this template inherits it.
     pub(crate) chat_session: bool,

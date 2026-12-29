@@ -339,6 +339,63 @@ impl AgentLoop {
         Some((caps, effective_window, effective_usable))
     }
 
+    /// Push a post-compact `ContextUsage` snapshot (history size changed; no
+    /// new dialog LLM call). Shared by the LLM-summary path and the chat
+    /// fold+slide path so the usage ring drops without waiting for the next
+    /// turn.
+    pub(crate) fn push_post_compact_context_usage(&mut self, model_name: &str) {
+        let Some((caps, effective_window, effective_usable)) =
+            self.effective_context_budget(model_name)
+        else {
+            return;
+        };
+        let total_tokens = self.session.history.token_count();
+        // Same decoupling as compute_context_usage: display percent over
+        // window TOTAL; thresholds use effective_usable (input).
+        let usage_percent = if effective_window > 0 {
+            ((total_tokens as f64 / effective_window as f64) * 100.0).min(100.0) as u8
+        } else {
+            0
+        };
+        let session_tokens = self.session.conversation.as_ref().and_then(|c| c.tokens());
+        let mut ctx_info = acowork_core::protocol::ContextUsageInfo {
+            context_window: effective_window,
+            input_tokens: total_tokens,
+            output_tokens: 0,
+            total_tokens,
+            max_input_tokens: caps.max_input_tokens,
+            usable_context: effective_usable,
+            usage_percent,
+            total_input_tokens: None,
+            total_output_tokens: None,
+            agent_total_input_tokens: None,
+            agent_total_output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            total_cache_read_tokens: None,
+            total_cache_write_tokens: None,
+            agent_total_cache_read_tokens: None,
+            agent_total_cache_write_tokens: None,
+            sections: None,
+            // No dialog LLM call on this path — do not bump iteration /
+            // tps / ttft; preserve persisted perf via patch_perf below.
+            iteration: None,
+            avg_tps: None,
+            avg_ttft_ms: None,
+        };
+        if let Some(t) = session_tokens {
+            patch_session_totals(&mut ctx_info, &t);
+        }
+        patch_perf(
+            &mut ctx_info,
+            self.session.conversation.as_ref().and_then(|c| c.perf()).as_ref(),
+        );
+        patch_agent_totals(&mut ctx_info, self.core.agent_token_totals());
+        let _ = self
+            .session_core
+            .try_send_chunk(ChunkEvent::ContextUsage(ctx_info));
+    }
+
     /// Projected size of the NEXT chat-request input, in API-counted tokens.
     ///
     /// `history.token_count()` is anchored to the last reliable API
@@ -446,21 +503,40 @@ impl AgentLoop {
         // `force=true` bypasses the threshold for manual compression and the
         // absolute-budget floor.
         if force || self.projected_exceeds_compact_threshold(model_name, 0) {
-            // ADR-135 D24: a chat session is never summarized — memory
-            // continuity is the role's product value, and a rewritten prefix
-            // also throws the provider's prefix cache away. The window simply
-            // moves forward; the dropped rows stay in the session's own log.
+            // ADR-135 D24: a chat session is never LLM-summarized (memory
+            // continuity + append-only disk). On the compact line it still
+            // MUST land at ≤10%: fold prior-round tool results first (cheap
+            // bytes back), then always shift the window. Folding alone is
+            // forbidden — it already breaks the prefix cache, so stopping
+            // there would pay the miss without reclaiming the window.
+            // Disk JSONL is untouched; dropped/folded rows stay readable via
+            // `chat_history_read(source=self)`.
             if self.session_core.chat_session {
+                let fold = self.session.history.fold_tools_before_current_round();
                 let dropped = self
                     .session
                     .history
                     .shift_window(1.0 - MIN_COMPRESSION_RATIO);
+                let after_tokens = self.session.history.token_count();
                 tracing::info!(
+                    folded_rounds = fold.rounds_folded,
+                    folded_tools = fold.folded_tool_ids.len(),
+                    fold_before = fold.before_tokens,
+                    fold_after = fold.after_tokens,
                     dropped,
-                    current_tokens = self.session.history.token_count(),
+                    current_tokens = after_tokens,
                     budget,
-                    "Chat session: window moved forward instead of compacting"
+                    "Chat session: folded prior-round tools then shifted window to ≤10%"
                 );
+                // Re-anchor last_input so SessionState / usage_percent match
+                // the shortened window (same duty as the LLM-compact path).
+                if let Some(ref conversation) = self.session.conversation {
+                    conversation.set_history_anchor(after_tokens);
+                }
+                // Manual compress (and auto mid-turn) need the ring to drop
+                // without waiting for the next LLM call.
+                self.emit_session_state();
+                self.push_post_compact_context_usage(model_name);
                 return Ok(());
             }
 
@@ -1225,71 +1301,7 @@ impl AgentLoop {
             self.emit_session_state();
 
             // Compute and send updated context usage after compaction.
-            if let Some((caps, effective_window, effective_usable)) =
-                self.effective_context_budget(model_name)
-            {
-                let total_tokens = self.session.history.token_count();
-                // Same decoupling as compute_context_usage: display percent
-                // over window TOTAL; thresholds use effective_usable (input).
-                let usage_percent = if effective_window > 0 {
-                    ((total_tokens as f64 / effective_window as f64) * 100.0).min(100.0) as u8
-                } else {
-                    0
-                };
-                // Pull cumulative session totals for the post-compaction
-                // snapshot so the frontend status panel can update both
-                // per-turn and cumulative fields in one push.
-                let session_tokens = self.session.conversation.as_ref().and_then(|c| c.tokens());
-                let ctx_info = acowork_core::protocol::ContextUsageInfo {
-                    context_window: effective_window,
-                    input_tokens: total_tokens,
-                    output_tokens: 0,
-                    total_tokens,
-                    max_input_tokens: caps.max_input_tokens,
-                    usable_context: effective_usable,
-                    usage_percent,
-                    // Cumulative session fields default to None —
-                    // patched below via the shared helper.
-                    total_input_tokens: None,
-                    total_output_tokens: None,
-                    // ADR-028 / ADR-066: agent-scoped cumulative tokens + cache
-                    // totals are snapshotted from AtomicU64 counters below.
-                    agent_total_input_tokens: None,
-                    agent_total_output_tokens: None,
-                    cache_read_tokens: None,
-                    cache_write_tokens: None,
-                    total_cache_read_tokens: None,
-                    total_cache_write_tokens: None,
-                    agent_total_cache_read_tokens: None,
-                    agent_total_cache_write_tokens: None,
-                    sections: None,
-                    // Post-compaction recompute push. The compaction's own
-                    // summary LLM call is a separate request that does NOT
-                    // bump the per-session
-                    // `llm_call_counter` (only real dialog responses in
-                    // `process_llm_response_usage` bump), so no count here —
-                    // this push only reflects the new context shape.
-                    iteration: None,
-                    avg_tps: None,
-                    avg_ttft_ms: None,
-                };
-                // ADR-028 + ADR-066: patch session + agent totals in one place.
-                let mut ctx_info = ctx_info;
-                if let Some(t) = session_tokens {
-                    patch_session_totals(&mut ctx_info, &t);
-                }
-                // Session speed / latency averages: no LLM call happened on
-                // this path, but the persisted values must survive the push
-                // or the panel would blank out mid-session.
-                patch_perf(
-                    &mut ctx_info,
-                    self.session.conversation.as_ref().and_then(|c| c.perf()).as_ref(),
-                );
-                patch_agent_totals(&mut ctx_info, self.core.agent_token_totals());
-                let _ = self
-                    .session_core
-                    .try_send_chunk(ChunkEvent::ContextUsage(ctx_info));
-            }
+            self.push_post_compact_context_usage(model_name);
 
             // Failure tail: the session-model attempt failed (no summary produced).
             // The CompactingEnded / session-state / ContextUsage events above

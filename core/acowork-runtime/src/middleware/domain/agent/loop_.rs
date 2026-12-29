@@ -5773,9 +5773,10 @@ mod tests {
         ));
     }
 
-    /// ADR-135 D24 / §9.8 #22 + #23: a chat session past its window moves the
-    /// window forward instead of summarizing — the rounds that leave the
-    /// model's view stay in the session log, byte for byte, and stay readable.
+    /// ADR-135 D24 / §9.8 #22 + #23: a chat session past its window folds
+    /// prior-round tools then shifts forward (never LLM-summarizes) — the
+    /// rounds that leave the model's view stay in the session log, byte for
+    /// byte, and stay readable.
     #[tokio::test]
     async fn a_chat_session_shifts_its_window_and_never_rewrites_the_log() {
         use crate::middleware::domain::conversation::{SessionConfig, read_messages_paginated};

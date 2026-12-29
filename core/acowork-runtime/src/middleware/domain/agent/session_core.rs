@@ -72,7 +72,8 @@ pub(crate) struct SessionCore {
     pub(crate) session_id: Option<String>,
 
     /// ADR-135 D24: this session belongs to the package's chat agent, so its
-    /// context never gets summarized — the window shifts forward instead.
+    /// context is never LLM-summarized — fold prior-round tools then shift
+    /// the window to ≤10% instead.
     pub(crate) chat_session: bool,
 
     /// Single chunk sender for control events (Stopped, Done, Error,
