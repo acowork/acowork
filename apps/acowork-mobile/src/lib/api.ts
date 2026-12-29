@@ -20,7 +20,7 @@
 import { t as tr } from '../i18n'
 import { newId } from './id'
 import type { ChatTransport } from '../stores/chatStore'
-import type { ChatAddress, ChatRefPick } from '../stores/chatSessionStore'
+import type { ChatAddress } from '../stores/chatSessionStore'
 import type {
   AccountMe,
   AgentRow,
@@ -937,7 +937,6 @@ export interface CardAnswerFacts {
   messageId: string
   text: string
   attachmentIds: string[]
-  refs: ChatRefPick[]
 }
 
 /** `gone` = the row can never stand in for an answer any more (not a card, its
@@ -973,12 +972,6 @@ export async function fetchCardAnswer(
     message_id?: string
     text?: string
     attachment_ids?: string[]
-    refs?: Array<{
-      agent_instance_id?: string
-      session_id?: string
-      round_id?: string
-      terminal?: boolean
-    }>
   }
   return {
     ok: true,
@@ -987,20 +980,6 @@ export async function fetchCardAnswer(
       messageId: v.message_id ?? '',
       text: v.text ?? '',
       attachmentIds: v.attachment_ids ?? [],
-      // The quadruples were pinned when the row was written; only the names
-      // are translated to the picker's spelling.
-      refs: (v.refs ?? []).flatMap((r) =>
-        r.agent_instance_id && r.session_id
-          ? [
-              {
-                agentInstanceId: r.agent_instance_id,
-                sessionId: r.session_id,
-                ...(r.round_id ? { roundId: r.round_id } : {}),
-                ...(r.terminal !== undefined ? { terminal: r.terminal } : {}),
-              },
-            ]
-          : [],
-      ),
     },
   }
 }
@@ -1204,10 +1183,6 @@ export async function sendChatMessage(
     ...(address?.targetSession ? { target_session: address.targetSession } : {}),
     ...(address?.forceNew ? { force_new: true } : {}),
     ...(address?.messageId ? { message_id: address.messageId } : {}),
-    ...(() => {
-      const wireRefs = toWireRefs(address?.refs)
-      return wireRefs ? { refs: wireRefs } : {}
-    })(),
   })
 }
 
@@ -1261,30 +1236,9 @@ export async function fanoutMentions(
     ...(Object.keys(targetSessions).length > 0 ? { target_sessions: targetSessions } : {}),
     ...(forceNewFor.length > 0 ? { force_new_for: forceNewFor } : {}),
     ...(address?.messageId ? { message_id: address.messageId } : {}),
-    ...(() => {
-      const wireRefs = toWireRefs(address?.refs)
-      return wireRefs ? { refs: wireRefs } : {}
-    })(),
   })
 }
 
-/** Maps the composer's reference picks onto the wire shape the Gateway pins
- *  (snake_case coordinates). A fresh pick sends `{agent_instance_id,
- *  session_id}`; a card-answer echo also carries `round_id`/`terminal` so the
- *  Gateway passes it through instead of re-pinning the material of a sentence
- *  already written. Empty is not sent — absence of an address is what keeps a
- *  turn on the ladder's lower levels. */
-function toWireRefs(
-  refs?: ChatAddress['refs'],
-): Array<Record<string, string | boolean>> | undefined {
-  if (!refs || refs.length === 0) return undefined
-  return refs.map((r) => ({
-    agent_instance_id: r.agentInstanceId,
-    session_id: r.sessionId,
-    ...(r.roundId ? { round_id: r.roundId } : {}),
-    ...(r.terminal !== undefined ? { terminal: r.terminal } : {}),
-  }))
-}
 
 /* ------------------------------------------------------------------ */
 /* Session list extras (§5.4 visibility)                                */

@@ -22,7 +22,7 @@
  */
 
 import type { CardAnswerFacts } from './api'
-import type { ChatAddress, ChatRefPick } from '../stores/chatSessionStore'
+import type { ChatAddress } from '../stores/chatSessionStore'
 import type { ChatMessageRow } from './types'
 
 /** What the human clicked. */
@@ -41,11 +41,6 @@ export interface CardAnswer {
   messageId: string
   sessionId?: string
   forceNew?: boolean
-  /** ADR-106 revision 2026-11-04: the reference material the ORIGINAL utterance
-   *  carried. A card answer is the same sentence, so its quoted material must
-   *  not be lost — the pre-pinned `{round, terminal}` coordinates ride back
-   *  verbatim and the Gateway passes them through instead of re-pinning. */
-  refs?: ChatRefPick[]
 }
 
 /**
@@ -75,7 +70,6 @@ export function answerWithChoice(
     messageId: facts.messageId,
     sessionId,
     forceNew,
-    ...(facts.refs.length > 0 ? { refs: facts.refs } : {}),
   };
 }
 
@@ -91,10 +85,9 @@ export function mayAnswerCard(card: ChatMessageRow, me: string): boolean {
 /** The 1:1 form of the answer's address (the first level is degenerate there,
  *  so one session id). */
 export function directCardAddress(answer: CardAnswer): ChatAddress {
-  const base: ChatAddress = answer.sessionId
+  return answer.sessionId
     ? { targetSession: answer.sessionId, messageId: answer.messageId }
     : { forceNew: true, messageId: answer.messageId }
-  return answer.refs?.length ? { ...base, refs: answer.refs } : base
 }
 
 /** The group form of the answer's address: the card names ONE agent, so the
@@ -103,8 +96,7 @@ export function directCardAddress(answer: CardAnswer): ChatAddress {
  *  target of the re-delivery it rides (the Gateway refuses an address that is
  *  not); the group surface owns that pairing, this function only shapes it. */
 export function groupCardAddress(answer: CardAnswer): ChatAddress {
-  const base: ChatAddress = answer.sessionId
+  return answer.sessionId
     ? { targetSessions: { [answer.agentId]: answer.sessionId }, messageId: answer.messageId }
     : { forceNewFor: [answer.agentId], messageId: answer.messageId }
-  return answer.refs?.length ? { ...base, refs: answer.refs } : base
 }

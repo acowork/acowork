@@ -40,7 +40,6 @@ function facts(over: Partial<CardAnswerFacts> = {}): CardAnswerFacts {
     messageId: 'm-1',
     text: '把季度报表整理一下',
     attachmentIds: [],
-    refs: [],
     ...over,
   }
 }
@@ -79,20 +78,6 @@ describe('answerWithChoice', () => {
     expect(answerWithChoice(facts(), { sessionId: '  ' })).toBeNull()
     expect(answerWithChoice(facts(), { sessionId: '  ', forceNew: true })?.forceNew).toBe(true)
   })
-
-  it('re-delivers the ORIGINAL message quoted material, pinned coords included (ADR-106 rev 2)', () => {
-    // A card answer is the same sentence, so the reference it first carried must
-    // ride back verbatim — the pre-pinned {round, terminal} are NOT re-resolved
-    // here (the Gateway passes an already-pinned ref straight through). Which
-    // refs are this agent's own is decided where the log is read.
-    const refs = [{ agentInstanceId: 'ag-1', sessionId: 's-7', roundId: 'r-3', terminal: true }]
-    const answer = answerWithChoice(facts({ refs }), { sessionId: 's-9' })!
-    expect(answer.refs).toEqual(refs)
-  })
-
-  it('omits the refs key when the original utterance carried no material', () => {
-    expect(answerWithChoice(facts(), { sessionId: 's-9' })).not.toHaveProperty('refs')
-  })
 })
 
 describe('directCardAddress', () => {
@@ -101,16 +86,6 @@ describe('directCardAddress', () => {
     expect(directCardAddress(answer)).toEqual({ targetSession: 's-9', messageId: 'm-1' })
     const fresh = answerWithChoice(facts(), { forceNew: true })!
     expect(directCardAddress(fresh)).toEqual({ forceNew: true, messageId: 'm-1' })
-  })
-
-  it('carries the echoed references onto the address so the send wires them (ADR-106 rev 2)', () => {
-    const refs = [{ agentInstanceId: 'ag-1', sessionId: 's-7', roundId: 'r-3', terminal: true }]
-    const answer = answerWithChoice(facts({ refs }), { sessionId: 's-9' })!
-    expect(directCardAddress(answer)).toEqual({
-      targetSession: 's-9',
-      messageId: 'm-1',
-      refs,
-    })
   })
 })
 

@@ -46,18 +46,19 @@ afterEach(() => {
 })
 
 describe('fanoutMentions wire shape', () => {
-  it('posts the resolved targets and flattens the address refs to snake_case', async () => {
+  it('posts the resolved targets, and no `refs` — ADR-135 D27 retired the channel', async () => {
     await fanoutMentions('u1', 'g-1', '看 @小助手', ['ag-1'], undefined, {
-      refs: [{ agentInstanceId: 'ag-1', sessionId: 's-9' }],
+      targetSessions: { 'ag-1': 's-9' },
     })
     expect(calls[0]!.url).toContain('/api/intents/mentions')
-    expect(calls[0]!.body).toMatchObject({
+    const body = calls[0]!.body as Record<string, unknown>
+    expect(body).toMatchObject({
       chat_session_id: 'g-1',
       from_user: 'u1',
       text: '看 @小助手',
       targets: ['ag-1'],
-      refs: [{ agent_instance_id: 'ag-1', session_id: 's-9' }],
     })
+    expect('refs' in body).toBe(false)
   })
 
   it('never sends force_new_for for a target whose session was named', async () => {

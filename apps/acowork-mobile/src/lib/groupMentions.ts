@@ -10,7 +10,6 @@
  */
 
 import type { ChatMessageRow } from './types'
-import type { ChatAddress, ChatRefPick } from '../stores/chatSessionStore'
 
 /** What the mention picker offers. `isAgent` splits the two fan-out rules:
  *  @-ing an Agent wakes it (it is a delivery target), @-ing a person is a
@@ -89,42 +88,6 @@ export function applyMention(
   const inserted = `@${name} `
   const next = value.slice(0, mentionStart) + inserted + value.slice(caret)
   return { value: next, caret: mentionStart + inserted.length }
-}
-
-/** The composer's per-target address pick (the second level of the `@`,
- *  redrawn by the 2026-11-04 revision: typed picks are MATERIAL, not
- *  delivery). Mirrors Desktop's `AddressPick`. */
-export interface GroupAddressPick {
-  refs?: ChatRefPick[]
-  forceNew?: boolean
-  labels?: Record<string, string>
-}
-
-/**
- * Turn the composer's address picks into the wire address (ADR-106 D6/D7).
- *
- * An address rides ONLY the targets this message actually mentions: a chip
- * whose `@` the human later deleted must never reach the body. `undefined`
- * (nothing chosen, or nothing still mentioned) is not an empty object — the
- * absence of an address is what keeps the turn on the ladder's lower levels.
- */
-export function buildChatAddress(
-  targets: string[],
-  addresses: Record<string, GroupAddressPick>,
-): ChatAddress | undefined {
-  const refs: ChatRefPick[] = []
-  const forceNewFor: string[] = []
-  for (const target of targets) {
-    const pick = addresses[target]
-    if (!pick) continue
-    if (pick.refs?.length) refs.push(...pick.refs)
-    else if (pick.forceNew) forceNewFor.push(target)
-  }
-  if (refs.length === 0 && forceNewFor.length === 0) return undefined
-  return {
-    ...(refs.length > 0 ? { refs } : {}),
-    ...(forceNewFor.length > 0 ? { forceNewFor } : {}),
-  }
 }
 
 /**

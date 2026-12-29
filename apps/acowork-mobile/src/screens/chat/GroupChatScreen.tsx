@@ -73,7 +73,6 @@ import { ChatRunBubble } from '../../components/ChatRunBubble'
 import { RoundCardDock } from '../../components/RoundCardDock'
 import { ChatNoticeRow } from '../../components/ChatNoticeRow'
 import { DeliveryAlertLine } from '../../components/DeliveryAlertLine'
-import { ChatAddressSheet, type AddressPick } from '../../components/ChatAddressSheet'
 import {
   answerWithChoice,
   groupCardAddress,
@@ -93,12 +92,10 @@ import { ChatExecuteEventBubble } from '../../components/ChatExecuteEvents'
 import { activeRoundCard, buildTranscriptItems, type TranscriptItem } from '../../lib/chatTranscriptGroups'
 import {
   applyMention,
-  buildChatAddress,
   detectMention,
   filterMentionCandidates,
   resolveMentions,
   rowToTargets,
-  type GroupAddressPick,
   type MentionCandidate,
 } from '../../lib/groupMentions'
 import { renderMarkdown } from '../../lib/markdown'
@@ -163,12 +160,6 @@ export function GroupChatScreen() {
    *  typing `@` and never unset by deleting it, so the band stayed pinned above
    *  the composer with the full roster (Desktop keeps the one state, §6.5). */
   const [picker, setPicker] = useState<{ query: string; start: number } | null>(null)
-  /** Per-target second-level picks (agent instance id -> what was chosen for
-   *  this draft). Keyed by the instance, not the draft: several mentioned
-   *  agents each carry their own address. */
-  const [addresses, setAddresses] = useState<Record<string, GroupAddressPick>>({})
-  /** The agent whose run list the second-level sheet is open for. */
-  const [addressStage, setAddressStage] = useState<{ instanceId: string; name: string } | null>(null)
   const [transientHint, setTransientHint] = useState<string | null>(null)
   /** The panel menu behind the navbar action, and the panel it opened.
    *  Two states, not one: picking a row closes the menu and the panel owns
@@ -350,7 +341,6 @@ export function GroupChatScreen() {
     })
     setDraft('')
     setReplyTo(null)
-    setAddresses({})
     setPicker(null)
     // The tray belongs to the utterance that just went out (the store clears
     // the reference chips the same way) — but only that one: a reply that
@@ -372,16 +362,13 @@ export function GroupChatScreen() {
     const text = draft.trim()
     const attachmentIds = readyIds()
     if (!canSend || composerLocked) return
-    // A level-1 reply already names its session; a picked address must not
-    // ride that send (ADR-106 D6 — the two are contradictory instructions).
-    const targets = resolveMentions(text, agentParticipants)
-    const address = replyTo ? undefined : buildChatAddress(targets, addresses)
+    // ADR-135 D27 retired the second level of the `@`: a mention is a name, a
+    // reply is a round, and nothing else about the draft is an address.
     const repliedRow = replyTo
       ? rows.find((r) => r.meta?.message_id === replyTo.id) ?? null
       : undefined
     deliver(text, {
       inReplyTo: replyTo?.id,
-      address,
       repliedRow,
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
     })
@@ -405,7 +392,6 @@ export function GroupChatScreen() {
     const addr = groupCardAddress(answer)
     setDraft('')
     setReplyTo(null)
-    setAddresses({})
     stickNow()
     void useChatSessionStore
       .getState()
@@ -423,11 +409,9 @@ export function GroupChatScreen() {
   /** A `pause` card's continue: address the composer at that round. */
   const replyToRound = (rowId: string, quote: string) => {
     setReplyTo({ id: rowId, quote })
-    setAddresses({})
   }
 
   const handleLocateRef = (execSessionId: string) => {
-    setAddressStage(null)
     const scope = containerRef.current
     if (!scope || !execSessionId) {
       setTransientHint(tr('任务块不在已加载历史'))
@@ -473,20 +457,7 @@ export function GroupChatScreen() {
       ta?.focus()
       ta?.setSelectionRange(next.caret, next.caret)
     })
-    // The second level belongs to an agent only: @-ing a person wakes nothing,
-    // so asking "which of their tasks" would promise a delivery that cannot
-    // happen.
-    if (c.isAgent) setAddressStage({ instanceId: c.id, name: c.name })
   }
-
-  // Chips follow the draft: an address whose `@` the human deleted stops
-  // being an instruction, so it stops being shown (and being sent).
-  const addressRows = useMemo(() => {
-    const mentioned = new Set(resolveMentions(draft, agentParticipants))
-    return Object.entries(addresses)
-      .filter(([id]) => mentioned.has(id))
-      .map(([id, pick]) => ({ instanceId: id, name: nameOf(id).name, pick }))
-  }, [addresses, draft, agentParticipants, nameOf])
 
   if (!activeGroupId) {
     return (
@@ -588,38 +559,14 @@ export function GroupChatScreen() {
           ) : null}
         </div>
 
-        {replyTo || addressRows.length > 0 ? (
+        {replyTo ? (
           <div className="composer-chips">
-            {replyTo ? (
-              <span className="composer-chip">
-                <span className="composer-chip-text">{tr('回复 {{quote}}', { quote: replyTo.quote.slice(0, 30) })}</span>
-                <button type="button" className="composer-chip-clear" onClick={() => setReplyTo(null)} aria-label={tr('取消回复')}>
-                  ×
-                </button>
-              </span>
-            ) : null}
-            {addressRows.map(({ instanceId, name, pick }) => (
-              <span key={instanceId} className="composer-chip">
-                <span className="composer-chip-text">
-                  @{name}
-                  {pick.forceNew ? tr(' · 开新任务') : pick.refs?.length ? tr(' · 引用 {{n}} 个任务', { n: pick.refs.length }) : ''}
-                </span>
-                <button
-                  type="button"
-                  className="composer-chip-clear"
-                  onClick={() =>
-                    setAddresses((prev) => {
-                      const next = { ...prev }
-                      delete next[instanceId]
-                      return next
-                    })
-                  }
-                  aria-label={tr('移除寻址')}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
+            <span className="composer-chip">
+              <span className="composer-chip-text">{tr('回复 {{quote}}', { quote: replyTo.quote.slice(0, 30) })}</span>
+              <button type="button" className="composer-chip-clear" onClick={() => setReplyTo(null)} aria-label={tr('取消回复')}>
+                ×
+              </button>
+            </span>
           </div>
         ) : null}
 
@@ -678,28 +625,6 @@ export function GroupChatScreen() {
 
         <ComposerUploadChips items={uploads} onRemove={removeUpload} />
         {activeGroupId ? <AttachedRefChips chatSessionId={activeGroupId} /> : null}
-
-        {addressStage && activeGroupId ? (
-          <ChatAddressSheet
-            instanceId={addressStage.instanceId}
-            chatSessionId={activeGroupId}
-            surface="group"
-            onPick={(pick: AddressPick) => {
-              setAddresses((prev) => {
-                const next = { ...prev }
-                if (pick.refs?.length || pick.forceNew) {
-                  next[addressStage.instanceId] = pick
-                } else {
-                  delete next[addressStage.instanceId]
-                }
-                return next
-              })
-              setAddressStage(null)
-            }}
-            onLocate={(sid) => handleLocateRef(sid)}
-            onClose={() => setAddressStage(null)}
-          />
-        ) : null}
 
         {menuOpen ? (
           <GroupPanelMenu

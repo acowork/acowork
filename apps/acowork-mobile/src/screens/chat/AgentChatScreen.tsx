@@ -47,7 +47,7 @@
 
 import { t as tr } from '../../i18n'
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AtSign, ChevronDown, History, Quote, Send } from 'lucide-react'
+import { ChevronDown, History, Quote, Send } from 'lucide-react'
 import { NavBar } from '../../components/NavBar'
 import { useNavStore } from '../../stores/navStore'
 import { useAuthStore } from '../../stores/authStore'
@@ -68,7 +68,6 @@ import { ChatExecuteEventBubble } from '../../components/ChatExecuteEvents'
 import { RoundCardDock } from '../../components/RoundCardDock'
 import { ChatNoticeRow } from '../../components/ChatNoticeRow'
 import { DeliveryAlertLine } from '../../components/DeliveryAlertLine'
-import { ChatAddressSheet, type AddressPick } from '../../components/ChatAddressSheet'
 import { answerWithChoice, directCardAddress, mayAnswerCard, type CardChoice } from '../../lib/chatCardAnswer'
 import { fetchCardAnswer } from '../../lib/api'
 import { turnInflight, resolveExpectedResponders } from '../../lib/chatTurnInflight'
@@ -132,11 +131,6 @@ export function AgentChatScreen() {
   const [draft, setDraft] = useState('')
   /** D6 level 1: this draft continues one named round. */
   const [replyTo, setReplyTo] = useState<ReplyTarget | null>(null)
-  /** The second level of the `@` (D7). On this surface the first level is
-   *  degenerate — one agent — so the human names only the task. `addressStage`
-   *  is "the sheet is open", `address` is "what was chosen for this draft". */
-  const [addressStage, setAddressStage] = useState(false)
-  const [address, setAddress] = useState<AddressPick | null>(null)
   /** A best-effort action that could not be carried out says so once, briefly
    *  (a locate that found no block in the loaded window; a card that can never
    *  be answered again). No toast primitive exists on mobile, so it rides a
@@ -216,7 +210,6 @@ export function AgentChatScreen() {
     if (!sessionId) return
     setDraft('')
     setReplyTo(null)
-    setAddress(null)
     // Sending re-claims the follow (the IM convention), before the echo lands.
     stickNow()
     void useChatSessionStore
@@ -227,19 +220,10 @@ export function AgentChatScreen() {
   const send = () => {
     const text = draft.trim()
     if (!text || composerLocked || !sessionId) return
-    // A level-1 reply already names its session, so the address the human picked
-    // for a plain message must not ride that send — the two are contradictory
-    // instructions and the refusal belongs to the backend, not to a guess here.
-    const chosen = replyTo ? null : address
-    // ADR-106 revision 2026-11-04: a typed `@session` is now material, never a
-    // delivery — the composer carries `refs` (the picked coordinates) and the
-    // Gateway pins each round at send time. "new task" is still `forceNew`.
-    const wire: ChatAddress | undefined = chosen?.refs?.length
-      ? { refs: chosen.refs }
-      : chosen?.forceNew
-        ? { forceNew: true }
-        : undefined
-    deliver(text, replyTo?.id, undefined, wire)
+    // ADR-135 D27 retired the second level of the `@`: the composer names no
+    // execution session at all, so the send carries only the words and, when
+    // the human replied to a round, that reply's coordinate.
+    deliver(text, replyTo?.id)
   }
 
   /** Answering an addressing card (ADR-106 D6): re-send the human's OWN words
@@ -265,7 +249,6 @@ export function AgentChatScreen() {
    *  make the NEXT turn of that round, so this only addresses the composer. */
   const replyToRound = (rowId: string, quote: string) => {
     setReplyTo({ id: rowId, quote })
-    setAddress(null)
   }
 
   /** ADR-106 revision 2026-11-04: "去续投" / a source-chip click locate the run's
@@ -273,7 +256,6 @@ export function AgentChatScreen() {
    *  execution session it names and scrolled into view. A run with no bubble in
    *  the loaded window answers with a transient hint and no auto-paging (v1). */
   const handleLocateRef = (execSessionId: string) => {
-    setAddressStage(false)
     const scope = containerRef.current
     if (!scope || !execSessionId) {
       setTransientHint(tr('任务块不在已加载历史'))
@@ -496,74 +478,25 @@ export function AgentChatScreen() {
           ) : null}
         </div>
 
-        {/* What this draft carries. Each instruction is shown because one the
-            surface swallowed would be indistinguishable from one never given —
-            and a reference is material the human attached, shown as its own chip
-            so it can be dropped one at a time (ADR-106 D7, rev 2026-11-04). */}
-        {replyTo || address ? (
+        {/* What this draft carries. An instruction the surface swallowed would
+            be indistinguishable from one never given, so the reply this draft
+            answers is named here and can be dropped. ADR-135 D27 retired the
+            `@` address chip: the composer names no execution session. */}
+        {replyTo ? (
           <div className="composer-chips">
-            {replyTo ? (
-              <span className="composer-chip">
-                <span className="composer-chip-text">
-                  {tr('回复 {{quote}}', { quote: replyTo.quote.slice(0, 30) })}
-                </span>
-                <button
-                  type="button"
-                  className="composer-chip-clear"
-                  onClick={() => setReplyTo(null)}
-                  aria-label={tr('取消回复')}
-                >
-                  ×
-                </button>
+            <span className="composer-chip">
+              <span className="composer-chip-text">
+                {tr('回复 {{quote}}', { quote: replyTo.quote.slice(0, 30) })}
               </span>
-            ) : address ? (
-              <>
-                {address.forceNew ? (
-                  <span className="composer-chip">
-                    <span className="composer-chip-text">{tr('新任务')}</span>
-                    <button
-                      type="button"
-                      className="composer-chip-clear"
-                      onClick={() => setAddress(null)}
-                      aria-label={tr('清除地址')}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ) : null}
-                {(address.refs ?? []).map((r) => {
-                  const key = `${r.agentInstanceId}|${r.sessionId}`
-                  const label = address.labels?.[key] || r.sessionId
-                  return (
-                    <span key={key} className="composer-chip composer-ref-chip">
-                      <Quote className="composer-ref-icon" aria-hidden />
-                      <span className="composer-chip-text">{label}</span>
-                      <button
-                        type="button"
-                        className="composer-chip-clear"
-                        onClick={() => {
-                          const rest = (address.refs ?? []).filter(
-                            (x) => `${x.agentInstanceId}|${x.sessionId}` !== key,
-                          )
-                          const labels = { ...(address.labels ?? {}) }
-                          delete labels[key]
-                          setAddress(
-                            rest.length > 0
-                              ? { refs: rest, labels, forceNew: address.forceNew }
-                              : address.forceNew
-                                ? { forceNew: true }
-                                : null,
-                          )
-                        }}
-                        aria-label={tr('移除引用')}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  )
-                })}
-              </>
-            ) : null}
+              <button
+                type="button"
+                className="composer-chip-clear"
+                onClick={() => setReplyTo(null)}
+                aria-label={tr('取消回复')}
+              >
+                ×
+              </button>
+            </span>
           </div>
         ) : null}
 
@@ -583,15 +516,6 @@ export function AgentChatScreen() {
         />
 
         <div className="composer">
-          <button
-            type="button"
-            className="composer-address"
-            aria-label={tr('指定任务')}
-            disabled={!sessionId || !!replyTo}
-            onClick={() => setAddressStage(true)}
-          >
-            <AtSign className="composer-send-icon" aria-hidden />
-          </button>
           <textarea
             className="composer-input"
             rows={1}
@@ -612,19 +536,6 @@ export function AgentChatScreen() {
             <Send className="composer-send-icon" aria-hidden />
           </button>
         </div>
-
-        {addressStage && sessionId ? (
-          <ChatAddressSheet
-            instanceId={agentId}
-            chatSessionId={sessionId}
-            onPick={(pick) => {
-              setAddress(pick.refs?.length || pick.forceNew ? pick : null)
-              setAddressStage(false)
-            }}
-            onLocate={(sid) => handleLocateRef(sid)}
-            onClose={() => setAddressStage(false)}
-          />
-        ) : null}
 
         {/* An uploaded file's viewer. Desktop parity: the same attachment the
             chat received is tappable on both surfaces. Only rendered with a

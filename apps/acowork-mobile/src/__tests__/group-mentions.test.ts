@@ -21,7 +21,6 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   applyMention,
-  buildChatAddress,
   detectMention,
   filterMentionCandidates,
   resolveMentions,
@@ -93,27 +92,6 @@ describe('filterMentionCandidates / applyMention', () => {
     const next = applyMention(value, value.length, 5, 'Alice')
     expect(next.value).toBe('call @Alice ')
     expect(next.caret).toBe('call @Alice '.length)
-  })
-})
-
-describe('buildChatAddress', () => {
-  it('an address rides only the still-mentioned targets', () => {
-    const addresses = {
-      'ag-1': { forceNew: true },
-      'ag-2': { refs: [{ agentInstanceId: 'ag-2', sessionId: 's-1' }] },
-    }
-    // Both mentioned: both ride.
-    expect(buildChatAddress(['ag-1', 'ag-2'], addresses)).toEqual({
-      refs: [{ agentInstanceId: 'ag-2', sessionId: 's-1' }],
-      forceNewFor: ['ag-1'],
-    })
-    // The `@ag-2` was deleted: its reference is no longer an instruction.
-    expect(buildChatAddress(['ag-1'], addresses)).toEqual({ forceNewFor: ['ag-1'] })
-  })
-
-  it('nothing chosen, or nothing mentioned, is ABSENCE — not an empty object', () => {
-    expect(buildChatAddress([], { 'ag-1': { forceNew: true } })).toBeUndefined()
-    expect(buildChatAddress(['ag-1'], {})).toBeUndefined()
   })
 })
 

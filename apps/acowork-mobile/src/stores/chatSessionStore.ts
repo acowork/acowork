@@ -210,22 +210,18 @@ function paintCachedWindow(owner: string, chatSessionId: string): void {
   })
 }
 
-/** ADR-106 D6/D7's explicit address — the fact the human supplied, which no
- *  client and no model may re-decide. On the 1:1 surface the first level of
- *  the `@` is degenerate: the pick is a single session id, or the refusal to
- *  continue anything. On the group surface the first level is the mention
- *  list, so the same fields take their per-agent forms (`targetSessions`,
- *  `forceNewFor`). It is sent only when the composer (or the answer to a
- *  choice card) actually carries one — an absent address is what puts a turn on
- *  the ladder's lower levels. */
+/** ADR-106 D6's explicit address — the fact the human supplied, which no
+ *  client and no model may re-decide. ADR-135 D27 retired the `@` picker that
+ *  used to fill it, so what still produces an address is the card answer (D6
+ *  levels 3/5) and the execution block's own inline input (`targetSession`).
+ *  It is sent only when the surface actually carries one — an absent address is
+ *  what puts a turn on the ladder's lower levels. */
 export interface ChatAddress {
-  /** 1:1 form of level 2: the session the human named for this agent. */
+  /** 1:1 form: the session the human named for this agent. */
   targetSession?: string
-  /** Group form of level 2 (design 27 §5.3.1): agent instance id -> the
-   *  session named for THAT agent. Keys must be inside the send's targets.
-   *  The `@`-revision 2026-11-04 retired the human path off this field for
-   *  typed picks (they are `refs` now); it survives on the addressing-card
-   *  answer, where the human genuinely chooses a delivery. */
+  /** Group form (design 27 §5.3.1): agent instance id -> the session named for
+   *  THAT agent. Keys must be inside the send's targets. Produced by the
+   *  addressing-card answer, where the human genuinely chooses a delivery. */
   targetSessions?: Record<string, string>
   /** D6's cheap escape beside every suggestion: continue nothing, new work. */
   forceNew?: boolean
@@ -238,22 +234,6 @@ export interface ChatAddress {
    *  and the backend dedupes on this id — so the transcript keeps one message
    *  instead of drawing the same sentence twice. */
   messageId?: string
-  /** ADR-106 revision 2026-11-04: the `@session` runs attached as quoted
-   *  material for this utterance. A typed `@` is MATERIAL now, not a delivery:
-   *  the picker hands back the picked coordinates, which ride the send as
-   *  `refs` and are pinned to their round by the Gateway. 1:1 form: every ref
-   *  names this agent's own session. Absent = no material. */
-  refs?: ChatRefPick[]
-}
-
-/** One reference the human attached: the run quoted as material. `roundId`/
- *  `terminal` are only present on a card-answer echo — a fresh pick sends just
- *  the `{agent, session}` coordinate and lets the Gateway pin the round. */
-export interface ChatRefPick {
-  agentInstanceId: string
-  sessionId: string
-  roundId?: string
-  terminal?: boolean
 }
 
 export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
