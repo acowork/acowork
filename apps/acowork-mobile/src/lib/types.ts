@@ -408,10 +408,11 @@ export interface UserChatMessage {
  * (design 27 §6.5: the round's block collapses to its header line, a decision
  * card is answered from a bottom sheet).
  *
- * ADR-106 D3/D4: an `execution_round` row is a POINTER, not a copy — it has no
- * body, and everything shown for that round is read from the execution
- * projection (`GET /api/chat-blocks/{chatId}`). The transcript therefore carries
- * no card row any more (D8): a pending decision lives inside the block.
+ * ADR-135 §9 / D25 N2: an `execution_round` row is a POINTER, not a copy — it
+ * has no body, and everything shown for that round is read from the child
+ * session (`GET /api/agents/{id}/sessions/{sid}/rounds?ids=`, keyed by the row's
+ * own coordinate triple). The transcript therefore carries no card row: a
+ * pending decision is docked above the composer, never a chat row.
  */
 /**
  * What happened to one row, as the service computed it (design 31 §6).
@@ -478,7 +479,8 @@ export interface ChatMessageRow {
   seq: number
   ts: number
   from: string
-  /** ADR-106 D1: user_message | agent_message | execution_round | system_notice */
+  /** The chat log's row kinds (ADR-135 §9 / D25 N2 keeps the reference row):
+   *  user_message | agent_message | execution_round | system_notice */
   kind: string
   body: string
   to: string
@@ -548,7 +550,7 @@ export interface ChatMessageRow {
 }
 
 /* ------------------------------------------------------------------ */
-/* Execution-block read (ADR-106 D3/D4/D5/D9)                           */
+/* Round read — the delegation reference (ADR-135 §9 / D25 N2)          */
 /* ------------------------------------------------------------------ */
 
 /** The card a round is parked on (ADR-106 D8): what the round is waiting for,

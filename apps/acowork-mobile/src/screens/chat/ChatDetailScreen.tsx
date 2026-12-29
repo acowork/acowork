@@ -41,6 +41,9 @@ import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from '../../lib/builtinIcons'
 import { daySeparator, timeGapSeparator } from '../../lib/time'
 import { AgentDrawer } from './AgentDrawer'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
+import { WorkerBubble, workerStateWord } from '../../components/WorkerBubble'
+import { parseInProcessSubagentResult, parseSubagentTargetFromCall } from '../../lib/subagentCalls'
+import { NO_SUBAGENTS, useSubagentCapsuleStore } from '../../stores/subagentCapsuleStore'
 import type { ChatMessage, ExploreStubMeta, LiveStatus } from '../../lib/types'
 
 /** Deterministic builtin icon picker (same algorithm as ChatListScreen). */
@@ -60,9 +63,10 @@ function pickIconId(seed: string): string | null {
  * run: the newest page leaves its trailing run raw, and everything before it
  * arrives stubbed.
  */
-type RenderItem =
+export type RenderItem =
   | { type: 'msg'; msg: ChatMessage }
   | { type: 'explore'; items: ChatMessage[]; stub?: ExploreStubMeta; stubId?: string }
+  | { type: 'worker'; call: ChatMessage; result?: ChatMessage; name: string }
 export function foldToolCalls(messages: ChatMessage[]): RenderItem[] {
   const out: RenderItem[] = []
   let toolBuffer: ChatMessage[] = []
@@ -74,9 +78,36 @@ export function foldToolCalls(messages: ChatMessage[]): RenderItem[] {
     }
     toolBuffer = []
   }
+  // ADR-135 §9 (D25): a `intent_send` to a specialist is a DELEGATION, not a
+  // step of this run — it keeps its own bubble, so its call and its receipt
+  // leave the explore fold. Pairing is by toolCallId, the same key
+  // `ExploreBlock` pairs on.
+  const resultsById = new Map<string, ChatMessage>()
+  for (const m of messages) {
+    const p = (m.payload ?? {}) as { type?: string; toolCallId?: string }
+    if (p.type === 'tool_result' && p.toolCallId) resultsById.set(p.toolCallId, m)
+  }
+  const workers = new Map<string, { call: ChatMessage; result?: ChatMessage; name: string }>()
+  const claimedResults = new Set<string>()
+  for (const m of messages) {
+    const p = (m.payload ?? {}) as { type?: string; name?: string; toolCallId?: string }
+    if (p.type !== 'tool_call' || p.name !== 'intent_send' || !p.toolCallId) continue
+    const target = parseSubagentTargetFromCall(m.content ?? '')
+    if (!target) continue
+    const result = resultsById.get(p.toolCallId)
+    if (result) claimedResults.add(result.id)
+    workers.set(m.id, { call: m, result, name: target })
+  }
   for (const m of messages) {
     const payload = (m.payload ?? {}) as { type?: string }
-    if (m.exploreStub) {
+    const worker = workers.get(m.id)
+    if (worker) {
+      flush()
+      out.push({ type: 'worker', ...worker })
+    } else if (claimedResults.has(m.id)) {
+      // The worker's own receipt — drawn by its bubble, never as a step.
+      continue
+    } else if (m.exploreStub) {
       flush()
       // The stub ROW itself stays in `items` as the block's one entry: it is
       // the block's identity (key, timestamp, ordering) and it renders nothing
@@ -91,6 +122,29 @@ export function foldToolCalls(messages: ChatMessage[]): RenderItem[] {
   }
   flush()
   return out
+}
+
+/** The message an item leads with — a worker delegation leads with its call. */
+function itemFirst(it: RenderItem): ChatMessage {
+  return it.type === 'msg' ? it.msg : it.type === 'worker' ? it.call : it.items[0]!
+}
+
+/** The message an item ends on — a worker delegation with its receipt. */
+function itemLast(it: RenderItem): ChatMessage {
+  return it.type === 'msg'
+    ? it.msg
+    : it.type === 'worker'
+      ? (it.result ?? it.call)
+      : it.items[it.items.length - 1]!
+}
+
+/** Stable render key for one folded item. */
+function itemKey(it: RenderItem): string {
+  return it.type === 'msg'
+    ? it.msg.id
+    : it.type === 'worker'
+      ? `worker-${it.call.id}`
+      : `explore-${it.items[0]!.id}`
 }
 
 /** §8: one status line, not a token stream. */
@@ -128,6 +182,7 @@ export function ChatDetailScreen() {
   const decideApproval = useChatStore((s) => s.decideApproval)
   const answerQuestion = useChatStore((s) => s.answerQuestion)
   const pop = useNavStore((s) => s.pop)
+  const push = useNavStore((s) => s.push)
   const deleteSession = useChatStore((s) => s.deleteSession)
   const loadMoreSessions = useAgentStore((s) => s.loadMoreSessions)
   const sessionsHasMore = useAgentStore((s) => (agentId ? s.sessionsHasMore[agentId] ?? true : true))
@@ -136,6 +191,14 @@ export function ChatDetailScreen() {
   const sessions = useAgentStore((s) => (agentId ? s.agents[agentId]?.sessions : undefined)) ?? []
   const activeId = state?.activeSessionId ?? null
   const readOnly = useSessionReadOnly(agentId, activeId)
+  // Worker sub-sessions of the session on screen: the delegation bubbles read
+  // their live status off the fleet `session_state` fact, the `子会话` section
+  // of the session switcher reads this list (ADR-135 D12).
+  const sessionStatuses = useAgentStore((s) => (agentId ? s.sessionStatuses[agentId] : undefined))
+  const notedSubagents = useSubagentCapsuleStore((s) => (activeId ? s.byParent[activeId] : undefined))
+  const subagents = notedSubagents ?? NO_SUBAGENTS
+  const noteSubagent = useSubagentCapsuleStore((s) => s.note)
+  const openSubagentView = useSubagentCapsuleStore((s) => s.openView)
   const baseUrl = useAuthStore((s) => s.baseUrl)
   const me = useAuthStore((s) => s.me)
 
@@ -225,6 +288,34 @@ export function ChatDetailScreen() {
     if (agentId && activeId) startWatching(agentId, activeId)
     return () => stopWatching()
   }, [agentId, activeId, startWatching, stopWatching])
+
+  // Every worker delegation this transcript proves is remembered against the
+  // session that made it, so the `子会话` section of the switcher can list a
+  // child whose tool rows have since scrolled out of the loaded window.
+  useEffect(() => {
+    if (!activeId || !state?.messages.length) return
+    for (const item of foldToolCalls(state.messages)) {
+      if (item.type !== 'worker' || !item.result) continue
+      const parsed = parseInProcessSubagentResult(item.result.content ?? '')
+      if (!parsed?.sessionId) continue
+      noteSubagent(activeId, {
+        name: item.name,
+        sessionId: parsed.sessionId,
+        summary: parsed.reply,
+      })
+    }
+  }, [activeId, state?.messages.length, noteSubagent])
+
+  /** Open a child session read-only: the whole page, pushed on this tab's
+   *  stack so the back gesture returns here (ADR-135 D12 U3). */
+  const openChild = useCallback(
+    (name: string, sessionId: string, summary: string) => {
+      if (!agentId) return
+      openSubagentView({ agentId, name, sessionId, summary })
+      push('chat/subagent')
+    },
+    [agentId, openSubagentView, push],
+  )
 
   // Pull the session's effective config whenever the active session
   // changes — the model / effort pickers badge "current" against this
@@ -346,8 +437,6 @@ export function ChatDetailScreen() {
           {state?.messages.length ? (() => {
             const folded = foldToolCalls(state.messages)
             const userName = me?.display_name || me?.username || tr('我')
-            const lastMsgOf = (it: RenderItem): ChatMessage =>
-              it.type === 'msg' ? it.msg : it.items[it.items.length - 1]!
             // Desktop cohesion: fold consecutive same-role items into one
             // "turn". The avatar + name/role header render ONCE per turn and
             // the turn's bubbles / explore blocks stack tightly inside it. A
@@ -356,9 +445,9 @@ export function ChatDetailScreen() {
             type Turn = { isUser: boolean; items: RenderItem[]; firstTs: number; prevTs: number | null; key: string }
             const turns: Turn[] = []
             folded.forEach((item, i) => {
-              const firstMsg = item.type === 'msg' ? item.msg : item.items[0]!
+              const firstMsg = itemFirst(item)
               const isUser = firstMsg.role === 'user'
-              const prevMsg = i > 0 ? lastMsgOf(folded[i - 1]!) : null
+              const prevMsg = i > 0 ? itemLast(folded[i - 1]!) : null
               const prevTs = prevMsg ? prevMsg.created_at : null
               const breakHere = !prevMsg
                 || prevMsg.role !== firstMsg.role
@@ -372,7 +461,7 @@ export function ChatDetailScreen() {
                   items: [item],
                   firstTs: firstMsg.created_at,
                   prevTs,
-                  key: item.type === 'explore' ? `explore-${item.items[0]!.id}` : item.msg.id,
+                  key: itemKey(item),
                 })
               }
             })
@@ -407,7 +496,29 @@ export function ChatDetailScreen() {
                                 ? () => { void fetchExploreDetail(agentId, activeId, item.stubId!, item.stub!) }
                                 : undefined}
                             />
-                          : <Bubble key={item.msg.id} msg={item.msg} literal={turn.isUser} />,
+                          : item.type === 'worker'
+                            // ADR-135 D25: a delegation is a bubble — the worker's
+                            // name, its state, its reply. Nothing else (no fold, no
+                            // reply box, no deliverables row).
+                            ? (() => {
+                                const parsed = item.result
+                                  ? parseInProcessSubagentResult(item.result.content ?? '')
+                                  : null
+                                const sid = parsed?.sessionId
+                                return (
+                                  <WorkerBubble
+                                    key={itemKey(item)}
+                                    name={item.name}
+                                    reply={parsed?.reply}
+                                    fact={sid ? sessionStatuses?.[sid] : undefined}
+                                    hasResult={!!item.result}
+                                    onOpen={sid
+                                      ? () => openChild(item.name, sid, parsed?.reply ?? '')
+                                      : undefined}
+                                  />
+                                )
+                              })()
+                            : <Bubble key={item.msg.id} msg={item.msg} literal={turn.isUser} />,
                       )}
                     </div>
                   </div>
@@ -611,6 +722,29 @@ export function ChatDetailScreen() {
           })}
           {sessionsHasMore ? (
             <ListRow label={tr('加载更多')} onClick={() => void loadMoreSessions(agentId!)} />
+          ) : null}
+          {/* ADR-135 §9 (D12): worker sub-sessions of the session on screen live
+              in this same switcher — one list of "where the work is", not a
+              second affordance on the navbar. Each opens read-only. */}
+          {subagents.length > 0 ? (
+            <>
+              <div className="menu-sep" />
+              <div className="menu-section-title">{tr('子会话')}</div>
+              {subagents.map((c) => (
+                <ListRow
+                  key={c.sessionId}
+                  label={<span className="row-title">{c.name}</span>}
+                  hint={c.summary ? c.summary.slice(0, 60) : undefined}
+                  value={sessionStatuses?.[c.sessionId]
+                    ? workerStateWord(sessionStatuses[c.sessionId], true)
+                    : undefined}
+                  onClick={() => {
+                    setSwitcherOpen(false)
+                    openChild(c.name, c.sessionId, c.summary)
+                  }}
+                />
+              ))}
+            </>
           ) : null}
         </Sheet>
 

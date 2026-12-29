@@ -2,9 +2,10 @@
  * Group Chat session — the mobile surface for a `project_group` / `user_group`
  * (design 27 §4.4 / §5.3, §6.5), the multi-party twin of `AgentChatScreen`.
  *
- * Same view model as the 1:1 surface — a durable event log of four row kinds
- * (ADR-106 D1), rounds folded into per-session blocks, cards answered inside
- * the block (D8) — and the same window machinery (`chatSessionStore.windows`
+ * Same view model as the 1:1 surface — a durable transcript log whose runs are
+ * POINTER rows read from the child session (ADR-135 §9 / D25 N2), each drawn as
+ * a delegation bubble, a pending card docked above the composer — and the same
+ * window machinery (`chatSessionStore.windows`
  * is keyed by session id, so paging / refresh / the doorbell are shared
  * verbatim). What is different is the party structure:
  *
@@ -81,6 +82,14 @@ import {
 } from '../../lib/chatCardAnswer'
 import { fetchCardAnswer } from '../../lib/api'
 import { turnInflight, resolveExpectedResponders } from '../../lib/chatTurnInflight'
+import {
+  hostTurnState,
+  useChatHostSessionMap,
+  useChatHostStatus,
+} from '../../lib/useChatHostSessionId'
+import { useChatExecuteEvents } from '../../lib/useChatExecuteEvents'
+import { NO_GROUPS, groupEventsByRow } from '../../lib/chatExecuteEvents'
+import { ChatExecuteEventBubble } from '../../components/ChatExecuteEvents'
 import { activeRoundCard, buildTranscriptItems, type TranscriptItem } from '../../lib/chatTranscriptGroups'
 import {
   applyMention,
@@ -261,9 +270,6 @@ export function GroupChatScreen() {
   /* ── the window ───────────────────────────────────────────────────── */
 
   const rows = useMemo(() => (win ? [...win.older, ...win.tail] : []), [win])
-  const turnLive = turnInflight(rows, inflightTurn)
-  const composerLocked = sending || turnLive
-
   // The turn header's face: a claim naming exactly ONE agent this device can
   // resolve wears that agent's name; anything else keeps the centered line
   // (ADR-106 revision 2026-11-08 — the same rule the 1:1 surface applies).
@@ -273,6 +279,16 @@ export function GroupChatScreen() {
     const who = nameOf(ids[0]!)
     return who.isAgent ? ids[0]! : null
   })()
+  // ADR-135 D22: one chat host per agent that spoke. The status word reads the
+  // answering agent's host when there IS one agent to name — a fan-out keeps
+  // the claim-driven line it already had (the group rule is not narrowed here).
+  const hostMap = useChatHostSessionMap(agentParticipants.map((c) => c.id), activeGroupId ?? undefined)
+  const hostFact = useChatHostStatus(turnHeaderId ?? undefined, turnHeaderId ? hostMap[turnHeaderId] : null)
+  const { turnLive, composerLocked, working } = hostTurnState(
+    turnInflight(rows, inflightTurn),
+    hostFact,
+    sending,
+  )
 
   useEffect(() => {
     if (!activeGroupId || !inflightTurn) return
@@ -290,6 +306,11 @@ export function GroupChatScreen() {
   )
   const entries = useChatBlocks(activeGroupId ?? '', runRefs)
   const dockedCard = useMemo(() => activeRoundCard(items, entries), [items, entries])
+  // ADR-135 D25: each member's host log proves its own delegations; they are
+  // bucketed under the chat row that opened the turn, after the fold, so a run
+  // bubble keeps its own narration and no delegation is drawn twice.
+  const execEvents = useChatExecuteEvents(hostMap)
+  const eventGroups = useMemo(() => groupEventsByRow(items, execEvents), [items, execEvents])
   const { ref: scrollRef, stickNow, atBottom } = useStickToBottom([rows.length, activeGroupId], activeGroupId, () => {
     if (activeGroupId) void useChatSessionStore.getState().loadOlder(activeGroupId)
   })
@@ -533,10 +554,19 @@ export function GroupChatScreen() {
                   onOpenAttachment={setViewing}
                   onLocateRef={handleLocateRef}
                 />
+                {(eventGroups.get(item) ?? NO_GROUPS).map((g) => (
+                  <ChatExecuteEventBubble
+                    key={`exec-event-${g.key}`}
+                    group={g}
+                    showHeaderAvatar={participantAvatar(g.agentId)}
+                    agentName={nameOf(g.agentId).name}
+                    onOpen={openExec}
+                  />
+                ))}
               </Fragment>
             )
           })}
-          {composerLocked ? (
+          {working ? (
             turnLive && turnHeaderId ? (
               <div className="chat-turn-header" role="status">
                 <div className="msg-avatar">{participantAvatar(turnHeaderId)}</div>

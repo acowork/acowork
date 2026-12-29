@@ -83,6 +83,45 @@ function stateWord(state: RunState): string {
   return blockStatusText(outcome)
 }
 
+/**
+ * The delegation bubble itself, with no opinion about where its facts came
+ * from. Three callers draw the same shape: a chat run (`ChatRunBubble`), a
+ * chat→execute delegation event (`ChatExecuteEventBubble`), and a worker
+ * sub-session inside an execution transcript. One bubble, one grammar — the
+ * D25 rule that a delegation is a bubble and nothing more.
+ */
+export interface DelegationBubbleProps {
+  /** Head label: 「执行会话」 for a run, the worker's own name for a subagent. */
+  callee: string
+  /** The state word — already in the transcript's vocabulary. */
+  word: string
+  /** The body: the run's latest answer, the receipt's summary. */
+  summary?: string
+  /** Paint the state word as attention (parked on a human). */
+  attention?: boolean
+  /** Absent → the bubble is not tappable (nothing to open). */
+  onOpen?: () => void
+}
+
+export function DelegationBubble({
+  callee,
+  word,
+  summary,
+  attention,
+  onOpen,
+}: DelegationBubbleProps) {
+  return (
+    <button type="button" className="delegation-bubble" onClick={onOpen} disabled={!onOpen}>
+      <span className="delegation-head">
+        <Bot className="delegation-icon" aria-hidden />
+        <span className="delegation-callee">{callee}</span>
+        <span className={`delegation-state${attention ? ' is-attention' : ''}`}>{word}</span>
+      </span>
+      <span className="delegation-body">{summary || word}</span>
+    </button>
+  )
+}
+
 export interface ChatRunBubbleProps {
   block: RunBlock
   /** Every round's block read, from the surface's single `useChatBlocks` call. */
@@ -125,20 +164,13 @@ export const ChatRunBubble = memo(function ChatRunBubble({
           </div>
         ) : null}
         <div className="msg-stack">
-          <button
-            type="button"
-            className="delegation-bubble"
-            onClick={() => onOpen(block.instanceId, block.execSessionId)}
-          >
-            <span className="delegation-head">
-              <Bot className="delegation-icon" aria-hidden />
-              <span className="delegation-callee">{tr('执行会话')}</span>
-              <span className={`delegation-state${state === 'waiting_approval' ? ' is-attention' : ''}`}>
-                {word}
-              </span>
-            </span>
-            <span className="delegation-body">{summary || word}</span>
-          </button>
+          <DelegationBubble
+            callee={tr('执行会话')}
+            word={word}
+            summary={summary}
+            attention={state === 'waiting_approval'}
+            onOpen={() => onOpen(block.instanceId, block.execSessionId)}
+          />
         </div>
       </div>
     </div>

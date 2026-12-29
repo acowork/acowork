@@ -1,7 +1,7 @@
 /**
- * Transcript layout: one run block per execution session (ADR-106 D3/D4,
- * presentation contract in design 27 §5.5) — the mobile twin of Desktop's
- * `components/chat/chatTranscriptGroups`.
+ * Transcript layout: one bubble per execution session (ADR-135 §9 / D25 —
+ * "a delegation is a bubble, the block is retired"), the mobile twin of
+ * Desktop's `components/chat/chatTranscriptGroups`.
  *
  * Storage is per round — a chat holds one bodyless `execution_round` row per
  * round of work, and that is what keeps the timeline honest (D3). Rendering is

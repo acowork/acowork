@@ -1053,6 +1053,53 @@ export async function fetchChatBlocks(refs: string[]): Promise<ChatBlockEntry[]>
   return out
 }
 
+/**
+ * ADR-135 D22: the chat subagent's host session for one user-service Chat log.
+ *
+ * `null` is a fact, not a failure: a Chat whose rounds run in a primary
+ * execution session (the common 1:1 case) answers 404 here, and so does an
+ * agent whose subagent host is not enabled. Both mean "no host to read".
+ */
+export async function resolveChatHostSession(
+  agentId: string,
+  chatSessionId: string,
+): Promise<string | null> {
+  if (!agentId || !chatSessionId) return null
+  try {
+    const r = await req<{ session_id?: string }>(
+      'GET',
+      `/api/agents/${encodeURIComponent(agentId)}/subagents/chat/resolve?chat_session_id=${encodeURIComponent(chatSessionId)}`,
+    )
+    const sid = typeof r?.session_id === 'string' ? r.session_id.trim() : ''
+    return sid || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * ADR-135 D12 U3: a subagent session's read-only transcript. Its host lives
+ * under the subagent SessionManager, so the primary `/sessions/{sid}/messages`
+ * path 404s — this is the only read that reaches it. An unreadable session
+ * answers `null` (the caller draws "not available", never an empty transcript).
+ */
+export async function fetchSubagentSessionMessages(
+  agentId: string,
+  name: string,
+  sessionId: string,
+): Promise<ChatMessage[] | null> {
+  if (!agentId || !name || !sessionId) return null
+  try {
+    const r = await req<{ messages?: ConversationEntry[] }>(
+      'GET',
+      `/api/agents/${encodeURIComponent(agentId)}/subagents/${encodeURIComponent(name)}/sessions/${encodeURIComponent(sessionId)}/messages?from_tail=true&limit=100`,
+    )
+    return mapConversationEntries(r?.messages ?? [])
+  } catch {
+    return null
+  }
+}
+
 /** One session's chunk. A failed read is reported per ref as `unreachable` (the
  *  retry affordance) rather than thrown: one dead session must not blank the
  *  other blocks in the window. */

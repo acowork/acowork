@@ -1,15 +1,20 @@
 /**
  * Agent Chat session — the PRIMARY agent surface on mobile (design 27 §6.1,
- * plan Wave 5.5). Same view model as Desktop's `AgentChatView`: a durable event
- * log of four row kinds (ADR-106 D1) where a run is a POINTER row
- * (`execution_round`) whose content is read from the execution side at render
- * time (D3/D4) — the Chat keeps no copy of the work, and a pending decision is
- * docked above the composer, never a chat row (D8). The storage is per round,
- * the RENDERING is per execution SESSION: the layout layer
- * (`lib/chatTranscriptGroups`) folds a session's rows into one item, drawn as a
- * DELEGATION BUBBLE (ADR-135 D25 — the retired run block's fold, action row and
- * in-place reply box are gone). The differences here are presentation-only, per
- * §6.5:
+ * plan Wave 5.5). Same view model as Desktop's `AgentChatView`: a durable
+ * transcript log where a run is a POINTER row (`execution_round`) whose content
+ * is read from the child session at render time (ADR-135 §9 / D25 N2) — the
+ * Chat keeps no copy of the work, and a pending decision is docked above the
+ * composer, never a chat row. The storage is per round, the RENDERING is per
+ * child SESSION: the layout layer (`lib/chatTranscriptGroups`) folds a session's
+ * rows into one item, drawn as a DELEGATION BUBBLE (D25 — the retired run
+ * block's fold, action row and in-place reply box are gone).
+ *
+ * Two delegation edges reach this transcript, and both are bubbles anchored to
+ * the row that opened the turn (D25): the `execution_round` reference row
+ * (`ChatRunBubble`) and the chat host's own `intent_send` call
+ * (`ChatExecuteEventBubble`, from `lib/chatExecuteEvents`).
+ *
+ * The differences here are presentation-only, per §6.5:
  *
  *  - the bubble carries the state word and the run's latest answer; the work
  *    itself opens by tapping it (the execution session view);
@@ -59,6 +64,7 @@ import { EdgeSwipe } from '../../components/EdgeSwipe'
 import { AttachmentViewer } from '../../components/AttachmentViewer'
 import { MessageAttachments } from '../../components/MessageAttachments'
 import { ChatRunBubble } from '../../components/ChatRunBubble'
+import { ChatExecuteEventBubble } from '../../components/ChatExecuteEvents'
 import { RoundCardDock } from '../../components/RoundCardDock'
 import { ChatNoticeRow } from '../../components/ChatNoticeRow'
 import { DeliveryAlertLine } from '../../components/DeliveryAlertLine'
@@ -66,6 +72,13 @@ import { ChatAddressSheet, type AddressPick } from '../../components/ChatAddress
 import { answerWithChoice, directCardAddress, mayAnswerCard, type CardChoice } from '../../lib/chatCardAnswer'
 import { fetchCardAnswer } from '../../lib/api'
 import { turnInflight, resolveExpectedResponders } from '../../lib/chatTurnInflight'
+import {
+  hostTurnState,
+  useChatHostSessionMap,
+  useChatHostStatus,
+} from '../../lib/useChatHostSessionId'
+import { useChatExecuteEvents } from '../../lib/useChatExecuteEvents'
+import { NO_GROUPS, groupEventsByRow } from '../../lib/chatExecuteEvents'
 import { activeRoundCard, buildTranscriptItems, type TranscriptItem } from '../../lib/chatTranscriptGroups'
 import { renderMarkdown } from '../../lib/markdown'
 import { chatSessionSource, type ChatAttachment } from '../../lib/chatAttachment'
@@ -142,11 +155,18 @@ export function AgentChatScreen() {
   }, [agentId])
 
   const rows = useMemo(() => (win ? [...win.older, ...win.tail] : []), [win])
-  const turnLive = turnInflight(rows, inflightTurn)
-  // ONE state drives the line and the lock: a wait line with an unlocked
-  // composer invites the second send this Chat cannot absorb, and a locked
-  // composer with no line reads as a broken button.
-  const composerLocked = sending || turnLive
+  // ADR-135 D22: the chat host's own session — its `session_state` is the real
+  // status, and the send claim below is only a hedge over the router's latency.
+  const hostMap = useChatHostSessionMap(agentId ? [agentId] : [], sessionId ?? undefined)
+  const hostSid = (agentId && hostMap[agentId]) || null
+  const hostFact = useChatHostStatus(agentId ?? undefined, hostSid)
+  // The claim is the device's own guess; an idle host is positive evidence the
+  // turn is over — the same D9 rule read the other way round.
+  const { turnLive, composerLocked, working } = hostTurnState(
+    turnInflight(rows, inflightTurn),
+    hostFact,
+    sending,
+  )
   // The turn header's face (ADR-106 revision 2026-11-08): the claim's own
   // expected responder, resolved through the store the bubbles use. A claim
   // that names nobody, or names an agent this device cannot resolve, keeps the
@@ -163,7 +183,7 @@ export function AgentChatScreen() {
     if (turnInflight(rows, inflightTurn)) return
     useChatSessionStore.getState().settleTurn(sessionId, inflightTurn.messageId)
   }, [rows, inflightTurn, sessionId])
-  // The fold (ADR-106 D3/D4): the reference rows of ONE execution session become
+  // The fold (ADR-135 §9 / D25): the reference rows of ONE child session become
   // ONE block item, and the question rows they were built from fold inside it.
   // Memoized on the window, so a composer keystroke keeps every item identity
   // that `ItemView`'s memo needs.
@@ -179,6 +199,13 @@ export function AgentChatScreen() {
   )
   const entries = useChatBlocks(sessionId ?? '', runRefs)
   const dockedCard = useMemo(() => activeRoundCard(items, entries), [items, entries])
+  // ADR-135 D25: the chat→execute delegations this host log proves, bucketed
+  // under the chat row that opened each turn. Grouping happens after the fold
+  // so an event its run bubble already narrates is dropped instead of drawn
+  // twice, and an event whose row is outside the loaded window has nowhere to
+  // go — it is dropped, never stacked at the tail.
+  const execEvents = useChatExecuteEvents(hostMap)
+  const eventGroups = useMemo(() => groupEventsByRow(items, execEvents), [items, execEvents])
   const { ref: scrollRef, stickNow, atBottom } = useStickToBottom([rows.length, sessionId], sessionId, () => {
     if (sessionId) void useChatSessionStore.getState().loadOlder(sessionId)
   })
@@ -392,6 +419,16 @@ export function AgentChatScreen() {
                   onOpenAttachment={setViewing}
                   onLocateRef={handleLocateRef}
                 />
+                {(eventGroups.get(item) ?? NO_GROUPS).map((group) => (
+                  <ChatExecuteEventBubble
+                    key={`exec-event-${group.key}`}
+                    group={group}
+                    showHeader={showHeader}
+                    showHeaderAvatar={agentAvatar}
+                    agentName={agent?.name ?? 'Agent'}
+                    onOpen={openExec}
+                  />
+                ))}
               </Fragment>
             )
           })}
@@ -409,7 +446,7 @@ export function AgentChatScreen() {
               `resolveExpectedResponders` — not from `agentId` at render time:
               a legacy claim, or one this surface never armed, keeps the
               centered line. The POST-in-flight moment does too. */}
-          {composerLocked ? (
+          {working ? (
             turnLive && turnHeaderAgent ? (
               <div className="chat-turn-header" role="status">
                 <div className="msg-avatar">{agentAvatar}</div>
@@ -606,7 +643,7 @@ export function AgentChatScreen() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Item rendering — the folded transcript (ADR-106 D1/D3/D4)            */
+/* Item rendering — the folded transcript (ADR-135 §9 / D25)            */
 /* ------------------------------------------------------------------ */
 
 /** Whose voice a transcript item carries — the input to consecutive-message

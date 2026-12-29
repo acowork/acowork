@@ -1,17 +1,17 @@
 /**
- * The Chat surface's execution-block read (ADR-106 D3/D5/D9) — the mobile twin
- * of Desktop's `lib/chatBlocks`.
+ * The Chat surface's round read (ADR-135 §9 / D25 N2 — the reference rule) —
+ * the mobile twin of Desktop's `lib/chatBlocks`.
  *
- * A chat transcript holds one bodyless `execution_round` row per round of work
- * (D3). What the round actually did — the human's row, the agent's answer, the
- * card it is parked on, how it ended — lives in the EXECUTION session and is
- * served by `GET /api/chat-blocks/{chatId}?refs=` (the transport lives in
- * `lib/api.ts`, because every authenticated read in this app rides the one
- * 401-rotation ladder).
+ * A chat transcript holds one bodyless `execution_round` row per round of work:
+ * a POINTER, never a copy. What the round actually did — the human's row, the
+ * agent's answer, the card it is parked on, how it ended — lives in the child
+ * session and is served by `GET /api/agents/{id}/sessions/{sid}/rounds?ids=`
+ * (the transport lives in `lib/api.ts`, because every authenticated read in
+ * this app rides the one 401-rotation ladder).
  *
  * The two rules this module exists to keep:
  * - a ref is the row's own coordinate triple, never a lookup the client invents
- *   (a missing `agent_session_id` means there is no block to read, D3);
+ *   (a missing `agent_session_id` means there is no round to read, D25 N2);
  * - `pending` is the only status that may be re-read: a terminal projection is
  *   immutable and already cached server-side (D5), so polling it would be
  *   re-fetching history as if it were live.
