@@ -2,44 +2,57 @@
  * 44pt minimum touch target and standard system spacing, so the shell
  * matches native-feeling apps rather than looking like a shrunken desktop. */
 
-/* clean-style (t-7ad7639a): the page is the LIGHTEST surface and the layering
- * comes from the ladder white → #fafafa (list/card face) → #ffffff (raised
- * control) plus 1px hairlines — not from a gray page under white cards.
- * Values are the desktop `themes/default.css` ladder re-mapped to mobile
- * (see 项目管理/p-66e68d1a/调研/t-7ad7639a-mobile-clean-style视觉原型.md). */
+/* clean-style (t-7ad7639a): the layering comes from the ladder card face →
+ * elevated → composer → field → page plus 1px hairlines — not from a dark
+ * canvas under bright cards. Values are the desktop `themes/default.css`
+ * ladder re-mapped to mobile (see
+ * 项目管理/p-66e68d1a/调研/t-7ad7639a-mobile-clean-style视觉原型.md).
+ *
+ * The whole neutral ramp is WARM: hue ~78°, and chroma grows going down it —
+ * 2 at the card face, 6 at the heaviest hairline. A cool gray page is the one
+ * colour that says "framework default", because it is what a browser paints
+ * when nobody chose one; the fix is a canvas with a temperature in it.
+ * Temperature has to be a property of the LADDER and not of one token: a warm
+ * page under a pure-white card reads as a mistake in one of the two, so every
+ * step moved together and each step's L* was held (max drift 0.6 — `chrome`
+ * is the one deliberate exception, see its comment). Chroma rises with depth
+ * because 1px of hairline has to carry far more hue than a 300px-wide field
+ * to read as the same temperature. */
 :root {
   /* The CARD face. clean-style kept the page itself white; the v2 polish moves
    * the page down one step (iOS `systemGroupedBackground`) and lets the card
    * keep the white, so a card is an object on a surface rather than "the
    * screen, slightly whiter". `--color-bg` stays the CARD face. */
-  --color-bg: #ffffff;
-  /* The page under the cards. Light: iOS grouped gray, one step below
-   * desktop's nav surface. */
-  --color-page-bg: #f1f1f4;
-  --color-bg-elevated: #fafafa;
-  --color-bg-grouped: #fcfcfc;
+  --color-bg: #fffdf9;
+  /* The page under the cards. Light: one step below the card face, and the
+   * step is warm gray rather than the iOS grouped blue-gray. */
+  --color-page-bg: #f6efe7;
+  --color-bg-elevated: #fdf8f2;
+  --color-bg-grouped: #fefaf5;
   /* Navigation bar / TabBar: the one surface deliberately DARKER than the
-   * page, so the chrome reads as chrome without a shadow. */
-  --color-chrome: #f2f2f2;
+   * page, so the chrome reads as chrome without a shadow. The old #f2f2f2 sat
+   * a hair ABOVE the page in lightness, so the comment described an intent the
+   * values did not carry; the warm ramp takes it a real step below. */
+  --color-chrome: #f3ede5;
   /* A control lifted out of a soft card (search field, form input). */
-  --color-raised: #ffffff;
+  --color-raised: #fffdf9;
   /* The face of a RAISED control — the segmented thumb, a stepper key. It has
    * to read against both the page and a sheet, which is exactly where
    * `--color-raised` fails: it equals `--color-bg` in light, so a control
    * painted with it disappears on the page. */
-  --color-control: #ffffff;
+  --color-control: #fffdf9;
   /* The face of a FIELD (an input, a reply box): recessed against the WHITE
    * surface it usually sits on (a sheet, a card, the boot screen). */
-  --color-field: #f2f2f4;
+  --color-field: #f7f0e8;
   /* A field that sits straight on the PAGE cannot use `--color-field` — it is
    * the page's own lightness, so the well vanishes and the field reads as a
    * lifted card, the same object as the group headers around it. One step
    * darker than `--color-page-bg` keeps a field a hole and a card a bump. */
-  --color-field-sunken: #e4e4e9;
-  --color-separator: #ececef;
+  --color-field-sunken: #ebe2d8;
+  --color-separator: #f2eae1;
   /* List-row hairline: desktop's `border-divider` (hsl(0 0% 88%)), one step
    * heavier than the outer hairline so a row boundary survives at 0.5px. */
-  --color-list-sep: #dedee3;
+  --color-list-sep: #e5dcd2;
   /* clean-style primary ink (desktop `--color-text`, hsl(240 10% 10%)): not
    * pure black, still far above AA on the white page. */
   --color-label: #171719;
@@ -70,15 +83,15 @@
   --color-warning-quiet: #b45309;
   /* The peer's bubble is a card, so it is the card face: on a gray page a
    * gray bubble would sink into it. */
-  --color-bubble-peer: #ffffff;
-  /* The composer capsule and the search field: desktop's chat-input surface
-   * (hsl(0 0% 97%)) — one step off the bubble fill so the input row is its
-   * own object rather than a second bubble. */
-  --color-composer-bg: #f7f7f7;
+  --color-bubble-peer: #fffdf9;
+  /* The composer capsule and the search field: one step off the bubble fill so
+   * the input row is its own object rather than a second bubble. */
+  --color-composer-bg: #fbf5ee;
   /* A card's title banner — one shade off the card's own face, so the banner
    * reads as the card's upper half rather than a second object on top of it.
-   * Light: the soft card (#fafafa) with a slightly cooler banner above it. */
-  --color-chat-title: #f2f2f4;
+   * Light: the same value as `--color-field`, the banner being a recessed
+   * strip of the card rather than a raised one. */
+  --color-chat-title: #f7f0e8;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -152,7 +165,11 @@
    * control or a chip rather than a surface. Four steps, one alpha apart by
    * design — a fifth value (0.1/0.14/0.18/0.2/0.25 all existed here) is a
    * difference nobody sees and everybody has to re-guess. Light-on-dark stays
-   * the same ink in dark on purpose: these sit over cards, not over the page. */
+   * the same ink in dark on purpose: these sit over cards, not over the page.
+   * The ink keeps its old cool 120/120/128 while the SURFACES went warm: at
+   * 8-26% over a warm card the blue bias is about two points, which is under
+   * the threshold where a fill reads as a different temperature, and a chip is
+   * a translucent ink, not a rung of the ladder. */
   --color-fill-faint: rgba(120, 120, 128, 0.08);
   --color-fill-quiet: rgba(120, 120, 128, 0.12);
   --color-fill: rgba(120, 120, 128, 0.16);
@@ -292,6 +309,26 @@
 
   --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
     'Helvetica Neue', 'Segoe UI', Roboto, sans-serif;
+
+  /* Typographic tracking. Mobile had none at all, which is the one thing that
+   * made the shell read as default rather than as drawn: a font is spaced for
+   * its TEXT size, and the gap between letters scales WITH the glyph.
+   *
+   * Negative on display type. At 22px the same word carries proportionally
+   * more air than at 13px, so the letters stop reading as one object and the
+   * title has to be re-read rather than recognised.
+   *
+   * Positive on small caps. `text-transform: uppercase` deletes the ascenders
+   * and descenders that did the separating and leaves uniform blocks, so the
+   * rhythm has to be bought back with space.
+   *
+   * Both are small because this UI is mostly CJK: PingFang's sidebearings are
+   * already generous, and a Latin display value (-0.03em) closes Chinese
+   * titles into a block. Body text stays at zero — that is the size the font
+   * was spaced for, and tracking is the cheapest way to make 13px Chinese
+   * text look like a typesetting accident. */
+  --tracking-display: -0.015em;
+  --tracking-caps: 0.04em;
 }
 
 /* Semantic aliases. The base tokens above are named after the iOS system
@@ -339,23 +376,29 @@
    * Light separates 241 -> 255 (a 14-step bump plus a shadow); the old dark
    * pair was 10 -> 13, which is why cards merged into the page. This ladder
    * keeps one order everywhere: page < sunken field < card < elevated < sheet.
-   */
-  --color-bg: #1c1c1f;
-  --color-page-bg: #09090b;
-  --color-bg-elevated: #26262b;
-  --color-chrome: #1e1e1e;
-  --color-raised: #26262b;
+   *
+   * Dark is warm-shifted with light rather than left on the old cool ramp: a
+   * product whose surfaces change temperature when the user changes theme
+   * reads as two products, and the dark block had the same blue-gray cast as
+   * the light one. Chroma here is HALF the light ramp's — the same hue at L*10
+   * is far more visible than at L*95, and past ~4 it stops being a warm black
+   * and starts being brown. */
+  --color-bg: #1f1c19;
+  --color-page-bg: #0d0905;
+  --color-bg-elevated: #2a2622;
+  --color-chrome: #211e1a;
+  --color-raised: #2a2622;
   /* Lighter than the dark page AND than the recessed track a segmented control
    * paints, so the thumb is the one object that moves. */
-  --color-control: #48484e;
-  --color-field: #2c2c2e;
+  --color-control: #4d4842;
+  --color-field: #2f2c28;
   /* In dark a well is LIGHTER than the page (nothing can go below black) and
    * still a clear step under the card face, so a field never reads as a card. */
-  --color-field-sunken: #141417;
-  --color-separator: #2a2a2e;
+  --color-field-sunken: #171411;
+  --color-separator: #2e2a26;
   /* The heavier hairline of the pair (desktop `border-divider` dark): row
    * separators and the borders a control needs in dark. */
-  --color-list-sep: #34343a;
+  --color-list-sep: #39342e;
   /* Softened from pure #ffffff — a full-white foreground on the near-black
    * bg glares. desktop's dark text token. */
   --color-label: #e6e6e6;
@@ -375,10 +418,11 @@
   --color-destructive: #f06a6e;
   /* Dimmed for the dark bg, same reason as the light value above. */
   --color-warning-quiet: #c98a1e;
-  --color-bubble-peer: #202023;
-  --color-composer-bg: #2a2a2f;
-  /* Dark: the banner is one step LIGHTER than the card (#141415), the same
-   * direction the desktop card's title takes in dark. */
+  --color-bubble-peer: #23201d;
+  --color-composer-bg: #2e2a26;
+  /* Dark: the banner is one step LIGHTER than the card, the same direction the
+   * desktop card's title takes in dark. */
+  --color-chat-title: #171410;
 
   /* Dark elevation: a black shadow on a near-black page buys nothing, so the
    * card's separation comes from a hairline the shadow carries. Same three
