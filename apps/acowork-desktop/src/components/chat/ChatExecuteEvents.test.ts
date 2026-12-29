@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   collectChatExecuteEvents,
+  eventCardView,
   groupEventsByRow,
   receiptSummary,
+  type ChatExecuteEvent,
   type HostRow,
 } from "./ChatExecuteEvents";
 import type { TranscriptItem } from "../../lib/chatTranscript";
@@ -192,6 +194,69 @@ describe("groupEventsByRow", () => {
     const placed = groupEventsByRow([human, run], events);
 
     expect(placed.size).toBe(0);
+  });
+});
+
+describe("eventCardView", () => {
+  const dispatch: ChatExecuteEvent = {
+    agentId: "bot-1",
+    callId: "c1",
+    kind: "dispatched",
+    atMs: 1_700_000_105_000,
+    sessionId: "exec-1",
+    anchorRowId: "m-1",
+  };
+  const receipt: ChatExecuteEvent = {
+    ...dispatch,
+    kind: "done",
+    atMs: 1_700_000_109_000,
+  };
+  const base = {
+    over: true,
+    sessionTitle: "修一下卡片",
+    answerBody: "已提交 90c20ddbc",
+    answerTs: 1_700_000_900_000,
+  };
+
+  it("prints the session name on the dispatch card and the answer on the done card", () => {
+    expect(eventCardView(dispatch, base)).toEqual({
+      kind: "dispatched",
+      atMs: 1_700_000_105_000,
+      body: "修一下卡片",
+    });
+    expect(eventCardView(receipt, base)).toEqual({
+      kind: "done",
+      atMs: 1_700_000_900_000, // the answer's clock, not the receipt's
+      body: "已提交 90c20ddbc",
+    });
+  });
+
+  it("holds the completion card back while the run is still going", () => {
+    expect(eventCardView(receipt, { ...base, over: false })).toBeNull();
+    // ...and still draws the dispatch, so the turn shows what it asked for.
+    expect(eventCardView(dispatch, { ...base, over: false })?.kind).toBe(
+      "dispatched",
+    );
+  });
+
+  it("never prints a stale answer's clock before the call", () => {
+    const stale = eventCardView(receipt, { ...base, answerTs: 1_699_000_000_000 });
+    expect(stale?.atMs).toBe(1_700_000_109_000);
+  });
+
+  it("keeps a failed delegation's own error text, never the run's answer", () => {
+    const failed: ChatExecuteEvent = {
+      ...dispatch,
+      kind: "failed",
+      summary: "execute dispatch failed: session unavailable",
+    };
+    expect(
+      eventCardView(failed, { ...base, over: false }),
+    ).toEqual({
+      kind: "failed",
+      atMs: 1_700_000_105_000,
+      body: "execute dispatch failed: session unavailable",
+    });
   });
 });
 

@@ -230,18 +230,68 @@ export function groupEventsByRow(
   return out;
 }
 
-/** Latest non-empty assistant body in the execute session's message window. */
-function latestAssistantSummary(
-  messages: { type?: string; role?: string; content?: string }[],
-): string {
+/** Latest non-empty assistant answer in the execute session's message window —
+ *  its text and when it was written (the completion card prints that clock). */
+function latestAssistant(
+  messages: { type?: string; role?: string; content?: string; timestamp?: number }[],
+): { body: string; ts?: number } {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i];
     if (m?.type === "assistant" || m?.role === "assistant") {
       const body = m.content?.trim() ?? "";
-      if (body) return body;
+      if (body) return { body, ...(typeof m.timestamp === "number" ? { ts: m.timestamp } : {}) };
     }
   }
-  return "";
+  return { body: "" };
+}
+
+/** One card as the human sees it. */
+export interface EventCardView {
+  kind: ChatExecuteEventKind;
+  atMs?: number;
+  body: string;
+}
+
+/** What the execution session's live facts say about an event. */
+export interface EventCardContext {
+  /** The run is over — or its state is unknown (see the caller). */
+  over: boolean;
+  /** The session's own name, the dispatch card's one line. */
+  sessionTitle: string;
+  /** The run's last answer, markdown-stripped (`receiptSummary`). */
+  answerBody: string;
+  /** When that answer was written, epoch ms. */
+  answerTs?: number;
+}
+
+/**
+ * Decide what one event prints, or `null` for "not yet".
+ *
+ * The receipt is an ack: a successful dispatch is only *done* once the run is
+ * over, so the completion card waits for that. Its clock is the answer's, not
+ * the receipt's — the receipt can land minutes before the work ends — and
+ * `max` keeps a stale answer from a previous round from printing before the
+ * call itself.
+ */
+export function eventCardView(
+  ev: ChatExecuteEvent,
+  ctx: EventCardContext,
+): EventCardView | null {
+  if (ev.kind === "done") {
+    if (!ctx.over) return null;
+    const atMs =
+      ctx.answerTs === undefined
+        ? ev.atMs
+        : ev.atMs
+          ? Math.max(ev.atMs, ctx.answerTs)
+          : ctx.answerTs;
+    return { kind: "done", ...(atMs === undefined ? {} : { atMs }), body: ev.summary ?? ctx.answerBody };
+  }
+  return {
+    kind: ev.kind,
+    ...(ev.atMs === undefined ? {} : { atMs: ev.atMs }),
+    body: ev.kind === "dispatched" ? ctx.sessionTitle : (ev.summary ?? ""),
+  };
 }
 
 export interface ChatExecuteEventGroupProps {
@@ -286,6 +336,10 @@ export function ChatExecuteEventGroupView({
   const sessionTitle = useChatStore(
     (s) => s.agentStates[agentId]?.sessionStates[sessionId ?? ""]?.title ?? "",
   );
+  // Fail-open: an unknown status (never fetched, node gone, row pruned) counts
+  // as over, so a delegation whose run can no longer report itself still gets
+  // its card instead of waiting forever. The cost is a brief "done" on a cold
+  // read, before the first state lands.
   const over =
     getProcessingPhase(sessionStatus) === "idle" ||
     getProcessingPhase(sessionStatus) === "paused";
@@ -293,7 +347,8 @@ export function ChatExecuteEventGroupView({
   // answer of this delegation's own round — two delegations to one session can
   // preview the same text. Upgrade path: read `fetchChatBlocks(ref)` per job
   // (we hold session id + round id) and use that round's `projection.answer`.
-  const summary = receiptSummary(latestAssistantSummary(messages));
+  const answer = latestAssistant(messages);
+  const summary = receiptSummary(answer.body);
   const titleName = agent?.name?.trim() || "execute";
   const titleRole = agent?.role?.trim() || null;
 
@@ -326,22 +381,24 @@ export function ChatExecuteEventGroupView({
         style={{ marginLeft: CHAT_INDENT_CSS }}
       >
         {group.events.map((ev) => {
-          // The receipt is an ack: the work is only done when the run is over.
-          if (ev.kind === "done" && !over) return null;
-          const kind: ChatExecuteEventKind = ev.kind;
-          const body =
-            kind === "dispatched"
-              ? sessionTitle
-              : (ev.summary ?? summary) || "";
+          const card = eventCardView(ev, {
+            over,
+            sessionTitle,
+            answerBody: summary,
+            ...(answer.ts ? { answerTs: answer.ts } : {}),
+          });
+          if (!card) return null;
           const canOpen = !!sessionId;
           return (
             <button
-              key={`${ev.callId}:${kind}`}
+              key={`${ev.callId}:${card.kind}`}
               type="button"
               disabled={!canOpen}
               data-testid="chat-exec-event"
-              data-event={kind}
-              onClick={() => canOpen && onOpen(agentId, sessionId!, body || undefined)}
+              data-event={card.kind}
+              onClick={() =>
+                canOpen && onOpen(agentId, sessionId!, card.body || undefined)
+              }
               className={cn(
                 FIXED_RADIUS_CLASS,
                 "block w-fit max-w-[var(--content-max-width)] overflow-hidden px-3 py-1.5 text-left transition-colors",
@@ -355,17 +412,19 @@ export function ChatExecuteEventGroupView({
                 <span
                   className={cn(
                     "rounded-full px-1.5 py-0.5 text-10 font-semibold leading-tight",
-                    TAG_CLASS[kind],
+                    TAG_CLASS[card.kind],
                   )}
                 >
-                  {t(TAG_I18N[kind])}
+                  {t(TAG_I18N[card.kind])}
                 </span>
                 <span className="text-10 text-text-tertiary">
-                  {formatClockTime(ev.atMs)}
+                  {formatClockTime(card.atMs)}
                 </span>
               </span>
-              {body ? (
-                <span className="mt-1 block text-text-secondary">{body}</span>
+              {card.body ? (
+                <span className="mt-1 block text-text-secondary">
+                  {card.body}
+                </span>
               ) : null}
             </button>
           );
