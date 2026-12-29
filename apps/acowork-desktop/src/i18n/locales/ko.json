@@ -468,6 +468,7 @@
     "compactionFailed": "압축 실패. 다른 모델로 다시 시도하세요.",
     "agentRunning": "Bot 실행 중",
     "compressSummary": "전체 컨텍스트 압축",
+    "compressChatWindow": "컨텍스트 정리",
     "contextUsedSuffix": "컨텍스트 사용",
     "cacheHitLabel": "캐시 히트율(누적)",
     "cacheHitPerTurnLabel": "캐시 히트율(실시간)",

@@ -521,6 +521,7 @@
     "compactionFailed": "Compaction failed. Try a different model.",
     "agentRunning": "Bot running",
     "compressSummary": "Compress Summary",
+    "compressChatWindow": "Trim context",
     "contextUsedSuffix": "context used",
     "cacheHitLabel": "Cache hit rate (cumulative)",
     "cacheHitPerTurnLabel": "Cache hit rate (real-time)",

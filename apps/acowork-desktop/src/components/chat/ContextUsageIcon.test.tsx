@@ -63,6 +63,7 @@ const mocks = vi.hoisted(() => ({
       "contextUsage.categories.skills": "技能",
       "contextUsage.compressing": "压缩中...",
       "contextUsage.compressSummary": "压缩整个上下文",
+      "contextUsage.compressChatWindow": "整理上下文",
       "contextUsage.cancelCompact": "取消压缩",
       "contextUsage.cacheHitLabel": "缓存命中率（累计）",
       "contextUsage.cacheHitPerTurnLabel": "缓存命中率（实时）",
@@ -239,6 +240,20 @@ describe("ContextUsageIcon", () => {
       "agent-1",
       "session-1",
       1, // CompressType::SUMMARY
+    );
+  });
+
+  it("ADR-135 D24: chat role shows trim-context and still sends compress_type 1", () => {
+    const { container } = render(
+      <ContextUsageIcon agentId="agent-1" sessionId="session-1" role="chat" />,
+    );
+    fireEvent.mouseEnter(container.firstElementChild!);
+
+    fireEvent.click(screen.getByRole("button", { name: "整理上下文" }));
+    expect(mocks.chatState.sendCompressAction).toHaveBeenCalledWith(
+      "agent-1",
+      "session-1",
+      1,
     );
   });
 

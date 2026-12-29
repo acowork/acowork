@@ -468,6 +468,7 @@
     "compactionFailed": "壓縮失敗，請更換模型後重試。",
     "agentRunning": "Bot 執行中",
     "compressSummary": "壓縮整個上下文",
+    "compressChatWindow": "整理上下文",
     "contextUsedSuffix": "上下文已用",
     "cacheHitLabel": "快取命中率（累計）",
     "cacheHitPerTurnLabel": "快取命中率（即時）",

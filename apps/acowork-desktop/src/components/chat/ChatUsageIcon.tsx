@@ -5,8 +5,8 @@
  * window (D22 / D24). This control therefore speaks the same grammar as the
  * execution surface's `ContextUsageIcon`:
  *
- *   - **1:1 (one agent)** → `ContextUsageIcon` with `role="chat"` (no
- *     compress, no window pencil; D24 is slide-only).
+ *   - **1:1 (one agent)** → `ContextUsageIcon` with `role="chat"` (fold+slide
+ *     compress, no window pencil; D24 forbids LLM summary).
  *   - **Group (many agents)** → one summary row per bot (name + % + Used X / Y);
  *     no five-category breakdown.
  *

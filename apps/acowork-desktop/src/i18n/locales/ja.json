@@ -469,6 +469,7 @@
     "compactionFailed": "圧縮に失敗しました。別のモデルで再試行してください。",
     "agentRunning": "Bot実行中",
     "compressSummary": "コンテキスト全体を圧縮",
+    "compressChatWindow": "コンテキストを整理",
     "contextUsedSuffix": "コンテキスト使用",
     "cacheHitLabel": "キャッシュヒット率（累計）",
     "cacheHitPerTurnLabel": "キャッシュヒット率（リアルタイム）",

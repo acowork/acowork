@@ -47,9 +47,10 @@ export function ContextUsageIcon({
   refreshOnOpen = false,
   trigger = "hover",
   buttonClassName,
-  /** ADR-135 D24: chat host sessions never summarize — hide compress + the
-   *  window pencil (chat window is slide-only; no session-config write path
-   *  for the subagent host yet). Execute keeps the full menu. */
+  /** ADR-135 D24: chat host sessions never LLM-summarize. Compress is still
+   *  offered — it folds prior-round tool results then shifts the window to
+   *  ≤10% (sync; no cancel). The window pencil stays execute-only (no
+   *  session-config write path for the subagent host yet). */
   role = "execute",
 }: {
   agentId: string;
@@ -289,24 +290,27 @@ export function ContextUsageIcon({
   // string literals. The compiler checks exhaustiveness — adding a new
   // non-idle phase will not silently bypass this check.
   const isIdle = getProcessingPhase(sessionStatus) === "idle";
-  // ADR-083: the compress button is dual-state, mirroring the ChatPanel
-  // send→stop button. `canStart` gates idle→compress; `canCancel` is true
-  // only while a compaction is in flight (the session is otherwise busy).
-  // ADR-135 D24: chat never compresses — the dual-state button is execute-only.
-  const canStart = !isChatRole && isIdle && !isCompacting && contextUsage != null;
+  // ADR-083: execute compress is dual-state (idle → compress / compacting →
+  // cancel). Chat compress is sync fold+slide (D24) — start when idle, never
+  // cancel (no CompactingStarted on that path).
+  const canStart = isIdle && !isCompacting && contextUsage != null;
   const canCancel = !isChatRole && isCompacting;
   // ADR-076: the popover itself is a *read* surface (usage breakdown) and
   // stays openable on a read-only session, but both dual-state actions are
-  // session writes — compressing rewrites history, and cancelling aborts the
-  // owner's in-flight compaction. `canAct` is the single gate; the handlers
-  // below re-check `canStart` / `canCancel` defensively.
+  // session writes — compressing rewrites the model window (chat: in-memory
+  // only), and cancelling aborts the owner's in-flight LLM compaction.
+  // `canAct` is the single gate; the handlers below re-check defensively.
   const readOnly = useSessionReadOnly(agentId, sessionId);
   const canAct = (canStart || canCancel) && !readOnly;
+  const compressLabel = isChatRole
+    ? t("contextUsage.compressChatWindow")
+    : t("contextUsage.compressSummary");
 
-const handleCompressSummary = () => {
+  const handleCompressSummary = () => {
     if (!canStart || readOnly) return;
     // ADR-076 §决策 4: over HTTP now; COMPRESS_SUMMARY is the
-    // `CompressType::SUMMARY` wire value.
+    // `CompressType::SUMMARY` wire value. Chat host reuses the same wire —
+    // Runtime's `chat_session` branch runs fold+slide instead of LLM summary.
     sendCompressAction(agentId, sessionId, COMPRESS_SUMMARY);
     setOpen(false);
   };
@@ -499,7 +503,7 @@ const handleCompressSummary = () => {
                 </span>
               </span>
               {/* ADR-074: per-session window editor entry. Chat host: hidden
-                  (D24 slide-only window; no subagent session-config write). */}
+                  (no subagent session-config write path yet). */}
               {!isChatRole && (
                 <button
                   type="button"
@@ -699,41 +703,42 @@ const handleCompressSummary = () => {
             </>
           ) : null}
 
-          {!isChatRole && (
-            <>
-              <div className="border-t border-border-divider" />
-              {/* ADR-083: dual-state button — idle → "compress summary";
-                  compacting → a clickable "cancel compaction" (accent colour +
-                  Square icon), same shape as the ChatPanel send→stop button. */}
-              <button
-                onClick={isCompacting ? handleCancelCompact : handleCompressSummary}
-                disabled={!canAct}
-                aria-label={isCompacting
-                  ? t("contextUsage.cancelCompact")
-                  : t("contextUsage.compressSummary")}
-                className={cn(
-                  "mx-3 mb-2.5 mt-2 flex w-[calc(100%-1.5rem)] items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
-                  isCompacting
-                    ? "bg-[var(--color-accent)]/10 text-[var(--color-accent)] hover:bg-[var(--color-accent)]/20"
-                    : "bg-surface text-text-secondary hover:bg-[var(--color-accent)]/10 hover:text-text dark:hover:bg-[var(--color-accent)]/15",
-                  "disabled:cursor-not-allowed disabled:opacity-40",
-                )}
-              >
-                {isCompacting ? (
-                  <>
-                    <Square size={14} fill="currentColor" />
-                    {t("contextUsage.cancelCompact")}
-                  </>
-                ) : (
-                  <>
-                    <Minimize2 size={14} />
-                    {t("contextUsage.compressSummary")}
-                  </>
-                )}
-              </button>
-            </>
-          )}
-          {isChatRole && <div className="pb-2.5" />}
+          <div className="border-t border-border-divider" />
+          {/* Execute: dual-state compress / cancel (ADR-083). Chat: sync
+              fold+slide start only (ADR-135 D24) — same wire, different Runtime
+              branch; no cancel affordance. */}
+          <button
+            onClick={
+              !isChatRole && isCompacting
+                ? handleCancelCompact
+                : handleCompressSummary
+            }
+            disabled={!canAct}
+            aria-label={
+              !isChatRole && isCompacting
+                ? t("contextUsage.cancelCompact")
+                : compressLabel
+            }
+            className={cn(
+              "mx-3 mb-2.5 mt-2 flex w-[calc(100%-1.5rem)] items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+              !isChatRole && isCompacting
+                ? "bg-[var(--color-accent)]/10 text-[var(--color-accent)] hover:bg-[var(--color-accent)]/20"
+                : "bg-surface text-text-secondary hover:bg-[var(--color-accent)]/10 hover:text-text dark:hover:bg-[var(--color-accent)]/15",
+              "disabled:cursor-not-allowed disabled:opacity-40",
+            )}
+          >
+            {!isChatRole && isCompacting ? (
+              <>
+                <Square size={14} fill="currentColor" />
+                {t("contextUsage.cancelCompact")}
+              </>
+            ) : (
+              <>
+                <Minimize2 size={14} />
+                {compressLabel}
+              </>
+            )}
+          </button>
         </div>
         );
         return trigger === "click" ? createPortal(panel, document.body) : panel;
