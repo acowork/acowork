@@ -71,6 +71,7 @@ import { AgentAvatar } from "../common/AgentAvatar";
 import { AVATAR_CSS } from "../../lib/ui-styles";
 import { UserAvatar } from "../common/UserAvatar";
 import { OverlayScrollbar, OverlayScrollTarget } from "../common/OverlayScrollbar";
+import { ScrollEdgeShadow, SCROLL_EDGE_SHADOW_THRESHOLD_PX } from "../common/ScrollEdgeShadow";
 import { OVERLAY_SCROLL_HOST_CLASS, OVERLAY_SCROLL_VIEWPORT_CLASS } from "../common/overlayScrollThumb";
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { UploadingFileChips, useUploadingFiles } from "./uploadProgress";
@@ -993,6 +994,9 @@ export function GroupChatPanel({
   // convergence anchor, because a single `scrollTop = scrollHeight` write
   // cannot land on a virtualized bottom whose height is still an estimate.
   const listRef = useRef<VirtualRowListHandle | null>(null);
+  // Scroll-edge shadow state: same band `ChatPanel` (exec session) draws, so
+  // the seam under the tab strip reads identically on every surface.
+  const [scrolledFromTop, setScrolledFromTop] = useState(false);
 
   // Bottom-positioning mechanism for the follow controller — same contract as
   // in AgentChatView; see VirtualRowList.scrollToBottom for the arming.
@@ -1242,6 +1246,7 @@ export function GroupChatPanel({
   // the reading position as older rows land above.
   const handleStreamScroll = (event: UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
+    setScrolledFromTop(el.scrollTop > SCROLL_EDGE_SHADOW_THRESHOLD_PX);
     if (!activeGroupId || !win) return;
     if (hasMoreOlder && !win.loadingOlder && el.scrollTop <= 48) {
       void useChatSessionStore.getState().loadOlder(activeGroupId);
@@ -1860,6 +1865,7 @@ export function GroupChatPanel({
           affordance. No "to top" arrow: a Chat session grows without bound, so
           jumping to the head would page through the whole history. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
+        {scrolledFromTop && <ScrollEdgeShadow />}
         <OverlayScrollbar
           ref={setViewport}
           className={`py-2 ${TRANSCRIPT_VIEWPORT_ANCHOR_CLASS}`}

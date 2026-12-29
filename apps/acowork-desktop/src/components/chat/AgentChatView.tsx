@@ -75,6 +75,7 @@ import { UserAvatar } from "../common/UserAvatar";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { AVATAR_CSS } from "../../lib/ui-styles";
 import { OverlayScrollbar, OverlayScrollTarget } from "../common/OverlayScrollbar";
+import { ScrollEdgeShadow, SCROLL_EDGE_SHADOW_THRESHOLD_PX } from "../common/ScrollEdgeShadow";
 import { OVERLAY_SCROLL_HOST_CLASS, OVERLAY_SCROLL_VIEWPORT_CLASS } from "../common/overlayScrollThumb";
 import { ChatAttachmentChip } from "./ChatAttachmentChip";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
@@ -610,6 +611,9 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // Virtualized row window (render-perf L2): imperative handle for locate
   // fallbacks (an off-viewport row is NOT in the DOM) and visibility queries.
   const listRef = useRef<VirtualRowListHandle | null>(null);
+  // Scroll-edge shadow state: same band `ChatPanel` (exec session) draws, so
+  // the seam under the tab strip reads identically on every surface.
+  const [scrolledFromTop, setScrolledFromTop] = useState(false);
 
   // The model the agent's config names for new rounds (ADR-110
   // `default_model` / `default_provider` / `default_reasoning_effort`), used
@@ -1296,6 +1300,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // as the new page lands above.
   const handleStreamScroll = (event: UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
+    setScrolledFromTop(el.scrollTop > SCROLL_EDGE_SHADOW_THRESHOLD_PX);
     if (
       hasMoreOlder &&
       !win?.loadingOlder &&
@@ -1341,6 +1346,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
           affordance. No "to top" arrow: a Chat session grows without bound, so
           jumping to the head would page through the whole history. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
+        {scrolledFromTop && <ScrollEdgeShadow />}
         <OverlayScrollbar
           ref={setViewport}
           className={`py-2 ${TRANSCRIPT_VIEWPORT_ANCHOR_CLASS}`}

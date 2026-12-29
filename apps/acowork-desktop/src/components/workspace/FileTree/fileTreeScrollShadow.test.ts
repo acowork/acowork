@@ -30,6 +30,11 @@ const read = (rel: string) => readFileSync(resolve(__dirname, "..", "..", "..", 
 const SHARED = "components/common/ScrollEdgeShadow.tsx";
 const SCROLL_ROOTS = [
   "components/chat/ChatPanel.tsx",
+  // The other two transcript surfaces: the pinned Chat tab and a group chat.
+  // They were the two that had no shadow at all — the seam under the tab strip
+  // looked lifted on an exec session and flat everywhere else.
+  "components/chat/AgentChatView.tsx",
+  "components/chat/GroupChatPanel.tsx",
   "components/right-panel/RightPanel.tsx",
   "components/workspace/FileTree/FileTree.tsx",
 ];
