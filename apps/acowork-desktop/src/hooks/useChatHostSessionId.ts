@@ -67,9 +67,20 @@ export function useChatHostSessionMap(
   agentIds: string[],
   chatSessionId: string | undefined,
   citedByAgent: Record<string, string> = {},
-  opts?: { pollWhileMissing?: boolean },
+  opts?: {
+    pollWhileMissing?: boolean;
+    /**
+     * Re-runs the resolve pass when this value changes. Cold-boot hole it
+     * closes: the mount-time resolve fires while the agent is still
+     * `starting` (or stopped), its HTTP fails, and without a re-arm the
+     * host stays unresolved until the surface remounts. Callers pass their
+     * ADR-085 readiness verdict (`lifecycle === "sessions_ready"`).
+     */
+    readyKey?: boolean;
+  },
 ): Record<string, string> {
   const pollWhileMissing = opts?.pollWhileMissing ?? false;
+  const readyKey = opts?.readyKey ?? false;
   const [map, setMap] = useState<Record<string, string>>(() =>
     chatSessionId ? seedHostMap(agentIds, chatSessionId, citedByAgent) : {},
   );
@@ -121,9 +132,10 @@ export function useChatHostSessionMap(
       cancelled = true;
       clearInterval(timer);
     };
-    // agentIds / citedByAgent from the render that produced the keys.
+    // agentIds / citedByAgent from the render that produced the keys;
+    // `readyKey` re-runs the whole pass when the agent becomes reachable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rosterKey, chatSessionId, citedKey, pollWhileMissing]);
+  }, [rosterKey, chatSessionId, citedKey, pollWhileMissing, readyKey]);
 
   return map;
 }
@@ -191,11 +203,17 @@ export function useChatHostSession(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId, citedKey]);
 
+  // ADR-085 readiness of this agent: re-arms the resolve pass when a bot
+  // started later (or slower than this surface mounted) becomes reachable.
+  const agentReady = useAgentStore(
+    (s) =>
+      !!agentId && s.agents?.[agentId]?.meta?.lifecycle === "sessions_ready",
+  );
   const map = useChatHostSessionMap(
     agentId ? [agentId] : [],
     chatSessionId,
     citedByAgent,
-    { pollWhileMissing },
+    { pollWhileMissing, readyKey: agentReady },
   );
   const subagentHostId = agentId ? map[agentId] ?? null : null;
   const boundSessionId = useBoundHostSessionId(agentId, chatSessionId);

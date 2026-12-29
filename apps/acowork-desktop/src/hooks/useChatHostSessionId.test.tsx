@@ -92,6 +92,26 @@ describe("useChatHostSession", () => {
     expect(fetchSessionState).not.toHaveBeenCalled();
   });
 
+  it("re-runs the resolve pass when the agent reaches sessions_ready", async () => {
+    // Started-after-mount: the mount-time resolve hits a stopped Runtime
+    // and fails; the ADR-085 flip must re-arm it without a remount.
+    agentState.agents[AGENT] = {
+      meta: { lifecycle: "offline" },
+      sessions: [],
+    };
+    const { result, rerender } = renderHook(() => useChatHostSession(AGENT, CHAT));
+    await waitFor(() => expect(resolveHost).toHaveBeenCalledTimes(1));
+    expect(result.current.hostSessionId).toBeNull();
+    resolveHost.mockResolvedValue("host-sub");
+    agentState.agents[AGENT] = {
+      meta: { lifecycle: "sessions_ready" },
+      sessions: [],
+    };
+    rerender();
+    await waitFor(() => expect(resolveHost).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.hostSessionId).toBe("host-sub"));
+  });
+
   it("picks the first bound row (most recently active first)", async () => {
     agentState.agents[AGENT] = {
       sessions: [
