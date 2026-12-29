@@ -2879,6 +2879,7 @@
     "statusFailed": "失敗",
     "statusInterrupted": "中断",
     "needsApproval": "承認が必要",
+    "toolApproval": "サブエージェントのツール承認",
     "bodyWaitingApproval": "親セッションでのツール承認待ち…",
     "bodyRunning": "実行中…",
     "bodyFailed": "失敗",

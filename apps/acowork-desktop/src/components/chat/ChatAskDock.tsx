@@ -15,6 +15,11 @@
  * (`ChatRunBubble`), which is what keeps the question's subject attached to it
  * now that the two are apart.
  *
+ * The position and the panel material are the shared `ChatPopupDock` — the
+ * popup-menu grammar (neutral hairline, modal surface, elevation), one width
+ * cap, one height cap with in-panel scroll — so every floating card in the
+ * chat docks the same way.
+ *
  * The host owns the position, so the host owns this component's placement: it
  * renders inside the composer's `relative` box, and `bottom-full` is what
  * parks it above the input.
@@ -22,6 +27,7 @@
 import { memo } from "react";
 import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { BlockCardActions } from "./RoundCardActions";
+import { ChatPopupDock } from "./ChatPopupDock";
 import type { CardChoice } from "../../lib/chatCardAnswer";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
 import type { DockedRoundCard } from "../../lib/chatTranscript";
@@ -43,17 +49,9 @@ export const ChatAskDock = memo(function ChatAskDock({
 }: ChatAskDockProps) {
   if (!card) return null;
   return (
-    <div
-      data-testid="chat-ask-dock"
-      className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-3 flex justify-center px-4"
-    >
-      {/* One panel, the same chrome the address picker wears above the
-          composer: the card's own hairline stays the card's, this is the
-          elevation the whole thing floats on. */}
-      <div className="pointer-events-auto rounded-lg bg-modal-surface p-2 shadow-xl">
-        <ChatNoticeEventRow row={card} identity="floating" onChoose={onChoose} />
-      </div>
-    </div>
+    <ChatPopupDock testId="chat-ask-dock">
+      <ChatNoticeEventRow row={card} identity="floating" onChoose={onChoose} />
+    </ChatPopupDock>
   );
 });
 
@@ -87,22 +85,17 @@ export const RoundCardDock = memo(function RoundCardDock({
 }: RoundCardDockProps) {
   if (!docked) return null;
   return (
-    <div
-      data-testid="chat-round-card-dock"
-      className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-3 flex justify-center px-4"
-    >
-      <div className="pointer-events-auto w-full max-w-2xl rounded-lg bg-modal-surface p-2 shadow-xl">
-        <BlockCardActions
-          card={docked.card}
-          canAnswer={canAnswer}
-          instanceId={docked.block.instanceId}
-          execSid={docked.block.execSessionId}
-          reloadRound={() => reload(chatSessionId, [docked.round.ref])}
-          rowId={docked.round.roundRow.meta?.message_id ?? ""}
-          onReplyToRound={onReplyToRound}
-          onContinueRound={onContinueRound}
-        />
-      </div>
-    </div>
+    <ChatPopupDock testId="chat-round-card-dock">
+      <BlockCardActions
+        card={docked.card}
+        canAnswer={canAnswer}
+        instanceId={docked.block.instanceId}
+        execSid={docked.block.execSessionId}
+        reloadRound={() => reload(chatSessionId, [docked.round.ref])}
+        rowId={docked.round.roundRow.meta?.message_id ?? ""}
+        onReplyToRound={onReplyToRound}
+        onContinueRound={onContinueRound}
+      />
+    </ChatPopupDock>
   );
 });

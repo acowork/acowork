@@ -3529,6 +3529,7 @@
     "statusFailed": "失败",
     "statusInterrupted": "已中断",
     "needsApproval": "待审批",
+    "toolApproval": "子代理工具审批",
     "bodyWaitingApproval": "等待在主会话审批工具…",
     "bodyRunning": "运行中…",
     "bodyFailed": "失败",

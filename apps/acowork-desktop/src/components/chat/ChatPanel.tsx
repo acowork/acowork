@@ -125,6 +125,8 @@ function useMergedRef<T>(
 }
 
 import { AskQuestionCard } from "./AskQuestionCard";
+import { ChatPopupDock } from "./ChatPopupDock";
+import { SubagentApprovalCard } from "./SubagentApprovalCard";
 import { DebugPausedBanner } from "./DebugPausedBanner";
 import { RetryWaitBanner } from "./RetryWaitBanner";
 import { SessionTabBar } from "./SessionTabBar";
@@ -2495,61 +2497,9 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
               <ChildSessionView agentId={selectedAgentId} hideChrome />
             </div>
           )}
-          {/* ADR-135 D12 U4: keep projected cards above the capsule overlay
-              so Allow/Deny / AskQuestion stay clickable while the child is open. */}
-          {subagentReadonly && (projectedApprovals.length > 0 || pendingQuestions.length > 0) && (
-            <div
-              className="absolute inset-x-0 bottom-0 z-30 space-y-2 border-t border-warning-border/30 bg-bg/95 px-4 py-3 backdrop-blur-sm"
-              data-testid="subagent-projected-cards"
-            >
-              {projectedApprovals.map((approval) => (
-                <div
-                  key={approval.request_id}
-                  className="rounded-lg border border-warning-border/40 bg-warning-surface/40 px-3 py-2"
-                  data-testid="subagent-projected-approvals"
-                >
-                  <div className="mb-1 text-10 font-medium uppercase tracking-wide text-warning-quiet">
-                    Subagent tool approval
-                  </div>
-                  <div className="text-sm text-fg">
-                    <span className="font-medium">{approval.tool_name}</span>
-                    {approval.shell_command?.preview || approval.params_summary ? (
-                      <span className="ml-2 text-fg-quiet">
-                        {approval.shell_command?.preview || approval.params_summary}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="mt-2 flex gap-2">
-                    <button
-                      type="button"
-                      className="rounded bg-danger/15 px-2.5 py-1 text-xs text-danger hover:bg-danger/25"
-                      onClick={() => void handleToolApprove("deny", approval)}
-                    >
-                      Deny
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded bg-accent/15 px-2.5 py-1 text-xs text-accent hover:bg-accent/25"
-                      onClick={() => void handleToolApprove("allow", approval)}
-                    >
-                      Allow
-                    </button>
-                  </div>
-                </div>
-              ))}
-              {pendingQuestions.length > 0 && (
-                <div className="space-y-1">
-                  <AskQuestionCard
-                    key={pendingQuestions[currentQuestionIndex]?.request_id}
-                    event={pendingQuestions[currentQuestionIndex]}
-                    agentId={selectedAgentId ?? ""}
-                    sessionId={currentSessionId}
-                    onAnswer={handleQuestionAnswer}
-                  />
-                </div>
-              )}
-            </div>
-          )}
+          {/* ADR-135 D12 U4: projected subagent cards (approvals / questions)
+              are docked by the single `ChatPopupDock` above the bottom stack —
+              it floats over the capsule overlay too (same z, later in DOM). */}
           {chatScrolledFromTop && !subagentReadonly && <ScrollEdgeShadow />}
           {/* ADR-135: parent transcript hidden under read-only child overlay. */}
           <OverlayScrollbar
@@ -2818,49 +2768,80 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 </div>
               </div>
             )}
-            {/* ADR-135 D12 U4: projected subagent approvals (no parent tool row).
-                Hidden under capsule overlay — that path uses the z-30 strip above. */}
-            {!subagentReadonly && projectedApprovals.length > 0 && (
-              <div className="space-y-2 px-4" data-testid="subagent-projected-approvals">
+            {/* ADR-135 D12 U4: projected subagent approvals / questions are
+                NOT transcript rows — they dock above the bottom stack (see the
+                `ChatPopupDock` mount below the messages). */}
+            {/* The blank below the last row — the LAST content of the scroll
+                container, so the bottom every anchor writes to is the bottom
+                of the blank, not the bottom of the last bubble. See
+                ../../lib/transcriptBottomSpace.ts. */}
+            {messageBlocks.length > 0 && <TranscriptBottomSpace />}
+          </OverlayScrollbar>
+          {/* Turn rail — the transcript's own navigation (./TurnRail.tsx).
+              A proportional scrollbar cannot answer "which exchange is this". */}
+          <TurnRail
+            ref={railRef}
+            marks={railMarkList}
+            activeIndex={railActiveIndex}
+            previewOf={handleTurnPreview}
+            onSelectTurn={handleSelectTurn}
+            className="absolute right-1 top-0 bottom-0 z-10 w-7 animate-in fade-in"
+          />
+          {/* Scroll-to-top button - visible when scrolled down > 1 screen.
+              Default opacity is reduced so the button does not visually crowd
+              the chat content; it goes fully opaque on hover/focus for clear
+              affordance. The existing `transition-all` covers the opacity
+              animation, and the `hover:bg-[var(--color-accent)]/10` background change is
+              independent of the opacity change so both compose cleanly. */}
+          {scrollController.showScrollToTop && (
+            <button
+              onClick={scrollController.jumpToTop}
+              className="absolute top-3 right-4 z-10 rounded-full bg-surface-hover border border-border-outer shadow-md p-1.5 opacity-40 hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 transition-all animate-in fade-in zoom-in"
+              aria-label="Scroll to top"
+            >
+              <ChevronsUp className="h-4 w-4 text-text-tertiary " />
+            </button>
+          )}
+          {/* Scroll-to-bottom button — visible when scrolled up > 1 screen.
+              Same default-reduced / hover-full-opacity treatment as the
+              scroll-to-top button for visual consistency. */}
+          {scrollController.showScrollToBottom && (
+            <button
+              onClick={scrollController.jumpToBottom}
+              className="absolute bottom-3 right-4 z-10 rounded-full bg-surface-hover border border-border-outer shadow-md p-1.5 opacity-40 hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 transition-all animate-in fade-in zoom-in"
+              aria-label={t("chatPanel.ariaLabelScrollToBottom")}
+            >
+              <ChevronsDown className="h-4 w-4 text-text-tertiary " />
+            </button>
+          )}
+        </div>
+
+        {/* Bottom stack — projected-card dock, todo strip, pending queue,
+          composer — wrapped in one `relative` box so the shared
+          `ChatPopupDock` floats above the WHOLE stack: a popup card lands
+          above the todo strip when one is open, above the composer when it
+          is not. */}
+        <div className="relative flex shrink-0 flex-col">
+        {/* ADR-135 D12 U4: projected subagent approvals / questions — the one
+            chat popup dock (popup-menu material, centred, width-capped,
+            height-capped with in-panel scroll). It covers the capsule-overlay
+            path too: same z as the overlay, later in DOM, so it stays
+            clickable above the child view. */}
+        {(projectedApprovals.length > 0 || pendingQuestions.length > 0) && (
+          <ChatPopupDock testId="subagent-projected-cards">
+            {projectedApprovals.length > 0 && (
+              <div className="flex flex-col gap-2" data-testid="subagent-projected-approvals">
                 {projectedApprovals.map((approval) => (
-                  <div
+                  <SubagentApprovalCard
                     key={approval.request_id}
-                    className="rounded-lg border border-warning-border/40 bg-warning-surface/40 px-3 py-2"
-                  >
-                    <div className="mb-1 text-10 font-medium uppercase tracking-wide text-warning-quiet">
-                      Subagent tool approval
-                    </div>
-                    <div className="text-sm text-fg">
-                      <span className="font-medium">{approval.tool_name}</span>
-                      {approval.shell_command?.preview || approval.params_summary ? (
-                        <span className="ml-2 text-fg-quiet">
-                          {approval.shell_command?.preview || approval.params_summary}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="mt-2 flex gap-2">
-                      <button
-                        type="button"
-                        className="rounded bg-danger/15 px-2.5 py-1 text-xs text-danger hover:bg-danger/25"
-                        onClick={() => void handleToolApprove("deny", approval)}
-                      >
-                        Deny
-                      </button>
-                      <button
-                        type="button"
-                        className="rounded bg-accent/15 px-2.5 py-1 text-xs text-accent hover:bg-accent/25"
-                        onClick={() => void handleToolApprove("allow", approval)}
-                      >
-                        Allow
-                      </button>
-                    </div>
-                  </div>
+                    approval={approval}
+                    onDecide={(action, a) => void handleToolApprove(action, a)}
+                  />
                 ))}
               </div>
             )}
-            {/* Hidden under capsule overlay — that path uses the z-30 strip above. */}
-            {!subagentReadonly && pendingQuestions.length > 0 && (
-              <div className="space-y-1">
+            {pendingQuestions.length > 0 && (
+              <div className="min-w-0">
                 {/* Progress indicator */}
                 <div className="flex items-center gap-2 px-1">
                   <div className="flex items-center gap-1.5 text-xs text-text-tertiary ">
@@ -2907,58 +2888,17 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
                 </div>
                 {/* Current question card */}
                 <AskQuestionCard
-                  key={pendingQuestions[currentQuestionIndex].request_id}
-                  event={pendingQuestions[currentQuestionIndex]}
+                  docked
+                  key={(pendingQuestions[currentQuestionIndex] ?? pendingQuestions[0]).request_id}
+                  event={pendingQuestions[currentQuestionIndex] ?? pendingQuestions[0]}
                   agentId={selectedAgentId ?? ""}
                   sessionId={currentSessionId}
                   onAnswer={handleQuestionAnswer}
                 />
               </div>
             )}
-            {/* The blank below the last row — the LAST content of the scroll
-                container, so the bottom every anchor writes to is the bottom
-                of the blank, not the bottom of the last bubble. See
-                ../../lib/transcriptBottomSpace.ts. */}
-            {messageBlocks.length > 0 && <TranscriptBottomSpace />}
-          </OverlayScrollbar>
-          {/* Turn rail — the transcript's own navigation (./TurnRail.tsx).
-              A proportional scrollbar cannot answer "which exchange is this". */}
-          <TurnRail
-            ref={railRef}
-            marks={railMarkList}
-            activeIndex={railActiveIndex}
-            previewOf={handleTurnPreview}
-            onSelectTurn={handleSelectTurn}
-            className="absolute right-1 top-0 bottom-0 z-10 w-7 animate-in fade-in"
-          />
-          {/* Scroll-to-top button - visible when scrolled down > 1 screen.
-              Default opacity is reduced so the button does not visually crowd
-              the chat content; it goes fully opaque on hover/focus for clear
-              affordance. The existing `transition-all` covers the opacity
-              animation, and the `hover:bg-[var(--color-accent)]/10` background change is
-              independent of the opacity change so both compose cleanly. */}
-          {scrollController.showScrollToTop && (
-            <button
-              onClick={scrollController.jumpToTop}
-              className="absolute top-3 right-4 z-10 rounded-full bg-surface-hover border border-border-outer shadow-md p-1.5 opacity-40 hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 transition-all animate-in fade-in zoom-in"
-              aria-label="Scroll to top"
-            >
-              <ChevronsUp className="h-4 w-4 text-text-tertiary " />
-            </button>
-          )}
-          {/* Scroll-to-bottom button — visible when scrolled up > 1 screen.
-              Same default-reduced / hover-full-opacity treatment as the
-              scroll-to-top button for visual consistency. */}
-          {scrollController.showScrollToBottom && (
-            <button
-              onClick={scrollController.jumpToBottom}
-              className="absolute bottom-3 right-4 z-10 rounded-full bg-surface-hover border border-border-outer shadow-md p-1.5 opacity-40 hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--color-accent)]/10 dark:hover:bg-[var(--color-accent)]/15 transition-all animate-in fade-in zoom-in"
-              aria-label={t("chatPanel.ariaLabelScrollToBottom")}
-            >
-              <ChevronsDown className="h-4 w-4 text-text-tertiary " />
-            </button>
-          )}
-        </div>
+          </ChatPopupDock>
+        )}
 
         {/* Todo list box — above the message queue, same collapsible style.
           Shows current task list from todo_write tool calls.
@@ -3478,6 +3418,7 @@ export function ChatPanel({ embedded = false }: { embedded?: boolean }) {
         </div>
           </>
         )}
+        </div>
       </div>
 
       {/* Image unsupported dialog */}

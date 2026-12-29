@@ -2916,6 +2916,7 @@
     "statusFailed": "失敗",
     "statusInterrupted": "已中斷",
     "needsApproval": "待審批",
+    "toolApproval": "子代理工具審批",
     "bodyWaitingApproval": "等待在主會話審批工具…",
     "bodyRunning": "執行中…",
     "bodyFailed": "失敗",

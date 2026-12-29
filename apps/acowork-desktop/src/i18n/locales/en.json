@@ -3518,6 +3518,7 @@
     "statusFailed": "failed",
     "statusInterrupted": "interrupted",
     "needsApproval": "Needs approval",
+    "toolApproval": "Subagent tool approval",
     "bodyWaitingApproval": "Waiting for tool approval on the parent…",
     "bodyRunning": "Running…",
     "bodyFailed": "Failed",

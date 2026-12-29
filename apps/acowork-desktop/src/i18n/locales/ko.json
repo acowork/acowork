@@ -2880,6 +2880,7 @@
     "statusFailed": "실패",
     "statusInterrupted": "중단됨",
     "needsApproval": "승인 필요",
+    "toolApproval": "서브 에이전트 도구 승인",
     "bodyWaitingApproval": "상위 세션에서 도구 승인을 기다리는 중…",
     "bodyRunning": "실행 중…",
     "bodyFailed": "실패",

@@ -243,7 +243,13 @@ export function ChatNoticeEventRow({
       <InteractionCardShell
         icon={confirm ? CornerDownRight : ListTree}
         title={question}
-        className="w-fit min-w-[18rem] max-w-[32rem]"
+        className={
+          identity === "floating"
+            // Docked in a `ChatPopupDock` panel: the panel owns the width, the
+            // card fills it.
+            ? "w-full min-w-0"
+            : "w-fit min-w-[18rem] max-w-[32rem]"
+        }
         bodyClassName="bg-surface p-0"
         headerRight={
           onChoose ? (

@@ -13,6 +13,10 @@ interface AskQuestionCardProps {
   agentId: string;
   sessionId?: string | null;
   onAnswer: (requestId: string, answer: string) => void;
+  /** Rendered inside a `ChatPopupDock` panel instead of the transcript: the
+   *  dock owns the placement and the width, so the card fills it — no
+   *  transcript indent, no content-column clamp. */
+  docked?: boolean;
 }
 
 /**
@@ -22,9 +26,10 @@ interface AskQuestionCardProps {
  * components the Chat execution block wears for the same question, so one
  * question never changes costume between the execution surface and the
  * transcript. Layout strategy matches agent messages (`CHAT_INDENT_CSS` +
- * content-max-width clamp).
+ * content-max-width clamp) — except when `docked`, where the popup dock owns
+ * the geometry.
  */
-export function AskQuestionCard({ event, agentId, sessionId, onAnswer }: AskQuestionCardProps) {
+export function AskQuestionCard({ event, agentId, sessionId, onAnswer, docked }: AskQuestionCardProps) {
   const { t } = useTranslation();
   const [submitted, setSubmitted] = useState(false);
 
@@ -53,8 +58,8 @@ export function AskQuestionCard({ event, agentId, sessionId, onAnswer }: AskQues
     <InteractionCardShell
       icon={MessageCircleQuestion}
       title={t("chatView.cardAsk")}
-      className="my-1.5 max-w-[var(--content-max-width)] w-fit"
-      style={{ marginLeft: CHAT_INDENT_CSS }}
+      className={docked ? "w-full min-w-0" : "my-1.5 max-w-[var(--content-max-width)] w-fit"}
+      style={docked ? undefined : { marginLeft: CHAT_INDENT_CSS }}
       headerRight={
         countdownLabel ? (
           countdownLabel !== "expired" ? (

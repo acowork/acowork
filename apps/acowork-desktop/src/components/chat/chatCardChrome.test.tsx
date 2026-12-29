@@ -40,6 +40,8 @@ import { dirname, resolve } from "node:path";
 import { render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AskQuestionCard } from "./AskQuestionCard";
+import { ChatPopupDock } from "./ChatPopupDock";
+import { SubagentApprovalCard } from "./SubagentApprovalCard";
 
 vi.mock("../../i18n/useTranslation", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -135,5 +137,81 @@ describe("interaction card chrome", () => {
     // free-text input that read as "not an input field".
     const block = readFileSync(resolve(__dirname, "RoundCardActions.tsx"), "utf8");
     expect(block).not.toContain("bg-transparent px-1.5 py-0.5");
+  });
+
+  /** Regression (2026-11-13): the projected subagent approval card had been
+   *  drawn INSIDE the transcript as a flat strip — a warning-coloured border
+   *  and a tinted fill, a costume no popup menu wears. The chat's floating
+   *  cards now share ONE dock (`ChatPopupDock`): popup-menu material, centred
+   *  above the bottom stack (todo strip included), one width cap, one height
+   *  cap with in-panel scroll. The flat strip must not come back.
+   */
+  it("the popup dock wears the menu material, not a state-coloured strip", () => {
+    const dock = readFileSync(resolve(__dirname, "ChatPopupDock.tsx"), "utf8");
+    // Panel: neutral hairline + modal surface + elevation + radius, and the
+    // unified size caps (width and scrollable height).
+    expect(dock).toContain("border-border-outer");
+    expect(dock).toContain("bg-modal-surface");
+    expect(dock).toContain("shadow-xl");
+    expect(dock).toContain("rounded-lg");
+    expect(dock).toContain("max-w-2xl");
+    expect(dock).toContain("max-h-[45vh]");
+    expect(dock).toContain("overflow-y-auto");
+    // Position: centred above its host.
+    expect(dock).toContain("bottom-full");
+    expect(dock).toContain("justify-center");
+    // No state colour anywhere in the dock recipe.
+    expect(dock).not.toContain("border-warning");
+    expect(dock).not.toContain("bg-warning");
+  });
+
+  it("the subagent approval card composes the shared shell and wraps long content", () => {
+    const card = readFileSync(resolve(__dirname, "SubagentApprovalCard.tsx"), "utf8");
+    expect(card).toContain('import { InteractionCardShell } from "./InteractionCardShell"');
+    // The old flat costume is gone for good.
+    expect(card).not.toContain("border-warning");
+    expect(card).not.toContain("bg-warning");
+    // Long command previews wrap instead of overflowing the dock.
+    expect(card).toContain("break-words");
+    expect(card).toContain("min-w-0");
+  });
+
+  it("ChatPanel docks projected cards instead of drawing them in the transcript", () => {
+    const panel = readFileSync(resolve(__dirname, "ChatPanel.tsx"), "utf8");
+    // The flat warning strip (both the inline block and the overlay strip) is
+    // gone; the projected cards go through the shared dock + card.
+    expect(panel).not.toContain("bg-warning-surface/40");
+    expect(panel).toContain('import { ChatPopupDock } from "./ChatPopupDock"');
+    expect(panel).toContain('import { SubagentApprovalCard } from "./SubagentApprovalCard"');
+  });
+
+  it("a rendered approval card in the dock: modal-surface panel, neutral card", () => {
+    const { container } = render(
+      <ChatPopupDock>
+        <SubagentApprovalCard
+          approval={{
+            type: "tool_approval_needed",
+            request_id: "a1",
+            tool_name: "bash",
+            risk_level: "Medium",
+            params: {},
+            params_summary: "",
+            shell_command: {
+              command: "echo a-very-long-command-that-must-wrap-instead-of-overflowing-the-dock-panel",
+              preview: "echo a-very-long-command-that-must-wrap-instead-of-overflowing-the-dock-panel",
+              risk_assessment: "",
+            },
+          }}
+          onDecide={vi.fn()}
+        />
+      </ChatPopupDock>,
+    );
+    const panel = container.querySelector("[data-testid='chat-popup-dock'] > div");
+    expect(panel?.className).toContain("border-border-outer");
+    expect(panel?.className).toContain("bg-modal-surface");
+    expect(panel?.className).toContain("shadow-xl");
+    const shell = container.querySelector("div[class*='border-chat-border']");
+    expect(shell).not.toBeNull();
+    expect(shell?.className).not.toContain("warning");
   });
 });
