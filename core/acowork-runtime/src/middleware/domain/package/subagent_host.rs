@@ -171,7 +171,6 @@ impl SubagentCardRouter {
                         "ADR-135: parent chunk channel closed — child telemetry not forwarded"
                     );
                 }
-                return;
             }
             event => {
                 let (parent_sid, subagent_name) = {
