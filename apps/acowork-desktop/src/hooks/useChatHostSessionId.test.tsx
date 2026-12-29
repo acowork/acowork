@@ -1,0 +1,90 @@
+/**
+ * Chat host resolve — the subagent host wins; a Chat bound to a PRIMARY
+ * execution session (ADR-100 `chat_session_id` on the session list row)
+ * falls back to that session and cold-loads it like any other host.
+ */
+import { describe, expect, it, vi, beforeEach } from "vitest";
+import { act, renderHook, waitFor } from "@testing-library/react";
+
+const { resolveHost, fetchSessionState, agentState } = vi.hoisted(() => ({
+  resolveHost: vi.fn(),
+  fetchSessionState: vi.fn(),
+  agentState: { agents: {} as Record<string, { sessions: unknown[] }> },
+}));
+
+vi.mock("../lib/chatHostSession", () => ({
+  peekChatHostSessionId: vi.fn(() => ""),
+  rememberChatHostSessionId: vi.fn(),
+  resolveChatHostSessionId: (agentId: string, chat: string) =>
+    resolveHost(agentId, chat),
+}));
+
+vi.mock("../stores/agentStore", () => ({
+  useAgentStore: (selector: (s: unknown) => unknown) =>
+    selector({ agents: agentState.agents }),
+}));
+
+vi.mock("../stores/chatStore", () => ({
+  useChatStore: { getState: () => ({ fetchSessionState }) },
+}));
+
+import { useChatHostSessionId } from "./useChatHostSessionId";
+
+const AGENT = "bd68e6a7-7dd4-4ca7-82a2-e65745c4d198";
+const CHAT = "f4e46820-5f49-4b13-9fa9-00da60a58d67";
+
+beforeEach(() => {
+  resolveHost.mockReset().mockResolvedValue(null);
+  fetchSessionState.mockReset();
+  agentState.agents = {};
+});
+
+describe("useChatHostSessionId", () => {
+  it("returns the subagent host when chat/resolve finds one", async () => {
+    resolveHost.mockResolvedValue("host-sub");
+    agentState.agents[AGENT] = {
+      sessions: [{ session_id: "primary-1", chat_session_id: CHAT }],
+    };
+    const { result } = renderHook(() => useChatHostSessionId(AGENT, CHAT));
+    await waitFor(() => expect(result.current).toBe("host-sub"));
+    // The subagent host wins the returned id even though the bound row may
+    // have been cold-loaded while resolve was still in flight.
+  });
+
+  it("falls back to the bound primary session and cold-loads it", async () => {
+    // The real-world 1:1 case: chat/resolve 404s because the rounds run in
+    // a primary session the subagent manager never opened.
+    agentState.agents[AGENT] = {
+      sessions: [
+        { session_id: "primary-old", chat_session_id: "other-chat" },
+        { session_id: "primary-1", chat_session_id: CHAT },
+      ],
+    };
+    const { result } = renderHook(() => useChatHostSessionId(AGENT, CHAT));
+    await waitFor(() => expect(result.current).toBe("primary-1"));
+    expect(fetchSessionState).toHaveBeenCalledWith(AGENT, "primary-1");
+  });
+
+  it("stays null while no host exists for the chat", async () => {
+    agentState.agents[AGENT] = {
+      sessions: [{ session_id: "primary-1", chat_session_id: null }],
+    };
+    const { result } = renderHook(() => useChatHostSessionId(AGENT, CHAT));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current).toBeNull();
+    expect(fetchSessionState).not.toHaveBeenCalled();
+  });
+
+  it("picks the first bound row (most recently active first)", async () => {
+    agentState.agents[AGENT] = {
+      sessions: [
+        { session_id: "primary-new", chat_session_id: CHAT },
+        { session_id: "primary-old", chat_session_id: CHAT },
+      ],
+    };
+    const { result } = renderHook(() => useChatHostSessionId(AGENT, CHAT));
+    await waitFor(() => expect(result.current).toBe("primary-new"));
+  });
+});

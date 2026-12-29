@@ -12,6 +12,7 @@ import {
   rememberChatHostSessionId,
   resolveChatHostSessionId,
 } from "../lib/chatHostSession";
+import { useAgentStore } from "../stores/agentStore";
 import { useChatStore } from "../stores/chatStore";
 
 /**
@@ -127,6 +128,27 @@ export function useChatHostSessionMap(
   return map;
 }
 
+/**
+ * The execution session ADR-100 bound to this Chat, read from the session
+ * list's `chat_session_id` meta. The subagent `chat/resolve` endpoint only
+ * knows hosts the chat subagent itself opened; a Chat whose rounds run in a
+ * primary execution session (the common 1:1 case) answers 404 there, and the
+ * binding is visible only on the list row. Rows arrive most-recently-active
+ * first, so the first match is the session the next round continues on.
+ */
+function useBoundHostSessionId(
+  agentId: string | undefined,
+  chatSessionId: string | undefined,
+): string | undefined {
+  return useAgentStore((s) =>
+    agentId && chatSessionId
+      ? s.agents?.[agentId]?.sessions?.find(
+          (x) => x.chat_session_id === chatSessionId,
+        )?.session_id
+      : undefined,
+  );
+}
+
 /** Single-agent form of {@link useChatHostSessionMap}. */
 export function useChatHostSessionId(
   agentId: string | undefined,
@@ -150,5 +172,15 @@ export function useChatHostSessionId(
     citedByAgent,
     { pollWhileMissing },
   );
-  return agentId ? map[agentId] ?? null : null;
+  const resolved = agentId ? map[agentId] ?? null : null;
+  const boundSessionId = useBoundHostSessionId(agentId, chatSessionId);
+
+  // The bound host never went through the map's hydrate pass — run the same
+  // cold-load so its status/usage land in `sessionStates` too.
+  useEffect(() => {
+    if (!agentId || !boundSessionId || resolved) return;
+    hydrateChatHostSession(agentId, boundSessionId);
+  }, [agentId, boundSessionId, resolved]);
+
+  return resolved ?? boundSessionId ?? null;
 }
