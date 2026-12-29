@@ -19,7 +19,7 @@
 | D20 / D21 | 三值 `delivery`；拓扑四规则 R1–R4 | **P4c** |
 | D22 / D23 | chat session 有状态、按对话方存储；群日志 vs chat session 分界；读作用域 `group` / `self` | **P4c** |
 | D24 | 上下文不压缩、只移窗（复用 90% / 10%，窗口外可用工具读回） | **P4c** |
-| D27 | `@ 执行会话` 退役（寻址阶梯 / route_confirm / 三个私有 act） | **P4c** |
+| D27 | `@ 执行会话` 退役（寻址阶梯 / route_confirm / 三个私有 act） | **P4c**（已落地 `05c26467d` desktop / `d1331459d` mobile / `ee1ba9186` core；残留见 §C2） |
 | D29 | chat 宿主豁免回收，`max_live_hosts` 只数 worker | **P4c** |
 | D28 | 老数据脚本迁移 + 清洗 | **P5**（前置：备份） |
 | — | `rounds_cache.rs` / `chat_blocks.rs` / 门铃 / 等待行退役 | **P5**（前置：D24 可读回） |
@@ -129,7 +129,9 @@
 | 三值 `delivery` | `intent_send.rs`（`in-process/sync` / `in-process/async` + 回执 `{session_id, round_id}` / `gateway/async`） |
 | chat → execute = 进程内派发 | 复用 `deliver_intent_turn`（`dispatch/inbound_dispatch.rs:1200`） |
 | 反向禁止（R3） | execute 侧不装配向 chat 的 intent 通路（装配级，不是检查级） |
-| 退役 | `exec_session_create` / `exec_session_route_confirm` / `exec_session_read_round`；寻址阶梯 1–2；`TARGET_SESSION_PARAM` 的会话寻址分支 |
+| 退役（已落地 `05c26467d` / `d1331459d` / `ee1ba9186`） | `exec_session_create` / `exec_session_route_confirm` / `exec_session_read_round`（落地前代码里已无这三个私有 act，只剩注释）；`@ 执行会话` 二级寻址 UI（Desktop `ChatAddressPicker` + Mobile `ChatAddressSheet` + i18n）；`chat_refs` 通道整条（Gateway `refs` 字段 + 校验 + round pinning、`CHAT_REFS_PARAM`、Runtime 的 pinned round 渲染） |
+| 残留（保留） | `TARGET_SESSION_PARAM` 的寻址分支——生产者还在：一级「回复引用行」（Gateway 从 `in_reply_to` 反查）与宫格卡作答（`target_sessions`），`group @Agent` 一级点名不动 |
+| 残留（保留） | `target_sessions`——三级 `session_choice` 卡仍有生产者（`inbound_dispatch.rs` `emit_session_choice`，走 `route_confirm_e2e` 的纯卡作答契约），不是寻址阶梯的残壳 |
 
 **C2 第一片（已落地）**：chat → execute 的进程内派发。`IntentSendConfig.chat_execute: Option<ChatExecuteLink>`（`intent_send.rs`）只有 chat 宿主拿得到，**持有它就是 R4 白名单**：`target = "execute"` 无 link 直接拒绝；`is_role_forbidden_tool` 对 chat 放行 `intent_send`（worker 照旧没有）。链路：坐标 `ChatExecuteCoords { chat_session_id, to, execute_session_id }` 由 `SubagentHostManager::start_chat_turn` 写进 `chat_coords` 表（与工具共享，不占 manager 锁）→ `SessionManager::chat_dispatch`（首次 `Target::New`，记住 `execute_session_id` 后续 `Target::Existing`）→ `send_routed_intent(SessionMessage::Intent, NextTurn)`，`TurnSurface` 带群日志坐标 → 返回 `{delivery: "in-process/async", session_id, round_id}`。
 
