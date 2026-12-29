@@ -63,11 +63,11 @@
  * content accumulate BELOW the current viewport.  Clicking the
  * "jump to latest" button re-anchors at any time.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { log } from "../../lib/logger";
 import type { ChatListAdapterV2 } from "./chatListAdapter";
-// TEMP-DIAGNOSTIC: remove with the transcript-jump investigation.
 import type { VirtualMessageListHandle } from "./VirtualMessageList";
+import { createCoalesced } from "../../lib/frameBudget";
 import { contentBottomGap, tailBlankPx } from "../../lib/transcriptBottomSpace";
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -350,6 +350,29 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
    * survive that churn until it either lands or hits its deadline.
    */
   const initRetryRef = useRef<{ raf: number; cancelled: boolean } | null>(null);
+  /**
+   * The container's `scrollHeight` at the previous scroll event.  A scroll
+   * event that coincides with a height change is a LAYOUT artifact, not the
+   * reader moving: the browser clamps `scrollTop` up when the content shrinks
+   * and the virtualizer shifts it up when it re-measures a row above the
+   * viewport.  See `handleScroll`'s release rule.
+   */
+  const lastScrollHeightRef = useRef(0);
+  /**
+   * True once the READER moved the viewport themselves (wheel / pointer-down).
+   * The height-change re-pin stands down for the rest of the session: a fold
+   * they opened or text they selected must not be yanked back to the tail.
+   */
+  const readerControlledRef = useRef(false);
+  /**
+   * True when this session's init-scroll put the viewport at the TAIL (the
+   * bottom of the trailing blank).  Written from the DOM after landing, not
+   * from `initialAtBottom`: a fresh open has no snapshot at all, and the
+   * blockId restore falls back to the tail.  Gates the re-pin while the
+   * session is idle — a session restored into the middle of the history must
+   * not be pulled to the end by a page load or a late measurement.
+   */
+  const landedAtTailRef = useRef(false);
 
   /**
    * Cancels a pending init-scroll retry loop.  Owned by the SESSION rather
@@ -363,6 +386,83 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     if (loop.raf) cancelAnimationFrame(loop.raf);
     initRetryRef.current = null;
   }, []);
+
+  // ── Re-pin to the tail ──
+  // THE contract this controller exists for: while the reader is following,
+  // the viewport sits at the DOM bottom — the last row AND the 1/3 blank under
+  // it (`TranscriptBottomSpace`), never at some fixed `scrollTop`.  The
+  // init-scroll and the `liveUpdate` follow both key off `adapter.blocks`
+  // alone, so anything that moves the content without changing the data —
+  // a row re-measured, an image or Mermaid block painted, a fold opened, the
+  // pane resized (the blank is a percentage of it), the virtualizer's own
+  // end-anchoring shifting `scrollTop` — leaves the reader above the tail with
+  // no code path that would notice.  That gap IS the "restored to the bottom,
+  // then the last message is cut off" report.
+  //
+  // Coalesced through the frame budget: a stream commit, a resize burst and a
+  // scroll event can all ask within one frame, and one pin answers them all.
+  const repin = useMemo(
+    () =>
+      createCoalesced(() => {
+        // The reader took the viewport (wheel / pointer-down): a fold they
+        // opened or text they selected must not be yanked back to the tail.
+        if (!followModeRef.current || readerControlledRef.current) return;
+        // Producing output, or the restore itself landed on the tail.  An idle
+        // session grows for reasons that are not output (a page load, a fold
+        // rebuild, a late measurement) and must leave a reader who is browsing
+        // history exactly where they are.
+        if (!isExecutingRef.current && !landedAtTailRef.current) return;
+        const vml = vmlRefRef.current.current;
+        if (vml) vml.scrollToBottom();
+      }),
+    [],
+  );
+
+  // Distance from the viewport to the BOTTOM OF THE CONTAINER (the trailing
+  // blank included) — the position a following reader is glued to.  Not
+  // `contentBottomGap`, which clamps to 0 anywhere inside the blank: that is
+  // the right rule for "is the newest message on screen" (the arrow, re-arming
+  // the follow on a scroll-down) but it reports 0 for a viewport that has
+  // drifted up by a third of a screen, which is exactly the drift to undo.
+  const bottomDistance = (el: { scrollHeight: number; scrollTop: number; clientHeight: number }) =>
+    el.scrollHeight - el.scrollTop - el.clientHeight;
+
+  // Watch the CONTENT, not just the data.  `scrollHeight` is not an observable
+  // box: the container's own box covers a pane resize, and its CHILDREN cover
+  // the content (the virtual list's total-height box, the trailing blank).
+  const observedContainerRef = useRef<Element | null>(null);
+  const stopObservingRef = useRef<(() => void) | null>(null);
+  // No dep array on purpose: the scroll container is mounted LATER than this
+  // hook (ChatPanel early-returns its empty/not-running shells without it), so
+  // an effect keyed on stable values would run once against a null ref and
+  // never attach.  The identity check below is the whole cost of re-checking.
+  useEffect(() => {
+    const container = containerRefRef.current.current;
+    if (container === observedContainerRef.current) return;
+    stopObservingRef.current?.();
+    stopObservingRef.current = null;
+    observedContainerRef.current = container;
+    // A test harness may hand us a bare metrics object instead of a live node.
+    if (!container || typeof ResizeObserver === "undefined" || !(container instanceof Element)) return;
+    const ro = new ResizeObserver(() => repin.call());
+    const observeAll = () => {
+      ro.observe(container);
+      for (const child of Array.from(container.children)) ro.observe(child);
+    };
+    observeAll();
+    // Children come and go with the transcript (loading row, the blank), and
+    // an unobserved child is a height change nobody reports.  childList only:
+    // the rows inside the list are absolutely positioned, so their re-measure
+    // reaches us through the total-height box.
+    const mo = new MutationObserver(observeAll);
+    mo.observe(container, { childList: true });
+    stopObservingRef.current = () => {
+      mo.disconnect();
+      ro.disconnect();
+      repin.cancel();
+    };
+  });
+  useEffect(() => () => stopObservingRef.current?.(), []);
 
   // Reset on session switch.  Also reset prepend-tracking refs so the
   // scroll-preservation effect doesn't misfire across sessions.
@@ -399,6 +499,9 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     // mid-page.  Reset the baseline so the first post-switch event is
     // judged against the new session's own position.
     prevScrollTopRef.current = 0;
+    lastScrollHeightRef.current = 0;
+    readerControlledRef.current = false;
+    landedAtTailRef.current = false;
   }, [sessionKey, setFollowModeSync]);
 
   // Tear the positioning loop down when the session changes or the component
@@ -464,19 +567,14 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
       if (loop.cancelled || initRetryRef.current !== loop) return;
       const cur = vmlRefRef.current.current;
       let landed = false;
-      // TEMP-DIAGNOSTIC (scroll-restore root-cause probe): which branch the
-      // restore took, and whether the viewport is still there two frames later.
-      let branch = "none";
       if (cur) {
         if (initialAtBottom) {
           // User left at the tail — show the latest content.
-          branch = "bottom";
           landed = cur.scrollToBottom();
         } else if (initialFirstVisibleBlockId) {
           // User was browsing — restore the first visible block by stable id.
           // If the block is not in the loaded page (e.g. compaction removed
           // it), fall back to bottom so the user isn't stranded mid-list.
-          branch = "blockId";
           landed =
             cur.scrollToBlockId(initialFirstVisibleBlockId, initialBlockOffset ?? 0) ||
             // Same turn, different block identity: land on the turn's head
@@ -490,38 +588,17 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
             cur.scrollToBottom();
         } else {
           // Fresh open / no useful snapshot — scroll to bottom.
-          branch = "fresh-bottom";
           landed = cur.scrollToBottom();
         }
       }
       if (landed) {
         positionedRef.current = true;
         initRetryRef.current = null;
-        // TEMP-DIAGNOSTIC (scroll-restore root-cause probe).
-        log.warn("[scroll-restore] init-scroll landed", {
-          sessionKey,
-          branch,
-          initialAtBottom,
-          initialFirstVisibleBlockId,
-          initialBlockOffset,
-        });
-        if (initialAtBottom) {
-          // Two frames later: is the viewport still where we put it? A large
-          // gap here means the restore ran before row heights settled.
-          requestAnimationFrame(() =>
-            requestAnimationFrame(() => {
-              const el = containerRefRef.current.current;
-              if (!el) return;
-              log.warn("[scroll-restore] landed-bottom check", {
-                sessionKey,
-                gap: Math.round(contentBottomGap(el)),
-                scrollTop: Math.round(el.scrollTop),
-                scrollHeight: Math.round(el.scrollHeight),
-                clientHeight: Math.round(el.clientHeight),
-              });
-            }),
-          );
-        }
+        // The branch that ran is not the answer — the DOM is.  A blockId
+        // restore whose block is gone falls through to the tail, and a fresh
+        // open has no snapshot to ask at all.
+        const el = containerRefRef.current.current;
+        landedAtTailRef.current = el ? bottomDistance(el) <= 1 : false;
         return;
       }
       if (performance.now() >= deadline) {
@@ -594,6 +671,16 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     const nearTop = scrollTop <= EDGE_THRESHOLD_PX;
     setIsNearBottom((prev) => (prev === nearBottom ? prev : nearBottom));
     setIsNearTop((prev) => (prev === nearTop ? prev : nearTop));
+
+    // ── Following means sitting at the DOM bottom ──
+    // Checked on every scroll event, because the drift that matters can come
+    // from the virtualizer's own offset adjustments (a row above re-measured),
+    // which fire a scroll and NO resize on the nodes we observe.  `nearBottom`
+    // above cannot see it: `contentBottomGap` clamps to 0 anywhere inside the
+    // trailing blank, so a viewport that drifted up by up to a third of a
+    // screen still reads as "at the bottom" while the last message is clipped.
+    // `repin` owns the gates (following, no reader input, executing-or-landed).
+    if (bottomDistance(container) > 1) repin.call();
 
     // ── Pagination trigger ──
     if (!a) return;
@@ -810,6 +897,8 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     const nearBottom = distFromBottom <= EDGE_THRESHOLD_PX;
     const scrollingUp = scrollTop < prevScrollTopRef.current;
     prevScrollTopRef.current = scrollTop;
+    const heightChanged = container.scrollHeight !== lastScrollHeightRef.current;
+    lastScrollHeightRef.current = container.scrollHeight;
 
     if (followModeRef.current) {
       // Active follow → user scroll-up past the threshold cancels it.
@@ -818,7 +907,20 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
       // trip this branch — see "Guard #1" above.
       // A clamp to 0 in a zero-height viewport looks like scroll-up but is
       // the pane collapsing, not the user leaving the tail.
-      if (scrollingUp && distFromBottom > EDGE_THRESHOLD_PX && container.clientHeight > 0) {
+      // A scroll event that coincides with a content-height change is a
+      // LAYOUT artifact, not the reader leaving: the browser clamps `scrollTop`
+      // up when a streaming row gets shorter, and the virtualizer shifts it up
+      // when it re-measures a row above the viewport.  Both looked exactly like
+      // a scroll-up, released followMode mid-stream — after which the
+      // contradiction resolver stood down and the transcript rested above the
+      // tail with the arrow lit while new content kept arriving.  A reader's
+      // scroll changes `scrollTop` only; the height stays put.
+      if (
+        scrollingUp &&
+        !heightChanged &&
+        distFromBottom > EDGE_THRESHOLD_PX &&
+        container.clientHeight > 0
+      ) {
         setFollowModeSync(false);
       }
     } else {
@@ -920,6 +1022,9 @@ export function useScrollController(config: ScrollControllerConfig): ScrollContr
     // attempt must not yank the viewport back to the tail.  This applies
     // even when the interaction happens at the very top.
     stopInitRetry();
+    // …and neither may the height-change re-pin: they are now reading a place
+    // of their own, so a late measurement under them stays a no-op.
+    readerControlledRef.current = true;
     // Marking the viewport as recordable is a separate, stricter question:
     // only a viewport that is demonstrably NOT at the unpositioned origin
     // counts as something the user read.  Without this, a stray click, or a

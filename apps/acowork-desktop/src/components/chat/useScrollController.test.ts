@@ -16,9 +16,10 @@
  * correctly would dedupe concurrent loads, so we don't need to drive
  * scroll events in unit tests.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { useScrollController } from "./useScrollController";
+import { contentBottomGap } from "../../lib/transcriptBottomSpace";
 import type { ChatListAdapterV2 } from "./chatListAdapter";
 import type { MessageBlock } from "./messageFolder";
 
@@ -1067,6 +1068,40 @@ describe("useScrollController: followMode auto-follow", () => {
     expect(result.current.showScrollToBottom).toBe(false);
   });
 
+  it("a scroll-up that coincides with a content-height change does not release followMode", () => {
+    // The reported bug: while a reply streamed, scrollTop moved up with no
+    // reader input — the browser clamps it up when a streaming row gets
+    // shorter, and the virtualizer shifts it up when it re-measures a row
+    // above the viewport.  Both released followMode mid-stream, after which
+    // the contradiction resolver stood down and the transcript rested above
+    // the tail with the arrow lit while the content kept growing.
+    const adapter = makeMockAdapter({ isAtTail: () => true });
+    const container = makeScrolledContainer(1600); // 2000 - 1600 - 400 = 0 gap
+    const { result } = renderHook(() =>
+      useScrollController({
+        containerRef: { current: container },
+        adapter,
+        vmlRef: { current: null },
+        sessionKey: "agent:sess",
+        isExecuting: true,
+      }),
+    );
+    act(() => {
+      result.current.handleScroll();
+    });
+    expect(result.current.showScrollToBottom).toBe(false);
+
+    // Content shrinks 300 px and a re-measured row shifts the offset up 600:
+    // 1700 - 1000 - 400 = 300 px above the last row, so the distance rule
+    // alone would have released followMode.
+    container.scrollHeight = 1700;
+    container.scrollTop = 1000;
+    act(() => {
+      result.current.handleScroll();
+    });
+    expect(result.current.showScrollToBottom).toBe(false);
+  });
+
   it("a PROGRAMMATIC landing near the bottom does not re-arm followMode", () => {
     // The reported bug: clicking up the rail a few times suddenly scrolled the
     // transcript to the bottom. A rail click repositions the viewport without the
@@ -1896,5 +1931,220 @@ describe("useScrollController: isPositioned() reflects real positioning", () => 
     rerender({ sessionKey: "agent:sess2" });
 
     expect(result.current.isPositioned()).toBe(false);
+  });
+});
+
+/**
+ * The viewport must still be at the tail after the LAYOUT settles, not only at
+ * the instant the restore landed: rows re-measure, images and Mermaid blocks
+ * paint, folds open, and the pane itself resizes (the trailing blank is a
+ * percentage of it).  None of those change `adapter.blocks`, so neither the
+ * init-scroll nor the liveUpdate follow ever sees them — that is the "restored
+ * at the bottom, then the last message is cut off" report.
+ */
+describe("useScrollController: a height change re-pins the tail", () => {
+  const observers: ResizeObserverCallback[] = [];
+  class TestResizeObserver {
+    constructor(callback: ResizeObserverCallback) {
+      observers.push(callback);
+    }
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+
+  beforeEach(() => {
+    observers.length = 0;
+    vi.stubGlobal("ResizeObserver", TestResizeObserver as unknown as typeof ResizeObserver);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  /** A jsdom box with the three scroll metrics jsdom never computes. */
+  function makeContainer(clientHeight: number, scrollHeight: number) {
+    const metrics = { clientHeight, scrollHeight, scrollTop: 0 };
+    const el = document.createElement("div");
+    for (const prop of ["clientHeight", "scrollHeight", "scrollTop"] as const) {
+      Object.defineProperty(el, prop, {
+        get: () => metrics[prop],
+        set: (value: number) => {
+          metrics[prop] = value;
+        },
+        configurable: true,
+      });
+    }
+    document.body.appendChild(el);
+    return { el, metrics };
+  }
+
+  const flushRaf = () =>
+    act(async () => {
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    });
+
+  /** Report a layout change the way the observer would. */
+  const fireResize = () =>
+    act(() => {
+      for (const callback of [...observers]) callback([], {} as ResizeObserver);
+    });
+
+  function makePinVml(metrics: { clientHeight: number; scrollHeight: number; scrollTop: number }) {
+    return {
+      current: {
+        // Lands where the real one lands: `getMaxScrollOffset()`, the DOM
+        // bottom — the last row AND the 1/3 blank under it (so
+        // contentBottomGap reads 0 as well).
+        scrollToBottom: vi.fn(() => {
+          metrics.scrollTop = metrics.scrollHeight - metrics.clientHeight;
+          return true;
+        }),
+        scrollToTop: vi.fn(),
+        scrollToIndex: vi.fn(),
+        scrollToBlockId: vi.fn(() => true),
+        getFirstVisibleBlockIndex: vi.fn(() => null),
+        getFirstVisibleBlockId: vi.fn(() => null),
+        getLastVisibleBlockIndex: vi.fn(() => null),
+        isStreamingBlockInViewport: vi.fn(() => false),
+      } as any,
+    };
+  }
+
+  /**
+   * Let the mount-time rAF work (edge check, init-scroll convergence) finish,
+   * then forget its calls: what is asserted afterwards is the re-pin alone.
+   */
+  async function settle(vml: { current: { scrollToBottom: unknown } }) {
+    await flushRaf();
+    await flushRaf();
+    (vml.current.scrollToBottom as ReturnType<typeof vi.fn>).mockClear();
+  }
+
+  it("re-pins when the content grows after an idle restore (gap back to 0)", async () => {
+    const { el, metrics } = makeContainer(600, 2000);
+    const vml = makePinVml(metrics);
+    renderHook(() =>
+      useScrollController({
+        containerRef: { current: el },
+        adapter: makeMockAdapter(),
+        vmlRef: vml,
+        sessionKey: "agent:sess",
+        isExecuting: false,
+        initialAtBottom: true,
+      }),
+    );
+    expect(contentBottomGap(el)).toBe(0);
+    await settle(vml);
+
+    // A row measured taller / an image painted: the DATA did not change.
+    metrics.scrollHeight = 2400;
+    fireResize();
+    await flushRaf();
+
+    expect(vml.current.scrollToBottom).toHaveBeenCalledTimes(1);
+    expect(contentBottomGap(el)).toBe(0);
+  });
+
+  it("re-pins when the pane itself is resized (the blank is a percentage of it)", async () => {
+    const { el, metrics } = makeContainer(600, 2000);
+    const vml = makePinVml(metrics);
+    renderHook(() =>
+      useScrollController({
+        containerRef: { current: el },
+        adapter: makeMockAdapter(),
+        vmlRef: vml,
+        sessionKey: "agent:sess",
+        isExecuting: false,
+        initialAtBottom: true,
+      }),
+    );
+    await settle(vml);
+
+    metrics.clientHeight = 900;
+    metrics.scrollHeight = 2300;
+    fireResize();
+    await flushRaf();
+
+    expect(vml.current.scrollToBottom).toHaveBeenCalledTimes(1);
+    expect(contentBottomGap(el)).toBe(0);
+  });
+
+  it("stops re-pinning once the reader takes the viewport (wheel / pointer-down)", async () => {
+    const { el, metrics } = makeContainer(600, 2000);
+    const vml = makePinVml(metrics);
+    const { result } = renderHook(() =>
+      useScrollController({
+        containerRef: { current: el },
+        adapter: makeMockAdapter(),
+        vmlRef: vml,
+        sessionKey: "agent:sess",
+        isExecuting: false,
+        initialAtBottom: true,
+      }),
+    );
+    await settle(vml);
+
+    act(() => result.current.noteViewportInteraction());
+    metrics.scrollHeight = 2400;
+    fireResize();
+    await flushRaf();
+
+    // A fold they opened, or selected text: never yank them back to the tail.
+    expect(vml.current.scrollToBottom).not.toHaveBeenCalled();
+  });
+
+  it("re-pins a drift that raises no resize at all (a scroll event alone)", async () => {
+    // The virtualizer's own offset adjustments shift `scrollTop` when a row
+    // above the viewport is re-measured — a scroll event, no height change on
+    // anything observed.  `contentBottomGap` still reads 0 there (the drift is
+    // inside the trailing blank), so only a bottom-distance test sees it.
+    const { el, metrics } = makeContainer(600, 2000);
+    const vml = makePinVml(metrics);
+    const { result } = renderHook(() =>
+      useScrollController({
+        containerRef: { current: el },
+        adapter: makeMockAdapter(),
+        vmlRef: vml,
+        sessionKey: "agent:sess",
+        isExecuting: false,
+        initialAtBottom: true,
+      }),
+    );
+    await settle(vml);
+
+    metrics.scrollTop -= 150;
+    act(() => result.current.handleScroll());
+    await flushRaf();
+    await flushRaf();
+
+    expect(vml.current.scrollToBottom).toHaveBeenCalledTimes(1);
+    expect(metrics.scrollTop).toBe(metrics.scrollHeight - metrics.clientHeight);
+  });
+
+  it("does not yank an idle session restored into the middle of the history", async () => {    // followMode is ON by default for a restored session even when the restore
+    // targets an old block, so the re-pin must not fire on the page load / late
+    // measurement that follows it — that is the "it jumped to the end" report.
+    const { el, metrics } = makeContainer(600, 2000);
+    const vml = makePinVml(metrics);
+    renderHook(() =>
+      useScrollController({
+        containerRef: { current: el },
+        adapter: makeMockAdapter(),
+        vmlRef: vml,
+        sessionKey: "agent:sess",
+        isExecuting: false,
+        initialAtBottom: false,
+        initialFirstVisibleBlockId: "block-1",
+      }),
+    );
+    expect(vml.current.scrollToBlockId).toHaveBeenCalled();
+    await settle(vml);
+
+    metrics.scrollHeight = 2400;
+    fireResize();
+    await flushRaf();
+
+    expect(vml.current.scrollToBottom).not.toHaveBeenCalled();
   });
 });
