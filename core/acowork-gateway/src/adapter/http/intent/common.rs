@@ -12,18 +12,6 @@ use crate::service::intent::gate::attribute_sender;
 pub(super) const MAX_CHAT_ATTACHMENTS: usize = 32;
 pub(super) const MAX_CHAT_ATTACHMENTS_JSON_LEN: usize = 32 * 1024;
 
-/// ADR-106 revision 2026-11-04: how many `@session` references one human
-/// utterance may attach. The material is assembled into the receiving
-/// session's context under one total byte budget; more references than a
-/// model can read in one turn are a paste job, not an addressing job.
-pub(super) const MAX_CHAT_REFS: usize = 5;
-
-/// The longest accepted referenced session id — the Runtime's own
-/// `MAX_SESSION_ID_BYTES` (http/rounds.rs): the Gateway pins the coordinate
-/// through that endpoint, so a longer id is refused here with the same 400
-/// the Runtime would answer, before any row is written.
-pub(super) const MAX_REF_SESSION_ID_BYTES: usize = 128;
-
 /// Is `id` acceptable as a client-supplied Chat row id (ADR-100)?
 /// Bounded and restricted to id characters: the value becomes the store's
 /// idempotency key and the mailbox key, so a hostile one must not be able to

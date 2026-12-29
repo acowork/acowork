@@ -14,10 +14,6 @@ use serde_json::Value;
 
 use crate::middleware::domain::agent::inbound::IntentEnvelope;
 
-/// Per-field clamps of the round body ($refs:[`render_pinned_rounds`]).
-const READ_ROUND_ANSWER_MAX_BYTES: usize = 2 * 1024;
-const READ_ROUND_USER_MAX_BYTES: usize = 512;
-
 /// Attachment metadata cap per row.
 pub const ATTACHMENT_META_MAX_BYTES: usize = 512;
 /// Fixed truncation marker.
@@ -104,17 +100,6 @@ pub(crate) fn sanitize_inline(text: &str) -> String {
         .to_string()
 }
 
-/// Truncate a body to `max` bytes on a UTF-8 boundary, appending
-/// [`TRUNCATION_SUFFIX`] when anything was cut. Returns the input unchanged
-/// (no allocation) when it fits.
-pub fn truncate_body(body: &str, max: usize) -> String {
-    if body.len() <= max {
-        return body.to_string();
-    }
-    let keep = max.saturating_sub(TRUNCATION_SUFFIX.len());
-    format!("{}{TRUNCATION_SUFFIX}", truncate_utf8(body, keep))
-}
-
 /// A Chat Router turn is a human `user_message` delivered from a Chat
 /// session (design 27 §5.4.4). Everything else — PM task dispatches
 /// (keyed on the task conversation), cross-agent requests, responses,
@@ -158,13 +143,10 @@ pub(crate) fn chat_turn_text(envelope: &IntentEnvelope) -> Option<String> {
 /// ADR-135 §9 (C3): the human's turn as the **chat host** receives it — the
 /// same material Block C handed the router the switch replaces.
 ///
-/// Two lists have no native carrier on a chat-host session turn, so they ride
-/// the message text exactly as the router rendered them:
-///
-/// - uploaded files (`params.chat_attachments`): the bytes never leave the
-///   Gateway, so the model gets their names and sizes and can ask;
-/// - pinned `@session` rounds (`params.chat_refs`): quoted material, read off
-///   the execution session's transcript.
+/// One list has no native carrier on a chat-host session turn, so it rides the
+/// message text exactly as the router rendered it: uploaded files
+/// (`params.chat_attachments`) — the bytes never leave the Gateway, so the
+/// model gets their names and sizes and can ask.
 ///
 /// Workspace references (`params.attached_items`) are **not** repeated here —
 /// they ride the turn natively as `attached_items` and the session synthesizes
@@ -172,27 +154,11 @@ pub(crate) fn chat_turn_text(envelope: &IntentEnvelope) -> Option<String> {
 ///
 /// Lives beside [`chat_turn_text`] because the two move together when
 /// `chat_router` is retired (C5).
-pub(crate) fn chat_turn_prompt(
-    envelope: &IntentEnvelope,
-    work_dir: &std::path::Path,
-) -> Option<String> {
+pub(crate) fn chat_turn_prompt(envelope: &IntentEnvelope) -> Option<String> {
     let mut text = chat_turn_text(envelope)?;
     if let Some(line) = attachments_line(&turn_attachments(envelope)) {
         text.push_str("\n[attachments] ");
         text.push_str(&line);
-    }
-    let pinned = pinned_chat_refs(envelope);
-    if !pinned.is_empty() {
-        let rounds = render_pinned_rounds(&work_dir.join("conversations"), &pinned);
-        if !rounds.is_empty() {
-            text.push_str("\n[referenced rounds]\n");
-            for entry in &rounds {
-                text.push_str(entry);
-                if !entry.ends_with('\n') {
-                    text.push('\n');
-                }
-            }
-        }
     }
     Some(text)
 }
@@ -250,172 +216,10 @@ pub(crate) fn turn_refs(envelope: &IntentEnvelope) -> Vec<acowork_core::protocol
         .collect()
 }
 
-/// One `@session` reference the Gateway pinned onto this turn (ADR-106
-/// revision 2026-11-04 · reference redrawing).
-///
-/// The quadruple is the pin the Gateway wrote before the row landed: the
-/// round is decided, not re-decided here. Distinct from [`turn_refs`] —
-/// those are *workspace* files the composer pointed at; these are quoted
-/// rounds of an execution session, material for the model to read.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-pub(crate) struct PinnedChatRef {
-    #[allow(dead_code)] // the owning agent — the Gateway already filtered per target
-    pub agent_instance_id: String,
-    pub session_id: String,
-    pub round_id: String,
-    #[serde(default)]
-    pub terminal: bool,
-}
-
-/// The single reader of `params.chat_refs` — the suppression check, the
-/// Block C section, the decision path's reference parts and the delivery
-/// chain all go through here, so "does this turn quote material?" has
-/// exactly one answer.
-///
-/// Tolerant like [`turn_attachments`]: a missing key, a non-array, or an
-/// element that does not describe a full coordinate all read as no
-/// material — a producer bug may cost one block, never the human's message.
-/// A pinned quadruple without a non-blank `round_id`/`session_id` describes
-/// nothing and is dropped: the renderer would have to guess what to read.
-pub(crate) fn pinned_chat_refs(envelope: &IntentEnvelope) -> Vec<PinnedChatRef> {
-    pinned_chat_refs_from_params(&envelope.params)
-}
-
-/// [`pinned_chat_refs`] on raw params — the delivery chain reads the
-/// envelope apart (gateway_loop destructures it), and both halves must
-/// answer from one reader.
-pub(crate) fn pinned_chat_refs_from_params(params: &Value) -> Vec<PinnedChatRef> {
-    params
-        .get(acowork_core::protocol::CHAT_REFS_PARAM)
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|v| serde_json::from_value::<PinnedChatRef>(v.clone()).ok())
-                .filter(|r| {
-                    !r.session_id.trim().is_empty() && !r.round_id.trim().is_empty()
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Total budget for one turn's `[referenced rounds]` material (Block C and
-/// the delivered `referenced_round` parts alike). Per-ref bodies already
-/// carry the per-field clamps of [`read_round_result`]; this bounds the
-/// *segment*, because five references at full size
-/// would out-shout the human's own message. Past the budget the remaining
-/// refs collapse into one explicit dropped line — the reader learns the
-/// material was cut, it never learns it silently vanished.
-pub(crate) const REFS_TOTAL_MAX_BYTES: usize = 8 * 1024;
-
-/// The collapse line [`render_pinned_rounds`] writes for refs past the
-/// budget. Public wording: it reaches the model and the execution-side
-/// transcript verbatim.
-const REFS_DROPPED_LINE: &str = "dropped: reference budget exhausted";
-
-/// Render the pinned rounds of [`PinnedChatRef`]s into one body per ref —
-/// the same lines [`read_round_result`] paints for `exec_session_read_round`
-/// (question / answer / card, same per-field clamps), prefixed with the
-/// source coordinates the parts must name, plus the pin's non-terminal
-/// mark. Disk-only through `fold_or_rebuild` + `project`, so a session that
-/// is not resident is still readable; every failure shape is an explicit
-/// hole, never a swallowed ref.
-///
-/// This is the ONE producer of the material bytes: Block C renders these
-/// strings and the delivery ships them as `referenced_round` parts, so what
-/// the router was shown and what the execution session receives cannot
-/// drift.
-pub(crate) fn render_pinned_rounds(
-    conversations_dir: &std::path::Path,
-    refs: &[PinnedChatRef],
-) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(refs.len());
-    let mut used = 0usize;
-    for r in refs {
-        let entry = render_one_pinned_round(conversations_dir, r);
-        if used + entry.len() > REFS_TOTAL_MAX_BYTES {
-            out.push(REFS_DROPPED_LINE.to_string());
-            break;
-        }
-        used += entry.len();
-        out.push(entry);
-    }
-    out
-}
-
-fn render_one_pinned_round(conversations_dir: &std::path::Path, r: &PinnedChatRef) -> String {
-    let jsonl = conversations_dir.join(format!("{}.jsonl", r.session_id));
-    let rounds_path = crate::middleware::domain::conversation::rounds::rounds_path(conversations_dir, &r.session_id);
-    let index = match crate::middleware::domain::conversation::rounds::fold_or_rebuild(&rounds_path, &jsonl) {
-        Ok(m) => m,
-        Err(e) => {
-            return format!(
-                "session {} · round {}: read failed: {e}\n",
-                r.session_id, r.round_id
-            )
-        }
-    };
-    let Some(rec) = index.get(&r.round_id) else {
-        return format!(
-            "session {} · round {}: content unavailable (no such round on this host)\n",
-            r.session_id, r.round_id
-        );
-    };
-    match crate::middleware::domain::conversation::rounds::project(&jsonl, rec) {
-        Ok(Some(p)) => {
-            let mut out = format!(
-                "session {} · round {} · {}{}\n",
-                r.session_id,
-                p.round_id,
-                p.status,
-                if r.terminal { "" } else { " (was still running)" }
-            );
-            if let Some(u) = &p.user {
-                out.push_str(&format!(
-                    "question: {}\n",
-                    truncate_body(&u.body, READ_ROUND_USER_MAX_BYTES)
-                ));
-            }
-            match &p.answer {
-                Some(a) => out.push_str(&format!(
-                    "answer: {}\n",
-                    truncate_body(&a.body, READ_ROUND_ANSWER_MAX_BYTES)
-                )),
-                None => out.push_str("answer: (none yet)\n"),
-            }
-            if p.card.is_some() {
-                out.push_str("card: parked on a question for the human\n");
-            }
-            out
-        }
-        Ok(None) => format!(
-            "session {} · round {}: content unavailable (transcript pruned or rows moved)\n",
-            r.session_id, r.round_id
-        ),
-        Err(e) => format!(
-            "session {} · round {}: read failed: {e}\n",
-            r.session_id, r.round_id
-        ),
-    }
-}
-
-/// Truncate to at most `max` bytes without splitting a UTF-8 character.
-pub fn truncate_utf8(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut end = max;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 /// Is this envelope a turn the chat agent takes? Pure shape test — no disk, no
-/// lock. The chat host carries the human's words, the files the composer
-/// uploaded and the rounds it pinned; anything else (PM dispatches, agent-agent
-/// intents, responses, cron) keeps the deterministic route.
+/// lock. The chat host carries the human's words and the files the composer
+/// uploaded; anything else (PM dispatches, agent-agent intents, responses,
+/// cron) keeps the deterministic route.
 pub fn is_chat_turn(envelope: &IntentEnvelope) -> bool {
     chat_turn_text(envelope).is_some()
 }
