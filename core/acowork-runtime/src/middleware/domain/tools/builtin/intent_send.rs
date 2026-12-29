@@ -170,9 +170,9 @@ impl IntentSendTool {
                      UUID, or other bot. Returns a receipt \
                      `{delivery, session_id, conversation_id, round_id}` — the \
                      execute answer comes back later on this chat session, not \
-                     in this result. On a follow-up to the same execute session, \
-                     pass that receipt's `conversation_id` (same value as \
-                     `session_id`); omit it to start a new execute session.",
+                     in this result. Pass a prior receipt's `conversation_id` \
+                     (same value as `session_id`) only to continue that \
+                     session's task; omit it for new work.",
                 ),
                 input_schema: serde_json::json!({
                     "type": "object",
@@ -196,7 +196,7 @@ impl IntentSendTool {
                         },
                         "conversation_id": {
                             "type": "string",
-                            "description": "Execute session to continue: pass the `conversation_id` (or `session_id`) from a prior receipt. Omit on the first delegation to open a new execute session. The model chooses; the runtime does not remember a sticky execute session across turns."
+                            "description": "Execute session to continue. Omit for new work — that opens a new session. Pass a prior receipt's `conversation_id` (or `session_id`) only to continue that session's own task, never for a different task. The runtime keeps no sticky execute session; the choice is yours."
                         }
                     },
                     "required": ["action"]
@@ -992,7 +992,7 @@ mod tests {
             spec.input_schema["properties"]["conversation_id"]
                 .get("description")
                 .and_then(|d| d.as_str())
-                .is_some_and(|d| d.contains("Omit on the first")),
+                .is_some_and(|d| d.contains("Omit for new work")),
             "conversation_id is the LLM's continue knob"
         );
     }
