@@ -12,9 +12,11 @@ import { cn } from "../../lib/utils";
 import type { ExternalInstallReport } from "../../lib/externalUi";
 import type { ExternalLoginHost } from "./ExternalLoginCard";
 
-/** Shared adsorbed-capsule face (matches composer elevation, own radius). */
+/** Shared adsorbed-capsule face (matches composer elevation, own radius).
+ *  Capped and centred: the composer column is table-wide, an uncapped capsule
+ *  strands the copy on the left and the dismiss X a screen away on the right. */
 export const EXTERNAL_STATUS_CAPSULE_CN =
-  "flex w-full items-start gap-2 rounded-[18px] bg-chat-input-top card-lift px-3 py-2";
+  "mx-auto flex w-full max-w-[560px] items-start gap-2 rounded-[18px] bg-chat-input-top card-lift px-3 py-2";
 
 export const EXTERNAL_STATUS_ACTION_CN =
   "shrink-0 rounded-full border border-border-outer bg-surface px-2.5 py-0.5 text-[length:var(--ui-text-chrome)] text-text-primary transition-colors hover:bg-surface-hover disabled:opacity-50";
@@ -107,7 +109,7 @@ export function ExternalInstallCard({
             <span className="text-10 text-text-tertiary">{nodeLabel}</span>
           ) : null}
         </div>
-        <p className="mt-0.5 truncate text-[length:var(--ui-text-chrome)] leading-snug text-text-tertiary">
+        <p className="mt-0.5 break-words text-[length:var(--ui-text-chrome)] leading-snug text-text-tertiary">
           {hint}
         </p>
         {install?.detail ? (
@@ -116,7 +118,7 @@ export function ExternalInstallCard({
           </p>
         ) : null}
         {(canInstall || canRepair) && (
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
+          <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
             {canInstall ? (
               <button
                 type="button"

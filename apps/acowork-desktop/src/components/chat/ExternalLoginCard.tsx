@@ -129,7 +129,7 @@ export function ExternalLoginCard({
             <span className="text-10 text-text-tertiary">{nodeLabel}</span>
           ) : null}
         </div>
-        <p className="mt-0.5 truncate text-[length:var(--ui-text-chrome)] leading-snug text-text-tertiary">
+        <p className="mt-0.5 break-words text-[length:var(--ui-text-chrome)] leading-snug text-text-tertiary">
           {hint}
         </p>
         {command && (remote || !canLaunch) ? (
@@ -142,7 +142,7 @@ export function ExternalLoginCard({
             {login.detail}
           </p>
         ) : null}
-        <div className="mt-1.5 flex flex-wrap gap-1.5">
+        <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
           {canLaunch ? (
             <button
               type="button"
