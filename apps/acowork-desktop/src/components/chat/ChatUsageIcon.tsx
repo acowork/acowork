@@ -11,13 +11,17 @@
  *     no five-category breakdown.
  *
  * Data is live `context_usage` on the chat-host conversation session, keyed
- * via `resolveChatHostSessionId` (user Chat log id → host UUID).
+ * via `useChatHostSession` (user Chat log id → host UUID, subagent resolve
+ * with the ADR-100 bound-primary fallback).
  */
 import { useEffect, useRef, useState } from "react";
 import { Gauge, X } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useChatStore } from "../../stores/chatStore";
-import { useChatHostSessionMap } from "../../hooks/useChatHostSessionId";
+import {
+  useChatHostSession,
+  useChatHostSessionMap,
+} from "../../hooks/useChatHostSessionId";
 import { formatDetailedPercent } from "../../lib/contextUsageBreakdown";
 import { toolbarIconButton } from "../../lib/ui-styles";
 import { CircularProgressIcon } from "./CircularProgressIcon";
@@ -50,15 +54,24 @@ export function ChatUsageIcon({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Resolve + fetchSessionState (same cold-load execute uses via openSession).
+  const singleAgent = agentIds.length === 1 ? agentIds[0] : null;
+  // 1:1 uses the merged resolver: the host is either the subagent's or an
+  // ADR-100 bound primary execution session, which `chat/resolve` 404s on —
+  // reading the subagent map alone left the whole control unrendered there.
+  const { hostSessionId: singleHost } = useChatHostSession(
+    singleAgent ?? undefined,
+    chatSessionId,
+    singleAgent ? [citedHostByAgent[singleAgent] ?? ""] : [],
+    pollWhileMissing,
+  );
+  // Group: one subagent host per bot. Empty roster for 1:1 — the merged hook
+  // above already owns that path.
   const hostByAgent = useChatHostSessionMap(
-    agentIds,
+    singleAgent ? [] : agentIds,
     chatSessionId,
     citedHostByAgent,
     { pollWhileMissing },
   );
-  const singleAgent = agentIds.length === 1 ? agentIds[0] : null;
-  const singleHost = singleAgent ? hostByAgent[singleAgent] : null;
 
   // Max occupancy across resolved hosts — a primitive so the selector's
   // identity stays stable (an array snapshot would re-render forever).

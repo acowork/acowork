@@ -61,6 +61,12 @@ function seedHostMap(
  * Resolve chat-host UUIDs for a roster on one Chat log, then cold-load
  * `context_usage` / status through `fetchSessionState`.
  *
+ * Subagent hosts ONLY — `chat/resolve` answers 404 for a Chat whose rounds
+ * run in an ADR-100 bound primary execution session. Anything that needs the
+ * session the next round continues on (usage ring, composer mirror, status)
+ * must go through {@link useChatHostSession}, which merges in that fallback
+ * and returns both ids.
+ *
  * Sync-seeds on roster/group change so overlapping agent ids never keep the
  * previous chat's host while HTTP resolve is in flight.
  */
@@ -68,20 +74,18 @@ export function useChatHostSessionMap(
   agentIds: string[],
   chatSessionId: string | undefined,
   citedByAgent: Record<string, string> = {},
-  opts?: {
-    pollWhileMissing?: boolean;
-    /**
-     * Re-runs the resolve pass when this value changes. Cold-boot hole it
-     * closes: the mount-time resolve fires while the agent is still
-     * `starting` (or stopped), its HTTP fails, and without a re-arm the
-     * host stays unresolved until the surface remounts. Callers pass their
-     * ADR-085 readiness verdict (`lifecycle === "sessions_ready"`).
-     */
-    readyKey?: boolean;
-  },
+  opts?: { pollWhileMissing?: boolean },
 ): Record<string, string> {
   const pollWhileMissing = opts?.pollWhileMissing ?? false;
-  const readyKey = opts?.readyKey ?? false;
+  // ADR-085 readiness of the roster, derived here so no caller can forget it.
+  // Cold-boot hole it closes: the mount-time resolve fires while the agent is
+  // still `starting` (or stopped), its HTTP fails, and without a re-arm the
+  // host stays unresolved until the surface remounts.
+  const readyKey = useAgentStore((s) =>
+    agentIds.every(
+      (id) => s.agents?.[id]?.meta?.lifecycle === "sessions_ready",
+    ),
+  );
   const [map, setMap] = useState<Record<string, string>>(() =>
     chatSessionId ? seedHostMap(agentIds, chatSessionId, citedByAgent) : {},
   );
@@ -134,7 +138,7 @@ export function useChatHostSessionMap(
       clearInterval(timer);
     };
     // agentIds / citedByAgent from the render that produced the keys;
-    // `readyKey` re-runs the whole pass when the agent becomes reachable.
+    // `readyKey` re-runs the whole pass when the agents become reachable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rosterKey, chatSessionId, citedKey, pollWhileMissing, readyKey]);
 
@@ -217,17 +221,11 @@ export function useChatHostSession(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId, citedKey]);
 
-  // ADR-085 readiness of this agent: re-arms the resolve pass when a bot
-  // started later (or slower than this surface mounted) becomes reachable.
-  const agentReady = useAgentStore(
-    (s) =>
-      !!agentId && s.agents?.[agentId]?.meta?.lifecycle === "sessions_ready",
-  );
   const map = useChatHostSessionMap(
     agentId ? [agentId] : [],
     chatSessionId,
     citedByAgent,
-    { pollWhileMissing, readyKey: agentReady },
+    { pollWhileMissing },
   );
   const subagentHostId = agentId ? map[agentId] ?? null : null;
   const boundSessionId = useBoundHostSessionId(agentId, chatSessionId);

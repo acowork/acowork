@@ -11,6 +11,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatUsageIcon } from "./ChatUsageIcon";
+import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
 
 const mocks = vi.hoisted(() => ({
@@ -51,6 +52,7 @@ describe("ChatUsageIcon", () => {
 
   beforeEach(() => {
     mocks.resolveChatHostSessionId.mockReset();
+    useAgentStore.setState({ agents: {} } as never);
     fetchSessionStateMock = vi.fn().mockResolvedValue(undefined);
     useChatStore.setState({
       agentStates: {},
@@ -81,6 +83,28 @@ describe("ChatUsageIcon", () => {
     await waitFor(() => {
       expect(fetchSessionStateMock).toHaveBeenCalledWith("agent-x", "host-sid-1");
     });
+  });
+
+  it("1:1 renders on an ADR-100 bound primary host when chat/resolve 404s", async () => {
+    // The real 1:1 case: the round runs in the bound primary execution
+    // session, so `chat/resolve` answers nothing and the subagent map stays
+    // empty. Reading the map alone left the composer with no control at all.
+    mocks.resolveChatHostSessionId.mockResolvedValue(null);
+    useAgentStore.setState({
+      agents: {
+        "agent-x": {
+          meta: { lifecycle: "sessions_ready" },
+          sessions: [{ session_id: "primary-1", chat_session_id: "c-1" }],
+        },
+      },
+    } as never);
+    render(<ChatUsageIcon agentIds={["agent-x"]} chatSessionId="c-1" />);
+    await waitFor(() => {
+      expect(screen.getByTestId("context-usage")).toBeTruthy();
+    });
+    expect(
+      screen.getByTestId("context-usage").getAttribute("data-session"),
+    ).toBe("primary-1");
   });
 
   it("1:1 stays hidden while the host is unresolved", async () => {
