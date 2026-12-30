@@ -572,11 +572,11 @@ async fn dispatch_inbound(
             //
             // One-step send: `interrupt` means "the human was looking at a
             // running turn and wants this message to take effect now". The
-            // ordering that makes it safe — capture the running generation,
-            // hand the message over, abort only on a successful handoff — is
-            // owned by `SessionManager::send_to_session_superseding`, next to
-            // the two maps it reads. This arm only chooses the delivery
-            // primitive; it does not sequence the abort itself.
+            // ordering that makes it safe — test the turn gate and hand the
+            // message over under it — is owned by
+            // `SessionManager::send_chat_taking_effect_now`, next to the
+            // session map it reads. This arm only chooses the delivery
+            // primitive; it does not sequence the handoff itself.
             {
                 let mut guard = session_manager.lock().await;
                 if !guard.is_session_active(&session_id) {
@@ -646,15 +646,16 @@ async fn dispatch_inbound(
                 // takes effect now unless the sender explicitly asked to queue.
                 // One absent-default across both transports — a producer that
                 // omits the field cannot regress to the queue here while the
-                // Intent path interrupts. The ordering that keeps the abort off
-                // this message's own turn — capture the generation, hand off,
-                // abort only on success — belongs to
-                // `send_to_session_superseding`, not to this routing arm.
+                // Intent path interrupts. The handoff — join the running turn,
+                // or open the next one when the gate is shut — belongs to
+                // `send_chat_taking_effect_now`, not to this routing arm.
                 let sent = if acowork_core::intent::TurnOrigin::Chat
                     .policy()
                     .supersedes(interrupt)
                 {
-                    guard.send_to_session_superseding(&session_id, message)
+                    // ADR-044 §4.5 (steer): "take effect now" no longer aborts
+                    // the running turn — it joins it, at the next LLM call.
+                    guard.send_chat_taking_effect_now(&session_id, message)
                 } else {
                     guard.send_to_session(&session_id, message)
                 };
@@ -685,6 +686,16 @@ async fn dispatch_inbound(
         }
 
         // ── Legacy fallback (Phase 7: no longer produced by control path) ──
+        // ADR-044 §4.5 (steer): `SessionManager::send_chat_taking_effect_now`
+        // hands a steered message straight to the loop's inbound channel, so it
+        // never travels through this routing funnel.
+        InboundMessage::SteerChat(_) => {
+            tracing::warn!(
+                session_id = %session_id,
+                "SteerChat reached the dispatch funnel — it belongs on the loop's inbound channel"
+            );
+            Ok(())
+        }
         InboundMessage::SystemNotification {
             notification_type, ..
         } => {

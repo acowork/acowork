@@ -89,6 +89,36 @@ impl Drop for TitleTaskClaim {
     }
 }
 
+/// Holds the session's steer gate open for the duration of a turn.
+///
+/// ADR-044 §4.5 (steer): while this is alive a human chat message joins the
+/// running turn instead of opening the next one; dropping it closes the gate
+/// on every exit path — normal return, abort, or panic unwind — so a later
+/// message can never be steered into a turn that is no longer there.
+///
+/// ponytail: only the two main exits (`TextResponse`, `Stopped`) drain the
+/// channel before closing — `close_turn_gate` is explicit there. Any other
+/// exit closes through this `Drop` without draining, so a steer that raced
+/// that exit is folded into history by the *next* turn's ⓪ drain instead of
+/// this one, and gets no transcript row until then. The ceiling is "the word
+/// arrives one turn late, never lost"; the upgrade path is a `close_turn_gate`
+/// call on the remaining returns (an RAII drain needs `&mut self`, which
+/// `Drop` does not have).
+struct TurnGateGuard(Arc<parking_lot::Mutex<bool>>);
+
+impl TurnGateGuard {
+    fn open(slot: Arc<parking_lot::Mutex<bool>>) -> Self {
+        *slot.lock() = true;
+        Self(slot)
+    }
+}
+
+impl Drop for TurnGateGuard {
+    fn drop(&mut self) {
+        *self.0.lock() = false;
+    }
+}
+
 /// Streaming chunk event emitted during LLM response generation.
 ///
 /// Adapted from ZeroClaw's DraftEvent, simplified for ACowork's gRPC transport.
@@ -1357,6 +1387,11 @@ impl AgentLoop {
         // request begins.
         let _cancel_handle = self.session_core.begin_new_request();
 
+        // ADR-044 §4.5 (steer gate): from here until this turn closes, a human
+        // chat message that arrives joins it at the next LLM call instead of
+        // opening a turn of its own. Cleared on every exit path by the guard.
+        let _turn_gate = TurnGateGuard::open(self.session_core.turn_gate_arc());
+
         // ADR-100 revision: a new request starts with a clean outcome — an
         // abort from the previous turn must not leak into this one.
         self.turn_outcome = crate::middleware::domain::agent::intent_turn::TurnOutcome::Completed;
@@ -1881,10 +1916,7 @@ impl AgentLoop {
                         Some(other) => {
                             // D1 dedup: inject message into history via shared helper
                             let (msg, _) = other.enforce_size_limit();
-                            crate::middleware::domain::agent::loop_inbound::inject_inbound_into_history(
-                                msg,
-                                &mut self.session.history,
-                            );
+                            self.inject_inbound(msg, context_builder);
                         }
                         None => {
                             // Channel closed — treat as stop
@@ -1898,8 +1930,11 @@ impl AgentLoop {
                 }
             }
 
-            // ⓪ Drain inbound queue (non-blocking)
-            if self.drain_inbound_queue() {
+            // ⓪ Drain inbound queue (non-blocking). ADR-044 §4.5 (steer): this
+            // is also where a human message typed while the last tool batch ran
+            // joins the turn — appended to history before this iteration's LLM
+            // call, so the model answers it together with the tool results.
+            if self.drain_inbound_queue(context_builder).stop {
                 // ADR-014: Streaming → Idle
                 self.transition_status(SessionStatus::Idle);
                 tracing::info!("Agent loop interrupted by inbound interrupt signal");
@@ -2250,12 +2285,24 @@ impl AgentLoop {
                     // consuming it here, the next run() call would abort
                     // immediately on drain_inbound_queue().
                     self.poll_stop();
+                    // ADR-044 §4.5 (steer): the human may have typed something
+                    // while the model was writing what it thought was its final
+                    // answer. Either this turn takes it — keep going and answer
+                    // it in the same conversation — or the gate closes and the
+                    // message opens the next turn. Without this the message
+                    // would sit in a channel whose turn has already ended.
+                    if self.close_turn_gate(context_builder).keeps_turn_alive() {
+                        continue;
+                    }
                     // ADR-014: Streaming → Idle (normal completion)
                     self.transition_status(SessionStatus::Idle);
                     return Ok(content);
                 }
                 IterationResult::Stopped(content) => {
                     self.poll_stop();
+                    // ADR-044 §4.5 (steer): a steer that arrived as the turn was
+                    // aborted still joins the transcript, then the gate closes.
+                    self.close_turn_gate(context_builder);
                     // ADR-014: Streaming → Idle (stopped)
                     self.transition_status(SessionStatus::Idle);
                     // §7.1: the Chat write-back must say `aborted` — recording
@@ -3896,6 +3943,102 @@ mod tests {
         assert!(
             !injected.is_empty(),
             "Injected user message should appear in history"
+        );
+    }
+
+    /// A tool that sends a steered chat message while it is executing — the
+    /// exact moment a human can press Enter during a tool batch.
+    struct SteerDuringTool(Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<InboundMessage>>>>);
+
+    #[async_trait::async_trait]
+    impl Tool for SteerDuringTool {
+        fn spec(&self) -> acowork_core::tools::traits::ToolSpec {
+            acowork_core::tools::traits::ToolSpec {
+                name: "steer_probe".to_string(),
+                description: "Sends a steered user message mid-tool".to_string(),
+                input_schema: serde_json::json!({"type": "object", "properties": {}}),
+            }
+        }
+        async fn execute(
+            &self,
+            _params: serde_json::Value,
+            _work_dir: Option<&str>,
+        ) -> acowork_core::error::Result<acowork_core::tools::traits::ToolResult> {
+            if let Some(tx) = self.0.lock().unwrap().as_ref() {
+                let _ = tx.try_send(InboundMessage::SteerChat(Box::new(
+                    crate::middleware::domain::agent::inbound::SteerChat {
+                        content: "also check the tests".to_string(),
+                        message_id: "m-steer".to_string(),
+                        active_skill: None,
+                        attached_items: None,
+                        content_parts: None,
+                        speaker: None,
+                    },
+                )));
+            }
+            Ok(acowork_core::tools::traits::ToolResult {
+                content_parts: None,
+                ok: true,
+                content: "probe result".to_string(),
+                error: None,
+                token_usage: None,
+            })
+        }
+    }
+
+    /// ADR-044 §4.5 (steer): a message typed while a tool is running joins the
+    /// turn *after* that tool's results and before the next LLM call — the
+    /// turn does not end and no tool is aborted.
+    #[tokio::test]
+    async fn test_steer_message_joins_the_turn_after_the_tool_batch() {
+        let provider = Arc::new(MockProvider::tool_call_then_text(
+            "steer_probe",
+            "{}",
+            "done",
+        ));
+        let tx_slot: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<InboundMessage>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let tools = entries(vec![Arc::new(SteerDuringTool(Arc::clone(&tx_slot)))]);
+        let (mut agent_loop, inbound_tx) = AgentLoop::new(
+            RuntimeConfig::default(),
+            test_manifest(),
+            provider,
+            tools,
+            test_budget(),
+            None,
+            None,
+        );
+        *tx_slot.lock().unwrap() = Some(inbound_tx.clone());
+        let mut context_builder = ContextBuilder::new("System".to_string());
+
+        let result = agent_loop
+            .run("Hi", &mut context_builder, None, None, None, None)
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+
+        let messages = agent_loop.history().messages();
+        let contents: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
+        let tool_idx = contents
+            .iter()
+            .position(|c| *c == "probe result")
+            .expect("the tool result must be in history");
+        let steer_idx = contents
+            .iter()
+            .position(|c| *c == "also check the tests")
+            .expect("the steered message must be in history");
+        assert!(
+            tool_idx < steer_idx,
+            "the steered message must land after the tool result: {contents:?}"
+        );
+        assert_eq!(
+            contents.last().copied(),
+            Some("done"),
+            "the turn must carry on and answer the steered message: {contents:?}"
+        );
+        assert_eq!(
+            contents.iter().filter(|c| **c == "also check the tests").count(),
+            1,
+            "the steered message must appear exactly once: {contents:?}"
         );
     }
 

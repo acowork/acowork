@@ -1080,6 +1080,10 @@ impl SessionManager {
         self.cancel_handles
             .insert(session_id.clone(), task.cancel_handle_arc());
 
+        // ADR-044 §4.5 (steer): the turn gate the dispatch funnel tests before
+        // handing a human chat message to the running turn.
+        let turn_gate = task.turn_gate_arc();
+
         // ADR-083: register the compaction-cancel slot so the MQTT
         // `compress_type = 3` dispatcher can fire it while the session task
         // is blocked inside `compact_history_if_needed().await`.
@@ -1131,6 +1135,7 @@ impl SessionManager {
             workspace_id,
             current_work_dir,
             conversation: conversation_arc,
+            turn_gate,
         };
 
         self.sessions.insert(session_id.clone(), handle);
@@ -2114,6 +2119,73 @@ impl SessionManager {
             );
         }
         Ok(())
+    }
+
+    /// ADR-044 §4.5 (steer): deliver a human chat message so it takes effect
+    /// **inside** the turn that is running instead of aborting it.
+    ///
+    /// A running turn takes the message on the loop's fast inbound channel: it
+    /// is folded into history at the top of the turn's next iteration — after
+    /// the tool batch it is executing, before the next LLM call — so the
+    /// human's words land in the conversation at the moment they were typed,
+    /// without a tool being aborted and without the answer being split off
+    /// into a turn of its own. Messages typed in one go all arrive this way
+    /// and the model sees them together, in the order they were sent.
+    ///
+    /// An idle session opens a turn with the message, exactly as before.
+    ///
+    /// The gate lock is held across the test *and* the handoff, and
+    /// `AgentLoop::run_inner` closes the gate under that same lock after
+    /// draining its channel: a message cannot land in a channel whose turn is
+    /// already returning. Either the running turn takes it, or the next turn
+    /// opens with it — never both, never neither.
+    ///
+    /// ponytail: a full 64-deep fast channel fails the send outright rather
+    /// than falling back to `send_to_session` (that needs the gate re-taken and
+    /// the message re-queued as a turn); the ceiling is 64 undrained steers in
+    /// one iteration, and the upgrade path is the fallback.
+    pub fn send_chat_taking_effect_now(
+        &mut self,
+        session_id: &str,
+        msg: SessionMessage,
+    ) -> Result<()> {
+        if let Some(handle) = self.sessions.get(session_id) {
+            let gate = handle.turn_gate.clone();
+            let agent_tx = handle.agent_inbound_tx.clone();
+            let slot = gate.lock();
+            if *slot
+                && let SessionMessage::ChatMessage {
+                    content,
+                    message_id,
+                    active_skill,
+                    attached_items,
+                    content_parts,
+                    speaker,
+                    ..
+                } = &msg
+            {
+                let steer = crate::middleware::domain::agent::inbound::SteerChat {
+                    content: content.clone(),
+                    message_id: message_id.clone(),
+                    active_skill: active_skill.clone(),
+                    attached_items: attached_items.clone(),
+                    content_parts: content_parts.clone(),
+                    speaker: speaker.clone(),
+                };
+                tracing::info!(
+                    session_id = %session_id,
+                    message_id = %steer.message_id,
+                    "ADR-044 §4.5: steering the running turn instead of aborting it"
+                );
+                return agent_tx
+                    .try_send(InboundMessage::SteerChat(Box::new(steer)))
+                    .map_err(|e| {
+                        RuntimeError::Config(format!("ChatMessage steer handoff failed: {}", e))
+                    });
+            }
+            drop(slot);
+        }
+        self.send_to_session(session_id, msg)
     }
 
     /// Deliver a **routed** intent turn: the two delivery semantics an inbound
@@ -5363,6 +5435,7 @@ mod tests {
                 workspace_id: Arc::new(std::sync::RwLock::new("__agent_home__".to_string())),
                 current_work_dir: Arc::new(std::sync::RwLock::new(None)),
                 conversation: None,
+                turn_gate: Arc::new(parking_lot::Mutex::new(false)),
             },
         );
 
@@ -7194,6 +7267,7 @@ mod tests {
                 workspace_id: Arc::new(std::sync::RwLock::new("__agent_home__".to_string())),
                 current_work_dir: Arc::new(std::sync::RwLock::new(None)),
                 conversation: None,
+                turn_gate: Arc::new(parking_lot::Mutex::new(false)),
             },
         );
         manager.republish_session_config(&sid);
@@ -7251,6 +7325,7 @@ mod tests {
                 workspace_id: Arc::new(std::sync::RwLock::new("__agent_home__".to_string())),
                 current_work_dir: Arc::new(std::sync::RwLock::new(None)),
                 conversation: None,
+                turn_gate: Arc::new(parking_lot::Mutex::new(false)),
             },
         );
 
@@ -7345,6 +7420,7 @@ mod tests {
                 workspace_id: Arc::new(std::sync::RwLock::new("__agent_home__".to_string())),
                 current_work_dir: Arc::new(std::sync::RwLock::new(None)),
                 conversation: Some(conv.clone()),
+                turn_gate: Arc::new(parking_lot::Mutex::new(false)),
             },
         );
 
@@ -7439,14 +7515,20 @@ mod tests {
 
     /// A bare manager holding one injected session task: a real mpsc inbox of
     /// `capacity`, plus a registered cancel-generation slot the test controls.
-    fn manager_with_one_session(
-        capacity: usize,
-    ) -> (
-        SessionManager,
-        tokio::sync::mpsc::Receiver<SessionMessage>,
-        Arc<parking_lot::Mutex<CancelHandle>>,
-        String,
-    ) {
+    ///
+    /// Also exposes the loop's own inbound receiver and the steer gate, so a
+    /// test can tell "steered into the running turn" from "queued for the next".
+    struct SteerHarness {
+        manager: SessionManager,
+        inbox: tokio::sync::mpsc::Receiver<SessionMessage>,
+        agent_inbox:
+            tokio::sync::mpsc::Receiver<crate::middleware::domain::agent::inbound::InboundMessage>,
+        gate: Arc<parking_lot::Mutex<bool>>,
+        slot: Arc<parking_lot::Mutex<CancelHandle>>,
+        sid: String,
+    }
+
+    fn steerable_session(capacity: usize) -> SteerHarness {
         use crate::middleware::domain::agent::session::session_handle::SessionHandle;
         use crate::middleware::domain::agent::session_state::{SessionRuntimeSnapshot, SessionStatus};
 
@@ -7477,9 +7559,10 @@ mod tests {
         let mut manager = SessionManager::new(core, SessionManagerConfig::default());
 
         let sid = "s-supersede".to_string();
+        let turn_gate = Arc::new(parking_lot::Mutex::new(false));
         let (inbound_tx, inbound_rx) = tokio::sync::mpsc::channel::<SessionMessage>(capacity);
-        let (agent_inbound_tx, _agent_inbound_rx) =
-            tokio::sync::mpsc::channel::<crate::middleware::domain::agent::inbound::InboundMessage>(1);
+        let (agent_inbound_tx, agent_inbound_rx) =
+            tokio::sync::mpsc::channel::<crate::middleware::domain::agent::inbound::InboundMessage>(4);
         let (_status_tx, status_rx) = tokio::sync::watch::channel(SessionStatus::Idle);
         manager.sessions.insert(
             sid.clone(),
@@ -7504,6 +7587,7 @@ mod tests {
                 workspace_id: Arc::new(std::sync::RwLock::new("__agent_home__".to_string())),
                 current_work_dir: Arc::new(std::sync::RwLock::new(None)),
                 conversation: None,
+                turn_gate: Arc::clone(&turn_gate),
             },
         );
 
@@ -7513,7 +7597,28 @@ mod tests {
         let slot = Arc::new(parking_lot::Mutex::new(CancelHandle::new()));
         manager.cancel_handles.insert(sid.clone(), Arc::clone(&slot));
 
-        (manager, inbound_rx, slot, sid)
+        SteerHarness {
+            manager,
+            inbox: inbound_rx,
+            agent_inbox: agent_inbound_rx,
+            gate: turn_gate,
+            slot,
+            sid,
+        }
+    }
+
+    /// [`steerable_session`] without the steer plumbing, for the tests that
+    /// only care about the SessionMessage inbox.
+    fn manager_with_one_session(
+        capacity: usize,
+    ) -> (
+        SessionManager,
+        tokio::sync::mpsc::Receiver<SessionMessage>,
+        Arc<parking_lot::Mutex<CancelHandle>>,
+        String,
+    ) {
+        let h = steerable_session(capacity);
+        (h.manager, h.inbox, h.slot, h.sid)
     }
 
     /// The payload the execution surface actually posts.
@@ -7558,6 +7663,58 @@ mod tests {
             }
             other => panic!("expected a user stop, got {other:?}"),
         }
+    }
+
+    /// ADR-044 §4.5 (steer): a message typed while a turn is running joins
+    /// that turn on the loop's inbound channel and never cancels it.
+    #[tokio::test]
+    async fn a_running_turn_takes_the_message_instead_of_being_aborted() {
+        let mut h = steerable_session(4);
+        let running = h.slot.lock().clone();
+        *h.gate.lock() = true; // `AgentLoop::run_inner` is inside a turn
+
+        h.manager
+            .send_chat_taking_effect_now(&h.sid, one_step_chat_message("also this"))
+            .expect("steer handoff must succeed");
+
+        match h
+            .agent_inbox
+            .try_recv()
+            .expect("the message must reach the running turn")
+        {
+            InboundMessage::SteerChat(steer) => {
+                assert_eq!(steer.content, "also this");
+                assert_eq!(steer.message_id, "m-also this");
+            }
+            other => panic!("expected SteerChat, got {other:?}"),
+        }
+        assert!(
+            h.inbox.try_recv().is_err(),
+            "nothing may be queued for a turn of its own"
+        );
+        assert!(
+            !running.is_cancelled(),
+            "steering must not abort the running turn"
+        );
+    }
+
+    /// With no turn running the same call opens the next turn, as before.
+    #[tokio::test]
+    async fn an_idle_session_opens_a_turn_with_the_message() {
+        let mut h = steerable_session(4);
+
+        h.manager
+            .send_chat_taking_effect_now(&h.sid, one_step_chat_message("next"))
+            .expect("handoff must succeed");
+
+        match h.inbox.try_recv().expect("an idle session queues a normal turn") {
+            SessionMessage::ChatMessage { content, .. } => assert_eq!(content, "next"),
+            other => panic!("expected ChatMessage, got {other:?}"),
+        }
+        assert!(
+            h.agent_inbox.try_recv().is_err(),
+            "nothing may be steered into a finished turn"
+        );
     }
 
     /// The invariant that keeps a one-step send from losing both facts: a

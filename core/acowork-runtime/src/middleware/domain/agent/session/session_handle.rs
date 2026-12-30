@@ -71,6 +71,10 @@ pub struct SessionHandle {
     /// directly, bypassing the serial inference queue. `None` for sessions
     /// without persistent conversation (e.g. ephemeral sessions).
     pub(crate) conversation: Option<Arc<ConversationSession>>,
+    /// ADR-044 §4.5 (steer): `true` while a turn is running and can still
+    /// take a steered user message. Held across the delivery decision and the
+    /// handoff — see [`SessionCore::turn_gate_arc`].
+    pub(crate) turn_gate: Arc<parking_lot::Mutex<bool>>,
 }
 
 impl SessionHandle {

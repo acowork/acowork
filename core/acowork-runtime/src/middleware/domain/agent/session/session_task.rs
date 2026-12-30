@@ -802,6 +802,13 @@ impl SessionTask {
         self.agent_loop.session_core.cancel_handle_arc()
     }
 
+    /// ADR-044 §4.5 (steer): the turn gate shared with [`SessionHandle`], so
+    /// the dispatch funnel can tell "join the running turn" from "open the
+    /// next one" under the same lock the loop's turn exit closes it with.
+    pub(crate) fn turn_gate_arc(&self) -> Arc<parking_lot::Mutex<bool>> {
+        self.agent_loop.session_core.turn_gate_arc()
+    }
+
     /// ADR-083: return the `Arc` slot to the session's per-compaction
     /// [`CancelHandle`] so [`crate::middleware::domain::agent::session::session_manager::SessionManager`]
     /// can route the `compress_type = 3` cancel to the *current* compaction

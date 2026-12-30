@@ -19,6 +19,24 @@ use crate::middleware::domain::agent::loop_session::strip_think_block;
 use crate::middleware::domain::agent::session_state::SessionStatus;
 use crate::middleware::domain::debug::controller::DebugState;
 
+/// What one [`AgentLoop::drain_inbound_queue`] pass did.
+#[derive(Default)]
+pub(crate) struct DrainedInbound {
+    /// A stop signal was consumed — the caller must end the turn.
+    pub stop: bool,
+    /// At least one steered chat message joined the running turn. The turn
+    /// exit reads this to decide whether the model's final answer is really
+    /// final, or whether the human said something while it was being written.
+    pub steered: bool,
+}
+
+impl DrainedInbound {
+    /// A steered message arrived and no stop did: the turn is not over.
+    pub fn keeps_turn_alive(&self) -> bool {
+        self.steered && !self.stop
+    }
+}
+
 // ── D1 Deduplication: shared message injection helper ──
 
 /// Inject an inbound message into the history as a ChatMessage.
@@ -93,6 +111,100 @@ pub(super) fn inject_inbound_into_history(
 }
 
 impl AgentLoop {
+    /// ADR-044 §4.5 (steer) turn exit: drain whatever arrived and close the
+    /// gate — unless a steered message says this turn should keep going.
+    ///
+    /// Runs under the gate lock the dispatch funnel hands messages over under,
+    /// so no message can be enqueued between this last drain and the close.
+    /// Whatever is drained still joins the transcript (the human typed it and
+    /// it must not disappear from the log), even when the turn ends here.
+    pub(super) fn close_turn_gate(
+        &mut self,
+        context_builder: &mut crate::middleware::domain::agent::context::ContextBuilder,
+    ) -> DrainedInbound {
+        let gate = self.session_core.turn_gate_arc();
+        let mut open = gate.lock();
+        let drained = self.drain_inbound_queue(context_builder);
+        if !drained.keeps_turn_alive() {
+            *open = false;
+        }
+        drained
+    }
+
+    /// ADR-044 §4.5 (steer): fold a human chat message that arrived while this
+    /// turn was running into the turn itself.
+    ///
+    /// The message goes into history exactly where it landed — after whatever
+    /// tool results the running iteration produced — so the next LLM call sees
+    /// it in place, next to the work it is about. The transcript row is written
+    /// under the client's own `message_id` so the bubble the composer already
+    /// showed reconciles instead of duplicating, and the attachment records
+    /// follow it in the same order the turn-opening path writes them.
+    pub(super) fn inject_steer_chat(
+        &mut self,
+        steer: &crate::middleware::domain::agent::inbound::SteerChat,
+        context_builder: &mut crate::middleware::domain::agent::context::ContextBuilder,
+    ) {
+        tracing::info!(
+            message_id = %steer.message_id,
+            content_len = steer.content.len(),
+            "steer: injecting mid-turn user message into the running turn"
+        );
+        match steer.content_parts.clone() {
+            Some(parts) => self
+                .session
+                .history
+                .append(ChatMessage::user_multimodal(&steer.content, parts)),
+            None => self
+                .session
+                .history
+                .append(ChatMessage::user(&steer.content)),
+        }
+        // ToolContext reads the latest ask, and a steered message is the
+        // latest thing the human said.
+        self.current_turn_user_message = Some(steer.content.clone());
+        if let Some(conversation) = &self.session.conversation {
+            conversation.append_message_with_id(
+                "user",
+                &steer.content,
+                steer
+                    .speaker
+                    .as_ref()
+                    .map(|s| serde_json::Value::Object(s.to_meta())),
+                Some(steer.message_id.clone()),
+            );
+        }
+        if let Some(items) = steer.attached_items.as_deref()
+            && !items.is_empty()
+        {
+            self.write_attached_items(items);
+        }
+        // Per-turn skill selection: a `/command` steered mid-turn becomes the
+        // skill for the rest of this turn (`None` leaves the current one —
+        // the slot is turn-scoped, not message-scoped).
+        if let Some(skill) = &steer.active_skill {
+            context_builder.set_active_skill(Some(skill.clone()));
+        }
+    }
+
+    /// Route an inbound message to its injection path.
+    ///
+    /// A steered chat message is the one variant that must also write to the
+    /// transcript, so it cannot go through the history-only helper.
+    pub(super) fn inject_inbound(
+        &mut self,
+        msg: InboundMessage,
+        context_builder: &mut crate::middleware::domain::agent::context::ContextBuilder,
+    ) -> bool {
+        match msg {
+            InboundMessage::SteerChat(steer) => {
+                self.inject_steer_chat(&steer, context_builder);
+                true
+            }
+            other => inject_inbound_into_history(other, &mut self.session.history),
+        }
+    }
+
     /// Apply a user operation delivered via the `send_inbound()` fast channel.
     ///
     /// This is the central dispatch point for all `UserOp` variants received
@@ -274,12 +386,14 @@ impl AgentLoop {
     /// before each loop iteration. Applies size limits to prevent
     /// token explosion from oversized payloads.
     ///
-    /// Returns `true` if at least one stop signal was found
-    /// (the caller should stop the current agent loop).  ALL stop
-    /// messages are consumed (not just the first one) to prevent
-    /// residual stops from poisoning subsequent `run_inner()` calls.
-    pub(crate) fn drain_inbound_queue(&mut self) -> bool {
-        let mut should_stop = false;
+    /// Returns what the pass did (see [`DrainedInbound`]). ALL stop messages
+    /// are consumed (not just the first one) to prevent residual stops from
+    /// poisoning subsequent `run_inner()` calls.
+    pub(crate) fn drain_inbound_queue(
+        &mut self,
+        context_builder: &mut crate::middleware::domain::agent::context::ContextBuilder,
+    ) -> DrainedInbound {
+        let mut out = DrainedInbound::default();
 
         // ── Step 1: process messages deferred from poll_stop() ──
         // Detach the whole stash (swap with an empty Vec) so the loop below
@@ -293,7 +407,7 @@ impl AgentLoop {
             match msg {
                 InboundMessage::Stop { reason } => {
                     tracing::info!(reason = %reason, "Received deferred stop signal (consumed)");
-                    should_stop = true;
+                    out.stop = true;
                 }
                 InboundMessage::ContinueExecution { .. } => {
                     tracing::debug!("Ignoring deferred ContinueExecution");
@@ -310,12 +424,13 @@ impl AgentLoop {
                         "drain_inbound_queue: processing deferred UserOperation"
                     );
                     if self.apply_user_op(&user_op) {
-                        should_stop = true;
+                        out.stop = true;
                     }
                 }
                 // D1 dedup: all injectable message types handled by helper
                 other => {
-                    inject_inbound_into_history(other, &mut self.session.history);
+                    out.steered |= matches!(other, InboundMessage::SteerChat(_));
+                    self.inject_inbound(other, context_builder);
                 }
             }
         }
@@ -327,7 +442,7 @@ impl AgentLoop {
             match msg {
                 InboundMessage::Stop { reason } => {
                     tracing::info!(reason = %reason, "Received stop signal (consumed)");
-                    should_stop = true;
+                    out.stop = true;
                     // Consume and continue — multiple stops may be queued
                     // from rapid Stop button clicks.  We must drain ALL of them
                     // so subsequent run_inner() calls aren't poisoned.
@@ -351,16 +466,17 @@ impl AgentLoop {
                         "drain_inbound_queue: processing live UserOperation"
                     );
                     if self.apply_user_op(&user_op) {
-                        should_stop = true;
+                        out.stop = true;
                     }
                 }
                 // D1 dedup: all injectable message types handled by helper
                 other => {
-                    inject_inbound_into_history(other, &mut self.session.history);
+                    out.steered |= matches!(other, InboundMessage::SteerChat(_));
+                    self.inject_inbound(other, context_builder);
                 }
             }
         }
-        should_stop
+        out
     }
 
     /// Handle agent stop (user clicked Stop or debug controller stopped).

@@ -159,11 +159,36 @@ pub struct IntentEnvelope {
     // human utterance into `dispatch(new)`.
 }
 
+/// ADR-044 §4.5 (steer): a human chat message that arrived while a turn was
+/// running, carried on the fast channel into the AgentLoop so the *running*
+/// turn sees it at its next LLM call instead of it aborting that turn and
+/// opening one of its own.
+///
+/// It carries what the transcript needs and nothing else: no `surface` and no
+/// `chat_trigger_row_id`, because this message opens no round — it joins the
+/// one that is already open, and its row is written under the id the client
+/// already shows.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SteerChat {
+    pub content: String,
+    pub message_id: String,
+    /// Per-turn skill instructions (already resolved against the agent's
+    /// `SkillRegistry` by the dispatch funnel, never client-supplied).
+    pub active_skill: Option<String>,
+    pub attached_items: Option<Vec<acowork_core::protocol::AttachedItem>>,
+    pub content_parts: Option<Vec<acowork_core::providers::traits::ContentPart>>,
+    /// Who typed it, when that is not the session's own initiator — rides to
+    /// the row's `metadata.speaker`.
+    pub speaker: Option<acowork_core::turn_speaker::TurnSpeaker>,
+}
+
 /// Messages that can be injected into the agent loop from external sources.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum InboundMessage {
     /// Direct user message
     UserMessage(String),
+    /// ADR-044 §4.5: a human chat message that joined the running turn.
+    SteerChat(Box<SteerChat>),
     /// System notification (identity update, capability change, etc.)
     SystemNotification {
         notification_type: String,
@@ -399,6 +424,12 @@ impl InboundMessage {
                     env.params = truncate_json_to_bytes(&env.params, effective_limit);
                     truncated = true;
                 }
+            }
+            InboundMessage::SteerChat(_) => {
+                // A chat message is bounded by the same chat write path as the
+                // one that opens a turn (`SessionMessage::ChatMessage`): the
+                // transcript row keeps the full text, so truncating the copy
+                // the model sees would only make the two disagree.
             }
             InboundMessage::Stop { .. } => {
                 // Stop messages don't need size limits

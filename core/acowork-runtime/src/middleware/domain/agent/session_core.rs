@@ -187,6 +187,12 @@ pub(crate) struct SessionCore {
     /// a *previous* compaction harmless to the next one.
     pub(crate) compaction_cancel_handle: Arc<parking_lot::Mutex<CancelHandle>>,
 
+    /// ADR-044 §4.5 (steer gate): `true` while a turn is running and can still
+    /// take a steered user message. Shared with [`SessionHandle`] so the
+    /// dispatch funnel and the loop's turn exit test-and-act under one lock.
+    /// See [`Self::turn_gate_arc`].
+    pub(crate) turn_gate: Arc<parking_lot::Mutex<bool>>,
+
     /// Watch sender for session status (ADR-014).
     /// None for CLI-only sessions.
     pub(crate) status_tx: Option<tokio::sync::watch::Sender<SessionStatus>>,
@@ -297,6 +303,8 @@ impl SessionCore {
             // calls `begin_new_request()` at every entry so the handle
             // is always generation-fresh — see field docs above.
             current_cancel_handle: Arc::new(parking_lot::Mutex::new(CancelHandle::new())),
+            // ADR-044 §4.5 (steer): no turn is running yet.
+            turn_gate: Arc::new(parking_lot::Mutex::new(false)),
             // ADR-083: compaction cancel slot starts fresh; swapped at the
             // start of every compaction by `begin_compaction`.
             compaction_cancel_handle: Arc::new(parking_lot::Mutex::new(CancelHandle::new())),
@@ -356,6 +364,21 @@ impl SessionCore {
         let new_handle = CancelHandle::new();
         *self.current_cancel_handle.lock() = new_handle.clone();
         new_handle
+    }
+
+    /// ADR-044 §4.5 (steer): the gate a human chat message passes through to
+    /// decide whether it joins the running turn or opens the next one.
+    ///
+    /// `true` from the moment `AgentLoop::run_inner` starts until it closes
+    /// the turn. Both sides hold this one lock across the whole decision —
+    /// `SessionManager::send_chat_taking_effect_now` reads it and hands the
+    /// message to the loop's inbound channel, `run_inner` drains that channel
+    /// and then clears it — so a message is either taken by the running turn
+    /// or starts a new one. Without the shared lock a message that landed
+    /// between the loop's last drain and its return would sit in a channel
+    /// nobody reads while the session is idle.
+    pub(crate) fn turn_gate_arc(&self) -> Arc<parking_lot::Mutex<bool>> {
+        self.turn_gate.clone()
     }
 
     /// Read the **current request's** [`CancelHandle`].
