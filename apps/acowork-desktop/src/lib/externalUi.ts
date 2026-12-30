@@ -284,13 +284,18 @@ export class VendorCliError extends Error {
 }
 
 async function readVendorCliError(resp: Response): Promise<string> {
+  // A Gateway/Runtime rejection can be plain text (an axum extractor rejection,
+  // for one: 400 with "Failed to deserialize the JSON body…"), not `{ error }`.
+  // Read it once as text so the toast says why it failed instead of a bare
+  // "HTTP 400"; the JSON shape still wins when it is there.
+  const raw = await resp.text().catch(() => "");
   try {
-    const body = (await resp.json()) as { error?: string };
+    const body = JSON.parse(raw) as { error?: string };
     if (body?.error) return body.error;
   } catch {
-    // ignore parse errors
+    // not JSON — fall through to the raw text
   }
-  return `HTTP ${resp.status}`;
+  return raw.trim().slice(0, 200) || `HTTP ${resp.status}`;
 }
 
 async function postVendorCli(

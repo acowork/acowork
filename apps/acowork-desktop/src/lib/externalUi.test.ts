@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isExternalAgent,
   isRegisteredUiProfile,
+  launchVendorCliLogin,
   normalizeExternalCapabilities,
   pickExternalProfile,
   policyFromAgentMeta,
@@ -235,5 +236,34 @@ describe("externalUi", () => {
         agent_id: "com.acowork.sample.harness",
       }),
     ).not.toBeNull();
+  });
+});
+
+describe("launchVendorCliLogin error reporting", () => {
+  const stubFetch = (body: string, status: number) => {
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(body, { status })) as unknown as typeof globalThis.fetch;
+    return () => {
+      globalThis.fetch = original;
+    };
+  };
+
+  it("keeps a JSON error field", async () => {
+    const restore = stubFetch(JSON.stringify({ error: "no bound Engine Profile" }), 400);
+    await expect(launchVendorCliLogin("a1", "http://gw")).rejects.toThrow(
+      "no bound Engine Profile",
+    );
+    restore();
+  });
+
+  // A plain-text rejection (axum extractor 400) used to surface as a bare
+  // "HTTP 400" — the message the user saw on the codex login button.
+  it("falls back to the plain-text body, not the status", async () => {
+    const restore = stubFetch("Failed to deserialize the JSON body", 400);
+    await expect(launchVendorCliLogin("a1", "http://gw")).rejects.toThrow(
+      "Failed to deserialize the JSON body",
+    );
+    restore();
   });
 });
