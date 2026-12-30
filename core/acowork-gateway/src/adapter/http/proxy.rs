@@ -17,7 +17,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use futures_util::TryStreamExt;
 use axum::{
     Json, Router,
     extract::{OriginalUri, Path, Query, State},
@@ -25,6 +24,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get, post, put},
 };
+use futures_util::TryStreamExt;
 use tokio::sync::RwLock;
 
 use crate::http::routes::{ApiError, AppState};
@@ -113,185 +113,93 @@ pub fn new_shared_registry() -> SharedRuntimeHttpRegistry {
 /// localhost HTTP server. Otherwise, the regular handler processes it.
 pub fn proxy_routes() -> Router<AppState> {
     Router::new()
+        // ── One passthrough for the whole surface ──────────────────────────
+        // ADR-009 §5: the Runtime owns every agent-private read and write and
+        // the Gateway is a transparent reverse proxy for it. This rule covers
+        // every path whose upstream name is just the gateway suffix — method,
+        // path tail, query, headers and body all come from the inbound
+        // request. A new Runtime endpoint therefore needs no Gateway change,
+        // and no per-endpoint handler can forget to forward a body: the
+        // vendor-CLI login POST hard-coded an empty body while forwarding
+        // `Content-Type: application/json`, and the Runtime answered 400.
+        //
+        // A wildcard loses to a static route at the same position, so the
+        // explicit rules below still win for their own paths. They are the
+        // ones whose upstream path is NOT this suffix (the Runtime names them
+        // `/agents/{id}/…` or `/sessions/…`), the ones the Node serves
+        // directly (avatar / manifest — up whether or not a Runtime runs),
+        // and the few carrying Gateway-side effects.
+        .route("/api/agents/{id}/{*rest}", any(proxy_passthrough))
+        // ── Agent config / tools / status ─────────────────────────────────
+        // ADR-040 follow-up: `builtin-tools` moved off `/config` onto its own
+        // route, symmetric with `/mcp-servers`; persistence is Runtime-side.
         .route(
-            "/api/agents/{id}/workspaces",
-            get(proxy_list_workspaces).post(proxy_add_workspace),
+            "/api/agents/{id}/config",
+            get(proxy_get_config).put(proxy_put_config),
         )
-        .route("/api/agents/{id}/workspaces/tree", get(proxy_list_tree))
-        // Routes 16-17: Workspace filename / content search (ADR-040).
-        // ADR-009 v2: the Runtime is the authoritative workspace API owner;
-        // the Gateway is now a thin reverse-proxy for these CPU-heavy
-        // filesystem walks. Earlier revisions of this module kept
-        // `find_files` / `search_files` on the Gateway side (running in
-        // the gateway process), but moving them to the Runtime gives us:
-        //   1. A single source of truth for the workspace tree root
-        //      (Runtime already resolves `__agent_home__` / additional dirs).
-        //   2. Path-traversal / canonicalize guard lives in one place.
-        //   3. Query params are forwarded verbatim — no Gateway-side
-        //      schema drift to maintain.
-        .route("/api/agents/{id}/workspaces/find", get(proxy_find_files))
+        .route("/api/agents/{id}/tools", get(proxy_get_tools))
         .route(
-            "/api/agents/{id}/workspaces/search",
-            get(proxy_search_files),
+            "/api/agents/{id}/builtin-tools",
+            get(proxy_get_builtin_tools).put(proxy_put_builtin_tools),
         )
-        // ADR-081 §4.1: single-agent aggregate search (memory/file/git;
-        // conversation arrives in P1-2). Transparent forward — the Runtime
-        // owns all aggregation/sorting (ADR-064/070).
-        .route("/api/agents/{id}/search", get(proxy_global_search))
-        // ADR-093: LLM summary over the Desktop's bounded candidate
-        // snapshot. Transparent forward — the Runtime owns the provider
-        // call and citation whitelist; the Gateway parses no body and
-        // never retries POST (design 27 §4.4).
+        .route("/api/agents/{id}/status", get(proxy_get_status))
+        // Win11-MCP-ToolsBugFix: the Gateway used to answer these with 200
+        // stubs that never persisted, so the user's selection was lost on the
+        // next Tools-tab remount. The Runtime owns the persistence.
         .route(
-            "/api/agents/{id}/search/summary",
-            post(proxy_search_summary),
+            "/api/agents/{id}/mcp-servers",
+            get(proxy_get_mcp_servers).put(proxy_put_mcp_servers),
         )
-        // ADR-078: workspace Git Status Bar. Git executes in the Runtime
-        // (workspace owner, ADR-009 v2) via the system git CLI with
-        // `GIT_OPTIONAL_LOCKS=0`; the Gateway only forwards — no .git
-        // bytes ever cross this process (run_gateway_fs_redline).
-        .route("/api/agents/{id}/git/status", get(proxy_git_status))
-        .route("/api/agents/{id}/git/diff", get(proxy_git_diff))
-        .route("/api/agents/{id}/git/log", get(proxy_git_log))
-        .route("/api/agents/{id}/git/revert", post(proxy_git_revert))
-        // ADR-076 §决策 4: the session *control* plane moved from MQTT to
-        // HTTP so the auth middleware above can authenticate it — an MQTT
-        // control message carries no identity, so `create` could not record
-        // an owner and `close`/`delete` could not check one. The Gateway is
-        // a transparent proxy here; the identity decision is made by the
-        // Runtime from the `x-user-id` header this layer injects.
+        // ADR-069: per-MCP-server tool-level opt-in.
         .route(
-            "/api/agents/{id}/sessions",
-            get(proxy_list_sessions)
-                .post(proxy_create_session)
-                .delete(proxy_clear_sessions),
+            "/api/agents/{id}/mcp-tools",
+            get(proxy_get_mcp_tools).put(proxy_put_mcp_tools),
         )
+        // ADR-090: first-enable ensure status — the install runs in the Agent
+        // process, so only the Runtime knows its progress.
         .route(
-            "/api/agents/{id}/sessions/{sid}/open",
-            post(proxy_open_session),
+            "/api/agents/{id}/mcp-ensure/{name}",
+            get(proxy_get_mcp_ensure),
         )
+        // Retry a failed MCP connect; progress is read back from `/mcp-tools`.
         .route(
-            "/api/agents/{id}/sessions/{sid}/close",
-            post(proxy_close_session),
+            "/api/agents/{id}/mcp-reconnect",
+            post(proxy_post_mcp_reconnect),
         )
+        // ADR-104: dismiss / restore one manifest-declared recommendation.
         .route(
-            "/api/agents/{id}/sessions/{sid}/visibility",
-            put(proxy_set_session_visibility),
+            "/api/agents/{id}/mcp-recommendations/{key}",
+            put(proxy_put_mcp_recommendation),
         )
-        // Per-session tool narrowing over the agent layer. Transparent
-        // proxy like `config` / `visibility`: the Runtime owns the meta row
-        // and the live tool set, the Gateway owns neither (ADR-009 §5 —
-        // agent-private state is reached only through Runtime HTTP).
-        .route(
-            "/api/agents/{id}/sessions/{sid}/tool-policy",
-            get(proxy_get_session_tool_policy).put(proxy_put_session_tool_policy),
-        )
-        // ADR-076 §决策 4: `workspace_switch` moved off MQTT. It needs its
-        // own endpoint rather than riding `PUT .../config` — a workspace
-        // switch has to push the new context to the session, not just
-        // rewrite meta (Runtime-side `route_workspace_switch`).
-        .route(
-            "/api/agents/{id}/sessions/{sid}/workspace",
-            put(proxy_put_session_workspace),
-        )
-        .route("/api/agents/{id}/latest-session", get(proxy_latest_session))
-        .route("/api/agents/{id}/token-stats", get(proxy_token_stats))
-        // Workbench P2-A: how long this agent actually worked, sliced by a
-        // local-calendar window (`?window=week|month|all&tz_offset_minutes`).
-        // Transparent like `token-stats`: the Runtime owns the ledger, the
-        // Gateway never reads `private.sqlite` (ADR-009 §5).
-        .route("/api/agents/{id}/working-stats", get(proxy_working_stats))
-        // Per-chat token ledger read (plan §4.6 phase two): the desktop
-        // usage view fans this out per agent participant of a chat. Pure
-        // statistics, Runtime-side store, transparent proxy like
-        // `token-stats` — no Gateway-side filesystem access (redline).
-        .route(
-            "/api/agents/{id}/chat-usage/{chat_id}",
-            get(proxy_chat_usage),
-        )
-        .route(
-            "/api/agents/{id}/sessions/{sid}/messages",
-            get(proxy_get_messages).post(proxy_post_message),
-        )
-        // t-01412679: lazy explore-run detail read, transparent like `messages`.
-        .route(
-            "/api/agents/{id}/sessions/{sid}/messages/detail",
-            get(proxy_get_message_detail),
-        )
-        // The transcript's turn sequence (whole turns, `offset`/`limit` in
-        // turns). Additive to `messages`, and transparent: what a turn IS is a
-        // property of the session log, so only the Runtime may decide it.
-        .route(
-            "/api/agents/{id}/sessions/{sid}/turns",
-            get(proxy_get_turns),
-        )
-        // ADR-106 D4: the round projection read. A Chat block is a reference to
-        // one round of an execution session, and this is the only way anything on
-        // the chat side can resolve that reference — the Gateway never reads a
-        // session transcript off disk (ADR-009 §5). Transparent proxies, like
-        // `messages`: every decision about what a round *is* lives in the Runtime.
-        .route(
-            "/api/agents/{id}/sessions/{sid}/rounds",
-            get(proxy_list_rounds),
-        )
-        .route(
-            "/api/agents/{id}/sessions/{sid}/rounds/{round_id}",
-            get(proxy_get_round),
-        )
-        // ADR-076 §决策 4 (second wave): user-triggered session actions.
-        // The Runtime authorizes each one against the session's owner, which
-        // is only possible because these arrive through the Gateway's auth
-        // middleware (`x-user-id` is injected there, not by the client).
-        .route(
-            "/api/agents/{id}/sessions/{sid}/stop",
-            post(proxy_post_session_stop),
-        )
-        .route(
-            "/api/agents/{id}/sessions/{sid}/continue",
-            post(proxy_post_session_continue),
-        )
-        .route(
-            "/api/agents/{id}/sessions/{sid}/approval",
-            post(proxy_post_session_approval),
-        )
-        .route(
-            "/api/agents/{id}/sessions/{sid}/answer",
-            post(proxy_post_session_answer),
-        )
-        .route(
-            "/api/agents/{id}/sessions/{sid}/cancel-tool",
-            post(proxy_post_session_cancel_tool),
-        )
-        .route(
-            "/api/agents/{id}/sessions/{sid}/compress",
-            post(proxy_post_session_compress),
-        )
-        // Plan §D5: re-run the last turn in place — the only way back from a
-        // turn that already ended (failed model, quota, restart).
-        .route(
-            "/api/agents/{id}/sessions/{sid}/retry",
-            post(proxy_post_session_retry),
-        )
-        // ADR-101: the `/api/agents/{id}/memory/*` panel surface is no longer
-        // proxied here — the standalone memory service answers it, through
-        // `crate::http::memory_proxy` (one catch-all, `instance_id` injected
-        // from the path). Public paths and response shapes are unchanged.
-        // ADR-051: RAG endpoints (still Runtime-owned retrieval over the
-        // document index).
+        // ADR-040 follow-up: reads `agent_provider.json` on the Runtime side.
+        .route("/api/agents/{id}/providers", get(proxy_get_providers))
+        // ADR-051: RAG (Runtime-owned retrieval over the document index).
         .route("/api/agents/{id}/rag/status", get(proxy_rag_status))
         .route("/api/agents/{id}/rag/query", post(proxy_rag_query))
-        // Shell risk rules — GET returns effective content (user override or defaults),
-        // PUT writes a user override to {work_dir}/config/shell_risk_rules.toml.
+        // Shell risk rules: GET reads the effective content (user override or
+        // defaults), PUT writes `{work_dir}/config/shell_risk_rules.toml`.
         .route(
             "/api/agents/{id}/shell-risk-rules",
             get(proxy_get_shell_risk_rules).put(proxy_put_shell_risk_rules),
         )
-        // ADR-009 §V-A: skill inspection. The Runtime owns the skill layers
-        // (`{package_dir}/skills` + `{work_dir}/skills`, ADR-124 D5) and the
-        // only SKILL.md parser; the Gateway forwards verbatim instead of
-        // re-parsing (the old Gateway copy drifted from the Runtime's and broke
-        // cross-machine, where `install_path` is node-local). Forwarding
-        // verbatim is also what carries the `origin` field to the panel.
+        // ── Session reads under Runtime-only names ────────────────────────
+        // The Runtime hangs these off `/sessions/…`, not off the agent root.
+        .route("/api/agents/{id}/latest-session", get(proxy_latest_session))
+        .route("/api/agents/{id}/token-stats", get(proxy_token_stats))
+        // Workbench P2-A: how long this agent actually worked, sliced by a
+        // local-calendar window (`?window=week|month|all&tz_offset_minutes`).
+        .route("/api/agents/{id}/working-stats", get(proxy_working_stats))
+        // Legacy `/state` suffix — the Runtime absorbed it into `/sessions/{sid}`;
+        // kept so old callers get a verbatim-proxied response, not a 404.
+        .route(
+            "/api/agents/{id}/sessions/{sid}/state",
+            get(proxy_get_session_state),
+        )
+        // ── Skills / subagents ────────────────────────────────────────────
+        // ADR-009 §V-A: the Runtime owns the skill layers (`{package_dir}/skills`
+        // + `{work_dir}/skills`, ADR-124 D5) and the only SKILL.md parser; the
+        // old Gateway copy drifted from the Runtime's and broke cross-machine,
+        // where `install_path` is node-local.
         //
         // `POST .../skills/import` deliberately stays on the Gateway: it
         // delegates extraction to the local Node control plane and never reads
@@ -319,12 +227,25 @@ pub fn proxy_routes() -> Router<AppState> {
             "/api/agents/{id}/subagents/{name}/sessions/{sid}/messages",
             get(proxy_subagent_session_messages),
         )
-        // ADR-009 §5 / §V-R: the agent's package content — avatar reads,
-        // the publish wizard's manifest/avatar rewrite, image upload
-        // (multipart) and file delete — is served by the **node**, which
-        // owns the package and is up whether or not the agent runs. The
-        // Gateway only forwards, so no agent-private bytes cross this
-        // process (see `proxy_to_node`).
+        // ── Prompts (ADR-063 §3.7.7) ──────────────────────────────────────
+        // The L2 reload endpoint lives in this namespace deliberately: it used
+        // to ride the `/debug/{*rest}` wildcard, which 503'd outside DevMode.
+        // Reset is the mirror direction (framework default -> file), and it is
+        // how an upgraded built-in prompt reaches an instance whose `chat.md`
+        // was seeded before it.
+        .route(
+            "/api/agents/{id}/prompts/reload",
+            post(proxy_reload_prompts),
+        )
+        .route("/api/agents/{id}/prompts/reset", post(proxy_reset_prompts))
+        // ── Debug Protocol (ADR-048) ──────────────────────────────────────
+        // One wildcard forwards every method on `/debug/*` to the Runtime's
+        // `/api/debug/*`. Debug *events* do NOT flow through here: they are
+        // MQTT pub/sub on `acowork/agents/{id}/debug/events/{event_type}`.
+        .route("/api/agents/{id}/debug/{*rest}", any(proxy_debug_rpc))
+        // ── Package content, served by the Node (ADR-009 §5 / §V-R) ───────
+        // The Node owns the package and is up whether or not the agent runs,
+        // so these reach the Node directly instead of the Runtime.
         .route("/api/agents/{id}/avatar", get(proxy_get_avatar))
         .route(
             "/api/agents/{id}/avatar-file",
@@ -344,651 +265,25 @@ pub fn proxy_routes() -> Router<AppState> {
         )
         // Instance identity (avatar + name): the Runtime owns it in the
         // instance's `workspace/config/agent_config.json`. The PUT
-        // additionally refreshes the Gateway's cached inventory entry, so
-        // the list view shows the new name without waiting for a node
-        // republish (see `forward_avatar_config_put`).
+        // additionally refreshes the Gateway's cached inventory entry, so the
+        // list view shows the new name without waiting for a node republish
+        // (see `forward_avatar_config_put`).
         .route(
             "/api/agents/{id}/avatar-config",
             get(proxy_get_avatar_config).put(proxy_put_avatar_config),
         )
-        // Runtime binding (bot identity ≠ engine): Node owns the file;
-        // PUT cold-switches (busy gate → stop → write → start).
+        // Runtime binding (bot identity ≠ engine): the Node owns the file, and
+        // the PUT cold-switches (busy gate → stop → write → start), so both
+        // halves are Gateway routes rather than a passthrough.
         .route(
             "/api/agents/{id}/runtime-binding",
             get(proxy_get_runtime_binding).put(put_runtime_binding),
-        )
-        // Route 1: Get single session
-        .route(
-            "/api/agents/{id}/sessions/{sid}",
-            get(proxy_get_session).delete(proxy_delete_session),
-        )
-        // Legacy /state suffix - Runtime absorbed it into /sessions/{sid};
-        // kept as a separate route so old callers still get a sensible
-        // (verbatim-proxied) response instead of 404.
-        .route(
-            "/api/agents/{id}/sessions/{sid}/state",
-            get(proxy_get_session_state),
-        )
-        // ADR-047: Session config read/write proxy. Runtime exposes
-        // `GET/PUT /sessions/{sid}/config` via `SessionConfigService`.
-        .route(
-            "/api/agents/{id}/sessions/{sid}/config",
-            get(proxy_get_session_config).put(proxy_put_session_config),
-        )
-        // ADR-046: File upload/download proxy. Replaces the legacy
-        // `/documents` routes (4 handlers deleted). The Runtime now
-        // exposes `POST /sessions/{sid}/files` (multipart upload) and
-        // `GET /files/{document_id}` (blob download). The Gateway is a
-        // transparent reverse-proxy - multipart bodies and binary
-        // responses flow through unchanged.
-        //
-        // Per-route body-limit override is NOT needed: the global
-        // `DefaultBodyLimit::max(GLOBAL_BODY_LIMIT)` layer at the
-        // proxy root covers this `Bytes` extractor.
-        .route(
-            "/api/agents/{id}/sessions/{sid}/files",
-            post(proxy_upload_file),
-        )
-        .route(
-            "/api/agents/{id}/files/{document_id}",
-            get(proxy_download_file),
-        )
-        // ADR-122 §3: the chunked upload contract, verbatim. Two stores live
-        // behind these paths — `/sessions/{sid}/uploads` (attachments) and
-        // `/workspaces/uploads` (hosted-app save) — and the Gateway adds
-        // nothing to either: the device that owns the bytes owns the rules.
-        //
-        // One handler for all of them, deriving the upstream path from the
-        // request URI: five verbs × two stores as five bespoke handlers would
-        // be ten copies of "strip `/api/agents/{id}`, forward the rest".
-        // (The two wildcard patterns exist because a wildcard segment must
-        // match at least one character, and `POST …/uploads` is the bare
-        // create call.)
-        .route(
-            "/api/agents/{id}/sessions/{sid}/uploads",
-            any(proxy_upload_chunk),
-        )
-        .route(
-            "/api/agents/{id}/sessions/{sid}/uploads/{*rest}",
-            any(proxy_upload_chunk),
-        )
-        .route(
-            "/api/agents/{id}/workspaces/uploads",
-            any(proxy_upload_chunk),
-        )
-        .route(
-            "/api/agents/{id}/workspaces/uploads/{*rest}",
-            any(proxy_upload_chunk),
-        )
-        // Routes 6-9: Workspace config CRUD
-        .route(
-            "/api/agents/{id}/workspaces/{ws_id}",
-            put(proxy_update_workspace).delete(proxy_delete_workspace),
-        )
-        .route(
-            "/api/agents/{id}/workspaces/{ws_id}/prompt-file",
-            put(proxy_set_prompt_file),
-        )
-        // ADR-058 (demand-driven revision): frontend pushes the visible
-        // watch set (open tabs + expanded dirs) to the Runtime. Full
-        // replace semantics; empty set → no scanning.
-        .route(
-            "/api/agents/{id}/workspaces/{ws_id}/fs-watch",
-            put(proxy_set_workspace_fs_watch),
-        )
-        // Routes 14-15: Workspace file & dir REST resources (Gateway is
-        // transparent — forwards verbatim to the Runtime's filesystem-aware
-        // HTTP server). The path-traversal guard lives on the Runtime
-        // side via `resolve_workspace_root` + canonicalize.
-        //   GET    /workspaces/file  → JSON {content, size, mimeType, …}
-        //   POST   /workspaces/file  → create  (409 on duplicate)
-        //   PUT    /workspaces/file  → write   (404 on missing)
-        //   DELETE /workspaces/file  → remove  (404 on missing)
-        //   POST   /workspaces/dir   → create  (recursive)
-        //   DELETE /workspaces/dir   → remove  (recursive)
-        .route(
-            "/api/agents/{id}/workspaces/file",
-            get(proxy_read_workspace_file)
-                .post(proxy_create_workspace_file)
-                .put(proxy_write_workspace_file)
-                .delete(proxy_delete_workspace_file),
-        )
-        .route(
-            "/api/agents/{id}/workspaces/dir",
-            post(proxy_create_workspace_dir).delete(proxy_delete_workspace_dir),
-        )
-        // Routes 10c-d: Workspace copy / rename (ADR-040 + ADR-034 §11.2).
-        // Body is `{workspace_id?, source, dest}` — `workspace_id` may
-        // also ride on the querystring (desktop's `workspaceStore`
-        // convention). Both endpoints must be reverse-proxied so the
-        // runtime — the workspace config owner — resolves the
-        // `workspace_id` against `<work_dir>/config/agent_workspaces.json`.
-        .route(
-            "/api/agents/{id}/workspaces/copy",
-            post(proxy_copy_workspace_item),
-        )
-        .route(
-            "/api/agents/{id}/workspaces/rename",
-            post(proxy_rename_workspace_item),
-        )
-        // Routes 11-13: Agent config / tools / status
-        .route(
-            "/api/agents/{id}/config",
-            get(proxy_get_config).put(proxy_put_config),
-        )
-        .route("/api/agents/{id}/tools", get(proxy_get_tools))
-        // ADR-040 follow-up: builtin-tools moved off `/config` onto its
-        // own route. The read-side merge still lives at `/tools` (GET
-        // only), but write-side persistence of the enabled flag list is
-        // now its own endpoint here — symmetric with `/mcp-servers`.
-        .route(
-            "/api/agents/{id}/builtin-tools",
-            get(proxy_get_builtin_tools).put(proxy_put_builtin_tools),
-        )
-        .route("/api/agents/{id}/status", get(proxy_get_status))
-        // Win11-MCP-ToolsBugFix: reverse-proxy per-agent MCP server activation
-        // (GET/PUT) to the Runtime. The
-        // Gateway used to handle these via `agents.rs` stubs that returned 200
-        // but never persisted — the user's selection was lost on the next
-        // Tools-tab remount. See `get_agent_mcp_servers` / `put_agent_mcp_servers`
-        // in the Runtime HTTP server for the persistence logic.
-        .route(
-            "/api/agents/{id}/mcp-servers",
-            get(proxy_get_mcp_servers).put(proxy_put_mcp_servers),
-        )
-        // ADR-090: first-enable ensure status (probing / installing /
-        // usable / failed+reason). Pure reverse-proxy to the Runtime's
-        // `GET /agents/{id}/mcp-ensure/{name}` — the install runs in the
-        // Agent process, so only the Runtime knows its progress.
-        .route(
-            "/api/agents/{id}/mcp-ensure/{name}",
-            get(proxy_get_mcp_ensure),
-        )
-        // Retry a failed MCP connect. Pure reverse-proxy to the Runtime's
-        // `POST /agents/{id}/mcp-reconnect`: the reconnect runs in the Agent
-        // process and its progress is read back from `/mcp-tools`'
-        // `server_status`, so the Gateway only forwards the signal.
-        .route(
-            "/api/agents/{id}/mcp-reconnect",
-            post(proxy_post_mcp_reconnect),
-        )
-        // ADR-104: dismiss / restore one manifest-declared MCP
-        // recommendation. Pure reverse-proxy — the recommendation list is
-        // projected from the package manifest inside the Runtime and the
-        // five-state lifecycle is derived there, so the Gateway has nothing
-        // to add.
-        .route(
-            "/api/agents/{id}/mcp-recommendations/{key}",
-            put(proxy_put_mcp_recommendation),
-        )
-        // ADR-069: per-MCP-server tool-level opt-in. `GET/PUT
-        // /api/agents/{id}/mcp-tools` is a pure reverse-proxy to the
-        // Runtime's `GET/PUT /agents/{id}/mcp-tools` (added in
-        // `acowork-runtime/src/http/server.rs`). Without this route the
-        // Gateway returned 404 and the Desktop Tools panel silently
-        // swallowed it, so the per-server tool list (e.g. `pm`'s 12
-        // tools) never rendered. Mirrors `/mcp-servers` / `/builtin-tools`
-        // exactly — all validation + persistence lives in the Runtime.
-        .route(
-            "/api/agents/{id}/mcp-tools",
-            get(proxy_get_mcp_tools).put(proxy_put_mcp_tools),
-        )
-        // ADR-040 follow-up: provider list read-through — reads
-        // agent_provider.json on the Runtime side. The frontend calls
-        // this to verify what the Runtime has received via MQTT.
-        .route("/api/agents/{id}/providers", get(proxy_get_providers))
-        // ADR-063: Package-level LLM prompt overrides (see ADR-063 §3.7.6).
-        // Four transparent reverse-proxy rules forward the Desktop
-        // Debug panel's read/write + reload traffic to the Runtime HTTP
-        // server (added in `core/acowork-runtime/src/http/prompts.rs`).
-        // The body shape for PUT is a JSON `{content}` per
-        // `PutPromptRequest` — forwarded verbatim so the Runtime's
-        // `http/prompts.rs` validation (whitelist check, 1 MiB cap,
-        // atomic write) is the single source of truth. New `/prompts/*`
-        // endpoints on the Runtime need no Gateway change beyond
-        // registering here.
-        //
-        // ADR-063 §3.7.7: the L2 reload endpoint
-        // `POST /api/agents/{id}/prompts/reload` lives in this
-        // namespace (was previously forwarded by the `/debug/{*rest}`
-        // wildcard, which 503'd outside DevMode — see ADR-063 §3.7.7).
-        .route(
-            "/api/agents/{id}/prompts/reload",
-            post(proxy_reload_prompts),
-        )
-        // Reset is the mirror direction (framework default -> file), and it is
-        // how a Runtime upgrade's improved built-in prompt reaches an instance
-        // whose `chat.md` was seeded before it.
-        .route("/api/agents/{id}/prompts/reset", post(proxy_reset_prompts))
-        // ADR-048: Debug Protocol HTTP RPC reverse proxy. One wildcard
-        // route forwards every method on `/debug/*` to the Runtime's
-        // `/api/debug/*` (path suffix, querystring, body and headers
-        // all pass through verbatim - see `proxy_debug_rpc`). New
-        // debug endpoints on the Runtime need no Gateway change.
-        // Debug *events* do NOT flow through here: they are MQTT
-        // pub/sub on `acowork/agents/{id}/debug/events/{event_type}`.
-        //
-        // NOTE: as of ADR-063 §3.7.7 the L2 prompts reload endpoint
-        // (`prompts/reload`) is registered explicitly above this
-        // wildcard so it can be invoked without DevMode being enabled.
-        .route("/api/agents/{id}/debug/{*rest}", any(proxy_debug_rpc))
-        // Health double-check (distributed liveness): exposes the Runtime's
-        // `/health` endpoint through the Gateway so clients (e.g. the desktop
-        // app) can verify a Runtime is actually alive over HTTP when MQTT
-        // connectivity is in doubt — e.g. during system sleep, the MQTT
-        // connection drops (KeepAlive timeout) while the Runtime process
-        // itself stays alive. MQTT liveness alone would misreport such an
-        // agent as offline/sleeping. Proxied verbatim so the Runtime remains
-        // the source of truth for its own `status`/`degraded_reasons`.
-        .route("/api/agents/{id}/health", get(proxy_get_health))
-        // design 40: external-runtime ARP-min profile catalog (ui_profile +
-        // capabilities). Builtin Runtime has no `/profiles` — clients treat
-        // 404 as "not external".
-        .route("/api/agents/{id}/profiles", get(proxy_get_profiles))
-        // design 40: vendor CLI ensure / User PATH repair (external-runtime only).
-        .route(
-            "/api/agents/{id}/vendor-cli/ensure",
-            post(proxy_post_vendor_cli_ensure),
-        )
-        .route(
-            "/api/agents/{id}/vendor-cli/repair-path",
-            post(proxy_post_vendor_cli_repair_path),
-        )
-        .route(
-            "/api/agents/{id}/vendor-cli/login",
-            post(proxy_post_vendor_cli_login),
         )
     // NOTE: the global `DefaultBodyLimit` layer is applied at
     // the merged-router level in `http::routes::api_router` so
     // every merged sub-router (agents, chat, proxy, …) shares the
     // same cap. See `GLOBAL_BODY_LIMIT` for the rationale.
 }
-
-// ── Proxy handlers ────────────────────────────────────────────────────
-//
-// All handlers follow the same pattern: extract axum parameters (State,
-// Path, Query, HeaderMap, Bytes body), then delegate to
-// `proxy_to_runtime` or `proxy_to_runtime_with_method`.
-//
-// `HeaderMap` is extracted by axum as a "catch-all" extractor (it must
-// come after other extractors that consume the request body). The full
-// header map is forwarded to the Runtime via the core proxy function,
-// which strips hop-by-hop headers per RFC 7230 §6.1 and forwards the
-// rest verbatim. This is the standard reverse-proxy behaviour: the
-// proxy does not pick-and-choose which headers to forward — it forwards
-// all of them except those explicitly forbidden by the HTTP spec.
-
-/// Reverse-proxy `GET /api/agents/{id}/workspaces` to Runtime's `GET /workspaces`.
-async fn proxy_list_workspaces(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    proxy_to_runtime(&state, &id, "/workspaces", "", &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/workspaces/tree` to Runtime's `GET /workspaces/tree`.
-async fn proxy_list_tree(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, "/workspaces/tree", &query, &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/workspaces/find` to Runtime's
-/// `GET /workspaces/find`. Querystring keys: `q`, `workspace_id`, `limit`.
-async fn proxy_find_files(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, "/workspaces/find", &query, &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/workspaces/search` to Runtime's
-/// `GET /workspaces/search`. Querystring keys: `q`, `workspace_id`, `include`,
-/// `max_results`, `case_sensitive`, `whole_word`, `match_file_names`.
-async fn proxy_search_files(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, "/workspaces/search", &query, &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/search` to Runtime's
-/// `GET /search` (ADR-081 §4.1 single-agent aggregate). Querystring keys:
-/// `q`, `scopes`, `limit`, `mode`, `workspace_id`, `agent`. Transparent
-/// forward — aggregation/sorting stays in the Runtime (ADR-064/070).
-async fn proxy_global_search(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, "/search", &query, &headers).await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/search/summary` to Runtime's
-/// `POST /search/summary` (ADR-093). The JSON candidate body is forwarded
-/// verbatim — the Gateway holds no summary logic and never retries POST
-/// (design 27 §4.4); the Runtime owns the provider call.
-async fn proxy_search_summary(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let payload = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/search/summary",
-        "",
-        reqwest::Method::POST,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/git/status` to Runtime's
-/// `GET /git/status`. Querystring key: `workspace_id` (optional).
-async fn proxy_git_status(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, "/git/status", &query, &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/git/diff` to Runtime's
-/// `GET /git/diff`. Querystring keys: `workspace_id` (optional), `path`
-/// (required), `cached` (0|1).
-async fn proxy_git_diff(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, "/git/diff", &query, &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/git/log` to Runtime's
-/// `GET /git/log`. Querystring keys: `workspace_id` (optional), `path`
-/// (optional), `limit` (optional).
-async fn proxy_git_log(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, "/git/log", &query, &headers).await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/git/revert` to Runtime's
-/// `POST /git/revert` (discard uncommitted changes). The JSON body
-/// (`workspace_id` / `path` / `old_path`) is forwarded verbatim — the
-/// Gateway never touches `.git` (ADR-009 red line).
-async fn proxy_git_revert(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/git/revert",
-        "",
-        reqwest::Method::POST,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/sessions` to Runtime's `GET /sessions`.
-///
-/// ADR-106 D7: `chat_session_id` / `surface` ride the same transparent forward
-/// as `page` / `size` / `active`. The Gateway must not interpret them — which
-/// execution sessions a Chat may address is decided on the node that owns those
-/// sessions (ADR-009 §5), and a second copy of that filter here would be a
-/// second thing to keep honest. The membership header the Runtime needs to
-/// check them is injected by the auth middleware for every `/api/agents/` hop.
-async fn proxy_list_sessions(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, "/sessions", &query, &headers).await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/sessions` to Runtime's `POST /sessions`.
-///
-/// ADR-076 §决策 4: the Runtime stamps the session's owner from the
-/// `x-user-id` header the auth middleware injected. The body
-/// (`workspace_id` / `model` / `provider` / `visibility`) is forwarded
-/// verbatim; every field is optional.
-async fn proxy_create_session(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/sessions",
-        "",
-        reqwest::Method::POST,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `DELETE /api/agents/{id}/sessions` to Runtime's
-/// `DELETE /sessions` — clear every session the caller owns.
-async fn proxy_clear_sessions(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/sessions",
-        "",
-        reqwest::Method::DELETE,
-        None,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/sessions/{sid}/open` (ADR-038).
-async fn proxy_open_session(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}/open", sid);
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::POST,
-        None,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/sessions/{sid}/close`.
-async fn proxy_close_session(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}/close", sid);
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::POST,
-        None,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `DELETE /api/agents/{id}/sessions/{sid}`.
-async fn proxy_delete_session(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}", sid);
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::DELETE,
-        None,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `PUT /api/agents/{id}/sessions/{sid}/visibility`.
-async fn proxy_set_session_visibility(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = format!("/sessions/{}/visibility", sid);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::PUT,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/sessions/{sid}/tool-policy`
-/// to Runtime's `GET /sessions/{sid}/tool-policy`.
-async fn proxy_get_session_tool_policy(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}/tool-policy", sid);
-    proxy_to_runtime(&state, &id, &path, "", &headers).await
-}
-
-/// Reverse-proxy `PUT /api/agents/{id}/sessions/{sid}/tool-policy`
-/// to Runtime's `PUT /sessions/{sid}/tool-policy`.
-///
-/// Replace semantics end to end: the body is the complete policy the session
-/// should run with (`{"tool_policy": null}` = inherit the agent layer), so
-/// retrying a request cannot compound.
-async fn proxy_put_session_tool_policy(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = format!("/sessions/{}/tool-policy", sid);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::PUT,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `PUT /api/agents/{id}/sessions/{sid}/workspace`.
-///
-/// ADR-076 §决策 4: this replaces the MQTT `workspace_switch` control
-/// command, which could not be attributed to a caller and therefore could
-/// not be authorized. The Runtime validates the body's `workspace_id`
-/// against its resolver and rejects the write unless the requester owns the
-/// session.
-async fn proxy_put_session_workspace(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = format!("/sessions/{}/workspace", sid);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::PUT,
-        payload,
-        &headers,
-    )
-    .await
-}
-
 /// Reverse-proxy `GET /api/agents/{id}/latest-session` to Runtime's `GET /sessions/latest`.
 async fn proxy_latest_session(
     State(state): State<AppState>,
@@ -1025,299 +320,6 @@ async fn proxy_working_stats(
     let query = build_query_string(&params);
     proxy_to_runtime(&state, &id, "/sessions/working-stats", &query, &headers).await
 }
-
-/// Reverse-proxy `GET /api/agents/{id}/chat-usage/{chat_id}` to Runtime's
-/// `GET /chat-usage/{chat_id}` (one chat's ledger row on that agent).
-///
-/// The chat id rides to the agent that is a participant of exactly that
-/// chat — the same privacy discipline as the delete fan-out (design 27
-/// §4.4): a lookup is only meaningful to someone who already holds the
-/// session id, and the row carries spend totals, no content.
-async fn proxy_chat_usage(
-    State(state): State<AppState>,
-    Path((id, chat_id)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/chat-usage/{chat_id}");
-    proxy_to_runtime(&state, &id, &path, "", &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/health` to Runtime's `GET /health`.
-///
-/// Used by the frontend as an HTTP double-check on MQTT disconnection: if the
-/// Runtime answers, it is alive (the MQTT drop was a transient connectivity
-/// issue, e.g. system sleep) and must not be rendered as offline/sleeping.
-async fn proxy_get_health(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    proxy_to_runtime(&state, &id, "/health", "", &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/profiles` → Runtime `/profiles`
-/// (design 40 external-runtime ARP-min; builtin returns 404).
-async fn proxy_get_profiles(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    proxy_to_runtime(&state, &id, "/profiles", "", &headers).await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/vendor-cli/ensure`.
-async fn proxy_post_vendor_cli_ensure(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/vendor-cli/ensure",
-        "",
-        reqwest::Method::POST,
-        Some(Vec::new()),
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/vendor-cli/repair-path`.
-async fn proxy_post_vendor_cli_repair_path(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/vendor-cli/repair-path",
-        "",
-        reqwest::Method::POST,
-        Some(Vec::new()),
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/vendor-cli/login`.
-async fn proxy_post_vendor_cli_login(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/vendor-cli/login",
-        "",
-        reqwest::Method::POST,
-        Some(Vec::new()),
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/sessions/{sid}/messages` to Runtime's `GET /sessions/{sid}/messages`.
-async fn proxy_get_messages(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}/messages", sid);
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, &path, &query, &headers).await
-}
-
-/// Reverse-proxy `GET .../sessions/{sid}/messages/detail?start&end` — the lazy
-/// explore-run read (t-01412679). Transparent like `messages`: the Gateway adds
-/// no projection semantics and never touches the transcript itself (ADR-009 §5).
-async fn proxy_get_message_detail(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}/messages/detail", sid);
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, &path, &query, &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/sessions/{sid}/turns` to the Runtime's
-/// `GET /sessions/{sid}/turns`.
-///
-/// Transparent like `messages`: turn segmentation, block identity and the
-/// explore-stub projection are the Runtime's, and a client addressing a turn by
-/// index or key is addressing the log, not this proxy.
-async fn proxy_get_turns(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}/turns", sid);
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, &path, &query, &headers).await
-}
-
-/// Reverse-proxy `GET .../sessions/{sid}/rounds?ids=a,b` — ADR-106 D4.
-///
-/// Transparent like `messages`: the Gateway adds no round semantics, it only
-/// carries the request to the node that owns the session. The batch form is
-/// what the chat side hits on a first render — one cross-host round trip for
-/// every block on screen, not one per block.
-async fn proxy_list_rounds(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}/rounds", sid);
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, &path, &query, &headers).await
-}
-
-/// Reverse-proxy `GET .../sessions/{sid}/rounds/{round_id}` — ADR-106 D4.
-async fn proxy_get_round(
-    State(state): State<AppState>,
-    Path((id, sid, round_id)): Path<(String, String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    // A round id is `r:{message_id}` and may legitimately carry `:`; percent-encode
-    // the segment so a weirder id cannot forge a second path segment upstream.
-    let path = format!("/sessions/{}/rounds/{}", sid, urlencoding(&round_id));
-    proxy_to_runtime(&state, &id, &path, "", &headers).await
-}
-
-/// Reverse-proxy a POST session action to the Runtime.
-///
-/// ADR-076 §决策 4: the six user-triggered session actions all share one
-/// shape — POST a JSON body to `/sessions/{sid}/<action>` — and the Runtime
-/// checks ownership before touching the session. Only the path suffix
-/// varies, hence this helper.
-async fn proxy_post_session_action(
-    state: &AppState,
-    id: &str,
-    sid: &str,
-    action: &str,
-    headers: &HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = format!("/sessions/{}/{}", sid, action);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        state,
-        id,
-        &path,
-        "",
-        reqwest::Method::POST,
-        payload,
-        headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `POST .../sessions/{sid}/messages` — send a chat message.
-///
-/// ADR-076 §决策 4: replaces the MQTT `chat_message` command. A chat message
-/// is a user action, so it needs the caller's identity for the Runtime to
-/// authorize it against the session owner — which is what the Gateway's auth
-/// middleware injects as `x-user-id`.
-async fn proxy_post_message(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    proxy_post_session_action(&state, &id, &sid, "messages", &headers, body).await
-}
-
-/// Reverse-proxy `POST .../sessions/{sid}/stop` — interrupt the current run.
-async fn proxy_post_session_stop(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    proxy_post_session_action(&state, &id, &sid, "stop", &headers, body).await
-}
-
-/// Reverse-proxy `POST .../sessions/{sid}/continue` — resume a paused run.
-async fn proxy_post_session_continue(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    proxy_post_session_action(&state, &id, &sid, "continue", &headers, body).await
-}
-
-/// Reverse-proxy `POST .../sessions/{sid}/approval` — the user's tool-risk
-/// decision.
-///
-/// This is the endpoint that closes the approval-spoofing hole: over MQTT,
-/// any client on the broker could publish `approval_decision{approved:true}`
-/// into another account's session.
-async fn proxy_post_session_approval(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    proxy_post_session_action(&state, &id, &sid, "approval", &headers, body).await
-}
-
-/// Reverse-proxy `POST .../sessions/{sid}/answer` — answer an
-/// `ask_user_question` prompt.
-async fn proxy_post_session_answer(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    proxy_post_session_action(&state, &id, &sid, "answer", &headers, body).await
-}
-
-/// Reverse-proxy `POST .../sessions/{sid}/cancel-tool` — ADR-045: abort a
-/// single in-flight tool.
-async fn proxy_post_session_cancel_tool(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    proxy_post_session_action(&state, &id, &sid, "cancel-tool", &headers, body).await
-}
-
-/// Reverse-proxy `POST .../sessions/{sid}/compress` — user-initiated context
-/// compression (replaces the MQTT `compress_action`; ADR-076 §决策 4).
-async fn proxy_post_session_compress(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    proxy_post_session_action(&state, &id, &sid, "compress", &headers, body).await
-}
-
-/// Reverse-proxy `POST .../sessions/{sid}/retry` — re-run the last turn.
-///
-/// Body-less by design: the Runtime replays the turn from its own transcript,
-/// so a retry cannot be turned into a different question by the caller.
-async fn proxy_post_session_retry(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    proxy_post_session_action(&state, &id, &sid, "retry", &headers, Bytes::new()).await
-}
-
 /// Reverse-proxy `GET /api/agents/{id}/sessions/{sid}/state` to
 /// Runtime's `GET /sessions/{sid}` (the legacy `/state` suffix was
 /// absorbed into `/sessions/{sid}` per the Runtime server's
@@ -1730,7 +732,8 @@ async fn put_runtime_binding(
     let probe_bytes = match axum::body::to_bytes(probe.into_body(), 1024 * 1024).await {
         Ok(b) => b,
         Err(_) => {
-            return ApiError::service_unavailable("Failed to read runtime-binding probe").into_response();
+            return ApiError::service_unavailable("Failed to read runtime-binding probe")
+                .into_response();
         }
     };
     // Fail-closed: unreadable / missing busy while the agent may be up → refuse.
@@ -1776,9 +779,7 @@ async fn put_runtime_binding(
         was_running = true;
     }
 
-    if was_running
-        && let Err(e) = cold_stop_agent(&state, &id).await
-    {
+    if was_running && let Err(e) = cold_stop_agent(&state, &id).await {
         return e.into_response();
     }
 
@@ -1803,9 +804,7 @@ async fn put_runtime_binding(
         }
     };
 
-    if was_running
-        && let Err(e) = cold_start_agent(&state, &id).await
-    {
+    if was_running && let Err(e) = cold_start_agent(&state, &id).await {
         return (
             StatusCode::BAD_GATEWAY,
             Json(serde_json::json!({
@@ -1868,7 +867,12 @@ async fn cold_stop_agent(state: &AppState, agent_id: &str) -> Result<(), ApiErro
         crate::http::agents::resolve_agent_identity(state, agent_id).await?;
     let node_id = crate::http::agents::resolve_agent_node_id(state, &instance_id).await?;
     let event = lifecycle
-        .stop_agent(&node_id, &instance_id, &resolved_agent_id, "runtime_binding")
+        .stop_agent(
+            &node_id,
+            &instance_id,
+            &resolved_agent_id,
+            "runtime_binding",
+        )
         .await
         .map_err(|e| ApiError::bad_gateway(&format!("stop failed: {e}")))?;
     crate::service::node_lifecycle::check_reply(&instance_id, &event)
@@ -1881,9 +885,10 @@ async fn cold_start_agent(state: &AppState, agent_id: &str) -> Result<(), String
         .node_lifecycle
         .clone()
         .ok_or_else(|| "node control plane unavailable".to_string())?;
-    let (instance_id, resolved_agent_id) = crate::http::agents::resolve_agent_identity(state, agent_id)
-        .await
-        .map_err(|e| e.error.clone())?;
+    let (instance_id, resolved_agent_id) =
+        crate::http::agents::resolve_agent_identity(state, agent_id)
+            .await
+            .map_err(|e| e.error.clone())?;
     let node_id = crate::http::agents::resolve_agent_node_id(state, &instance_id)
         .await
         .map_err(|e| e.error.clone())?;
@@ -2159,6 +1164,7 @@ async fn proxy_prompt_post(
     state: &AppState,
     id: &str,
     suffix: &str,
+    query: &str,
     headers: &HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -2168,11 +1174,15 @@ async fn proxy_prompt_post(
     } else {
         Some(body.to_vec())
     };
+    // ADR-135 D15: `?subagent=<name>` is what makes the Runtime read/write the
+    // child definition root. Dropping it silently retargeted both verbs at the
+    // primary execute package — reload "succeeded" on the wrong files and reset
+    // answered 409 `no_framework_prompt`.
     proxy_to_runtime_with_method(
         state,
         id,
         &path,
-        "",
+        query,
         reqwest::Method::POST,
         payload,
         headers,
@@ -2183,10 +1193,19 @@ async fn proxy_prompt_post(
 async fn proxy_reload_prompts(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    proxy_prompt_post(&state, &id, "reload", &headers, body).await
+    proxy_prompt_post(
+        &state,
+        &id,
+        "reload",
+        uri.query().unwrap_or(""),
+        &headers,
+        body,
+    )
+    .await
 }
 
 /// `POST /api/agents/{id}/prompts/reset` — put framework-owned prompt files
@@ -2200,511 +1219,20 @@ async fn proxy_reload_prompts(
 async fn proxy_reset_prompts(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    proxy_prompt_post(&state, &id, "reset", &headers, body).await
-}
-
-// ── New Phase 4 proxy handlers ─────────────────────────────────────────
-
-/// Reverse-proxy `POST /api/agents/{id}/sessions/{sid}/files`
-/// to Runtime's `POST /sessions/{sid}/files` (ADR-046 multipart upload).
-///
-/// The multipart body and Content-Type header (including the boundary)
-/// are forwarded verbatim - the Gateway does not parse multipart.
-async fn proxy_upload_file(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = format!("/sessions/{}/files", sid);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::POST,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy the ADR-122 chunked-upload verbs to the Runtime.
-///
-/// `PUT …/{upload_id}/{offset}` bodies are one 2 MiB chunk, so the generic
-/// `Bytes` buffering this proxy already does is bounded by the contract rather
-/// than by the caller (the whole reason for the fixed chunk size, ADR-122 D2).
-/// The upstream path is taken from the original URI, which keeps this one
-/// handler correct for both stores and all five verbs.
-async fn proxy_upload_chunk(
-    State(state): State<AppState>,
-    // Two route shapes feed this handler (`{id}` + `{sid}` and `{id}` alone),
-    // so the params arrive as a map rather than a tuple.
-    Path(params): Path<std::collections::HashMap<String, String>>,
-    method: axum::http::Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(id) = params.get("id").cloned() else {
-        return (StatusCode::BAD_REQUEST, "unexpected upload path").into_response();
-    };
-    let full = uri.path();
-    let prefix = format!("/api/agents/{id}");
-    let Some(path) = full.strip_prefix(&prefix) else {
-        return (StatusCode::BAD_REQUEST, "unexpected upload path").into_response();
-    };
-    let query = uri.query().unwrap_or("");
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    // A method axum accepted always converts; a failure here would mean the
-    // upstream call silently changed verb, so say so instead of guessing.
-    let Ok(upstream_method) = reqwest::Method::from_bytes(method.as_str().as_bytes()) else {
-        return (StatusCode::METHOD_NOT_ALLOWED, "unsupported upload verb").into_response();
-    };
-    proxy_to_runtime_with_method(&state, &id, path, query, upstream_method, payload, &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/files/{document_id}`
-/// to Runtime's `GET /files/{document_id}` (ADR-046 blob download).
-///
-/// The `format` query parameter (file extension for Content-Type
-/// derivation) is forwarded as-is. The response body (raw bytes) and
-/// Content-Type header are returned verbatim.
-async fn proxy_download_file(
-    State(state): State<AppState>,
-    Path((id, document_id)): Path<(String, String)>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/files/{}", document_id);
-    // Forward query params (typically just `format=pdf` etc.)
-    let query = if params.is_empty() {
-        String::new()
-    } else {
-        params
-            .iter()
-            .map(|(k, v)| format!("{}={}", k, v))
-            .collect::<Vec<_>>()
-            .join("&")
-    };
-    proxy_to_runtime(&state, &id, &path, &query, &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/sessions/{sid}`
-/// to Runtime's `GET /sessions/{sid}`.
-async fn proxy_get_session(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}", sid);
-    proxy_to_runtime(&state, &id, &path, "", &headers).await
-}
-
-/// Reverse-proxy `GET /api/agents/{id}/sessions/{sid}/config`
-/// to Runtime's `GET /sessions/{sid}/config` (ADR-047).
-async fn proxy_get_session_config(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/sessions/{}/config", sid);
-    proxy_to_runtime(&state, &id, &path, "", &headers).await
-}
-
-/// Reverse-proxy `PUT /api/agents/{id}/sessions/{sid}/config`
-/// to Runtime's `PUT /sessions/{sid}/config` (ADR-047).
-async fn proxy_put_session_config(
-    State(state): State<AppState>,
-    Path((id, sid)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = format!("/sessions/{}/config", sid);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
+    proxy_prompt_post(
         &state,
         &id,
-        &path,
-        "",
-        reqwest::Method::PUT,
-        payload,
+        "reset",
+        uri.query().unwrap_or(""),
         &headers,
+        body,
     )
     .await
 }
-
-/// Reverse-proxy `POST /api/agents/{id}/workspaces`
-/// to Runtime's `POST /workspaces`.
-async fn proxy_add_workspace(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/workspaces",
-        "",
-        reqwest::Method::POST,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `PUT /api/agents/{id}/workspaces/{ws_id}`
-/// to Runtime's `PUT /workspaces/{ws_id}`.
-async fn proxy_update_workspace(
-    State(state): State<AppState>,
-    Path((id, ws_id)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = format!("/workspaces/{}", ws_id);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::PUT,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `PUT /api/agents/{id}/workspaces/{ws_id}/prompt-file`
-/// to Runtime's `PUT /workspaces/{ws_id}/prompt-file`.
-async fn proxy_set_prompt_file(
-    State(state): State<AppState>,
-    Path((id, ws_id)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = format!("/workspaces/{}/prompt-file", ws_id);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::PUT,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `PUT /api/agents/{id}/workspaces/{ws_id}/fs-watch`
-/// to Runtime's `PUT /workspaces/{ws_id}/fs-watch`.
-///
-/// Transparent pass-through (same rationale as the workspace file/dir
-/// proxies): path-traversal / workspace resolution live on the Runtime
-/// side; the Gateway only forwards the body and surfaces status codes.
-async fn proxy_set_workspace_fs_watch(
-    State(state): State<AppState>,
-    Path((id, ws_id)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = format!("/workspaces/{}/fs-watch", ws_id);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::PUT,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `DELETE /api/agents/{id}/workspaces/{ws_id}`
-/// to Runtime's `DELETE /workspaces/{ws_id}`.
-async fn proxy_delete_workspace(
-    State(state): State<AppState>,
-    Path((id, ws_id)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Response {
-    let path = format!("/workspaces/{}", ws_id);
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        &path,
-        "",
-        reqwest::Method::DELETE,
-        None,
-        &headers,
-    )
-    .await
-}
-
-// ── Workspace file & dir REST proxy (Gateway is transparent; see ADR-034 §11.2) ─
-//
-// Six small handlers that mirror the Runtime's `/workspaces/file` and
-// `/workspaces/dir` resources. The Gateway does **not** validate path,
-// body, or path-traversal concerns here — that is the Runtime's
-// responsibility via `resolve_workspace_root` and canonicalize-then-
-// `starts_with` check. The Gateway only:
-//
-//   1. Resolves the agent's Runtime HTTP port via `SharedRuntimeHttpRegistry`.
-//   2. Forwards the verbatim body (POST/PUT/DELETE) or querystring (GET).
-//   3. Surfaces Runtime-side status codes (200/404/409/500) directly to
-//      the desktop so the panel can render granular error states.
-
-/// Reverse-proxy `GET /api/agents/{id}/workspaces/file?path=…` →
-/// Runtime's `GET /workspaces/file`. Returns JSON
-/// `{content,size,mimeType,path,modified,is_file,is_dir}`.
-async fn proxy_read_workspace_file(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let query = build_query_string(&params);
-    proxy_to_runtime(&state, &id, "/workspaces/file", &query, &headers).await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/workspaces/file` → Runtime's
-/// `POST /workspaces/file`. The desktop puts `workspace_id` in the
-/// querystring and `{path, content?, overwrite?}` in the JSON body; we
-/// forward both verbatim.
-async fn proxy_create_workspace_file(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let query = build_query_string(&params);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/workspaces/file",
-        &query,
-        reqwest::Method::POST,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `PUT /api/agents/{id}/workspaces/file?path=…` →
-/// Runtime's `PUT /workspaces/file`. Body is `{content}` (path and
-/// workspace_id are in the querystring).
-async fn proxy_write_workspace_file(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let query = build_query_string(&params);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/workspaces/file",
-        &query,
-        reqwest::Method::PUT,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `DELETE /api/agents/{id}/workspaces/file` → Runtime's
-/// `DELETE /workspaces/file`. Body is `{path}`; `workspace_id` is in
-/// the querystring.
-async fn proxy_delete_workspace_file(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let query = build_query_string(&params);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/workspaces/file",
-        &query,
-        reqwest::Method::DELETE,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/workspaces/dir` → Runtime's
-/// `POST /workspaces/dir`. Body is `{path}`; `workspace_id` is in
-/// the querystring.
-async fn proxy_create_workspace_dir(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let query = build_query_string(&params);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/workspaces/dir",
-        &query,
-        reqwest::Method::POST,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `DELETE /api/agents/{id}/workspaces/dir` → Runtime's
-/// `DELETE /workspaces/dir`. Body is `{path}`; `workspace_id` is in
-/// the querystring.
-async fn proxy_delete_workspace_dir(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let query = build_query_string(&params);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/workspaces/dir",
-        &query,
-        reqwest::Method::DELETE,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/workspaces/copy` → Runtime's
-/// `POST /workspaces/copy`. Body is `{workspace_id?, source, dest}`;
-/// `workspace_id` may also ride on the querystring. The runtime owns
-/// the workspace config on disk and resolves `workspace_id` against
-/// `<work_dir>/config/agent_workspaces.json`, which is why this
-/// endpoint is proxied rather than implemented on the Gateway side.
-async fn proxy_copy_workspace_item(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let query = build_query_string(&params);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/workspaces/copy",
-        &query,
-        reqwest::Method::POST,
-        payload,
-        &headers,
-    )
-    .await
-}
-
-/// Reverse-proxy `POST /api/agents/{id}/workspaces/rename` → Runtime's
-/// `POST /workspaces/rename`. Same payload shape as `copy`.
-/// `std::fs::rename` is atomic on the same filesystem, so the latency
-/// overhead of the round-trip through the Runtime is irrelevant — the
-/// HTTP envelope dominates either way.
-async fn proxy_rename_workspace_item(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let query = build_query_string(&params);
-    let payload: Option<Vec<u8>> = if body.is_empty() {
-        None
-    } else {
-        Some(body.to_vec())
-    };
-    proxy_to_runtime_with_method(
-        &state,
-        &id,
-        "/workspaces/rename",
-        &query,
-        reqwest::Method::POST,
-        payload,
-        &headers,
-    )
-    .await
-}
-
 /// Reverse-proxy `GET /api/agents/{id}/config`
 /// to Runtime's `GET /agents/{id}/config`.
 async fn proxy_get_config(
@@ -3166,6 +1694,63 @@ pub(crate) fn is_hop_by_hop_header(name: &axum::http::HeaderName) -> bool {
             | "host"
             | "content-length"
     )
+}
+
+/// Reverse-proxy the whole `/api/agents/{id}/…` surface verbatim.
+///
+/// The handler behind the `/api/agents/{id}/{*rest}` catch-all: method, path
+/// tail, raw query, headers and body all come from the inbound request, so the
+/// Gateway adds nothing of its own (ADR-009 §5). The upstream path is read off
+/// the original URI instead of being rebuilt from `Path` params, which keeps
+/// percent-encoding, repeated query keys and their order exactly as the client
+/// sent them — and makes "forward the body" the handler's whole job rather than
+/// something each new endpoint has to remember.
+///
+/// `PUT …/{upload_id}/{offset}` bodies are one 2 MiB chunk (ADR-122 D2), so the
+/// `Bytes` buffering here is bounded by the contract rather than by the caller.
+async fn proxy_passthrough(
+    State(state): State<AppState>,
+    // The route shape gives a param map rather than a tuple: `id` plus `rest`.
+    Path(params): Path<HashMap<String, String>>,
+    method: axum::http::Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(id) = params.get("id").cloned() else {
+        return (StatusCode::BAD_REQUEST, "unexpected proxy path").into_response();
+    };
+    let full = uri.path();
+    let prefix = format!("/api/agents/{id}");
+    let Some(path) = full.strip_prefix(&prefix) else {
+        return (StatusCode::BAD_REQUEST, "unexpected proxy path").into_response();
+    };
+    // ADR-087 authorizes on the raw path, but the upstream URL parser collapses
+    // `.`/`..` segments — `/x/../../../debug/session` would arrive as
+    // `/debug/session`, a tier the caller was never granted. Refuse instead.
+    if path.split('/').any(|seg| seg == "." || seg == "..") {
+        return (StatusCode::BAD_REQUEST, "dot segments are not proxied").into_response();
+    }
+    // A method axum accepted always converts; a failure here would mean the
+    // upstream call silently changed verb, so say so instead of guessing.
+    let Ok(upstream_method) = reqwest::Method::from_bytes(method.as_str().as_bytes()) else {
+        return (StatusCode::METHOD_NOT_ALLOWED, "unsupported proxy verb").into_response();
+    };
+    let payload: Option<Vec<u8>> = if body.is_empty() {
+        None
+    } else {
+        Some(body.to_vec())
+    };
+    proxy_to_runtime_with_method(
+        &state,
+        &id,
+        path,
+        uri.query().unwrap_or(""),
+        upstream_method,
+        payload,
+        &headers,
+    )
+    .await
 }
 
 /// Core reverse-proxy logic: look up the Runtime's HTTP port and forward a GET request.
@@ -3790,14 +2375,20 @@ mod tests {
                     async move {
                         let (tx, rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(2);
                         tokio::spawn(async move {
-                            tx.send(axum::body::Bytes::from_static(b"first")).await.unwrap();
+                            tx.send(axum::body::Bytes::from_static(b"first"))
+                                .await
+                                .unwrap();
                             // Hold the body open until the caller has seen chunk 1.
                             gate.notified().await;
-                            tx.send(axum::body::Bytes::from_static(b"second")).await.unwrap();
+                            tx.send(axum::body::Bytes::from_static(b"second"))
+                                .await
+                                .unwrap();
                         });
                         axum::body::Body::from_stream(futures_util::stream::unfold(
                             rx,
-                            |mut rx| async move { rx.recv().await.map(|c| (Ok::<_, std::io::Error>(c), rx)) },
+                            |mut rx| async move {
+                                rx.recv().await.map(|c| (Ok::<_, std::io::Error>(c), rx))
+                            },
                         ))
                     }
                 }
@@ -3855,10 +2446,9 @@ mod tests {
         // Let the upstream finish and make sure the tail still flows through.
         gate.notify_one();
         let mut rest = Vec::new();
-        while let Some(chunk) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), body.next())
-                .await
-                .expect("the tail of the body flows through")
+        while let Some(chunk) = tokio::time::timeout(std::time::Duration::from_secs(2), body.next())
+            .await
+            .expect("the tail of the body flows through")
         {
             rest.extend_from_slice(&chunk.expect("tail frame is ok"));
         }
@@ -4247,25 +2837,25 @@ mod tests {
         );
     }
 
-    /// Forwarded request must NOT carry a body, even an empty one — the
-    /// Runtime's `/health` is a pure liveness probe.
+    /// The proxy forwards the inbound request verbatim — GET included, body
+    /// included. It used to drop the body here because `proxy_get_health`
+    /// called `proxy_to_runtime` (no body); that asymmetry is exactly what
+    /// broke a POST that needed its body. One rule, no per-verb exceptions.
     #[tokio::test]
-    async fn health_route_does_not_forward_body() {
+    async fn health_route_forwards_the_request_verbatim() {
         use tower::util::ServiceExt;
 
         let (port, received) = spawn_mock_runtime().await;
         let (state, _registry) = build_proxy_state_with_agent("com.acowork.architect", port).await;
         let app = super::proxy_routes().with_state(state);
 
-        // Even if the client somehow includes a body, the proxy must drop
-        // it because `proxy_get_health` calls `proxy_to_runtime` (no body).
         let resp = app
             .oneshot(
                 axum::http::Request::builder()
                     .method("GET")
                     .uri("/api/agents/com.acowork.architect/health")
                     .header("content-type", "application/json")
-                    .body(axum::body::Body::from(r#"{"should":"be dropped"}"#))
+                    .body(axum::body::Body::from(r#"{"kept":"verbatim"}"#))
                     .unwrap(),
             )
             .await
@@ -4274,11 +2864,7 @@ mod tests {
 
         let got = received.lock().unwrap().clone();
         assert_eq!(got.len(), 1);
-        assert!(
-            got[0].ends_with("body="),
-            "body must be dropped, got: {}",
-            got[0]
-        );
+        assert_eq!(got[0], r#"GET /health body={"kept":"verbatim"}"#);
     }
 
     /// An unregistered agent returns 503 with a helpful message and a
@@ -4390,8 +2976,7 @@ mod tests {
     async fn offline_node_is_answered_not_dialled() {
         use tower::util::ServiceExt;
 
-        let (mut state, _registry) =
-            build_proxy_state_with_agent("com.acowork.offline", 9).await;
+        let (mut state, _registry) = build_proxy_state_with_agent("com.acowork.offline", 9).await;
         {
             let mut gw = state.gateway_state.write().await;
             gw.installed_agents.insert(
@@ -4413,8 +2998,7 @@ mod tests {
             r.update_status_from_mqtt("acowork/nodes/n-down/status", b"online");
             r.update_status_from_mqtt("acowork/nodes/n-down/status", b"offline");
         }
-        let topology =
-            crate::service::node_topology::new_node_topology_service(nodes, None, None);
+        let topology = crate::service::node_topology::new_node_topology_service(nodes, None, None);
         state.node_transport = Some(crate::service::node_transport::new_node_transport_service(
             topology.clone(),
             None,
@@ -4534,5 +3118,124 @@ mod tests {
             .unwrap();
         let body_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
         assert_eq!(body_json["error"], "session_not_ready");
+    }
+
+    /// The `/api/agents/{id}/{*rest}` catch-all forwards verbatim: method, path
+    /// tail, raw query and body.
+    ///
+    /// The case that motivated the catch-all: `POST …/vendor-cli/login` used to
+    /// be a hand-written route that sent an empty body while still forwarding
+    /// `Content-Type: application/json` — the Runtime rejected it with 400 and
+    /// the Desktop showed "无法启动登录: HTTP 400", so the login never launched.
+    /// The `/skills` leg guards the opposite direction: a static route still
+    /// wins over the wildcard and keeps its own upstream path.
+    #[tokio::test]
+    async fn passthrough_forwards_body_and_raw_query() {
+        use std::sync::Arc;
+        use tokio::sync::RwLock;
+        use tower::util::ServiceExt;
+
+        let received = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let received_for_server = received.clone();
+        let runtime_app = axum::Router::new().fallback(axum::routing::any(
+            move |req: axum::extract::Request| async move {
+                let method = req.method().to_string();
+                let uri = req.uri().to_string();
+                let body = axum::body::to_bytes(req.into_body(), usize::MAX)
+                    .await
+                    .unwrap_or_default();
+                received_for_server.lock().unwrap().push(format!(
+                    "{} {} body={}",
+                    method,
+                    uri,
+                    String::from_utf8_lossy(&body)
+                ));
+                axum::Json(serde_json::json!({ "launched": true }))
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, runtime_app).await.unwrap();
+        });
+
+        let dir = crate::test_support::unique_temp_dir(format!(
+            "acowork-test-passthrough-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let gw_state = crate::startup::state::GatewayState::new(&dir.to_string_lossy());
+        let mut state = crate::http::routes::AppState::new(
+            Arc::new(RwLock::new(gw_state)),
+            Arc::new(crate::http::auth::HttpAuth::new(false)),
+        );
+        let registry = crate::http::proxy::new_shared_registry();
+        registry
+            .write()
+            .await
+            .register("codex-agent", &format!("http://127.0.0.1:{}", port));
+        state.runtime_endpoints =
+            Some(crate::service::runtime_endpoint::new_runtime_endpoint_service(registry));
+
+        let app = super::proxy_routes().with_state(state);
+
+        for (method, uri, body) in [
+            (
+                "POST",
+                "/api/agents/codex-agent/vendor-cli/login",
+                r#"{"launch":true}"#,
+            ),
+            ("GET", "/api/agents/codex-agent/rounds?tag=a&tag=b", ""),
+            ("GET", "/api/agents/codex-agent/skills", ""),
+        ] {
+            let mut req = axum::http::Request::builder().method(method).uri(uri);
+            if !body.is_empty() {
+                req = req.header("content-type", "application/json");
+            }
+            let resp = app
+                .clone()
+                .oneshot(
+                    req.body(axum::body::Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), axum::http::StatusCode::OK, "{method} {uri}");
+        }
+
+        let got = received.lock().unwrap().clone();
+        assert_eq!(got.len(), 3, "all three requests forwarded: {:?}", got);
+        assert_eq!(
+            got[0], r#"POST /vendor-cli/login body={"launch":true}"#,
+            "the login body must reach the Runtime — an empty one is a 400"
+        );
+        assert_eq!(
+            got[1], "GET /rounds?tag=a&tag=b body=",
+            "repeated query keys keep their order instead of a HashMap reshuffle"
+        );
+        assert_eq!(
+            got[2], "GET /agents/codex-agent/skills body=",
+            "a static route still wins over the wildcard and keeps its own path"
+        );
+
+        // ADR-087 authorizes on the raw path, but the upstream URL parser
+        // collapses dot segments — such a path must never reach the Runtime.
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/agents/codex-agent/sessions/../../debug/session")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            received.lock().unwrap().len(),
+            3,
+            "a dot-segment path is refused, never forwarded"
+        );
     }
 }
