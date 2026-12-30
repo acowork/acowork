@@ -2152,6 +2152,11 @@ fn process_image_name(pid: u32) -> Result<String, String> {
 }
 
 /// Parse `netstat -ano` output, matching the local-address port exactly.
+///
+/// Only reachable from the Windows branch of [`image_pids_listening_on`]; the
+/// unit test runs on every host, so the parser itself stays un-cfg'd and is
+/// simply exempt from the dead-code lint where nothing calls it.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn parse_netstat_listeners(output: &str, port: u16) -> Vec<u32> {
     output
         .lines()
@@ -2183,8 +2188,14 @@ fn child_process_is_alive(child: &mut std::process::Child) -> bool {
     matches!(child.try_wait(), Ok(None))
 }
 
-/// Resolve the PIDs of processes listening on a TCP port (Windows
-/// `netstat -ano`, the only built-in way to map port → PID).
+/// Resolve the PIDs of every process listening on a TCP port, regardless of
+/// which executable owns it. Windows reads `netstat -ano` (the only built-in
+/// way to map port → PID); Unix reads `lsof -t`.
+///
+/// A failed query returns an empty list rather than an error: callers use
+/// "no listeners" as their pass condition, so a missing tool must not abort
+/// the boot path. Callers that go on to KILL these PIDs must not use this —
+/// they need [`image_pids_listening_on`], which refuses a foreign owner.
 #[cfg(target_os = "windows")]
 fn pids_listening_on(port: u16) -> Vec<u32> {
     let Ok(output) = std::process::Command::new("netstat")
@@ -2203,6 +2214,21 @@ fn pids_listening_on(port: u16) -> Vec<u32> {
             }
             line.split_whitespace().last()?.parse().ok()
         })
+        .collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pids_listening_on(port: u16) -> Vec<u32> {
+    let Ok(output) = std::process::Command::new("lsof")
+        .args(["-nP", "-t", &format!("-iTCP:{port}"), "-sTCP:LISTEN"])
+        .output()
+    else {
+        tracing::warn!("lsof failed — cannot resolve PID for port {}", port);
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
         .collect()
 }
 
