@@ -31,9 +31,11 @@
   --color-bg-grouped: #fefaf5;
   /* Navigation bar / TabBar: the one surface deliberately DARKER than the
    * page, so the chrome reads as chrome without a shadow. The old #f2f2f2 sat
-   * a hair ABOVE the page in lightness, so the comment described an intent the
-   * values did not carry; the warm ramp takes it a real step below. */
-  --color-chrome: #f3ede5;
+   * a hair ABOVE the page in lightness, and the first warm value (#f3ede5)
+   * landed 0.8 L* below it — an intent the values never carried either way.
+   * This is the real step: 4.8 L* under the page, mirroring the dark block,
+   * where the bar clears the page by 8.9. */
+  --color-chrome: #ece1d1;
   /* A control lifted out of a soft card (search field, form input). */
   --color-raised: #fffdf9;
   /* The face of a RAISED control — the segmented thumb, a stepper key. It has
@@ -47,8 +49,10 @@
   /* A field that sits straight on the PAGE cannot use `--color-field` — it is
    * the page's own lightness, so the well vanishes and the field reads as a
    * lifted card, the same object as the group headers around it. One step
-   * darker than `--color-page-bg` keeps a field a hole and a card a bump. */
-  --color-field-sunken: #ebe2d8;
+   * darker than the surface it is cut into keeps a field a hole and a card a
+   * bump — and the search field is cut into the CHROME band, so the old value
+   * (3.7 L* under it) had to sink with the band, not just with the page. */
+  --color-field-sunken: #e1d4c1;
   --color-separator: #f2eae1;
   /* List-row hairline: desktop's `border-divider` (hsl(0 0% 88%)), one step
    * heavier than the outer hairline so a row boundary survives at 0.5px. */
