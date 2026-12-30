@@ -20,7 +20,7 @@
 import { t as tr } from '../../i18n'
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { BookOpen } from 'lucide-react'
-import { NavBar } from '../../components/NavBar'
+import { NavBar, NAV_GLYPH } from '../../components/NavBar'
 import { Composer } from '../../components/Composer'
 import { ComposerPlus, ComposerUploadChips } from '../../components/ComposerPlus'
 import { composerButtonState } from '../../lib/composerButton'
@@ -193,7 +193,7 @@ export function UserChatScreen() {
           onBack={() => pop()}
           title={peerName ?? peer}
           action={{
-            icon: <BookOpen size={22} aria-hidden />,
+            icon: <BookOpen {...NAV_GLYPH} aria-hidden />,
             label: tr('文档库'),
             onClick: () => setDocsOpen(true),
           }}

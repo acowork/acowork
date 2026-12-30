@@ -47,8 +47,8 @@
 
 import { t as tr } from '../../i18n'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, History, Quote } from 'lucide-react'
-import { NavBar } from '../../components/NavBar'
+import { ChevronsDown, History, Quote } from 'lucide-react'
+import { NavBar, NAV_GLYPH } from '../../components/NavBar'
 import { useNavStore } from '../../stores/navStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useAgentStore } from '../../stores/agentStore'
@@ -404,7 +404,7 @@ export function AgentChatScreen() {
           onBack={() => pop()}
           title={agent?.name ?? agentId}
           action={{
-            icon: <History size={22} aria-hidden />,
+            icon: <History {...NAV_GLYPH} aria-hidden />,
             label: tr('历史会话'),
             onClick: () => void openHistory(),
           }}
@@ -534,7 +534,7 @@ export function AgentChatScreen() {
               onClick={stickNow}
               aria-label={tr('回到底部')}
             >
-              <ChevronDown size={20} aria-hidden />
+              <ChevronsDown size={20} aria-hidden />
             </button>
           ) : null}
         </div>

@@ -130,34 +130,26 @@
   --card-inset: 12px;
   --card-gap: 12px;
 
-  /* The TabBar floats: a capsule lifted off the page edge rather than a bar
-   * welded to it. Its inset from the sides and the gap under it are design
-   * numbers, so they are tokens — and they are the SAME number: an object that
-   * floats on a page keeps one inset on every free side, which is what makes it
-   * read as lifted rather than as a strip that got rounded.
-   * This costs nothing in list height any more: the bar is out of the flow
-   * (see `.tabbar`), so the list runs under it instead of stopping above it. */
-  --tabbar-float-inset: 12px;
-  --tabbar-float-gap: 12px;
-  /* How far a tab list has to clear the floating capsule: the bar's own box,
-   * the seam it floats on, the system inset under it, and one card seam above. */
-  --tabbar-clearance: calc(
-    var(--tabbar-height) + var(--tabbar-float-gap) + var(--safe-bottom) + var(--card-gap)
-  );
-  /* Inner breathing room between the capsule edge and the first/last glyph. */
+  /* Chrome is a FRAME, not a lid. The TabBar is flush with the screen edge and
+   * painted opaque: the system inset is the bar's OWN floor, so no strip of
+   * page is left under it for list rows to leak into (that strip was 12px of
+   * dead space plus a sliver of untappable text on every tab screen).
+   * The bar still sits out of the flow — for a layout reason, not a visual one:
+   * it is mounted only at depth 0, so as a flex sibling it would change
+   * `.screen-root`'s height the instant a push starts and reflow the exiting
+   * list mid-slide. Hence the clearance a tab list has to end above is exactly
+   * the bar's own box: its row plus the inset it paints over. */
+  --tabbar-clearance: calc(var(--tabbar-height) + var(--safe-bottom));
+  /* Inner breathing room between the bar edge and the first/last glyph. */
   --tabbar-pad-x: 4px;
   /* The selected tab's icon pill — the icon's own box, not the whole tab. */
   --tabbar-pill-w: 44px;
   --tabbar-pill-h: 28px;
 
-  /* Chrome translucency. The navbar and the floating TabBar are the page's own
-   * colour at less than full opacity plus a blur, so content scrolling under
-   * them dissolves instead of slamming into an opaque bar. One percentage per
-   * surface, in the open, because "how translucent is the chrome" is a design
-   * decision and not a per-rule judgement. */
-  --navbar-alpha: 82%;
-  --tabbar-alpha: 92%;
-  --chrome-blur: 20px;
+  /* Chrome is opaque (`--color-chrome`, one step below the page) and its edge
+   * is a hairline. The translucent-plus-blur pair this replaced was cost without
+   * benefit: nothing scrolls under a tab root's head, and the bar that did have
+   * content under it showed the content through the bar. */
 
   /* The selected tab's pill, derived from the accent the user picked
    * (`lib/theme.ts` overwrites `--color-tint`), so it follows the accent. */

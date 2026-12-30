@@ -5,8 +5,9 @@
  * screen read as a spreadsheet — no object was ever "on" a surface, and the
  * only depth cue was a 0.5px line. v2 moves the page down one step
  * (`--color-page-bg`) and lets the card keep the white, so a list section, a
- * floating field, a nav disc and the TabBar are all the same kind of thing: an
- * object lifted off a background by `--shadow-*`.
+ * floating field and a nav disc are all the same kind of thing: an object
+ * lifted off a background by `--shadow-*`. The chrome is the opposite kind —
+ * a frame the page sits inside — and it is painted, not lifted.
  *
  * The contract this pins:
  *   1. Page and card are TWO tokens with two different values, in both themes.
@@ -14,20 +15,21 @@
  *   2. A card's edge comes from a shadow token. The elevation ladder lives in
  *      `tokens.css` and every lift in the sheet names one of its steps, so a
  *      hand-typed `0 2px 4px rgba(...)` cannot come back.
- *   3. A hairline survives only INSIDE a card. Between two cards there is a
- *      `--card-gap`, never a rule. And a caption binds DOWN — nearer the card
+ *   3. A hairline survives only INSIDE a card, and at the one boundary that is
+ *      not card-against-card: the edge of the chrome. Between two cards there is
+ *      a `--card-gap`, never a rule. And a caption binds DOWN — nearer the card
  *      it names than the group that ended above it.
  *   4. A field is sunk, a card is lifted: `--color-field-sunken` with no shadow
  *      against `--color-bg` with `--shadow-1`, so "type here" and "tap this"
- *      can never be the same object. Chrome shares the card radius, not a
- *      second shape language of its own.
+ *      can never be the same object. Chrome is neither: it is painted, not
+ *      lifted, and carries no radius because it is the frame, not an object.
  *   5. Inside an overlay (`.sheet` / `.drawer`) the card treatment is dropped:
  *      the sheet IS the raised surface, so a white card on a white sheet has
  *      nothing to float off.
- *   6. The chrome floats and frosts — a translucent navbar over a blurred page,
- *      a pill TabBar with page colour on all four sides — and a disc that
- *      shrank to 36px keeps its 44px floor through the `::after` expander, so
- *      the polish costs the thumb nothing.
+ *   6. The chrome is an opaque frame — a solid navbar and a TabBar welded to the
+ *      screen edge, each closed by a hairline, nothing scrolling under either —
+ *      and a disc that shrank to 36px keeps its 44px floor through the `::after`
+ *      expander, so the polish costs the thumb nothing.
  *   7. No colour literal survives in the sheets. `rgba(...)` and `#hex` belong
  *      in `tokens.css`, the one file that decides what a surface is.
  *
@@ -35,7 +37,7 @@
  * `button-vocabulary.test.ts` and `composer-capsule.test.ts`).
  */
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 
@@ -248,21 +250,21 @@ describe('a control is the size its tokens say', () => {
   })
 })
 
-describe('the chrome floats and frosts', () => {
-  it('frosts the navbar over the page, with a solid floor declared first', () => {
+describe('the chrome is an opaque frame', () => {
+  it('paints the navbar solid and gives it an edge, with no blur on the scroll path', () => {
     const bar = rule(APP_CSS, '.navbar')
-    expect(bar).toContain(
-      'color-mix(in srgb, var(--color-page-bg) var(--navbar-alpha), transparent)',
-    )
-    expect(bar).toContain('blur(var(--chrome-blur))')
-    // An old Android WebView drops `color-mix()` outright, and a dropped
-    // background leaves a transparent bar over scrolling content. So the solid
-    // line is declared BEFORE the frost — never instead of it. (Matched on the
-    // declarations, not on `color-mix(`: the comment above says that word too.)
-    expect(bar).toMatch(
-      /background: var\(--color-chrome\);\s*background: color-mix\(in srgb/,
-    )
-    expect(token(LIGHT, '--navbar-alpha')).toMatch(/%$/)
+    expect(bar).toContain('background: var(--color-chrome)')
+    expect(bar).toContain('border-bottom: 0.5px solid var(--color-separator)')
+    // The band is in the flow, so the list is CLIPPED at its edge and nothing
+    // ever scrolls under it. `backdrop-filter` there was a per-frame GPU cost
+    // that could not be seen, and the translucency made the clip look like a
+    // bug — a bubble sliced mid-glyph behind a see-through header.
+    expect(APP_CSS).not.toMatch(/\.navbar\s*\{[^}]*backdrop-filter/)
+    // And the translucency tokens are gone, not merely unused: a token nobody
+    // reads is a second answer to a question this file already answered.
+    for (const dead of ['--navbar-alpha', '--tabbar-alpha', '--chrome-blur']) {
+      expect(TOKENS, `${dead} is retired with the frost`).not.toContain(dead)
+    }
   })
 
   it('makes the search field the head of a tab list, on one seam', () => {
@@ -270,9 +272,12 @@ describe('the chrome floats and frosts', () => {
     // of list on every tab root. The field is the head; the band keeps the frost.
     const band = rule(APP_CSS, '.navbar--search')
     // The status bar belongs to the head (a padding shorthand that forgets
-    // `--safe-top` parks the field under the clock), and the head owns no seam
-    // of its own — the page's `--card-gap` is the only gap below it.
-    expect(band).toContain('padding: calc(var(--safe-top) + var(--space-2)) var(--space-4) 0')
+    // `--safe-top` parks the field under the clock). Below the field the band
+    // keeps its own floor, because the chrome hairline IS its bottom edge; the
+    // seam to the first card stays the page's (`--card-gap`).
+    expect(band).toContain(
+      'padding: calc(var(--safe-top) + var(--space-2)) var(--space-4) var(--space-2)',
+    )
     expect(rule(APP_CSS, '.search-bar')).toContain('position: relative')
     for (const file of [
       'screens/chat/ChatListScreen.tsx',
@@ -309,33 +314,46 @@ describe('the chrome floats and frosts', () => {
     expect(rule(APP_CSS, '.scroll > .list-section-title:first-child')).toContain('padding-top: 0')
   })
 
-  it('lifts the tab bar into a floating pill', () => {
+  it('welds the tab bar to the screen edge, opaque, with an edge of its own', () => {
     const bar = rule(APP_CSS, '.tabbar')
-    expect(bar).toContain('border-radius: var(--radius-card)')
-    expect(bar).toContain('box-shadow: var(--shadow-2)')
-    // Floating means OUT of the flow. As a flex sibling the bar took a row and
-    // the list was sliced exactly at its top edge — the "gap above" was 0px and
-    // the frost had nothing to dissolve.
+    // Chrome is a frame: it has the viewport's own edge, so it carries no
+    // radius and no lift. A floating capsule left a strip of page UNDER the bar
+    // with a sliver of list showing through it — dead space that also rendered
+    // rows nobody could tap.
+    expect(bar).toContain('border-radius: 0')
+    expect(bar).toContain('background: var(--color-chrome)')
+    expect(bar).toContain('border-top: 0.5px solid var(--color-separator)')
+    expect(bar).not.toContain('box-shadow')
+    expect(bar).not.toContain('backdrop-filter')
+    // Still out of the flow, for the layout reason: the bar is mounted only at
+    // depth 0, so a flex sibling would resize `.screen-root` the moment a push
+    // starts and reflow the exiting list mid-slide.
     expect(bar).toContain('position: absolute')
-    expect(bar).toContain('left: var(--tabbar-float-inset)')
-    expect(bar).toContain('right: var(--tabbar-float-inset)')
-    expect(bar).toContain('bottom: calc(var(--tabbar-float-gap) + var(--safe-bottom))')
+    expect(bar).toContain('left: 0')
+    expect(bar).toContain('right: 0')
+    expect(bar).toContain('bottom: 0')
     expect(bar).not.toContain('flex: none')
     expect(bar).not.toContain('margin:')
-    // One inset on every free side, so the capsule reads as lifted, not as a
-    // rounded strip.
-    expect(token(LIGHT, '--tabbar-float-gap')).toBe(token(LIGHT, '--tabbar-float-inset'))
-    // A tab list has to finish above the capsule it scrolls under.
+    // The bar PAINTS the system inset: the row keeps `--tabbar-height` and the
+    // inset is floor beneath it (`* { box-sizing: border-box }`, so the height
+    // has to state both).
+    expect(bar).toContain('height: calc(var(--tabbar-height) + var(--safe-bottom))')
+    expect(bar).toContain('padding: 0 var(--tabbar-pad-x) var(--safe-bottom)')
+    for (const dead of ['--tabbar-float-inset', '--tabbar-float-gap']) {
+      expect(TOKENS, `${dead} died with the capsule`).not.toContain(dead)
+    }
+    // A tab list has to finish above the bar it is clipped by.
     expect(rule(APP_CSS, '.scroll.scroll--tabbar')).toContain('padding-bottom: var(--tabbar-clearance)')
     expect(token(LIGHT, '--tabbar-clearance')).toContain('--tabbar-height')
     expect(token(LIGHT, '--tabbar-clearance')).toContain('--safe-bottom')
+    expect(token(LIGHT, '--tabbar-clearance')).not.toContain('--card-gap')
     for (const file of [
       'screens/chat/ChatListScreen.tsx',
       'screens/projects/ProjectListScreen.tsx',
       'screens/docs/DocListScreen.tsx',
       'screens/settings/Screens.tsx',
     ]) {
-      expect(read(file), `${file} clears the floating bar`).toContain('scroll scroll--tabbar')
+      expect(read(file), `${file} clears the tab bar`).toContain('scroll scroll--tabbar')
     }
     // A sheet or drawer covers the bar, so the bar must not out-rank a backdrop.
     expect(rule(APP_CSS, '.sheet-backdrop')).toContain('z-index: 100')

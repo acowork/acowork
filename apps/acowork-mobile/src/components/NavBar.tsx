@@ -19,6 +19,21 @@ import type { ReactNode } from 'react'
 import { ChevronLeft } from 'lucide-react'
 import { useT } from '../i18n/useT'
 
+/**
+ * The geometry every glyph inside a nav disc is drawn with — the back chevron
+ * here, and the trailing action each screen passes in.
+ *
+ * It is a shared number because the discs are one object repeated: a 36px
+ * `--color-bg` circle with a `::after` touch expander. Lucide's default stroke
+ * (2) at 22px paints 1.83px of ink, which is the weight of the CONTENT icons
+ * (the Settings rows), while the chrome family — the TabBar at 1.5 @ 26px ≈
+ * 1.63px, the composer's circles at 2 @ 20px ≈ 1.67px — is lighter. A default
+ * stroke on the header discs therefore read as a heavier, unrelated kit, and
+ * it was hand-numbered at four call sites instead of stated once next to the
+ * disc it belongs to. 1.75 @ 22px ≈ 1.60px: chrome ink.
+ */
+export const NAV_GLYPH = { size: 22, strokeWidth: 1.75 } as const
+
 export interface NavAction {
   /** Decorative glyph; the accessible name is `label`. */
   icon: ReactNode
@@ -49,7 +64,7 @@ export function NavBar({ title, onBack, backLabel, action, className }: NavBarPr
           onClick={onBack}
           aria-label={backLabel ?? tr('返回')}
         >
-          <ChevronLeft size={22} aria-hidden />
+          <ChevronLeft {...NAV_GLYPH} aria-hidden />
         </button>
       ) : (
         <span className="navbar-trail" />

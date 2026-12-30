@@ -27,9 +27,9 @@ button {
   flex-direction: column;
   height: 100dvh;
   overflow: hidden;
-  /* The anchor for the floating `.tabbar`: it is pinned to the viewport, not
-   * stacked after `.screen-root`, so a tab list keeps its full height and the
-   * capsule floats over the last rows instead of clipping them. */
+  /* The anchor for the `.tabbar`: it is pinned to the viewport, not stacked
+   * after `.screen-root`, so a tab list keeps the height the clearance token
+   * gives it and a push never reflows the exiting screen. */
   position: relative;
 }
 
@@ -126,20 +126,24 @@ button {
   flex: none;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
+  /* The title is a GRID COLUMN, not an overlay, so without a gap its box ends
+   * exactly where the disc's box ends — and the ink lands 4px from the circle
+   * (measured on device: a long execution-session title and a task title both
+   * touched the back button). The bar's one inset frames the discs at the screen
+   * edge, so the same number frames them at the title. */
+  column-gap: var(--space-3);
   align-items: center;
   min-height: var(--navbar-height);
   padding: 0 var(--space-3);
   padding-top: var(--safe-top);
-  /* Frosted, not painted: the bar is the page's own colour at less than full
-   * opacity over a blur, so cards scrolling underneath dissolve into it
-   * instead of hitting an opaque edge. Two declarations, not one: an old
-   * Android WebView drops the translucent mix outright, and a dropped
-   * background leaves a transparent bar over scrolling content — so the solid
-   * `--color-chrome` floor is declared FIRST and the frost upgrades it. */
+  /* Chrome is a frame, not a lid: this band is in the flow, so the list is
+   * clipped at its lower edge and nothing ever passes under it. A translucent +
+   * blurred bar therefore bought only a per-frame GPU cost on the scroll path —
+   * and it made the clip read as a bug, a bubble sliced mid-glyph behind
+   * see-through chrome. One opaque surface, and the hairline states where the
+   * chrome ends and the page begins. */
   background: var(--color-chrome);
-  background: color-mix(in srgb, var(--color-page-bg) var(--navbar-alpha), transparent);
-  backdrop-filter: saturate(180%) blur(var(--chrome-blur));
-  -webkit-backdrop-filter: saturate(180%) blur(var(--chrome-blur));
+  border-bottom: 0.5px solid var(--color-separator);
 }
 
 .navbar-title {
@@ -158,9 +162,8 @@ button {
 }
 
 /* A tab root with no field of its own (Settings) still has to reserve the
- * status bar and keep the frost, so cards dissolve under the head rather than
- * colliding with the clock — and nothing more. The TabBar already says which
- * tab this is; the headline above it cost 52dp of list. */
+ * status bar and carry the chrome's edge — and nothing more. The TabBar already
+ * says which tab this is; the headline above it cost 52dp of list. */
 .navbar--safe {
   min-height: 0;
 }
@@ -307,9 +310,10 @@ button {
   background: var(--color-page-bg);
 }
 
-/* A list that ends under the floating capsule has to finish ABOVE it: the bar is
- * out of the flow now, so the clearance is the bar's own box plus the seam it
- * floats on — otherwise the last row parks behind a frosted lid forever. */
+/* The bar is out of the flow and welded to the screen edge, so a tab list has
+ * to finish ABOVE it on its own: the clearance is the bar's box (row + the
+ * system inset it paints over). Without it the last row parks under an opaque
+ * lid forever and the list looks like it lost its tail. */
 .scroll.scroll--tabbar {
   padding-bottom: var(--tabbar-clearance);
 }
@@ -1308,34 +1312,33 @@ button {
 /* --- TabBar --- */
 
 .tabbar {
-  /* Floating, in the literal sense: the capsule is OUT of the flow, so the list
-   * it sits on runs past the bar's top edge and dissolves under the frost.
-   * As a flex sibling it used to take its own row, which made the top seam a
-   * hard clip — the row above was sliced exactly at the capsule's edge, so the
-   * bar read as a lid on the list, and "the page colour shows on all four
-   * sides" was only ever true on three of them. */
+  /* Out of the flow, flush with the edge. Out of the flow because the bar is
+   * mounted only at depth 0: as a flex sibling it would take a row, which
+   * changes `.screen-root`'s height the instant a push starts and reflows the
+   * exiting list mid-slide. Flush because a bar that floats leaves a strip of
+   * page beneath it, and that strip is the worst of both worlds — dead space
+   * that still renders a sliver of list nobody can tap. The system inset is the
+   * bar's own floor: it paints over it, so the home indicator sits ON chrome
+   * instead of on leaking content. */
   position: absolute;
-  left: var(--tabbar-float-inset);
-  right: var(--tabbar-float-inset);
-  /* The safe-area inset becomes the gap UNDER the bar, so the home indicator
-   * reads as clearance for it rather than dead chrome. */
-  bottom: calc(var(--tabbar-float-gap) + var(--safe-bottom));
+  left: 0;
+  right: 0;
+  bottom: 0;
   /* Above the screen layers (which are positioned), below every sheet and
    * drawer backdrop — those own the viewport once they are open. */
   z-index: 3;
   display: flex;
-  height: var(--tabbar-height);
-  padding: 0 var(--tabbar-pad-x);
-  /* The card radius, not a full pill: a 52dp capsule at 999px had corners twice
-   * as round as every card on the page, so the bar was its own shape language.
-   * One radius for every object that floats on the page. */
-  border-radius: var(--radius-card);
-  /* Same floor-then-frost pair as the navbar. */
-  background: var(--color-bg);
-  background: color-mix(in srgb, var(--color-bg) var(--tabbar-alpha), transparent);
-  backdrop-filter: saturate(180%) blur(var(--chrome-blur));
-  -webkit-backdrop-filter: saturate(180%) blur(var(--chrome-blur));
-  box-shadow: var(--shadow-2);
+  /* `--tabbar-height` is the row the tabs get; the inset is chrome's floor, and
+   * the global `border-box` reset means the total has to state both. */
+  height: calc(var(--tabbar-height) + var(--safe-bottom));
+  padding: 0 var(--tabbar-pad-x) var(--safe-bottom);
+  /* Chrome is a frame, so it has an edge and no shape of its own: the bar is
+   * the bottom of the viewport, and the only radius it can carry is zero. */
+  border-radius: 0;
+  background: var(--color-chrome);
+  /* The hairline is what separates the bar from the last row it clips — a
+   * shadow would be lifting an object that is welded to the screen edge. */
+  border-top: 0.5px solid var(--color-separator);
 }
 
 .tabbar-item {
@@ -1758,14 +1761,9 @@ button {
 .tabs-bar {
   flex: none;
   padding: var(--space-2) var(--space-4);
-  /* Two declarations, not one: the translucent mix is dropped by an old
-   * Android WebView, and a dropped BACKGROUND would leave a fully transparent
-   * bar over scrolling content. The solid line is the floor, the frost the
-   * upgrade — so the floor is declared FIRST. */
+  /* Same chrome as the navbar above it — opaque, one surface, and the hairline
+   * is where the band ends and the cards begin to scroll. */
   background: var(--color-chrome);
-  background: color-mix(in srgb, var(--color-page-bg) var(--navbar-alpha), transparent);
-  backdrop-filter: saturate(180%) blur(var(--chrome-blur));
-  -webkit-backdrop-filter: saturate(180%) blur(var(--chrome-blur));
   border-bottom: 0.5px solid var(--color-separator);
 }
 
@@ -1986,15 +1984,16 @@ button {
 
 /* A search field IS the head of a tab-root list. The TabBar already names the
  * tab and the placeholder says what you type into, so the 52dp headline above
- * it was 65dp spent on one word. The band keeps the navbar's frost, so cards
- * still dissolve under it instead of slamming into an edge. */
+ * it was 65dp spent on one word. */
 .navbar--search {
   grid-template-columns: 1fr;
   min-height: 0;
   /* The status bar belongs to the band — a field that slides under the clock is
-   * not a header. No bottom padding: the seam to the first card is the page's
-   * own (`--card-gap`), so the head cannot also own one. */
-  padding: calc(var(--safe-top) + var(--space-2)) var(--space-4) 0;
+   * not a header — and the band keeps a little of its own floor, because the
+   * chrome hairline is now its bottom edge and a field welded to a line reads as
+   * a table cell. The seam to the first CARD is still the page's own
+   * (`--card-gap`), not this band's. */
+  padding: calc(var(--safe-top) + var(--space-2)) var(--space-4) var(--space-2);
 }
 /* The field's wrapper, wherever a field carries its own clear button: it is the
  * box `.search-clear` is positioned against, so `top: 50%` means the field's
@@ -3274,10 +3273,15 @@ button {
   color: var(--color-label-secondary);
 }
 
-/* Back-to-bottom arrow on the agent chat: the reader scrolled up off the tail.
-   `position: sticky` (not an overlay) for the same reason as `.chat-newpill`:
-   `.screen` is not a positioned ancestor, and a chip that only ever grows the
-   content below the reader cannot shift what they are looking at. */
+/* Back-to-bottom arrow, shared by every chat surface that tracks the tail
+   (agent + group). `position: sticky` (not an overlay) for the same reason as
+   `.chat-newpill`: `.screen` is not a positioned ancestor, and a chip that only
+   ever grows the content below the reader cannot shift what they are looking
+   at.
+   Icon-only, and the icon is desktop's `ChevronsDown` — one glyph for one act
+   across the two shells. A label cannot live here: the circle is the 44px touch
+   floor, and "回到底部 ↓" wrapped to two lines and spilled over the sender name
+   beside it (measured on device). The accessible name is the `aria-label`. */
 .chat-scroll-pill {
   position: sticky;
   bottom: var(--space-2);
@@ -3297,8 +3301,6 @@ button {
   border-radius: 50%;
   background: var(--color-fill);
   color: var(--color-label-secondary);
-  font-size: var(--font-sm);
-  line-height: 1.3;
   box-shadow: var(--shadow-float);
 }
 

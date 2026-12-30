@@ -36,8 +36,8 @@
 
 import { t as tr } from '../../i18n'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Ellipsis, Quote } from 'lucide-react'
-import { NavBar } from '../../components/NavBar'
+import { ChevronsDown, Ellipsis, Quote } from 'lucide-react'
+import { NavBar, NAV_GLYPH } from '../../components/NavBar'
 import { Composer } from '../../components/Composer'
 import { ComposerPlus, ComposerUploadChips } from '../../components/ComposerPlus'
 import { composerButtonState } from '../../lib/composerButton'
@@ -536,7 +536,7 @@ export function GroupChatScreen() {
           onBack={() => pop()}
           title={group?.title ?? tr('群聊')}
           action={{
-            icon: <Ellipsis size={22} aria-hidden />,
+            icon: <Ellipsis {...NAV_GLYPH} aria-hidden />,
             label: tr('群面板'),
             onClick: () => setMenuOpen(true),
           }}
@@ -613,7 +613,7 @@ export function GroupChatScreen() {
           ) : null}
           {atBottom === false && rows.length > 0 ? (
             <button type="button" className="chat-scroll-pill" onClick={stickNow} aria-label={tr('回到底部')}>
-              {tr('回到底部 ↓')}
+              <ChevronsDown size={20} aria-hidden />
             </button>
           ) : null}
         </div>

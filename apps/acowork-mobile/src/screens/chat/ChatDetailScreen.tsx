@@ -35,7 +35,7 @@ import { useStickToBottom } from '../../lib/stickToBottom'
 import { Banner, ListRow, Sheet } from '../../components/ui'
 import { Composer } from '../../components/Composer'
 import { composerButtonState } from '../../lib/composerButton'
-import { NavBar } from '../../components/NavBar'
+import { NavBar, NAV_GLYPH } from '../../components/NavBar'
 import { Bubble } from '../../components/Bubble'
 import { ExploreBlock } from '../../components/ExploreBlock'
 import { AuthImage } from '../../components/AuthImage'
@@ -446,7 +446,7 @@ export function ChatDetailScreen() {
           onBack={onBack}
           title={active?.title ?? agent?.name ?? tr('会话')}
           action={{
-            icon: <Ellipsis size={22} aria-hidden />,
+            icon: <Ellipsis {...NAV_GLYPH} aria-hidden />,
             label: tr('更多'),
             onClick: () => setSwitcherOpen(true),
           }}
