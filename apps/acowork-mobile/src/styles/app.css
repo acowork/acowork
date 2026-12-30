@@ -3168,6 +3168,18 @@ button {
 .chat-notice-card-go:active {
   transform: scale(0.98);
 }
+/* ADR-137 D7: the routing card's two taps sit side by side — the proposal
+   and the don't. They wrap rather than squeeze on a narrow screen. */
+.chat-notice-card-route {
+  align-items: flex-start;
+}
+.chat-notice-card-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
 
 .chat-notice {
   display: flex;

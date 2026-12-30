@@ -46,9 +46,9 @@ afterEach(() => {
 })
 
 describe('phase-2 msgid catalogue', () => {
-  it('has the same 388 keys in every non-zh-CN bundle', () => {
+  it('has the same 393 keys in every non-zh-CN bundle', () => {
     const keys = Object.keys(MSGIDS.en)
-    expect(keys.length).toBe(388)
+    expect(keys.length).toBe(393)
     for (const lang of LANGS) {
       expect(Object.keys(MSGIDS[lang]).sort()).toEqual(keys.sort())
     }

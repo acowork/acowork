@@ -88,6 +88,11 @@ export interface ExpectedRespondersInput {
   repliedRow?: ChatMessageRow | null
   /** The group's default responder (ADR-105). */
   defaultResponder?: string | null
+  /** ADR-137 D1: with the auto-route switch on, a one-bot group delivers an
+   *  un-addressed message straight to that bot — its id, when that is the
+   *  group's shape. A multi-bot group's judgement names nobody until the human
+   *  decides, so it passes nothing and claims nobody. */
+  autoRouteSoleAgent?: string | null
 }
 
 /** The Gateway's `addressed_execution_round` (`http/intent_api.rs`) mirrored:
@@ -121,7 +126,8 @@ export function resolveExpectedResponders(input: ExpectedRespondersInput): strin
   }
   const mentions = input.mentions ?? []
   if (mentions.length > 0) return [...mentions]
-  return input.defaultResponder ? [input.defaultResponder] : []
+  const sole = input.defaultResponder || input.autoRouteSoleAgent
+  return sole ? [sole] : []
 }
 
 /** Backstop for a turn whose outcome rows never arrive (a Runtime that died

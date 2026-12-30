@@ -14,6 +14,8 @@ use serde::Deserialize;
 use acowork_core::protocol::{CHAT_ATTACHMENTS_PARAM, ChatAttachmentMeta};
 
 use crate::http::routes::{ApiError, AppState};
+use crate::service::chat_page;
+use crate::service::group_route;
 use crate::service::intent::chat_client;
 use crate::service::intent::chat_turn;
 use crate::service::intent::delivery;
@@ -55,23 +57,17 @@ async fn chat_history_read(
     let port = user_port
         .ok_or_else(|| ApiError::service_unavailable("chat history requires the user service"))?;
     // Hard caps (§9): the tool description states them, the server enforces
-    // them. The byte budget is approximate and is spent **from the newest row
-    // backwards**: the store returns a page oldest-first (it is the tail window
-    // of the conversation), and the rows no reader can afford to lose are the
-    // most recent ones. Budgeting from the front would hand the Chat Router a
-    // page that silently stops before the message it is being asked to route —
-    // a short page is strictly better than a stale one. The newest row is kept
-    // even when it alone exceeds the budget, so one oversized message can never
-    // degrade into an empty page.
-    const MAX_COUNT: usize = 50;
-    const MAX_BYTES: usize = 32 * 1024;
-    let count = q.count.clamp(1, MAX_COUNT);
+    // them. The rule itself lives in `service::chat_page` because the
+    // group-routing judgement (ADR-137) reads the same window.
+    let count = q.count.clamp(1, chat_page::MAX_PAGE_COUNT);
     let offset = q.offset;
     let page = chat_client::read_messages(port, &q.session_id, &q.sender, offset, count)
         .await
         .map_err(|e| ApiError::unprocessable_entity(&e))?;
-    let (kept, truncated) =
-        apply_page_budget(page.get("messages").and_then(|v| v.as_array()), MAX_BYTES);
+    let (kept, truncated) = chat_page::apply_page_budget(
+        page.get("messages").and_then(|v| v.as_array()),
+        chat_page::MAX_PAGE_BYTES,
+    );
     Ok(Json(serde_json::json!({
         "session_id": q.session_id,
         "offset": offset,
@@ -79,38 +75,6 @@ async fn chat_history_read(
         "truncated": truncated,
         "messages": kept,
     })))
-}
-
-/// Spend a chat-history page's byte budget from the **newest** row backwards
-/// and report whether older rows had to be dropped.
-///
-/// `messages` arrives oldest-first (it is the tail window of the conversation),
-/// so the front of the slice is the oldest context and the back is what the
-/// reader is actually asking about. Budgeting from the front would silently
-/// remove the newest rows — for the Chat Router that means routing a message
-/// whose own row was dropped (ADR-099). The newest row is always kept, even if
-/// it alone exceeds `max_bytes`: one oversized message must never degrade into
-/// an empty page. The output stays chronological.
-pub(crate) fn apply_page_budget(
-    messages: Option<&Vec<serde_json::Value>>,
-    max_bytes: usize,
-) -> (Vec<serde_json::Value>, bool) {
-    let mut kept: Vec<serde_json::Value> = Vec::new();
-    let mut truncated = false;
-    if let Some(arr) = messages {
-        let mut bytes = 0usize;
-        for m in arr.iter().rev() {
-            let len = serde_json::to_string(m).map(|s| s.len()).unwrap_or(0);
-            if !kept.is_empty() && bytes + len > max_bytes {
-                truncated = true;
-                break;
-            }
-            bytes += len;
-            kept.push(m.clone());
-        }
-        kept.reverse();
-    }
-    (kept, truncated)
 }
 
 #[derive(Debug, Deserialize)]
@@ -516,13 +480,33 @@ async fn deliver_mentions(
         .flatten()
     };
     let replied_agent = replied_round_agent(replied_round.as_ref());
+    // ADR-137 D2/D4: the permission view the delivery and the routing
+    // judgement share — read once, used by both.
+    let enforce = intent_enforce_permissions(&state).await;
     let (auto_routed_to, targets): (Option<String>, Vec<String>) = match &replied_agent {
         // A reply to a round wakes the agent that owns it; which execution
         // session then runs is the chat agent's decision, not this one's.
         Some(agent) => (Some(agent.clone()), vec![agent.clone()]),
         None => {
+            // ADR-137 D1: the ladder after an `@` is the group's default
+            // responder (legacy, still honoured while the row carries one),
+            // then the auto-route switch. With the switch on, a group where
+            // only one bot could answer gets it delivered straight — no
+            // model call; anything else is left to the judgement below.
             let responder = if req.targets.is_empty() {
-                session.live_default_responder().map(str::to_string)
+                if let Some(legacy) = session.live_default_responder() {
+                    Some(legacy.to_string())
+                } else if session.auto_route_enabled() {
+                    group_route::context::direct_target(
+                        &state.gateway_state,
+                        &session,
+                        enforce,
+                        &req.from_user,
+                    )
+                    .await
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -639,6 +623,51 @@ async fn deliver_mentions(
     // caller can tell "nobody was asked" from "everybody was and they all
     // failed" — the two used to be indistinguishable (and both silent).
     if targets.is_empty() {
+        // ADR-137 D2: with the switch on and nobody addressed, a multi-bot
+        // group gets one background judgement. The response is already decided
+        // ("archived") and nothing waits on a provider here; the judgement's
+        // only trace is a confirmation card, appended later, that the author
+        // may accept or close.
+        if session.auto_route_enabled() && session.live_default_responder().is_none() {
+            let app = state.clone();
+            let request = group_route::RouteRequest {
+                chat_session_id: req.chat_session_id.clone(),
+                author: req.from_user.clone(),
+                row_id: row_id.clone(),
+                text: req.text.clone(),
+                mentions: req.targets.clone(),
+                // The attachment's type, never its bytes — and not its
+                // user-chosen file name either (ADR-137 D4).
+                attachment_kinds: exec_attachments
+                    .iter()
+                    .map(|l| l.format.clone().unwrap_or_else(|| l.kind.clone()))
+                    .collect(),
+            };
+            tokio::spawn(async move {
+                let route = app.group_route.clone();
+                // `judge` takes the request by value and `write_card` needs it
+                // again afterwards — the one place a clone is owed.
+                let (context, result) = group_route::service::judge(
+                    &app.gateway_state,
+                    &route,
+                    port,
+                    &request.chat_session_id,
+                    enforce,
+                    request.clone(),
+                )
+                .await;
+                let (Some(context), Some(group_route::Verdict::Target { agent_instance_id, why })) =
+                    (context, result.verdict())
+                else {
+                    return;
+                };
+                if let Err(e) =
+                    group_route::service::write_card(port, &context, &request, agent_instance_id, why).await
+                {
+                    tracing::warn!(error = %e, "group route: routing card not written");
+                }
+            });
+        }
         return Ok(Json(serde_json::json!({
             "message_id": row_id,
             "routed": "archived",
@@ -675,20 +704,13 @@ async fn deliver_mentions(
             .await;
             continue;
         };
-        if intent_enforce_permissions(&state).await
-            && !target_info.manifest.permissions.iter().any(|p| {
-                use acowork_core::Permission;
-                match p {
-                    Permission::IntentReceive(None) => true,
-                    Permission::IntentReceive(Some(s)) => {
-                        s == &target_info.manifest.agent_id
-                            || s == &target_info.instance_id
-                            || s == &req.from_user
-                    }
-                    _ => false,
-                }
-            })
-        {
+        if !chat_client::may_receive_intent(
+            enforce,
+            &target_info.manifest.permissions,
+            &target_info.manifest.agent_id,
+            &target_info.instance_id,
+            &req.from_user,
+        ) {
             // A human mention is not an agent send — only the receive
             // side can deny it (§5: the owner of the conversation is the
             // human message).
@@ -1332,7 +1354,7 @@ mod chat_append_tests {
             .map(|i| serde_json::json!({ "seq": i, "body": "x".repeat(100) }))
             .collect();
         // Three rows cost well over 350 bytes, six rows over 700.
-        let (kept, truncated) = apply_page_budget(Some(&rows), 350);
+        let (kept, truncated) = chat_page::apply_page_budget(Some(&rows), 350);
         assert!(truncated, "rows were dropped, and the reader is told");
         let seqs: Vec<i64> = kept.iter().map(|m| m["seq"].as_i64().unwrap()).collect();
         assert!(
@@ -1347,7 +1369,7 @@ mod chat_append_tests {
         assert!(!seqs.contains(&0), "the oldest row is the one that pays");
 
         // Fits: nothing dropped, nothing reported as truncated.
-        let (all, truncated) = apply_page_budget(Some(&rows), 100_000);
+        let (all, truncated) = chat_page::apply_page_budget(Some(&rows), 100_000);
         assert_eq!(all.len(), 6);
         assert!(!truncated);
 
@@ -1357,13 +1379,13 @@ mod chat_append_tests {
             serde_json::json!({ "seq": 0, "body": "small" }),
             serde_json::json!({ "seq": 1, "body": "y".repeat(5_000) }),
         ];
-        let (kept, truncated) = apply_page_budget(Some(&big), 100);
+        let (kept, truncated) = chat_page::apply_page_budget(Some(&big), 100);
         assert_eq!(kept.len(), 1, "the oversized tail row is kept");
         assert_eq!(kept[0]["seq"], 1);
         assert!(truncated, "the older row was dropped, and that is reported");
 
         // No `messages` array at all is an empty page, not an error.
-        assert_eq!(apply_page_budget(None, 100), (Vec::new(), false));
+        assert_eq!(chat_page::apply_page_budget(None, 100), (Vec::new(), false));
     }
 
     // ADR-106 D8: the card-answer routing tests are gone with the mechanism.

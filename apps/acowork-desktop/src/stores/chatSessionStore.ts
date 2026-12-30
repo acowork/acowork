@@ -120,12 +120,17 @@ export interface ChatQuestionState {
   answerable?: boolean;
   options: Array<{
     session_id: string;
+    /** ADR-137 D7: a routing card's option names the bot it proposes. */
+    agent_instance_id?: string;
     label?: string;
     status?: string;
     origin?: string;
     why?: string;
   }>;
   allow_new_task?: boolean;
+  /** ADR-137 D7: seconds until a routing card stops being answerable; the
+   *  surface hides the card when it reaches zero. Absent on every other card. */
+  expires_in?: number;
 }
 
 export interface ChatDeliveryView {
@@ -188,6 +193,9 @@ export interface ChatMessageRow {
      *  claim/submit playbook stays model-facing. */
     task_id?: string;
     notice_type?: string;
+    /** ADR-137 D7: the routing judgement's one-line reason, on a
+     *  `route_suggestion` card. */
+    why?: string;
     /** ADR-106 D3: the round this reference row names. With
      *  `agent_session_id` + `agent_instance_id` it is the block's address. */
     round_id?: string;
@@ -289,6 +297,13 @@ export interface ChatSessionInfo {
    *  delivered to; absent = such messages stay archive-only (the historical
    *  behaviour, and the default for a group of humans). */
   default_responder?: string;
+  /** ADR-137 D1: the group's auto-route switch. Off = an un-addressed message
+   *  is archived and only humans reply; on = it is routed (straight to the sole
+   *  bot, or through a routing judgement). A group that still names a legacy
+   *  `default_responder` reads as on. */
+  auto_route?: boolean;
+  /** ADR-137 D3: the group's custom routing notes; absent = built-in default. */
+  route_prompt?: string | null;
   /** `participant_id -> unread count` (design 27 §4.6). Only the list
    *  endpoint carries it; reading a session's messages clears mine
    *  server-side. */
@@ -767,6 +782,8 @@ export interface CardAnswerFacts {
   messageId: string;
   text: string;
   attachmentIds: string[];
+  /** ADR-137 D7: present only for a routing card — the bot it proposed. */
+  targetAgentId?: string;
 }
 
 /** Why a card could not be answered, when it could not be.
@@ -809,6 +826,7 @@ export async function fetchCardAnswer(
     message_id?: string;
     text?: string;
     attachment_ids?: string[];
+    target_agent_id?: string;
   };
   return {
     ok: true,
@@ -817,6 +835,7 @@ export async function fetchCardAnswer(
       messageId: v.message_id ?? "",
       text: v.text ?? "",
       attachmentIds: v.attachment_ids ?? [],
+      ...(v.target_agent_id ? { targetAgentId: v.target_agent_id } : {}),
     },
   };
 }

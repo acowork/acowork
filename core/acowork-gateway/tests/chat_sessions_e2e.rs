@@ -1134,24 +1134,23 @@ fn group_mention_fans_out_with_explicit_per_target_status() {
     );
 }
 
-/// ADR-105: an un-addressed group message reaches the group's default
-/// responder instead of being stored and forgotten — and when no responder is
-/// configured it stays archive-only, reported as such rather than silently.
+/// ADR-137 D1: an un-addressed group message in a one-bot group is delivered
+/// straight to that bot once the group's auto-route switch is on — and when the
+/// switch is off it stays archive-only, reported as such rather than silently.
 ///
 /// The three facts this pins on the wire:
 /// * `targets: []` is a *positive* instruction ("you decide"), not a malformed
 ///   mention: the human row is still written once, with `mentions: []` and the
 ///   decision in `auto_routed_to`;
-/// * an uninstalled responder fails *loudly* — the human row it owed carries a
-///   live `delivery.alert`, which is the whole point of the change (the old
-///   silence is the bug), and no receipt row is stored (ADR-105 D5 rev.
-///   2026-11-06: a failure is news, not history);
-/// * clearing the role restores archive-only, so a group of humans never gets
-///   an agent butting in.
+/// * an uninstalled sole agent fails *loudly* — the human row it owed carries a
+///   live `delivery.alert` (ADR-105 D5, unchanged by ADR-137: a failure is
+///   news, not history), and no receipt row is stored;
+/// * turning the switch off restores archive-only, so a group of humans never
+///   gets an agent butting in.
 #[test]
-fn unaddressed_group_message_reaches_the_default_responder() {
+fn unaddressed_group_message_reaches_the_sole_agent_when_auto_route_is_on() {
     let _serial = lock_chain();
-    let (gw, token, root) = boot_multi_user("responder");
+    let (gw, token, root) = boot_multi_user("auto-route");
     let http = gw.http_port;
     let up = user_service_port(&gw.home);
 
@@ -1188,8 +1187,8 @@ fn unaddressed_group_message_reaches_the_default_responder() {
     assert_eq!(rows[0]["kind"].as_str(), Some("user_message"));
     assert_eq!(rows[0]["meta"]["auto_routed_to"], serde_json::Value::Null);
 
-    // Configuring the responder is owner-or-admin; here root is both founder
-    // and bootstrap admin.
+    // The switch is owner-or-admin; here root is both founder and bootstrap
+    // admin.
     let agent_uuid = "9f0d2a44-1111-4222-8333-44445555aef0";
     let b = serde_json::json!({"project_id": "proj-responder-2", "participants": [root, agent_uuid], "title": "R2"});
     let (code, body, _) = http_post_json(
@@ -1202,18 +1201,18 @@ fn unaddressed_group_message_reaches_the_default_responder() {
         .as_str()
         .unwrap()
         .to_string();
-    let uri = format!("/api/chat-sessions/{gsid2}/responder");
-    let set = serde_json::json!({"responder": agent_uuid});
+    let uri = format!("/api/chat-sessions/{gsid2}/route");
+    let set = serde_json::json!({"auto_route": true, "route_prompt": null});
     let (code, body, _) =
         http_post_json_auth(http, &uri, &serde_json::to_vec(&set).unwrap(), &token);
-    assert_eq!(code, 405, "the role is a PUT, not a POST: {body}");
+    assert_eq!(code, 405, "the switch is a PUT, not a POST: {body}");
     let (code, body, _) =
         http_put_json_auth(http, &uri, &serde_json::to_vec(&set).unwrap(), &token);
     assert!(
         (200..300).contains(&code),
-        "owner sets the responder: {code} {body}"
+        "owner turns the switch on: {code} {body}"
     );
-    assert_eq!(json_parse(&body)["responder"].as_str(), Some(agent_uuid));
+    assert_eq!(json_parse(&body)["auto_route"].as_bool(), Some(true));
 
     // The delivery itself: the agent is not installed, so the outcome is a
     // loud per-target failure PLUS a durable receipt — never silence.
@@ -1264,13 +1263,13 @@ fn unaddressed_group_message_reaches_the_default_responder() {
         "a live alert still has life left when it is read: {alert:?}"
     );
 
-    // Clearing the role goes back to archive-only (a group of humans must be
-    // able to stop the agent from answering).
-    let clear = serde_json::json!({"responder": null});
+    // Turning the switch off goes back to archive-only (a group of humans must
+    // be able to stop the agent from answering).
+    let clear = serde_json::json!({"auto_route": false, "route_prompt": null});
     let (code, body, _) =
         http_put_json_auth(http, &uri, &serde_json::to_vec(&clear).unwrap(), &token);
     assert!((200..300).contains(&code), "clear: {code} {body}");
-    assert_eq!(json_parse(&body)["responder"], serde_json::Value::Null);
+    assert_eq!(json_parse(&body)["auto_route"].as_bool(), Some(false));
     let m = serde_json::json!({"chat_session_id": gsid2, "from_user": root, "targets": [], "text": "just us now"});
     let (code, body, _) = http_post_json_auth(
         http,

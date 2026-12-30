@@ -153,6 +153,8 @@ mod tests {
             participants,
             repo: None,
             default_responder: None,
+            auto_route: false,
+            route_prompt: None,
         }
     }
 

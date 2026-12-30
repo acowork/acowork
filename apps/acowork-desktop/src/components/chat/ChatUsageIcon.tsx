@@ -15,8 +15,10 @@
  * with the ADR-100 bound-primary fallback).
  */
 import { useEffect, useRef, useState } from "react";
-import { Gauge, X } from "lucide-react";
+import { Gauge, Route, X } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
+import { getGatewayUrl } from "../../lib/config";
+import { useAuthStore } from "../../stores/authStore";
 import { useChatStore } from "../../stores/chatStore";
 import {
   useChatHostSession,
@@ -167,9 +169,71 @@ export function ChatUsageIcon({
               hostByAgent={hostByAgent}
               resolveName={resolveName}
             />
+            <RouteUsageRow chatSessionId={chatSessionId} />
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Mirrors acowork-user `RouteUsage` (ADR-137 D12). */
+interface RouteUsage {
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+/**
+ * ADR-137 D12: the group's routing spend, one line under the bot rows. A
+ * routing judgement is a bare one-shot call — no conversation, so there is no
+ * window to compare against and no per-turn figure worth showing. Only the
+ * running total is read (on every open, since the popover is short-lived and
+ * the figure changes outside any store subscription); a group with no billable
+ * judgement renders nothing rather than a zero.
+ */
+function RouteUsageRow({ chatSessionId }: { chatSessionId: string }) {
+  const { t } = useTranslation();
+  const [usage, setUsage] = useState<RouteUsage | null>(null);
+  useEffect(() => {
+    if (typeof fetch !== "function") return;
+    let alive = true;
+    setUsage(null);
+    // Same bearer header as every other chat-session read: the user service
+    // identifies the caller from it, and an anonymous GET is a 401 — which
+    // would keep this row from ever rendering.
+    const token = useAuthStore.getState().accessToken;
+    fetch(
+      `${getGatewayUrl()}/api/chat-sessions/${encodeURIComponent(chatSessionId)}/route`,
+      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+    )
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((body: { route_usage?: RouteUsage } | null) => {
+        if (alive) setUsage(body?.route_usage ?? null);
+      })
+      .catch(() => {
+        if (alive) setUsage(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [chatSessionId]);
+  if (!usage || usage.calls === 0) return null;
+  return (
+    <div
+      data-testid="route-usage"
+      className="flex items-center justify-between gap-2 border-t border-border-outer/50 py-1.5 mt-1.5"
+      title={t("chatUsage.routeHint")}
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Route size={12} strokeWidth={2} className="shrink-0 text-text-tertiary" />
+        <span className="truncate text-text-secondary">{t("chatUsage.route")}</span>
+      </span>
+      <span className="ml-2 shrink-0 font-mono text-text-tertiary">
+        {t("chatUsage.routeTotal")}
+        <span className="text-text-disabled"> </span>
+        {formatTokens(usage.prompt_tokens + usage.completion_tokens)}
+      </span>
     </div>
   );
 }

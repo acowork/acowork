@@ -450,6 +450,9 @@ export interface ChatQuestionState {
   answerable?: boolean
   options: ChatCandidateOption[]
   allow_new_task?: boolean
+  /** ADR-137 D7: seconds until a routing card stops being answerable; the
+   *  surface hides the card when it reaches zero. Absent on every other card. */
+  expires_in?: number
 }
 
 export interface ChatDeliveryView {
@@ -493,6 +496,9 @@ export interface ChatMessageRow {
     status?: string
     repo?: string
     notice_type?: string
+    /** ADR-137 D7: the routing judgement's one-line reason, on a
+     *  `route_suggestion` card. */
+    why?: string
     /** The group `@` fan-out: the participant ids this human row addressed
      *  (design 27 §5.3.1). The client resolves `@Name` text into this list at
      *  send time; the service stores it, and the surface paints a chip per id.
@@ -617,6 +623,8 @@ export interface ChatBlockEntry {
  *  tooltip, never as the label: a human decides by name, not by inference score. */
 export interface ChatCandidateOption {
   session_id: string
+  /** ADR-137 D7: a routing card's option names the bot it proposes. */
+  agent_instance_id?: string
   label?: string
   status?: string
   origin?: string
@@ -650,6 +658,9 @@ export interface ChatSessionInfo {
   /** ADR-105: the agent instance an un-addressed message in this group is
    *  routed to. Absent = the group has no default and such a row archives. */
   default_responder?: string
+  /** ADR-137 D1: the group's auto-route switch (on = un-addressed messages are
+   *  routed). */
+  auto_route?: boolean
   /** Group owner for a `user_group` (ADR-098 governance). */
   owner?: string
 }

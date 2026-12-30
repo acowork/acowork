@@ -84,6 +84,7 @@ import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { DeliveryAlertLine } from "./DeliveryAlertLine";
 import {
   answerWithChoice,
+  dismissRouteCard,
   groupCardAddress,
   isCardNotice,
   type CardAnswerHandler,
@@ -1351,6 +1352,22 @@ export function GroupChatPanel({
       if (!activeGroupId) return false;
       const cardId = card.meta?.message_id;
       if (!cardId) return false;
+      // ADR-137 D7: "don't" closes the routing card and delivers nothing.
+      if (choice.dismiss) {
+        try {
+          await dismissRouteCard(activeGroupId, cardId);
+          await useChatSessionStore.getState().refresh(activeGroupId, true);
+          return true;
+        } catch (cause) {
+          showToast({
+            type: "error",
+            message: `${t("chatView.routeCard.dismissFailed")} (${
+              cause instanceof Error ? cause.message : String(cause)
+            })`,
+          });
+          return false;
+        }
+      }
       const lookup = await fetchCardAnswer(activeGroupId, cardId);
       if (!lookup.ok) {
         // A round already settled the question (`already_answered`) settles
@@ -1363,14 +1380,18 @@ export function GroupChatPanel({
       }
       const answer = answerWithChoice(lookup.facts, choice);
       if (!answer) return false;
-      const mentioned = resolveMentions(answer.text, agentParticipants);
-      // The card came from one agent, so the answer must reach that one: the
-      // original message may have named nobody (the group's default responder
-      // took it, ADR-105), and an address that is not a target of this send is
-      // refused by the Gateway rather than dropped.
-      const targets = mentioned.includes(answer.agentId)
-        ? mentioned
-        : [...mentioned, answer.agentId];
+      // A routing card addresses the bot it proposed, as a plain direct @ —
+      // no session and no new-work address ride along (ADR-137 D7).
+      const targets = answer.targetAgentId
+        ? [answer.targetAgentId]
+        : resolveMentions(answer.text, agentParticipants);
+      // An agent's card came from one agent, so the answer must reach that
+      // one: the original message may have named nobody (the group's default
+      // responder took it, ADR-105), and an address that is not a target of
+      // this send is refused by the Gateway rather than dropped.
+      if (!answer.targetAgentId && !targets.includes(answer.agentId)) {
+        targets.push(answer.agentId);
+      }
       void useChatSessionStore
         .getState()
         .sendGroupText(
@@ -1379,7 +1400,9 @@ export function GroupChatPanel({
           targets,
           undefined,
           answer.attachmentIds,
-          groupCardAddress(answer),
+          // A routing card names no session, so it carries no address beyond
+          // the re-delivered row id.
+          answer.targetAgentId ? { messageId: answer.messageId } : groupCardAddress(answer),
           // The card names one agent, and the send carries exactly that
           // mention list (ADR-106 revision 2026-11-08): the ladder's own
           // answer for these inputs is the target list, so it is asked here
@@ -1420,6 +1443,13 @@ export function GroupChatPanel({
       mentions: targets,
       repliedRow,
       defaultResponder: group?.default_responder ?? null,
+      // ADR-137 D1: with the switch on, a one-bot group routes straight to
+      // its bot, so that bot is the expected responder; a multi-bot group's
+      // judgement names nobody until the human decides, so nobody is claimed.
+      autoRouteSoleAgent:
+        group?.auto_route && agentParticipants.length === 1
+          ? agentParticipants[0].id
+          : null,
     });
     const ok = await useChatSessionStore
       .getState()

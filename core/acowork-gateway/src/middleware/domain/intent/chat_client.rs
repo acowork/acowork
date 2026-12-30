@@ -19,6 +19,8 @@
 //! failures as "deliver without a chat binding" (one-off cross-agent
 //! messages keep working when the user service is down).
 
+use acowork_core::Permission;
+use acowork_core::intent::chat_kinds;
 use acowork_core::protocol::ChatAttachmentMeta;
 use serde::{Deserialize, Serialize};
 
@@ -141,6 +143,53 @@ pub struct SessionInfo {
     /// an un-addressed group message stays archive-only.
     #[serde(default)]
     pub default_responder: Option<String>,
+    /// ADR-137 D1: the group's auto-route switch and its custom routing notes.
+    /// Kept by the user service on the session row and read here at delivery.
+    #[serde(default)]
+    pub auto_route: bool,
+    #[serde(default)]
+    pub route_prompt: Option<String>,
+}
+
+impl SessionInfo {
+    /// ADR-137 D1: a group whose switch is on, or one that still names a
+    /// legacy default responder, routes its un-addressed messages.
+    pub fn auto_route_enabled(&self) -> bool {
+        chat_kinds::auto_route_enabled(self.auto_route, self.default_responder.as_deref())
+    }
+
+    /// The one live agent participant of a group, when the group has exactly
+    /// one: with the switch on, an un-addressed message goes straight to it,
+    /// with no model call (ADR-137 D1).
+    pub fn sole_live_agent(&self) -> Option<&str> {
+        let mut agents = self.participants.iter().filter(|p| p.is_agent());
+        let first = agents.next()?;
+        agents.next().is_none().then(|| first.id())
+    }
+}
+
+/// May this installed agent receive a human's intent?
+///
+/// One rule, two readers: the delivery's target-side permission view in
+/// `deliver_mentions`, and the candidate list of a group-routing judgement
+/// (ADR-137 D4: "the same rule the delivery applies"). A scope on
+/// `IntentReceive` names its holder by agent id, by instance id, or by the
+/// human it is scoped to.
+pub fn may_receive_intent(
+    enforce_permissions: bool,
+    permissions: &[acowork_core::Permission],
+    agent_id: &str,
+    instance_id: &str,
+    from_user: &str,
+) -> bool {
+    !enforce_permissions
+        || permissions.iter().any(|perm| match perm {
+            Permission::IntentReceive(None) => true,
+            Permission::IntentReceive(Some(scope)) => {
+                scope == agent_id || scope == instance_id || scope == from_user
+            }
+            _ => false,
+        })
 }
 
 /// The subset of `SessionMessage` the Gateway writes (system append).
@@ -369,6 +418,36 @@ pub async fn record_delivery_alert(
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         return Err(format!("chat alert {status}: {body}"));
+    }
+    Ok(())
+}
+
+/// `POST /internal/chat-sessions/{id}/route/usage` — fold one routing
+/// judgement's provider-reported tokens into the group's running total (ADR-137
+/// D12). The judgement is the Gateway's own call, so nobody else can report
+/// its cost; best-effort like every chat-side call here (a counter that cannot
+/// be written costs the usage menu a figure, never the judgement).
+pub async fn add_route_usage(
+    port: u16,
+    session_id: &str,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+) -> Result<(), String> {
+    let resp = client()
+        .post(format!(
+            "http://127.0.0.1:{port}/internal/chat-sessions/{session_id}/route/usage"
+        ))
+        .json(&serde_json::json!({
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+        }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("chat route usage {status}: {body}"));
     }
     Ok(())
 }

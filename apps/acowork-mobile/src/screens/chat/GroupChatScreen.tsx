@@ -81,7 +81,7 @@ import {
   mayAnswerCard,
   type CardChoice,
 } from '../../lib/chatCardAnswer'
-import { fetchCardAnswer } from '../../lib/api'
+import { dismissRouteCard, fetchCardAnswer } from '../../lib/api'
 import { turnInflight, resolveExpectedResponders } from '../../lib/chatTurnInflight'
 import {
   hostTurnState,
@@ -342,6 +342,11 @@ export function GroupChatScreen() {
       mentions: targets,
       repliedRow: opts.inReplyTo ? opts.repliedRow : undefined,
       defaultResponder: group?.default_responder ?? null,
+      // ADR-137 D1: a one-bot group with the switch on routes straight to its
+      // bot, so that bot is the expected responder; a multi-bot group's
+      // judgement names nobody until the human decides.
+      autoRouteSoleAgent:
+        group?.auto_route && agentParticipants.length === 1 ? (agentParticipants[0]?.id ?? null) : null,
     })
     setDraft('')
     setReplyTo(null)
@@ -420,6 +425,16 @@ export function GroupChatScreen() {
   const answerCard = async (card: ChatMessageRow, choice: CardChoice) => {
     const cardId = card.meta?.message_id
     if (!cardId || !activeGroupId) return
+    // ADR-137 D7: "don't" closes the routing card and delivers nothing.
+    if (choice.dismiss) {
+      try {
+        await dismissRouteCard(activeGroupId, cardId)
+        await useChatSessionStore.getState().refresh(activeGroupId)
+      } catch {
+        setTransientHint(tr('关闭建议卡失败'))
+      }
+      return
+    }
     const lookup = await fetchCardAnswer(activeGroupId, cardId)
     if (!lookup.ok) {
       if (lookup.reason === 'gone') setTransientHint(tr('这张卡片已无法回答'))
@@ -427,9 +442,13 @@ export function GroupChatScreen() {
     }
     const answer = answerWithChoice(lookup.facts, choice)
     if (!answer) return
-    const mentioned = resolveMentions(answer.text, agentParticipants)
-    const targets = mentioned.includes(answer.agentId) ? mentioned : [...mentioned, answer.agentId]
-    const addr = groupCardAddress(answer)
+    // A routing card addresses the bot it proposed, as a plain direct @ —
+    // no session and no new-work address ride along (ADR-137 D7).
+    const targets = answer.targetAgentId
+      ? [answer.targetAgentId]
+      : resolveMentions(answer.text, agentParticipants)
+    if (!answer.targetAgentId && !targets.includes(answer.agentId)) targets.push(answer.agentId)
+    const addr = answer.targetAgentId ? { messageId: answer.messageId } : groupCardAddress(answer)
     setDraft('')
     setReplyTo(null)
     stickNow()

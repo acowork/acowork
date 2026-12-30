@@ -198,6 +198,13 @@
     "cardAsk": "Bot Question",
     "cardApproval": "Approval Required",
     "cardAnswerGone": "This card can no longer be answered — the message it asks about is gone",
+    "routeCard": {
+      "title": "Routing suggestion",
+      "advisory": "A suggestion — you decide whether to send",
+      "deliverTo": "Send to {{name}}",
+      "dismiss": "No thanks",
+      "dismissFailed": "Could not close the suggestion"
+    },
     "continueFailed": "Couldn't resume this run — try again",
     "cardPause": "Step Confirmation",
     "cardApprove": "Approve",
@@ -474,6 +481,9 @@
     "cacheWrite": "Cache write",
     "estCost": "Est. cost",
     "byModel": "By model (chat total)",
+    "route": "Auto-route",
+    "routeTotal": "Total",
+    "routeHint": "Tokens spent by the routing judgements that pick a bot for un-addressed messages (cumulative; a routing call has no context window, so only the total is shown)",
     "usedThisTurn": "Used this turn",
     "byAgent": "By bot (chat total)",
     "unknownModel": "Unknown model",
@@ -3243,15 +3253,26 @@
   "groupTasks": {
     "title": "Tasks"
   },
-  "groupResponder": {
-    "title": "Default responder",
-    "valueNone": "Not set",
-    "hint": "A message in this group that @-mentions nobody goes to this bot. It then decides, on its own, whether to answer directly or hand the turn to a running task.",
-    "readOnlyHint": "A message in this group that @-mentions nobody goes to this bot. Only the group owner or an admin can change it.",
-    "none": "None (un-addressed messages are only archived)",
-    "saved": "Default responder updated",
+  "groupRoute": {
+    "title": "Auto-route",
+    "stateOn": "On",
+    "stateOff": "Off",
+    "switchLabel": "Auto-route switch",
+    "hintOn": "A message that @-mentions nobody gets one routing judgement: with a single bot it goes straight to that bot; with several, you get a suggestion card and nothing is sent until you click “Send to”.",
+    "hintOff": "Off: a message that @-mentions nobody is only archived, and only humans can reply.",
+    "readOnlyHint": "Only the group owner or an admin can change auto-route.",
+    "promptLabel": "Routing notes",
+    "promptHint": "Group rules for the routing judgement, e.g. “data questions go to the analyst”. Leave empty to use the default prompt alone.",
+    "showDefault": "Show default prompt",
+    "hideDefault": "Hide default prompt",
+    "restoreDefault": "Restore default",
+    "restoreTitle": "Clear the custom notes and use the default prompt alone",
+    "save": "Save",
+    "cancel": "Cancel",
+    "saved": "Auto-route settings saved",
     "saveFailed": "Save failed",
-    "missing": "This bot has left the group"
+    "tooLong": "Routing notes are limited to 2000 characters",
+    "privacy": "While on, the group's recent chat history (including other members' messages) is sent to the model service to decide which bot should take a message; that service may not be the same provider the group's bots use."
   },
   "groupSettings": {
     "title": "Group settings"

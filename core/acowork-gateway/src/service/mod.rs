@@ -26,6 +26,9 @@ pub use cron::CronService;
 pub mod intent {
     pub use crate::middleware::domain::intent::*;
 }
+pub mod group_route {
+    pub use crate::middleware::domain::group_route::*;
+}
 pub mod intent_delivery;
 pub use intent_delivery::IntentDeliveryService;
 pub mod agent_autostart;
@@ -71,6 +74,9 @@ pub use hosted_app::AppFrameworkService;
 
 // Common mechanisms the edge still needs (rate / caches / stores). Kept under
 // `service` so adapters never name `middleware::common` for business wiring.
+pub mod chat_page {
+    pub use crate::middleware::common::chat_page::*;
+}
 pub mod embedding_providers {
     pub use crate::middleware::common::embedding_providers::*;
 }

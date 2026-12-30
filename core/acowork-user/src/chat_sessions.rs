@@ -50,6 +50,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
+use acowork_core::intent::chat_kinds;
 use serde::{Deserialize, Serialize};
 
 /// Fixed message vocabulary (design 27 §4.2, Wave 2B). Anything else is
@@ -409,6 +410,11 @@ pub struct IntentMeta {
     /// proposal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_new_task: Option<bool>,
+    /// ADR-137 D6: the routing judgement's one-line rationale on a
+    /// `route_suggestion` card. A guess the surface shows as plain text — never
+    /// a log fact. Registered here for the same reason as [`Self::options`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// ADR-106 revision 2026-11-04: the `@session` material a human pinned to
     /// their utterance — one `{agent_instance_id, session_id, round_id,
     /// terminal}` quadruple per reference, **coordinates only, never a body**
@@ -625,11 +631,31 @@ pub struct ChatSession {
     /// agent participant. The chosen agent then runs its own Chat Router, so
     /// "who answers" stays a per-agent semantic decision (ADR-099). Group kinds
     /// only; governed like every other group mutation (owner-or-admin), written
-    /// through [`set_default_responder`], and cleared when the named agent
+    /// through the route options ([`set_route_options`], which clears it), and cleared when the named agent
     /// leaves the group ([`remove_participant`]) or the roster is re-synced
     /// without it ([`sync_group`]) so a stale id can never route into the void.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_responder: Option<String>,
+    /// ADR-137 D1: the group's auto-route switch. Off = an un-addressed human
+    /// message is archived and only humans reply; on = a one-bot group gets it
+    /// delivered straight to that bot, and a multi-bot group gets one routing
+    /// judgement (ADR-137 D2). Group kinds only; written through
+    /// [`set_route_options`] behind the owner-or-admin gate.
+    #[serde(default)]
+    pub auto_route: bool,
+    /// ADR-137 D3: the group's own routing knowledge, appended to the built-in
+    /// routing prompt as "group notes". `None` = the built-in default alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_prompt: Option<String>,
+    /// ADR-137 D12: the group's cumulative routing spend — what the routing
+    /// judgements cost, summed over every judgement that returned a billable
+    /// body. A judgement is a bare one-shot call with no conversation, so it
+    /// has no window and no per-turn snapshot: only the running total means
+    /// anything, and only the Gateway (the caller) knows it. Written through
+    /// [`add_route_usage`]; never folded into an agent's `chat_token_usage`
+    /// ledger, because the spend belongs to no agent.
+    #[serde(default)]
+    pub route_usage: RouteUsage,
     /// The Chat surface's last seed pick, persisted server-side (design 27
     /// §4.5). `None` = the user never chose one on this pair's surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -864,6 +890,9 @@ fn write_new(
         title: title.to_string(),
         owner: owner.map(str::to_string),
         default_responder: None,
+        auto_route: false,
+        route_usage: RouteUsage::default(),
+        route_prompt: None,
         session_config: None,
         project_deleted_at: None,
         project_id: project_id.map(str::to_string),
@@ -1054,11 +1083,27 @@ pub fn append_message(
     let _g = lock(&tlock);
 
     let mut session = load(data_dir, session_id)?;
-    let writer = session
-        .participants
-        .iter()
-        .find(|p| p.id == msg.from)
-        .ok_or_else(|| "sender is not a participant of this session".to_string())?;
+    // ADR-137 D6: the routing card is the platform's question, not a
+    // participant's. Only the two routing notices may be sent under the
+    // platform's name — anything else still has to name a member, so no
+    // producer can slip an anonymous row into the log.
+    let from_platform = msg.kind == KIND_SYSTEM_NOTICE
+        && msg.from == chat_kinds::ROUTE_PLATFORM_SENDER
+        && matches!(
+            msg.meta.notice_type.as_str(),
+            chat_kinds::ROUTE_SUGGESTION | chat_kinds::ROUTE_SUGGESTION_CLOSED
+        );
+    let writer = if from_platform {
+        None
+    } else {
+        Some(
+            session
+                .participants
+                .iter()
+                .find(|p| p.id == msg.from)
+                .ok_or_else(|| "sender is not a participant of this session".to_string())?,
+        )
+    };
     // §8.1: the message kind must match the writer's identity type —
     // validation lives at the single write entry, not at the callers.
     // Wave 2B vocabulary (§4.2): `agent_message` / `interaction_request`
@@ -1067,7 +1112,8 @@ pub fn append_message(
     // behalf and carries no identity constraint beyond membership.
     // Untyped (legacy) participants skip the type check; membership is
     // still enforced.
-    match (msg.kind.as_str(), writer.identity) {
+    let writer_identity = writer.and_then(|w| w.identity);
+    match (msg.kind.as_str(), writer_identity) {
         (KIND_USER_MESSAGE, Some(ParticipantIdentity::Agent)) => {
             return Err("only human participants may write user_message".to_string());
         }
@@ -1565,15 +1611,89 @@ pub fn transfer_owner(
     Ok(session)
 }
 
-/// Set (or clear) a group's default responder — the agent an un-addressed
-/// human message is delivered to (ADR-105, design 27 §5.3.1 revision).
+/// Upper bound on a group's custom routing prompt (ADR-137 D3): it is a few
+/// lines of routing knowledge, not a second system prompt.
+pub use acowork_core::intent::chat_kinds::ROUTE_PROMPT_MAX_CHARS;
+
+/// A group's auto-route switch, or the write that changes it (ADR-137 D1/D3).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RouteOptions {
+    pub auto_route: bool,
+    pub route_prompt: Option<String>,
+}
+
+impl ChatSession {
+    /// Whether un-addressed messages in this group are routed at all (ADR-137
+    /// D1). A legacy group that still names a default responder counts as on:
+    /// it relied on a bot answering, and the upgrade must not silence it. The
+    /// next [`set_route_options`] clears the legacy field.
+    pub fn auto_route_enabled(&self) -> bool {
+        chat_kinds::auto_route_enabled(self.auto_route, self.default_responder.as_deref())
+    }
+}
+
+/// A group's cumulative routing spend (ADR-137 D12). Counters only: the
+/// judgement has no conversation, so there is no last-turn or window figure
+/// to keep, and the deployment's fallback chain means a provider breakdown
+/// would be a table nobody reads — the menu shows one number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteUsage {
+    /// Judgements that returned a billable body. A call the provider refused
+    /// reports no usage and is not counted.
+    pub calls: u64,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+}
+
+impl RouteUsage {
+    /// The one figure the usage menu shows.
+    pub fn total_tokens(&self) -> u64 {
+        self.prompt_tokens.saturating_add(self.completion_tokens)
+    }
+}
+
+/// Fold one routing judgement's provider-reported usage into the group's
+/// running total (ADR-137 D12). Called by the Gateway through the internal
+/// route right after a judgement body came back; group kinds only, because a
+/// judgement is never run elsewhere. A zero-usage body changes nothing.
+pub fn add_route_usage(
+    data_dir: &Path,
+    session_id: &str,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+) -> Result<RouteUsage, String> {
+    validate_session_id(session_id)?;
+    if prompt_tokens == 0 && completion_tokens == 0 {
+        return load(data_dir, session_id).map(|s| s.route_usage);
+    }
+    let dir = session_dir(data_dir, session_id);
+    let tlock = session_lock(&dir);
+    let _g = lock(&tlock);
+    let mut session = load(data_dir, session_id)?;
+    if !session.kind.is_group() {
+        return Err("not_a_group_session".to_string());
+    }
+    session.route_usage.calls = session.route_usage.calls.saturating_add(1);
+    session.route_usage.prompt_tokens = session
+        .route_usage
+        .prompt_tokens
+        .saturating_add(prompt_tokens);
+    session.route_usage.completion_tokens = session
+        .route_usage
+        .completion_tokens
+        .saturating_add(completion_tokens);
+    save(&dir, &session)?;
+    Ok(session.route_usage)
+}
+
+/// Set a group's auto-route switch and custom routing prompt (ADR-137 D1/D3).
 ///
-/// `None` restores the historical archive-only behaviour: the group's agents
-/// stay quiet unless someone @-mentions them.
+/// Both fields are replaced whole-value; a blank prompt is stored as `None`
+/// ("use the built-in default"). Writing clears any legacy `default_responder`
+/// — the two are alternative answers to the same question and the switch wins.
 ///
 /// Validation is the point of this function, so all of it happens on the
-/// locked snapshot, in one place, for every caller (HTTP surface and any
-/// future internal path):
+/// locked snapshot, in one place, for every caller:
 ///
 /// - participation first — a non-member gets `not_a_participant` (the HTTP
 ///   layer turns that into the hidden 404, never a 403);
@@ -1581,25 +1701,30 @@ pub fn transfer_owner(
 ///   no group surface to configure and answers with `not_a_group_session`;
 /// - owner-or-admin governance, same gate as every other group mutation
 ///   ([`can_govern_group`], ADR-098);
-/// - the named agent must be a **typed agent participant** right now. A human
-///   id, an untyped legacy row, or an id that is not in the roster is refused
-///   rather than stored: this field is the whole routing table for a message
-///   nobody addressed, so an unvalidated value is a message that goes nowhere.
+/// - the prompt fits [`ROUTE_PROMPT_MAX_CHARS`].
 ///
 /// Writing the same value again is idempotent but still saves nothing — the
 /// caller gets the session row back either way, so the panel can adopt the
 /// server's copy as the source of truth.
-pub fn set_default_responder(
+pub fn set_route_options(
     data_dir: &Path,
     session_id: &str,
-    responder: Option<&str>,
+    options: &RouteOptions,
     who: &str,
     is_admin: bool,
 ) -> Result<ChatSession, String> {
     validate_session_id(session_id)?;
-    let wanted = responder.map(str::trim).filter(|r| !r.is_empty());
-    if wanted.is_some_and(|r| r.contains('/') || r.contains('\\')) {
-        return Err("responder id is not a valid identifier".to_string());
+    let prompt = options
+        .route_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
+    if prompt
+        .as_ref()
+        .is_some_and(|p| p.chars().count() > ROUTE_PROMPT_MAX_CHARS)
+    {
+        return Err("route_prompt_too_long".to_string());
     }
     let dir = session_dir(data_dir, session_id);
     let tlock = session_lock(&dir);
@@ -1614,31 +1739,24 @@ pub fn set_default_responder(
     if !can_govern_group(&session, who, is_admin) {
         return Err("not_authorized".to_string());
     }
-    if let Some(agent) = wanted
-        && !is_agent_participant(&session, agent)
+    if session.auto_route == options.auto_route
+        && session.route_prompt == prompt
+        && session.default_responder.is_none()
     {
-        return Err("the default responder must be an agent member of this group".to_string());
-    }
-    if session.default_responder.as_deref() == wanted {
         return Ok(session);
     }
-    session.default_responder = wanted.map(str::to_string);
+    session.auto_route = options.auto_route;
+    session.route_prompt = prompt;
+    session.default_responder = None;
     save(&dir, &session)?;
     Ok(session)
 }
 
-/// Is `id` a **typed** agent participant of this session?
-///
-/// Typed is load-bearing: `ParticipantIdentity::Agent` is the only evidence a
-/// row carries that the id is an agent instance rather than a human account or
-/// an untyped legacy id. The default responder needs that evidence (ADR-105) —
-/// "who answers" cannot be a human, and guessing from an untyped row is exactly
-/// the kind of heuristic that silently routes a message to the wrong party.
-fn is_agent_participant(session: &ChatSession, id: &str) -> bool {
-    session
-        .participants
-        .iter()
-        .any(|p| p.id == id && p.identity == Some(ParticipantIdentity::Agent))
+#[cfg(test)]
+pub(crate) fn set_legacy_default_responder(dir: &Path, session_id: &str, responder: &str) {
+    let mut session = load(dir, session_id).expect("load session");
+    session.default_responder = Some(responder.to_string());
+    save(&session_dir(dir, session_id), &session).expect("save session");
 }
 
 /// Pair index file: sorted participant-pair key → agent-agent session id.
@@ -6879,12 +6997,15 @@ mod tests {
         attach_group_previews(&dir, &mut rows);
         assert_eq!(rows[0].last_message_preview.as_deref(), Some("second tail"));
     }
-    /// ADR-105: the default responder is a validated *role on a member*, not a
-    /// free-form id. Pins the four gates — group kind, participant, governance,
-    /// typed agent — plus the two lifecycle edges that could otherwise leave a
-    /// stale id behind (member removal, PM roster sync).
+    /// ADR-137 D1: the auto-route switch and the group's custom prompt are a
+    /// governed group mutation. Pins the gates — group kind, participant,
+    /// governance, prompt length — and the legacy default responder's
+    /// compatibility: it counts as "on" until the first write clears it.
+    /// ADR-137 D12: routing spend is a running total on the group row — one
+    /// call per billable judgement, zero-usage bodies change nothing, and a
+    /// 1:1 session (where no judgement ever runs) refuses the write.
     #[test]
-    fn default_responder_is_validated_and_cleared_with_its_member() {
+    fn route_usage_accumulates_on_the_group_row_only() {
         let dir = temp_dir();
         let members = [
             Participant::new("u-a", ParticipantIdentity::Human),
@@ -6901,29 +7022,108 @@ mod tests {
             1,
         )
         .expect("group");
-        assert_eq!(g.default_responder, None, "unset by default");
+        assert_eq!(g.route_usage, RouteUsage::default());
+        assert_eq!(g.route_usage.total_tokens(), 0);
 
-        // Owner sets it; the stored row is the response.
-        let set = set_default_responder(&dir, &g.session_id, Some("agent-1"), "u-a", false)
-            .expect("owner sets the responder");
-        assert_eq!(set.default_responder.as_deref(), Some("agent-1"));
+        let first = add_route_usage(&dir, &g.session_id, 300, 20).expect("fold");
+        assert_eq!((first.calls, first.total_tokens()), (1, 320));
+        let second = add_route_usage(&dir, &g.session_id, 100, 5).expect("fold");
+        assert_eq!((second.calls, second.total_tokens()), (2, 425));
+        // A body the provider did not itemise is not a call.
+        let same = add_route_usage(&dir, &g.session_id, 0, 0).expect("no-op");
+        assert_eq!(same, second);
+        // Survives a reload: the counter is on the row, not in memory.
+        assert_eq!(load(&dir, &g.session_id).unwrap().route_usage, second);
+
+        let pair = ensure_pair(
+            &dir,
+            Participant::new("u-a", ParticipantIdentity::Human),
+            Participant::new("agent-1", ParticipantIdentity::Agent),
+            SessionKind::UserAgent,
+            1,
+        )
+        .expect("pair");
         assert_eq!(
-            load(&dir, &g.session_id).unwrap().default_responder.as_deref(),
-            Some("agent-1"),
-            "durable, not a response-only echo"
+            add_route_usage(&dir, &pair.session_id, 10, 1).unwrap_err(),
+            "not_a_group_session"
+        );
+    }
+
+    #[test]
+    fn route_options_are_governed_group_only_and_replace_the_legacy_responder() {
+        let dir = temp_dir();
+        let members = [
+            Participant::new("u-a", ParticipantIdentity::Human),
+            Participant::new("agent-1", ParticipantIdentity::Agent),
+            Participant::new("agent-2", ParticipantIdentity::Agent),
+        ];
+        let g = create_session(
+            &dir,
+            SessionKind::UserGroup,
+            &members,
+            "G",
+            Some("u-a"),
+            None,
+            1,
+        )
+        .expect("group");
+        assert!(!g.auto_route, "off by default");
+        assert_eq!(g.route_prompt, None);
+        assert!(!g.auto_route_enabled());
+
+        // A legacy group that named a default responder is not silenced.
+        set_legacy_default_responder(&dir, &g.session_id, "agent-1");
+        assert!(
+            load(&dir, &g.session_id).unwrap().auto_route_enabled(),
+            "a legacy responder counts as on"
+        );
+
+        // Owner turns it on with a prompt; the stored row is the response.
+        let set = set_route_options(
+            &dir,
+            &g.session_id,
+            &RouteOptions {
+                auto_route: true,
+                route_prompt: Some("  数据问题找分析师  ".into()),
+            },
+            "u-a",
+            false,
+        )
+        .expect("owner sets the route options");
+        assert!(set.auto_route);
+        assert_eq!(
+            set.route_prompt.as_deref(),
+            Some("数据问题找分析师"),
+            "trimmed"
+        );
+        assert_eq!(
+            set.default_responder, None,
+            "the first write clears the legacy role"
+        );
+        let stored = load(&dir, &g.session_id).unwrap();
+        assert!(
+            stored.auto_route && stored.route_prompt.is_some(),
+            "durable"
         );
 
         // A plain member may read but not govern.
         assert_eq!(
-            set_default_responder(&dir, &g.session_id, Some("agent-2"), "agent-1", false)
-                .unwrap_err(),
+            set_route_options(
+                &dir,
+                &g.session_id,
+                &RouteOptions::default(),
+                "agent-1",
+                false
+            )
+            .unwrap_err(),
             "not_authorized"
         );
         // An admin may (ADR-098 governance) — but still only from inside the
         // group: participation is the entry permission on every group route, a
         // stranger gets the hidden 404 even with the admin role.
         assert_eq!(
-            set_default_responder(&dir, &g.session_id, Some("agent-2"), "u-x", true).unwrap_err(),
+            set_route_options(&dir, &g.session_id, &RouteOptions::default(), "u-x", true)
+                .unwrap_err(),
             "not_a_participant"
         );
         add_participant(
@@ -6933,52 +7133,78 @@ mod tests {
             1,
         )
         .expect("invite admin");
-        assert!(set_default_responder(&dir, &g.session_id, Some("agent-2"), "u-admin", true).is_ok());
-
-        // A human member is not a responder; neither is a stranger, and both
-        // are refused on the snapshot rather than stored.
-        assert!(set_default_responder(&dir, &g.session_id, Some("u-a"), "u-a", false).is_err());
         assert!(
-            set_default_responder(&dir, &g.session_id, Some("ghost"), "u-a", false).is_err()
+            set_route_options(
+                &dir,
+                &g.session_id,
+                &RouteOptions::default(),
+                "u-admin",
+                true
+            )
+            .is_ok()
         );
+
+        // The prompt is bounded, and the bound is enforced before anything is
+        // stored.
+        let too_long = "长".repeat(ROUTE_PROMPT_MAX_CHARS + 1);
+        assert_eq!(
+            set_route_options(
+                &dir,
+                &g.session_id,
+                &RouteOptions {
+                    auto_route: true,
+                    route_prompt: Some(too_long)
+                },
+                "u-a",
+                false
+            )
+            .unwrap_err(),
+            "route_prompt_too_long"
+        );
+        assert!(
+            !load(&dir, &g.session_id).unwrap().auto_route,
+            "rejected write changed nothing"
+        );
+
         // A non-member learns nothing about existence.
         assert_eq!(
-            set_default_responder(&dir, &g.session_id, None, "stranger", false).unwrap_err(),
+            set_route_options(
+                &dir,
+                &g.session_id,
+                &RouteOptions::default(),
+                "stranger",
+                false
+            )
+            .unwrap_err(),
             "not_a_participant"
         );
 
         // 1:1 kinds have no group surface to configure.
         let pair = pair_session(&dir);
         assert_eq!(
-            set_default_responder(&dir, &pair.session_id, Some("agent-1"), "human-1", false)
-                .unwrap_err(),
+            set_route_options(
+                &dir,
+                &pair.session_id,
+                &RouteOptions::default(),
+                "human-1",
+                false
+            )
+            .unwrap_err(),
             "not_a_group_session"
         );
 
-        // A legacy untyped participant is not evidence of an agent.
-        let legacy = create_session(
+        // A legacy default responder is still cleared with its member: the
+        // field has no writer any more, but rows that carry it keep the rule.
+        set_legacy_default_responder(&dir, &g.session_id, "agent-1");
+        let after = remove_participant(
             &dir,
-            SessionKind::UserGroup,
-            &[
-                Participant::new("u-b", ParticipantIdentity::Human),
-                Participant::untyped("agent-legacy"),
-            ],
-            "L",
-            Some("u-b"),
-            None,
-            1,
+            &g.session_id,
+            "agent-1",
+            2,
+            false,
+            Some(("u-a", false)),
         )
-        .unwrap();
-        assert!(
-            set_default_responder(&dir, &legacy.session_id, Some("agent-legacy"), "u-b", false)
-                .is_err(),
-            "untyped ids cannot be proven to be agents"
-        );
-
-        // Removing the responder's member clears the role in the same write.
-        set_default_responder(&dir, &g.session_id, Some("agent-1"), "u-a", false).unwrap();
-        let after = remove_participant(&dir, &g.session_id, "agent-1", 2, false, Some(("u-a", false)))
-            .expect("owner removes a member");
+        .expect("owner removes a member");
         assert_eq!(after.default_responder, None);
         assert_eq!(load(&dir, &g.session_id).unwrap().default_responder, None);
 
@@ -6995,7 +7221,7 @@ mod tests {
             1,
         )
         .unwrap();
-        set_default_responder(&dir, &proj.session_id, Some("agent-1"), "u-a", false).unwrap();
+        set_legacy_default_responder(&dir, &proj.session_id, "agent-1");
         let synced = sync_group(
             &dir,
             "proj-resp",
@@ -7005,13 +7231,10 @@ mod tests {
             2,
         )
         .unwrap();
-        assert_eq!(synced.default_responder, None, "roster sync clears the role");
-
-        // Clearing explicitly is the documented way back to archive-only.
-        let g2 = set_default_responder(&dir, &g.session_id, Some("agent-2"), "u-a", false).unwrap();
-        assert_eq!(g2.default_responder.as_deref(), Some("agent-2"));
-        let cleared = set_default_responder(&dir, &g.session_id, Some("  "), "u-a", false).unwrap();
-        assert_eq!(cleared.default_responder, None, "blank means clear");
+        assert_eq!(
+            synced.default_responder, None,
+            "roster sync clears the role"
+        );
     }
 
     /// The read half of the project-group lookup: a caller that must address

@@ -64,6 +64,22 @@ function facts(over: Partial<CardAnswerFacts> = {}): CardAnswerFacts {
 }
 
 describe("answerWithChoice", () => {
+  it("a routing card addresses the proposed bot as a plain direct @ (ADR-137 D7)", () => {
+    // The card's author is the platform sender, never a target; the click — or
+    // the service's own fact about the card — names the bot.
+    const platform = facts({ agentId: "system", targetAgentId: "agent-b" });
+    const answer = answerWithChoice(platform, { targetAgentId: "agent-b" });
+    expect(answer).toMatchObject({ agentId: "system", targetAgentId: "agent-b", messageId: "m-1" });
+    expect(answer?.sessionId).toBeUndefined();
+    expect(answer?.forceNew).toBe(false);
+    // No session and no new-work address ride along: only the re-delivered row.
+    expect(groupCardAddress(answer!)).toEqual({ messageId: "m-1" });
+    // The service's fact alone is enough when the click carried no id.
+    expect(answerWithChoice(platform, {})?.targetAgentId).toBe("agent-b");
+    // Without either, nothing is addressed.
+    expect(answerWithChoice(facts(), { targetAgentId: "  " })).toBeNull();
+  });
+
   it("keeps the human's own words and the row they wrote", () => {
     const answer = answerWithChoice(facts(), { sessionId: "s-1" });
     expect(answer).toEqual({

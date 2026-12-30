@@ -35,7 +35,7 @@ import { ListBox, ExpandableRow } from "../common/list";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { UserAvatar } from "../common/UserAvatar";
 import { showToast } from "../common/ToastProvider";
-import { GroupResponderCard } from "./GroupResponderCard";
+import { GroupRouteCard } from "./GroupRouteCard";
 import { canGovern } from "../../views/pm/pmMembers";
 import { useAuthStore } from "../../stores/authStore";
 import { useAgentStore } from "../../stores/agentStore";
@@ -133,17 +133,6 @@ export function UserGroupMembersPanel({ group, width, onResizeStart, overlay = f
       return { id, name: id.slice(0, 8), isAgent: false, avatarUrl: null, builtinAvatarId: null };
     };
   }, [agents, directory, account]);
-
-  /** Typed agent participants — "who answers" cannot be a human, and the
-   *  untyped legacy ids give no evidence of being an agent at all (the store
-   *  refuses those too). */
-  const agentCandidates = useMemo(
-    () =>
-      (group.participants ?? [])
-        .filter((p) => p.identity === "agent")
-        .map((p) => ({ id: p.id, name: nameOf(p.id).name || p.id.slice(0, 8) })),
-    [group.participants, nameOf],
-  );
 
   /** Map the store's thrown `"METHOD path -> STATUS "` to a localized toast;
    *  the backend's prose (English) stays a last-resort fallback. */
@@ -350,12 +339,11 @@ export function UserGroupMembersPanel({ group, width, onResizeStart, overlay = f
           </ListBox>
           {/* ADR-135: group `chat.md` card removed — chat identity is Setup →
               Chat → Prompts on the bot's chat subagent. */}
-          {/* Default responder (ADR-105) — visible to every member (the read is
-              open to participants), writable only for owner-or-admin, which the
-              card mirrors from the server's `editable` answer. Candidates are
-              the session's typed agent participants, the exact set the store
-              validates a write against. */}
-          <GroupResponderCard sessionId={group.session_id} candidates={agentCandidates} />
+          {/* Auto-route switch and routing notes (ADR-137) — visible to every
+              member (the read is open to participants), writable only for
+              owner-or-admin, which the card mirrors from the server's
+              `editable` answer. */}
+          <GroupRouteCard sessionId={group.session_id} />
         </div>
 
         {canManage && (

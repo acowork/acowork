@@ -954,6 +954,8 @@ export interface CardAnswerFacts {
   messageId: string
   text: string
   attachmentIds: string[]
+  /** ADR-137 D7: present only for a routing card — the bot it proposed. */
+  targetAgentId?: string
 }
 
 /** `gone` = the row can never stand in for an answer any more (not a card, its
@@ -989,6 +991,7 @@ export async function fetchCardAnswer(
     message_id?: string
     text?: string
     attachment_ids?: string[]
+    target_agent_id?: string
   }
   return {
     ok: true,
@@ -997,7 +1000,23 @@ export async function fetchCardAnswer(
       messageId: v.message_id ?? '',
       text: v.text ?? '',
       attachmentIds: v.attachment_ids ?? [],
+      ...(v.target_agent_id ? { targetAgentId: v.target_agent_id } : {}),
     },
+  }
+}
+
+/** `POST /api/chat-sessions/{id}/messages/{card_id}/dismiss` — close a routing
+ *  card with "don't" (ADR-137 D7). The service writes the closure row (a refresh
+ *  or another device must still see it closed) and rings the participants; only
+ *  the person the card was handed to may. `409` = already closed or expired: the
+ *  card is spent either way, which is the outcome the tap wanted. */
+export async function dismissRouteCard(chatSessionId: string, cardMessageId: string): Promise<void> {
+  const res = await authedFetch(
+    `/api/chat-sessions/${encodeURIComponent(chatSessionId)}/messages/${encodeURIComponent(cardMessageId)}/dismiss`,
+    { method: 'POST' },
+  )
+  if (!res.ok && res.status !== 409) {
+    throw new GatewayError(res.status, await res.text().catch(() => ''))
   }
 }
 

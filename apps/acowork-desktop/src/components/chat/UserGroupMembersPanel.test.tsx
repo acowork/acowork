@@ -20,7 +20,7 @@
  * (no store subscription needed).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, act, fireEvent, within } from "@testing-library/react";
+import { render, screen, act, fireEvent, waitFor, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));
 vi.mock("../../lib/config", () => ({ getGatewayUrl: () => "http://gw.test" }));
@@ -276,8 +276,13 @@ describe("UserGroupMembersPanel — default responder (ADR-105)", () => {
         ok: true,
         status: 200,
         json: async () =>
-          String(url).endsWith("/responder")
-            ? { responder: "ag-1", editable: false }
+          String(url).endsWith("/route")
+            ? {
+                auto_route: true,
+                route_prompt: "notes",
+                default_prompt: "Default.",
+                editable: false,
+              }
             : { content: "Prompt.", is_default: true, editable: true },
       })),
     );
@@ -285,10 +290,9 @@ describe("UserGroupMembersPanel — default responder (ADR-105)", () => {
     await act(async () => {
       render(<UserGroupMembersPanel group={withAgent} width={260} />);
     });
-    const select = (await screen.findByTestId("group-responder-select")) as HTMLSelectElement;
-    // A plain member may READ who answers an un-addressed message, not change it.
-    expect(select.disabled).toBe(true);
-    expect(select.value).toBe("ag-1");
-    expect(Array.from(select.options).map((o) => o.value)).toEqual(["", "ag-1"]);
+    const toggle = (await screen.findByTestId("group-route-switch")) as HTMLInputElement;
+    // A plain member may READ the auto-route setting, not change it.
+    await waitFor(() => expect(toggle.checked).toBe(true));
+    expect(toggle.disabled).toBe(true);
   });
 });

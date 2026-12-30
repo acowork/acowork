@@ -169,6 +169,12 @@ describe("resolveExpectedResponders", () => {
     ).toEqual(["z"]);
   });
 
+  it("with auto-route on, a one-bot group claims that bot; a multi-bot group claims nobody (ADR-137 D1)", () => {
+    expect(resolveExpectedResponders({ mentions: [], autoRouteSoleAgent: "solo" })).toEqual(["solo"]);
+    // The judgement names nothing until the human decides, so nothing is claimed.
+    expect(resolveExpectedResponders({ mentions: [] })).toEqual([]);
+  });
+
   it("none of those: the row archives, and no claim — so no names", () => {
     expect(resolveExpectedResponders({ mentions: [] })).toEqual([]);
   });

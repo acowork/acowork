@@ -124,6 +124,11 @@ pub struct QuestionState {
     pub options: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_new_task: Option<bool>,
+    /// Seconds until an ADR-137 routing card stops being answerable; absent on
+    /// every other card. Remaining time, never an absolute instant: surfaces do
+    /// not share the server clock (the `delivery.alert.expires_in` discipline).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_in: Option<u64>,
 }
 
 /// Has the question this card asks been answered?
@@ -175,6 +180,14 @@ pub fn read_page(
         .map(|r| r.meta.in_reply_to.clone())
         .collect();
     let present = crate::chat_sessions::existing_ids(data_dir, session_id, &subjects)?;
+    // ADR-137 D7: a routing card stays answerable only while its target is
+    // still a deliverable member, nobody closed it and its TTL has not run out.
+    // Resolved here, in the one read model, for the same reason `answerable`
+    // is: the surface and `GET …/answer` must not disagree.
+    let participants = crate::chat_sessions::load(data_dir, session_id)
+        .map(|s| s.participants)
+        .unwrap_or_default();
+    let now = crate::auth::issuer::now_unix().max(0) as u64;
     // Live failures only for rows this page actually shows: the alert table is
     // read with the window's own ids, so a page never pays for the whole chat.
     let live = alerts.live(
@@ -189,10 +202,18 @@ pub fn read_page(
         rows.into_iter()
             .map(|row| {
                 let alert = live.get(&row.meta.message_id).cloned();
-                let answerable = !is_card(&row)
-                    || (!row.meta.in_reply_to.trim().is_empty()
-                        && present.contains(row.meta.in_reply_to.as_str()));
-                view(row, &answers, alert, answerable)
+                let subject_present = !row.meta.in_reply_to.trim().is_empty()
+                    && present.contains(row.meta.in_reply_to.as_str());
+                let answerable =
+                    match crate::chat_card::route_card_open(&row, &answers, &participants, now) {
+                        Some(still_open) => still_open && subject_present,
+                        None => !is_card(&row) || subject_present,
+                    };
+                let mut view = view(row, &answers, alert, answerable);
+                if let Some(question) = view.delivery.as_mut().and_then(|d| d.question.as_mut()) {
+                    question.expires_in = crate::chat_card::route_card_expires_in(&view.row, now);
+                }
+                view
             })
             .collect(),
         total,
@@ -249,6 +270,7 @@ fn delivery_of(
                 answerable,
                 options: row.meta.options.clone(),
                 allow_new_task: row.meta.allow_new_task,
+                expires_in: None,
             }),
             alert: None,
         });
@@ -262,6 +284,13 @@ fn delivery_of(
         .get(row.meta.message_id.as_str())
         .map(Vec::as_slice)
         .unwrap_or_default();
+    // ADR-137 D7: a routing card threads to the human row but is not an
+    // answer to it — nothing was delivered, no agent woke. Counting it would
+    // turn every un-addressed message into "handled" the moment a card landed.
+    let answering: Vec<&SessionMessage> = answering
+        .iter()
+        .filter(|r| r.meta.notice_type.as_str() != chat_kinds::ROUTE_SUGGESTION)
+        .collect();
     let first = answering
         .iter()
         .find(|r| chat_kinds::is_answer_row(r.kind.as_str(), r.meta.notice_type.as_str()));

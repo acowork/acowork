@@ -22,6 +22,11 @@ type MsgDict = Record<Exclude<Lang, 'zh-CN'>, Dict>
 
 export const MSGIDS: MsgDict = {
   'zh-TW': {
+    '自动路由建议': '自動路由建議',
+    '仅建议，发送由你决定': '僅建議，發送由你決定',
+    '投给 {{name}}': '投給 {{name}}',
+    '不用': '不用',
+    '关闭建议卡失败': '關閉建議卡失敗',
     ' · 开新任务': ' · 開新任務',
     ' · 引用 {{n}} 个任务': ' · 引用 {{n}} 個任務',
     ' · 来自 {{path}}': ' · 來自 {{path}}',
@@ -412,6 +417,11 @@ export const MSGIDS: MsgDict = {
     '驳回原因（可选）': '駁回原因（選填）',
   },
   en: {
+    '自动路由建议': 'Routing suggestion',
+    '仅建议，发送由你决定': 'A suggestion — you decide whether to send',
+    '投给 {{name}}': 'Send to {{name}}',
+    '不用': 'No thanks',
+    '关闭建议卡失败': 'Could not close the suggestion',
     ' · 开新任务': ' · new task',
     ' · 引用 {{n}} 个任务': ' · {{n}} tasks referenced',
     ' · 来自 {{path}}': ' · from {{path}}',
@@ -806,6 +816,11 @@ export const MSGIDS: MsgDict = {
     '驳回原因（可选）': 'Reason for rejecting (optional)',
   },
   ja: {
+    '自动路由建议': 'ルーティングの提案',
+    '仅建议，发送由你决定': '提案のみ。送信するかはあなたが決めます',
+    '投给 {{name}}': '{{name}} に送る',
+    '不用': '不要',
+    '关闭建议卡失败': '提案カードを閉じられませんでした',
     ' · 开新任务': ' · 新規タスク',
     ' · 引用 {{n}} 个任务': ' · {{n}} 件のタスクを参照',
     ' · 来自 {{path}}': ' · {{path}} から',
@@ -1196,6 +1211,11 @@ export const MSGIDS: MsgDict = {
     '驳回原因（可选）': '却下理由（任意）',
   },
   ko: {
+    '自动路由建议': '라우팅 제안',
+    '仅建议，发送由你决定': '제안일 뿐, 보낼지는 직접 결정합니다',
+    '投给 {{name}}': '{{name}}에게 보내기',
+    '不用': '아니요',
+    '关闭建议卡失败': '제안 카드를 닫지 못했습니다',
     ' · 开新任务': ' · 새 작업',
     ' · 引用 {{n}} 个任务': ' · 작업 {{n}}개 참조',
     ' · 来自 {{path}}': ' · {{path}}에서',

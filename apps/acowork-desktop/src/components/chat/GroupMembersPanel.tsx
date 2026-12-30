@@ -30,7 +30,7 @@ import {
 } from "../../views/pm/pmMembers";
 import { MemberManagerDialog } from "../../views/pm/MemberManagerDialog";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
-import { GroupResponderCard } from "./GroupResponderCard";
+import { GroupRouteCard } from "./GroupRouteCard";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { useAuthStore } from "../../stores/authStore";
@@ -128,16 +128,6 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
   const deleteGroup = useProjectGroupStore((s) => s.deleteGroup);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const canDelete = canDeleteProjectGroup(group, self);
-  // Agent members only: "who answers" cannot be a human (the store refuses a
-  // non-agent id too — this just keeps the picker honest).
-  const agentCandidates = useMemo(
-    () =>
-      members
-        .filter((m) => m.kind === "agent")
-        .map((m) => ({ id: m.instance_id, name: m.displayName ?? m.instance_id.slice(0, 8) })),
-    [members],
-  );
-
   return (
     <div
       className={cn("relative flex shrink-0 flex-col", overlay ? "h-full w-full" : paneGutterClass)}
@@ -228,14 +218,11 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
           {/* ADR-135: group `chat.md` card removed — chat identity is the
               bot's chat subagent (Setup → Chat → Prompts), not a per-group
               ADR-099 router file the Runtime no longer applies. */}
-          {/* Default responder (ADR-105) — shown to every participant (the read
-              is open to members), writable only for owner-or-admin, which the
-              card mirrors from the server's `editable` answer. Candidates are
-              this panel's already-resolved agent members: the same list
-              `sync_group` publishes as the session's roster. */}
-          {group?.session_id && (
-            <GroupResponderCard sessionId={group.session_id} candidates={agentCandidates} />
-          )}
+          {/* Auto-route switch and routing notes (ADR-137) — shown to every
+              participant (the read is open to members), writable only for
+              owner-or-admin, which the card mirrors from the server's
+              `editable` answer. */}
+          {group?.session_id && <GroupRouteCard sessionId={group.session_id} />}
         </div>
 
         {/* Destructive action, owner-or-admin only — a project's channel is
