@@ -178,6 +178,35 @@ impl SubagentCardRouter {
                     );
                 }
             }
+            // Chat→execute delegation cards are read from the CHAT HOST's own
+            // transcript, and a chat-host turn binds no U4 projection — so the
+            // gate below dropped its records and Desktop never learned the host
+            // log had grown. The cards then appeared only when the surface
+            // remounted. Forward them under the CHILD sid, exactly like the
+            // telemetry arm above: the Desktop uses the arriving row as the
+            // signal to re-read the host transcript.
+            //
+            // A projected child (worker session) keeps the old behaviour — its
+            // rows belong to the parent execution session's own stream, and
+            // republishing them there would double-write its transcript.
+            event @ ChunkEvent::RecordComplete { .. } => {
+                if self.projections.lock().await.contains_key(&child_sid) {
+                    return;
+                }
+                if tx
+                    .send(SessionChunkEvent {
+                        session_id: child_sid.clone(),
+                        event,
+                    })
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(
+                        child_session = %child_sid,
+                        "ADR-135: parent chunk channel closed — child record not forwarded"
+                    );
+                }
+            }
             event => {
                 let (parent_sid, subagent_name) = {
                     let map = self.projections.lock().await;
@@ -4899,6 +4928,89 @@ type = "Shell"
             evt.event,
             ChunkEvent::SessionStateChanged { .. }
         ));
+    }
+
+    fn record_complete(sid: &str, message_id: &str) -> ChunkEvent {
+        ChunkEvent::RecordComplete {
+            session_id: sid.to_string(),
+            role: "tool_result".into(),
+            message_id: message_id.to_string(),
+            content: "{}".into(),
+            tool_name: "intent_send".into(),
+            tool_call_id: message_id.to_string(),
+            is_error: false,
+            seq: 1,
+            metadata: None,
+            record: crate::middleware::domain::conversation::AppendedRow {
+                identity: crate::middleware::domain::conversation::RecordIdentity {
+                    block_id: message_id.to_string(),
+                    open: false,
+                },
+                ts: "2026-12-30T00:00:00.000Z".into(),
+            },
+        }
+    }
+
+    /// The chat→execute delegation cards are read from the chat host's own
+    /// transcript, so an unprojected child's `record_complete` must reach the
+    /// parent plane (under the CHILD sid) — it is the signal Desktop re-reads
+    /// the host log on. A projected child's rows stay dropped: republishing
+    /// them would double-write the parent execution session's transcript.
+    #[tokio::test]
+    async fn child_record_complete_forwards_only_without_a_projection() {
+        let (parent_tx, mut parent_rx) = mpsc::channel::<SessionChunkEvent>(8);
+        let router = SubagentCardRouter::new();
+        router.set_parent_chunk_tx(Some(parent_tx));
+        let sessions = Arc::new(Mutex::new(SessionManager::new(
+            Arc::new(AgentCore::new(
+                RuntimeConfig::default(),
+                acowork_core::AgentManifest::from_toml(
+                    r#"
+                    agent_id = "com.test.parent"
+                    version = "1.0.0"
+                    name = "Parent"
+                    description = "p"
+                    author = "test"
+                    runtime_version = "0.1.0"
+                    [llm]
+                    provider = "mock"
+                    model = "test-model"
+                    "#,
+                )
+                .unwrap(),
+                Arc::new(MockProvider::single_text("ok")),
+                vec![],
+            )),
+            SessionManagerConfig::default(),
+        )));
+
+        router
+            .project_child_event(
+                SessionChunkEvent {
+                    session_id: "chat-host-sid".into(),
+                    event: record_complete("chat-host-sid", "call-1"),
+                },
+                &sessions,
+            )
+            .await;
+        let evt = parent_rx.recv().await.expect("host record forwarded");
+        assert_eq!(evt.session_id, "chat-host-sid", "must keep the child sid");
+        assert!(matches!(evt.event, ChunkEvent::RecordComplete { .. }));
+
+        router.bind_projection("worker-sid", "parent-sid", "researcher").await;
+        router
+            .project_child_event(
+                SessionChunkEvent {
+                    session_id: "worker-sid".into(),
+                    event: record_complete("worker-sid", "call-2"),
+                },
+                &sessions,
+            )
+            .await;
+        assert!(
+            parent_rx.try_recv().is_err(),
+            "a projected child's record must not be republished"
+        );
     }
 
     #[tokio::test]
