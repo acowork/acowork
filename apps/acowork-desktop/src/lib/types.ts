@@ -1386,8 +1386,8 @@ export type ControlRadius = "rounded" | "pill";
 /**
  * Whether cards (chat bubbles, home cards, task cards, workflow nodes — the
  * one `.card-lift` elevation step) wear their drop shadow.
- * `shadow` is the default look; `flat` removes it so every card sits flush on
- * its plane. Applied by settingsStore as the `card-flat` class on <html>; the
+ * `flat` is the default look so every card sits flush on its plane; `shadow`
+ * adds the elevation back. Applied by settingsStore as the `card-flat` class on <html>; the
  * rule lives in styles/globals.css.
  */
 export type CardStyle = "flat" | "shadow";

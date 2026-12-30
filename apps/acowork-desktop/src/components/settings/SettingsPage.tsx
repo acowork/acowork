@@ -1101,8 +1101,8 @@ export function AppearanceTab() {
   ];
 
   const cardStyleOptions = [
-    { label: t("settings.cardStyleShadow"), value: "shadow" as const },
     { label: t("settings.cardStyleFlat"), value: "flat" as const },
+    { label: t("settings.cardStyleShadow"), value: "shadow" as const },
   ];
 
   // Font size options: M = previous default (text-sm = 0.875rem)
