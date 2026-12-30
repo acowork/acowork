@@ -731,111 +731,15 @@ pub(crate) async fn route_intent_inbound(
         ));
     };
 
-    // ADR-106 D6 rev. 2026-11-12: a click on a live `exec_session_route_confirm`
-    // card is the parked turn's tool result, not a new routing question. The
-    // claim runs BEFORE every ladder level — level 1 would otherwise serve the
-    // "continue" click as an ordinary addressed turn (the click carries
-    // `targetSession`), delivering the message a second time while the parked
-    // turn waits out its timeout beside it. A claimed envelope is consumed
-    // here: the parked turn delivers the human's original message itself
-    // (confirmed: straight into the named session; refused: through the model,
-    // which writes the new session's brief). No live card, a different row, or
-    // an envelope with no address claims nothing — the unchanged ladder
-    // follows, which is the slow path a timed-out click still lands on.
-    // ADR-106 D6 level 1: the human replied to one of the round reference rows
-    // in this chat, so the Gateway already resolved *which* execution session
-    // that round ran in and stamped it on the envelope. Explicit addressing is
-    // not a routing question, so it is answered before the router is consulted:
-    // no queue hop, no model call, and no later stage may re-decide it. A
-    // session bound to another chat is refused downstream rather than re-bound
-    // (D11) — an address that cannot be served is never answered with a
-    // different one.
-    if let Some(session_id) = crate::middleware::domain::agent::chat_turn::addressed_session(&env)
-        && !env.source_chat_session_id.is_empty()
-    {
-        return route_intent_addressed(session_manager, &session_id, env).await;
-    }
-
-    // ADR-106 D6 level 3: the human addressed this agent and the chat has exactly
-    // one session it may continue, so the follow-up is settled by the bindings
-    // (D11) rather than by a model — same no-queue-hop, no-LLM property as level 1.
+    // ADR-135 §9 / D22 + D21 R1: the human's turn is an ordinary session turn on
+    // the chat agent's own session — no router, no execution session, no block.
     //
-    // Several candidates are a different case: choosing between them is a
-    // decision, so the Runtime asks (a choice card) and delivers nothing. The
-    // human's row is already durable, so answering the card is a normal second-level
-    // `@` and no turn is lost; zero candidates leave nothing to continue and the
-    // ladder falls through to levels 4-5.
-    if crate::middleware::domain::agent::chat_turn::is_chat_turn(&env)
-        && !env.source_chat_session_id.is_empty()
-        && crate::middleware::domain::agent::chat_turn::explicit_mention(&env)
-        && !crate::middleware::domain::agent::chat_turn::force_new(&env)
-    {
-        let chat = env.source_chat_session_id.clone();
-        let initiator = Some(env.from.as_str()).filter(|s| !s.is_empty());
-        let surface = chat_surface(&env);
-        let to = env.from.clone();
-        // The card asks about the human's own row, so its thread coordinate is
-        // that row — the coordinate the Gateway declared when it wrote it
-        // (ADR-106 D3 rev. 2026-11-06). It is never the envelope's
-        // `message_id`, which on a group `@` fan-out is a per-target delivery
-        // uuid that names no durable row (the 2026-11-06 defect: the card could
-        // not be answered, `GET …/answer` returned 422 `origin_gone`, and the
-        // send stayed parked forever).
-        let message_id = env.chat_row_id.clone();
-        let candidates = session_manager
-            .lock()
-            .await
-            .chat_continuations(&chat, initiator, surface);
-        match candidates.as_slice() {
-            [] => {}
-            [only] => {
-                return route_intent_addressed(session_manager, &only.session_id, env).await;
-            }
-            many => {
-                let asked = {
-                    let guard = session_manager.lock().await;
-                    guard
-                        .emit_session_choice(
-                            &chat,
-                            &to,
-                            &message_id,
-                            "session_choice",
-                            many.iter().map(|c| c.choice_option()).collect(),
-                        )
-                        .await
-                };
-                match asked {
-                    Ok(()) => {
-                        tracing::debug!(
-                            chat_id = %chat,
-                            options = many.len(),
-                            "chat level-3 choice card written — the message waits on the answer"
-                        );
-                        return Ok(());
-                    }
-                    Err(e) => {
-                        // A question that could not be asked must not swallow the
-                        // message: degrade to the router, which can still answer it.
-                        tracing::warn!(
-                            chat_id = %chat,
-                            error = %e,
-                            "session choice card failed — falling through to the router"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    // A router turn is an LLM call plus a couple of HTTP hops. Running it here
-    // would stop this agent from receiving *anything* — including a `Stop` —
-    // for as long as it takes, so it is queued and this loop keeps reading
-    // MQTT. The enable switch is checked inline (a few-KB file read, no lock)
-    // so a disabled router takes exactly the pre-ADR-099 path instead of
-    // paying a queue hop only to be handed back.
-
-    // ADR-135 §9 / D22: the human's turn is an ordinary session turn on the
-    // chat agent's own session — no router, no execution session, no block.
+    // A human never addresses an execution session: ADR-106 D6's addressing
+    // ladder (levels 1–3) is retired (§9.5 / §9.7). If a session bound to this
+    // chat could take the turn back, the chat agent would be skipped — and after
+    // the first delegation there is exactly one bound session, so every later
+    // message would land in that old execution session instead of reaching the
+    // chat session that owns it.
     if let Some(host) = chat_host
         && crate::middleware::domain::agent::chat_turn::is_chat_turn(&env)
     {
@@ -843,8 +747,9 @@ pub(crate) async fn route_intent_inbound(
         return Ok(());
     }
 
-    // No chat host (boot race / test harness without the manager, or a chat
-    // turn the host cannot take): the deterministic route.
+    // No chat host (boot race / test harness without the manager): the
+    // deterministic route. Every other turn — PM dispatches, agent-agent
+    // intents, responses, cron — takes it too.
     route_intent_legacy(session_manager, designated_session_id, env).await
 }
 
@@ -1064,40 +969,6 @@ async fn route_intent_legacy(
     deliver_intent_turn(session_manager, target, env).await
 }
 
-/// ADR-106 D6 level 1: deliver an explicitly addressed turn into that session.
-///
-/// The chat's reference row named the execution session and the Gateway read
-/// the address off it, so this path decides nothing about *which* session runs
-/// the work — it only checks that the session still exists (reopening a closed
-/// one) and that it belongs to this chat. `chat_dispatch` owns both checks and
-/// the D11 refusal, so the address is validated by exactly the same code the
-/// router's own `dispatch(existing)` runs through; the two paths must not grow
-/// two different notions of a valid address.
-async fn route_intent_addressed(
-    session_manager: &Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
-    session_id: &str,
-    env: Box<crate::middleware::domain::agent::inbound::IntentEnvelope>,
-) -> crate::model::error::Result<()> {
-    let chat_session_id = env.source_chat_session_id.clone();
-    let initiator = env.from.clone();
-    // Guard released before the delivery: `send_to_session` takes the same
-    // lock, and a tokio Mutex is not reentrant.
-    let target = {
-        let mut guard = session_manager.lock().await;
-        guard
-            .chat_dispatch(
-                &chat_session_id,
-                crate::middleware::domain::agent::session::intent_routing::Target::Existing(session_id.to_string()),
-                crate::middleware::domain::agent::session::intent_routing::SessionSeed::from_json(
-                    &env.session_config_json,
-                ),
-                Some(initiator.as_str()),
-            )
-            .await?
-    };
-    deliver_intent_turn(session_manager, target, env).await
-}
-
 /// Which execution session the deterministic route delivers into, and whether
 /// this call created it (`opened_new`, ADR-106 D3).
 async fn resolve_legacy_route(
@@ -1126,35 +997,17 @@ async fn resolve_legacy_route(
     let is_chat_human =
         origin.policy().router_eligible && !env.source_chat_session_id.is_empty();
     if is_chat_human {
-        // ADR-106 D6/D11: a Chat turn never consults the intent-context
-        // registry. Its whole address space is the sessions bound to this chat,
-        // and it continues one only when there is exactly one to choose from.
-        // The retired `chat:{csid}:{initiator}` mapping used to answer "whatever
-        // this chat last ran", which is a guess about intent dressed up as a
-        // fact about address; several candidates now means a new session of this
-        // turn's own — the same call the router's `dispatch(new)` makes.
-        let mut guard = session_manager.lock().await;
-        // `force_new` is ADR-106 D6's cheap escape, and it belongs to the whole
-        // ladder: when the human answered the addressing card with "new task",
-        // a chat with exactly one bound session still may not continue it —
-        // that is the same rule that makes level 3 offer no candidates.
-        let continuation = if crate::middleware::domain::agent::chat_turn::force_new(env) {
-            None
-        } else {
-            guard.chat_continuation(
-                &env.source_chat_session_id,
-                Some(env.from.as_str()).filter(|s| !s.is_empty()),
-                chat_surface(env),
-            )
-        };
-        let target = match continuation {
-            Some(session_id) => crate::middleware::domain::agent::session::intent_routing::Target::Existing(session_id),
-            None => crate::middleware::domain::agent::session::intent_routing::Target::New,
-        };
-        guard
+        // ADR-135 D21 R1: a human's message opens work through the chat agent,
+        // never by continuing a session bound to the chat (the retired D6
+        // ladder). With no chat host left to take the turn, the work starts in a
+        // fresh execution session bound to this chat, so the reply still lands
+        // somewhere the human's next message can reach through the chat session.
+        session_manager
+            .lock()
+            .await
             .chat_dispatch(
                 &env.source_chat_session_id,
-                target,
+                crate::middleware::domain::agent::session::intent_routing::Target::New,
                 seed,
                 Some(env.from.as_str()),
             )
@@ -1186,32 +1039,11 @@ async fn resolve_legacy_route(
     }
 }
 
-/// Which Chat surface an envelope came from. The Gateway stamps the kind on the
-/// delivery (ADR-099) — the Runtime must not infer it — and the deterministic
-/// route needs it because the candidate filter differs per surface: a group only
-/// ever offers the speaker's own sessions.
-fn chat_surface(
-    env: &crate::middleware::domain::agent::inbound::IntentEnvelope,
-) -> crate::middleware::domain::agent::session::chat_candidates::CandidateSurface {
-    use crate::middleware::domain::agent::session::chat_candidates::CandidateSurface;
-
-    let kind = env
-        .params
-        .get("chat_kind")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    if crate::middleware::domain::agent::chat_turn::is_group_surface(kind) {
-        CandidateSurface::Group
-    } else {
-        CandidateSurface::Direct
-    }
-}
-
 /// Hand one intent to the session the routing stage chose.
 ///
-/// Split out of [`route_intent_legacy`] so the addressed path (D6 level 1) and
-/// the registry path (levels 4–5) share one delivery — and therefore one
-/// pending-queue record, one [`TurnSurface`], and one `opened_new` stamp.
+/// Split out of [`route_intent_legacy`] so the registry path (levels 4–5) and
+/// the chat fallback share one delivery — and therefore one pending-queue
+/// record, one [`TurnSurface`], and one `opened_new` stamp.
 async fn deliver_intent_turn(
     session_manager: &Arc<tokio::sync::Mutex<crate::middleware::domain::agent::session::SessionManager>>,
     target: (String, bool),
@@ -1487,3 +1319,123 @@ mod chat_answer_row_ids_tests {
     }
 }
 
+#[cfg(test)]
+mod chat_turn_routing_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::adapter::http::server::SharedSubagentHostSlot;
+    use crate::middleware::domain::agent::inbound::{InboundMessage, IntentEnvelope};
+    use crate::middleware::domain::agent::session::intent_routing::Target;
+    use crate::middleware::domain::agent::session::session_manager::{
+        SessionManager, SessionManagerConfig,
+    };
+
+    /// A group `@` from a human, shaped exactly as the Gateway delivers one.
+    fn group_mention() -> IntentEnvelope {
+        IntentEnvelope {
+            from: "u-alice".to_string(),
+            action: "chat".to_string(),
+            params: serde_json::json!({
+                "message": "再帮我看看这个文件",
+                "chat_kind": "project_group",
+            }),
+            message_id: "m-2".to_string(),
+            conversation_id: String::new(),
+            source_chat_session_id: "cs-group-1".to_string(),
+            repo: String::new(),
+            session_config_json: String::new(),
+            kind: "user_message".to_string(),
+            in_reply_to: "row-1".to_string(),
+            status: String::new(),
+            has_human: Some(true),
+            chat_attachment_ids: Vec::new(),
+            chat_row_id: "row-2".to_string(),
+            aware_users: Vec::new(),
+            interrupt: None,
+        }
+    }
+
+    fn test_manager(tag: &str) -> (Arc<tokio::sync::Mutex<SessionManager>>, std::path::PathBuf) {
+        let work_dir = std::env::temp_dir().join(format!("acowork-{tag}-{}", uuid::Uuid::new_v4()));
+        let config = crate::model::config::RuntimeConfig {
+            work_dir: work_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let manifest = acowork_core::AgentManifest::from_toml(
+            r#"
+            agent_id = "com.test.chat_routing"
+            version = "1.0.0"
+            name = "Test chat routing"
+            description = "Pin that a human chat turn reaches the chat agent only"
+            author = "test"
+            runtime_version = "0.1.0"
+
+            [llm]
+            provider = "mock"
+            model = "test-model"
+            "#,
+        )
+        .unwrap();
+        let provider = Arc::new(acowork_core::providers::mock::MockProvider::single_text("test"));
+        let core = Arc::new(crate::middleware::domain::agent::agent_core::AgentCore::new(
+            config,
+            manifest,
+            provider,
+            Vec::<crate::middleware::domain::agent::agent_core::BuiltinToolEntry>::new(),
+        ));
+        let mut manager = SessionManager::new(core, SessionManagerConfig::default());
+        manager.set_resolver(Arc::new(std::sync::RwLock::new(
+            crate::middleware::domain::tools::wrappers::WorkspaceResolver::new_for_test(vec![]),
+        )));
+        (Arc::new(tokio::sync::Mutex::new(manager)), work_dir)
+    }
+
+    /// ADR-135 D21 R1: a human's message never continues an execution session
+    /// the chat happens to have bound — the retired ADR-106 D6 ladder did
+    /// exactly that (one bound session = "the continuation is a fact"), which
+    /// meant that after the chat agent's first delegation every later `@` in the
+    /// group ran inside that old execution session and the chat session was
+    /// skipped for good.
+    ///
+    /// The assertion that fails on a reintroduced ladder is the fallback half:
+    /// with exactly one bound session on the chat, "there is one candidate, so
+    /// continue it" would name `bound` and report `opened_new = false`, while
+    /// this fixture demands a fresh session. Whether the chat host's own turn
+    /// ran is not observable from here — the spawned host turn needs a real
+    /// subagent host and the execution session's channel is never drained in
+    /// this harness.
+    #[tokio::test]
+    async fn a_group_mention_with_one_bound_session_never_continues_it() {
+        let (manager, work_dir) = test_manager("chat-routing");
+        // The chat's one bound session — the precondition the old ladder read as
+        // "there is exactly one candidate, continue it".
+        let (bound, _) = manager
+            .lock()
+            .await
+            .chat_dispatch("cs-group-1", Target::New, None, Some("u-alice"))
+            .await
+            .expect("the chat's exec session");
+        let host_slot: SharedSubagentHostSlot = Arc::new(tokio::sync::RwLock::new(None));
+
+        // A chat host present: the human's turn is handed to it.
+        route_intent_inbound(
+            &manager,
+            "",
+            InboundMessage::IntentMessage(Box::new(group_mention())),
+            Some(&host_slot),
+        )
+        .await
+        .expect("the chat host takes the turn");
+
+        // No chat host: the turn still may not continue the bound session — it
+        // opens one of its own, bound to this chat.
+        let (fallback, opened_new) = resolve_legacy_route(&manager, "", &group_mention())
+            .await
+            .expect("the fallback routes");
+        assert!(opened_new, "a human chat turn never continues an execution session");
+        assert_ne!(fallback, bound);
+
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+}

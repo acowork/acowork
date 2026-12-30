@@ -16,8 +16,7 @@
 //! shapes — they are documented contracts (design 27 §6.2, the
 //! `/intent-context/close` endpoint) — but the format lives *here*: build
 //! with [`task_conversation_id`] / [`task_routing_key`], test with
-//! [`is_task_conversation`] / [`is_task_routing_key`], never a raw
-//! `starts_with` in feature code.
+//! [`is_task_conversation`], never a raw `starts_with` in feature code.
 
 /// Who produced this turn and through which channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,12 +223,6 @@ pub fn task_id_from_conversation(conversation_id: &str) -> Option<String> {
 /// [`TASK_ROUTING_KEY_PREFIX`]).
 pub fn task_routing_key(project_id: &str, task_id: &str) -> String {
     format!("{TASK_ROUTING_KEY_PREFIX}{project_id}:{task_id}")
-}
-
-/// True when an intent-map key names a task context (a closed one is
-/// terminal-mirrored, ADR-099 D5).
-pub fn is_task_routing_key(key: &str) -> bool {
-    key.starts_with(TASK_ROUTING_KEY_PREFIX)
 }
 
 /// Machine tokens for a **live** delivery alert (ADR-105 D5, revision
@@ -601,8 +594,5 @@ mod tests {
         assert!(is_task_conversation("task:p-1:t-2"));
         assert!(!is_task_conversation("conv-abc"));
         assert_eq!(task_routing_key("p-1", "t-2"), "conv:task:p-1:t-2".to_string());
-        assert!(is_task_routing_key("conv:task:p-1:t-2"));
-        assert!(!is_task_routing_key("conv:agent-conv"));
-        assert!(!is_task_routing_key("chat:cs1"));
     }
 }

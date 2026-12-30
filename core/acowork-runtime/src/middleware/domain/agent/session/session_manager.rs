@@ -4,7 +4,7 @@
 //! Each session runs as an independent tokio task, ensuring that one
 //! session's work never blocks another.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -746,164 +746,6 @@ impl SessionManager {
             }
             if s.is_empty() { None } else { Some(s) }
         })
-    }
-
-    /// ADR-099 D5: the execution sessions a Chat turn is allowed to route to.
-    ///
-    /// `rows` comes from [`crate::middleware::domain::agent::session::chat_candidates::scan_rows`],
-    /// which the caller reads off disk **before** taking this lock — a
-    /// filesystem walk inside the global `SessionManager` lock would stall
-    /// `POST /sessions`. Read from the session-meta store rather than memory:
-    /// most sessions are idle-evicted, so an in-memory scan would hide exactly
-    /// the older sessions the candidate list exists for.
-    ///
-    /// The Runtime-only facts are folded in here — live status (busy / idle /
-    /// broken) and, from `bindings`, which sessions belong to a PM task chain and
-    /// which of those are over (ADR-106 D11: both read off the sessions' own
-    /// rows). There is no `current` mark any more — nothing maps a Chat to one
-    /// session, and the transcript's reference rows are the record of what this
-    /// chat has actually run.
-    ///
-    /// The visibility rules themselves live in
-    /// [`crate::middleware::domain::agent::session::chat_candidates::build_candidates`], which is
-    /// a pure function so they can be tested without a manager.
-    pub fn resolve_candidates(
-        &self,
-        rows: &[(String, crate::middleware::domain::conversation::SessionMeta)],
-        bindings: &[acowork_core::session_meta::IntentBinding],
-        chat_session_id: &str,
-        owner_user_id: Option<&str>,
-        surface: crate::middleware::domain::agent::session::chat_candidates::CandidateSurface,
-        max: usize,
-    ) -> Vec<crate::middleware::domain::agent::session::chat_candidates::SessionCandidate> {
-        use crate::middleware::domain::agent::session::chat_candidates::{build_candidates, live_status, CandidateQuery};
-
-        let mut live = HashMap::new();
-        for (session_id, handle) in &self.sessions {
-            if let Some(status) = live_status(&handle.status()) {
-                live.insert(session_id.clone(), status);
-            }
-        }
-
-        // ADR-106 D11: the task chains and the terminal marks come from the
-        // sessions' own rows. `bindings` was read off disk before this lock was
-        // taken, exactly like `rows`.
-        let mut task_ids = HashSet::new();
-        let mut terminal = HashSet::new();
-        for binding in bindings {
-            if acowork_core::intent::is_task_routing_key(&binding.intent_key) {
-                task_ids.insert(binding.session_id.clone());
-            }
-            if binding.closed {
-                terminal.insert(binding.session_id.clone());
-            }
-        }
-        build_candidates(
-            rows,
-            &live,
-            &CandidateQuery {
-                chat_session_id,
-                owner_user_id,
-                surface,
-                task_session_ids: &task_ids,
-                terminal_session_ids: &terminal,
-                max,
-            },
-        )
-    }
-
-    /// The level-3 candidate set of one chat: every execution session this
-    /// initiator may continue in it, newest first.
-    ///
-    /// Exposed as a list because D6 needs the count, not one answer: zero means
-    /// there is nothing to continue and the ladder moves on, one means the
-    /// continuation is a fact, and several means the Runtime is being asked to
-    /// choose — which it is not allowed to do silently.
-    pub fn chat_continuations(
-        &self,
-        chat_session_id: &str,
-        initiator: Option<&str>,
-        surface: crate::middleware::domain::agent::session::chat_candidates::CandidateSurface,
-    ) -> Vec<crate::middleware::domain::agent::session::chat_candidates::SessionCandidate> {
-        use crate::middleware::domain::agent::session::chat_candidates::{
-            deliverable_candidates, scan_bindings, scan_rows,
-        };
-
-        if chat_session_id.is_empty() {
-            return Vec::new();
-        }
-        let work_dir = &self.core.config.work_dir;
-        let rows = scan_rows(work_dir);
-        let terminal: HashSet<String> = scan_bindings(work_dir)
-            .iter()
-            .filter(|binding| binding.closed)
-            .map(|binding| binding.session_id.clone())
-            .collect();
-        deliverable_candidates(&rows, chat_session_id, initiator, surface, &terminal)
-    }
-
-    /// ADR-106 D6 level 3, deterministic form: the session this chat may
-    /// continue, but only when there is exactly one candidate and therefore no
-    /// decision to make.
-    ///
-    /// This replaces the retired `chat:{chat_session_id}:{initiator}` mapping. It
-    /// answers the same question ("where does this follow-up go?") from the
-    /// binding on the sessions' own rows (D11) instead of a pointer the Runtime
-    /// had to keep in step with sessions it does not own — and when the chat
-    /// holds several sessions it reports `None`, because "the most recent one" is
-    /// a guess about intent, not a fact about address.
-    ///
-    /// Reads the session-meta index off disk. That is a filesystem walk under
-    /// this lock, accepted here because this is the no-router path: the router
-    /// turn does the same read outside the lock (see [`Self::resolve_candidates`]).
-    pub fn chat_continuation(
-        &self,
-        chat_session_id: &str,
-        initiator: Option<&str>,
-        surface: crate::middleware::domain::agent::session::chat_candidates::CandidateSurface,
-    ) -> Option<String> {
-        let candidates = self.chat_continuations(chat_session_id, initiator, surface);
-        match candidates.as_slice() {
-            [only] => Some(only.session_id.clone()),
-            _ => None,
-        }
-    }
-
-    /// ADR-106 D6 level 3, several-candidate form: ask the human which session
-    /// the `@` meant instead of picking one.
-    ///
-    /// Thin wrapper over [`crate::middleware::domain::agent::intent_turn::emit_session_choice`]
-    /// carrying this agent's own write coordinates: the row is authored by the
-    /// agent instance (a participant of the chat), which is what the Gateway's
-    /// `chat-append` gate checks.
-    pub async fn emit_session_choice(
-        &self,
-        chat_session_id: &str,
-        to: &str,
-        request_message_id: &str,
-        notice_type: &str,
-        options: Vec<serde_json::Value>,
-    ) -> std::result::Result<(), String> {
-        let gateway_host = self
-            .core
-            .config
-            .gateway_host
-            .clone()
-            .unwrap_or_else(|| "127.0.0.1".to_string());
-        let gateway_http_base = self.core.config.gateway_http_base.clone();
-        let node_token = self.core.config.mqtt_password.clone().unwrap_or_default();
-        crate::middleware::domain::agent::intent_turn::emit_session_choice(
-            &self.core.config.agent_instance_id,
-            &gateway_host,
-            gateway_http_base.as_deref(),
-            &node_token,
-            chat_session_id,
-            to,
-            request_message_id,
-            notice_type,
-            options,
-        )
-        .await
     }
 
     /// ADR-099: deliver a routed Chat message into the session the router picked.
@@ -7098,17 +6940,6 @@ mod tests {
             .expect("first dispatch creates");
         assert!(fresh, "Target::New on a fresh chat creates a session");
 
-        // ADR-106 D6 level 3: with exactly one routable session in the chat, the
-        // deterministic continuation names it — no registry, no guess.
-        use crate::middleware::domain::agent::session::chat_candidates::CandidateSurface;
-        assert_eq!(
-            manager
-                .chat_continuation("cs-open", None, CandidateSurface::Direct)
-                .as_deref(),
-            Some(first.as_str()),
-            "one candidate is the whole answer"
-        );
-
         // Existing-target dispatch to that session: reuse, not new.
         let (_, onto_same) = manager
             .chat_dispatch("cs-open", Target::Existing(first.clone()), None, None)
@@ -7116,20 +6947,13 @@ mod tests {
             .expect("existing target");
         assert!(!onto_same, "dispatch(existing) never reports new");
 
-        // A second session of the same chat creating its own is new again — and
-        // makes the continuation ambiguous, because two candidates is a decision
-        // about intent, not a fact about address.
+        // A second session of the same chat creating its own is new again.
         let (second, fresh2) = manager
             .chat_dispatch("cs-open", Target::New, None, None)
             .await
             .expect("second dispatch creates");
         assert!(fresh2, "Target::New always starts fresh");
         assert_ne!(second, first);
-        assert_eq!(
-            manager.chat_continuation("cs-open", None, CandidateSurface::Direct),
-            None,
-            "several routable sessions continue nothing"
-        );
 
         // A brand-new registry key creates — and is reported as new, so a
         // first PM task also gets an honest "启动新任务" reaction.

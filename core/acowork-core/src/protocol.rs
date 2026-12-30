@@ -854,42 +854,6 @@ pub struct IntentAttachmentMeta {
 /// is also how a half-deployed pair degrades.
 pub const INTENT_ATTACHMENTS_PARAM: &str = "attachments";
 
-/// Delivery-params key carrying the execution session a Chat turn is
-/// **addressed to** (ADR-106 D6 level 1).
-///
-/// Same one-constant-two-sides rule as [`CHAT_ATTACHMENTS_PARAM`]: the Gateway
-/// writes it when the human answered a session-choice card or replied to a
-/// transcript block of an execution session, and the Runtime reads it to route
-/// the turn there. A dropped key is silent on both sides and costs the human
-/// their addressing, so it must never be spelled ad hoc.
-///
-/// ADR-135 D27 retired the `@` session picker (the old level-2 producer); the
-/// card answer and the reply-to-block are the producers left.
-///
-/// It travels in `params` rather than on the envelope on purpose: `params` is
-/// the chat layer's own free-form payload (and a human turn renders `params.message`
-/// to the model, not this key), so explicit addressing needs no wire change.
-pub const TARGET_SESSION_PARAM: &str = "target_session_id";
-
-/// Delivery-params key marking a Chat turn whose agent was **named by the
-/// human** (`@agent`, ADR-106 D6 level 3).
-///
-/// Level 3 is a deterministic rule — one routable session means deliver to it
-/// without asking a model — and it must only ever fire on a message somebody
-/// actually addressed. Without this flag the Runtime cannot tell `@agent, carry
-/// on` from a line of idle chatter in a group where the agent happens to be a
-/// member, and the chatter would start execution work.
-pub const EXPLICIT_MENTION_PARAM: &str = "explicit_mention";
-
-/// Delivery-params key telling the Runtime that a Chat turn may **not**
-/// continue an existing execution session (ADR-106 D6, the cheap escape hatch).
-///
-/// A card offers "new task" next to every "continue that session" suggestion
-/// precisely so the human can always refuse the guess; this key is how that
-/// refusal survives into the routing decision. It skips the deterministic
-/// continuation and lets the router open a session with its own brief.
-pub const FORCE_NEW_PARAM: &str = "force_new";
-
 /// Legacy — replaced by `AttachedItem` (ADR-046). Retained for
 /// deserialization of old `attached_context` payloads during transition.
 /// Will be removed after all frontend clients ship `attached_items`.
