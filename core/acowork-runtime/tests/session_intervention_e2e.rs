@@ -144,6 +144,7 @@ async fn boot(work_dir: PathBuf) -> u16 {
         Arc::new(NoopChatUsage),
         snapshots.clone(),
         latest.clone(),
+        Arc::new(std::sync::RwLock::new(None)),
     )))));
 
     let server = RuntimeHttpServer::start_with_bind_port(

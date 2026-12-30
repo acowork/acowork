@@ -103,6 +103,9 @@ pub struct RuntimeSessionMetadataService {
     chat_usage: Arc<dyn crate::service::ChatUsageService>,
     session_snapshots: SharedSessionSnapshots,
     latest_session: SharedLatestSession,
+    /// Late-bound process `AgentCore`: the model-caps source `get_session`
+    /// needs to rebuild a NON-RESIDENT session's `context_usage`.
+    agent_core: crate::middleware::domain::agent::level_config::SharedAgentCore,
 }
 
 impl RuntimeSessionMetadataService {
@@ -112,6 +115,7 @@ impl RuntimeSessionMetadataService {
         chat_usage: Arc<dyn crate::service::ChatUsageService>,
         session_snapshots: SharedSessionSnapshots,
         latest_session: SharedLatestSession,
+        agent_core: crate::middleware::domain::agent::level_config::SharedAgentCore,
     ) -> Self {
         Self {
             work_dir,
@@ -119,6 +123,7 @@ impl RuntimeSessionMetadataService {
             chat_usage,
             session_snapshots,
             latest_session,
+            agent_core,
         }
     }
 }
@@ -307,6 +312,37 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 None => None,
             }
         };
+
+        // Cold load for a NON-RESIDENT session (ADR-135 D22): the snapshot map
+        // only ever holds sessions THIS process opened. A chat/worker host
+        // read after a restart is not among them, so the response carried
+        // `live_state: null`, the composer ring had nothing to draw and stayed
+        // at 0 until a turn happened to re-publish — and a host publishes no
+        // `session_state` of its own. Rebuild the same numbers from the
+        // persisted meta row, which is exactly what a resumed exec session
+        // reports through `build_initial_session_state`.
+        let live_state = live_state.or_else(|| {
+            let slot = self.agent_core.read().ok()?;
+            let core = slot.as_ref()?;
+            let tokens = meta.tokens.as_ref()?;
+            let usage = crate::middleware::domain::agent::context::build_persisted_ctx_usage_from(
+                core,
+                tokens,
+                meta.model.as_deref(),
+                meta.provider.as_deref(),
+                meta.context_window,
+                meta.llm_call_counter,
+                meta.perf.as_ref(),
+            )?;
+            Some(serde_json::json!({
+                "status": serde_json::Value::Null,
+                "model": &meta.model,
+                "provider": &meta.provider,
+                "ratio": meta.model_ratio,
+                "todos": &meta.todos,
+                "context_usage": usage,
+            }))
+        });
 
         // ADR-047: SessionDetail no longer carries config fields
         // (model, provider, workspace_id, title). Config is served

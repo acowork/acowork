@@ -202,6 +202,7 @@ async fn boot(work_dir: PathBuf) -> u16 {
         Arc::new(NoopChatUsage),
         snapshots.clone(),
         latest.clone(),
+        Arc::new(std::sync::RwLock::new(None)),
     )))));
     // Keep the dispatch receiver alive so the router's slots stay populated.
     drop(dispatch_rx);

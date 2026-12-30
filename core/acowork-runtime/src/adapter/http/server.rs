@@ -5063,6 +5063,8 @@ mod tests {
             Arc::new(crate::middleware::domain::chat::chat_usage_impl::NoopChatUsageService),
             snapshots,
             latest,
+            // No core in these tests: the cold-load usage rebuild is a no-op.
+            Arc::new(std::sync::RwLock::new(None)),
         ))
     }
 

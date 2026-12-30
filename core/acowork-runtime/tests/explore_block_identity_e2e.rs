@@ -85,6 +85,7 @@ fn service(work_dir: PathBuf) -> RuntimeSessionMetadataService {
         Arc::new(NoopChatUsage),
         snapshots,
         latest,
+        Arc::new(std::sync::RwLock::new(None)),
     )
 }
 

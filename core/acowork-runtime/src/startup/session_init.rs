@@ -863,6 +863,7 @@ pub(crate) async fn phase_b_init_session(
                 chat_usage,
                 ctx.session_snapshots.clone(),
                 ctx.latest_session.clone(),
+                ctx.agent_core_shared.clone(),
             ));
 
         // Publish to the HTTP server's late-bind slot.
@@ -1072,6 +1073,7 @@ pub(crate) async fn phase_b_init_session(
             parent_resolver: Some(ctx.workspace_resolver.clone()),
             identity_context: ctx.identity_context.clone(),
             session_snapshots: Some(ctx.session_snapshots.clone()),
+            session_configs: Some(ctx.session_configs.clone()),
         };
         host.lock().await.install_parent_shares(shares);
         tracing::info!("ADR-135: subagent parent shares installed");

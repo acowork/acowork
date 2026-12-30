@@ -121,6 +121,7 @@ async fn a_group_answer_row_cites_the_chat_row_it_came_from() {
         parent_resolver: None,
         identity_context: None,
         session_snapshots: None,
+        session_configs: None,
     });
 
     // ① the real chat turn: one session per counterparty (D22), real provider.

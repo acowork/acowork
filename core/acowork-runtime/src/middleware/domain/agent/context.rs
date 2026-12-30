@@ -2879,14 +2879,41 @@ pub(crate) fn build_persisted_ctx_usage(
     conv: &crate::middleware::domain::conversation::ConversationSession,
 ) -> Option<acowork_core::protocol::ContextUsageInfo> {
     let persisted = conv.tokens()?;
-    let model_name = conv.model().unwrap_or_else(|| "unknown".to_string());
+    build_persisted_ctx_usage_from(
+        core,
+        &persisted,
+        conv.model().as_deref(),
+        conv.provider().as_deref(),
+        conv.context_window(),
+        conv.llm_call_counter(),
+        conv.perf().as_ref(),
+    )
+}
+
+/// The same build from the pieces a session's persisted meta row already
+/// carries — the shape a NON-RESIDENT session has. `GET /sessions/{sid}` uses
+/// it for a chat/worker host that this process does not hold open (after a
+/// restart, before the next turn): the snapshot map has no entry to read, and
+/// answering `live_state: null` left the composer ring at 0 forever.
+///
+/// Same caps-resolution + cumulative-patch sequence as the live path, so a
+/// cold-read number and a resumed session's number cannot disagree.
+pub(crate) fn build_persisted_ctx_usage_from(
+    core: &crate::middleware::domain::agent::agent_core::AgentCore,
+    persisted: &crate::middleware::domain::conversation::SessionTokens,
+    model: Option<&str>,
+    provider: Option<&str>,
+    context_window: Option<u64>,
+    llm_call_counter: Option<u32>,
+    perf: Option<&crate::middleware::domain::conversation::SessionPerf>,
+) -> Option<acowork_core::protocol::ContextUsageInfo> {
+    let model_name = model.unwrap_or("unknown");
     // The session's provider names WHICH provider's row to read: the same
     // model id can be served by several providers with different windows.
-    let provider = conv.provider();
-    let caps = core.model_caps(&model_name, provider.as_deref())?;
-    let max_output = core.max_output_tokens_limit(&model_name, provider.as_deref());
+    let caps = core.model_caps(model_name, provider)?;
+    let max_output = core.max_output_tokens_limit(model_name, provider);
     let resolved = crate::middleware::domain::agent::session_config::resolve_effective_context_window(
-        conv.context_window(),
+        context_window,
         core.context_window_override,
         core.manifest_context_window,
         Some(&caps),
@@ -2897,9 +2924,9 @@ pub(crate) fn build_persisted_ctx_usage(
         persisted.last_output,
         max_output,
         Some(resolved),
-        Some(&persisted),
-        conv.llm_call_counter(),
-        conv.perf().as_ref(),
+        Some(persisted),
+        llm_call_counter,
+        perf,
     );
     patch_agent_totals(&mut ctx, core.agent_token_totals());
     Some(ctx)

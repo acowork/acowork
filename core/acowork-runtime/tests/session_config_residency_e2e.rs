@@ -162,6 +162,7 @@ async fn boot(
             Arc::new(NoopChatUsage),
             snapshots.clone(),
             latest.clone(),
+            Arc::new(std::sync::RwLock::new(None)),
         ),
     ))));
 

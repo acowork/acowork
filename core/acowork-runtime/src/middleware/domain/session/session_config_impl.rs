@@ -11,9 +11,9 @@ use async_trait::async_trait;
 
 use crate::middleware::domain::agent::session_config::llm_effects;
 use crate::middleware::domain::agent::session_config::{SessionConfigDelta, SessionConfigSnapshot};
-use crate::middleware::domain::conversation::{ConversationSession, read_session_meta};
+use crate::middleware::domain::conversation::{ConversationSession, read_session_meta_in_agent_tree};
 use crate::model::error::{Result, RuntimeError};
-use crate::adapter::http::SharedAgentCore;
+use crate::middleware::domain::agent::level_config::SharedAgentCore;
 use crate::middleware::domain::tools::workspace_resolver::WorkspaceResolver;
 use crate::service::session_config::{SessionConfigService, UsageRecompute};
 
@@ -132,6 +132,14 @@ impl SessionConfigService for RuntimeSessionConfigService {
             Some(conv) => conv.apply_config(&delta),
             // Not resident: the meta row IS the session's config, and the next
             // open seeds memory from it. Same delta, same normalisation.
+            //
+            // ponytail: the write still resolves the PRIMARY meta row only, so
+            // a non-resident chat/worker host (whose row lives under
+            // `subagents/<name>/workspace`) fails here while `get_config` now
+            // answers it. No surface PUTs a host sid today — the Chat composer
+            // is `scope="agent"` — so the write path is left for the day one
+            // does; `write_session_meta` then needs the same agent-tree walk
+            // `read_session_meta_in_agent_tree` does.
             None => {
                 super::session_config_meta::apply_to_meta(&self.work_dir, session_id, &delta)?;
             }
@@ -181,8 +189,13 @@ impl SessionConfigService for RuntimeSessionConfigService {
         let mut snapshot = match conv {
             Some(conv) => conv.config_snapshot(),
             None => {
-                let dir = super::session_config_meta::conversations_dir(&self.work_dir);
-                let meta = read_session_meta(&dir, session_id).map_err(|e| {
+                // ADR-135 D22: a chat/worker host is an ordinary session whose
+                // meta row lives in ITS OWN workspace
+                // (`subagents/<name>/workspace/conversations`). The primary-dir
+                // read 500'd every composer config pull for a chat host and
+                // left the host-config settle loop retrying forever — same
+                // agent-tree lookup `get_session` already uses.
+                let meta = read_session_meta_in_agent_tree(&self.work_dir, session_id).map_err(|e| {
                     tracing::warn!(
                         session_id = %session_id,
                         error = %e,

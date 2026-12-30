@@ -78,6 +78,12 @@ pub struct ParentShares {
     /// only in unit tests that do not exercise HTTP session state.
     pub session_snapshots:
         Option<crate::middleware::domain::agent::session_state::SharedSessionSnapshots>,
+    /// Parent process `SharedSessionConfigs` — child hosts register their
+    /// session Arcs here too, so a chat/worker host is resident-reachable for
+    /// `GET/PUT /sessions/{sid}/config` and for `usage_recompute` (which reads
+    /// the conversation out of this map and bails out early without it).
+    /// `None` only in unit tests that do not exercise HTTP session config.
+    pub session_configs: Option<crate::middleware::domain::SharedSessionConfigs>,
 }
 
 /// One projected interactive card awaiting a parent-surface answer (D12 U4).
@@ -2224,7 +2230,11 @@ impl SubagentHostManager {
             // historical context_usage (ADR-135 D22 cold load).
             session_snapshots: shares.session_snapshots.clone(),
             latest_session: None,
-            session_configs: None,
+            // Share the parent's config map for the same reason as the
+            // snapshot map: the host is an ordinary session, and without this
+            // `GET /sessions/{host}/config` 500s forever and
+            // `usage_recompute` early-returns on a missing conversation.
+            session_configs: shares.session_configs.clone(),
             identity_context: shares.identity_context.clone(),
             protocol_type: Default::default(),
             ..SessionManagerConfig::default()
@@ -3278,6 +3288,7 @@ mod tests {
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
         let file = work
             .path()
@@ -3507,6 +3518,7 @@ mod tests {
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let coords = ChatLogProjection {
@@ -3640,6 +3652,7 @@ mod tests {
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let mut turn = mgr
@@ -3732,6 +3745,7 @@ mod tests {
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let items = mgr
@@ -3823,6 +3837,7 @@ mod tests {
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let mut turn = mgr
@@ -3921,6 +3936,7 @@ mod tests {
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let coords = crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection {
@@ -4167,6 +4183,7 @@ mod tests {
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let mut turn = mgr
@@ -4274,6 +4291,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
         let err = mgr
             .dispatch(SubagentDispatchRequest {
@@ -4327,6 +4345,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
         let ok = mgr
             .dispatch(SubagentDispatchRequest {
@@ -4430,6 +4449,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let err = mgr
@@ -4472,6 +4492,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
         mgr
     }
@@ -4681,6 +4702,7 @@ type = "Shell"
             parent_resolver: Some(Arc::clone(&parent_resolver)),
             identity_context: Some(identity.into()),
             session_snapshots: None,
+            session_configs: None,
         });
 
         let mut turn = mgr
@@ -4919,6 +4941,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
         // Empty child SessionManager — deliver path consumes the pending
         // entry even when the child sid is gone (returns true).
@@ -5046,6 +5069,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
         // First dispatch builds the host.
         let _ = mgr
@@ -5126,6 +5150,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
         let conv = "conv-reuse-1".to_string();
         let first = mgr
@@ -5189,6 +5214,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let mut turn = mgr
@@ -5361,6 +5387,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         // ensure_host via Setup MCP reconnect — avoid a full LLM dispatch
@@ -5768,6 +5795,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let coords = ChatLogProjection {
@@ -5851,6 +5879,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let child_wd = mgr
@@ -6030,6 +6059,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
         mgr.ensure_host("researcher").await.expect("host");
         let host = mgr.hosts.get("researcher").expect("live");
@@ -6074,6 +6104,7 @@ type = "Shell"
             parent_resolver: None,
             identity_context: None,
             session_snapshots: None,
+            session_configs: None,
         });
 
         let human = "human-row-idempotent-1";
