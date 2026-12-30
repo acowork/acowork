@@ -35,7 +35,15 @@ export function ListSection({
     return (
       <>
         {title ? <div className="list-section-title">{title}</div> : null}
-        <div className="list-section">{children}</div>
+        {/* The caption is the card's accessible name, so the group keeps the
+            label the caption carries visually (a string title only). */}
+        <div
+          className="list-section"
+          role="group"
+          aria-label={typeof title === 'string' ? title : undefined}
+        >
+          {children}
+        </div>
       </>
     )
   }

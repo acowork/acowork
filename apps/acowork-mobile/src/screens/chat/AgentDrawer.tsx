@@ -33,7 +33,7 @@ import {
 } from '../../lib/api'
 import { useAgentStore } from '../../stores/agentStore'
 import { useChatStore } from '../../stores/chatStore'
-import { ListRow, Banner } from '../../components/ui'
+import { ListRow, Banner, ListSection } from '../../components/ui'
 import { Segmented } from '../../components/Segmented'
 import type { SessionInfo } from '../../lib/types'
 import { attentionLabel, attentionReason } from '../../lib/sessionAttention'
@@ -105,13 +105,11 @@ function useTabData<T>(loader: () => Promise<T>, deps: unknown[]): { data: T | n
   return { data, error }
 }
 
+// The caption names the card from OUTSIDE it (`ListSection` is the only owner
+// of that pair): nested inside, its page background cuts a band into the card
+// face and the title stops reading as part of the card.
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="list-section" role="group" aria-label={title}>
-      <div className="list-section-title">{title}</div>
-      {children}
-    </div>
-  )
+  return <ListSection title={title}>{children}</ListSection>
 }
 
 function Row({ k, v }: { k: string; v: React.ReactNode }) {

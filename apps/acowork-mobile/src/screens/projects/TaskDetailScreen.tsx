@@ -8,9 +8,18 @@
  *
  * Which buttons appear is derived from the SERVER's state, never from a
  * guess about the user: `status` decides claim/submit, and
- * `review_status === 'pending'` decides review. A task that is not in
+ * [`needsHumanReview`] decides review. A task that is not in
  * `in_progress` cannot be submitted, so the button is absent rather than
  * disabled-and-confusing.
+ *
+ * The review gate is NOT `review_status === 'pending'`. That field answers
+ * two different questions depending on `status` (the service's `review_task`
+ * disambiguates the same way), and rows written before the 2026-12 revision
+ * carry `not_required` while sitting in the acceptance backlog — a screen that
+ * re-derived the predicate lost its 通过/驳回 buttons on exactly those tasks.
+ * `pmCards.needsHumanReview` is the single owner; the board already uses it.
+ *
+ * [`needsHumanReview`]: ../../lib/pmCards.ts
  */
 
 import { t as tr } from '../../i18n'
@@ -18,7 +27,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavStore } from '../../stores/navStore'
 import { usePmStore } from '../../stores/pmStore'
 import { useForegroundRefresh } from '../../lib/foreground'
-import { Banner, ListRow } from '../../components/ui'
+import { Banner, ListRow, ListSection } from '../../components/ui'
+import { needsHumanReview } from '../../lib/pmCards'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
 import { NavBar } from '../../components/NavBar'
 import { renderMarkdown } from '../../lib/markdown'
@@ -83,7 +93,7 @@ export function TaskDetailScreen() {
 
   const canClaim = task.status === 'pending'
   const canSubmit = task.status === 'in_progress'
-  const canReview = task.review_status === 'pending'
+  const canReview = needsHumanReview(task)
 
   return (
     <EdgeSwipe onBack={() => pop()}>
@@ -102,29 +112,18 @@ export function TaskDetailScreen() {
             {task.is_blocked ? <ListRow label={tr('被阻塞于')} value={(task.blocked_by ?? []).join('、')} /> : null}
           </div>
 
-          {task.description ? (
-            <div className="list-section" role="group" aria-label={tr('描述')}>
-              <div className="list-section-title">{tr('描述')}</div>
-              <div className="task-desc">{renderMarkdown(task.description)}</div>
-            </div>
-          ) : null}
-
-          {task.result ? (
-            <div className="list-section" role="group" aria-label={tr('提交结果')}>
-              <div className="list-section-title">{tr('提交结果')}</div>
-              <div className="task-desc">{renderMarkdown(task.result.text)}</div>
-            </div>
-          ) : null}
-
           {error || note ? (
             <div style={{ padding: 'var(--space-2) var(--space-4)' }}>
               <Banner tone={note && !error ? 'info' : 'error'}>{error ?? note}</Banner>
             </div>
           ) : null}
 
+          {/* The decision sits under the state it changes, not under the
+              payload: a reviewer opens this screen to 通过/驳回, and the 提交
+              body is a long markdown dump that would otherwise bury the only
+              actionable card on the page. */}
           {canClaim || canSubmit || canReview ? (
-            <div className="list-section" role="group" aria-label={tr('流转')}>
-              <div className="list-section-title">{tr('流转')}</div>
+            <ListSection title={tr('流转')}>
               {/* The transitions are ACTIONS, so they wear the pill family — a
                   tinted list row reads as a link to another screen, and this one
                   changes server state with no navigation. */}
@@ -191,7 +190,19 @@ export function TaskDetailScreen() {
                   </button>
                 </div>
               ) : null}
-            </div>
+            </ListSection>
+          ) : null}
+
+          {task.description ? (
+            <ListSection title={tr('描述')}>
+              <div className="task-desc">{renderMarkdown(task.description)}</div>
+            </ListSection>
+          ) : null}
+
+          {task.result ? (
+            <ListSection title={tr('提交结果')}>
+              <div className="task-desc">{renderMarkdown(task.result.text)}</div>
+            </ListSection>
           ) : null}
 
           <div className="list-section" role="group" aria-label={tr('编辑')}>

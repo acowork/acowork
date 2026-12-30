@@ -50,7 +50,22 @@ const read = (rel: string) =>
   readFileSync(resolve(__dirname, '..', rel), 'utf8').replace(/\r\n/g, '\n')
 
 const TOKENS = read('styles/tokens.css')
-const APP_CSS = read('styles/app.css')
+/** Every `.tsx` under `src/screens` + `src/components`, so a structural rule
+ *  can be checked against all call sites instead of a hand-kept list. */
+function tsxSources(): string[] {
+  const out: string[] = []
+  for (const dir of ['screens', 'components']) {
+    const walk = (d: string) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = resolve(d, e.name)
+        if (e.isDirectory()) walk(p)
+        else if (e.name.endsWith('.tsx')) out.push(p)
+      }
+    }
+    walk(resolve(__dirname, '..', dir))
+  }
+  return out
+}const APP_CSS = read('styles/app.css')
 const MOBILE_CSS = read('styles/mobile.css')
 
 /** The light declarations: `:root` up to the dark block. */
@@ -216,6 +231,20 @@ describe('a card is separated by a gap, a row by a hairline', () => {
     expect(APP_CSS).toMatch(
       /\.list-row \+ \.list-row::before\s*\{[\s\S]{0,240}background: var\(--color-list-sep\)/,
     )
+  })
+
+  it('keeps a caption out of the card it names', () => {
+    // `.list-section-title` paints on the PAGE (`--color-page-bg`), because it
+    // is a caption, not a header bar. Nested as a card's first child it cuts a
+    // page-coloured band into the card face — in dark mode the 流转 card lost
+    // its title that way and read as part of the background. The pair has one
+    // owner (`ListSection`); a screen that hand-rolls both halves drifts.
+    const nested = tsxSources().filter((f) =>
+      /<div className="list-section[^"]*"[^>]*>\s*\n\s*<div className="list-section-title"/.test(
+        readFileSync(f, 'utf8').replace(/\r\n/g, '\n'),
+      ),
+    )
+    expect(nested.map((f) => f.replace(/\\/g, '/'))).toEqual([])
   })
 
   it('drops the card treatment inside an overlay', () => {
