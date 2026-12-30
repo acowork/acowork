@@ -167,7 +167,12 @@ export function KanbanColumn({
         // content panels, not window chrome — `NESTED_PANEL_CN` is that shell
         // (14px, same corner the cards and the pm list capsule wear).
         card
-          ? cn(NESTED_PANEL_CN, "bg-black/[0.04] dark:bg-white/[0.07]")
+          // Light: a 4% wash sinks the container below the pane. Dark must
+          // sink it too — a brightening `white/7` wash lands at ~17.9% over
+          // the 11.7% right-panel, ABOVE the 16.7% card face, so the cards
+          // sank into their own container. A darkening well keeps the ladder
+          // (container < face) in both scopes.
+          ? cn(NESTED_PANEL_CN, "bg-black/[0.04] dark:bg-black/[0.25]")
           : cn(NESTED_PANEL_CN, SURFACE_PANEL_CN),
         // 可折叠列在纵向容器里都按内容高度排（`flex-none`）：折叠 = 只剩列头，
         // 展开 = 列头 + 内容，超过上限的那部分由正文自己的滚动区吃掉 ——

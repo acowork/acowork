@@ -74,12 +74,17 @@ describe("CapsuleSegmented", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("gives the current pill a dark-scope fill that differs from its light one", () => {
-    // The dark track is `white/8` (~15–23% lightness); a `panel-block` pill
-    // (16.7%) is the same colour, so the selection vanished in dark mode.
+  it("lifts the current pill on the track in both scopes", () => {
+    // One physics: the track is a darkening well in dark too (it used to be a
+    // brightening `white/8` wash that occupied the bright rung, forcing the
+    // pill DOWN to `panel-inset` — a selected object drawn as a hole, the
+    // inverse of the light scope and of the cards below it).
     render(<CapsuleSegmented items={ITEMS} value="inherit" onChange={() => {}} ariaLabel="mode" />);
     const active = screen.getByRole("tab", { name: "Inherit" }).className;
-    expect(active).toMatch(/dark:bg-panel-inset/);
+    expect(active).toContain("bg-card-face");
+    expect(active).not.toMatch(/dark:bg-panel-inset/);
+    const track = screen.getByRole("tablist").className;
+    expect(track).toMatch(/dark:bg-black\/25/);
   });
 
   it("shares the track width when grow is set", () => {

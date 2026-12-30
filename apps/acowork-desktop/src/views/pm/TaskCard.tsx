@@ -174,7 +174,7 @@ export function TaskCard({
           // Subtasks (depth > 0) stay a wash — a white card inside a white card
           // is two floats stacked and the ladder stops saying anything.
           depth > 0
-            ? "dialog-radius group w-full overflow-hidden rounded-[14px] bg-black/[0.04] text-left transition-colors dark:bg-white/[0.07] hover:bg-black/[0.06] dark:hover:bg-white/[0.09]"
+            ? "dialog-radius group w-full overflow-hidden rounded-[14px] bg-black/[0.04] text-left transition-colors dark:bg-black/[0.25] hover:bg-black/[0.06] dark:hover:bg-black/[0.35]"
             : cn(
                 cardSurface,
                 // Hover steps the face UP the ladder (98 → 100) rather than
