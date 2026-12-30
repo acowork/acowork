@@ -18,7 +18,7 @@
  * its user entry's `id`. An event whose row is not in the loaded window has no
  * place on the transcript and is simply not drawn — never stacked at the tail.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { AVATAR_CSS, FIXED_RADIUS_CLASS } from "../../lib/ui-styles";
 import { CHAT_INDENT_CSS } from "./blockLayout";
@@ -449,9 +449,17 @@ interface HostLog {
  * Every chat→execute delegation event these host logs prove.
  *
  * The host transcript lives under the chat subagent SessionManager — the
- * primary `/sessions/{sid}/messages` path 404s — and its receipts often land
- * after the host session id first resolves, so the load polls briefly and then
- * stops (the cards' own facts never change after that).
+ * primary `/sessions/{sid}/messages` path 404s — so its rows are read over
+ * HTTP. What is NOT polled is the knowledge that they changed: the runtime
+ * republishes an unprojected (chat-host) child's `record_complete` onto the
+ * parent MQTT plane, and the desktop writes each one into
+ * `chatStore.agentStates[agent].sessionStates[host].messages`. That arrival is
+ * the invalidation signal here — one re-read per burst, no timer.
+ *
+ * The re-read stays the source of truth for the CARD, not merely for the
+ * signal: the anchor row — the host turn's inbound user entry, whose id is the
+ * chat row's `message_id` — is never published as a record, so a live row on
+ * its own cannot place a card on the transcript.
  */
 export function useChatExecuteEvents(
   hosts: ChatExecuteHost[],
@@ -462,23 +470,52 @@ export function useChatExecuteEvents(
     .map((h) => `${h.agentId}:${h.hostSessionId}`)
     .filter((k) => k.split(":")[1])
     .join(",");
+  // Parsed once — the same list feeds the live signal and the reads.
+  const pairs = useMemo(
+    () =>
+      key
+        ? key.split(",").map((k) => {
+            const at = k.indexOf(":");
+            return { agentId: k.slice(0, at), hostSessionId: k.slice(at + 1) };
+          })
+        : [],
+    [key],
+  );
+  // Live row counts per host, as a STRING: zustand compares by value, and a
+  // selector that builds a fresh array is a fresh snapshot on every check.
+  // `messages` is optional at runtime — a sessionState can exist half-built.
+  const pulse = useChatStore((s) =>
+    pairs
+      .map(
+        (p) =>
+          String(
+            s.agentStates[p.agentId]?.sessionStates[p.hostSessionId]?.messages
+              ?.length ?? 0,
+          ),
+      )
+      .join(","),
+  );
+  // One in-flight state per host key, in a ref: the effect re-runs on every
+  // live row, and a per-run flag would start one request per row instead of
+  // coalescing them. Re-keying (a chat switch) replaces the object, which is
+  // also how a read of the OLD host learns it must not write.
+  const flight = useRef<{ key: string; busy: boolean; again: boolean }>({
+    key: "",
+    busy: false,
+    again: false,
+  });
   useEffect(() => {
     if (!key) {
       setLogs(NO_HOSTS);
       return;
     }
-    let cancelled = false;
-    const pairs = key.split(",").map((k) => {
-      const at = k.indexOf(":");
-      return { agentId: k.slice(0, at), hostSessionId: k.slice(at + 1) };
-    });
-    const timerBox: { id: ReturnType<typeof setInterval> | null } = { id: null };
-    const load = async (): Promise<boolean> => {
+    if (flight.current.key !== key) flight.current = { key, busy: false, again: false };
+    const st = flight.current;
+    const load = async (): Promise<void> => {
       const pages = await Promise.all(
         pairs.map((p) => fetchSubagentMessages(p.agentId, "chat", p.hostSessionId)),
       );
-      if (cancelled) return false;
-      let found = false;
+      if (flight.current !== st) return;
       const next: HostLog[] = [];
       pages.forEach((page, i) => {
         const agentId = pairs[i]!.agentId;
@@ -486,31 +523,26 @@ export function useChatExecuteEvents(
         const converted = (page.messages as ConversationEntry[])
           .map((e) => convertConversationEntry(e, agentId))
           .filter((m): m is ChatMessage => m !== null);
-        if (collectChatExecuteEvents(agentId, converted).length > 0) found = true;
         next.push({ agentId, messages: converted });
       });
       setLogs(next.length > 0 ? next : NO_HOSTS);
-      return found;
     };
-    void load().then((found) => {
-      if (cancelled || found) return;
-      let attempts = 0;
-      const maxAttempts = 24; // ~60s at 2.5s
-      timerBox.id = setInterval(() => {
-        attempts += 1;
-        void load().then((hit) => {
-          if ((hit || attempts >= maxAttempts) && timerBox.id) {
-            clearInterval(timerBox.id);
-            timerBox.id = null;
-          }
-        });
-      }, 2500);
-    });
-    return () => {
-      cancelled = true;
-      if (timerBox.id) clearInterval(timerBox.id);
+    const run = () => {
+      if (st.busy) {
+        st.again = true;
+        return;
+      }
+      st.busy = true;
+      void load().finally(() => {
+        st.busy = false;
+        if (st.again && flight.current === st) {
+          st.again = false;
+          run();
+        }
+      });
     };
-  }, [key]);
+    run();
+  }, [key, pairs, pulse]);
 
   const events = useMemo(() => {
     const all: ChatExecuteEvent[] = [];
