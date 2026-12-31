@@ -1452,6 +1452,15 @@ pub(crate) async fn post_compress_action(
         return compress_chat_host(&state, &sid).await;
     }
 
+    // ADR-038: `Closed` is every session's state after a Runtime restart and
+    // after an idle eviction — which is when a human comes back to a long
+    // session and presses trim. `dispatch_inbound` hands the action to the
+    // in-memory task, so without this the 202 hides a "Session not found".
+    // A cancel (type 3) needs no live session and must not revive one.
+    if body.compress_type == 1 {
+        open_for_action(&state, &sid, "compress").await?;
+    }
+
     let queued = crate::adapter::http::server::dispatch_session_action(
         &state,
         "compress_action",
