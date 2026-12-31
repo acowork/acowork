@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::middleware::domain::agent::agent_core::AgentCore;
 use crate::middleware::domain::agent::inbound::InboundMessage;
 use crate::middleware::domain::agent::intent_turn::{render_intent_message, TurnSurface};
-use crate::middleware::domain::agent::loop_::{ChunkEvent, SessionChunkEvent};
+use crate::middleware::domain::agent::loop_::{ChunkEvent, CompressionAction, SessionChunkEvent};
 use crate::middleware::domain::agent::session::session_manager::{
     RoutedIntent, SessionManager, SessionManagerConfig,
 };
@@ -1766,6 +1766,38 @@ impl SubagentHostManager {
         let host = self.hosts.get(CHAT_SUBAGENT_NAME)?;
         let sm = host.sessions.lock().await;
         sm.get_session(host_session_id).map(|h| h.status())
+    }
+
+    /// ADR-135 D24: trim the Chat host's context window (the Chat usage
+    /// menu's trim button).
+    ///
+    /// The host session lives in the CHILD `SessionManager`, so the primary
+    /// dispatch channel answers "Session not found" for it — and the host
+    /// itself is reclaimable when idle, so both are revived here. Same
+    /// `SessionMessage::CompressAction` the primary path sends: the loop's
+    /// `chat_session` branch folds prior-round tool results, slides the
+    /// window to ≤10% and pushes a fresh `context_usage`.
+    pub async fn compress_chat_host_session(&mut self, session_id: &str) -> Result<(), String> {
+        self.ensure_host(CHAT_SUBAGENT_NAME).await?;
+        let host = self
+            .hosts
+            .get(CHAT_SUBAGENT_NAME)
+            .ok_or_else(|| "chat host missing after ensure".to_string())?;
+        let sessions = Arc::clone(&host.sessions);
+        let mut sm = sessions.lock().await;
+        if sm
+            .ensure_session_active(session_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            return Err(format!("chat host session not found: {session_id}"));
+        }
+        sm.send_to_session(
+            session_id,
+            SessionMessage::CompressAction(CompressionAction::CompressSummary),
+        )
+        .map_err(|e| format!("compress chat host: {e}"))
     }
 
     pub async fn append_chat_answer(

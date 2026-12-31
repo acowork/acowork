@@ -1444,6 +1444,14 @@ pub(crate) async fn post_compress_action(
     authorize_compress(&state, &sid, &scope)?;
     let body = body.map(|Json(b)| b).unwrap_or_default();
 
+    // ADR-135 D24: the Chat host session lives in the subagent host's own
+    // `SessionManager`, so the primary dispatch channel answers "Session not
+    // found" for it. Only `CompressSummary` exists on that side (fold+slide,
+    // no cancel, D24) — anything else keeps the primary path.
+    if body.compress_type == 1 && is_chat_host(&state, &sid) {
+        return compress_chat_host(&state, &sid).await;
+    }
+
     let queued = crate::adapter::http::server::dispatch_session_action(
         &state,
         "compress_action",
@@ -1455,6 +1463,22 @@ pub(crate) async fn post_compress_action(
     )
     .await;
     accepted(&sid, "compress_action", queued)
+}
+
+/// Hand a Chat host trim to the subagent host that owns the session.
+async fn compress_chat_host(state: &HttpState, sid: &str) -> Result<StatusCode, ApiError> {
+    let guard = state.subagent_host.read().await;
+    let Some(slot) = guard.as_ref() else {
+        return Err(err(StatusCode::CONFLICT, "chat host is not available"));
+    };
+    // The manager mutex is held across the call by every other consumer
+    // (`get_chat_host_resolve`); a trim is rare and short.
+    slot.lock()
+        .await
+        .compress_chat_host_session(sid)
+        .await
+        .map_err(|e| err(StatusCode::CONFLICT, e))?;
+    Ok(StatusCode::ACCEPTED)
 }
 
 #[cfg(test)]
