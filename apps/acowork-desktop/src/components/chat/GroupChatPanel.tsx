@@ -940,19 +940,23 @@ const GroupItemView = memo(function GroupItemView({
 
 /** Resolve `@<agent name>` tokens against the session's agent
  *  participants (the client resolves mentions — the Gateway never parses
- *  free text, §5.3). Longest name wins; a name inside another word still
- *  counts (wechat-style, cheap and predictable). */
+ *  free text, §5.3). A name inside another word still counts (wechat-style,
+ *  cheap and predictable).
+ *
+ *  The result is in **text order**, not participant order: the first target
+ *  is the topic's host (group_panel `derive` reads `mentions[0]`), so the
+ *  order the human typed the `@`s is the one the group has to see. */
 export function resolveMentions(
   text: string,
   agents: Array<{ id: string; name: string }>,
 ): string[] {
-  const hits: string[] = [];
-  const sorted = [...agents].sort((a, b) => b.name.length - a.name.length);
-  for (const a of sorted) {
-    if (!a.name) continue;
-    if (text.includes(`@${a.name}`)) hits.push(a.id);
+  const hits = new Map<string, number>();
+  for (const a of agents) {
+    if (!a.name || hits.has(a.id)) continue;
+    const at = text.indexOf(`@${a.name}`);
+    if (at >= 0) hits.set(a.id, at);
   }
-  return [...new Set(hits)];
+  return [...hits.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id);
 }
 
 /** Active `@`-mention token under the caret, for the autocomplete picker.

@@ -17,8 +17,20 @@ describe("resolveMentions", () => {
   });
 
   it("dedupes repeated mentions and reports each target once", () => {
-    // Iteration is longest-name-first, so `Engineer` lands before `Bob`.
-    expect(resolveMentions("@Bob @Bob @Engineer", agents)).toEqual(["a-eng2", "a-bob"]);
+    expect(resolveMentions("@Bob @Bob @Engineer", agents)).toEqual(["a-bob", "a-eng2"]);
+  });
+
+  it("reports targets in the order the human typed them — that order picks the host", () => {
+    // The group panel's host is `mentions[0]`; a longer name typed second must
+    // not be promoted to host just because it sorts first.
+    const group = [
+      { id: "a-dev", name: "Ponytail.TB.Dev" },
+      { id: "a-rel", name: "Ponytail.TB.Rel" },
+      { id: "a-arch", name: "Architect.TB" },
+    ];
+    expect(
+      resolveMentions("@Architect.TB @Ponytail.TB.Dev @Ponytail.TB.Rel ，讨论一下", group),
+    ).toEqual(["a-arch", "a-dev", "a-rel"]);
   });
 
   it("returns nothing when no agent is mentioned", () => {
