@@ -115,6 +115,11 @@ export function installSlowRequestObserver(): void {
     const po = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
         if (entry.duration < SLOW_REQUEST_THRESHOLD_MS) continue;
+        // Dev only: the Vite dev server hands out monaco's CSS module by module,
+        // so one cold transform queues a few dozen 1.8s entries that say nothing
+        // about the app. The Gateway is another origin, so nothing of value is
+        // dropped (authFetch logs its TTFB half anyway).
+        if (import.meta.env.DEV && entry.name.startsWith(location.origin)) continue;
         log.warn(
           `[slow-request] total=${Math.round(entry.duration)}ms ${entry.name}`,
         );
