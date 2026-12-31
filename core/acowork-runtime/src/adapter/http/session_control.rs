@@ -26,7 +26,9 @@ use axum::{
 use std::sync::Arc;
 
 use crate::middleware::domain::agent::inbound::InboundMessage;
-use crate::middleware::domain::conversation::{SessionMeta, SessionScope, SessionVisibility};
+use crate::middleware::domain::conversation::{
+    SessionMeta, SessionScope, SessionVisibility, read_session_meta,
+};
 use crate::adapter::http::server::HttpState;
 use crate::service::SessionControlService;
 use acowork_core::session_meta::SessionToolPolicy;
@@ -330,6 +332,54 @@ pub(crate) fn authorize_write(
     } else {
         Err(not_found(sid))
     }
+}
+
+/// Authorize context compression on `sid` — the one write the Chat surfaces
+/// aim at the Chat host session.
+///
+/// The Chat host is created by the agent, so its `initiator` is the parent
+/// *instance* id: no account can ever match it, and [`authorize_write`]
+/// refuses every caller (the trim button 404'd silently into a console warn).
+/// Its authority is the account's Chat membership — the same
+/// [`may_bind_chat`] set every other chat-scoped check reads. Every other
+/// session keeps the initiator rule untouched.
+pub(crate) fn authorize_compress(
+    state: &HttpState,
+    sid: &str,
+    scope: &SessionScope,
+) -> Result<(), ApiError> {
+    let meta = load_meta(state, sid)?;
+    if may_compress(&meta, scope, is_chat_host(state, sid)) {
+        return Ok(());
+    }
+    Err(not_found(sid))
+}
+
+/// The compress gate. The initiator rule first; then the Chat-host carve-out —
+/// that session's `initiator` matches no account, so its authority is the
+/// caller's membership in the bound Chat (the same set [`may_bind_chat`]
+/// reads). `is_chat_host = false` for every execution session, so the
+/// carve-out can never become a write grant on someone else's run.
+fn may_compress(meta: &SessionMeta, scope: &SessionScope, is_chat_host: bool) -> bool {
+    meta.is_writable_by(scope)
+        || (is_chat_host
+            && meta
+                .chat_session_id
+                .as_deref()
+                .is_some_and(|chat| may_bind_chat(scope, chat)))
+}
+
+/// `true` when `sid`'s meta row lives in the Chat child workspace — the
+/// ADR-135 Chat host, never an execution session. The `is_dir` guard keeps
+/// the store from being created for an agent that has no Chat child.
+fn is_chat_host(state: &HttpState, sid: &str) -> bool {
+    let conv = state
+        .work_dir
+        .join("subagents")
+        .join(crate::middleware::domain::package::subagents::CHAT_SUBAGENT_NAME)
+        .join("workspace")
+        .join("conversations");
+    conv.is_dir() && read_session_meta(&conv, sid).is_ok()
 }
 
 /// The live `SessionManager`, or 503 while the Runtime is still booting.
@@ -1391,7 +1441,7 @@ pub(crate) async fn post_compress_action(
     body: Option<Json<CompressBody>>,
 ) -> Result<StatusCode, ApiError> {
     let scope = scope_from_headers(&headers);
-    authorize_write(&state, &sid, &scope)?;
+    authorize_compress(&state, &sid, &scope)?;
     let body = body.map(|Json(b)| b).unwrap_or_default();
 
     let queued = crate::adapter::http::server::dispatch_session_action(
@@ -1515,6 +1565,44 @@ mod tests {
 
         // Local mode / admin: no account system to check against.
         assert!(may_bind_chat(&SessionScope::Unfiltered, "cs-a"));
+    }
+
+    /// The trim button on the Chat usage menu compresses the Chat host
+    /// session. That session is created by the agent, so its `initiator` is
+    /// the parent instance id and `authorize_write` refused every account with
+    /// a 404 (the click died in a console warn). Its authority is the
+    /// account's Chat membership; every execution session keeps the initiator
+    /// rule, so the carve-out cannot become a write grant on someone's run.
+    #[test]
+    fn a_chat_host_is_compressible_by_its_chat_member_not_by_initiator() {
+        let mut host = meta(Some("agent-instance-1"));
+        host.chat_session_id = Some("cs-group-1".into());
+        let member = SessionScope::User {
+            uid: "u-alice".to_string(),
+            chats: vec!["cs-group-1".to_string()],
+        };
+        let outsider = SessionScope::User {
+            uid: "u-bob".to_string(),
+            chats: vec!["cs-other".to_string()],
+        };
+
+        assert!(
+            !host.is_writable_by(&member),
+            "the machine initiator matches no account — that was the bug"
+        );
+        assert!(may_compress(&host, &member, true), "a Chat member may trim");
+        assert!(
+            !may_compress(&host, &outsider, true),
+            "a non-participant may not"
+        );
+        assert!(
+            !may_compress(&host, &member, false),
+            "the same meta read as an execution session gets no carve-out"
+        );
+        assert!(
+            may_compress(&host, &SessionScope::Unfiltered, false),
+            "local mode still compresses through the ordinary rule"
+        );
     }
 
     /// ADR-099 / design 27 §8.2: the (`chat_session_id`, `Members`) pair *is*
