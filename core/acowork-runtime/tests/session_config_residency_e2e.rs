@@ -87,6 +87,7 @@ fn meta(sid: &str, title: Option<&str>, source: Option<TitleSource>) -> SessionM
         initiator: Some(OWNER.to_string()),
         visibility: None,
         chat_session_id: None,
+        panel_root: None,
         aware_users: Vec::new(),
         interveners: Vec::new(),
         title: title.map(str::to_string),

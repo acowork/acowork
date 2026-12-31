@@ -828,6 +828,7 @@ impl AgentLoop {
             // no turn to attribute a produced file to.
             produced_files: None,
             tool_timeout_ms: Some(self.core.config.timeouts.tool_timeout_ms),
+            panel_root: self.turn_panel_root(),
         };
         match tool.execute_with_context(params, &ctx).await {
             Ok(result) if result.ok => Ok(result.content),
@@ -836,6 +837,32 @@ impl AgentLoop {
                 .unwrap_or_else(|| "Unknown tool error".to_string())),
             Err(e) => Err(format!("Tool execution error: {e}")),
         }
+    }
+
+    /// ADR-138 §7.2: the 多 Bot 协作 topic this turn belongs to, if any.
+    ///
+    /// One group Chat holds several topics at once, so a tool that reads it
+    /// (`chat_history_read`) must be told which one this turn is in.
+    ///
+    /// The **turn** wins, the session's own stamp is the fallback. The stamp is
+    /// write-once (ADR-138 §7.1), so a run continued into another topic still
+    /// carries the topic it was created for — with the stamp first, that turn
+    /// reads the *other* topic's rows, which is the leak this exists to close.
+    /// A turn that carries no topic (a PM dispatch, any non-panel delivery into
+    /// the same session) falls back to the stamp, which is what keeps the
+    /// durable half useful.
+    pub(crate) fn turn_panel_root(&self) -> Option<String> {
+        self.turn_surface
+            .panel_root
+            .clone()
+            .filter(|r| !r.is_empty())
+            .or_else(|| {
+                self.session
+                    .conversation
+                    .as_ref()
+                    .and_then(|c| c.panel_root())
+                    .filter(|r| !r.is_empty())
+            })
     }
 
     /// The provider this session's model is configured under, if known.
@@ -3337,6 +3364,49 @@ mod tests {
             _inbound_tx
                 .try_send(InboundMessage::UserMessage("test".to_string()))
                 .is_ok()
+        );
+    }
+
+    /// ADR-138 §7.2: the session stamp is write-once, so a run continued into
+    /// another topic still carries the topic it was created for. The turn's own
+    /// topic wins, or that turn's `chat_history_read` is scoped to the OTHER
+    /// topic — the leak the filter exists to close.
+    #[test]
+    fn a_turn_in_a_topic_outranks_the_sessions_own_stamp() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::tempdir().unwrap();
+        let committed = Arc::new(AtomicUsize::new(0));
+        let config = crate::middleware::domain::conversation::SessionConfig {
+            agent_id: "com.test.loop".to_string(),
+            workspace_id: None,
+            model: None,
+            provider: None,
+        };
+        let (conversation, _config_rx, _state_rx) =
+            ConversationSession::new(dir.path(), "s-panel", config, 0, committed).unwrap();
+        conversation.set_panel_root("root-created-for");
+        let (mut agent_loop, _inbound) = AgentLoop::new(
+            RuntimeConfig::default(),
+            test_manifest(),
+            Arc::new(MockProvider::single_text("ok")),
+            entries(vec![]),
+            test_budget(),
+            None,
+            Some(Arc::new(conversation)),
+        );
+
+        // A delivery that carries no topic of its own falls back to the stamp —
+        // the durable half still answers.
+        assert_eq!(
+            agent_loop.turn_panel_root().as_deref(),
+            Some("root-created-for")
+        );
+        // A turn that DOES carry one outranks it.
+        agent_loop.turn_surface.panel_root = Some("root-this-turn".to_string());
+        assert_eq!(
+            agent_loop.turn_panel_root().as_deref(),
+            Some("root-this-turn")
         );
     }
 

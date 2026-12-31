@@ -292,6 +292,66 @@ interface RowProps {
   /** ADR-135 §9.10 R2 #7 (citation is the entry point): open the chat session
    *  row a group answer was written from, read-only, landed on that row. */
   onOpenCitation?: (agentId: string, sessionId: string, seq: number) => void;
+  /** ADR-138: the collaboration topic this row belongs to, derived from the
+   *  transcript (`meta.panel_root`). Absent on a row that is in no topic. */
+  panel?: PanelRowInfo;
+}
+
+/**
+ * ADR-138 D2: what a row says about its collaboration topic — read off the
+ * transcript alone, never off a store or a table (a topic IS its rows).
+ *
+ * The host is the first name the human's opening row woke (`mentions[0]`,
+ * ADR-138 D1), and the round count is the host's own rows in the topic so far:
+ * display only, and there is no cap to reach (D7) — the count is a fact, not a
+ * budget. `host` is `null` while the root row is outside the loaded window,
+ * which is why the round is `0` there: an unknown host is not guessed.
+ */
+export interface PanelRowInfo {
+  root: string;
+  host: string | null;
+  /** 1-based, host rows only; 0 on any other row. */
+  round: number;
+}
+
+/** One pass over the loaded window, two reads: which bot hosts each topic, then
+ *  how many host rows each topic has had.
+ *
+ *  `prev` is the previous pass: an unchanged triple is **carried over by
+ *  identity**, so a new row does not re-render every topic row of the transcript
+ *  (the memoized row takes this as a prop — render-perf plan L1 / AGENTS.md
+ *  "stable prop identities"). Without it the map is rebuilt fresh per commit and
+ *  `React.memo` never holds for a topic row. */
+function panelRowInfo(
+  items: TranscriptItem[],
+  keyOf: (item: TranscriptItem) => string,
+  prev: Map<string, PanelRowInfo>,
+): Map<string, PanelRowInfo> {
+  const hosts = new Map<string, string | null>();
+  const out = new Map<string, PanelRowInfo>();
+  const rounds = new Map<string, number>();
+  for (const it of items) {
+    if (it.kind !== "row") continue;
+    const meta = it.row.meta;
+    const root = meta?.panel_root;
+    if (!root) continue;
+    if (meta?.message_id === root) hosts.set(root, meta.mentions?.[0] ?? null);
+    else if (!hosts.has(root)) hosts.set(root, null);
+    const host = hosts.get(root) ?? null;
+    const seen = rounds.get(root) ?? 0;
+    const isHostRow = host !== null && it.row.from === host;
+    if (isHostRow) rounds.set(root, seen + 1);
+    const key = keyOf(it);
+    const next: PanelRowInfo = { root, host, round: isHostRow ? seen + 1 : 0 };
+    const old = prev.get(key);
+    out.set(
+      key,
+      old && old.root === next.root && old.host === next.host && old.round === next.round
+        ? old
+        : next,
+    );
+  }
+  return out;
 }
 
 /**
@@ -304,13 +364,20 @@ interface RowProps {
  * broadcast) — then no chip is painted. The whole capsule is a display
  * affordance; the transient-execution-session binding lives in the data, the
  * chip just shows it.
+ *
+ * `mentions` is read BEFORE `to` (plan §8 #1, §0-6): a collaboration-topic row
+ * names everybody it addressed in `mentions` and the same row also carries `to`
+ * (the human the host answers), so a `to`-first order would paint one capsule
+ * and throw the roster away.
  */
 function rowToTargets(
   row: ChatMessageRow,
   triggerFrom?: string,
 ): string[] {
+  const mentions = row.meta?.mentions;
+  if (mentions && mentions.length > 0) return mentions;
   if (row.to) return [row.to];
-  if (row.kind === "user_message") return row.meta?.mentions ?? [];
+  if (row.kind === "user_message") return [];
   // An execution-session echo row answers one specific message: its
   // counterparty is that trigger's sender, resolved from `in_reply_to`
   // (`to` is empty on this write path — the address lives on the row it
@@ -326,7 +393,7 @@ function rowToTargets(
  * unattributed bubbles. The display name comes from the row's caller (the
  * same `nameOf` the avatar uses); an unknown id falls back to its short form.
  */
-function ToChip({ name }: { name: string }) {
+function ToChip({ name, role }: { name: string; role?: string }) {
   const { t } = useTranslation();
   return (
     <span
@@ -338,6 +405,31 @@ function ToChip({ name }: { name: string }) {
       <span className="font-semibold">{t("groupChat.toChip")}</span>
       <ArrowRight className="h-3 w-3 shrink-0" aria-hidden />
       <span className="max-w-[14rem] truncate">{name}</span>
+      {/* ADR-138 D1: with several bots named only the first is answered — a
+          rule the sender must be able to SEE, so each capsule says which role
+          that name was given. */}
+      {role && (
+        <span className="shrink-0 font-normal text-text-tertiary">{role}</span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * A collaboration-topic pill (ADR-138): which topic, which round, whether the
+ * row is its conclusion. The `TO` capsule says who a message reached; this says
+ * where in a multi-bot exchange it stands — a different question, so a
+ * different pill, and quiet enough to sit beside the capsule.
+ */
+function PanelChip({ label }: { label: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center rounded-full border px-2 py-0.5 text-10 font-medium",
+        "border-border-outer bg-panel-inset text-text-tertiary",
+      )}
+    >
+      {label}
     </span>
   );
 }
@@ -360,6 +452,7 @@ const GroupRowView = memo(function GroupRowView({
   onChooseCard,
   onLocateRef,
   onOpenCitation,
+  panel,
 }: RowProps) {
   const { t } = useTranslation();
   const profile = useUserProfileStore((s) => s.profile);
@@ -422,6 +515,11 @@ const GroupRowView = memo(function GroupRowView({
   // kind branches so the hook order stays unconditional; empty means the row
   // carries no address and no chip is painted.
   const toTargets = rowToTargets(row, triggerFrom);
+  // ADR-138: the topic's own labels. All read off the derived `panel` and
+  // `meta`, all display-only — the switch, the title and the round are the
+  // Gateway's facts, this surface only draws them.
+  const hostName = panel?.host ? nameOf(panel.host).name : null;
+  const hostRow = !!panel && panel.round > 0;
 
   // Avatar is a 40px side column (left for others, right for own) — the same
   // primitive the user↔user inbox (`MessageRow`) and user↔agent thread
@@ -465,6 +563,9 @@ const GroupRowView = memo(function GroupRowView({
       className={cn(
         "mb-2 flex items-start gap-2 px-4",
         own ? "justify-end" : "justify-start",
+        // ADR-138 D2: a topic's rows read as one thread — two topics interleave
+        // in the same transcript, so each of its rows carries the line.
+        panel && "border-l-2 border-border-divider",
       )}
     >
       {!own && avatar}
@@ -476,11 +577,24 @@ const GroupRowView = memo(function GroupRowView({
       >
         {who.name && (
           <div className="mt-[2px] flex flex-col">
-            <span
-              className="text-xs text-text-tertiary"
-              onContextMenu={openMentionMenu}
-            >
-              {who.name}
+            <span className="flex items-center gap-1">
+              <span
+                className="text-xs text-text-tertiary"
+                onContextMenu={openMentionMenu}
+              >
+                {who.name}
+              </span>
+              {/* ADR-138 D1: the bot the topic's opening row named first hosts
+                  it — a participant's reply is a different voice, so it is said
+                  out loud rather than left to the reader to infer. */}
+              {hostRow && (
+                <span
+                  data-testid="panel-host-badge"
+                  className="rounded-full bg-[var(--color-accent)]/15 px-1 text-10 font-semibold leading-[14px] text-accent"
+                >
+                  {t("groupChat.panelHost")}
+                </span>
+              )}
             </span>
             {/* Agent role line — mirrors the user↔agent thread
                 (`AgentChatView`), which pairs the name with the agent's
@@ -506,15 +620,49 @@ const GroupRowView = memo(function GroupRowView({
               target — an @-fan-out row wakes several agents and shows them all.
               The run's own coordinates (task id, drill-down) belong to the
               execution block now (ADR-106 D3/D13), not to the utterance. */}
-          {toTargets.length > 0 && (
+          {(toTargets.length > 0 || panel) && (
             <div
               className={cn(
                 "mb-1 flex flex-wrap items-center gap-1.5",
                 own ? "justify-end" : "justify-start",
               )}
             >
-              {toTargets.map((id) => (
-                <ToChip key={id} name={nameOf(id).name} />
+              {/* ADR-138 D2: which topic this row is on, so interleaved topics
+                  stay readable. It names the host, which is what a reader knows
+                  the topic by — the host is its host for the whole topic. */}
+              {panel && (
+                <PanelChip
+                  label={
+                    hostName
+                      ? t("groupChat.panelTopic", { name: hostName })
+                      : t("groupChat.panelTopicBare")
+                  }
+                />
+              )}
+              {/* The host's own rows count the rounds. Display only: there is no
+                  cap to run into (ADR-138 D7). */}
+              {hostRow && (
+                <PanelChip label={t("groupChat.panelRound", { round: panel?.round ?? 0 })} />
+              )}
+              {row.meta?.panel_close && (
+                <PanelChip label={t("groupChat.panelConclusion")} />
+              )}
+              {toTargets.map((id, i) => (
+                <ToChip
+                  key={id}
+                  name={nameOf(id).name}
+                  role={
+                    // Only a roster the row itself named has roles: the human's
+                    // opening / closing row (first name hosts) and the host's
+                    // own row (every name is a participant it asked). A capsule
+                    // resolved from `to` addresses a person, not a role.
+                    !panel || (row.meta?.mentions?.length ?? 0) === 0
+                      ? undefined
+                      : row.kind === "user_message" && i === 0
+                        ? t("groupChat.panelHost")
+                        : t("groupChat.panelParticipant")
+                  }
+                />
               ))}
             </div>
           )}
@@ -1165,6 +1313,44 @@ export function GroupChatPanel({
     () => groupEventsByRow(items, execEvents),
     [items, execEvents],
   );
+  // ADR-138 D2: the collaboration topics, derived from the loaded window and
+  // nothing else — a topic is its rows. Pure rendering: the row order, the
+  // windowing and the memo boundary all stay exactly as they were, which is
+  // what the carried-over identities below are for.
+  const prevPanels = useRef(new Map<string, PanelRowInfo>());
+  const panelsByItem = useMemo(
+    () => panelRowInfo(items, virtualKeyOf, prevPanels.current),
+    [items, virtualKeyOf],
+  );
+  prevPanels.current = panelsByItem;
+  // ADR-138 D3: the topics this human opened and that have not concluded yet.
+  // They are the only ones this human may close, so this is the whole audience
+  // of the close control — the Gateway refuses anybody else anyway.
+  const myOpenTopics = useMemo(() => {
+    const open = new Map<string, { root: string; host: string | null; requested: boolean }>();
+    for (const it of items) {
+      if (it.kind !== "row") continue;
+      const meta = it.row.meta;
+      const root = meta?.panel_root;
+      if (!root) continue;
+      if (meta?.message_id === root && it.row.from === me) {
+        open.set(root, { root, host: meta.mentions?.[0] ?? null, requested: false });
+        continue;
+      }
+      const topic = open.get(root);
+      if (!topic) continue;
+      // A conclusion is the HOST's `panel_close` row — the initiator's own close
+      // request carries the flag too, and it is not an answer.
+      if (meta?.panel_close && topic.host && it.row.from === topic.host) {
+        open.delete(root);
+      } else if (meta?.panel_close && it.row.from === me) {
+        // The request is already in the transcript: the host is answering it,
+        // so the control has nothing left to ask for.
+        topic.requested = true;
+      }
+    }
+    return [...open.values()];
+  }, [items, me]);
   // A question the router asks about a run is drawn at that run's block, which
   // stays where the exchange began — this is what brings the reader there.
   // Declared AFTER the follow hook, the same rule `useLocateMessage` follows
@@ -1483,6 +1669,32 @@ export function GroupChatPanel({
     clearComposerDraft,
     parkDraft,
   ]);
+
+  // ADR-138 D3: the deterministic close entry. The initiator asks the topic for
+  // its conclusion through the ordinary mention path, so the request is one
+  // durable row naming the topic (`panel_close` + `panel_root`); the Gateway
+  // decides who may, and stamps the conclusion itself. Nothing is remembered
+  // here — the button's audience is derived from the transcript.
+  const closeTopic = useCallback(
+    async (topic: { root: string; host: string | null }) => {
+      if (!activeGroupId || !topic.host) return;
+      const ok = await useChatSessionStore
+        .getState()
+        .sendGroupText(
+          activeGroupId,
+          t("groupChat.panelCloseRequest"),
+          [topic.host],
+          undefined,
+          undefined,
+          { panelCloseRoot: topic.root },
+          resolveExpectedResponders({ mentions: [topic.host] }),
+        );
+      if (!ok) {
+        showToast({ type: "error", message: t("groupChat.panelCloseFailed") });
+      }
+    },
+    [activeGroupId, t],
+  );
 
   // Upload each chosen file into the group's `files/` dir and stack a chip.
   // Shared by the paperclip picker and the paste handler (§4.2.1).
@@ -1838,6 +2050,7 @@ export function GroupChatPanel({
                   onOpenExec={openExecSession}
                   onLocateRef={handleLocateRef}
                   onOpenCitation={openCitation}
+                  panel={panelsByItem.get(virtualKeyOf(item))}
                   delegations={anchoredEvents.get(item)}
                 />
               );
@@ -1983,6 +2196,27 @@ export function GroupChatPanel({
             {/* The round this message answers (ADR-106 D6 level 1) — the same
                 chip grammar the 1:1 thread uses, so a continuation reads the
                 same on both surfaces. */}
+            {/* ADR-138 D3: one chip per topic this human opened that has not
+                concluded — the only topics they may close, and the only place
+                the control exists. Nothing typed is required: the request is a
+                sentence of its own. */}
+            {myOpenTopics.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 px-3 pt-2">
+                {myOpenTopics.map((topic) => (
+                  <button
+                    key={topic.root}
+                    type="button"
+                    data-testid="panel-close-button"
+                    disabled={composerLocked || uploading || !topic.host || topic.requested}
+                    onClick={() => void closeTopic(topic)}
+                    title={t("groupChat.panelCloseTitle")}
+                    className={composerChip}
+                  >
+                    {t("groupChat.panelClose")}
+                  </button>
+                ))}
+              </div>
+            )}
             {replyTarget && (
               <div className="flex items-center gap-1 px-3 pt-2">
                 <span className={composerChip}>

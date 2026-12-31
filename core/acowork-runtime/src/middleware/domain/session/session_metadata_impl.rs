@@ -168,6 +168,7 @@ impl SessionMetadataService for RuntimeSessionMetadataService {
                 chat_session_id: chat.chat_session_id.clone(),
                 owner_user_id: chat.owner_user_id.clone(),
                 surface: chat.surface,
+                panel_root: chat.panel_root.clone(),
                 terminal_session_ids,
             };
             let keep: conversation::MetaFilter =

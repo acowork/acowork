@@ -186,6 +186,7 @@ impl AgentLoop {
                         .and_then(|c| c.initiator()),
                     // ADR-126: shell soft-yield hard-kill ceiling.
                     tool_timeout_ms: Some(tool_timeout_ms),
+                    panel_root: self.turn_panel_root(),
                 };
 
                 // ADR-045: per-tool cancel token. Created BEFORE `spawn`

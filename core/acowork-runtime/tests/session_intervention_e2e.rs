@@ -112,6 +112,7 @@ fn meta(sid: &str, initiator: Option<&str>, interveners: &[&str]) -> SessionMeta
         last_compaction_offset: None,
         corrupted: false,
         chat_session_id: None,
+        panel_root: None,
         model_usage: None,
         aware_users: Vec::new(),
         title_source: None,

@@ -15,6 +15,7 @@ use acowork_core::protocol::{CHAT_ATTACHMENTS_PARAM, ChatAttachmentMeta};
 
 use crate::http::routes::{ApiError, AppState};
 use crate::service::chat_page;
+use crate::service::group_panel;
 use crate::service::group_route;
 use crate::service::intent::chat_client;
 use crate::service::intent::chat_turn;
@@ -199,6 +200,30 @@ async fn chat_append(
     // writer's identity is the responder-side half of the activity stamp.
     let writer = req.from.clone();
     let chat_session_id = req.chat_session_id.clone();
+    // ADR-138 §5.2: an agent row written into a 多 Bot 协作 topic carries the
+    // facts the Gateway owns — who it addressed, and whether it concludes the
+    // topic — stamped BEFORE the append because they are part of the row, not
+    // a later annotation. `None` = this row is not part of a topic, and it is
+    // written exactly as it arrived.
+    let mut meta = req.meta;
+    // The permission view the stamp and the wake planner share — read once.
+    let enforce = intent_enforce_permissions(&state).await;
+    let panel = if req.kind == acowork_core::intent::chat_kinds::AGENT_MESSAGE
+        && session.panel_enabled
+    {
+        group_panel::service::stamp_agent_row(
+            &state.gateway_state,
+            port,
+            &session,
+            enforce,
+            &mut meta,
+            &writer,
+            &req.body,
+        )
+        .await
+    } else {
+        None
+    };
     chat_client::append_message(
         port,
         &req.chat_session_id,
@@ -207,7 +232,7 @@ async fn chat_append(
             to: req.to,
             kind: req.kind,
             body: req.body,
-            meta: req.meta,
+            meta,
             attachment_ids: Vec::new(),
         },
     )
@@ -248,6 +273,33 @@ async fn chat_append(
         let gw = state.gateway_state.read().await;
         if let Some(mb) = gw.intent_mailbox.as_deref() {
             let _ = mb.mark_answered(&reply_to);
+        }
+    }
+    // ADR-138 §5.2: only now — the row is durable and its mailbox entry closed —
+    // does the topic decide what it owes next. A decision that fails costs a
+    // wake, never the row: the next row written re-derives the whole topic.
+    if let Some(stamped) = panel {
+        for dreq in
+            group_panel::service::plan_wakes(&state.gateway_state, &session, enforce, &stamped)
+                .await
+        {
+            if let Err(e) = state
+                .intent_delivery
+                .wake_and_deliver(
+                    &dreq,
+                    acowork_core::timeout_config::constants::INTENT_DEFAULT,
+                )
+                .await
+            {
+                tracing::warn!(
+                    chat_session_id = %chat_session_id,
+                    topic = %stamped.state.root,
+                    target = %dreq.target_instance,
+                    message_id = %dreq.message_id,
+                    error = %e,
+                    "panel: wake delivery failed — the topic waits for the next row"
+                );
+            }
         }
     }
     Ok(Json(serde_json::json!({ "status": "ok" })))
@@ -317,6 +369,17 @@ pub struct MentionRequest {
     /// decision nobody asked about.
     #[serde(default)]
     pub interrupt: Option<bool>,
+    /// ADR-138 D3: the human is asking the topic to conclude. Only the topic's
+    /// initiator may set it — anyone else is refused before a row exists — and
+    /// the host is the only target, resolved from the topic rather than
+    /// declared by the client.
+    #[serde(default)]
+    pub panel_close: bool,
+    /// The topic a `panel_close` names. A topic is identified by its root row,
+    /// so the request must say which one: `@host` alone cannot tell two topics
+    /// of the same group apart.
+    #[serde(default)]
+    pub panel_root: String,
 }
 
 /// The `params` payload of a chat delivery — the one place the Chat Router's
@@ -483,7 +546,7 @@ async fn deliver_mentions(
     // ADR-137 D2/D4: the permission view the delivery and the routing
     // judgement share — read once, used by both.
     let enforce = intent_enforce_permissions(&state).await;
-    let (auto_routed_to, targets): (Option<String>, Vec<String>) = match &replied_agent {
+    let (auto_routed_to, mut targets): (Option<String>, Vec<String>) = match &replied_agent {
         // A reply to a round wakes the agent that owns it; which execution
         // session then runs is the chat agent's decision, not this one's.
         Some(agent) => (Some(agent.clone()), vec![agent.clone()]),
@@ -561,12 +624,114 @@ async fn deliver_mentions(
             ));
         }
     };
+    // ── ADR-138: 多 Bot 协作 (host — participants) ──────────────────────
+    // With the group's switch on, an `@` that names two or more bots opens ONE
+    // topic instead of N unrelated replies: the first name hosts, the rest are
+    // participants, and only the host is delivered to. That single delivery is
+    // the one visible behaviour change of this feature, which is why it sits
+    // behind a switch that is off by default (ADR-138 D6) — off, this block is
+    // skipped and the loop below is the fan-out it has always been.
+    //
+    // `host` / `participants` come from the row's own `mentions`
+    // (`mentions[0]` hosts), so a topic needs no table and no session field.
+    let mut panel: Option<serde_json::Value> = None;
+    let mut panel_close = false;
+    if req.panel_close {
+        // ADR-138 D6: the switch is the whole rollback. With it off there is no
+        // topic to conclude — and `chat_append` would not stamp the host's
+        // answer either, so a close request here could never be answered. It is
+        // refused rather than silently downgraded to a plain message: a request
+        // that quietly does something else is worse than one that says no.
+        if !session.panel_enabled {
+            return Err(ApiError::bad_request(
+                "panel collaboration is off for this group",
+            ));
+        }
+        // ADR-138 D3: only the topic's initiator may ask for its conclusion,
+        // and the request is refused before any row exists — a stranger's
+        // message must never leave a mark on somebody else's topic. The host
+        // is read from the topic, not declared by the client: `@host` alone
+        // cannot tell two topics of one group apart.
+        let root = req.panel_root.trim().to_string();
+        if root.is_empty() {
+            return Err(ApiError::bad_request("panel_close requires panel_root"));
+        }
+        let topic = group_panel::context::topic_state(
+            port,
+            &req.chat_session_id,
+            &req.from_user,
+            &root,
+        )
+        .await
+        .map_err(|e| ApiError::service_unavailable(&e))?;
+        if !topic.opened {
+            return Err(ApiError::bad_request(
+                "panel_root names no topic of this chat session",
+            ));
+        }
+        if topic.initiator != req.from_user {
+            return Err(ApiError::forbidden("only the topic's initiator can close it"));
+        }
+        // ADR-138 D3: one open request at a time. The host is already answering
+        // the first one, so a second click is answered here instead of writing
+        // a second request row and waking the host again — this request is the
+        // button's whole idempotence.
+        if topic.close_requested {
+            return Ok(Json(serde_json::json!({
+                "message_id": "",
+                "routed": "duplicate",
+                "results": [],
+            })));
+        }
+        // The roster is read with the HOST as author, not the human: the host
+        // is who later names these participants (`stamp_agent_row` scans with
+        // the host as author) and `eligible_agents` cuts by "may receive from
+        // the author" — a human-author roster could show a name the host can
+        // neither deliver to nor match.
+        let roster =
+            panel_roster(&state, &session, enforce, &topic.host, &topic.participants).await;
+        targets = vec![topic.host.clone()];
+        panel = Some(serde_json::json!({
+            "root": root,
+            "role": "host",
+            "roster": roster,
+            "round": topic.round + 1,
+            "rounds_hint": session.panel_rounds_hint,
+            "prompt": session.panel_prompt.clone().unwrap_or_default(),
+            "close": true,
+        }));
+        panel_close = true;
+    } else if session.panel_enabled && targets.len() >= 2 {
+        // The roster the host may name is the participants — not itself: it
+        // already knows who it is, and `@` is the only addressing there is.
+        // Same author rule as the close request above: the host names them,
+        // so the host's receive permission is the one that decides the roster.
+        let roster = panel_roster(&state, &session, enforce, &targets[0], &targets[1..]).await;
+        panel = Some(serde_json::json!({
+            "root": row_id,
+            "role": "host",
+            "roster": roster,
+            "round": 1,
+            "rounds_hint": session.panel_rounds_hint,
+            "prompt": session.panel_prompt.clone().unwrap_or_default(),
+            "close": false,
+        }));
+        // The host is the only target; the participants are named by the row
+        // and reached by the host's own `@` (ADR-138 D1).
+        targets.truncate(1);
+    }
     let mut meta = serde_json::json!({
         "message_id": row_id,
         "mentions": req.targets,
         "repo": repo,
         "exec_attachments": exec_attachments,
     });
+    if let Some(topic) = panel.as_ref() {
+        meta["panel_root"] = topic["root"].clone();
+    }
+    if panel_close {
+        meta["panel_close"] = serde_json::Value::Bool(true);
+    }
     // ADR-106 D6 level 1: the block this utterance answers, so the transcript
     // can render the reply inside that block instead of beside it.
     //
@@ -741,8 +906,27 @@ async fn deliver_mentions(
             &req.text,
             &req.attachment_ids,
             &chat_attachments,
-            &chat_kind,
+            // ADR-138: a topic's opening delivery tells the Runtime which role
+            // this turn plays. Both panel values are "a group" to every reader
+            // that asks (`is_group_surface`), so the chat session key stays the
+            // (agent, group) pair it has always been.
+            if panel.is_some() {
+                acowork_core::intent::chat_kinds::GROUP_PANEL_HOST
+            } else {
+                &chat_kind
+            },
         );
+        // ADR-138 §6.1: the topic's facts ride as data, never parsed back out
+        // of the prompt text — roster, round, and whether a conclusion is owed.
+        if let Some(topic) = panel.as_ref() {
+            params
+                .as_object_mut()
+                .expect("chat params are an object")
+                .insert(
+                    acowork_core::intent::chat_kinds::PANEL_PARAM.to_string(),
+                    topic.clone(),
+                );
+        }
         // The Intent's attachment arm, per target: every mentioned agent gets
         // the same references the human attached to the one utterance.
         if !attached_items.is_empty() {
@@ -827,6 +1011,25 @@ async fn deliver_mentions(
         "routed": if auto_routed_to.is_some() { "responder" } else { "mentions" },
         "results": results,
     })))
+}
+
+/// The topic's roster as the Runtime's prompt block wants it: `{id, label}` per
+/// named agent, in the order they were named.
+///
+/// One implementation, shared with the wake planner: `group_panel::context::roster`
+/// reads the labels (the same list the routing judgement uses, ADR-137 D4) and
+/// `group_panel::service::roster_json` projects them. A second copy here would be
+/// a second answer to "what is this agent called in this group".
+async fn panel_roster(
+    state: &AppState,
+    session: &chat_client::SessionInfo,
+    enforce: bool,
+    author: &str,
+    ids: &[String],
+) -> serde_json::Value {
+    let roster =
+        group_panel::context::roster(&state.gateway_state, session, enforce, author, ids).await;
+    group_panel::service::roster_json(&roster)
 }
 
 /// Report a failed delivery **live** (ADR-105 D5, revision 2026-11-06).
@@ -1136,6 +1339,52 @@ async fn deliver_chat_message(
         ));
     }
 
+    // ADR-138: a human's reply inside a topic stays in that topic. Without
+    // this the human's follow-up — and the answer it gets — lands outside the
+    // topic: the row carries no `panel_root`, so the transcript draws it loose
+    // and `stamp_agent_row` cannot walk it back to a topic. The reply
+    // coordinate is the anchor: a round block points back at the row that
+    // started its round, which is in the topic.
+    //
+    // The host keeps hosting: it gets the same facts a round wake carries, so
+    // its answer is stamped into the topic and its `@` still reaches the
+    // participants. Any other target answers as it always has.
+    let mut panel: Option<serde_json::Value> = None;
+    if session.panel_enabled && !req.in_reply_to.trim().is_empty() {
+        let root = group_panel::context::topic_root_of_reply(
+            port,
+            &req.chat_session_id,
+            &req.from_user,
+            req.in_reply_to.trim(),
+        )
+        .await;
+        if let Some(root) = root
+            && let Ok(topic) = group_panel::context::topic_state(
+                port,
+                &req.chat_session_id,
+                &req.from_user,
+                &root,
+            )
+            .await
+            && topic.opened
+            && !topic.closed
+            && topic.host == target
+        {
+            let enforce = intent_enforce_permissions(&state).await;
+            let roster =
+                panel_roster(&state, &session, enforce, &topic.host, &topic.participants).await;
+            panel = Some(serde_json::json!({
+                "root": root,
+                "role": "host",
+                "roster": roster,
+                "round": topic.round + 1,
+                "rounds_hint": session.panel_rounds_hint,
+                "prompt": session.panel_prompt.clone().unwrap_or_default(),
+                "close": topic.close_requested,
+            }));
+        }
+    }
+
     // 落库先于投递 (§5.1): the durable `user_message` row exists before
     // the Agent may act on it. The Gateway generates the id so the
     // mailbox entry and the write-back share one coordinate. The row is
@@ -1172,6 +1421,11 @@ async fn deliver_chat_message(
     // 5xx, the opposite of "not dropped".
     if replied.is_some() && !req.in_reply_to.trim().is_empty() {
         meta["in_reply_to"] = serde_json::Value::String(req.in_reply_to.trim().to_string());
+    }
+    // ADR-138: the row joins the topic it answers, so the transcript groups it
+    // and the answer it gets is stamped back into the same topic.
+    if let Some(topic) = panel.as_ref() {
+        meta["panel_root"] = topic["root"].clone();
     }
     // Stored attachment metadata, not the client's word: the store re-reads
     // name / mime / size from this session's `files/` dir. Forwarded so the
@@ -1219,6 +1473,14 @@ async fn deliver_chat_message(
             "attached_items".to_string(),
             serde_json::json!(attached_items),
         );
+        // ADR-138 §6.1: the topic's facts ride as data — the Runtime reads the
+        // root from here to scope this turn's reads to the topic.
+        if let Some(topic) = panel.as_ref() {
+            object.insert(
+                acowork_core::intent::chat_kinds::PANEL_PARAM.to_string(),
+                topic.clone(),
+            );
+        }
     }
     // The agent taking this turn was resolved from this Chat's own roster (1:1:
     // its single agent; group: the agent the replied-to block names), so

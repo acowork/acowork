@@ -1281,6 +1281,395 @@ fn unaddressed_group_message_reaches_the_sole_agent_when_auto_route_is_on() {
     assert_eq!(json_parse(&body)["routed"].as_str(), Some("archived"));
 }
 
+/// ADR-138: 群聊多 Bot 协作 (host — participants), the one visible behaviour
+/// change the switch exists to gate.
+///
+/// * switch **off** (the default): a two-name `@` is still the old N-way
+///   fan-out, one delivery per name, and the row is nobody's topic;
+/// * switch **on**: the same send is one topic — the first name is the host and
+///   the ONLY delivery, the row becomes the topic's root (`meta.panel_root` =
+///   its own `message_id`), and it says so in the response (`routed:
+///   "mentions"`, `results.len() == 1`).
+///
+/// The red half of this test is `results.len() == 1`: before ADR-138 the second
+/// name got a delivery of its own, and no code path could tell the two bots
+/// apart.
+#[test]
+fn a_multi_mention_in_a_panel_group_delivers_to_the_host_alone() {
+    let _serial = lock_chain();
+    let (gw, token, root) = boot_multi_user("panel-host");
+    let http = gw.http_port;
+    let up = user_service_port(&gw.home);
+
+    let host = "agent-panel-host";
+    let peer = "agent-panel-peer";
+    let b = serde_json::json!({"project_id": "proj-panel-1", "participants": [root, host, peer], "title": "P"});
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/group/sync",
+        &serde_json::to_vec(&b).unwrap(),
+    );
+    assert!((200..300).contains(&code), "group sync: {code} {body}");
+    let gsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let two = |text: &str| {
+        serde_json::json!({
+            "chat_session_id": gsid,
+            "from_user": root,
+            "targets": [host, peer],
+            "text": text,
+        })
+    };
+
+    // ── switch off: byte-identical to the fan-out it has always been ──
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&two("@host @peer 你们各自说说")).unwrap(),
+        &token,
+    );
+    assert_eq!(code, 200, "fan-out accepted: {code} {body}");
+    let v = json_parse(&body);
+    assert_eq!(
+        v["results"].as_array().map(|r| r.len()),
+        Some(2),
+        "switch off keeps one delivery per name: {body}"
+    );
+    assert_eq!(v["routed"].as_str(), Some("mentions"));
+    let page = messages(http, &token, &gsid);
+    let rows = page["messages"].as_array().unwrap().clone();
+    let first = rows.last().expect("the human row");
+    assert_eq!(
+        first["meta"]["panel_root"],
+        serde_json::Value::Null,
+        "an off group opens no topic: {first}"
+    );
+    // ADR-138 D6: the switch gates the close entry too. Refused rather than
+    // downgraded — off, `chat_append` would never stamp the host's conclusion,
+    // so a close request could not be answered and would only confuse the host.
+    let before_close = rows.len();
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&serde_json::json!({
+            "chat_session_id": gsid,
+            "from_user": root,
+            "targets": [host],
+            "text": "请给结论",
+            "panel_close": true,
+            "panel_root": first["meta"]["message_id"].as_str().unwrap_or(""),
+        }))
+        .unwrap(),
+        &token,
+    );
+    assert_eq!(code, 400, "an off group has no topic to close: {code} {body}");
+    assert!(body.contains("off"), "the refusal says why: {body}");
+    assert_eq!(
+        messages(http, &token, &gsid)["messages"]
+            .as_array()
+            .map(|r| r.len()),
+        Some(before_close),
+        "a refused close request writes no row"
+    );
+
+    // ── the switch is owner-or-admin, read back on the same route ──
+    let uri = format!("/api/chat-sessions/{gsid}/panel");
+    let on = serde_json::json!({"panel_enabled": true, "panel_rounds_hint": 4, "panel_prompt": null});
+    let (code, body, _) =
+        http_put_json_auth(http, &uri, &serde_json::to_vec(&on).unwrap(), &token);
+    assert!(
+        (200..300).contains(&code),
+        "owner turns collaboration on: {code} {body}"
+    );
+    assert_eq!(json_parse(&body)["panel_enabled"].as_bool(), Some(true));
+    let (code, body, _) = http_get_auth(http, &uri, &token);
+    assert_eq!(code, 200, "panel settings are readable: {body}");
+    let settings = json_parse(&body);
+    assert_eq!(settings["panel_enabled"].as_bool(), Some(true));
+    assert_eq!(settings["panel_rounds_hint"].as_u64(), Some(4));
+    assert_eq!(settings["editable"].as_bool(), Some(true));
+
+    // ── switch on: one topic, one delivery, to the host ──
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&two("@host @peer 你们各自说说")).unwrap(),
+        &token,
+    );
+    assert_eq!(code, 200, "panel send accepted: {code} {body}");
+    let v = json_parse(&body);
+    assert_eq!(v["routed"].as_str(), Some("mentions"));
+    let results = v["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("per-target results: {v}"));
+    assert_eq!(
+        results.len(),
+        1,
+        "only the host is delivered to: {body}"
+    );
+    assert_eq!(results[0]["target"].as_str(), Some(host));
+    let page = messages(http, &token, &gsid);
+    let rows = page["messages"].as_array().unwrap();
+    let root_row = rows
+        .iter()
+        .rev()
+        .find(|r| r["kind"].as_str() == Some("user_message"))
+        .expect("the topic root row");
+    assert_eq!(
+        root_row["meta"]["panel_root"],
+        root_row["meta"]["message_id"],
+        "the topic root names itself: {root_row}"
+    );
+    assert_eq!(
+        root_row["meta"]["mentions"].as_array().map(|m| m.len()),
+        Some(2),
+        "the row still records everyone the human named: {root_row}"
+    );
+}
+
+/// ADR-138 D3: a topic is closed by the human who opened it and by nobody else.
+///
+/// The initiator's request resolves the host **from the topic** (the client
+/// names only `panel_root`), the request row it writes carries the stamp that
+/// makes the next host row a conclusion, and a stranger's identical request is
+/// refused before any row exists — so it cannot end somebody else's topic or
+/// leave a mark on the transcript.
+///
+/// The red half is the 403: without the initiator check, any group member
+/// closes any topic.
+#[test]
+fn only_the_topic_initiator_can_close_it() {
+    let _serial = lock_chain();
+    let (gw, token, root) = boot_multi_user("panel-close");
+    let http = gw.http_port;
+    let up = user_service_port(&gw.home);
+
+    // A second human in the same group — a participant who did not open the topic.
+    let body = serde_json::to_vec(&serde_json::json!({
+        "username": "panelpal", "password": "panelpalpass123", "display_name": "Panel Pal"
+    }))
+    .unwrap();
+    let (code, body, _) = http_post_json_auth(http, "/api/users", &body, &token);
+    assert_eq!(code, 201, "create the second human: {code} {body}");
+    let pal = json_parse(&body)["account"]["user_id"]
+        .as_str()
+        .expect("pal user_id")
+        .to_string();
+    let body =
+        serde_json::to_vec(&serde_json::json!({"username": "panelpal", "password": "panelpalpass123"}))
+            .unwrap();
+    let (code, body, _) = http_post_json(http, "/api/auth/login", &body);
+    assert_eq!(code, 200, "pal login: {code} {body}");
+    let pal_token = json_parse(&body)["access_token"]
+        .as_str()
+        .expect("access_token")
+        .to_string();
+
+    let host = "agent-panel-close-host";
+    let peer = "agent-panel-close-peer";
+    let b = serde_json::json!({
+        "project_id": "proj-panel-close-1",
+        "participants": [root, pal, host, peer],
+        "title": "PC"
+    });
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/group/sync",
+        &serde_json::to_vec(&b).unwrap(),
+    );
+    assert!((200..300).contains(&code), "group sync: {code} {body}");
+    let gsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let on = serde_json::json!({"panel_enabled": true, "panel_rounds_hint": 4, "panel_prompt": null});
+    let (code, body, _) = http_put_json_auth(
+        http,
+        &format!("/api/chat-sessions/{gsid}/panel"),
+        &serde_json::to_vec(&on).unwrap(),
+        &token,
+    );
+    assert!(
+        (200..300).contains(&code),
+        "owner turns collaboration on: {code} {body}"
+    );
+
+    // ── the initiator opens a topic ──
+    let opened = serde_json::json!({
+        "chat_session_id": gsid,
+        "from_user": root,
+        "targets": [host, peer],
+        "text": "@host @peer 这个方案怎么定？",
+    });
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&opened).unwrap(),
+        &token,
+    );
+    assert_eq!(code, 200, "topic opened: {code} {body}");
+    let root_row = json_parse(&body)["message_id"]
+        .as_str()
+        .expect("the root row's id")
+        .to_string();
+
+    // ── a stranger's close request: refused, and nothing is written ──
+    let before = messages(http, &token, &gsid)["messages"]
+        .as_array()
+        .map(|r| r.len())
+        .unwrap_or(0);
+    let stranger = serde_json::json!({
+        "chat_session_id": gsid,
+        "from_user": pal,
+        "text": "我来收个尾",
+        "panel_close": true,
+        "panel_root": root_row,
+    });
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&stranger).unwrap(),
+        &pal_token,
+    );
+    assert_eq!(
+        code, 403,
+        "only the initiator closes a topic: {code} {body}"
+    );
+    let after = messages(http, &token, &gsid)["messages"]
+        .as_array()
+        .map(|r| r.len())
+        .unwrap_or(0);
+    assert_eq!(after, before, "a refused close request writes no row");
+
+    // ── the initiator's request: the host is resolved from the topic ──
+    let closing = serde_json::json!({
+        "chat_session_id": gsid,
+        "from_user": root,
+        "text": "请给最终结论",
+        "panel_close": true,
+        "panel_root": root_row,
+    });
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&closing).unwrap(),
+        &token,
+    );
+    assert_eq!(code, 200, "the initiator may close: {code} {body}");
+    let v = json_parse(&body);
+    let results = v["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("per-target results: {v}"));
+    assert_eq!(results.len(), 1, "the close request wakes the host: {body}");
+    assert_eq!(
+        results[0]["target"].as_str(),
+        Some(host),
+        "the host comes from the topic, not from the request: {body}"
+    );
+    let page = messages(http, &token, &gsid);
+    let rows = page["messages"].as_array().unwrap();
+    let ask = rows
+        .iter()
+        .find(|r| r["meta"]["message_id"].as_str() == Some(v["message_id"].as_str().unwrap_or("")))
+        .unwrap_or_else(|| panic!("the close request's row: {page}"));
+    assert_eq!(
+        ask["meta"]["panel_close"].as_bool(),
+        Some(true),
+        "the request carries the stamp the next host row reads: {ask}"
+    );
+    assert_eq!(
+        ask["meta"]["panel_root"].as_str(),
+        Some(root_row.as_str()),
+        "and it belongs to the topic it closes: {ask}"
+    );
+
+    // ── a second click asks nothing new: no second row, no second host wake ──
+    let before_dup = messages(http, &token, &gsid)["messages"]
+        .as_array()
+        .map(|r| r.len())
+        .unwrap_or(0);
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&closing).unwrap(),
+        &token,
+    );
+    assert_eq!(code, 200, "a duplicate close request is answered, not refused: {code} {body}");
+    let dup = json_parse(&body);
+    assert_eq!(dup["routed"].as_str(), Some("duplicate"), "and says so: {body}");
+    assert_eq!(
+        dup["results"].as_array().map(|r| r.len()),
+        Some(0),
+        "the host is not woken twice: {body}"
+    );
+    assert_eq!(
+        messages(http, &token, &gsid)["messages"]
+            .as_array()
+            .map(|r| r.len())
+            .unwrap_or(0),
+        before_dup,
+        "a duplicate close request writes no row"
+    );
+
+    // ── the initiator's follow-up inside the topic stays in it ──
+    // A reply to a round block is the human's ordinary way of continuing a
+    // topic. The block points back at the row that started its round, which is
+    // in the topic — so the reply joins it instead of landing loose, and the
+    // answer it gets can be stamped back into the same topic.
+    let round = serde_json::json!({
+        "session_id": gsid,
+        "message": {
+            "ts": 0,
+            "from": host,
+            "kind": "execution_round",
+            "body": "",
+            "meta": {
+                "message_id": "e2e-panel-round-1",
+                "in_reply_to": root_row,
+                "agent_instance_id": host,
+                "agent_session_id": "exec-panel-1",
+                "round_id": "e2e-panel-r1",
+                "round_name": "议题第一轮"
+            }
+        }
+    });
+    let (code, body, _) =
+        http_post_json(up, "/internal/chat-sessions/messages", &serde_json::to_vec(&round).unwrap());
+    assert_eq!(code, 201, "round reference row; body:
+{body}");
+
+    let followup = serde_json::json!({
+        "chat_session_id": gsid,
+        "from_user": root,
+        "text": "那第二点再说说",
+        "in_reply_to": "e2e-panel-round-1",
+    });
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-message",
+        &serde_json::to_vec(&followup).unwrap(),
+        &token,
+    );
+    assert_eq!(code, 200, "the follow-up is accepted: {code} {body}");
+    let page = messages(http, &token, &gsid);
+    let reply_row = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["body"].as_str() == Some("那第二点再说说"))
+        .unwrap_or_else(|| panic!("the follow-up's row: {page}"))
+        .clone();
+    assert_eq!(
+        reply_row["meta"]["panel_root"].as_str(),
+        Some(root_row.as_str()),
+        "the human's follow-up belongs to the topic it answers: {reply_row}"
+    );
+}
+
 /// ADR-106 D6 level 1: `chat-message` in a group session only serves a reply
 /// that names an `execution_round` reference row, because that row is what
 /// carries the agent/instance coordinates the delivery needs. A plain message

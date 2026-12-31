@@ -54,6 +54,10 @@ pub struct CandidateQuery<'a> {
     /// from the query string. `None` = local mode (no accounts to attribute).
     pub owner_user_id: Option<&'a str>,
     pub surface: CandidateSurface,
+    /// ADR-138 §7.1: the group-discussion topic being listed for. Non-empty =
+    /// only runs stamped with that same `panel_root` are visible; a run with
+    /// no topic never is. Empty = no topic filter (every non-panel listing).
+    pub panel_root: Option<&'a str>,
 }
 
 /// The permission filter behind `GET /sessions?chat_session_id=&surface=`.
@@ -64,6 +68,8 @@ pub struct ChatScopeRule {
     /// from the query string. `None` = local mode (no accounts to attribute).
     pub owner_user_id: Option<String>,
     pub surface: CandidateSurface,
+    /// ADR-138 §7.1: the group-discussion topic being listed for, if any.
+    pub panel_root: Option<String>,
     /// Sessions whose PM task already reached a terminal state: not addressable
     /// again, so not listable either.
     pub terminal_session_ids: std::collections::HashSet<String>,
@@ -83,6 +89,7 @@ impl ChatScopeRule {
             chat_session_id: &self.chat_session_id,
             owner_user_id: self.owner_user_id.as_deref(),
             surface: self.surface,
+            panel_root: self.panel_root.as_deref(),
         };
         is_visible(meta, &query)
     }
@@ -97,6 +104,15 @@ impl ChatScopeRule {
 /// (pre-accounts, local mode) stays visible — there is nobody it could belong
 /// to instead.
 fn is_visible(meta: &SessionMeta, query: &CandidateQuery<'_>) -> bool {
+    // ADR-138 §7.1: a topic listing sees only that topic's runs. Two topics of
+    // one group share an initiator (the host agent opened both), so ownership
+    // cannot tell them apart — the topic stamp can. A run with no stamp is in
+    // no topic and therefore in no *this* topic.
+    if let Some(root) = query.panel_root.filter(|r| !r.is_empty())
+        && meta.panel_root.as_deref() != Some(root)
+    {
+        return false;
+    }
     let bound = meta.chat_session_id.as_deref();
     if bound == Some(query.chat_session_id) {
         return is_own(meta, query);
@@ -148,6 +164,7 @@ mod tests {
             initiator: owner.map(str::to_string),
             visibility: None,
             chat_session_id: bound.map(str::to_string),
+            panel_root: None,
             title: Some(title.to_string()),
             workspace_id: None,
             model: None,
@@ -177,6 +194,7 @@ mod tests {
             chat_session_id: CHAT.to_string(),
             owner_user_id: Some(ALICE.to_string()),
             surface,
+            panel_root: None,
             terminal_session_ids: terminal.iter().map(|s| s.to_string()).collect(),
         }
     }
@@ -206,5 +224,32 @@ mod tests {
         // An unowned manual session is nobody's private property to list.
         let ownerless = meta("ownerless", "Agent run", "2026-10-21T10:00:00+00:00", None, None);
         assert!(!rule(CandidateSurface::Direct, &[]).allows(&ownerless));
+    }
+
+    /// ADR-138 §7.1 / §10-2: one host opening two topics in the same group
+    /// produces two runs with the *same* initiator, so ownership cannot tell
+    /// them apart — only the topic stamp can. Listing for one topic must not
+    /// show the other's run, nor an untopiced run of the same chat.
+    #[test]
+    fn a_topic_listing_shows_only_its_own_topics_runs() {
+        const HOST: &str = "agent-host";
+        let topiced = |id: &str, root: &str| {
+            let mut m = meta(id, id, "2026-10-21T10:00:00+00:00", Some(CHAT), Some(HOST));
+            m.panel_root = Some(root.to_string());
+            m
+        };
+        let one = topiced("run-1", "root-1");
+        let two = topiced("run-2", "root-2");
+        let plain = meta("plain", "Plain", "2026-10-21T10:00:00+00:00", Some(CHAT), Some(HOST));
+
+        let mut listing = rule(CandidateSurface::Group, &[]);
+        listing.owner_user_id = Some(HOST.to_string());
+        // No topic in the query: the pre-ADR listing, unchanged.
+        assert!(listing.allows(&one) && listing.allows(&two) && listing.allows(&plain));
+
+        listing.panel_root = Some("root-1".to_string());
+        assert!(listing.allows(&one));
+        assert!(!listing.allows(&two));
+        assert!(!listing.allows(&plain));
     }
 }

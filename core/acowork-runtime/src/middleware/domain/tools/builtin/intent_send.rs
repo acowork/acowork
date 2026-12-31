@@ -117,13 +117,24 @@ pub struct ChatLogProjection {
 /// turn, so the chat session can never stall on an answer that will not come.
 fn delegated_execute_surface(
     message_id: &str,
+    panel_root: Option<&str>,
 ) -> crate::middleware::domain::agent::intent_turn::TurnSurface {
-    crate::middleware::domain::agent::intent_turn::TurnSurface::new(
-        String::new(),
-        message_id,
-        "",
-        Some(false),
-    )
+    crate::middleware::domain::agent::intent_turn::TurnSurface {
+        // ADR-138 §7.1: the topic rides the turn too, not only the session
+        // stamp. A run continued with `Target::Existing` keeps the stamp it
+        // was created with (possibly none — write-once, by design), so this
+        // is what scopes `chat_history_read` to the topic on that turn.
+        panel_root: panel_root
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_string),
+        ..crate::middleware::domain::agent::intent_turn::TurnSurface::new(
+            String::new(),
+            message_id,
+            "",
+            Some(false),
+        )
+    }
 }
 
 impl std::fmt::Debug for IntentSendConfig {
@@ -426,6 +437,16 @@ impl IntentSendTool {
             Some(sid) => Target::Existing(sid),
             None => Target::New,
         };
+        // ADR-138 §7.1: a delegated execute session started for a group
+        // discussion topic inherits that topic, so two topics of one group keep
+        // their runs apart.
+        //
+        // The topic is read from the **turn**, never from the model's own
+        // `params`: the host prompt never asked for it, so a model-supplied
+        // value is a stamp that is missing whenever the model forgets — and a
+        // missing stamp is exactly the leak this field exists to close (the
+        // delegated run would read the whole group log, every topic in it).
+        let panel_root = ctx.panel_root.clone();
         let mut sm = parent.lock().await;
         let (session_id, opened_new) = match sm
             .chat_dispatch(
@@ -433,6 +454,7 @@ impl IntentSendTool {
                 target,
                 None,
                 Some(&projection.to),
+                panel_root.as_deref(),
             )
             .await
         {
@@ -441,7 +463,7 @@ impl IntentSendTool {
         };
         // §9.10 R1 #4 / R2 #1/#6: the execute turn writes no row of its own and
         // never asks a human — see `delegated_execute_surface`.
-        let surface = delegated_execute_surface(&message_id);
+        let surface = delegated_execute_surface(&message_id, panel_root.as_deref());
         let message = SessionMessage::Intent {
             content,
             message_id: message_id.clone(),
@@ -1063,7 +1085,7 @@ mod tests {
             subagents_catalog: None,
             subagent_host: None,
             chat_execute: Some(ChatExecuteLink {
-                parent_sessions,
+                parent_sessions: Arc::clone(&parent_sessions),
                 coords: Arc::clone(&projections),
                 instance_id: "parent-instance".into(),
                 host: std::sync::Weak::new(),
@@ -1071,6 +1093,10 @@ mod tests {
         });
         let ctx = ToolContext {
             session_id: Some(chat_host_sid.into()),
+            // ADR-138 §7.1: the turn's own topic, from the delivery — the stamp
+            // a delegated run inherits. The params below carry a different root
+            // on purpose: the model is not the source of this fact.
+            panel_root: Some("root-turn".into()),
             ..ToolContext::default()
         };
 
@@ -1109,6 +1135,29 @@ mod tests {
             sid1, sid2,
             "omitting conversation_id must not reuse a sticky execute session"
         );
+
+        // ADR-138 §7.1: the new run is stamped with the **turn's** topic, not
+        // with whatever the model happened to put in `params.panel` — a stamp
+        // the model can forget is a stamp that leaks the other topic's rows
+        // into this run's `chat_history_read`.
+        {
+            let sm = parent_sessions
+                .read()
+                .await
+                .clone()
+                .expect("parent session manager installed");
+            let sm = sm.lock().await;
+            let handle = sm.get_session(&sid2).expect("the delegated run");
+            assert_eq!(
+                handle
+                    .conversation
+                    .as_ref()
+                    .and_then(|c| c.panel_root())
+                    .as_deref(),
+                Some("root-turn"),
+                "a delegated execute session inherits the turn's topic"
+            );
+        }
 
         // LLM names sid1 → continue that session.
         let resumed = tool
@@ -1317,10 +1366,27 @@ mod tests {
     /// `ask_user_question` and auto-reject approvals.
     #[test]
     fn d25_delegated_execute_turn_is_human_free() {
-        let surface = delegated_execute_surface("m-1");
+        let surface = delegated_execute_surface("m-1", None);
         assert_eq!(surface.has_human, Some(false));
         assert!(surface.chat_session_id.is_empty(), "writes no group row");
         assert!(!surface.round_id.is_empty(), "still carries its round id");
+        assert_eq!(surface.panel_root, None, "no topic, no stamp");
+    }
+
+    /// ADR-138 §7.1: a delegated turn carries the topic even when the run it
+    /// lands in was not created for one (`Target::Existing`) — the session
+    /// stamp is write-once, so the turn is the only place the topic can ride.
+    #[test]
+    fn a_delegated_turn_carries_its_topic_on_the_surface() {
+        assert_eq!(
+            delegated_execute_surface("m-1", Some(" root-1 ")).panel_root,
+            Some("root-1".into())
+        );
+        assert_eq!(
+            delegated_execute_surface("m-1", Some("  ")).panel_root,
+            None,
+            "a blank topic is no topic"
+        );
     }
 
     /// Chat→execute dual text: envelope for the model, IntentDisplay for humans

@@ -88,6 +88,11 @@ pub struct TurnSurface {
     ///   at all, so a card raised here would park the turn on a question
     ///   nobody can see (`interactive_human()` reads `Some(false)`).
     pub in_chat: bool,
+    /// ADR-138 §7.2: the 多 Bot 协作 topic this turn belongs to, when the turn
+    /// arrived inside one. Two topics share a group Chat, so a tool that reads
+    /// that Chat has to leave the other topic's rows out; the transport knows
+    /// which topic it delivered and nothing downstream can work it out.
+    pub panel_root: Option<String>,
 }
 
 impl TurnSurface {
@@ -98,12 +103,18 @@ impl TurnSurface {
     /// turn does not change that — it changes only whether the turn must
     /// *reply* to another agent, which is [`IntentTurnContext`]'s business.
     pub fn from_envelope(env: &IntentEnvelope) -> Self {
-        Self::new(
-            env.source_chat_session_id.clone(),
-            &env.message_id,
-            &env.from,
-            env.has_human,
-        )
+        Self {
+            // ADR-138 §7.2: the delivery's own topic, when it carries one.
+            panel_root: crate::middleware::domain::agent::chat_turn::panel_facts(env)
+                .map(|p| p.root)
+                .filter(|r| !r.is_empty()),
+            ..Self::new(
+                env.source_chat_session_id.clone(),
+                &env.message_id,
+                &env.from,
+                env.has_human,
+            )
+        }
     }
 
     /// The field-level form of [`Self::from_envelope`], for a caller that has
@@ -131,6 +142,7 @@ impl TurnSurface {
             answerable_by: (!from.is_empty()).then(|| from.to_string()),
             has_human,
             in_chat: false,
+            panel_root: None,
         }
     }
 
@@ -144,6 +156,16 @@ impl TurnSurface {
         Self {
             in_chat: true,
             ..Self::new(String::new(), inbound_message_id, "", None)
+        }
+    }
+
+    /// The chat host's turn inside a given 多 Bot 协作 topic (ADR-138 §7.2): the
+    /// chat host session is one per (agent, group), so the topic travels on the
+    /// turn, not on the session.
+    pub fn chat_host_turn_in_topic(inbound_message_id: &str, panel_root: Option<String>) -> Self {
+        Self {
+            panel_root: panel_root.filter(|r| !r.trim().is_empty()),
+            ..Self::chat_host_turn(inbound_message_id)
         }
     }
 

@@ -1293,6 +1293,11 @@ struct ListSessionsQuery {
     /// one from the other would answer a different question than was asked.
     #[serde(default)]
     surface: Option<String>,
+    /// ADR-138 §7.1: narrow a group listing to one discussion topic — the
+    /// topic's root chat row id. Absent = every run of the chat (the
+    /// pre-topic behaviour).
+    #[serde(default)]
+    panel_root: Option<String>,
 }
 
 /// `GET /sessions` — full session list.
@@ -1379,6 +1384,12 @@ fn chat_listing_scope(
     Ok(Some(crate::service::ChatListingScope {
         chat_session_id: chat.to_string(),
         surface,
+        panel_root: query
+            .panel_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_string),
         // The reader's identity is the header's, never a query argument: a
         // listing that let the caller name whose sessions to show would be a
         // permission check written by the party it is checking. An empty uid is
@@ -4983,6 +4994,7 @@ mod tests {
             active: None,
             chat_session_id: chat.map(str::to_string),
             surface: surface.map(str::to_string),
+            panel_root: None,
         };
         let member = SessionScope::User {
             uid: "u-1".to_string(),
@@ -5412,6 +5424,7 @@ name"] {
             last_compaction_offset: None,
             corrupted: false,
         chat_session_id: None,
+        panel_root: None,
             model_usage: None,
             title_source: None,
         };
@@ -6190,6 +6203,7 @@ name"] {
             last_compaction_offset: None,
             corrupted: false,
             chat_session_id: None,
+            panel_root: None,
             model_usage: None,
             title_source: None,
         }
@@ -8351,6 +8365,7 @@ name"] {
             last_compaction_offset: None,
             corrupted: false,
         chat_session_id: None,
+        panel_root: None,
             model_usage: None,
             title_source: None,
         };
@@ -9142,6 +9157,7 @@ name"] {
             last_compaction_offset: None,
             corrupted: false,
         chat_session_id: None,
+        panel_root: None,
             model_usage: None,
             title_source: None,
         };

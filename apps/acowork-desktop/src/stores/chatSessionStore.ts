@@ -253,6 +253,15 @@ export interface ChatMessageRow {
      *  Absent on every row that is not the chat agent's own answer. */
     chat_session_id?: string;
     chat_seq?: number;
+    /** ADR-138 D2: the collaboration topic this row belongs to, named by the
+     *  topic's root row id. Written by the Gateway on every row of a topic
+     *  (the root row carries its own id) and read by the group surface to group
+     *  and label the topic — no client state, the transcript IS the topic. */
+    panel_root?: string;
+    /** ADR-138 D3: the topic's conclusion. On a host row the Gateway stamped
+     *  it (the answer to a close request); on the initiator's own row it is the
+     *  request itself. */
+    panel_close?: boolean;
   };
   attachment_ids?: string[];
   /** The service's projection for this row (design 31 §6). Present on every row
@@ -450,6 +459,11 @@ export interface ChatAddress {
    *  Omitting is therefore always safe, which is what keeps an older client from
    *  regressing to the queue. */
   interrupt?: boolean;
+  /** ADR-138 D3: this send ASKS the named topic for its conclusion. The value
+   *  is the topic's `panel_root` — a topic is named by its root row, since
+   *  `@host` alone cannot tell two topics of one group apart. Only the topic's
+   *  initiator may ask; the Gateway refuses anybody else before a row exists. */
+  panelCloseRoot?: string;
 }
 
 
@@ -585,6 +599,11 @@ function fanoutMentions(
     // One-step send, group form: one declaration for the utterance, never
     // per target (see the 1:1 entry).
     ...(address?.interrupt === undefined ? {} : { interrupt: address.interrupt }),
+    // ADR-138 D3: the topic a close request names. Absent on every ordinary
+    // send — the Gateway reads "no panel_close" from the field's absence.
+    ...(address?.panelCloseRoot
+      ? { panel_close: true, panel_root: address.panelCloseRoot }
+      : {}),
   });
 }
 

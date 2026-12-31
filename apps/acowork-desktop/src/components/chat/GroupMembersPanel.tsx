@@ -31,6 +31,7 @@ import {
 import { MemberManagerDialog } from "../../views/pm/MemberManagerDialog";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { GroupRouteCard } from "./GroupRouteCard";
+import { GroupPanelCard } from "./GroupPanelCard";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
 import { useAuthStore } from "../../stores/authStore";
@@ -223,6 +224,10 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
               owner-or-admin, which the card mirrors from the server's
               `editable` answer. */}
           {group?.session_id && <GroupRouteCard sessionId={group.session_id} />}
+          {/* 多 Bot 协作 (ADR-138) — same audience and same governance gate as
+              the auto-route card above: everyone reads, owner-or-admin writes,
+              and the card mirrors the server's `editable` answer. */}
+          {group?.session_id && <GroupPanelCard sessionId={group.session_id} />}
         </div>
 
         {/* Destructive action, owner-or-admin only — a project's channel is

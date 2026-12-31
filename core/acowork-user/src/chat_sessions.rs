@@ -304,6 +304,25 @@ pub struct IntentMeta {
     /// storage boundary (same trap as [`Self::task_id`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_routed_to: Option<String>,
+    /// ADR-138: the topic this row belongs to — the `message_id` of the root
+    /// `user_message` that opened it. Every row of one 主持—参与者 topic carries
+    /// the same value, which is what makes the topic's whole state (round, who
+    /// was named, who answered, whether it is closed) recomputable from the log
+    /// alone: no table, no session field, no Gateway memory.
+    ///
+    /// Declared here because undeclared meta keys are silently dropped at this
+    /// storage boundary (same trap as [`Self::task_id`]) — the Gateway writes
+    /// it and reads it back.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub panel_root: String,
+    /// ADR-138: on a `user_message` — the topic's initiator asked for the
+    /// conclusion; on the host's `agent_message` — this row **is** the
+    /// conclusion, stamped by the Gateway and never self-reported by a model.
+    ///
+    /// Two meanings on one field because they are one fact seen from the two
+    /// ends; the row's `from`/`kind` says which end it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub panel_close: bool,
     /// For a `system_notice`: which notice this is. `system_notice` is
     /// legacy-only now (ADR-100 revision stopped writing routing milestones);
     /// `interaction_resolved` and the older dispatch/start/fallback values
@@ -647,6 +666,24 @@ pub struct ChatSession {
     /// routing prompt as "group notes". `None` = the built-in default alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_prompt: Option<String>,
+    /// ADR-138 D6: the group's 多 Bot 协作 switch. **Off by default**, and the
+    /// reason is a visible behaviour change: with it on, a human `@` that names
+    /// two or more bots opens one topic and only the first name is replied to,
+    /// instead of today's N parallel independent answers. Off = byte-identical
+    /// to the old fan-out, which is also the whole rollback
+    /// (ADR-138 D6, §2.5 of the plan). Group kinds only, governed like every
+    /// other group mutation, written through [`set_panel_options`].
+    #[serde(default)]
+    pub panel_enabled: bool,
+    /// ADR-138 D4: the **soft** convergence hint — the round number the host is
+    /// told to start converging around. A hint in a prompt, never a cap:
+    /// nothing counts rounds against it and no code path stops at it.
+    #[serde(default = "default_panel_rounds_hint")]
+    pub panel_rounds_hint: u32,
+    /// ADR-138 D4: the group's own collaboration rules, appended to the host's
+    /// prompt block. `None` = the built-in rules alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_prompt: Option<String>,
     /// ADR-137 D12: the group's cumulative routing spend — what the routing
     /// judgements cost, summed over every judgement that returned a billable
     /// body. A judgement is a bare one-shot call with no conversation, so it
@@ -893,6 +930,9 @@ fn write_new(
         auto_route: false,
         route_usage: RouteUsage::default(),
         route_prompt: None,
+        panel_enabled: false,
+        panel_rounds_hint: default_panel_rounds_hint(),
+        panel_prompt: None,
         session_config: None,
         project_deleted_at: None,
         project_id: project_id.map(str::to_string),
@@ -1748,6 +1788,80 @@ pub fn set_route_options(
     session.auto_route = options.auto_route;
     session.route_prompt = prompt;
     session.default_responder = None;
+    save(&dir, &session)?;
+    Ok(session)
+}
+
+/// ADR-138 D4: the soft round hint a group starts with. A *hint* — see
+/// [`ChatSession::panel_rounds_hint`]; nothing enforces it.
+pub fn default_panel_rounds_hint() -> u32 {
+    chat_kinds::PANEL_DEFAULT_ROUNDS_HINT
+}
+
+/// A group's 多 Bot 协作 settings, or the write that changes them (ADR-138 D4).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PanelOptions {
+    pub panel_enabled: bool,
+    pub panel_rounds_hint: u32,
+    pub panel_prompt: Option<String>,
+}
+
+/// Set a group's 多 Bot 协作 switch, soft round hint and collaboration rules
+/// (ADR-138 D4/D6). Same gate and same shape as [`set_route_options`]:
+/// participation first (a non-member gets `not_a_participant`), group kinds
+/// only, owner-or-admin governance through [`can_govern_group`], and the prompt
+/// capped at [`chat_kinds::PANEL_PROMPT_MAX_CHARS`].
+///
+/// The hint is a **soft** number handed to the host's prompt and shown on the
+/// surface. Zero (or a missing value) means "use the default": a hint of zero
+/// would tell the host to converge before it has asked anybody anything.
+pub fn set_panel_options(
+    data_dir: &Path,
+    session_id: &str,
+    options: &PanelOptions,
+    who: &str,
+    is_admin: bool,
+) -> Result<ChatSession, String> {
+    validate_session_id(session_id)?;
+    let prompt = options
+        .panel_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
+    if prompt
+        .as_ref()
+        .is_some_and(|p| p.chars().count() > chat_kinds::PANEL_PROMPT_MAX_CHARS)
+    {
+        return Err("panel_prompt_too_long".to_string());
+    }
+    let hint = if options.panel_rounds_hint == 0 {
+        default_panel_rounds_hint()
+    } else {
+        options.panel_rounds_hint
+    };
+    let dir = session_dir(data_dir, session_id);
+    let tlock = session_lock(&dir);
+    let _g = lock(&tlock);
+    let mut session = load(data_dir, session_id)?;
+    if !session.participants.iter().any(|p| p.id == who) {
+        return Err("not_a_participant".to_string());
+    }
+    if !session.kind.is_group() {
+        return Err("not_a_group_session".to_string());
+    }
+    if !can_govern_group(&session, who, is_admin) {
+        return Err("not_authorized".to_string());
+    }
+    if session.panel_enabled == options.panel_enabled
+        && session.panel_rounds_hint == hint
+        && session.panel_prompt == prompt
+    {
+        return Ok(session);
+    }
+    session.panel_enabled = options.panel_enabled;
+    session.panel_rounds_hint = hint;
+    session.panel_prompt = prompt;
     save(&dir, &session)?;
     Ok(session)
 }
@@ -7274,5 +7388,157 @@ mod tests {
         assert!(find_project_group(&dir, "proj-unknown").is_none());
         // A lookup must not create: the index still holds only the two above.
         assert_eq!(read_projects_index(&dir).len(), 2);
+    }
+
+    // ── ADR-138: 多 Bot 协作 settings ───────────────────────────────────
+
+    #[test]
+    fn panel_options_are_off_by_default_and_owner_or_admin_governed() {
+        let dir = temp_dir();
+        let members = [
+            Participant::new("u-owner", ParticipantIdentity::Human),
+            Participant::new("u-member", ParticipantIdentity::Human),
+            Participant::new("agent-1", ParticipantIdentity::Agent),
+            Participant::new("agent-2", ParticipantIdentity::Agent),
+        ];
+        let g = create_session(
+            &dir,
+            SessionKind::UserGroup,
+            &members,
+            "G",
+            Some("u-owner"),
+            None,
+            1,
+        )
+        .expect("group");
+        // The switch is the whole rollback: off by default, and the soft hint
+        // starts at the shared default.
+        assert!(!g.panel_enabled);
+        assert_eq!(g.panel_rounds_hint, default_panel_rounds_hint());
+        assert_eq!(g.panel_prompt, None);
+
+        // Owner turns it on with rules; the stored row is the response.
+        let set = set_panel_options(
+            &dir,
+            &g.session_id,
+            &PanelOptions {
+                panel_enabled: true,
+                panel_rounds_hint: 6,
+                panel_prompt: Some("  先给结论再给分歧  ".into()),
+            },
+            "u-owner",
+            false,
+        )
+        .expect("owner sets the panel options");
+        assert!(set.panel_enabled);
+        assert_eq!(set.panel_rounds_hint, 6);
+        assert_eq!(set.panel_prompt.as_deref(), Some("先给结论再给分歧"));
+        let stored = load(&dir, &g.session_id).unwrap();
+        assert!(stored.panel_enabled, "durable");
+        assert_eq!(stored.panel_rounds_hint, 6);
+        // A zero hint is "use the default", not "converge before asking".
+        assert_eq!(
+            set_panel_options(
+                &dir,
+                &g.session_id,
+                &PanelOptions {
+                    panel_enabled: true,
+                    panel_rounds_hint: 0,
+                    panel_prompt: None,
+                },
+                "u-owner",
+                false
+            )
+            .unwrap()
+            .panel_rounds_hint,
+            default_panel_rounds_hint()
+        );
+
+        // A plain member may read but not govern.
+        assert_eq!(
+            set_panel_options(&dir, &g.session_id, &PanelOptions::default(), "u-member", false)
+                .unwrap_err(),
+            "not_authorized"
+        );
+        // An admin may — but still only from inside the group.
+        assert_eq!(
+            set_panel_options(&dir, &g.session_id, &PanelOptions::default(), "u-admin", true)
+                .unwrap_err(),
+            "not_a_participant"
+        );
+        add_participant(
+            &dir,
+            &g.session_id,
+            &Participant::new("u-admin", ParticipantIdentity::Human),
+            1,
+        )
+        .expect("invite admin");
+        assert!(
+            set_panel_options(&dir, &g.session_id, &PanelOptions::default(), "u-admin", true)
+                .is_ok()
+        );
+
+        // The rules text is bounded, and the bound is enforced before anything
+        // is stored.
+        let too_long = "长".repeat(chat_kinds::PANEL_PROMPT_MAX_CHARS + 1);
+        assert_eq!(
+            set_panel_options(
+                &dir,
+                &g.session_id,
+                &PanelOptions {
+                    panel_enabled: true,
+                    panel_rounds_hint: 0,
+                    panel_prompt: Some(too_long),
+                },
+                "u-owner",
+                false
+            )
+            .unwrap_err(),
+            "panel_prompt_too_long"
+        );
+        // 1:1 kinds have no group surface to configure.
+        let pair = pair_session(&dir);
+        assert_eq!(
+            set_panel_options(
+                &dir,
+                &pair.session_id,
+                &PanelOptions::default(),
+                "human-1",
+                false
+            )
+            .unwrap_err(),
+            "not_a_group_session"
+        );
+    }
+
+    #[test]
+    fn a_row_written_before_the_panel_fields_loaded_reads_as_off() {
+        let dir = temp_dir();
+        let roster = vec![Participant::new("u-a", ParticipantIdentity::Human)];
+        let g = create_session(
+            &dir,
+            SessionKind::UserGroup,
+            &roster,
+            "G",
+            Some("u-a"),
+            None,
+            1,
+        )
+        .unwrap();
+        // Rewrite the persisted row as the pre-ADR-138 store wrote it: no
+        // `panel_*` key at all.
+        let path = session_path(&session_dir(&dir, &g.session_id));
+        let mut value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.remove("panel_enabled");
+        obj.remove("panel_rounds_hint");
+        obj.remove("panel_prompt");
+        fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+        let loaded = load(&dir, &g.session_id).expect("an old row still loads");
+        assert!(!loaded.panel_enabled, "missing switch means off");
+        assert_eq!(loaded.panel_rounds_hint, default_panel_rounds_hint());
+        assert_eq!(loaded.panel_prompt, None);
     }
 }

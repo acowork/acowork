@@ -156,8 +156,10 @@ CREATE INDEX IF NOT EXISTS idx_purge_log_purged_at ON purge_log(purged_at);
 /// (the working-time ledger — one row per working stretch, so "this week" can
 /// be cut at query time in the caller's timezone).
 /// History continues: 17 = `sessions.shell_approval_threshold` (per-session
-/// override of the agent-level shell approval threshold — `NULL` = inherit).
-pub const SCHEMA_VERSION: i64 = 17;
+/// override of the agent-level shell approval threshold — `NULL` = inherit);
+/// 18 = `sessions.panel_root` (the group-discussion topic an execution session
+/// belongs to, ADR-138 §7.1 — `NULL` = not part of any topic).
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// Versioned upgrade steps, ordered.
 ///
@@ -414,6 +416,17 @@ const MIGRATIONS: &[(i64, &str)] = &[
         17,
         "ALTER TABLE sessions ADD COLUMN shell_approval_threshold TEXT;",
     ),
+    // v18 — the group-discussion topic this execution session belongs to
+    // (ADR-138 §7.1): the chat row's `message_id`. NULL = not part of a topic,
+    // which is every pre-existing row and every run outside a panel group, so
+    // no backfill and no behaviour change.
+    //
+    // Same guard as v11-v17: SQLite rejects a `WHERE` on `ADD COLUMN`, so
+    // `apply_migrations` does the `has_column` check.
+    (
+        18,
+        "ALTER TABLE sessions ADD COLUMN panel_root TEXT;",
+    ),
 ];
 
 /// One structural fact the **target** schema asserts, reconciled by presence.
@@ -640,6 +653,12 @@ const TARGET_SCHEMA: &[SchemaObject] = &[
         name: "shell_approval_threshold",
         decl: "shell_approval_threshold TEXT",
     },
+    // v18 — the panel topic this execution session belongs to; NULL = none.
+    SchemaObject::Column {
+        table: "sessions",
+        name: "panel_root",
+        decl: "panel_root TEXT",
+    },
     // v16 — the working-time ledger (flow table, one row per stretch).
     SchemaObject::Table {
         name: "session_working_intervals",
@@ -733,6 +752,10 @@ pub(crate) fn apply_migrations(conn: &mut rusqlite::Connection) -> rusqlite::Res
             if *target == 17
                 && has_column(&tx, "sessions", "shell_approval_threshold")?
             {
+                continue;
+            }
+            // v18 likewise (`panel_root`).
+            if *target == 18 && has_column(&tx, "sessions", "panel_root")? {
                 continue;
             }
             tx.execute_batch(sql)?;

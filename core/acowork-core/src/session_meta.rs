@@ -931,6 +931,16 @@ pub struct SessionMeta {
     /// by the Gateway (`x-acowork-chat-scope`), so no ACL table is needed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_session_id: Option<String>,
+    /// ADR-138 §7.1: the group-discussion topic (a chat row's `message_id`)
+    /// this execution session belongs to. `None` = not part of any topic —
+    /// which is every row written before the field existed, and the state
+    /// outside a panel group.
+    ///
+    /// It is what keeps two topics of the same group apart: two topics opened
+    /// by one host have the same initiator, so `initiator` alone cannot tell
+    /// their runs apart. Stamped once, at creation, from `params.panel.root`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_root: Option<String>,
 
     /// ADR-076 §决策 4 (rev.): the human accounts granted **read-only
     /// awareness** of this session — the right to know it exists and to

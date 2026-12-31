@@ -492,6 +492,7 @@ mod tests {
             initiator: None,
             visibility: None,
             chat_session_id: None,
+            panel_root: None,
             title: None,
             workspace_id: None,
             model: None,

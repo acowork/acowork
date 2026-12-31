@@ -822,6 +822,15 @@ fn spawn_chat_agent_turn(
             ("private", env.from.clone())
         };
         let conversation_id = format!("chat:{surface}:{peer}");
+        // ADR-138 §7.3: one turn at a time per chat session. Taken *outside*
+        // the host lock (see `chat_turn_gate`) and held until `finish_dispatch`
+        // returns, so the terminal hub's single waiter is never stolen. A
+        // second delivery waits here instead of racing the first.
+        let serial = crate::middleware::domain::package::subagent_host::chat_turn_gate(
+            &host,
+            &conversation_id,
+        )
+        .await;
 
         // Gateway keys the chat delivery on the human row id (`message_id` ==
         // `chat_row_id`). The answer row must mint its own id and thread via
@@ -868,11 +877,16 @@ fn spawn_chat_agent_turn(
         let turn = host
             .lock()
             .await
-            .start_chat_turn(
+            .start_chat_turn_in_topic(
                 conversation_id,
                 text,
                 (!attached.is_empty()).then_some(attached),
                 coords,
+                // ADR-138 §7.2: which topic this answer belongs to — the chat
+                // host session is per (agent, group) and cannot know.
+                crate::middleware::domain::agent::chat_turn::panel_facts(&env)
+                    .map(|p| p.root)
+                    .filter(|r| !r.is_empty()),
             )
             .await;
         let mut turn = match turn {
@@ -935,6 +949,10 @@ fn spawn_chat_agent_turn(
         // Release the host lock before the Gateway hop.
         let chat_session_id = turn.session_id.clone();
         let _ = host.lock().await.finish_dispatch(turn, wait).await;
+        // ADR-138 §7.3: the turn is over — release the chat-session gate so a
+        // waiting delivery starts now. Before the answer row write on purpose:
+        // the group log hop is not part of the turn.
+        drop(serial);
 
         // §9.10 R2 #3/#4: a turn that delegated owes the group an answer — when
         // the model gave none, the runtime writes the receipt itself, and the
@@ -1005,6 +1023,11 @@ async fn resolve_legacy_route(
     let seed = crate::middleware::domain::agent::session::intent_routing::SessionSeed::from_json(
         &env.session_config_json,
     );
+    // ADR-138 §7.1: a delivery carrying `params.panel.root` opens (or
+    // continues) an execution session that belongs to that discussion topic.
+    let panel_root = crate::middleware::domain::agent::chat_turn::panel_facts(env)
+        .map(|p| p.root)
+        .filter(|r| !r.is_empty());
     let is_chat_human =
         origin.policy().router_eligible && !env.source_chat_session_id.is_empty();
     if is_chat_human {
@@ -1021,6 +1044,7 @@ async fn resolve_legacy_route(
                 crate::middleware::domain::agent::session::intent_routing::Target::New,
                 seed,
                 Some(env.from.as_str()),
+                panel_root.as_deref(),
             )
             .await
     } else {
@@ -1045,6 +1069,7 @@ async fn resolve_legacy_route(
                 // initiator is an agent, so without this no human could
                 // read the session. Stamped only when it creates one.
                 &env.aware_users,
+                panel_root.as_deref(),
             )
             .await
     }
@@ -1424,7 +1449,7 @@ mod chat_turn_routing_tests {
         let (bound, _) = manager
             .lock()
             .await
-            .chat_dispatch("cs-group-1", Target::New, None, Some("u-alice"))
+            .chat_dispatch("cs-group-1", Target::New, None, Some("u-alice"), None)
             .await
             .expect("the chat's exec session");
         let host_slot: SharedSubagentHostSlot = Arc::new(tokio::sync::RwLock::new(None));

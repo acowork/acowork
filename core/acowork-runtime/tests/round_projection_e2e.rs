@@ -94,6 +94,7 @@ fn meta(sid: &str, owner: &str, visibility: Option<SessionVisibility>) -> Sessio
         last_compaction_offset: None,
         corrupted: false,
         chat_session_id: Some("chat-1".to_string()),
+        panel_root: None,
         model_usage: None,
         title_source: None,
     }

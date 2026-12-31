@@ -84,6 +84,7 @@ fn make_meta(
         initiator: None,
         visibility: None,
     chat_session_id: None,
+    panel_root: None,
         model_usage: None,
         title_source: None,
     }
@@ -151,6 +152,9 @@ fn round_trip_preserves_every_field() -> AcoworkResult<()> {
     let mut bound = got.clone();
     bound.visibility = Some(SessionVisibility::Members);
     bound.chat_session_id = Some("cs-group-1".into());
+    // ADR-138 §7.1: the discussion-topic stamp. Losing it would let one
+    // group's topic listing show another topic's run.
+    bound.panel_root = Some("root-row-1".into());
     // ADR-076 §决策 4 (rev.): the awareness list round-trips through the
     // JSON column. A lost list would silently revoke the owner's and guests'
     // read access to an agent-to-agent session — the black box the field
@@ -160,6 +164,8 @@ fn round_trip_preserves_every_field() -> AcoworkResult<()> {
     let got = sm.get("abc")?.expect("row present after binding");
     assert_eq!(got.visibility, Some(SessionVisibility::Members));
     assert_eq!(got.chat_session_id.as_deref(), Some("cs-group-1"));
+    // ADR-138 §7.1: the topic stamp goes through its own column.
+    assert_eq!(got.panel_root.as_deref(), Some("root-row-1"));
     assert_eq!(got.aware_users, vec!["owner-lucy".to_string(), "nicholas".to_string()]);
     // An empty list round-trips as empty (stored NULL): "no extra readers",
     // not a lost field.
@@ -691,6 +697,7 @@ fn fresh_and_upgraded_databases_share_one_sessions_shape() -> AcoworkResult<()> 
              ALTER TABLE sessions DROP COLUMN interveners;
              ALTER TABLE sessions DROP COLUMN title_source;
              ALTER TABLE sessions DROP COLUMN shell_approval_threshold;
+             ALTER TABLE sessions DROP COLUMN panel_root;
              PRAGMA user_version = 1;",
         )
         .unwrap();
@@ -868,6 +875,7 @@ fn v6_migration_backfills_unknown_breakdown_and_aggregate() -> AcoworkResult<()>
              ALTER TABLE sessions DROP COLUMN interveners;
              ALTER TABLE sessions DROP COLUMN title_source;
              ALTER TABLE sessions DROP COLUMN shell_approval_threshold;
+             ALTER TABLE sessions DROP COLUMN panel_root;
              PRAGMA user_version = 5;",
         )
         .unwrap();

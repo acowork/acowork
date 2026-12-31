@@ -512,6 +512,17 @@ pub struct SubagentHostManager {
     /// Self-reference for the chat host's `intent_send` return trip (§9.10 R2
     /// #5). `Weak` on purpose — a strong one would be a cycle.
     self_weak: Option<std::sync::Weak<Mutex<SubagentHostManager>>>,
+    /// ADR-138 §7.3: one serial gate per chat conversation, so two turns of
+    /// the same chat session never overlap. `TurnTerminalHub` holds exactly one
+    /// waiter per child session, so an overlap did not interleave the turns —
+    /// it made the first one lose its terminal event and fall back to a
+    /// fingerprint/Idle guess. See [`chat_turn_gate`] for how it is taken.
+    ///
+    /// ponytail: the map keeps one entry per chat conversation this process
+    /// has ever served; entries whose gate nobody holds are swept on the next
+    /// lookup (`Arc::strong_count == 1`), so it is bounded by the chats with a
+    /// turn in flight rather than by traffic.
+    chat_gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 /// What a child-host turn delivers: a capability dispatch, or a human's chat
@@ -533,6 +544,10 @@ enum TurnBody {
         /// ADR-135 D22 §9.8 #20: group-log message id (human row). Gateway
         /// redelivery of the same id must not open a second inbound row.
         inbound_message_id: String,
+        /// ADR-138 §7.2: the 多 Bot 协作 topic this turn answers in. The chat
+        /// host session is one per (agent, group), so the topic rides the turn
+        /// — `chat_history_read` filters the group log by it.
+        panel_root: Option<String>,
     },
 }
 
@@ -610,6 +625,57 @@ pub enum SubagentTurnResult {
     Failed { reason: String },
     ParentInterrupted,
     Timeout,
+}
+
+/// ADR-138 §7.3: wait for this chat conversation's turn slot.
+///
+/// Taken **outside** the host-manager lock and held for the whole turn —
+/// dropped right after `finish_dispatch` — so at most one turn per chat
+/// session is in flight. `TurnTerminalHub` keeps one waiter per child session,
+/// so an overlap did not interleave the two turns; it silently stole the first
+/// turn's terminal event. This also closes the older "two people @ the same
+/// bot at once" collision (same hub, same assumption).
+///
+/// Deliberately a free function taking the shared handle: awaiting the gate
+/// while holding the manager lock would deadlock the running turn out of
+/// `finish_dispatch`.
+///
+/// A delivery that has to wait behind the gate is **logged, not queued**. The
+/// pending queue has exactly one writer (`SessionManager::send_routed_intent`)
+/// and exactly one clearer (`SessionTask` dequeuing a `SessionMessage::Intent`),
+/// and a chat-face turn is neither: it delivers a `ChatMessage` to a session
+/// that is idle by the time it gets here, so a queue row written above would
+/// have nobody to remove it. What the surface reads instead is the transcript —
+/// the row that woke this turn still has no answer, which is the same fact
+/// "还有一轮在等" states.
+pub async fn chat_turn_gate(
+    host: &Arc<Mutex<SubagentHostManager>>,
+    chat_key: &str,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    let gate = host.lock().await.chat_gate(chat_key);
+    // The probe is the wait signal: uncontended is the common case and costs
+    // one try_lock, contended is worth a log line because the delivery now
+    // sits here for the length of a whole turn.
+    if let Ok(guard) = gate.clone().try_lock_owned() {
+        return guard;
+    }
+    let waited = std::time::Instant::now();
+    let guard = gate.lock_owned().await;
+    // A wait here is measured in turns, not milliseconds: the gate is held for
+    // a whole chat turn (bounded by `SUBAGENT_TURN_TIMEOUT`), so an operator
+    // has to be able to see it in the log at the default level.
+    //
+    // `ponytail:` the wait is bounded per turn, not in aggregate — k deliveries
+    // queued behind a slow chat session wait k turns (and a turn that hangs is
+    // capped at `SUBAGENT_TURN_TIMEOUT`). Upgrade path if that ever bites: give
+    // the wait its own deadline and answer the delivery — not this row — with
+    // the explicit "busy, try again" failure text.
+    tracing::warn!(
+        chat = %chat_key,
+        waited_ms = waited.elapsed().as_millis() as u64,
+        "ADR-138: chat turn waited behind the running one"
+    );
+    guard
 }
 
 /// Wait for a started child turn without holding the host-manager mutex.
@@ -747,12 +813,27 @@ impl SubagentHostManager {
             terminal_hub: TurnTerminalHub::new(),
             chat_coords: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             self_weak: None,
+            chat_gates: HashMap::new(),
         }
     }
 
     /// ADR-135 §9.10 R2 #5: hand the chat host's `intent_send` a way back in.
     pub fn set_self_weak(&mut self, weak: std::sync::Weak<Mutex<SubagentHostManager>>) {
         self.self_weak = Some(weak);
+    }
+
+    /// ADR-138 §7.3: the serial gate of one chat conversation.
+    ///
+    /// Take it through [`chat_turn_gate`], never by awaiting inside the
+    /// manager lock: a waiting turn would then hold the lock the running turn
+    /// needs to call `finish_dispatch`, and neither would ever move.
+    fn chat_gate(&mut self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.chat_gates.retain(|k, g| k == key || Arc::strong_count(g) > 1);
+        Arc::clone(
+            self.chat_gates
+                .entry(key.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
     /// Shared D12 U4 router — also mirrored on `HttpState` so approval
@@ -1275,6 +1356,20 @@ impl SubagentHostManager {
         attached_items: Option<Vec<acowork_core::protocol::AttachedItem>>,
         coords: crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection,
     ) -> Result<SubagentTurnWait, ChatTurnError> {
+        self.start_chat_turn_in_topic(conversation_id, content, attached_items, coords, None)
+            .await
+    }
+
+    /// [`Self::start_chat_turn`] for a turn that answers inside a 多 Bot 协作
+    /// topic (ADR-138 §7.2): `panel_root` is the one extra fact the turn needs.
+    pub async fn start_chat_turn_in_topic(
+        &mut self,
+        conversation_id: String,
+        content: String,
+        attached_items: Option<Vec<acowork_core::protocol::AttachedItem>>,
+        coords: crate::middleware::domain::tools::builtin::intent_send::ChatLogProjection,
+        panel_root: Option<String>,
+    ) -> Result<SubagentTurnWait, ChatTurnError> {
         let name = normalize_subagent_name(CHAT_SUBAGENT_NAME).map_err(ChatTurnError::Failed)?;
         let inbound = crate::middleware::domain::package::subagents::chat_inbound_idempotency_key(
             &coords.chat_row_id,
@@ -1288,6 +1383,7 @@ impl SubagentHostManager {
                     attached_items,
                     chat_log: coords.chat_session_id.clone(),
                     inbound_message_id: inbound,
+                    panel_root,
                 },
                 Some(conversation_id),
                 None,
@@ -1407,6 +1503,9 @@ impl SubagentHostManager {
                     None,
                     Some(&shares.parent_instance_id),
                     &[],
+                    // ADR-138 §0-9: the chat host session is one per
+                    // (agent, group) and belongs to no topic.
+                    None,
                 )
                 .await
                 .map_err(|e| format!("failed to open subagent session: {e}"))?;
@@ -1494,6 +1593,7 @@ impl SubagentHostManager {
                 TurnBody::Chat {
                     content,
                     attached_items,
+                    panel_root,
                     ..
                 } => SessionMessage::ChatMessage {
                     content,
@@ -1502,7 +1602,9 @@ impl SubagentHostManager {
                     active_skill: None,
                     attached_items,
                     content_parts: None,
-                    surface: TurnSurface::chat_host_turn(&message_id),
+                    // ADR-138 §7.2: the topic rides the turn — the chat host
+                    // session is per (agent, group) and knows no topic.
+                    surface: TurnSurface::chat_host_turn_in_topic(&message_id, panel_root),
                     speaker: None,
                 },
             };
@@ -5389,6 +5491,95 @@ type = "Shell"
             );
         }
         assert_eq!(chat_logs, 2, "the two chat sessions and only they are chat transcripts");
+    }
+
+    /// ADR-138 §7.3 / §10-3: two chat deliveries for the same chat session that
+    /// arrive together must each end with **their own** answer.
+    ///
+    /// `TurnTerminalHub` keeps one waiter per child session, so before the
+    /// per-chat-session gate the second turn's `register` stole the first
+    /// turn's terminal event: the first fell back to the fingerprint/Idle
+    /// guess and the second was handed the first turn's reply.
+    #[tokio::test]
+    async fn two_concurrent_chat_turns_on_one_session_each_get_their_own_reply() {
+        let dir = tempdir().unwrap();
+        write_child_pkg(dir.path(), "chat");
+        let cfg = SubagentsConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let prepared = crate::middleware::domain::package::subagents::prepare_subagents_for_boot(
+            dir.path(),
+            None,
+            &cfg,
+        );
+        let mut mgr = SubagentHostManager::from_prepared(&prepared, cfg);
+        let work = tempdir().unwrap();
+        let slot: crate::adapter::http::server::SharedSessionManagerSlot =
+            Arc::new(tokio::sync::RwLock::new(None));
+        mgr.install_parent_shares(ParentShares {
+            provider: Arc::new(MockProvider::new(
+                ["答A", "答B", "答C", "答D", "答E", "答F"]
+                    .into_iter()
+                    .map(|c| acowork_core::providers::mock::MockResponse::Text {
+                        content: c.to_string(),
+                    })
+                    .collect(),
+            )),
+            parent_core: None,
+            parent_config: RuntimeConfig {
+                agent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+                work_dir: work.path().to_string_lossy().into(),
+                ..RuntimeConfig::default()
+            },
+            parent_permissions: parent_manifest_perms(),
+            parent_instance_id: "6d3f0c2a-9b1e-4c7a-a5d8-2e4f6b8a0c1d".into(),
+            parent_work_dir: work.path().to_path_buf(),
+            parent_sessions: slot,
+            parent_chunk_tx: None,
+            parent_resolver: None,
+            identity_context: None,
+            session_snapshots: None,
+            session_configs: None,
+        });
+        let mgr = Arc::new(Mutex::new(mgr));
+
+        // The one helper the dispatch layer uses: gate → turn → wait → finish,
+        // with the gate released only after `finish_dispatch` returns.
+        async fn one_turn(
+            mgr: &Arc<Mutex<SubagentHostManager>>,
+            key: &str,
+            text: &str,
+        ) -> Result<SubagentDispatchOk, String> {
+            let _serial = chat_turn_gate(mgr, key).await;
+            let mut turn = mgr
+                .lock()
+                .await
+                .start_chat_turn(key.into(), text.into(), None, Default::default())
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            let wait = wait_for_subagent_turn(&mut turn).await;
+            mgr.lock().await.finish_dispatch(turn, wait).await
+        }
+
+        let (first, second) = tokio::join!(
+            one_turn(&mgr, "chat:group:g1", "在吗"),
+            one_turn(&mgr, "chat:group:g1", "那再问一句"),
+        );
+        let first = first.expect("first turn replied");
+        let second = second.expect("second turn replied");
+        assert_eq!(
+            first.session_id, second.session_id,
+            "one chat session per counterparty"
+        );
+        let body = |content: &str| content.split("
+
+---").next().unwrap_or("").to_string();
+        let (first_body, second_body) = (body(&first.content), body(&second.content));
+        assert_ne!(
+            first_body, second_body,
+            "each turn must end with its own reply, both got {first_body:?}"
+        );
     }
 
     /// Regression: child host must share the parent's entire provider plane

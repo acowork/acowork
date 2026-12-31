@@ -93,6 +93,7 @@ fn meta(sid: &str, owner: &str, visibility: Option<SessionVisibility>, chat: Opt
         last_compaction_offset: None,
         corrupted: false,
         chat_session_id: chat.map(str::to_string),
+        panel_root: None,
         model_usage: None,
         title_source: None,
     }

@@ -759,6 +759,7 @@ mod tests {
             last_compaction_offset: None,
             corrupted: false,
         chat_session_id: None,
+        panel_root: None,
             model_usage: None,
             title_source: None,
         };
@@ -1002,6 +1003,7 @@ mod tests {
                 last_compaction_offset: None,
                 corrupted: false,
             chat_session_id: None,
+            panel_root: None,
                 model_usage: None,
                 title_source: None,
             };
@@ -1298,6 +1300,7 @@ mod tests {
             last_compaction_offset: None,
             corrupted: false,
         chat_session_id: None,
+        panel_root: None,
             model_usage: None,
             title_source: None,
         };
@@ -1307,6 +1310,7 @@ mod tests {
         let corrupt_id = "20260503_110000_corrupt";
         let corrupt_meta = SessionMeta {
             aware_users: Vec::new(),
+            panel_root: None,
             session_id: corrupt_id.to_string(),
             corrupted: true,
             title: None,
@@ -2068,6 +2072,7 @@ mod tests {
             last_compaction_offset: None,
             corrupted: false,
         chat_session_id: None,
+        panel_root: None,
             model_usage: None,
             title_source: None,
         };
@@ -2399,6 +2404,7 @@ mod tests {
                 last_compaction_offset: None,
                 corrupted: false,
             chat_session_id: None,
+            panel_root: None,
                 model_usage: None,
                 title_source: None,
             };
@@ -2406,6 +2412,7 @@ mod tests {
             // Session A: full cache breakdown.
             let meta_a = SessionMeta {
                 aware_users: Vec::new(),
+                panel_root: None,
                 session_id: "scan_cache_a".to_string(),
                 tokens: Some(SessionTokens {
                     last_input: 1000,
@@ -2424,6 +2431,7 @@ mod tests {
             // Session B: legacy meta (cache fields default to 0).
             let meta_b = SessionMeta {
                 aware_users: Vec::new(),
+                panel_root: None,
                 session_id: "scan_cache_b".to_string(),
                 created_at: "2026-01-03T00:00:00Z".to_string(),
                 last_active_at: "2026-01-04T00:00:00Z".to_string(),
@@ -4454,6 +4462,7 @@ mod tests {
             model_ratio: None,
             last_compaction_offset: None,
         chat_session_id: None,
+        panel_root: None,
             model_usage: None,
             title_source: None,
         };
@@ -4512,6 +4521,7 @@ mod tests {
             initiator: None,
             visibility: None,
             chat_session_id: None,
+            panel_root: None,
             title: None,
             workspace_id: None,
             model: None,
@@ -4549,6 +4559,7 @@ mod tests {
         let owned_by_alice = SessionMeta {
             aware_users: Vec::new(),
             initiator: Some("u-alice".into()),
+            panel_root: None,
             visibility: Some(SessionVisibility::Private),
             ..bare_session_meta()
         };
@@ -4561,6 +4572,7 @@ mod tests {
         let owned_by_admin = SessionMeta {
             aware_users: Vec::new(),
             initiator: Some("u-admin".into()),
+            panel_root: None,
             ..owned_by_alice.clone()
         };
         assert!(owned_by_admin.is_writable_by(&admin), "own session writable");
@@ -4619,6 +4631,7 @@ mod tests {
                 initiator: None,
                 visibility: None,
                 chat_session_id: None,
+                panel_root: None,
                 title: None,
                 workspace_id: None,
                 model: None,
@@ -4659,6 +4672,7 @@ mod tests {
         let bound = || SessionMeta {
             aware_users: Vec::new(),
             chat_session_id: Some("cs-group-1".into()),
+            panel_root: None,
             visibility: Some(SessionVisibility::Members),
             initiator: Some("u-alice".into()),
             ..session_meta_fixture()
@@ -4681,6 +4695,7 @@ mod tests {
         let unowned = SessionMeta {
             aware_users: Vec::new(),
             initiator: None,
+            panel_root: None,
             ..bound()
         };
         assert!(unowned.is_readable_by(&member));
@@ -4708,6 +4723,7 @@ mod tests {
             !SessionMeta {
                 aware_users: Vec::new(),
                 visibility: Some(SessionVisibility::Private),
+                panel_root: None,
                 ..unowned.clone()
             }
             .is_writable_by(&admin),
@@ -4719,6 +4735,7 @@ mod tests {
         let unbound = SessionMeta {
             aware_users: Vec::new(),
             chat_session_id: None,
+            panel_root: None,
             ..bound()
         };
         assert!(unbound.is_readable_by(&owner));
@@ -4771,6 +4788,7 @@ mod tests {
                 model_ratio: None,
                 last_compaction_offset: None,
             chat_session_id: None,
+            panel_root: None,
                 model_usage: None,
                 title_source: None,
             }
@@ -4932,6 +4950,7 @@ mod tests {
                 model_ratio: None,
                 last_compaction_offset: None,
                 chat_session_id: None,
+                panel_root: None,
                 model_usage: None,
                 title_source: None,
             }
@@ -5055,6 +5074,7 @@ mod tests {
             model_ratio: None,
             last_compaction_offset: None,
             chat_session_id: chat.map(str::to_string),
+            panel_root: None,
             model_usage: None,
             title_source: None,
         };

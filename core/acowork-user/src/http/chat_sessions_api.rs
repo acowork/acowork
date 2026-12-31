@@ -104,6 +104,13 @@ pub fn chat_session_routes() -> Router<AppState> {
             "/api/chat-sessions/{session_id}/route",
             get(get_route).put(put_route),
         )
+        // ADR-138 D4: the group's 多 Bot 协作 switch, soft round hint and
+        // collaboration rules. Same read/write gate as `/route`: read is
+        // participation, write is owner-or-admin, and the response says which.
+        .route(
+            "/api/chat-sessions/{session_id}/panel",
+            get(get_panel).put(put_panel),
+        )
         // Plan 5.2: non-default sessions are deletable; the default pair
         // session and project groups refuse in the storage layer. Shares
         // the `{participant}` pattern with the list GET because matchit
@@ -1136,6 +1143,103 @@ async fn put_route(
         // The caller just wrote it, so by construction they may govern it.
         editable: true,
     }))
+}
+
+// ── 多 Bot 协作 options (ADR-138 D4 / D6) ────────────────────────────
+
+/// `GET`/`PUT /api/chat-sessions/{session_id}/panel` response — the group's
+/// 多 Bot 协作 settings. Same shape as [`GroupRouteResponse`], and for the same
+/// reason: `editable` is the server's answer to "may this caller write it"
+/// (owner-or-admin through `can_govern_group`), and the panel mirrors it instead
+/// of re-deriving a permission of its own.
+#[derive(Debug, Serialize)]
+pub struct GroupPanelResponse {
+    /// The switch the whole feature hangs on. Off = the old N-way fan-out.
+    pub panel_enabled: bool,
+    /// The **soft** convergence hint handed to the host's prompt. Never a cap.
+    pub panel_rounds_hint: u32,
+    /// The group's own collaboration rules, or `null` = the built-in ones.
+    pub panel_prompt: Option<String>,
+    /// What an unset hint means, so the card can show it and offer "default".
+    pub default_rounds_hint: u32,
+    pub prompt_max_chars: usize,
+    pub editable: bool,
+}
+
+/// `PUT` body. Whole-value replace, like the routing options.
+#[derive(Debug, Default, Deserialize)]
+pub struct GroupPanelRequest {
+    #[serde(default)]
+    pub panel_enabled: bool,
+    #[serde(default)]
+    pub panel_rounds_hint: u32,
+    #[serde(default)]
+    pub panel_prompt: Option<String>,
+}
+
+impl From<GroupPanelRequest> for chat_sessions::PanelOptions {
+    fn from(req: GroupPanelRequest) -> Self {
+        Self {
+            panel_enabled: req.panel_enabled,
+            panel_rounds_hint: req.panel_rounds_hint,
+            panel_prompt: req.panel_prompt,
+        }
+    }
+}
+
+fn panel_response(session: &chat_sessions::ChatSession, editable: bool) -> GroupPanelResponse {
+    GroupPanelResponse {
+        panel_enabled: session.panel_enabled,
+        panel_rounds_hint: session.panel_rounds_hint,
+        panel_prompt: session.panel_prompt.clone(),
+        default_rounds_hint: chat_sessions::default_panel_rounds_hint(),
+        prompt_max_chars: chat_kinds::PANEL_PROMPT_MAX_CHARS,
+        editable,
+    }
+}
+
+/// `GET /api/chat-sessions/{session_id}/panel` — participation is the read
+/// permission; a 1:1 kind has no such setting and answers 422.
+async fn get_panel(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(session_id): Path<String>,
+) -> Result<Json<GroupPanelResponse>, ApiError> {
+    let dir = data_dir(&state)?;
+    let who = ctx.effective_user_id().to_string();
+    let is_admin = ctx.is_admin();
+    let resp = offload(move || {
+        let session = chat_sessions::load(&dir, &session_id)?;
+        if !session.participants.iter().any(|p| p.id == who) {
+            return Err("not_a_participant".to_string());
+        }
+        if !session.kind.is_group() {
+            return Err("not_a_group_session".to_string());
+        }
+        let editable = chat_sessions::can_govern_group(&session, &who, is_admin);
+        Ok(panel_response(&session, editable))
+    })
+    .await?;
+    Ok(Json(resp))
+}
+
+/// `PUT /api/chat-sessions/{session_id}/panel` — replace the group's 多 Bot
+/// 协作 settings. Every gate lives in the store and runs on the locked snapshot.
+async fn put_panel(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Path(session_id): Path<String>,
+    Json(req): Json<GroupPanelRequest>,
+) -> Result<Json<GroupPanelResponse>, ApiError> {
+    let dir = data_dir(&state)?;
+    let who = ctx.effective_user_id().to_string();
+    let is_admin = ctx.is_admin();
+    let session = offload(move || {
+        chat_sessions::set_panel_options(&dir, &session_id, &req.into(), &who, is_admin)
+    })
+    .await?;
+    // The caller just wrote it, so by construction they may govern it.
+    Ok(Json(panel_response(&session, true)))
 }
 
 // ── Attachments (§4.2.1, plan 3.5) ────────────────────────────────────

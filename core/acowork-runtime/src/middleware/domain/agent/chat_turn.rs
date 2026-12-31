@@ -160,7 +160,158 @@ pub(crate) fn chat_turn_prompt(envelope: &IntentEnvelope) -> Option<String> {
         text.push_str("\n[attachments] ");
         text.push_str(&line);
     }
+    // ADR-138 §6.1: a 多 Bot 协作 turn carries its role in the same turn text —
+    // never in the system prompt, which has to stay byte-stable for the
+    // provider's prefix cache.
+    if let Some(block) = panel_facts(envelope).as_ref().and_then(panel_block) {
+        text.push('\n');
+        text.push_str(&block);
+    }
     Some(text)
+}
+
+/// The topic facts a 多 Bot 协作 delivery carries in `params.panel`
+/// (ADR-138 §4 / §6.1). Data, never parsed back out of the prompt text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PanelFacts {
+    /// The topic's root row: what identifies it, and the coordinate the
+    /// Runtime's own reads and writes are filtered by.
+    pub root: String,
+    /// `host` or `participant` — who this turn is.
+    pub role: String,
+    /// The participants a host may name, in the order the human named them.
+    pub roster: Vec<(String, String)>,
+    pub round: u32,
+    /// The soft hint — a suggestion, never a cap (ADR-138 D4).
+    pub rounds_hint: u32,
+    /// A conclusion is owed: the initiator asked for the topic to close.
+    pub close: bool,
+    /// The group's own collaboration rules, if it has any.
+    pub prompt: String,
+    pub host_label: String,
+    pub initiator: String,
+    pub root_body: String,
+}
+
+fn param_str(value: Option<&Value>, key: &str) -> String {
+    value
+        .and_then(|v| v.get(key))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Read `params.panel`. `None` when the turn is not part of a topic — which is
+/// every turn of every group whose switch is off.
+pub fn panel_facts(envelope: &IntentEnvelope) -> Option<PanelFacts> {
+    let panel = envelope
+        .params
+        .get(acowork_core::intent::chat_kinds::PANEL_PARAM)?;
+    let role = param_str(Some(panel), "role");
+    if role.is_empty() {
+        return None;
+    }
+    let roster = panel
+        .get("roster")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| {
+                    let id = entry.get("id").and_then(Value::as_str)?;
+                    let label = entry.get("label").and_then(Value::as_str).unwrap_or(id);
+                    Some((id.to_string(), label.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(PanelFacts {
+        root: param_str(Some(panel), "root"),
+        role,
+        roster,
+        round: panel.get("round").and_then(Value::as_u64).unwrap_or(1) as u32,
+        rounds_hint: panel
+            .get("rounds_hint")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32,
+        close: panel.get("close").and_then(Value::as_bool).unwrap_or(false),
+        prompt: param_str(Some(panel), "prompt"),
+        host_label: panel
+            .get("host")
+            .and_then(|h| h.get("label"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        initiator: param_str(Some(panel), "initiator"),
+        root_body: param_str(Some(panel), "root_body"),
+    })
+}
+
+/// The block a topic's turn carries (ADR-138 §6.2 / §6.3 / §6.4).
+///
+/// Pure and stable: no timestamp, no message id — the same facts always render
+/// to the same bytes, so a cached prefix survives and a test can pin the text.
+pub fn panel_block(facts: &PanelFacts) -> Option<String> {
+    match facts.role.as_str() {
+        "host" => Some(host_panel_block(facts)),
+        "participant" => Some(participant_panel_block(facts)),
+        _ => None,
+    }
+}
+
+fn host_panel_block(facts: &PanelFacts) -> String {
+    let mut out = format!(
+        "[主持模式] 你是本议题的主持（第 {} 轮",
+        facts.round.max(1)
+    );
+    if facts.rounds_hint > 0 {
+        out.push_str(&format!("，软性建议在第 {} 轮附近开始收敛", facts.rounds_hint));
+    }
+    out.push_str("）。\n");
+    if !facts.roster.is_empty() {
+        out.push_str("参与者：\n");
+        for (id, label) in &facts.roster {
+            out.push_str(&format!("- {} — {}\n", sanitize_inline(label), sanitize_inline(id)));
+        }
+    }
+    out.push_str("规则：\n");
+    out.push_str("- 需要某位参与者发表意见时，在正文里用 @<名字> 点名；不点名即本轮结束。\n");
+    out.push_str("- 材料够了就直接给结论，不要为了多问一轮而多问一轮。\n");
+    out.push_str("- 你自己也是参与者：给结论时先讲你的判断，再讲各位的意见，并标出分歧。\n");
+    out.push_str("- 不要 @ 名单之外的任何人。\n");
+    if facts.close {
+        out.push_str("- 发起人已要求收口：这一轮给出最终结论（你的判断 + 各位的意见 + 分歧在哪）。\n");
+    }
+    if !facts.prompt.trim().is_empty() {
+        out.push_str(&format!("- 群自定义协作规则：{}\n", facts.prompt.trim()));
+    }
+    out.push_str(
+        "[同一群可能同时有多个议题] 收到哪条消息就答哪条；不同发信人的问题分别回应，\
+不要把两个议题混成一段；本轮只涉及一个议题时不要接另一个的话头；\
+拿不准归属时按发信人和话题就近作答，不要合并。",
+    );
+    out
+}
+
+fn participant_panel_block(facts: &PanelFacts) -> String {
+    let mut out = String::from("[参与者模式] ");
+    if !facts.initiator.is_empty() {
+        out.push_str(&format!("群成员 {} 发起了这个议题，", sanitize_inline(&facts.initiator)));
+    }
+    let host = if facts.host_label.is_empty() {
+        "主持人"
+    } else {
+        facts.host_label.as_str()
+    };
+    out.push_str(&format!("主持 {} 点了你的名。\n", sanitize_inline(host)));
+    out.push_str(
+        "只回答主持的问题；不要 @ 任何人（包括主持和自己）——点名不产生任何投递。\n",
+    );
+    if !facts.root_body.trim().is_empty() {
+        out.push_str(&format!("原始问题：{}\n", facts.root_body.trim()));
+    }
+    // The host's own question is this turn's message: naming it beats repeating it.
+    out.push_str("本条消息正文就是主持人这一轮问你的问题。");
+    out
 }
 
 /// This turn's own attachment metadata — what the human actually attached.
@@ -222,4 +373,99 @@ pub(crate) fn turn_refs(envelope: &IntentEnvelope) -> Vec<acowork_core::protocol
 /// cron) keeps the deterministic route.
 pub fn is_chat_turn(envelope: &IntentEnvelope) -> bool {
     chat_turn_text(envelope).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An envelope of the real wire shape (every field but from/action/params
+    /// is `#[serde(default)]`), so a producer-side rename cannot hide here.
+    fn envelope(params: Value) -> IntentEnvelope {
+        serde_json::from_value(serde_json::json!({
+            "from": "user-1",
+            "action": "chat",
+            "params": params,
+            "message_id": "m-1",
+            "chat_row_id": "h1",
+            "source_chat_session_id": "chat-1",
+            "kind": "user_message",
+        }))
+        .unwrap()
+    }
+
+    fn host_turn(close: bool, prompt: &str) -> IntentEnvelope {
+        envelope(serde_json::json!({
+            "message": "@peer 你怎么看？",
+            "chat_kind": "group_panel_host",
+            "panel": {
+                "root": "root-1",
+                "role": "host",
+                "roster": [{"id": "peer", "label": "Beta"}],
+                "round": 1,
+                "rounds_hint": 4,
+                "close": close,
+                "prompt": prompt,
+            },
+        }))
+    }
+
+    fn participant_turn() -> IntentEnvelope {
+        envelope(serde_json::json!({
+            "message": "这个方案怎么定？",
+            "chat_kind": "group_panel_participant",
+            "panel": {
+                "root": "root-1",
+                "role": "participant",
+                "round": 1,
+                "host": {"id": "host", "label": "Alpha"},
+                "initiator": "user-1",
+                "root_body": "我们该用哪个存储？",
+            },
+        }))
+    }
+
+    #[test]
+    fn a_host_turn_carries_its_role_round_and_rules() {
+        let text = chat_turn_prompt(&host_turn(false, "")).unwrap();
+        assert!(text.starts_with("@peer 你怎么看？\n[主持模式]"), "{text}");
+        assert!(text.contains("第 1 轮"), "{text}");
+        assert!(text.contains("软性建议在第 4 轮附近开始收敛"), "{text}");
+        assert!(text.contains("- Beta — peer"), "{text}");
+        assert!(text.contains("不点名即本轮结束"), "{text}");
+        assert!(
+            !text.contains("群自定义协作规则"),
+            "no group rules unless the group wrote some: {text}"
+        );
+        assert!(text.contains("同一群可能同时有多个议题"), "{text}");
+        // Deterministic: the same facts render the same bytes.
+        assert_eq!(text, chat_turn_prompt(&host_turn(false, "")).unwrap());
+    }
+
+    #[test]
+    fn a_close_request_tells_the_host_a_conclusion_is_owed() {
+        let text = chat_turn_prompt(&host_turn(true, "先给风险再给结论")).unwrap();
+        assert!(text.contains("发起人已要求收口"), "{text}");
+        assert!(text.contains("群自定义协作规则：先给风险再给结论"), "{text}");
+    }
+
+    #[test]
+    fn a_participant_turn_answers_the_host_only() {
+        let text = chat_turn_prompt(&participant_turn()).unwrap();
+        assert!(text.starts_with("这个方案怎么定？\n[参与者模式]"), "{text}");
+        assert!(text.contains("群成员 user-1 发起了这个议题"), "{text}");
+        assert!(text.contains("主持 Alpha 点了你的名"), "{text}");
+        assert!(text.contains("不要 @ 任何人"), "{text}");
+        assert!(text.contains("原始问题：我们该用哪个存储？"), "{text}");
+    }
+
+    #[test]
+    fn a_turn_outside_a_topic_is_byte_identical_to_the_old_prompt() {
+        let envelope = envelope(serde_json::json!({
+            "message": "大家好",
+            "chat_kind": "project_group",
+        }));
+        assert_eq!(chat_turn_prompt(&envelope).unwrap(), "大家好");
+        assert_eq!(panel_facts(&envelope), None);
+    }
 }

@@ -155,6 +155,9 @@ mod tests {
             default_responder: None,
             auto_route: false,
             route_prompt: None,
+            panel_enabled: false,
+            panel_rounds_hint: acowork_core::intent::chat_kinds::PANEL_DEFAULT_ROUNDS_HINT,
+            panel_prompt: None,
         }
     }
 

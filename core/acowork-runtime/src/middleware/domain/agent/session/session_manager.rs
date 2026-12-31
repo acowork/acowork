@@ -587,6 +587,19 @@ impl SessionManager {
         }
     }
 
+    /// ADR-138 §7.1: stamp the group-discussion topic a **newly created**
+    /// execution session belongs to. Creation-only on purpose: a session is
+    /// opened for one topic, and re-stamping a reused one would silently pull
+    /// another topic's run into this topic's listing.
+    fn stamp_panel_root(&self, panel_root: Option<&str>, session_id: &str) {
+        if let Some(root) = panel_root.filter(|r| !r.trim().is_empty())
+            && let Some(handle) = self.get_session(session_id)
+            && let Some(conv) = &handle.conversation
+        {
+            conv.set_panel_root(root);
+        }
+    }
+
     /// The Chat session an execution session belongs to — ADR-106 D11's single
     /// durable truth, read from the session's own record.
     ///
@@ -648,6 +661,7 @@ impl SessionManager {
         source_chat_session_id: Option<&str>,
         initiator: Option<&str>,
         aware_users: &[String],
+        panel_root: Option<&str>,
     ) -> Result<(String, bool)> {
         // ADR-106 D11: the binding is a column on the session's own row, read
         // through the meta store — there is no side file, so no second truth that
@@ -709,6 +723,7 @@ impl SessionManager {
             .create_intent_session(initiator, seed.as_ref(), aware_users)
             .await?;
         self.stamp_chat_binding(chat_id, &new_sid);
+        self.stamp_panel_root(panel_root, &new_sid);
         if let Err(e) = store.intent_bind(&new_sid, key) {
             // The session is live and taking the turn; losing only the binding
             // costs the NEXT follow-up one fresh session, so it is logged rather
@@ -771,6 +786,7 @@ impl SessionManager {
         target: crate::middleware::domain::agent::session::intent_routing::Target,
         seed: Option<super::intent_routing::SessionSeed>,
         initiator: Option<&str>,
+        panel_root: Option<&str>,
     ) -> Result<(String, bool)> {
         use crate::middleware::domain::agent::session::intent_routing::Target;
 
@@ -838,6 +854,7 @@ impl SessionManager {
             .create_intent_session(initiator, seed.as_ref(), &[])
             .await?;
         self.stamp_chat_binding(Some(chat_session_id), &new_sid);
+        self.stamp_panel_root(panel_root, &new_sid);
         Ok((new_sid, true))
     }
 
@@ -6218,6 +6235,7 @@ mod tests {
                 last_compaction_offset: None,
                 corrupted: false,
             chat_session_id: None,
+            panel_root: None,
                 model_usage: None,
                 title_source: None,
             },
@@ -6610,6 +6628,7 @@ mod tests {
                 Some("cs-group-1"),
                 Some("u-alice"),
                 &[],
+                None,
             )
             .await
             .expect("route chat session");
@@ -6624,11 +6643,11 @@ mod tests {
         // write either of them.
         use crate::middleware::domain::agent::session::intent_routing::Target;
         let (alice_sid, alice_new) = manager
-            .chat_dispatch("cs-group-1", Target::New, None, Some("u-alice"))
+            .chat_dispatch("cs-group-1", Target::New, None, Some("u-alice"), None)
             .await
             .expect("dispatch alice");
         let (bob_sid, bob_new) = manager
-            .chat_dispatch("cs-group-1", Target::New, None, Some("u-bob"))
+            .chat_dispatch("cs-group-1", Target::New, None, Some("u-bob"), None)
             .await
             .expect("dispatch bob");
         assert!(alice_new && bob_new, "a dispatch creates its own session");
@@ -6651,13 +6670,13 @@ mod tests {
         // than re-bound (D11 / acceptance 9): delivering into it would render
         // another chat's work inside this transcript.
         let (sid2, opened_new) = manager
-            .chat_dispatch("cs-group-1", Target::Existing(sid.clone()), None, Some("u-alice"))
+            .chat_dispatch("cs-group-1", Target::Existing(sid.clone()), None, Some("u-alice"), None)
             .await
             .expect("reuse chat session");
         assert_eq!(sid, sid2, "same chat session, same execution session");
         assert!(!opened_new, "an address that exists opens nothing");
         let (foreign_sid, _) = manager
-            .chat_dispatch("cs-other-chat", Target::New, None, Some("u-carol"))
+            .chat_dispatch("cs-other-chat", Target::New, None, Some("u-carol"), None)
             .await
             .expect("dispatch in another chat");
         assert!(
@@ -6667,6 +6686,7 @@ mod tests {
                     Target::Existing(foreign_sid.clone()),
                     None,
                     Some("u-alice"),
+                    None,
                 )
                 .await
                 .is_err(),
@@ -6684,7 +6704,7 @@ mod tests {
 
         // A `conv:` key keeps the pre-Wave-4 shape: no binding, private.
         let (csid, _) = manager
-            .route_intent_session("conv:c-1", None, None, None, &[])
+            .route_intent_session("conv:c-1", None, None, None, &[], None)
             .await
             .expect("route conv session");
         let cmeta = read_session_meta(&conversations, &csid).expect("read conv meta");
@@ -6698,6 +6718,74 @@ mod tests {
             chats: vec!["cs-group-1".into()],
         }));
         assert!(!meta.is_readable_by(&SessionScope::user("u-outside")));
+
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    /// ADR-138 §7.1: a run opened for a group-discussion topic carries that
+    /// topic's stamp on its own row, and a run opened for no topic carries
+    /// none — the two facts the topic listing filter is built on.
+    #[tokio::test]
+    async fn a_topic_run_is_stamped_with_its_panel_root() {
+        use crate::middleware::domain::agent::session::intent_routing::Target;
+        use crate::middleware::domain::conversation::read_session_meta;
+
+        let work_dir =
+            std::env::temp_dir().join(format!("acowork-panelroot-{}", Uuid::new_v4()));
+        let config = crate::model::config::RuntimeConfig {
+            work_dir: work_dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let manifest = acowork_core::AgentManifest::from_toml(
+            r#"
+            agent_id = "com.test.panel_root"
+            version = "1.0.0"
+            name = "Test panel root"
+            description = "Pin the topic stamp"
+            author = "test"
+            runtime_version = "0.1.0"
+
+            [llm]
+            provider = "mock"
+            model = "test-model"
+            "#,
+        )
+        .unwrap();
+        let provider = Arc::new(acowork_core::providers::mock::MockProvider::single_text("test"));
+        let core = Arc::new(AgentCore::new(
+            config,
+            manifest,
+            provider,
+            Vec::<crate::middleware::domain::agent::agent_core::BuiltinToolEntry>::new(),
+        ));
+        let mut manager = SessionManager::new(core, SessionManagerConfig::default());
+        manager.set_resolver(Arc::new(std::sync::RwLock::new(
+            WorkspaceResolver::new_for_test(vec![]),
+        )));
+        let conversations = work_dir.join("conversations");
+
+        let (topiced, _) = manager
+            .chat_dispatch("cs-group-1", Target::New, None, Some("u-alice"), Some("root-row-1"))
+            .await
+            .expect("topic run opened");
+        let (plain, _) = manager
+            .chat_dispatch("cs-group-1", Target::New, None, Some("u-alice"), None)
+            .await
+            .expect("untopiced run opened");
+
+        assert_eq!(
+            read_session_meta(&conversations, &topiced)
+                .expect("topic meta")
+                .panel_root
+                .as_deref(),
+            Some("root-row-1")
+        );
+        assert_eq!(
+            read_session_meta(&conversations, &plain)
+                .expect("plain meta")
+                .panel_root,
+            None
+        );
 
         let _ = std::fs::remove_dir_all(&work_dir);
     }
@@ -6748,7 +6836,7 @@ mod tests {
 
         let key = "conv:task:proj-1:T-7:com.test.task_bind";
         let (sid, _) = manager
-            .route_intent_session(key, None, Some("cs-project-group"), None, &[])
+            .route_intent_session(key, None, Some("cs-project-group"), None, &[], None)
             .await
             .expect("route task session");
         let meta = read_session_meta(&conversations, &sid).expect("read task meta");
@@ -6784,7 +6872,7 @@ mod tests {
 
         // No source chat → no binding (pre-Wave-4 shape).
         let (plain, _) = manager
-            .route_intent_session("conv:c-2", None, None, None, &[])
+            .route_intent_session("conv:c-2", None, None, None, &[], None)
             .await
             .expect("route conv session");
         let plain_meta = read_session_meta(&conversations, &plain).expect("read conv meta");
@@ -6835,7 +6923,7 @@ mod tests {
         )));
 
         let (sid, first_new) = manager
-            .route_intent_session("conv:c-not3", None, None, None, &[])
+            .route_intent_session("conv:c-not3", None, None, None, &[], None)
             .await
             .expect("create chat session");
         assert!(first_new, "a first routing creates the session");
@@ -6846,7 +6934,7 @@ mod tests {
             ..Default::default()
         };
         let (sid2, opened_new) = manager
-            .route_intent_session("conv:c-not3", Some(seed), None, None, &[])
+            .route_intent_session("conv:c-not3", Some(seed), None, None, &[], None)
             .await
             .expect("reuse under a config seed");
         assert_eq!(sid, sid2, "a config seed alone creates nothing");
@@ -6925,7 +7013,7 @@ mod tests {
 
         // Creation — the draft is the new session's initial config.
         let (cur, opened_new) = manager
-            .chat_dispatch("cs-cur", Target::New, Some(effort("high")), None)
+            .chat_dispatch("cs-cur", Target::New, Some(effort("high")), None, None)
             .await
             .expect("open a session for the chat");
         assert!(opened_new, "dispatch(new) always starts fresh");
@@ -6938,7 +7026,7 @@ mod tests {
         // Reuse branch A — target is the session already bound to this chat:
         // the session's own config stays as it is.
         let (same, opened_new) = manager
-            .chat_dispatch("cs-cur", Target::Existing(cur.clone()), Some(effort("low")), None)
+            .chat_dispatch("cs-cur", Target::Existing(cur.clone()), Some(effort("low")), None, None)
             .await
             .expect("dispatch to the current session");
         assert_eq!(same, cur, "continuing a bound target creates nothing");
@@ -6952,11 +7040,11 @@ mod tests {
         // Reuse branch B — target is a different live session of the same chat:
         // the address is honoured, the session's config does not follow the draft.
         let (other, _) = manager
-            .chat_dispatch("cs-two", Target::New, Some(effort("medium")), None)
+            .chat_dispatch("cs-two", Target::New, Some(effort("medium")), None, None)
             .await
             .expect("first session of the second chat");
         let (prev, _) = manager
-            .chat_dispatch("cs-two", Target::New, None, None)
+            .chat_dispatch("cs-two", Target::New, None, None, None)
             .await
             .expect("second session of the second chat");
         assert_ne!(prev, other, "dispatch(new) always starts fresh");
@@ -6965,6 +7053,7 @@ mod tests {
                 "cs-two",
                 Target::Existing(other.clone()),
                 Some(effort("low")),
+                None,
                 None,
             )
             .await
@@ -7008,21 +7097,21 @@ mod tests {
         // Fresh creation — the fallback's destination and the router's
         // `new` verdict alike.
         let (first, fresh) = manager
-            .chat_dispatch("cs-open", Target::New, None, None)
+            .chat_dispatch("cs-open", Target::New, None, None, None)
             .await
             .expect("first dispatch creates");
         assert!(fresh, "Target::New on a fresh chat creates a session");
 
         // Existing-target dispatch to that session: reuse, not new.
         let (_, onto_same) = manager
-            .chat_dispatch("cs-open", Target::Existing(first.clone()), None, None)
+            .chat_dispatch("cs-open", Target::Existing(first.clone()), None, None, None)
             .await
             .expect("existing target");
         assert!(!onto_same, "dispatch(existing) never reports new");
 
         // A second session of the same chat creating its own is new again.
         let (second, fresh2) = manager
-            .chat_dispatch("cs-open", Target::New, None, None)
+            .chat_dispatch("cs-open", Target::New, None, None, None)
             .await
             .expect("second dispatch creates");
         assert!(fresh2, "Target::New always starts fresh");
@@ -7031,7 +7120,7 @@ mod tests {
         // A brand-new registry key creates — and is reported as new, so a
         // first PM task also gets an honest "启动新任务" reaction.
         let (_, task_new) = manager
-            .route_intent_session("conv:task:p:T1:com.test.x", None, None, None, &[])
+            .route_intent_session("conv:task:p:T1:com.test.x", None, None, None, &[], None)
             .await
             .expect("task session created");
         assert!(task_new, "a first-time registry key creates its session");
@@ -7452,6 +7541,7 @@ mod tests {
             initiator: None,
             visibility: None,
             chat_session_id: None,
+            panel_root: None,
             aware_users: Vec::new(),
             title: Some("closed".to_string()),
             workspace_id: None,

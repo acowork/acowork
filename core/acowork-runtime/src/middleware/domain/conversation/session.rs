@@ -96,6 +96,11 @@ pub struct ConversationSession {
     /// `SessionMeta.chat_session_id`. Stamped with `Members` visibility
     /// when a session is created from a `chat:` routing key.
     chat_session_id: std::sync::Mutex<Option<String>>,
+    /// ADR-138 §7.1: the group-discussion topic this execution session belongs
+    /// to, mirrored from `SessionMeta.panel_root`. `None` = not part of a
+    /// topic. Written once at creation; the panel turn reads it to scope
+    /// `chat_history_read` to its own topic.
+    panel_root: std::sync::Mutex<Option<String>>,
     /// ADR-076 §决策 4 (rev.): human accounts with read-only awareness of
     /// this session, mirrored from `SessionMeta.aware_users`. Written once
     /// by the creation path (the Gateway-resolved seed carried on the
@@ -363,6 +368,7 @@ impl ConversationSession {
             initiator: self.initiator.lock().ok().and_then(|u| u.clone()),
             visibility: self.visibility.lock().ok().and_then(|v| *v),
             chat_session_id: self.chat_session_id.lock().ok().and_then(|c| c.clone()),
+            panel_root: self.panel_root.lock().ok().and_then(|r| r.clone()),
             aware_users: self
                 .aware_users
                 .lock()
@@ -760,6 +766,7 @@ impl ConversationSession {
             initiator: std::sync::Mutex::new(None),
             visibility: std::sync::Mutex::new(None),
             chat_session_id: std::sync::Mutex::new(None),
+            panel_root: std::sync::Mutex::new(None),
             aware_users: std::sync::Mutex::new(Vec::new()),
             interveners: std::sync::Mutex::new(Vec::new()),
             tokens: std::sync::Mutex::new(None),
@@ -915,6 +922,7 @@ impl ConversationSession {
                 initiator: std::sync::Mutex::new(meta.initiator),
                 visibility: std::sync::Mutex::new(meta.visibility),
                 chat_session_id: std::sync::Mutex::new(meta.chat_session_id.clone()),
+                panel_root: std::sync::Mutex::new(meta.panel_root.clone()),
                 aware_users: std::sync::Mutex::new(meta.aware_users.clone()),
                 interveners: std::sync::Mutex::new(meta.interveners.clone()),
                 tokens: std::sync::Mutex::new(meta.tokens.clone()),
@@ -1946,6 +1954,30 @@ impl ConversationSession {
             .and_then(|c| c.clone())
     }
 
+    /// ADR-138 §7.1: the group-discussion topic this run belongs to. `None` =
+    /// not part of a topic.
+    pub fn panel_root(&self) -> Option<String> {
+        self.panel_root.lock().ok().and_then(|r| r.clone())
+    }
+
+    /// ADR-138 §7.1: stamp the topic this run belongs to, once, at creation.
+    /// Write-once in practice: a session is created for one topic and never
+    /// re-topic'd (a new topic opens a new session — `Target::New`).
+    pub fn set_panel_root(&self, panel_root: &str) {
+        let root = panel_root.trim();
+        if root.is_empty() {
+            return;
+        }
+        {
+            let mut slot = self.panel_root.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_deref() == Some(root) {
+                return;
+            }
+            *slot = Some(root.to_string());
+        }
+        self.write_meta();
+    }
+
     /// Design 27 §8.2: bind this execution session to a Chat session and
     /// mark it `Members`-visible in one persisted step. Called once at
     /// creation from the `chat:` routing path; the pair is what makes the
@@ -2468,6 +2500,7 @@ impl Clone for ConversationSession {
             initiator: std::sync::Mutex::new(self.initiator.lock().ok().and_then(|u| u.clone())),
             visibility: std::sync::Mutex::new(self.visibility.lock().ok().and_then(|v| *v)),
             chat_session_id: std::sync::Mutex::new(self.chat_session_id.lock().ok().and_then(|c| c.clone())),
+            panel_root: std::sync::Mutex::new(self.panel_root.lock().ok().and_then(|r| r.clone())),
             aware_users: std::sync::Mutex::new(
                 self.aware_users.lock().ok().map(|a| a.clone()).unwrap_or_default(),
             ),

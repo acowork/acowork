@@ -144,6 +144,12 @@ pub struct ToolContext {
     /// Shell soft-yield uses this as job lifetime, not as the foreground wait.
     /// `None` = tool ignores (non-shell) or falls back to its own default.
     pub tool_timeout_ms: Option<u64>,
+    /// ADR-138 §7.2: the 多 Bot 协作 topic this turn belongs to, when it belongs
+    /// to one. Two topics share a group Chat, so a tool that reads that Chat
+    /// must leave the other topic's rows out — the read cannot tell topics
+    /// apart on its own. `None` = no topic, and `chat_history_read` is the tool
+    /// it has always been.
+    pub panel_root: Option<String>,
 }
 
 impl Default for ToolContext {
@@ -158,6 +164,7 @@ impl Default for ToolContext {
             initiator: None,
             produced_files: None,
             tool_timeout_ms: None,
+            panel_root: None,
         }
     }
 }

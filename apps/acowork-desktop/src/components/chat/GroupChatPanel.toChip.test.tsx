@@ -212,4 +212,101 @@ describe("GroupChatPanel TO capsule", () => {
     render(<GroupChatPanel />);
     expect(screen.queryByText(/groupChat\.toChip/)).toBeNull();
   });
+
+  it("agent_message with mentions paints one capsule per mention, not only `to`", () => {
+    // ADR-138 §8 #1 (plan §10-6): a collaboration-topic row names everybody it
+    // addressed in `mentions` and ALSO carries `to` — the row answers the human
+    // who opened the topic. Reading `to` first paints one capsule and throws
+    // the rest of the roster away, which is exactly the regression this pins.
+    tail = [
+      row(1, {
+        from: AGENT_A,
+        kind: "agent_message",
+        to: ME,
+        meta: { message_id: "m1", mentions: [AGENT_A, AGENT_B] },
+      }),
+    ];
+    render(<GroupChatPanel />);
+    // `Agent A` is both the sender's name and a capsule — the capsule count is
+    // what proves the roster survived.
+    expect(screen.getAllByText("Agent A").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Agent B")).toBeTruthy();
+    expect(screen.getAllByText("groupChat.toChip").length).toBe(2);
+  });
+});
+
+/**
+ * ADR-138 §8: a collaboration topic is drawn from the transcript alone
+ * (`meta.panel_root` / `meta.panel_close`) — the host is the opening row's
+ * first mention, the round is a count of the host's own rows, and the close
+ * control belongs to the topic's initiator only. Every label here is derived,
+ * so this pins the derivation: nothing is stored and nothing is fetched.
+ */
+describe("GroupChatPanel collaboration topic", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no network in test")));
+  });
+
+  const root = (seq = 1) =>
+    row(seq, {
+      from: ME,
+      to: "",
+      meta: { message_id: "m1", panel_root: "m1", mentions: [AGENT_A, AGENT_B] },
+    });
+  const hostRow = (seq: number, over: Partial<ChatMessageRow> = {}) =>
+    row(seq, {
+      from: AGENT_A,
+      kind: "agent_message",
+      to: ME,
+      body: "这是主持人的话",
+      meta: { message_id: `m${seq}`, panel_root: "m1", mentions: [] },
+      ...over,
+    });
+
+  it("labels the topic, marks the host row and counts its rounds", () => {
+    tail = [root(), hostRow(2)];
+    render(<GroupChatPanel />);
+    // The topic pill names the host, so two interleaved topics stay readable —
+    // every row of the topic carries it (both rows here).
+    expect(screen.getAllByText("groupChat.panelTopic:Agent A").length).toBe(2);
+    // The host badge sits by the name; the round is derived from the host's
+    // own rows (there is no cap to reach).
+    expect(screen.getAllByTestId("panel-host-badge").length).toBe(1);
+    expect(screen.getAllByText("groupChat.panelRound").length).toBe(1);
+    // §8 #4: the sender must SEE that only the first name hosts — one capsule
+    // says 主持, the others say 参与, and the host row's badge says 主持 too.
+    expect(screen.getAllByText("groupChat.panelHost").length).toBe(2);
+    expect(screen.getAllByText("groupChat.panelParticipant").length).toBe(1);
+    // The opening row is mine and the topic is open → the close control exists.
+    expect(screen.getAllByTestId("panel-close-button").length).toBe(1);
+  });
+
+  it("disables the close control while the request it wrote is unanswered", () => {
+    // The request is a durable row of its own (ADR-138 D3): once it is in the
+    // transcript the host is already answering it, so a second click must not
+    // look like it asks anything new.
+    tail = [
+      root(),
+      hostRow(2),
+      row(3, {
+        from: ME,
+        to: "",
+        body: "请给最终结论",
+        meta: { message_id: "c1", panel_root: "m1", panel_close: true, mentions: [AGENT_A] },
+      }),
+    ];
+    render(<GroupChatPanel />);
+    const button = screen.getByTestId("panel-close-button") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+  });
+
+  it("marks the conclusion and withdraws the close control once it landed", () => {
+    tail = [root(), hostRow(2), hostRow(3, { meta: { message_id: "m3", panel_root: "m1", panel_close: true } })];
+    render(<GroupChatPanel />);
+    expect(screen.getAllByText("groupChat.panelConclusion").length).toBe(1);
+    // Two host rows → two rounds, and the conclusion's host badge is one of them.
+    expect(screen.getAllByTestId("panel-host-badge").length).toBe(2);
+    expect(screen.queryAllByTestId("panel-close-button").length).toBe(0);
+  });
 });

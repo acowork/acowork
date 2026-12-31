@@ -149,6 +149,18 @@ pub struct SessionInfo {
     pub auto_route: bool,
     #[serde(default)]
     pub route_prompt: Option<String>,
+    /// ADR-138: the group's 多 Bot 协作 switch, soft round hint and
+    /// collaboration rules — kept on the session row, read here at delivery.
+    #[serde(default)]
+    pub panel_enabled: bool,
+    #[serde(default = "default_panel_rounds_hint")]
+    pub panel_rounds_hint: u32,
+    #[serde(default)]
+    pub panel_prompt: Option<String>,
+}
+
+fn default_panel_rounds_hint() -> u32 {
+    chat_kinds::PANEL_DEFAULT_ROUNDS_HINT
 }
 
 impl SessionInfo {

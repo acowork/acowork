@@ -43,6 +43,7 @@ fn meta(sid: &str, title: &str) -> SessionMeta {
         last_compaction_offset: None,
         corrupted: false,
     chat_session_id: None,
+    panel_root: None,
         model_usage: None,
         title_source: None,
     }

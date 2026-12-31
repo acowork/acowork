@@ -204,6 +204,7 @@ mod tests {
             initiator: None,
             visibility: None,
             chat_session_id: None,
+            panel_root: None,
             aware_users: Vec::new(),
             interveners: Vec::new(),
             title: title.map(str::to_string),

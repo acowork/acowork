@@ -1726,6 +1726,7 @@ mod tests {
             chat_session_id: Some("cs-1".to_string()),
             initiator: None,
             tool_timeout_ms: None,
+            panel_root: None,
 };
         let result = tool
             .execute_with_context(serde_json::json!({}), &ctx)

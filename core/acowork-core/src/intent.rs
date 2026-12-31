@@ -346,6 +346,30 @@ pub mod chat_kinds {
     /// routing notices only (ADR-137 D6).
     pub const ROUTE_PLATFORM_SENDER: &str = "system";
 
+    /// ADR-138: the two `chat_kind` values a 多 Bot 协作 delivery carries —
+    /// the *role* the receiving chat agent plays in a topic (host or
+    /// participant), replacing the session kind on those turns only. Both are
+    /// "a group" to every reader that asks (see
+    /// `acowork_runtime::chat_turn::is_group_surface`: anything that is not
+    /// `user_agent`), so the chat session keys stay the (agent, group) pair.
+    pub const GROUP_PANEL_HOST: &str = "group_panel_host";
+    pub const GROUP_PANEL_PARTICIPANT: &str = "group_panel_participant";
+
+    /// ADR-138: the `params_json` key carrying the topic's facts to the
+    /// Runtime (`{ root, role, roster, round, rounds_hint, close }`). Role,
+    /// roster and round are data handed over the wire, never re-parsed out of
+    /// the prompt text.
+    pub const PANEL_PARAM: &str = "panel";
+
+    /// ADR-138 D4: the default soft convergence hint (rounds) a group starts
+    /// with until it edits the setting. A hint, never a cap: nothing enforces
+    /// it and no code path stops at it.
+    pub const PANEL_DEFAULT_ROUNDS_HINT: u32 = 4;
+
+    /// Upper bound on a group's custom collaboration prompt, in characters
+    /// (same shape as [`ROUTE_PROMPT_MAX_CHARS`]).
+    pub const PANEL_PROMPT_MAX_CHARS: usize = 2000;
+
     /// Prefix of a routing card's `message_id`: `route:<the human row's id>`, so
     /// one human message can never carry two cards (the store dedupes on it).
     pub fn route_card_message_id(human_row_id: &str) -> String {

@@ -86,6 +86,10 @@ fn row_to_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionMeta> {
         .and_then(SessionVisibility::from_db_str);
     // Design 27 §8.2: Chat session binding for `Members` visibility.
     let chat_session_id: Option<String> = row.get("chat_session_id")?;
+    // ADR-138 §7.1: the panel topic this run belongs to. NULL (any row
+    // written before the column, and everything outside a panel group) reads
+    // as `None` = not part of a topic.
+    let panel_root: Option<String> = row.get("panel_root")?;
     // ADR-076 §决策 4 (rev.): read-only human awareness. A NULL column (any
     // row written before the migration) reads as an empty list — "no extra
     // readers", the pre-feature behaviour.
@@ -220,6 +224,7 @@ fn row_to_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionMeta> {
         initiator,
         visibility,
         chat_session_id,
+        panel_root,
         aware_users,
         interveners,
         title,
@@ -745,7 +750,7 @@ const SELECT_ALL_COLUMNS: &str = "SELECT \
     llm_call_counter, model_ratio, last_compaction_offset, \
     token_last_input, token_last_output, token_total_input, token_total_output, \
     token_last_cache_read, token_last_cache_write, token_total_cache_read, token_total_cache_write, \
-    perf_tps_sum, perf_tps_samples, perf_ttft_ms_sum, perf_ttft_ms_samples, chat_session_id, aware_users, model_usage, tool_policy, interveners \
+    perf_tps_sum, perf_tps_samples, perf_ttft_ms_sum, perf_ttft_ms_samples, chat_session_id, panel_root, aware_users, model_usage, tool_policy, interveners \
 FROM sessions WHERE session_id = ?1";
 
 const SELECT_ALL_COLUMNS_PREFIX: &str = "SELECT \
@@ -756,7 +761,7 @@ const SELECT_ALL_COLUMNS_PREFIX: &str = "SELECT \
     llm_call_counter, model_ratio, last_compaction_offset, \
     token_last_input, token_last_output, token_total_input, token_total_output, \
     token_last_cache_read, token_last_cache_write, token_total_cache_read, token_total_cache_write, \
-    perf_tps_sum, perf_tps_samples, perf_ttft_ms_sum, perf_ttft_ms_samples, chat_session_id, aware_users, model_usage, tool_policy, interveners \
+    perf_tps_sum, perf_tps_samples, perf_ttft_ms_sum, perf_ttft_ms_samples, chat_session_id, panel_root, aware_users, model_usage, tool_policy, interveners \
 FROM sessions";
 
 /// Clamp a `u64` token counter into SQLite's `i64` column.
@@ -811,7 +816,7 @@ fn upsert_row(
             token_last_input, token_last_output, token_total_input, token_total_output, \
             token_last_cache_read, token_last_cache_write, token_total_cache_read, token_total_cache_write, \
             perf_tps_sum, perf_tps_samples, perf_ttft_ms_sum, perf_ttft_ms_samples, \
-            version, corrupted, initiator, visibility, chat_session_id, aware_users, model_usage, tool_policy, interveners, shell_approval_threshold \
+            version, corrupted, initiator, visibility, chat_session_id, aware_users, model_usage, tool_policy, interveners, shell_approval_threshold, panel_root \
          ) VALUES ( \
             ?1, ?2, ?3, ?4, \
             ?5, ?6, ?7, ?8, ?9, ?10, ?11, \
@@ -820,7 +825,7 @@ fn upsert_row(
             ?19, ?20, ?21, ?22, \
             ?23, ?24, ?25, ?26, \
             ?27, ?28, ?29, ?30, \
-            ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40 \
+            ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41 \
          ) \
          ON CONFLICT(session_id) DO UPDATE SET \
             agent_id = excluded.agent_id, \
@@ -861,7 +866,8 @@ fn upsert_row(
             model_usage = excluded.model_usage, \
             tool_policy = excluded.tool_policy, \
             interveners = excluded.interveners, \
-            shell_approval_threshold = excluded.shell_approval_threshold",
+            shell_approval_threshold = excluded.shell_approval_threshold, \
+            panel_root = excluded.panel_root",
         params![
             meta.session_id,
             meta.agent_id,
@@ -906,6 +912,7 @@ fn upsert_row(
             tool_policy_json,
             interveners_json,
             meta.shell_approval_threshold,
+            meta.panel_root,
         ],
     )?;
     Ok(())

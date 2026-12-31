@@ -134,6 +134,9 @@ pub struct ChatListingScope {
     pub surface: crate::middleware::domain::agent::session::chat_candidates::CandidateSurface,
     /// `None` = local mode, where no account exists to be the initiator.
     pub owner_user_id: Option<String>,
+    /// ADR-138 §7.1: the group-discussion topic being listed for. `None` =
+    /// every run of the chat.
+    pub panel_root: Option<String>,
 }
 
 /// Detail view of a single session (panel-4 endpoint).

@@ -29,6 +29,9 @@ pub mod intent {
 pub mod group_route {
     pub use crate::middleware::domain::group_route::*;
 }
+pub mod group_panel {
+    pub use crate::middleware::domain::group_panel::*;
+}
 pub mod intent_delivery;
 pub use intent_delivery::IntentDeliveryService;
 pub mod agent_autostart;

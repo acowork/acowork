@@ -207,6 +207,12 @@ impl Tool for ChatHistoryReadTool {
                 .unwrap_or("Gateway rejected the chat history read");
             return Ok(Self::fail(format!("chat history not available (HTTP {status}): {detail}")));
         }
+        // ADR-138 §7.2: one group Chat holds several topics — the page keeps
+        // only this turn's.
+        let body = match ctx.panel_root.as_deref().filter(|r| !r.is_empty()) {
+            Some(root) => only_this_topic(body, root),
+            None => body,
+        };
         Ok(ToolResult {
             content_parts: None,
             ok: true,
@@ -215,6 +221,31 @@ impl Tool for ChatHistoryReadTool {
             token_usage: None,
         })
     }
+}
+
+/// ADR-138 §7.2: a turn inside a 多 Bot 协作 topic reads that topic and nothing
+/// else. Several topics share one group Chat, and the group Chat's log has no
+/// way to tell them apart on its own — the rows of the other topic would be
+/// read as if they were this one's.
+///
+/// A row with no `panel_root` is not part of any topic, so it is left out too.
+///
+/// ponytail: the cut happens here, on one page the server already capped, so a
+/// sparse topic can come back nearly empty and the agent has to page further
+/// with `offset`. Upgrade path: a `panel_root` query parameter on
+/// `/api/intents/chat-history`, filtered by the user service — when "paging
+/// finds nothing" actually happens.
+fn only_this_topic(mut body: Value, root: &str) -> Value {
+    let Some(rows) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return body;
+    };
+    rows.retain(|row| {
+        row.get("meta")
+            .and_then(|m| m.get("panel_root"))
+            .and_then(Value::as_str)
+            == Some(root)
+    });
+    body
 }
 
 #[cfg(test)]
@@ -320,5 +351,68 @@ mod tests {
         let query = seen.lock().unwrap().join("&");
         assert!(query.contains("from_tail=true"), "newest-anchored read: {query}");
         assert!(query.contains("limit=5"), "the caller's count is honoured: {query}");
+    }
+
+    /// ADR-138 §7.2 / §10-4: two topics live in one group Chat, so a read made
+    /// from inside one of them must not hand the model the other's rows — and a
+    /// row that belongs to no topic is not this topic's either.
+    #[tokio::test]
+    async fn a_topic_turn_reads_only_its_own_topics_rows() {
+        let app = axum::Router::new().route(
+            "/api/intents/chat-history",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "messages": [
+                        { "from": "a", "body": "mine", "meta": { "panel_root": "root-1" } },
+                        { "from": "b", "body": "theirs", "meta": { "panel_root": "root-2" } },
+                        { "from": "c", "body": "no topic at all" },
+                    ],
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut config = IntentSendConfig {
+            instance_id: "i1".into(),
+            gateway_host: "127.0.0.1".into(),
+            gateway_http_base: None,
+            node_token: String::new(),
+            subagents_catalog: None,
+            subagent_host: None,
+            chat_execute: None,
+        };
+        config.gateway_http_base = Some(base);
+        let tool = ChatHistoryReadTool::new(config);
+
+        // inside a topic: only that topic's rows
+        let ctx = ToolContext {
+            chat_session_id: Some("chat-1".into()),
+            panel_root: Some("root-1".into()),
+            ..Default::default()
+        };
+        let out = tool
+            .execute_with_context(serde_json::json!({ "count": 3 }), &ctx)
+            .await
+            .expect("tool returns rather than errors");
+        assert!(out.ok, "read: {:?}", out.error);
+        assert!(out.content.contains("mine"), "{}", out.content);
+        assert!(!out.content.contains("theirs"), "the other topic leaked: {}", out.content);
+        assert!(!out.content.contains("no topic at all"), "{}", out.content);
+
+        // outside any topic: the whole page, byte for byte what it always was
+        let ctx = ToolContext {
+            chat_session_id: Some("chat-1".into()),
+            ..Default::default()
+        };
+        let out = tool
+            .execute_with_context(serde_json::json!({ "count": 3 }), &ctx)
+            .await
+            .expect("tool returns rather than errors");
+        assert!(out.content.contains("theirs"), "{}", out.content);
+        assert!(out.content.contains("no topic at all"), "{}", out.content);
     }
 }
