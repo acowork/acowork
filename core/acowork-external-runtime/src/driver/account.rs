@@ -81,14 +81,14 @@ fn probe_config_files(profile: &EngineProfile) -> LoginState {
             return LoginState::LoggedIn;
         }
     }
-    if let Some(ref key) = profile.manifest.account.home_env {
-        if let Ok(dir) = std::env::var(key) {
-            any_probe = true;
-            let home = PathBuf::from(dir);
-            for name in ["auth.json", ".credentials.yaml", ".credentials.json"] {
-                if home.join(name).is_file() {
-                    return LoginState::LoggedIn;
-                }
+    if let Some(ref key) = profile.manifest.account.home_env
+        && let Ok(dir) = std::env::var(key)
+    {
+        any_probe = true;
+        let home = PathBuf::from(dir);
+        for name in ["auth.json", ".credentials.yaml", ".credentials.json"] {
+            if home.join(name).is_file() {
+                return LoginState::LoggedIn;
             }
         }
     }

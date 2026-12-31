@@ -173,14 +173,14 @@ async fn list_profiles(State(state): State<AppState>) -> Json<Vec<ProfileRow>> {
         };
         // Env-key engines (e.g. Gemini): empty login_detect has no file probe —
         // treat missing env as NeedsLogin so the capsule can clear after set.
-        if matches!(login_state, LoginState::DetectUnavailable) {
-            if let Some(var) = vendor_cli::login_env_required(&id) {
-                login_state = if std::env::var(var).is_ok() {
-                    LoginState::LoggedIn
-                } else {
-                    LoginState::NeedsLogin
-                };
-            }
+        if matches!(login_state, LoginState::DetectUnavailable)
+            && let Some(var) = vendor_cli::login_env_required(&id)
+        {
+            login_state = if std::env::var(var).is_ok() {
+                LoginState::LoggedIn
+            } else {
+                LoginState::NeedsLogin
+            };
         }
         // DetectUnavailable = no probe / CLI missing for detect — install card
         // covers missing CLI; do not sticky a login capsule that can never clear.
