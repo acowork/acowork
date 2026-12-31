@@ -5,7 +5,8 @@
  * Locked behaviors:
  * - empty agent roster → render nothing;
  * - 1:1 with a resolved host → ContextUsageIcon (chat role);
- * - group with resolved hosts → summary list (no five-category rows);
+ * - group with resolved hosts → summary list, one row per bot with the
+ *   avatar · name · ring · percent · used/window column order locked;
  * - unresolved host → render nothing (no dead gauge).
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -171,7 +172,9 @@ describe("ChatUsageIcon", () => {
       <ChatUsageIcon
         agentIds={["a-1", "a-2"]}
         chatSessionId="group-1"
-        resolveName={(id) => (id === "a-1" ? "BotA" : "BotB")}
+        resolveWho={(id) =>
+          id === "a-1" ? { name: "BotA" } : { name: "BotB" }
+        }
       />,
     );
 
@@ -186,6 +189,18 @@ describe("ChatUsageIcon", () => {
     expect(dialog.textContent).toContain("BotA");
     expect(dialog.textContent).toContain("BotB");
     expect(dialog.textContent).toContain("42");
+    // Column contract: avatar · name · ring+percent · used / window. The ring
+    // must sit against its percentage, never ahead of the name.
+    const rows = dialog.querySelectorAll("[data-testid='bot-usage-row']");
+    expect(rows).toHaveLength(2);
+    const cells = Array.from(rows[0].children);
+    expect(cells[0].tagName.toLowerCase()).toMatch(/^(img|div)$/);
+    expect(cells[0].querySelector("svg")).toBeNull();
+    expect(cells[1].textContent).toBe("BotA");
+    expect(cells[2].querySelector("svg")).toBeTruthy();
+    expect(cells[2].textContent).toBe("42.0%");
+    expect(cells[3].textContent).toContain("4.2K");
+    expect(cells[3].textContent).toContain("10.0K");
     // No five-category labels in the group summary.
     expect(dialog.textContent).not.toContain("contextUsage.categories.systemPrompt");
     expect(dialog.textContent).not.toContain("contextUsage.categories.tools");
