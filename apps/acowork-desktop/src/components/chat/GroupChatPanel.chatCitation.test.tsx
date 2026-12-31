@@ -13,10 +13,25 @@
  *
  * Mock harness mirrors `GroupChatPanel.agentBubbleFold.test.tsx`.
  */
-import { render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GroupChatPanel } from "./GroupChatPanel";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
+
+vi.mock("./ChildSessionView", () => ({
+  ChildSessionView: (props: {
+    hideChrome?: boolean;
+    target?: { name: string; sessionId: string };
+    citeSeq?: number;
+  }) => (
+    <div
+      data-testid="subagent-readonly-view"
+      data-hide-chrome={props.hideChrome ? "true" : "false"}
+      data-session={props.target?.sessionId ?? ""}
+      data-cite-seq={props.citeSeq ?? ""}
+    />
+  ),
+}));
 
 const AGENT = "agent-1";
 const ME = "user-me";
@@ -74,7 +89,13 @@ vi.mock("../../stores/agentStore", () => ({
       selector({
         agents: { [AGENT]: { meta: { name: "Agent A", can_manage: canManage } } },
       }),
-    { getState: () => ({ selectAgent: vi.fn() }) },
+    {
+      getState: () => ({
+        selectAgent: vi.fn(),
+        // Source open reads the label off getState(), not the hook selector.
+        agents: { [AGENT]: { meta: { name: "Agent A", can_manage: canManage } } },
+      }),
+    },
   ),
 }));
 
@@ -165,5 +186,25 @@ describe("GroupChatPanel citation chip", () => {
     // Wait for the transcript to paint before asserting on what it lacks.
     await findByText("都看完了");
     expect(queryByTestId("chat-source-chip")).toBeNull();
+  });
+
+  it("opens Source into the shared capsule strip (back + closable capsules)", async () => {
+    render(<GroupChatPanel chatSessionId={GROUP} />);
+    fireEvent.click(await screen.findByTestId("chat-source-chip"));
+
+    expect(screen.getByTestId("chat-source-capsule-bar")).toBeTruthy();
+    expect(screen.getByTestId("chat-source-back")).toBeTruthy();
+    const capsule = screen.getByTestId("chat-source-capsule");
+    expect(capsule.getAttribute("data-active")).toBe("true");
+
+    const view = screen.getByTestId("subagent-readonly-view");
+    expect(view.getAttribute("data-hide-chrome")).toBe("true");
+    expect(view.getAttribute("data-session")).toBe("chat-1");
+    expect(view.getAttribute("data-cite-seq")).toBe("3");
+
+    // Back clears the foreground but keeps the capsule pinned.
+    fireEvent.click(screen.getByTestId("chat-source-back"));
+    expect(screen.queryByTestId("subagent-readonly-view")).toBeNull();
+    expect(screen.getByTestId("chat-source-capsule-bar")).toBeTruthy();
   });
 });

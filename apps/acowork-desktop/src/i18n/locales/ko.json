@@ -2611,7 +2611,7 @@
     "emptyTurn": "(출력 없음)",
     "taskChip": "작업 {{id}}",
     "toChip": "TO",
-    "sourceChip": "출처",
+    "sourceChip": "원본 대화",
     "taskChipCopy": "작업 ID 복사",
     "readOnly": "읽기 전용 — 이 프로젝트의 멤버가 아닙니다.",
     "mentionMenu": "@{{name}}",

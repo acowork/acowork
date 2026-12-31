@@ -48,6 +48,7 @@ import {
   ChevronDown,
   ChevronsDown,
   ArrowRight,
+  MessageSquare,
   Quote,
 } from "lucide-react";
 import { startScreenshot } from "../../lib/screenshot";
@@ -105,6 +106,7 @@ import {
   type ChatExecuteEventGroup,
 } from "./ChatExecuteEvents";
 import { ChildSessionView } from "./ChildSessionView";
+import { SessionCapsuleStrip } from "./SessionCapsuleStrip";
 import { cardAnswerFor, activeAsk, activeRoundCard, type TranscriptItem } from "../../lib/chatTranscript";
 import type { ChatBlockEntry } from "../../lib/chatBlocks";
 import { ChatAskDock, RoundCardDock } from "./ChatAskDock";
@@ -145,6 +147,18 @@ import {
   useContextMenu,
   type ContextMenuItem,
 } from "../common/ContextMenu";
+
+/** One pinned group → chat Source capsule (ADR-135 §9.10 R2 #7). */
+type ChatSourceCap = {
+  agentId: string;
+  sessionId: string;
+  seq: number;
+  label: string;
+};
+
+function chatSourceKey(c: Pick<ChatSourceCap, "agentId" | "sessionId">): string {
+  return `${c.agentId}::${c.sessionId}`;
+}
 
 // Stable empty tab list so the strip keeps its children identity while the
 // group has no member tabs open (AGENTS.md store rule: no fresh array per
@@ -676,6 +690,9 @@ const GroupRowView = memo(function GroupRowView({
               read-only, landed on the row. Owner-only entry (§9.8 #29): the
               transcript is the bot's own (D22), so an ordinary group member is
               not offered the way in — `undefined` is local mode, still shown. */}
+          {/* Same pill grammar as `ToChip` / `PanelChip` — not a bare
+              underline link. Opens the bot's chat transcript that produced
+              this group answer (ADR-135 §9.10 R2 #7). */}
           {row.meta?.chat_session_id &&
             typeof row.meta.chat_seq === "number" &&
             onOpenCitation &&
@@ -683,7 +700,11 @@ const GroupRowView = memo(function GroupRowView({
               <button
                 type="button"
                 data-testid="chat-source-chip"
-                className="mb-1 self-start rounded-full border border-border-outer px-2 py-0.5 text-10 text-text-tertiary hover:text-accent hover:underline"
+                className={cn(
+                  "mb-1 inline-flex items-center gap-1 self-start rounded-full border px-2 py-0.5 text-10 font-medium transition-colors",
+                  "border-border-outer bg-panel-inset text-text-tertiary",
+                  "hover:border-accent/40 hover:bg-[var(--color-accent)]/10 hover:text-accent",
+                )}
                 onClick={() =>
                   onOpenCitation(
                     row.from,
@@ -692,6 +713,7 @@ const GroupRowView = memo(function GroupRowView({
                   )
                 }
               >
+                <MessageSquare className="h-3 w-3 shrink-0" aria-hidden />
                 {t("groupChat.sourceChip")}
               </button>
             )}
@@ -1022,17 +1044,46 @@ export function GroupChatPanel({
   );
 
   const [historyOpen, setHistoryOpen] = useState(false);
-  /** ADR-135 §9.10 R2 #7: the chat transcript row a group answer cited. */
-  const [citedChat, setCitedChat] = useState<{
-    agentId: string;
-    sessionId: string;
-    seq: number;
-  } | null>(null);
+  /**
+   * ADR-135 §9.10 R2 #7: group → member chat Source hop.
+   * Same capsule strip grammar as `ExecSessionCapsuleBar` (back + closable
+   * capsules + horizontal scroll): each Source click pins a capsule; several
+   * can stay open; the active one covers the group transcript read-only.
+   */
+  const [chatSources, setChatSources] = useState<ChatSourceCap[]>([]);
+  const [activeChatSourceId, setActiveChatSourceId] = useState<string | null>(
+    null,
+  );
+  // Leaving the group drops the strip — citations are scoped to this surface.
+  useEffect(() => {
+    setChatSources([]);
+    setActiveChatSourceId(null);
+  }, [activeGroupId]);
   const openCitation = useCallback(
-    (agentId: string, sessionId: string, seq: number) =>
-      setCitedChat({ agentId, sessionId, seq }),
+    (agentId: string, sessionId: string, seq: number) => {
+      const label =
+        useAgentStore.getState().agents[agentId]?.meta.name?.trim() || "chat";
+      const id = chatSourceKey({ agentId, sessionId });
+      setChatSources((prev) => {
+        const i = prev.findIndex(
+          (c) => c.agentId === agentId && c.sessionId === sessionId,
+        );
+        if (i < 0) {
+          return [...prev, { agentId, sessionId, seq, label }];
+        }
+        const next = prev.slice();
+        next[i] = { ...next[i]!, seq, label };
+        return next;
+      });
+      setActiveChatSourceId(id);
+    },
     [],
   );
+  const activeChatSource =
+    activeChatSourceId == null
+      ? null
+      : (chatSources.find((c) => chatSourceKey(c) === activeChatSourceId) ??
+        null);
   // Chat → Execute opens that member's execution session as a TAB IN THIS
   // GROUP'S STRIP (ADR-135 D12, revised: no more jumping to the bot's page).
   // Nothing here selects the agent — leaving the group surface is exactly what
@@ -1997,6 +2048,35 @@ export function GroupChatPanel({
         onOpenChatHistory={() => setHistoryOpen(true)}
       />
 
+      {/* ADR-135 §9.10 R2 #7: Source citations share ExecSessionCapsuleBar's
+          strip (back + closable capsules + horizontal scroll). Stays mounted
+          while any capsule is pinned; back only clears the foreground. */}
+      {chatSources.length > 0 && (
+        <SessionCapsuleStrip
+          testId="chat-source-capsule-bar"
+          capsuleTestId="chat-source-capsule"
+          backTestId="chat-source-back"
+          items={chatSources.map((c) => ({
+            id: chatSourceKey(c),
+            label: c.label,
+            title: c.sessionId,
+          }))}
+          activeId={activeChatSourceId}
+          onBack={() => setActiveChatSourceId(null)}
+          onSelect={(id) =>
+            setActiveChatSourceId((cur) => (cur === id ? null : id))
+          }
+          onClose={(id) => {
+            setChatSources((prev) =>
+              prev.filter((c) => chatSourceKey(c) !== id),
+            );
+            setActiveChatSourceId((cur) => (cur === id ? null : cur));
+          }}
+          backLabel={t("subagent.backToParent")}
+          closeLabel={(label) => t("subagent.closeCapsule", { name: label })}
+        />
+      )}
+
       {/* Everything under the strip: the group surface stays MOUNTED while a
           member tab is in front (the exec surface is laid over it, the same
           overlay shape the citation hop uses). Unmounting it instead would send
@@ -2166,19 +2246,21 @@ export function GroupChatPanel({
             <ChevronsDown className="h-4 w-4 text-text-tertiary" />
           </button>
         )}
-        {/* ADR-135 §9.10 R2 #7: group → member chat citation hop — read-only
-            overlay landed on the cited row. Chat → Execute itself is a jump
-            to the member's primary exec tab (`openExecSession`), not a second
+        {/* ADR-135 §9.10 R2 #7: group → member chat Source hop — read-only
+            overlay landed on the cited row. Chrome lives in the capsule strip
+            above (`SessionCapsuleStrip`); this view is hideChrome like the
+            exec-surface child. Chat → Execute itself is a jump to the
+            member's primary exec tab (`openExecSession`), not a second
             overlay. */}
-        {citedChat && (
+        {activeChatSource && (
           <div className="absolute inset-0 z-20">
             <ChildSessionView
-              agentId={citedChat.agentId}
+              agentId={activeChatSource.agentId}
               // The chat host is a subagent like any other (ADR-135 D20); its
               // name is the runtime's `CHAT_SUBAGENT_NAME`.
-              target={{ name: "chat", sessionId: citedChat.sessionId }}
-              citeSeq={citedChat.seq}
-              onClose={() => setCitedChat(null)}
+              target={{ name: "chat", sessionId: activeChatSource.sessionId }}
+              citeSeq={activeChatSource.seq}
+              hideChrome
             />
           </div>
         )}

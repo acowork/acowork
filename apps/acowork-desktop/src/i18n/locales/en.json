@@ -3209,7 +3209,7 @@
     "emptyTurn": "(no output)",
     "taskChip": "Task {{id}}",
     "toChip": "TO",
-    "sourceChip": "Source",
+    "sourceChip": "Open chat",
     "taskChipCopy": "Copy task id",
     "readOnly": "Read-only — you are not a member of this project.",
     "panelTopic": "Topic · host {{name}}",

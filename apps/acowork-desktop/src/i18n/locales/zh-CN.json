@@ -3220,7 +3220,7 @@
     "emptyTurn": "（无输出）",
     "taskChip": "任务 {{id}}",
     "toChip": "TO",
-    "sourceChip": "出处",
+    "sourceChip": "原对话",
     "taskChipCopy": "复制任务 ID",
     "readOnly": "只读 — 你不是该项目的成员。",
     "panelTopic": "议题 · 主持 {{name}}",

@@ -2625,7 +2625,7 @@
     "emptyTurn": "（無輸出）",
     "taskChip": "任務 {{id}}",
     "toChip": "TO",
-    "sourceChip": "出處",
+    "sourceChip": "原對話",
     "taskChipCopy": "複製任務 ID",
     "readOnly": "唯讀 — 您不是該專案的成員。",
     "mentionMenu": "@{{name}}",

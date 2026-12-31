@@ -2610,7 +2610,7 @@
     "emptyTurn": "（出力なし）",
     "taskChip": "タスク {{id}}",
     "toChip": "TO",
-    "sourceChip": "出典",
+    "sourceChip": "元の会話",
     "taskChipCopy": "タスクIDをコピー",
     "readOnly": "読み取り専用 — このプロジェクトのメンバーではありません。",
     "mentionMenu": "@{{name}}",
