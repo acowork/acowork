@@ -101,8 +101,20 @@ describe('NavBar — the title breathes, and the discs share one ink', () => {
     const bar = APP_CSS.match(/^\.navbar\s*\{[^}]*\}/m)
     expect(bar, '.navbar rule exists').not.toBeNull()
     expect(bar![0]).toContain('column-gap: var(--space-3)')
-    // The gap is the bar's own edge inset, not a fourth number.
-    expect(bar![0]).toContain('padding: 0 var(--space-3)')
+    // Side inset matches the title/disc gap; vertical inset keeps the discs
+    // off the hairline under the bar.
+    expect(bar![0]).toContain('padding: var(--space-1) var(--space-3)')
+  })
+
+  it('paints the nav discs as fill buttons, not lifted cards', () => {
+    // Shadows are the card edge. A header control that wore `--shadow-1` read
+    // as a floating sticker welded to the chrome hairline.
+    for (const sel of ['.navbar-back', '.navbar-icon']) {
+      const rule = APP_CSS.match(new RegExp(`^\\${sel}\\s*\\{[^}]*\\}`, 'm'))
+      expect(rule, `${sel} rule exists`).not.toBeNull()
+      expect(rule![0], `${sel} is the secondary fill`).toContain('background: var(--color-fill)')
+      expect(rule![0], `${sel} carries no lift`).not.toContain('box-shadow')
+    }
   })
 
   it('draws the back chevron with the chrome stroke', () => {

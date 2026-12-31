@@ -134,8 +134,11 @@ button {
   column-gap: var(--space-3);
   align-items: center;
   min-height: var(--navbar-height);
-  padding: 0 var(--space-3);
-  padding-top: var(--safe-top);
+  /* Vertical inset keeps the icon slots off the hairline under the bar — a
+   * 36px disc in a flush 44px band sat on the separator, and a lift shadow made
+   * that worse. The side inset is still the title/disc gap. */
+  padding: var(--space-1) var(--space-3);
+  padding-top: calc(var(--safe-top) + var(--space-1));
   /* Chrome is a frame, not a lid: this band is in the flow, so the list is
    * clipped at its lower edge and nothing ever passes under it. A translucent +
    * blurred bar therefore bought only a per-frame GPU cost on the scroll path —
@@ -201,8 +204,9 @@ button {
   min-height: var(--nav-icon-size);
   position: relative;
   border-radius: 50%;
-  background: var(--color-bg);
-  box-shadow: var(--shadow-1);
+  /* Same secondary pill face as `.btn-solid` / the composer circles: a fill,
+   * no lift. `--shadow-*` is the card edge, not a button's. */
+  background: var(--color-fill);
   /* 15px, not the title's 16/600: the back affordance must not out-shout
    * the centred title it sits beside. The chevron carries the meaning the
    * text used to spell out. */
@@ -250,18 +254,17 @@ button {
   position: relative;
   justify-self: end;
   border-radius: 50%;
-  background: var(--color-bg);
-  box-shadow: var(--shadow-1);
+  background: var(--color-fill);
 }
 .navbar-icon::after {
   content: '';
   position: absolute;
   inset: calc((var(--nav-icon-size) - var(--touch-min)) / 2);
 }
-/* Touch feedback for both nav slots: the disc darkens, it does not grow. */
+/* Touch feedback for both nav slots: the fill deepens, the disc does not grow. */
 .navbar-back:active,
 .navbar-icon:active {
-  background: var(--color-composer-bg);
+  background: var(--color-fill-pressed);
 }
 
 .chevron,

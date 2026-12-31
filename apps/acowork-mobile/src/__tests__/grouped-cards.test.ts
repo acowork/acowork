@@ -4,10 +4,11 @@
  * Why: v1 kept the page white and divided everything with hairlines, so a
  * screen read as a spreadsheet — no object was ever "on" a surface, and the
  * only depth cue was a 0.5px line. v2 moves the page down one step
- * (`--color-page-bg`) and lets the card keep the white, so a list section, a
- * floating field and a nav disc are all the same kind of thing: an object
- * lifted off a background by `--shadow-*`. The chrome is the opposite kind —
- * a frame the page sits inside — and it is painted, not lifted.
+ * (`--color-page-bg`) and lets the card keep the white, so a list section and
+ * a floating field are the same kind of thing: an object lifted off a
+ * background by `--shadow-*`. A button is not: its face is a fill
+ * (`--color-fill`), no lift. The chrome is the opposite of a card — a frame
+ * the page sits inside — and it is painted, not lifted.
  *
  * The contract this pins:
  *   1. Page and card are TWO tokens with two different values, in both themes.
