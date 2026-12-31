@@ -6,7 +6,7 @@
  * - empty agent roster → render nothing;
  * - 1:1 with a resolved host → ContextUsageIcon (chat role);
  * - group with resolved hosts → summary list, one row per bot with the
- *   avatar · name · ring · percent · used/window column order locked;
+ *   avatar · name · used/window · ring column order locked;
  * - unresolved host → render nothing (no dead gauge).
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -191,19 +191,19 @@ describe("ChatUsageIcon", () => {
     const dialog = screen.getByRole("dialog", { name: "chatUsage.title" });
     expect(dialog.textContent).toContain("BotA");
     expect(dialog.textContent).toContain("BotB");
-    expect(dialog.textContent).toContain("42");
-    // Column contract: avatar · name · ring+percent · used / window. The ring
-    // must sit against its percentage, never ahead of the name.
+    expect(dialog.textContent).toContain("4.2K/10.0K");
+    // Column contract: avatar · name · used/window · ring. The ring is a glyph
+    // with no percentage figure beside it, and sits after the token column so
+    // the figures stay next to the name instead of drifting to the right edge.
     const rows = dialog.querySelectorAll("[data-testid='bot-usage-row']");
     expect(rows).toHaveLength(2);
     const cells = Array.from(rows[0].children);
     expect(cells[0].tagName.toLowerCase()).toMatch(/^(img|div)$/);
     expect(cells[0].querySelector("svg")).toBeNull();
     expect(cells[1].textContent).toBe("BotA");
-    expect(cells[2].querySelector("svg")).toBeTruthy();
-    expect(cells[2].textContent).toBe("42.0%");
-    expect(cells[3].textContent).toContain("4.2K");
-    expect(cells[3].textContent).toContain("10.0K");
+    expect(cells[2].textContent).toBe("4.2K/10.0K");
+    expect(cells[3].querySelector("svg")).toBeTruthy();
+    expect(cells[3].textContent).toBe("");
     // No five-category labels in the group summary.
     expect(dialog.textContent).not.toContain("contextUsage.categories.systemPrompt");
     expect(dialog.textContent).not.toContain("contextUsage.categories.tools");

@@ -8,8 +8,8 @@
  *   - **1:1 (one agent)** → `ContextUsageIcon` with `role="chat"` (fold+slide
  *     compress, no window pencil; D24 forbids LLM summary).
  *   - **Group (many agents)** → one summary row per bot, columns in reading
- *     order: avatar · name · ring · percent · used / window · trim. No
- *     five-category breakdown.
+ *     order: avatar · name · used/window · ring · trim. No percentage figure
+ *     and no five-category breakdown.
  *
  * Data is live `context_usage` on the chat-host conversation session, keyed
  * via `useChatHostSession` (user Chat log id → host UUID, subagent resolve
@@ -23,7 +23,6 @@ import {
   useChatHostSession,
   useChatHostSessionMap,
 } from "../../hooks/useChatHostSessionId";
-import { formatDetailedPercent } from "../../lib/contextUsageBreakdown";
 import { COMPRESS_SUMMARY } from "../../lib/session-control";
 import { useSessionReadOnly } from "../../lib/session-write-access";
 import { getProcessingPhase } from "../../lib/types";
@@ -158,7 +157,7 @@ export function ChatUsageIcon({
         <div
           role="dialog"
           aria-label={t("chatUsage.title")}
-          className="absolute bottom-full right-0 z-50 mb-2 w-[23rem] max-h-[calc(100vh-32px)] select-none overflow-y-auto overscroll-contain rounded-md border border-border-outer bg-modal-surface text-text-secondary shadow-lg"
+          className="absolute bottom-full right-0 z-50 mb-2 w-[20rem] max-h-[calc(100vh-32px)] select-none overflow-y-auto overscroll-contain rounded-md border border-border-outer bg-modal-surface text-text-secondary shadow-lg"
         >
           <div className="flex items-center justify-between px-3 pt-2.5">
             <h2 className="text-sm font-normal text-text-secondary">
@@ -257,14 +256,15 @@ function GroupBotUsageList({
 }
 
 /**
- * One bot's row, in reading order: avatar · name · ring · percent · used /
- * window · trim. The trim button is the group's counterpart of 1:1's chat
- * compress (fold+slide, ADR-135 D24) and stays rendered but disabled when the
- * gate refuses — removing it would shuffle the fixed-width columns per row.
- * The ring sits against its percentage (they are one fact), and the
- * numeric columns are fixed-width and right-aligned so they stack into
- * columns across rows — a ragged figure column is what made this list
- * unreadable at a glance.
+ * One bot's row, in reading order: avatar · name · used/window · ring ·
+ * trim. The trim button is the group's counterpart of 1:1's chat compress
+ * (fold+slide, ADR-135 D24) and stays rendered but disabled when the gate
+ * refuses — removing it would shuffle the fixed-width columns per row.
+ * The ring is the only usage figure (no percentage text — it read as noise
+ * at this density) and sits with the trim control so the token column reads
+ * as one block with the name. The token column is fixed-width and
+ * right-aligned so rows stack into a column — a ragged figure column is what
+ * made this list unreadable at a glance.
  */
 function BotUsageRow({
   agentId,
@@ -317,7 +317,7 @@ function BotUsageRow({
   };
 
   return (
-    <div data-testid="bot-usage-row" className="flex items-center gap-2 py-1">
+    <div data-testid="bot-usage-row" className="flex items-center gap-1.5 py-1">
       <AgentAvatar
         agentId={agentId}
         displayName={name}
@@ -329,20 +329,17 @@ function BotUsageRow({
       <span className="min-w-0 flex-1 truncate text-text-secondary" title={name}>
         {name}
       </span>
-      <span className="flex shrink-0 items-center gap-1.5">
-        <CircularProgressIcon usagePercent={percent} />
-        <span className="w-12 text-right font-mono tabular-nums text-text-secondary">
-          {hasData ? `${formatDetailedPercent(percent)}%` : "—"}
-        </span>
-      </span>
       <span className="w-[7rem] shrink-0 text-right font-mono tabular-nums text-text-tertiary">
         {hasData ? (
           <>
             {formatTokens(used)}
-            <span className="text-text-disabled"> / </span>
+            <span className="text-text-disabled">/</span>
             {formatTokens(windowTokens)}
           </>
         ) : null}
+      </span>
+      <span className="flex shrink-0 items-center">
+        <CircularProgressIcon usagePercent={percent} />
       </span>
       <button
         type="button"
