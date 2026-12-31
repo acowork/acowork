@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """ADR-033/055 Frontend Smoke Test — Desktop Simulator (full suite).
 
-Covers every test case in docs/plan/zh/e2e-frontend-smoke-test.md (§5.1–5.13),
-driving a real Gateway (embedded rumqttd) + Agent Runtime through their
-public HTTP and MQTT surfaces, exactly like the Desktop App would.
+Covers the scenarios in docs/plan/zh/e2e-scenario-matrix.md, driving a real
+Gateway (embedded rumqttd) + Agent Runtime through their public HTTP and MQTT
+surfaces, exactly like the Desktop App would.
 
 Also covers the PM member feature end-to-end (cross-process): the Gateway
 reverse-proxies `/api/pm/*` to a SEPARATE `acowork-pm` process that
@@ -20,6 +20,15 @@ Usage:
                           --node-bin ./target/release/acowork-node
     SMOKE_LLM=1 python3 smoke_test.py                      # also run LLM chat cases
     python3 smoke_test.py --no-start                       # reuse a running Gateway (main only)
+    python3 smoke_test.py --allow-stale                    # boot even if a binary is not this commit
+
+Every process the boot tree spawns must report the build stamp of the commit
+under test (`test_tc_boot_01_build_stamps`); a stale sibling binary — the
+Gateway rebuilt while `acowork-user` was not, which is what a 404 from a
+sidecar route looks like from here — fails the run unless `--allow-stale`.
+
+Per-case results (name / status / duration) are written as JSONL to
+`target/smoke-results.jsonl` (`--jsonl` overrides).
 
 Exit code 0 = all passed/skipped, 1 = any failure.
 """
@@ -84,14 +93,73 @@ AGENT_PACKAGE = REPO_ROOT / "bots" / "bot-packages" / f"{AGENT_ID}.bot"
 # SMOKE_LLM=1 — a CI box without a configured provider skips them gracefully.
 LLM_ENABLED = os.environ.get("SMOKE_LLM") == "1"
 
-# Test result counters
+# Test result counters (assertion level)
 passed = 0
 failed = 0
 skipped = 0
 
+# Case ledger: one record per test case, written as JSONL at the end of the
+# run. The counters above say how many checks ran; only a duration says which
+# case burned the wall clock — and a *failing* case is the expensive one, it
+# burns its whole 30 s deadline. That is what a CI time budget is made of.
+RESULTS = []
+RESULTS_PATH = REPO_ROOT / "target" / "smoke-results.jsonl"
+
 
 def log(level, msg):
     print(f"  [{level}] {msg}")
+
+
+def _record(name, status, seconds):
+    RESULTS.append({"name": name, "status": status, "duration": round(seconds, 3)})
+
+
+def write_results_jsonl():
+    """Write the case ledger. Called from the run's `finally`, so it survives
+    an early `sys.exit(1)` — a red run is exactly when the numbers matter."""
+    try:
+        RESULTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        RESULTS_PATH.write_text(
+            "".join(json.dumps(r) + "\n" for r in RESULTS), encoding="utf-8")
+        print(f"Case results (JSONL): {RESULTS_PATH}")
+    except OSError as e:
+        log("WARN", f"could not write {RESULTS_PATH}: {e}")
+
+
+def _instrument_cases():
+    """Time every `test_*` case and every satellite `*_suite`.
+
+    `ok`/`fail`/`skip` are assertions, not cases; wrapping the case callables
+    keeps the ledger free of a per-case boilerplate line at ~70 call sites.
+    Must run after the module is fully defined (bottom of the file): `main`
+    looks the names up in module globals when it calls them.
+    """
+    g = globals()
+    for name, fn in list(g.items()):
+        if not callable(fn) or not (name.startswith("test_") or name.endswith("_suite")):
+            continue
+
+        def wrapper(*args, _fn=fn, _name=name, **kwargs):
+            passed_before, failed_before = passed, failed
+            started = time.perf_counter()
+            crashed = False
+            try:
+                return _fn(*args, **kwargs)
+            except BaseException:
+                crashed = True
+                raise
+            finally:
+                if crashed or failed > failed_before:
+                    status = "fail"
+                elif passed > passed_before:
+                    status = "pass"
+                else:
+                    status = "skip"
+                _record(_name, status, time.perf_counter() - started)
+
+        wrapper.__name__ = name
+        wrapper.__doc__ = fn.__doc__
+        g[name] = wrapper
 
 
 def _pids_matching(name, *needles):
@@ -169,6 +237,115 @@ def assert_status(resp, expected, label=""):
 
 def random_suffix():
     return uuid.uuid4().hex[:6]
+
+
+# ── Build-stamp freshness gate ──────────────────────────────────────────
+# The binaries a Gateway spawns (its sidecars) are resolved from the directory
+# the Gateway binary itself sits in (`sibling_binary`), so a partial rebuild —
+# `cargo build -p acowork-gateway` refreshed the Gateway while `acowork-user`
+# stayed at yesterday's commit — produces a process tree that is half this
+# commit and half another. From the outside that looks like a route answering
+# 404 for no reason.
+#
+# Every process reports a build stamp (git sha, `-dirty` when the work tree
+# was modified, `unknown` when built without git). Nothing in the product
+# enforces it: mixed builds are a legal deployment state (the in-app updater
+# swaps a core bundle file by file; a BYO relay deployment upgrades its ends
+# separately), and checking it at boot would put a cross-binary comparison on
+# the boot path. The assertion lives here, where "one worktree, one commit" is
+# actually true. `--allow-stale` is the escape hatch.
+
+SIDECAR_PROBES = ("embed", "pm", "doc", "memory", "user")
+
+
+def _git(*args):
+    """Run git against the repo root; None when git or the repo is absent."""
+    try:
+        out = subprocess.run(["git", "-C", str(REPO_ROOT), *args],
+                             capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def _json_or_empty(resp):
+    try:
+        return resp.json()
+    except Exception:
+        return {}
+
+
+def probe_build_stamps(http, base, runtime=True):
+    """[(process, reported stamp)] for every process the boot tree spawned.
+
+    The Gateway answers for itself; the sidecars are found through
+    `/api/services/diagnose` (which already carries their ports) and asked
+    directly — the Gateway cannot vouch for a sibling, that is the point. The
+    agent Runtime is reached through the proxy it is served behind.
+    """
+    probes = []
+    r = http.get(f"{base}/health")
+    probes.append(("gateway", str(_json_or_empty(r).get("build_stamp", ""))))
+    r = http.get(f"{base}/api/services/diagnose")
+    services = _json_or_empty(r) if r.status_code == 200 else {}
+    for name in SIDECAR_PROBES:
+        row = services.get(name) or {}
+        port = row.get("port") or 0
+        if not (row.get("running") and port):
+            log("INFO", f"{name}: not running — no build stamp to check")
+            continue
+        if not row.get("pid"):
+            # pid 0 = a service this Gateway did not spawn (an embed left
+            # running by another install on the box). Its binary is not part
+            # of the tree under test, so it neither passes nor fails here.
+            log("INFO", f"{name}: externally started on :{port} — not this tree's binary")
+            continue
+        try:
+            probes.append((name, str(_json_or_empty(
+                http.get(f"http://127.0.0.1:{port}/health", timeout=5)
+            ).get("build_stamp", ""))))
+        except Exception as e:
+            log("WARN", f"{name}: /health on :{port} unreadable ({e})")
+            probes.append((name, ""))
+    if runtime:
+        probes.append(("runtime", str(_json_or_empty(
+            http.get(f"{base}/api/agents/{aid()}/health")
+        ).get("build_stamp", ""))))
+    return probes
+
+
+def compare_build_stamps(probes, allow_stale=False):
+    """Fail unless every probed process was built from this commit."""
+    head = _git("rev-parse", "--short=12", "HEAD")
+    if not head:
+        log("INFO", "build-stamp gate skipped: this checkout has no git HEAD")
+        return
+    if _git("status", "--porcelain", "--untracked-files=no"):
+        log("INFO", "work tree is dirty — a stamp names its commit, not your edits")
+    stale = []
+    for label, stamp in probes:
+        # `-dirty` says the tree was modified, not which commit it came from.
+        sha = stamp.split("-")[0]
+        if not stamp:
+            stale.append((label, "reported no build stamp (binary predates the field)"))
+        elif sha == "unknown":
+            log("INFO", f"{label}: built without git — freshness not verifiable")
+        elif not (head.startswith(sha) or sha.startswith(head)):
+            stale.append((label, f"built from {stamp}, checkout is {head} — "
+                                  f"rebuild: cargo build --workspace --bins"))
+        else:
+            ok(f"{label} is from this commit ({stamp})")
+    for label, why in stale:
+        if allow_stale:
+            log("WARN", f"{label} binary is stale: {why} (allowed by --allow-stale)")
+        else:
+            fail(f"{label} binary is stale: {why}")
+
+
+def test_tc_boot_01_build_stamps(http, base, runtime=True, allow_stale=False):
+    print("\n── TC-BOOT-01: every process is built from this commit ──")
+    compare_build_stamps(probe_build_stamps(http, base, runtime=runtime),
+                         allow_stale=allow_stale)
 
 
 # ── Minimal protobuf codec (proto3 wire format) ─────────────────────────
@@ -2740,7 +2917,17 @@ def main():
     parser.add_argument("--skip-auth", action="store_true", help="skip the Phase 5a auth suite")
     parser.add_argument("--skip-pm", action="store_true",
                         help="skip the cross-process PM suite (needs target/debug/acowork-pm)")
+    parser.add_argument("--skip-recovery", action="store_true",
+                        help="skip the stale-token recovery suite (its own Gateway + node boots)")
+    parser.add_argument("--allow-stale", action="store_true",
+                        help="do not fail when a process is not built from this commit")
+    parser.add_argument("--jsonl", default=os.environ.get("SMOKE_JSONL"),
+                        help="per-case results as JSONL (default: target/smoke-results.jsonl)")
     args = parser.parse_args()
+
+    global RESULTS_PATH
+    if args.jsonl:
+        RESULTS_PATH = Path(args.jsonl)
 
     root = REPO_ROOT / "target" / "debug"
     gw_bin = Path(args.gateway_bin) if args.gateway_bin else root / "acowork-gateway"
@@ -2801,7 +2988,15 @@ def main():
         if started:
             # Phase B late-binds workspace/memory services; wait for the
             # runtime to serve before hammering the write cases.
-            ready = wait_runtime_ready(http, base)
+            wait_runtime_ready(http, base)
+        # Freshness gate before the write cases: by now the whole boot tree
+        # (Gateway, its sidecars, the agent Runtime) is up, so a binary that
+        # is not this commit is named here instead of surfacing as a mystery
+        # 404 halfway through the suite.
+        test_tc_boot_01_build_stamps(http, base, runtime=started,
+                                     allow_stale=args.allow_stale)
+
+        if started:
             # Runtime-backed read-only
             test_tc_setup_01_config(http, base)
             test_tc_setup_05_mcp(http, base)
@@ -2869,17 +3064,22 @@ def main():
             run_auth_suite(gw_bin, node_bin, http)
 
         # ── Stale-token recovery suite (isolated instance) ──
-        if not args.no_start:
+        if not args.no_start and not args.skip_recovery:
             run_recovery_suite(gw_bin, node_bin, http)
     finally:
         if gw:
             gw.stop()
         http.close()
+        write_results_jsonl()
 
     # ── Summary ──
     total = passed + failed + skipped
     print(f"\n{'=' * 60}")
     print(f"Results: {passed} passed, {failed} failed, {skipped} skipped ({total} total)")
+    slowest = sorted(RESULTS, key=lambda r: -r["duration"])[:8]
+    if slowest:
+        print("Slowest cases: " + ", ".join(
+            f"{r['name']} {r['duration']:.0f}s" for r in slowest))
     print(f"Main home kept at: {home} (inspect for debugging)")
     if failed > 0:
         print("SOME TESTS FAILED")
@@ -2887,6 +3087,8 @@ def main():
     print("ALL TESTS PASSED")
     sys.exit(0)
 
+
+_instrument_cases()
 
 if __name__ == "__main__":
     main()

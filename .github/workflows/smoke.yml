@@ -1,0 +1,81 @@
+name: Smoke
+
+# `dev/ci.sh smoke` boots a real Gateway + node + sidecars against temp homes
+# and drives them over their public HTTP/MQTT surfaces. It is NOT a per-push
+# gate — see the "deliberately NOT here" note in ci.yml.
+#
+# Red is more expensive than green here: a failing case burns its whole 30 s
+# deadline before the next one starts, so ten waiting loops that all time out
+# add ~5 min on top of the run. That is why this only ever runs on a
+# self-hosted Windows runner with a warm cargo cache, and why a PR pays for it
+# only when someone asks (the `smoke` label) — never on every push.
+#
+#   schedule   — full suite, nightly (LLM cases on).
+#   labeled PR — boot + non-LLM subset: no auth suite, no PM suite, no
+#                recovery suite (each boots its own Gateway and node).
+#   dispatch   — the same subset on any branch, or the full one with
+#                `full: true`.
+#
+# Every run uploads `target/smoke-results.jsonl`: one JSON object per case
+# (`name`, `status`, `duration`).
+#
+# TODO(e2e): the wall-clock figures quoted above came from reading the suite,
+# not from a stopwatch. Replace them with measured ones once a few nights of
+# `smoke-results.jsonl` exist — the slowest cases are printed at the end of
+# every run for exactly that.
+
+on:
+  schedule:
+    - cron: "17 19 * * *" # 03:17 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Run the full suite (auth + PM + recovery, LLM cases off)"
+        type: boolean
+        default: false
+  pull_request:
+    # Only ever starts from `labeled` — adding an unrelated label must not boot
+    # a process tree, hence the `if:` on the job.
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Smoke
+    if: github.event_name != 'pull_request' || github.event.label.name == 'smoke'
+    # The harness boots and kills real processes on loopback ports and needs
+    # the debug binaries, git and a Python >= 3.11 with httpx + paho-mqtt —
+    # a managed runner has none of that warm.
+    runs-on: [self-hosted, windows]
+    timeout-minutes: 90
+    env:
+      # An LLM case needs a configured provider, which no CI box has. The
+      # nightly run says so out loud anyway: it is the one that would notice
+      # the day someone wires a deterministic provider in.
+      SMOKE_LLM: ${{ github.event_name == 'schedule' && '1' || '0' }}
+      # The harness prints ✅/❌, which a Windows console on the GBK code page
+      # raises UnicodeEncodeError on the moment the output is piped.
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: dev/ci.sh smoke
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.full }}" = "true" ]; then
+            ./dev/ci.sh smoke
+          else
+            ./dev/ci.sh smoke --skip-auth --skip-pm --skip-recovery
+          fi
+      - name: Per-case results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-results-${{ github.run_id }}
+          path: target/smoke-results.jsonl
+          if-no-files-found: warn

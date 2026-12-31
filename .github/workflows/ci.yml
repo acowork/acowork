@@ -8,7 +8,8 @@ name: CI
 # What is deliberately NOT here:
 #   * `dev/ci.sh smoke` — boots a real Gateway + node agent against temp homes
 #     and needs the debug binaries; it belongs on a self-hosted runner with the
-#     desktop toolchain, not on every push.
+#     desktop toolchain, not on every push. It runs nightly, and on a PR only
+#     when the PR carries the `smoke` label: see smoke.yml.
 #   * Tauri bundling (desktop/mobile shells) — same reason: the native shells
 #     need webkit/Android SDKs that a PR gate should not pay for.
 

@@ -2296,7 +2296,7 @@ run_smoke() {
         echo "ERROR: Python >= 3.11 is required for the frontend smoke suite" >&2
         exit 1
     fi
-    "$PYCI" -u "$SCRIPT_DIR/e2e_frontend_smoke/smoke_test.py"
+    "$PYCI" -u "$SCRIPT_DIR/e2e_frontend_smoke/smoke_test.py" "$@"
 }
 
 # 覆盖率（技术方案 P-1 门 4）：只对本次收敛的两个 crate 出摘要，门限落在"改动面"与
@@ -2345,7 +2345,10 @@ case "$MODE" in
         run_integration
         ;;
     smoke)
-        run_smoke
+        # Extra args go to the harness: `./dev/ci.sh smoke --skip-auth` runs the
+        # boot + non-LLM subset a labeled PR is allowed to pay for.
+        shift
+        run_smoke "$@"
         ;;
     cov)
         run_cov
