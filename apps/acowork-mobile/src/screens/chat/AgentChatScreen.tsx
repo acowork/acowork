@@ -161,7 +161,13 @@ export function AgentChatScreen() {
     useComposerUploads(uploadOne)
 
   useEffect(() => {
-    if (agentId) void useChatSessionStore.getState().openAgent(agentId)
+    if (!agentId) return
+    void useChatSessionStore.getState().openAgent(agentId)
+    // Warm the execution-session page 1 in the background, so the history tap
+    // can pick its target off the cache instead of paying a WAN RTT first
+    // (over the relay one RTT costs seconds). `refreshSessions` swallows its
+    // own failure — a cold cache just falls back to the blocking path.
+    void useAgentStore.getState().refreshSessions(agentId)
   }, [agentId])
 
   const rows = useMemo(() => (win ? [...win.older, ...win.tail] : []), [win])
@@ -351,13 +357,33 @@ export function AgentChatScreen() {
   /** History entry: the old inbox tap path (pick the newest execution
    *  session), kept reachable from the navbar while multi-session UX for
    *  chat sessions is still desktop-only (§6.1). */
-  const openHistory = async () => {
+  const openHistory = () => {
     if (!agentId) return
-    await useAgentStore.getState().refreshSessions(agentId)
-    const list = useAgentStore.getState().agents[agentId]?.sessions ?? []
-    const newest = list.slice().sort((x, y) => (y.updated_at ?? 0) - (x.updated_at ?? 0))[0]
-    if (newest) await useChatStore.getState().openSession(agentId, newest.session_id)
-    push('chat/detail')
+    /** The cache's newest session — the mount warm-up (`refreshSessions`)
+     *  makes this usually available without a round trip. */
+    const newestOf = () =>
+      (useAgentStore.getState().agents[agentId]?.sessions ?? [])
+        .slice().sort((x, y) => (y.updated_at ?? 0) - (x.updated_at ?? 0))[0]
+
+    const cached = newestOf()
+    if (cached) {
+      // `openSession` sets `activeSessionId` + `loading` synchronously before
+      // its first await, so the detail screen paints its "loading" placeholder
+      // straight away and the message read lands behind it. Navigate NOW, do
+      // not wait for the network.
+      void useChatStore.getState().openSession(agentId, cached.session_id)
+      push('chat/detail')
+      return
+    }
+    // Cold cache: navigating first would show a detail screen with no session
+    // id at all (a blank/empty transcript), so the tap waits for the list.
+    void useAgentStore.getState()
+      .refreshSessions(agentId)
+      .then(() => {
+        const newest = newestOf()
+        return newest ? useChatStore.getState().openSession(agentId, newest.session_id) : undefined
+      })
+      .then(() => push('chat/detail'))
   }
 
   const agentAvatar: ReactNode = (() => {
@@ -406,7 +432,7 @@ export function AgentChatScreen() {
           action={{
             icon: <History {...NAV_GLYPH} aria-hidden />,
             label: tr('历史会话'),
-            onClick: () => void openHistory(),
+            onClick: openHistory,
           }}
         />
 

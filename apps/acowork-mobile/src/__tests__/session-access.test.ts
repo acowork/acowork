@@ -108,6 +108,49 @@ describe('chatStore.openSession — atomic three-step migration', () => {
     expect(useChatStore.getState().agentStates.a1?.activeSessionId).toBe('s1')
     expect(useChatStore.getState().agentStates.a1?.loading).toBe(false)
   })
+
+  it('issues open_session and the message read together — neither waits for the other', async () => {
+    // Over the relay one round trip costs seconds, so the two requests must
+    // leave the device together: the message read does not need the Runtime's
+    // active pointer. Serial would leave `fetchMessages` uncalled here.
+    let settleOpen!: () => void
+    let settleMessages!: (w: { messages: never[]; offset: number; limit: number; total: number }) => void
+    const openSession = vi.fn(() => new Promise<void>((r) => { settleOpen = r }))
+    const fetchMessages = vi.fn(
+      () => new Promise<{ messages: never[]; offset: number; limit: number; total: number }>((r) => { settleMessages = r }),
+    )
+    setChatTransport(fakeTransport({ openSession, fetchMessages }))
+    useAgentStore.getState().setAgents([{ id: 'a1', name: 'Agent', node_id: 'n1' }])
+    useAgentStore.getState().mergeSessions('a1', [session({ session_id: 's1', can_write: true })])
+
+    const pending = useChatStore.getState().openSession('a1', 's1')
+    expect(openSession).toHaveBeenCalledWith('a1', 's1')
+    expect(fetchMessages).toHaveBeenCalledWith('a1', 's1')
+
+    settleOpen()
+    settleMessages({ messages: [], offset: 0, limit: 0, total: 0 })
+    expect(await pending).toBe(true)
+    expect(useChatStore.getState().agentStates.a1?.loading).toBe(false)
+  })
+
+  it('reverts when the open_session call fails, even though the read succeeded', async () => {
+    const t = fakeTransport({
+      openSession: vi.fn(async (_a: string, sid: string) => {
+        if (sid === 's2') throw new Error('boom')
+      }),
+    })
+    setChatTransport(t)
+    useAgentStore.getState().setAgents([{ id: 'a1', name: 'Agent', node_id: 'n1' }])
+    useAgentStore.getState().mergeSessions('a1', [
+      session({ session_id: 's1', can_write: true }),
+      session({ session_id: 's2', can_write: true }),
+    ])
+
+    expect(await useChatStore.getState().openSession('a1', 's1')).toBe(true)
+    expect(await useChatStore.getState().openSession('a1', 's2')).toBe(false)
+    expect(useChatStore.getState().agentStates.a1?.activeSessionId).toBe('s1')
+    expect(useChatStore.getState().agentStates.a1?.loading).toBe(false)
+  })
 })
 
 describe('createSession defaults to private', () => {

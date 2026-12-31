@@ -274,11 +274,15 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     }))
 
     try {
-      // Step 2: tell the Runtime, skipped for read-only sessions.
-      if (!readOnly) await transport.openSession(agentId, sessionId)
-      // Step 3: reload history — a fresh tail window, cursor and all (the
-      // previous session's cached pages are gone with the old view anyway).
-      const w = await transport.fetchMessages(agentId, sessionId)
+      // Steps 2 and 3 in ONE round trip: telling the Runtime (skipped for
+      // read-only sessions) and reading the tail window are independent — the
+      // message read never consults the active pointer — so awaiting them one
+      // after the other only bought a second WAN RTT per open. Either one
+      // failing still reverts below.
+      const [w] = await Promise.all([
+        transport.fetchMessages(agentId, sessionId),
+        readOnly ? Promise.resolve() : transport.openSession(agentId, sessionId),
+      ])
       set((s) => ({
         agentStates: {
           ...s.agentStates,
