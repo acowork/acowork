@@ -1929,21 +1929,36 @@ export function GroupChatPanel({
     const already = new Set(row.meta?.mentions ?? []);
     return agentParticipants
       .filter((p) => !already.has(p.id))
-      .map((p) => ({
-        key: `address:${p.id}`,
-        label: t("groupChat.addressWith", { name: nameOf(p.id).name }),
-        onClick: () => {
-          void useChatSessionStore
-            .getState()
-            .addressGroupMessage(activeGroupId, row.meta?.message_id ?? "", [p.id])
-            .then((ok) => {
-              if (!ok) {
-                showToast({ type: "error", message: t("groupChat.addressFailed") });
-              }
-            });
-        },
-      }));
-  }, [activeGroupId, addressMenu.payload, agentParticipants, nameOf, t]);
+      .map((p) => {
+        const meta = agentsMap[p.id]?.meta;
+        const name = nameOf(p.id).name;
+        return {
+          key: `address:${p.id}`,
+          // Reads `@<name>` with the participant's own avatar in front — the
+          // same token the picker inserts, so the row needs no verb.
+          icon: (
+            <AgentAvatar
+              agentId={p.id}
+              displayName={name}
+              avatarUrl={meta?.avatar ?? null}
+              builtinAvatarId={meta?.builtin_avatar ?? null}
+              size={14}
+            />
+          ),
+          label: t("groupChat.mentionMenu", { name }),
+          onClick: () => {
+            void useChatSessionStore
+              .getState()
+              .addressGroupMessage(activeGroupId, row.meta?.message_id ?? "", [p.id])
+              .then((ok) => {
+                if (!ok) {
+                  showToast({ type: "error", message: t("groupChat.addressFailed") });
+                }
+              });
+          },
+        };
+      });
+  }, [activeGroupId, addressMenu.payload, agentParticipants, agentsMap, nameOf, t]);
 
   // The menu's one item: drop `@<name> ` into the composer at the caret —
   // the same text the picker inserts, so the fan-out resolves it (see

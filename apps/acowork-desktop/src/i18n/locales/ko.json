@@ -2625,7 +2625,6 @@
     "panelCloseTitle": "진행자에게 결론을 요청해 이 주제를 종료합니다",
     "panelCloseRequest": "결론을 내고 이 주제를 종료해 주세요.",
     "panelCloseFailed": "주제를 종료하지 못했습니다",
-    "addressWith": "{{name}}에게 전달",
     "addressFailed": "전달에 실패했습니다"
   },
   "groupPanel": {

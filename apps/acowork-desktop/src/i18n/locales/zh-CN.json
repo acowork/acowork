@@ -3233,7 +3233,6 @@
     "panelCloseTitle": "请主持人给出结论，结束这个议题",
     "panelCloseRequest": "请给出结论，结束这个议题。",
     "panelCloseFailed": "结束议题失败",
-    "addressWith": "转交给 {{name}}",
     "addressFailed": "转交失败"
   },
   "groupPanel": {

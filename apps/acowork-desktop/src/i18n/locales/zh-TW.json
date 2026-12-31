@@ -2639,7 +2639,6 @@
     "panelCloseTitle": "請主持人給出結論，結束這個議題",
     "panelCloseRequest": "請給出結論，結束這個議題。",
     "panelCloseFailed": "結束議題失敗",
-    "addressWith": "轉交給 {{name}}",
     "addressFailed": "轉交失敗"
   },
   "groupPanel": {

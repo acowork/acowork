@@ -3222,7 +3222,6 @@
     "panelCloseTitle": "Ask the host for its conclusion and end this topic",
     "panelCloseRequest": "Please give your conclusion and end this topic.",
     "panelCloseFailed": "Could not end the topic",
-    "addressWith": "Address to {{name}}",
     "addressFailed": "Could not address this message"
   },
   "groupPanel": {

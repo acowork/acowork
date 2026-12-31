@@ -2624,7 +2624,6 @@
     "panelCloseTitle": "進行役に結論を出させ、このトピックを終えます",
     "panelCloseRequest": "結論を出して、このトピックを終えてください。",
     "panelCloseFailed": "トピックを終えられませんでした",
-    "addressWith": "{{name}} に宛てる",
     "addressFailed": "宛先の指定に失敗しました"
   },
   "groupPanel": {
