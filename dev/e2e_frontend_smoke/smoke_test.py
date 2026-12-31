@@ -283,11 +283,11 @@ def encode_control(cmd_name, agent_id, **fields):
 def decode_envelope_payload(buf):
     """Return (oneof_field_no, message_bytes) of the DataEnvelope payload.
 
-    Recognised oneofs: 30 session_created, 31 session_deleted, 34
-    session_message, 85 node_enroll, 86 node_enroll_result.
+    Recognised oneofs (mqtt_payload.proto): 12 session_created, 13
+    session_deleted, 15 session_message, 32 node_enroll, 33 node_enroll_result.
     """
     for no, wt, v in _parse_fields(buf):
-        if wt == 2 and no in (30, 31, 34, 85, 86):
+        if wt == 2 and no in (12, 13, 15, 32, 33):
             return no, v
     return None, b""
 
@@ -303,14 +303,16 @@ def decode_session_deleted(buf):
     return {"agent_id": _field_str(f, 1), "session_id": _field_str(f, 2)}
 
 
-# SessionMessage event oneof: field no → event name
-_EVENT_NAMES = {10: "chunk", 11: "tool_call", 12: "tool_result", 13: "done",
-                14: "error", 15: "stopped", 16: "ask_question"}
+# SessionMessage event oneof: field no → event name (mqtt_payload.proto)
+_EVENT_NAMES = {3: "chunk", 4: "tool_call", 5: "tool_result", 6: "done",
+                7: "error", 8: "stopped", 9: "ask_question",
+                10: "todo_updated", 21: "stream_delta",
+                22: "record_complete"}
 
 
 def decode_session_message(buf):
     """Return {"event": str, "message_id": str, "delta": str, "error": str,
-    "tool_name": str, "stopped": bool}."""
+    "tool_name": str, "role": str, "content": str, "stopped": bool}."""
     f = _parse_fields(buf)
     ev_no = None
     ev_buf = b""
@@ -318,15 +320,26 @@ def decode_session_message(buf):
         if wt == 2 and fno in _EVENT_NAMES:
             ev_no, ev_buf = fno, v
     out = {"event": _EVENT_NAMES.get(ev_no, "?"), "message_id": "", "delta": "",
-           "error": "", "tool_name": "", "stopped": ev_no == 15}
+           "error": "", "tool_name": "", "role": "", "content": "",
+           "stopped": ev_no == 8}
     if ev_no is None:
         return out
     ef = _parse_fields(ev_buf)
     out["message_id"] = _field_str(ef, 1)
-    out["delta"] = _field_str(ef, 2)
-    out["error"] = _field_str(ef, 2) if ev_no == 14 else out["error"]
-    if ev_no == 11:  # tool_call: message_id=1, tool_name=2
+    if ev_no == 3:            # chunk: message_id=1, delta=2
+        out["delta"] = _field_str(ef, 2)
+    elif ev_no == 4:          # tool_call: message_id=1, tool_name=2
         out["tool_name"] = _field_str(ef, 2)
+    elif ev_no == 7:          # error: message_id=1, error=2
+        out["error"] = _field_str(ef, 2)
+    elif ev_no == 10:         # todo_updated: todos_json=1
+        out["content"] = _field_str(ef, 1)
+    elif ev_no == 22:         # record_complete: session_id=1, role=2,
+                              # message_id=3, content=4, tool_name=5
+        out["role"] = _field_str(ef, 2)
+        out["message_id"] = _field_str(ef, 3)
+        out["content"] = _field_str(ef, 4)
+        out["tool_name"] = _field_str(ef, 5)
     return out
 
 
@@ -1094,6 +1107,9 @@ def test_tc_harness_08_provider_key_mqtt_sync(http, base, mqtt_port):
     key = f"sk-smoke-{random_suffix()}"
     r = http.post(f"{base}/api/providers",
                   json={"provider": pid, "key": key,
+                        # `shared`: a private (owned) row is excluded from the
+                        # 公共 snapshot this case asserts on.
+                        "shared": True,
                         "base_url": "https://api.example.com/v1"})
     if r.status_code not in (200, 201):
         fail(f"provider create: HTTP {r.status_code} {r.text[:200]}")
@@ -1191,28 +1207,33 @@ def wait_runtime_ready(http, base, timeout=30):
     return False
 
 
-def test_tc_chat_06_create_session(mq, base):
-    """TC-CHAT-06: MQTT control/create_session → sessions/created (sid in payload)."""
-    print("\n── TC-CHAT-06: Create session (MQTT control) ──")
+def test_tc_chat_06_create_session(http, base, mq):
+    """TC-CHAT-06: POST /sessions → session_id, plus the MQTT `sessions/created` announce.
+
+    The control command `create_session` no longer exists on the runtime's MQTT
+    control channel — `parse_control_payload` only maps `Intent`
+    (acowork-runtime/src/adapter/mqtt/control_handler.rs). The creation route
+    is `POST /sessions` (`session_control::post_create_session`), which still
+    publishes the MQTT announce from `create_frontend_session`.
+    """
+    print("\n── TC-CHAT-06: Create session (HTTP) ──")
     topic = f"acowork/agents/{aid()}/sessions/created"
     mq.subscribe(topic, qos=1)
     time.sleep(0.3)
-    mq.publish(f"acowork/agents/{aid()}/sessions/control/create_session",
-               encode_control("create_session", aid()), qos=1)
+    r = http.post(f"{base}/api/agents/{aid()}/sessions", json={})
+    if not assert_status(r, 201, "session created"):
+        return None
+    sid = (r.json() or {}).get("session_id")
+    if not sid:
+        fail(f"created session missing session_id: {r.text[:200]}")
+        return None
+    ok(f"session created: sid={sid}")
     payload = mq.wait_for(topic, timeout=10)
     if not payload:
-        skip("no sessions/created over MQTT (control path not exercised)")
-        return None
-    ev = decode_envelope_payload(payload)
-    if ev[0] != 30:
-        fail(f"unexpected payload oneof {ev[0]}")
-        return None
-    created = decode_session_created(ev[1])
-    if not created["session_id"]:
-        fail(f"created event missing sid: {created}")
-        return None
-    ok(f"session created: sid={created['session_id']} title={created['title']}")
-    return created["session_id"]
+        fail("no sessions/created announce over MQTT within 10s")
+    else:
+        ok("sessions/created announced over MQTT")
+    return sid
 
 
 def test_tc_chat_05_messages(http, base, sid):
@@ -1227,11 +1248,19 @@ def test_tc_chat_05_messages(http, base, sid):
 
 
 def test_tc_chat_09_rename_session(http, base, mq, sid):
-    """TC-CHAT-09: MQTT control/update_title → HTTP session shows new title."""
+    """TC-CHAT-09: PUT session config title → HTTP session shows new title.
+
+    The MQTT `update_title` control command no longer exists (the control
+    channel carries only `Intent`), so the write goes through the HTTP route
+    the Desktop uses.
+    """
     print("\n── TC-CHAT-09: Rename session ──")
     title = f"smoke-renamed-{random_suffix()}"
-    mq.publish(f"acowork/agents/{aid()}/sessions/control/update_title",
-               encode_control("update_title", aid(), session_id=sid, title=title), qos=1)
+    r = http.put(f"{base}/api/agents/{aid()}/sessions/{sid}/config",
+                 json={"title": title})
+    if r.status_code != 200:
+        fail(f"session title write: HTTP {r.status_code} {r.text[:200]}")
+        return
     deadline = time.time() + 10
     while time.time() < deadline:
         # ADR-047: the title is a session config field, so get_session
@@ -1245,17 +1274,23 @@ def test_tc_chat_09_rename_session(http, base, mq, sid):
 
 
 def test_tc_chat_10_delete_session(mq, base, http, sid):
-    """TC-CHAT-10: MQTT control/delete_session → sessions/deleted + list confirms."""
+    """TC-CHAT-10: DELETE session → sessions/deleted + list confirms.
+
+    The MQTT `delete_session` control command no longer exists; the delete is
+    the HTTP route, the `sessions/deleted` event is still published over MQTT.
+    """
     print("\n── TC-CHAT-10: Delete session ──")
     topic = f"acowork/agents/{aid()}/sessions/deleted"
     mq.subscribe(topic, qos=1)
     time.sleep(0.3)
-    mq.publish(f"acowork/agents/{aid()}/sessions/control/delete_session",
-               encode_control("delete_session", aid(), session_id=sid), qos=1)
+    r = http.delete(f"{base}/api/agents/{aid()}/sessions/{sid}")
+    if r.status_code not in (200, 204):
+        fail(f"session delete: HTTP {r.status_code} {r.text[:200]}")
+        return
     payload = mq.wait_for(topic, timeout=10)
     if payload:
         ev = decode_envelope_payload(payload)
-        deleted = decode_session_deleted(ev[1]) if ev[0] == 31 else {}
+        deleted = decode_session_deleted(ev[1]) if ev[0] == 13 else {}
         ok(f"sessions/deleted: sid={deleted.get('session_id')}")
     else:
         fail("no sessions/deleted event")
@@ -1308,7 +1343,7 @@ def _collect_message_flow(mq, sid, timeout=60):
         if not topic:
             continue
         ev = decode_envelope_payload(payload)
-        if ev[0] != 34:
+        if ev[0] != 15:
             continue
         msg = decode_session_message(ev[1])
         if msg["event"] == "chunk" and msg["delta"]:
@@ -1355,7 +1390,7 @@ def test_tc_chat_08_tool_call(mq, sid):
         if not topic:
             continue
         ev = decode_envelope_payload(payload)
-        if ev[0] != 34:
+        if ev[0] != 15:
             continue
         msg = decode_session_message(ev[1])
         if msg["event"] == "tool_call":
@@ -1368,6 +1403,320 @@ def test_tc_chat_08_tool_call(mq, sid):
             fail(f"messages/error: {msg['error']}")
             return
     fail("no done within 90s")
+
+
+# ── TC-LLM-01: wire-layer mock provider (deterministic, no real LLM) ────
+
+SMOKE_MOCK_PORT = int(os.environ.get("SMOKE_MOCK_PORT", "19896"))
+MOCK_PROVIDER_SCRIPT = REPO_ROOT / "dev" / "e2e" / "mock_openai.py"
+MOCK_MODEL = "mock-model"
+
+
+def _mock_start(port, work_dir):
+    """Spawn dev/e2e/mock_openai.py with a scripted scenario → (proc, capture).
+
+    The script is what makes a turn deterministic: per wire protocol, turn 1
+    streams a `todo_write` tool call and turn 2 streams the closing text.
+    `when.path` keeps the OpenAI and Anthropic turns from stealing each other.
+    """
+    capture = work_dir / "mock-capture.jsonl"
+    scenario = work_dir / "mock-scenario.json"
+    todos = [{"id": "mock-1", "content": "mock tool call round trip",
+              "status": "pending"}]
+    turns = []
+    for path, final in (("chat/completions", "MOCK-SSE-OPENAI-DONE"),
+                        ("messages", "MOCK-SSE-ANTHROPIC-DONE")):
+        guard = {"stream": True, "tools": True, "path": path}
+        turns.append({"when": guard,
+                      "tool_calls": [{"name": "todo_write",
+                                      "arguments": {"todos": todos}}]})
+        turns.append({"when": guard, "text": final})
+    scenario.write_text(json.dumps({"turns": turns}), encoding="utf-8")
+    log = open(work_dir / "mock.err.log", "w", encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(
+        [sys.executable, str(MOCK_PROVIDER_SCRIPT), str(port), str(capture),
+         str(scenario)],
+        stdout=subprocess.DEVNULL, stderr=log,
+    )
+    for _ in range(40):
+        try:
+            if httpx.get(f"http://127.0.0.1:{port}/v1/models", timeout=2).status_code == 200:
+                return proc, capture
+        except Exception:
+            time.sleep(0.25)
+    proc.terminate()
+    return None, capture
+
+
+def _mock_register(http, base, port, pid, protocol=None):
+    """Register the mock as a shared custom provider (POST only)."""
+    body = {"provider": pid, "key": "sk-mock",
+            "base_url": f"http://127.0.0.1:{port}/v1",
+            "default_model": MOCK_MODEL, "models": [MOCK_MODEL],
+            "custom": True,
+            # A custom row defaults to private (owned by the caller) and a
+            # private row never enters the 公共 `acowork/global/providers`
+            # snapshot — which is the only source of the Runtime's provider
+            # cache (build_available_providers_for(gw, None) skips owned
+            # rows). Ask for a shared row so the Runtime can route to it.
+            "shared": True}
+    if protocol:
+        body["protocol"] = protocol
+    r = http.post(f"{base}/api/providers", json=body, timeout=30)
+    if r.status_code not in (200, 201):
+        fail(f"mock provider {pid} register: HTTP {r.status_code} {r.text[:200]}")
+        return False
+    ok(f"mock provider registered: {pid} ({protocol or 'openai'})")
+    return True
+
+
+def _mock_restart_runtime(http, base):
+    """Stop + start the agent so a fresh Runtime boots from the retained snapshot.
+
+    TODO(e2e): this restart is a WORKAROUND, not a design. The Runtime's MQTT
+    receive loop wedges permanently after a provider push (process alive, HTTP
+    fine, no further `acowork/global/*` consumed — catalog pinned at the old
+    `version`), so a RUNNING Runtime never applies the mock provider. A fresh
+    process reads the retained snapshot at boot, which does work. Delete this
+    restart and add a regression case once the Runtime deadlock is fixed.
+    """
+    r = http.post(f"{base}/api/agents/{aid()}/stop", json={}, timeout=60)
+    if r.status_code != 200:
+        fail(f"runtime stop for provider reload: HTTP {r.status_code} {r.text[:200]}")
+        return False
+    r = http.post(f"{base}/api/agents/{aid()}/start", json={}, timeout=60)
+    if r.status_code not in (200, 409):
+        fail(f"runtime start after provider reload: HTTP {r.status_code} {r.text[:200]}")
+        return False
+    if not wait_runtime_ready(http, base, timeout=40):
+        return False
+    ok("runtime restarted — provider snapshot re-read at boot")
+    return True
+
+
+def _mock_wait_catalog(http, base, pid):
+    """Wait until the Runtime's own persisted catalog lists `pid`.
+
+    `GET /agents/{id}/providers` reads `agent_provider.json`, which the Runtime
+    writes from the MQTT push before handing it to SessionManager — so a
+    showing `pid` is necessary but not sufficient; the short settle covers the
+    hand-off. ponytail: fixed settle, no endpoint exposes the applied catalog.
+    """
+    deadline, seen = time.time() + 30, []
+    while time.time() < deadline:
+        r = http.get(f"{base}/api/agents/{aid()}/providers")
+        if r.status_code == 200:
+            seen = [p.get("id") for p in (r.json() or {}).get("providers") or []
+                    if isinstance(p, dict)]
+            if pid in seen:
+                time.sleep(0.5)
+                return True
+        time.sleep(0.5)
+    fail(f"mock provider {pid} never reached the Runtime catalog (saw {seen})")
+    return False
+
+
+def _mock_session_turn(http, base, mq, content, timeout=90):
+    """New session → one message → collect its events until done/error/stopped.
+
+    Returns (sid, terminal_event_name, events).
+    """
+    # The MQTT control channel carries only `Intent` commands now
+    # (acowork-runtime/src/adapter/mqtt/control_handler.rs); session create
+    # and message send are the HTTP routes, the session events are still MQTT.
+    r = http.post(f"{base}/api/agents/{aid()}/sessions", json={})
+    if r.status_code not in (200, 201):
+        return None, f"create session HTTP {r.status_code}", []
+    sid = (r.json() or {}).get("session_id")
+    if not sid:
+        return None, "no session", []
+
+    prefix = f"acowork/agents/{aid()}/sessions/{sid}/messages/"
+    mq.subscribe(prefix + "#", qos=0)
+    time.sleep(0.3)
+    r = http.post(f"{base}/api/agents/{aid()}/sessions/{sid}/messages",
+                  json={"content": content,
+                        "message_id": f"smoke-mock-{random_suffix()}"})
+    if r.status_code not in (200, 201, 202):
+        return sid, f"send message HTTP {r.status_code}", []
+    events, cursor, terminal = [], {}, None
+    deadline = time.time() + timeout
+    while time.time() < deadline and not terminal:
+        for topic, payloads in list(mq.received.items()):
+            if not topic.startswith(prefix):
+                continue
+            while cursor.get(topic, 0) < len(payloads):
+                payload = payloads[cursor.get(topic, 0)]
+                cursor[topic] = cursor.get(topic, 0) + 1
+                ev = decode_envelope_payload(payload)
+                if ev[0] != 15:
+                    continue
+                msg = decode_session_message(ev[1])
+                events.append(msg)
+                if msg["event"] in ("done", "error", "stopped"):
+                    terminal = msg["event"]
+        time.sleep(0.2)
+    return sid, terminal or "timeout", events
+
+
+def _mock_capture(capture, path_part):
+    """Captured streaming request bodies for one wire endpoint."""
+    rows = []
+    if not capture.exists():
+        return rows
+    for line in capture.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            # The mock appends while we read: the last line can be half a row.
+            continue
+        body = row.get("body") or {}
+        if path_part in row.get("path", "") and body.get("stream"):
+            rows.append(body)
+    return rows
+
+
+def _mock_tool_results(body, wire):
+    """Tool-result payloads a request echoes back to the model."""
+    out = []
+    for msg in body.get("messages") or []:
+        if wire == "anthropic":
+            content = msg.get("content")
+            if isinstance(content, list):
+                out += [str(b.get("content", "")) for b in content
+                        if isinstance(b, dict) and b.get("type") == "tool_result"]
+        elif msg.get("role") == "tool":
+            out.append(str(msg.get("content", "")))
+    return out
+
+
+def test_tc_llm_01_mock_provider_stream(http, base, mq, ctx):
+    """TC-LLM-01: mock provider drives a real execute-session turn.
+
+    Deterministic — no real LLM, no network. dev/e2e/mock_openai.py is
+    registered as a custom provider (the `base_url` seam, the only one that
+    reaches this smoke) and scripted per turn, then run over BOTH wire
+    protocols: OpenAI Chat Completions and Anthropic Messages.
+
+    Asserted: SSE chunks reached the session stream, the streamed tool call
+    reached the tool loop (`todo_write` landed in the session snapshot), and
+    the captured second request echoes the tool result back to the model.
+    Also probes the mock through the Gateway's D10 probe for both protocols.
+    """
+    print("\n── TC-LLM-01: mock provider — SSE + tool_calls over both wire protocols ──")
+    work_dir = Path(tempfile.mkdtemp(prefix="acowork-smoke-mock-"))
+    proc, capture = _mock_start(SMOKE_MOCK_PORT, work_dir)
+    if not proc:
+        fail("mock provider never answered /v1/models")
+        return
+
+    registered = []
+    cfg_before = {}
+    try:
+        r = http.get(f"{base}/api/agents/{aid()}/config")
+        if r.status_code == 200:
+            cfg_before = r.json().get("config") or {}
+
+        wires = (
+            ("openai", None, "MOCK-SSE-OPENAI-DONE"),
+            ("anthropic", "anthropic", "MOCK-SSE-ANTHROPIC-DONE"),
+        )
+        pids = {}
+        for wire, protocol, _ in wires:
+            pid = f"smoke-mock-{wire}-{random_suffix()}"
+            if not _mock_register(http, base, SMOKE_MOCK_PORT, pid, protocol):
+                return
+            registered.append(pid)
+            pids[wire] = pid
+
+        # One restart serves both rows, and the turns below mutate no provider,
+        # so nothing re-triggers the MQTT push that wedged the Runtime.
+        if not _mock_restart_runtime(http, base):
+            return
+        for wire, _, _ in wires:
+            if not _mock_wait_catalog(http, base, pids[wire]):
+                return
+
+        for wire, protocol, marker in wires:
+            pid = pids[wire]
+            if wire == "openai":
+                # ADR-103 D10.1 probe: L1+L2+L3 for both wire shapes.
+                for probe_protocol in ("openai", "anthropic"):
+                    r = http.post(f"{base}/api/providers/{pid}/probe",
+                                  json={"model": MOCK_MODEL, "protocol": probe_protocol},
+                                  timeout=60)
+                    if r.status_code != 200:
+                        fail(f"probe {probe_protocol}: HTTP {r.status_code} {r.text[:200]}")
+                    elif r.json().get("state") == "verified":
+                        ok(f"probe {probe_protocol}: verified (L1+L2+L3)")
+                    else:
+                        fail(f"probe {probe_protocol}: {r.text[:200]}")
+
+            r = http.put(f"{base}/api/agents/{aid()}/config",
+                         json={"default_model": MOCK_MODEL, "default_provider": pid})
+            if r.status_code != 200:
+                fail(f"[{wire}] agent default model: HTTP {r.status_code} {r.text[:200]}")
+                continue
+
+            sid, terminal, events = _mock_session_turn(http, base, mq, "mock provider turn")
+            if not sid:
+                fail(f"[{wire}] no session created ({terminal})")
+                continue
+            if terminal != "done":
+                errs = [e["error"] for e in events if e["event"] == "error"]
+                fail(f"[{wire}] turn ended as {terminal}: {errs or 'no error event'}")
+                continue
+
+            # The finalized assistant row carries the COMPLETE text, so the
+            # marker here proves the scripted SSE turn was consumed end to end.
+            rows = [e for e in events if e["event"] == "record_complete"]
+            streamed = "".join(e["content"] for e in rows if e["role"] == "assistant")
+            if marker in streamed:
+                ok(f"[{wire}] SSE text reached the session stream: {streamed[:60]!r}")
+            else:
+                fail(f"[{wire}] streamed text missing marker {marker!r}: "
+                     f"{streamed[:120]!r} (roles={[e['role'] for e in rows]})")
+            tools = [e["tool_name"] for e in rows if e["role"] == "tool_call"]
+            if "todo_write" in tools:
+                ok(f"[{wire}] tool_call reached the loop: {tools}")
+            else:
+                fail(f"[{wire}] no tool_call row for todo_write: {tools}")
+
+            # The tool call really ran: it landed in the session snapshot.
+            r = http.get(f"{base}/api/agents/{aid()}/sessions/{sid}")
+            todos = ((r.json() if r.status_code == 200 else {}).get("live_state") or {}).get("todos") or []
+            if any(t.get("id") == "mock-1" for t in todos):
+                ok(f"[{wire}] todo_write executed → session todos {todos}")
+            else:
+                fail(f"[{wire}] todo state missing from session snapshot: {todos}")
+
+            # 2 requests on the wire, and request 2 carries the tool result.
+            path_part = "/messages" if wire == "anthropic" else "/chat/completions"
+            calls = _mock_capture(capture, path_part)
+            if len(calls) < 2:
+                fail(f"[{wire}] expected ≥2 streamed requests, captured {len(calls)}")
+                continue
+            first_tools = [((t.get("function") or {}).get("name") or t.get("name"))
+                           for t in calls[0].get("tools") or []]
+            if "todo_write" in first_tools:
+                ok(f"[{wire}] request 1 declared the tool ({len(first_tools)} tools)")
+            else:
+                fail(f"[{wire}] request 1 tools lack todo_write: {first_tools}")
+            results = _mock_tool_results(calls[1], wire)
+            if any("mock tool call round trip" in t for t in results):
+                ok(f"[{wire}] request 2 echoed the tool result back to the model")
+            else:
+                fail(f"[{wire}] no replayed tool result in request 2: {[t[:80] for t in results]}")
+    finally:
+        # Put the agent's new-session defaults back, drop the mock providers.
+        http.put(f"{base}/api/agents/{aid()}/config",
+                 json={"default_model": cfg_before.get("default_model"),
+                       "default_provider": cfg_before.get("default_provider")})
+        for pid in registered:
+            http.delete(f"{base}/api/providers/{pid}")
+        proc.terminate()
 
 
 def test_tc_model_01_switch(http, base, mq, sid):
@@ -1412,7 +1761,7 @@ def test_tc_flow_01_stop(mq, sid):
         if not topic:
             continue
         ev = decode_envelope_payload(payload)
-        if ev[0] != 34:
+        if ev[0] != 15:
             continue
         msg = decode_session_message(ev[1])
         if msg["event"] == "chunk" and msg["delta"]:
@@ -1420,7 +1769,7 @@ def test_tc_flow_01_stop(mq, sid):
             mq.publish(f"acowork/agents/{aid()}/sessions/control/stop",
                        encode_control("stop", aid(), session_id=sid), qos=1)
             stopped = mq.wait_any([prefix], timeout=10,
-                                  predicate=lambda p: decode_envelope_payload(p)[0] == 34
+                                  predicate=lambda p: decode_envelope_payload(p)[0] == 15
                                   and decode_session_message(decode_envelope_payload(p)[1])["event"] == "stopped")
             if stopped[0]:
                 ok("messages/stopped received")
@@ -2497,11 +2846,12 @@ def main():
             # Session lifecycle + chat via MQTT
             mq = MqttClient()
             if mq.connect(port=DEFAULT_MQTT_PORT):
-                sid = test_tc_chat_06_create_session(mq, base)
+                sid = test_tc_chat_06_create_session(http, base, mq)
                 if sid:
                     test_tc_chat_05_messages(http, base, sid)
                     test_tc_chat_07_send_message(mq, sid)
                     test_tc_chat_08_tool_call(mq, sid)
+                    test_tc_llm_01_mock_provider_stream(http, base, mq, ctx)
                     test_tc_model_01_switch(http, base, mq, sid)
                     test_tc_model_02_reasoning_effort(http, base, mq, sid)
                     test_tc_flow_01_stop(mq, sid)
