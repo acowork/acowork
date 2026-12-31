@@ -17,12 +17,14 @@
  * Session tab — it does not open this view.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { Loader2 } from "lucide-react";
 import {
   fetchAgentSessionMessages,
   fetchSubagentMessages,
   useSubagentCapsuleStore,
   NO_CAPSULES_BY_PARENT,
+  type SessionMessagesPage,
   type SubagentCapsule,
 } from "../../stores/subagentCapsuleStore";
 import { useChatStore, convertConversationEntry } from "../../stores/chatStore";
@@ -41,6 +43,11 @@ import { AgentAvatar } from "../common/AgentAvatar";
 import { AVATAR_CSS } from "../../lib/ui-styles";
 import { shouldShowAgentAvatar } from "./avatarAnchor";
 import type { SpeakerKind } from "./speakerBubble";
+
+/** Same page size the initial open uses (`from_tail&limit=100`). */
+const PAGE = 100;
+/** Auto-load older when the reader is this close to the top. */
+const AUTO_LOAD_TOP_PX = 48;
 
 type Props = {
   agentId: string;
@@ -266,40 +273,137 @@ export function ChildSessionView({
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** The session index the fetched window starts at — what turns a citation's
    *  session coordinate into a position in `messages`. */
   const [windowStart, setWindowStart] = useState(0);
+  const windowStartRef = useRef(0);
+  const loadingOlderRef = useRef(false);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  // The capsule object is rebuilt every render; keep a ref so scroll paging
+  // does not churn callbacks (and so an in-flight older page still hits the
+  // session that was on screen when it started).
+  const capsuleRef = useRef(capsule);
+  capsuleRef.current = capsule;
+
+  const fetchPage = useCallback(
+    async (
+      cap: SubagentCapsule,
+      opts?: { offset?: number; limit?: number; fromTail?: boolean },
+    ): Promise<SessionMessagesPage | null> =>
+      cap.name
+        ? fetchSubagentMessages(agentId, cap.name, cap.childSessionId, opts)
+        : fetchAgentSessionMessages(agentId, cap.childSessionId, opts),
+    [agentId],
+  );
 
   useEffect(() => {
     if (!capsule) {
       setMessages([]);
       setError(null);
+      setWindowStart(0);
+      windowStartRef.current = 0;
       return;
     }
+    const opened = capsule;
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setLoadingOlder(false);
+    loadingOlderRef.current = false;
     void (async () => {
-      const page = capsule.name
-        ? await fetchSubagentMessages(agentId, capsule.name, capsule.childSessionId)
-        : await fetchAgentSessionMessages(agentId, capsule.childSessionId);
+      // Open on the tail first. If a citation lands outside that window,
+      // re-fetch a page that contains it so the highlight can settle.
+      let page = await fetchPage(opened, { fromTail: true, limit: PAGE });
       if (cancelled) return;
-      setLoading(false);
       if (!page) {
+        setLoading(false);
         setError("hostReclaimed");
         setMessages([]);
         return;
       }
+      let start = Math.max(0, page.total - page.messages.length);
+      if (
+        citeSeq != null &&
+        citeSeq >= 0 &&
+        (citeSeq < start || citeSeq >= start + page.messages.length)
+      ) {
+        const around = Math.max(0, citeSeq - Math.floor(PAGE / 3));
+        const cited = await fetchPage(opened, {
+          offset: around,
+          limit: PAGE,
+          fromTail: false,
+        });
+        if (cancelled) return;
+        if (cited) {
+          page = cited;
+          start = cited.offset;
+        }
+      }
+      if (cancelled) return;
+      setLoading(false);
       setMessages(
         entriesToMessages(page.messages as ConversationEntry[], agentId),
       );
-      setWindowStart(Math.max(0, (page.total ?? page.messages.length) - page.messages.length));
+      setWindowStart(start);
+      windowStartRef.current = start;
     })();
     return () => {
       cancelled = true;
     };
-  }, [agentId, capsule?.name, capsule?.childSessionId]);
+    // citeSeq is intentional: a new citation for the same session re-anchors.
+  }, [agentId, capsule?.name, capsule?.childSessionId, citeSeq, fetchPage]);
+
+  const loadOlder = useCallback(async () => {
+    const cap = capsuleRef.current;
+    if (!cap || loadingOlderRef.current || windowStartRef.current <= 0) {
+      return;
+    }
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    const el = viewportRef.current;
+    const prevHeight = el?.scrollHeight ?? 0;
+    const prevTop = el?.scrollTop ?? 0;
+    const nextOffset = Math.max(0, windowStartRef.current - PAGE);
+    const limit = windowStartRef.current - nextOffset;
+    const page = await fetchPage(cap, {
+      offset: nextOffset,
+      limit,
+      fromTail: false,
+    });
+    loadingOlderRef.current = false;
+    setLoadingOlder(false);
+    if (!page) return;
+    const older = entriesToMessages(
+      page.messages as ConversationEntry[],
+      agentId,
+    );
+    setMessages((prev) => [...older, ...prev]);
+    setWindowStart(page.offset);
+    windowStartRef.current = page.offset;
+    // Hold the reader's place: prepend grew scrollHeight, push scrollTop by
+    // the same delta (same contract as the 1:1 chat surface).
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+    });
+  }, [agentId, fetchPage]);
+
+  const hasMoreOlder = windowStart > 0;
+  const handleScroll = useCallback(
+    (e: UIEvent<HTMLDivElement>) => {
+      const el = e.currentTarget;
+      if (
+        hasMoreOlder &&
+        !loadingOlderRef.current &&
+        el.scrollTop <= AUTO_LOAD_TOP_PX
+      ) {
+        void loadOlder();
+      }
+    },
+    [hasMoreOlder, loadOlder],
+  );
 
   const blocks = useMemo(() => foldMessages(messages), [messages]);
 
@@ -362,7 +466,24 @@ export function ChildSessionView({
         fill="flex"
         containerClassName="min-h-0 flex-1"
         className="px-4 py-3 space-y-3 select-text"
+        viewportRef={viewportRef}
+        onViewportScroll={handleScroll}
       >
+        {hasMoreOlder && (
+          <div
+            className="py-1 text-center text-10 text-text-tertiary"
+            data-testid="subagent-load-older"
+          >
+            {loadingOlder ? (
+              <span className="inline-flex items-center justify-center gap-1.5">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                {t("chatHistory.loadingEarlier")}
+              </span>
+            ) : (
+              <span>{t("chatHistory.scrollForEarlier")}</span>
+            )}
+          </div>
+        )}
         {loading && <p className="text-sm text-text-tertiary">{t("subagent.loading")}</p>}
         {error && (
           <div className="rounded border border-border-outer bg-chat-bubble p-3 text-sm text-text-tertiary">

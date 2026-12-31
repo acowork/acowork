@@ -88,4 +88,61 @@ describe("ChildSessionView citation landing", () => {
       container.querySelector("[data-testid='composer'], [data-testid='chat-composer']"),
     ).toBeNull();
   });
+
+  it("loads an older page when the reader scrolls to the top", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("from_tail=true") || url.includes("tail=true")) {
+        // Newest 2 of 4 — windowStart = 2.
+        return new Response(
+          JSON.stringify({
+            messages: [entry("m2", "user", "第三个"), entry("m3", "assistant", "第四个")],
+            offset: 2,
+            total: 4,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      // Older page: offset 0, limit 2.
+      return new Response(
+        JSON.stringify({
+          messages: [entry("m0", "user", "第一个"), entry("m1", "assistant", "第二个")],
+          offset: 0,
+          total: 4,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { findByText, findByTestId } = render(
+      <ChildSessionView
+        agentId="agent-1"
+        target={{ name: "chat", sessionId: "chat-1" }}
+      />,
+    );
+    await findByText("第四个");
+    expect(await findByTestId("subagent-load-older")).toBeTruthy();
+
+    // Drive the scroll handler the OverlayScrollbar wires through.
+    const viewport = document.querySelector(
+      "[data-testid='subagent-readonly-view'] .overflow-y-auto, [data-testid='subagent-readonly-view'] [class*='overflow']",
+    ) as HTMLElement | null;
+    // Fallback: fire on the scroll container OverlayScrollbar exposes.
+    const scroller =
+      viewport ??
+      (document.querySelector("[data-testid='subagent-readonly-view']")
+        ?.querySelector("div") as HTMLElement | null);
+    expect(scroller).toBeTruthy();
+    Object.defineProperty(scroller!, "scrollTop", { value: 0, writable: true });
+    Object.defineProperty(scroller!, "scrollHeight", {
+      value: 800,
+      writable: true,
+      configurable: true,
+    });
+    scroller!.dispatchEvent(new Event("scroll", { bubbles: true }));
+
+    expect(await findByText("第一个")).toBeTruthy();
+    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
 });

@@ -257,47 +257,90 @@ async function notifyCapsule(
   }
 }
 
+/** One page of a read-only child / execute transcript. */
+export type SessionMessagesPage = {
+  messages: unknown[];
+  readonly: boolean;
+  /** Echoed wire offset (0 = oldest). */
+  offset: number;
+  /** Total raw entries in the session. */
+  total: number;
+};
+
+export type SessionMessagesOpts = {
+  /** Forward offset from the oldest end. Ignored when `fromTail` is true. */
+  offset?: number;
+  limit?: number;
+  /** Anchor the window to the newest `limit` entries (initial open). */
+  fromTail?: boolean;
+};
+
+const DEFAULT_PAGE = 100;
+
+function messagesQuery(opts?: SessionMessagesOpts, tailKey: "tail" | "from_tail" = "from_tail"): string {
+  const limit = opts?.limit ?? DEFAULT_PAGE;
+  const params = new URLSearchParams();
+  params.set("limit", String(limit));
+  // Initial open: from the tail so the caller need not know `total` yet.
+  // Older pages: explicit forward offset (ADR-050).
+  if (opts?.fromTail !== false && opts?.offset === undefined) {
+    params.set(tailKey, "true");
+  } else {
+    params.set("offset", String(opts?.offset ?? 0));
+    params.set(tailKey, "false");
+  }
+  return params.toString();
+}
+
+function parseMessagesPage(
+  body: { messages?: unknown; offset?: unknown; total?: unknown },
+  fallbackOffset: number,
+): SessionMessagesPage {
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  return {
+    messages,
+    readonly: true,
+    offset: typeof body.offset === "number" ? body.offset : fallbackOffset,
+    total: typeof body.total === "number" ? body.total : messages.length,
+  };
+}
+
 /**
  * ADR-135 §9.10 R2 #7 — the second hop: the bot's own (execute) session, read
  * only. The chat surface's delegation bubble opens the execute session this
  * way, so both hops of the reference entry are read-only.
+ *
+ * Agent `/messages` uses `?tail=` (not `from_tail`).
  */
 export async function fetchAgentSessionMessages(
   agentId: string,
   sessionId: string,
-): Promise<{ messages: unknown[]; readonly: boolean; total?: number } | null> {
+  opts?: SessionMessagesOpts,
+): Promise<SessionMessagesPage | null> {
   try {
     const res = await fetch(
-      `${getGatewayUrl()}/api/agents/${agentId}/sessions/${encodeURIComponent(sessionId)}/messages?from_tail=true&limit=100`,
+      `${getGatewayUrl()}/api/agents/${agentId}/sessions/${encodeURIComponent(sessionId)}/messages?${messagesQuery(opts, "tail")}`,
     );
     if (!res.ok) return null;
-    const body = await res.json();
-    return {
-      messages: Array.isArray(body.messages) ? body.messages : [],
-      readonly: true,
-      total: typeof body.total === "number" ? body.total : undefined,
-    };
+    return parseMessagesPage(await res.json(), opts?.offset ?? 0);
   } catch {
     return null;
   }
 }
 
+/** Subagent `/messages` uses `?from_tail=` (child host path). */
 export async function fetchSubagentMessages(
   agentId: string,
   name: string,
   sessionId: string,
-): Promise<{ messages: unknown[]; readonly: boolean; total?: number } | null> {
+  opts?: SessionMessagesOpts,
+): Promise<SessionMessagesPage | null> {
   try {
     const res = await fetch(
-      `${getGatewayUrl()}/api/agents/${agentId}/subagents/${encodeURIComponent(name)}/sessions/${encodeURIComponent(sessionId)}/messages?from_tail=true&limit=100`,
+      `${getGatewayUrl()}/api/agents/${agentId}/subagents/${encodeURIComponent(name)}/sessions/${encodeURIComponent(sessionId)}/messages?${messagesQuery(opts, "from_tail")}`,
     );
     if (!res.ok) return null;
-    const body = await res.json();
-    return {
-      messages: Array.isArray(body.messages) ? body.messages : [],
-      readonly: true,
-      total: typeof body.total === "number" ? body.total : undefined,
-    };
+    return parseMessagesPage(await res.json(), opts?.offset ?? 0);
   } catch {
     return null;
   }

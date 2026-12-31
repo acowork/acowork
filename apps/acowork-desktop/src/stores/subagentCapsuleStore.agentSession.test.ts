@@ -22,7 +22,33 @@ describe("fetchAgentSessionMessages", () => {
     const url = String(fetchMock.mock.calls[0][0]);
     expect(url).toContain("/api/agents/a1/sessions/s1/messages");
     expect(url).not.toContain("/subagents/");
-    expect(page).toEqual({ messages: [{ seq: 1 }], readonly: true });
+    expect(url).toContain("tail=true");
+    expect(url).not.toContain("from_tail=");
+    expect(page).toEqual({
+      messages: [{ seq: 1 }],
+      readonly: true,
+      offset: 0,
+      total: 1,
+    });
+  });
+
+  it("pages older entries with an explicit offset", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ messages: [{ seq: 0 }], offset: 0, total: 120 }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchAgentSessionMessages("a1", "s1", {
+      offset: 0,
+      limit: 20,
+      fromTail: false,
+    });
+
+    const url = String(fetchMock.mock.calls[0][0]);
+    expect(url).toContain("offset=0");
+    expect(url).toContain("limit=20");
+    expect(url).toContain("tail=false");
   });
 
   it("returns null when the read is refused", async () => {
