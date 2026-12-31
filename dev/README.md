@@ -131,7 +131,7 @@ Tests that live outside the Cargo test harness:
 
 | Test | What it covers |
 |---|---|
-| [`e2e_frontend_smoke/smoke_test.py`](e2e_frontend_smoke/smoke_test.py) | The `smoke` mode above. Covers the cases enumerated in `docs/plan/zh/e2e-frontend-smoke-test.md`, plus the PM member feature end-to-end across processes. |
+| [`e2e_frontend_smoke/smoke_test.py`](e2e_frontend_smoke/smoke_test.py) | The `smoke` mode above. Covers the scenarios in [`docs/plan/zh/e2e-scenario-matrix.md`](../docs/plan/zh/e2e-scenario-matrix.md), plus the PM member feature end-to-end across processes. Also gates boot freshness: every process must report the build stamp of the commit under test. |
 | [`e2e_frontend_smoke/onboarding_installs_all_agents.py`](e2e_frontend_smoke/onboarding_installs_all_agents.py) | ADR-059 first-run bootstrap handshake regression. `GET /api/bootstrap` is the readiness source of truth, **not** `/health`. |
 | [`e2e_stop_test.ps1`](desktop/windows/e2e_stop_test.ps1) | Stop-response latency after the control/data channel split: open a WebSocket, stream a long message over HTTP, send `stop` on the first delta, measure the latency. Referenced by [ADR-077](../docs/adr/zh/ADR-077-system-agent-demotion-to-default-agent.md). |
 
