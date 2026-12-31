@@ -42,6 +42,7 @@ pub fn health_route() -> axum::Router<AppState> {
                     status: "ok".to_string(),
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     process: "acowork-user".to_string(),
+                    build_stamp: acowork_core::BUILD_STAMP.to_string(),
                     details: Some(json!({
                         "data_dir": data_dir.display().to_string(),
                         // ADR-114: the account system's first-boot state.

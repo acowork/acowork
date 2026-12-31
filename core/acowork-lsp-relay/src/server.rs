@@ -100,6 +100,7 @@ async fn health_check(State(_state): State<Arc<AppState>>) -> impl IntoResponse 
         status: "ok".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         process: "acowork-lsp-relay".to_string(),
+        build_stamp: acowork_core::BUILD_STAMP.to_string(),
         details: Some(details),
     })
 }

@@ -151,6 +151,9 @@ pub struct HealthResponse {
     pub compiled_eps: String,
     /// Primary EP used by the loaded model, if any.
     pub execution_provider: Option<String>,
+    /// Source commit this binary was built from
+    /// ([`acowork_core::BUILD_STAMP`]) — reported, never enforced.
+    pub build_stamp: String,
 }
 
 /// Model status in health check.
@@ -423,6 +426,7 @@ pub async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoRespon
         model: model_info,
         compiled_eps: crate::ep_select::compiled_ep_summary(),
         execution_provider,
+        build_stamp: acowork_core::BUILD_STAMP.to_string(),
     })
     .into_response()
 }

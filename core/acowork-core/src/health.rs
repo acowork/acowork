@@ -34,6 +34,14 @@ pub struct HealthResponse {
     /// Process-specific payload (model info for embed, language count for LSP relay)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
+    /// Which source commit this process was built from —
+    /// [`crate::BUILD_STAMP`]. Diagnostic only: nothing in the product branch
+    /// on it (mixed builds are a legal deployment state), but an e2e harness
+    /// that just booted a process tree needs to know that every binary in it
+    /// came from the commit under test — a stale sibling answering 404 is the
+    /// failure this field exists to name.
+    #[serde(default)]
+    pub build_stamp: String,
 }
 
 /// Standard SSE event names used by the supervisor.

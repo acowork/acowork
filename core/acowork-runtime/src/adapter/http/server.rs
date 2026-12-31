@@ -1235,6 +1235,9 @@ struct HealthResponse {
     busy: bool,
     /// Count of sessions in an active (non-idle) status.
     turns_in_flight: usize,
+    /// Source commit this Runtime was built from
+    /// ([`acowork_core::BUILD_STAMP`]) — reported, never enforced.
+    build_stamp: &'static str,
 }
 
 async fn health(State(state): State<HttpState>) -> Json<HealthResponse> {
@@ -1260,6 +1263,7 @@ async fn health(State(state): State<HttpState>) -> Json<HealthResponse> {
         degraded_reasons: degraded,
         busy: turns_in_flight > 0,
         turns_in_flight,
+        build_stamp: acowork_core::BUILD_STAMP,
     })
 }
 

@@ -592,6 +592,9 @@ pub struct LivenessResponse {
     /// HTTP port this server listens on — the process identity half of
     /// the liveness contract.
     pub port: u16,
+    /// Source commit this binary was built from
+    /// ([`acowork_core::BUILD_STAMP`]) — reported, never enforced.
+    pub build_stamp: String,
 }
 
 /// `GET /health` — liveness check (no auth required)
@@ -606,6 +609,7 @@ pub async fn health_check(State(state): State<AppState>) -> Json<LivenessRespons
         status: "ok".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         port,
+        build_stamp: acowork_core::BUILD_STAMP.to_string(),
     })
 }
 

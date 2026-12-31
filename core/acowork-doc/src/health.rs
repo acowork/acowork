@@ -21,6 +21,7 @@ pub fn health_route(data_dir: PathBuf) -> axum::Router {
                 status: "ok".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 process: "acowork-doc".to_string(),
+                build_stamp: acowork_core::BUILD_STAMP.to_string(),
                 details: Some(json!({
                     "data_dir": data_dir.display().to_string(),
                 })),

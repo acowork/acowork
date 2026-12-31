@@ -61,6 +61,10 @@ pub struct SubsystemSnapshot {
 #[derive(Debug, Serialize)]
 pub struct GatewaySnapshot {
     pub version: String,
+    /// Source commit this Gateway was built from
+    /// ([`acowork_core::BUILD_STAMP`]). Report-only: the panel shows it, no
+    /// consumer may branch on it (a mixed-build fleet is a normal state).
+    pub build_stamp: String,
     /// ADR-059: per-process instance id (fresh on every start).
     pub instance_id: String,
     pub http_port: u16,
@@ -260,6 +264,7 @@ pub async fn diagnose_services(State(state): State<AppState>) -> Json<ServicesDi
     Json(ServicesDiagnoseResponse {
         gateway: GatewaySnapshot {
             version: env!("CARGO_PKG_VERSION").to_string(),
+            build_stamp: acowork_core::BUILD_STAMP.to_string(),
             instance_id: gw.instance_id.clone(),
             http_port,
             mqtt_port,

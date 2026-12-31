@@ -53,6 +53,18 @@ pub mod mqtt_proto {
     }
 }
 
+/// Build stamp of the binary that compiled this in: git HEAD sha, plus
+/// `-dirty` when the work tree had changes, or `unknown` when the build had
+/// no git (source tarball). See `core/acowork-core/build.rs` for why the
+/// version string cannot serve here.
+///
+/// **Reported, never enforced.** A fleet legitimately runs mixed builds —
+/// the in-app updater replaces a core bundle file by file, and a BYO relay
+/// deployment upgrades its two ends independently — so no process may refuse
+/// another over its stamp. The freshness assertion lives in the e2e harness,
+/// which knows it is testing one worktree.
+pub const BUILD_STAMP: &str = env!("ACOWORK_BUILD_STAMP");
+
 pub mod account;
 pub mod addr;
 pub mod agent_inbox;

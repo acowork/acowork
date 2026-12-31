@@ -29,6 +29,7 @@ pub fn health_route(
                     status: "ok".to_string(),
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     process: "acowork-pm".to_string(),
+                    build_stamp: acowork_core::BUILD_STAMP.to_string(),
                     details: Some(json!({
                         "data_dir": data_dir.display().to_string(),
                         "storage_backend": STORAGE_BACKEND,
