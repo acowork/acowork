@@ -856,6 +856,7 @@ mod tests {
                     initiator: None,
                     visibility: None,
                     chat_session_id: None,
+                    panel_root: None,
                     title: Some("Test session".to_string()),
                     workspace_id: None,
                     model: None,
