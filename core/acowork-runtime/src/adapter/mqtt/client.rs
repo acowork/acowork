@@ -639,6 +639,77 @@ struct RuntimeHandler {
     bootstrap_tx: tokio::sync::watch::Sender<u64>,
 }
 
+impl RuntimeHandler {
+    /// Persist the effective provider snapshot to `agent_provider.json` (so a
+    /// restart can load it) and fan it out to SessionManager. API keys are
+    /// NOT persisted — they stay in `available_cache`, in memory only.
+    ///
+    /// Both provider topics end here: the per-instance one always (it wins
+    /// the effective slot), the 公共 one only while no per-instance snapshot
+    /// is cached. Callers must NOT hold the cache write lock across these
+    /// awaits.
+    async fn propagate_provider_snapshot(
+        &self,
+        snapshot: Option<acowork_core::mqtt_proto::AvailableProviders>,
+    ) {
+        let (provider_list, version, key_vault, default_fallback_models) = match snapshot.as_ref() {
+            Some(p) => {
+                let list = map_provider_refs_to_list_items(&p.providers);
+                let keys = extract_provider_keys(&p.providers);
+                // ADR-056: forward the ordered fallback chain.
+                let dcm: Vec<acowork_core::protocol::FallbackModelRef> = p
+                    .default_fallback_models
+                    .iter()
+                    .map(|r| acowork_core::protocol::FallbackModelRef {
+                        provider_id: r.provider_id.clone(),
+                        model_id: r.model_id.clone(),
+                    })
+                    .collect();
+                (list, p.version, keys, dcm)
+            }
+            None => (vec![], 0, vec![], vec![]),
+        };
+
+        // ADR-133: persist via the AgentConfigService cached on this
+        // handler (same save_* underneath; debt D-018).
+        if let Err(e) = self
+            .agent_config
+            .save_provider_catalog_from_available(&provider_list, version, &default_fallback_models)
+            .await
+        {
+            tracing::warn!(
+                agent_id = %self.agent_id,
+                error = %e,
+                "Failed to persist acowork/global/providers to agent_provider.json"
+            );
+        } else {
+            tracing::info!(
+                agent_id = %self.agent_id,
+                provider_count = provider_list.len(),
+                default_compact_count = default_fallback_models.len(),
+                "Synced provider list from acowork/global/providers into agent_provider.json"
+            );
+        }
+
+        // Forward to SessionManager via channel
+        if let Some(ref tx) = self.provider_update_tx {
+            let update = ProviderUpdate {
+                provider_list,
+                provider_list_version: version,
+                provider_key_vault: key_vault,
+                default_fallback_models,
+            };
+            if let Err(e) = tx.send(update) {
+                tracing::warn!(
+                    agent_id = %self.agent_id,
+                    error = %e,
+                    "Failed to send provider update to SessionManager"
+                );
+            }
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl MqttClientHandler for RuntimeHandler {
     async fn on_publish(&self, topic: &str, payload: &[u8]) {
@@ -648,6 +719,15 @@ impl MqttClientHandler for RuntimeHandler {
         if topic == self.bootstrap_data.providers_topic {
             let mut cache_write = self.available_cache.write().await;
             cache_write.update_agent_providers(payload);
+            // This snapshot wins the effective slot (see
+            // `recompute_effective_providers`), so it is what the Runtime
+            // persists and runs on. `publish_all` sends the 公共 topic
+            // first and this one second, at the same version — fanning out
+            // only from the 公共 message would persist the previous batch's
+            // snapshot forever.
+            let snapshot = cache_write.providers.clone().map(|c| c.value);
+            drop(cache_write);
+            self.propagate_provider_snapshot(snapshot).await;
             return;
         }
         if topic.starts_with("acowork/global/") {
@@ -802,72 +882,16 @@ impl MqttClientHandler for RuntimeHandler {
                     }
                 }
             } else if topic == "acowork/global/providers" {
-                // Persist provider list to agent_provider.json so the
-                // Runtime can load it on restart. API keys are NOT
-                // persisted - they stay in available_cache (in-memory
-                // only).
-                let (provider_list, version, key_vault, default_fallback_models) =
-                    match cache_write.providers.as_ref() {
-                        Some(p) => {
-                            let list = map_provider_refs_to_list_items(&p.providers);
-                            let keys = extract_provider_keys(&p.providers);
-                            // ADR-056: forward the global compact-model
-                            // candidate list. Prefer the list field; fall
-                            // ADR-056: the ordered fallback chain.
-                            let dcm: Vec<acowork_core::protocol::FallbackModelRef> = p
-                                .default_fallback_models
-                                .iter()
-                                .map(|r| acowork_core::protocol::FallbackModelRef {
-                                    provider_id: r.provider_id.clone(),
-                                    model_id: r.model_id.clone(),
-                                })
-                                .collect();
-                            (list, p.version, keys, dcm)
-                        }
-                        None => (vec![], 0, vec![], vec![]),
-                    };
+                // The effective snapshot is `per-instance ⊃ 公共`, so a
+                // cached per-instance one shadows this message — and it
+                // arrives right after, at the same version, and fans out on
+                // its own. Fanning out from here while it is cached would
+                // persist the previous batch's snapshot.
+                let fan_out = cache_write.agent_providers.is_none();
+                let snapshot = cache_write.providers.clone().map(|c| c.value);
                 drop(cache_write);
-
-                // ADR-133: persist via the AgentConfigService cached on this
-                // handler (same save_* underneath; debt D-018).
-                if let Err(e) = self
-                    .agent_config
-                    .save_provider_catalog_from_available(
-                        &provider_list,
-                        version,
-                        &default_fallback_models,
-                    )
-                    .await
-                {
-                    tracing::warn!(
-                        agent_id = %self.agent_id,
-                        error = %e,
-                        "Failed to persist acowork/global/providers to agent_provider.json"
-                    );
-                } else {
-                    tracing::info!(
-                        agent_id = %self.agent_id,
-                        provider_count = provider_list.len(),
-                        default_compact_count = default_fallback_models.len(),
-                        "Synced provider list from acowork/global/providers into agent_provider.json"
-                    );
-                }
-
-                // Forward to SessionManager via channel
-                if let Some(ref tx) = self.provider_update_tx {
-                    let update = ProviderUpdate {
-                        provider_list,
-                        provider_list_version: version,
-                        provider_key_vault: key_vault,
-                        default_fallback_models,
-                    };
-                    if let Err(e) = tx.send(update) {
-                        tracing::warn!(
-                            agent_id = %self.agent_id,
-                            error = %e,
-                            "Failed to send provider update to SessionManager"
-                        );
-                    }
+                if fan_out {
+                    self.propagate_provider_snapshot(snapshot).await;
                 }
             } else if topic == "acowork/global/embedding_models" {
                 // ADR-033 MQTT replacement for the removed gRPC

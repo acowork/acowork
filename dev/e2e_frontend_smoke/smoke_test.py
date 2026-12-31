@@ -1470,28 +1470,12 @@ def _mock_register(http, base, port, pid, protocol=None):
     return True
 
 
-def _mock_restart_runtime(http, base):
-    """Stop + start the agent so a fresh Runtime boots from the retained snapshot.
-
-    TODO(e2e): this restart is a WORKAROUND, not a design. The Runtime's MQTT
-    receive loop wedges permanently after a provider push (process alive, HTTP
-    fine, no further `acowork/global/*` consumed — catalog pinned at the old
-    `version`), so a RUNNING Runtime never applies the mock provider. A fresh
-    process reads the retained snapshot at boot, which does work. Delete this
-    restart and add a regression case once the Runtime deadlock is fixed.
-    """
-    r = http.post(f"{base}/api/agents/{aid()}/stop", json={}, timeout=60)
+def _mock_catalog_version(http, base):
+    """The provider catalog `version` the Runtime has persisted, 0 if unknown."""
+    r = http.get(f"{base}/api/agents/{aid()}/providers")
     if r.status_code != 200:
-        fail(f"runtime stop for provider reload: HTTP {r.status_code} {r.text[:200]}")
-        return False
-    r = http.post(f"{base}/api/agents/{aid()}/start", json={}, timeout=60)
-    if r.status_code not in (200, 409):
-        fail(f"runtime start after provider reload: HTTP {r.status_code} {r.text[:200]}")
-        return False
-    if not wait_runtime_ready(http, base, timeout=40):
-        return False
-    ok("runtime restarted — provider snapshot re-read at boot")
-    return True
+        return 0
+    return (r.json() or {}).get("version") or 0
 
 
 def _mock_wait_catalog(http, base, pid):
@@ -1624,6 +1608,7 @@ def test_tc_llm_01_mock_provider_stream(http, base, mq, ctx):
             ("anthropic", "anthropic", "MOCK-SSE-ANTHROPIC-DONE"),
         )
         pids = {}
+        catalog_version_before = _mock_catalog_version(http, base)
         for wire, protocol, _ in wires:
             pid = f"smoke-mock-{wire}-{random_suffix()}"
             if not _mock_register(http, base, SMOKE_MOCK_PORT, pid, protocol):
@@ -1631,13 +1616,23 @@ def test_tc_llm_01_mock_provider_stream(http, base, mq, ctx):
             registered.append(pid)
             pids[wire] = pid
 
-        # One restart serves both rows, and the turns below mutate no provider,
-        # so nothing re-triggers the MQTT push that wedged the Runtime.
-        if not _mock_restart_runtime(http, base):
-            return
+        # Regression: the RUNNING Runtime must apply the MQTT push on its own.
+        # Registering a provider triggers `publish_all`, which sends the public
+        # provider topic and then this instance's own one (公共 ∪ owner's
+        # private) at the same version. Only the per-instance one is the
+        # effective snapshot — when nothing fanned it out, the catalog stayed
+        # pinned at the previous version and only a restart picked the
+        # provider up.
         for wire, _, _ in wires:
             if not _mock_wait_catalog(http, base, pids[wire]):
                 return
+        catalog_version_after = _mock_catalog_version(http, base)
+        if catalog_version_after <= catalog_version_before:
+            fail(f"provider catalog version did not advance on the MQTT push "
+                 f"({catalog_version_before} → {catalog_version_after})")
+            return
+        ok(f"provider catalog version advanced on the push "
+           f"({catalog_version_before} → {catalog_version_after})")
 
         for wire, protocol, marker in wires:
             pid = pids[wire]
