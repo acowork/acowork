@@ -7,8 +7,9 @@
  *
  *   - **1:1 (one agent)** → `ContextUsageIcon` with `role="chat"` (fold+slide
  *     compress, no window pencil; D24 forbids LLM summary).
- *   - **Group (many agents)** → one summary row per bot (name + % + Used X / Y);
- *     no five-category breakdown.
+ *   - **Group (many agents)** → one summary row per bot, columns in reading
+ *     order: avatar · name · ring · percent · used / window. No five-category
+ *     breakdown.
  *
  * Data is live `context_usage` on the chat-host conversation session, keyed
  * via `useChatHostSession` (user Chat log id → host UUID, subagent resolve
@@ -26,8 +27,17 @@ import {
 } from "../../hooks/useChatHostSessionId";
 import { formatDetailedPercent } from "../../lib/contextUsageBreakdown";
 import { toolbarIconButton } from "../../lib/ui-styles";
+import { AgentAvatar } from "../common/AgentAvatar";
 import { CircularProgressIcon } from "./CircularProgressIcon";
 import { ContextUsageIcon } from "./ContextUsageIcon";
+
+/** What a roster id resolves to for one usage row (name + avatar, same
+ *  resolution the transcript bubbles use — never a bare id fragment). */
+export interface ChatUsageParticipant {
+  name: string;
+  avatarUrl?: string | null;
+  builtinAvatarId?: string | null;
+}
 
 function formatTokens(n: number | undefined): string {
   if (n == null) return "—";
@@ -39,13 +49,13 @@ function formatTokens(n: number | undefined): string {
 export function ChatUsageIcon({
   agentIds,
   chatSessionId,
-  resolveName,
+  resolveWho,
   citedHostByAgent = {},
   pollWhileMissing = false,
 }: {
   agentIds: string[];
   chatSessionId: string;
-  resolveName?: (id: string) => string;
+  resolveWho?: (id: string) => ChatUsageParticipant;
   /** Kept for call-site compatibility; Status link lives inside ContextUsageIcon. */
   editableAgentId?: string;
   /** Optional host UUIDs already known from answer citations, keyed by agent. */
@@ -146,7 +156,7 @@ export function ChatUsageIcon({
         <div
           role="dialog"
           aria-label={t("chatUsage.title")}
-          className="absolute bottom-full right-0 z-50 mb-2 w-72 max-h-[calc(100vh-32px)] select-none overflow-y-auto overscroll-contain rounded-md border border-border-outer bg-modal-surface text-text-secondary shadow-lg"
+          className="absolute bottom-full right-0 z-50 mb-2 w-[23rem] max-h-[calc(100vh-32px)] select-none overflow-y-auto overscroll-contain rounded-md border border-border-outer bg-modal-surface text-text-secondary shadow-lg"
         >
           <div className="flex items-center justify-between px-3 pt-2.5">
             <h2 className="text-sm font-normal text-text-secondary">
@@ -163,11 +173,11 @@ export function ChatUsageIcon({
             </button>
           </div>
 
-          <div className="px-3 pb-2.5 pt-2 text-xs">
+          <div className="px-3 pb-3 pt-2.5 text-xs">
             <GroupBotUsageList
               agentIds={agentIds}
               hostByAgent={hostByAgent}
-              resolveName={resolveName}
+              resolveWho={resolveWho}
             />
             <RouteUsageRow chatSessionId={chatSessionId} />
           </div>
@@ -222,7 +232,7 @@ function RouteUsageRow({ chatSessionId }: { chatSessionId: string }) {
   return (
     <div
       data-testid="route-usage"
-      className="flex items-center justify-between gap-2 border-t border-border-outer/50 py-1.5 mt-1.5"
+      className="flex items-center justify-between gap-2 border-t border-border-outer/50 py-2 pl-7 mt-2"
       title={t("chatUsage.routeHint")}
     >
       <span className="flex min-w-0 items-center gap-1.5">
@@ -242,11 +252,11 @@ function RouteUsageRow({ chatSessionId }: { chatSessionId: string }) {
 function GroupBotUsageList({
   agentIds,
   hostByAgent,
-  resolveName,
+  resolveWho,
 }: {
   agentIds: string[];
   hostByAgent: Record<string, string>;
-  resolveName?: (id: string) => string;
+  resolveWho?: (id: string) => ChatUsageParticipant;
 }) {
   const { t } = useTranslation();
   // Subscribe to a primitive fingerprint so we re-render on usage pushes
@@ -289,33 +299,73 @@ function GroupBotUsageList({
   }
 
   return (
-    <div className="space-y-1">
+    <div className="space-y-1.5">
       {entries.map((e) => (
-        <div
+        <BotUsageRow
           key={e.agentId}
-          className="flex items-center justify-between gap-2 py-0.5"
-        >
-          <span className="flex min-w-0 items-center gap-1.5">
-            <CircularProgressIcon usagePercent={e.percent} />
-            <span className="truncate text-text-secondary">
-              {resolveName?.(e.agentId) || e.agentId.slice(0, 8)}
-            </span>
-          </span>
-          <span className="ml-2 shrink-0 font-mono text-text-tertiary">
-            {e.hasData ? (
-              <>
-                {formatDetailedPercent(e.percent)}%
-                <span className="text-text-disabled"> · </span>
-                {formatTokens(e.used)}
-                <span className="text-text-disabled"> / </span>
-                {formatTokens(e.window)}
-              </>
-            ) : (
-              "—"
-            )}
-          </span>
-        </div>
+          agentId={e.agentId}
+          who={resolveWho?.(e.agentId)}
+          percent={e.percent}
+          used={e.used}
+          windowTokens={e.window}
+          hasData={e.hasData}
+        />
       ))}
+    </div>
+  );
+}
+
+/**
+ * One bot's row, in reading order: avatar · name · ring · percent · used /
+ * window. The ring sits against its percentage (they are one fact), and the
+ * numeric columns are fixed-width and right-aligned so they stack into
+ * columns across rows — a ragged figure column is what made this list
+ * unreadable at a glance.
+ */
+function BotUsageRow({
+  agentId,
+  who,
+  percent,
+  used,
+  windowTokens,
+  hasData,
+}: {
+  agentId: string;
+  who?: ChatUsageParticipant;
+  percent: number;
+  used?: number;
+  windowTokens?: number;
+  hasData: boolean;
+}) {
+  const name = who?.name || agentId.slice(0, 8);
+  return (
+    <div data-testid="bot-usage-row" className="flex items-center gap-2 py-1">
+      <AgentAvatar
+        agentId={agentId}
+        displayName={name}
+        avatarUrl={who?.avatarUrl ?? null}
+        builtinAvatarId={who?.builtinAvatarId ?? null}
+        size={20}
+        className="shrink-0"
+      />
+      <span className="min-w-0 flex-1 truncate text-text-secondary" title={name}>
+        {name}
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        <CircularProgressIcon usagePercent={percent} />
+        <span className="w-12 text-right font-mono tabular-nums text-text-secondary">
+          {hasData ? `${formatDetailedPercent(percent)}%` : "—"}
+        </span>
+      </span>
+      <span className="w-[7rem] shrink-0 text-right font-mono tabular-nums text-text-tertiary">
+        {hasData ? (
+          <>
+            {formatTokens(used)}
+            <span className="text-text-disabled"> / </span>
+            {formatTokens(windowTokens)}
+          </>
+        ) : null}
+      </span>
     </div>
   );
 }

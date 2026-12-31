@@ -2354,7 +2354,7 @@ export function GroupChatPanel({
                 <ChatUsageIcon
                   agentIds={agentParticipants.map((p) => p.id)}
                   chatSessionId={activeGroupId ?? ""}
-                  resolveName={(id) => nameOf(id).name}
+                  resolveWho={nameOf}
                   citedHostByAgent={citedHostByAgent}
                   pollWhileMissing={
                     composerLocked &&
