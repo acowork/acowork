@@ -996,7 +996,10 @@ interface ChatSessionStore {
   loadNewer(chatSessionId: string): Promise<void>;
   /** Jump the window to a search hit's physical line so the panels scroll to
    *  and flash it (ADR-097). `linePos` is the hit's `line_pos`, `seq` its row
-   *  identity (set as `pendingLocateSeq` for the panel effect to consume). */
+   *  identity (set as `pendingLocateSeq` for the panel effect to consume).
+   *  The hit is the FIRST row of the loaded page (not mid-page): locate scrolls
+   *  with `align: "start"`, so the target sits at the viewport top without
+   *  depending on estimated heights of rows above it. */
   jumpToMessage(chatSessionId: string, linePos: number, seq: number): Promise<void>;
   /** Clear a pending locate once the panel has scrolled to it. */
   clearLocate(chatSessionId: string): void;
@@ -1506,23 +1509,35 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
       total = get().windows[chatSessionId]?.total ?? 0;
     }
     if (total <= 0) return;
-    // Center the target: aim to land it mid-viewport by pulling `LEAD` rows
-    // above it, clamped so the page never runs off the newest end.
-    const lead = Math.floor(PAGE / 2);
-    let topPos = Math.min(total - 1, linePos + lead);
+    // Pin the hit as the FIRST row of the page, then fill toward newer. A
+    // mid-page "center" window needed estimated heights of everything above
+    // the target — bot/run rows grow after async projection and the viewport
+    // landed wrong. With the target at index 0 and align-start, no row above
+    // exists to mis-estimate; height of the target itself cannot push it off
+    // the top of the viewport.
+    const clampSpan = (t: number, pos: number) => {
+      const last = Math.min(t - 1, Math.max(0, pos) + PAGE - 1);
+      const first = Math.min(Math.max(0, pos), last);
+      return { first, last, limit: last - first + 1, offset: t - 1 - last };
+    };
+    let span = clampSpan(total, linePos);
     try {
-      let page = await fetchChatMessages(chatSessionId, total - 1 - topPos);
+      let page = await fetchChatMessages(chatSessionId, span.offset, span.limit);
       // The response is authoritative: a row landing between our count read
       // and the fetch shifts every offset (they count back from the newest
       // row), so re-anchor once instead of describing a different span.
       if (page.total !== total) {
         total = page.total;
-        topPos = Math.min(total - 1, linePos + lead);
-        page = await fetchChatMessages(chatSessionId, total - 1 - topPos);
+        span = clampSpan(total, linePos);
+        page = await fetchChatMessages(chatSessionId, span.offset, span.limit);
       }
       const n = page.messages.length;
       if (n === 0) return;
-      const bottom = topPos - n + 1;
+      // Physical start of the returned ascending page — must be the hit when
+      // the math held; if the backend returned a shorter page, trust the
+      // bytes, not the request.
+      const bottom = total - span.offset - n;
+      const topPos = bottom + n - 1;
       set((s) => ({
         windows: {
           ...s.windows,

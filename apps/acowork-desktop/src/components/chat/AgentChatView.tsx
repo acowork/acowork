@@ -942,11 +942,13 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     () => clearLocate(sessionId),
     // The handle path is the only one: a folded row is not a transcript item
     // of its own either, so its seq resolves through the layout's `keyOfSeq`
-    // to the block that holds it (ADR-097).
+    // to the block that holds it (ADR-097). `align: "start"` matches the
+    // store's "hit is firstPos" window — the target is the first loaded row,
+    // so it sits at the viewport top without estimating heights above it.
     (seq) => {
       const key = keyOfSeqRef.current.get(seq);
       if (!key) return false;
-      return listRef.current?.scrollToKey(key, "center") ?? false;
+      return listRef.current?.scrollToKey(key, "start") ?? false;
     },
     // A locate parks the reader mid-history on purpose: take them out of
     // the follow, or the persistent anchor rides the next commit back to

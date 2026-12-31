@@ -54,6 +54,48 @@ const LOAD_MORE_BOTTOM_PX = 80;
 /** Stable empty ref list: a closed dialog must not register block watchers. */
 const NO_REFS: readonly string[] = [];
 
+/**
+ * `exec_ref` is `instance|session|round` (search_index / blockRefOf). The
+ * transcript folds every round of one session into a single run card, so the
+ * history preview must key the same way — by `instance|session` — to pick the
+ * card's latest answer rather than whichever middle round the hit named.
+ */
+function sessionKeyOfExecRef(execRef: string): string | null {
+  const parts = execRef.split("|");
+  if (parts.length < 3) return null;
+  const instanceId = parts[0]?.trim() ?? "";
+  const sessionId = parts[1]?.trim() ?? "";
+  if (!instanceId || !sessionId) return null;
+  return `${instanceId}|${sessionId}`;
+}
+
+/**
+ * Same rule as `ChatRunBubble.latestAnswer`: among rounds of one execution
+ * session that this page has loaded, the newest non-empty answer wins. A
+ * per-hit `blocks[exec_ref].answer` would paint a middle round's text next to
+ * a card that shows the last assistant line.
+ */
+function latestAnswerBySession(
+  hits: readonly HistoryHit[],
+  blocks: Record<string, { projection?: { answer?: { body?: string } | null } | null } | undefined>,
+): Map<string, string> {
+  const best = new Map<string, { linePos: number; body: string }>();
+  for (const h of hits) {
+    if (h.kind !== "execution_round" || !h.exec_ref) continue;
+    const sessionKey = sessionKeyOfExecRef(h.exec_ref);
+    if (!sessionKey) continue;
+    const body = (blocks[h.exec_ref]?.projection?.answer?.body ?? "").trim();
+    if (!body) continue;
+    const cur = best.get(sessionKey);
+    if (!cur || h.line_pos > cur.linePos) {
+      best.set(sessionKey, { linePos: h.line_pos, body });
+    }
+  }
+  const out = new Map<string, string>();
+  for (const [k, v] of best) out.set(k, v.body);
+  return out;
+}
+
 /** Case-insensitive keyword highlight (same shape as GlobalSearchDialog). */
 function highlightParts(text: string, query: string): { text: string; hit: boolean }[] {
   const q = query.trim();
@@ -260,11 +302,10 @@ export function ChatHistoryDialog({
 
   // Execution rounds surface as bodyless reference rows (ADR-106 D3): their
   // answer text lives in the execution session, not the chat log. Resolve each
-  // round's answer fragment through the SAME projection read the transcript
-  // uses (one round read per execution session), keyed by the reference's
-  // `exec_ref`. A round whose projection is not yet readable falls back to its
-  // durable `assignment_brief`, then to a neutral placeholder — never a blank
-  // row, which is what made the history list read as consecutive user messages.
+  // round through the SAME projection read the transcript uses, then pick the
+  // newest non-empty answer per execution session — the run card's rule
+  // (`ChatRunBubble.latestAnswer`). Painting `blocks[hit.exec_ref]` alone put
+  // a middle round's text in the dialog while the card showed the last one.
   const execRefs = useMemo(
     () =>
       hits
@@ -277,6 +318,10 @@ export function ChatHistoryDialog({
   // pending poll, and a CLOSED dialog keeps paying for both — a re-read on every
   // round-state signal and a 15s poll — for rounds nobody is looking at.
   const blocks = useChatBlocks(chatSessionId, open ? execRefs : NO_REFS);
+  const latestAnswers = useMemo(
+    () => latestAnswerBySession(hits, blocks),
+    [hits, blocks],
+  );
 
   const tabs: Array<{ key: HistoryCategory; label: string }> = useMemo(
     () => [
@@ -395,7 +440,8 @@ export function ChatHistoryDialog({
                         name={nameOf(hit.from)}
                         answerBody={
                           hit.kind === "execution_round" && hit.exec_ref
-                            ? blocks[hit.exec_ref]?.projection?.answer?.body
+                            ? latestAnswers.get(sessionKeyOfExecRef(hit.exec_ref) ?? "") ??
+                              blocks[hit.exec_ref]?.projection?.answer?.body
                             : undefined
                         }
                         onJump={jump}
@@ -498,8 +544,8 @@ const TextRow = memo(function TextRow({
 }) {
   // The row's displayable text. A plain speech row shows its own body. An
   // `execution_round` is a bodyless reference (ADR-106 D3), so it shows the
-  // round's answer head fragment from the projection; when that is not yet
-  // readable it falls back to the durable one-line task name, and only when
+  // run's latest answer head (same as the transcript card); when that is not
+  // yet readable it falls back to the durable one-line task name, and only when
   // both are absent to a neutral marker — never an empty line, which is what
   // made the history read as consecutive user messages with no reply between.
   //

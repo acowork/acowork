@@ -170,6 +170,57 @@ describe("ChatHistoryDialog execution rounds", () => {
     expect(screen.getByText("已修复，分页现在铺满整屏。")).toBeTruthy();
   });
 
+  it("paints every round of a run with the card's latest answer, not a middle one", async () => {
+    // The transcript folds rounds of one session into a single run card that
+    // shows `latestAnswer`. The dialog used to render each hit's own round
+    // projection, so an older round's row showed a middle assistant line while
+    // the card showed the last one.
+    const sess = `${AGENT_INSTANCE}|sess-9`;
+    searchChatHistory.mockResolvedValue({
+      hits: [
+        hit({
+          seq: 3,
+          line_pos: 9,
+          from: AGENT_INSTANCE,
+          kind: "execution_round",
+          body: "",
+          exec_ref: `${sess}|r:3`,
+          brief: "第三轮",
+        }),
+        hit({
+          seq: 2,
+          line_pos: 5,
+          from: AGENT_INSTANCE,
+          kind: "execution_round",
+          body: "",
+          exec_ref: `${sess}|r:2`,
+          brief: "第二轮",
+        }),
+      ],
+      total_lines: 10,
+      next_before_line: null,
+    });
+    useChatBlocks.mockReturnValue({
+      [`${sess}|r:3`]: {
+        ref: `${sess}|r:3`,
+        status: "ok",
+        projection: { answer: { body: "最后一条 assistant 答复", ts: "3" }, terminal: true },
+      },
+      [`${sess}|r:2`]: {
+        ref: `${sess}|r:2`,
+        status: "ok",
+        projection: { answer: { body: "中间一轮的答复", ts: "2" }, terminal: true },
+      },
+    });
+
+    await act(async () => {
+      render(<ChatHistoryDialog open chatSessionId="s-1" onClose={() => {}} />);
+    });
+
+    expect(screen.getAllByText("最后一条 assistant 答复")).toHaveLength(2);
+    expect(screen.queryByText("中间一轮的答复")).toBeNull();
+  });
+
   it("falls back to the durable brief when the projection is not readable", async () => {
     searchChatHistory.mockResolvedValue({
       hits: [

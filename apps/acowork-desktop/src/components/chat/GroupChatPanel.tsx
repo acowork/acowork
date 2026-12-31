@@ -1441,7 +1441,9 @@ export function GroupChatPanel({
     (seq) => {
       const key = keyOfSeqRef.current.get(seq);
       if (!key) return false;
-      return listRef.current?.scrollToKey(key, "center") ?? false;
+      // `start`: the store parks the hit as firstPos, so the target is the
+      // first loaded row — top of the viewport, no height estimates above it.
+      return listRef.current?.scrollToKey(key, "start") ?? false;
     },
     // A locate parks the reader mid-history on purpose: take them out of
     // the follow, or the persistent anchor rides the next commit back to

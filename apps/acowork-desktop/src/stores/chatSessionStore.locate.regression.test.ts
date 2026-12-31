@@ -110,29 +110,29 @@ describe("refresh: a doorbell keeps the OLDER pages a reader loaded", () => {
   });
 });
 
-describe("jumpToMessage: land mid-history around a target line_pos", () => {
-  it("centers the target (LEAD above) and parks the cursor over it", async () => {
+describe("jumpToMessage: park the hit as firstPos of the page", () => {
+  it("loads the target as the first row and fills toward newer", async () => {
     await useChatSessionStore.getState().refresh("cs-1", true); // total=120
-    // Target line 60: topPos=min(119,60+25)=85, offset=119-85=34 → [36,85].
+    // Target line 60: lastPos=min(119,60+49)=109, offset=10, limit=50 → [60,109].
     await useChatSessionStore.getState().jumpToMessage("cs-1", 60, 60);
     const w = win("cs-1");
     expect(w.tail).toHaveLength(50);
-    expect(w.firstPos).toBe(36);
-    expect(w.lastPos).toBe(85);
+    expect(w.firstPos).toBe(60);
+    expect(w.lastPos).toBe(109);
+    expect(seqs(w.tail)[0]).toBe(60); // hit is first — locate align-start needs this
     expect(w.older).toEqual([]); // a jump resets the older segment
     expect(w.pendingLocateSeq).toBe(60);
-    // The target row is present in the loaded span so the panel can scroll to it.
-    expect(seqs(w.tail)).toContain(60);
   });
 
-  it("clamps a near-tail jump so lastPos never runs past the newest row", async () => {
+  it("shortens the page near the tail so the hit stays firstPos", async () => {
     await useChatSessionStore.getState().refresh("cs-1", true);
-    // Target 118: topPos=min(119,143)=119, offset=0 → [70,119] (fresh tail page).
+    // Target 118: lastPos=119, limit=2, offset=0 → [118,119] (not a full PAGE).
     await useChatSessionStore.getState().jumpToMessage("cs-1", 118, 118);
     const w = win("cs-1");
     expect(w.lastPos).toBe(119);
-    expect(w.firstPos).toBe(70);
-    expect(seqs(w.tail)).toContain(118);
+    expect(w.firstPos).toBe(118);
+    expect(seqs(w.tail)[0]).toBe(118);
+    expect(w.tail).toHaveLength(2);
     expect(w.pendingLocateSeq).toBe(118);
   });
 
@@ -185,10 +185,10 @@ describe("jumpToMessage: land mid-history around a target line_pos", () => {
     await useChatSessionStore.getState().jumpToMessage("cs-2", 10, 10);
     const w = win("cs-2");
     expect(w.total).toBe(TOTAL);
-    // total=120, target 10: topPos=min(119,35)=35, offset=84 → [0,35], 36 rows.
-    expect(w.firstPos).toBe(0);
-    expect(w.lastPos).toBe(35);
-    expect(seqs(w.tail)).toContain(10);
+    // total=120, target 10: lastPos=59, offset=60, limit=50 → [10,59].
+    expect(w.firstPos).toBe(10);
+    expect(w.lastPos).toBe(59);
+    expect(seqs(w.tail)[0]).toBe(10);
     expect(w.pendingLocateSeq).toBe(10);
   });
 
@@ -204,17 +204,17 @@ describe("jumpToMessage: land mid-history around a target line_pos", () => {
 describe("loadNewer: walk back down from a mid-history window", () => {
   it("appends the block above lastPos without disturbing older", async () => {
     await useChatSessionStore.getState().refresh("cs-1", true);
-    await useChatSessionStore.getState().jumpToMessage("cs-1", 60, 60); // [36,85]
+    await useChatSessionStore.getState().jumpToMessage("cs-1", 60, 60); // [60,109]
     const before = win("cs-1");
-    expect(before.lastPos).toBe(85);
-    expect(before.tail.at(-1)!.seq).toBe(85);
+    expect(before.lastPos).toBe(109);
+    expect(before.tail.at(-1)!.seq).toBe(109);
 
-    // topPos=min(119,85+50)=119, take=34, offset=119-119=0 → [86,119].
+    // topPos=min(119,109+50)=119, take=10, offset=0 → [110,119].
     await useChatSessionStore.getState().loadNewer("cs-1");
     const w = win("cs-1");
     expect(w.lastPos).toBe(119);
     expect(w.tail.at(-1)!.seq).toBe(119);
-    expect(w.tail).toHaveLength(50 + 34);
+    expect(w.tail).toHaveLength(50 + 10);
     expect(w.loadingNewer).toBe(false);
   });
 
@@ -229,7 +229,7 @@ describe("loadNewer: walk back down from a mid-history window", () => {
 describe("refresh: a parked mid-history reader keeps its place", () => {
   it("a non-forced wake folds total only — never yanks the tail back", async () => {
     await useChatSessionStore.getState().refresh("cs-1", true);
-    await useChatSessionStore.getState().jumpToMessage("cs-1", 60, 60); // [36,85], not at tail
+    await useChatSessionStore.getState().jumpToMessage("cs-1", 60, 60); // [60,109], not at tail
 
     const parked = win("cs-1");
     expect(parked.lastPos).toBeLessThan(parked.total - 1);
@@ -237,9 +237,9 @@ describe("refresh: a parked mid-history reader keeps its place", () => {
     await useChatSessionStore.getState().refresh("cs-1"); // wake path, force defaults false
     const w = win("cs-1");
     // Cursor is untouched by the wake: still the mid-history span.
-    expect(w.firstPos).toBe(36);
-    expect(w.lastPos).toBe(85);
-    expect(seqs(w.tail)).toContain(60);
+    expect(w.firstPos).toBe(60);
+    expect(w.lastPos).toBe(109);
+    expect(seqs(w.tail)[0]).toBe(60);
   });
 
   it("force (open / send / tab flip) does reset to the newest page", async () => {
