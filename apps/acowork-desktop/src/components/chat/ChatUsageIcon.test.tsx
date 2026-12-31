@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
+import { COMPRESS_SUMMARY } from "../../lib/session-control";
 
 const mocks = vi.hoisted(() => ({
   resolveChatHostSessionId: vi.fn(),
@@ -48,10 +49,21 @@ vi.mock("./ContextUsageIcon", () => ({
   ),
 }));
 
+const USAGE = {
+  usage_percent: 42,
+  total_tokens: 4200,
+  context_window: 10000,
+  input_tokens: 0,
+  output_tokens: 0,
+  usable_context: 10000,
+};
+
 describe("ChatUsageIcon", () => {
   let fetchSessionStateMock: ReturnType<typeof vi.fn>;
+  const sendCompressMock = vi.fn();
 
   beforeEach(() => {
+    sendCompressMock.mockReset();
     mocks.resolveChatHostSessionId.mockReset();
     useAgentStore.setState({ agents: {} } as never);
     fetchSessionStateMock = vi.fn().mockResolvedValue(undefined);
@@ -59,6 +71,7 @@ describe("ChatUsageIcon", () => {
       agentStates: {},
       fetchSessionState: (...a: unknown[]) =>
         fetchSessionStateMock(...(a as [])),
+      sendCompressAction: sendCompressMock,
     } as Partial<ReturnType<typeof useChatStore.getState>> as never);
     // ADR-137 D12: the popover reads the group's routing spend on open.
     // Default = no usage recorded; the route tests below override it.
@@ -254,5 +267,91 @@ describe("ChatUsageIcon", () => {
     // Read through the same route the settings panel uses.
     const [url] = vi.mocked(fetch).mock.calls.at(-1) as unknown as [string];
     expect(url).toMatch(/\/api\/chat-sessions\/group-1\/route$/);
+  });
+
+  // ── per-bot trim button (ADR-135 D24) ───────────────────────────────
+  async function openGroup(agentStates: unknown) {
+    mocks.resolveChatHostSessionId.mockImplementation(async (agentId: string) =>
+      agentId === "a-1" ? "host-1" : "host-2",
+    );
+    useChatStore.setState({ agentStates } as never);
+    render(<ChatUsageIcon agentIds={["a-1", "a-2"]} chatSessionId="group-1" />);
+    await waitFor(() => {
+      expect(screen.getByLabelText("chatUsage.ariaLabel")).toBeTruthy();
+    });
+    fireEvent.mouseEnter(screen.getByLabelText("chatUsage.ariaLabel"));
+    return screen.getByRole("dialog", { name: "chatUsage.title" });
+  }
+
+  it("group rows carry a trim button that compresses that bot's host session", async () => {
+    const dialog = await openGroup({
+      "a-1": {
+        sessionStates: {
+          "host-1": { contextUsage: USAGE, sessionStatus: { status: "idle" } },
+        },
+      },
+      "a-2": {
+        sessionStates: {
+          "host-2": { contextUsage: USAGE, sessionStatus: { status: "idle" } },
+        },
+      },
+    });
+    const buttons = screen.getAllByLabelText("contextUsage.compressChatWindow");
+    expect(buttons).toHaveLength(2);
+    // Column contract holds: the button is appended after the four read-only
+    // columns, never spliced between them.
+    const rows = dialog.querySelectorAll("[data-testid='bot-usage-row']");
+    expect(Array.from(rows[0].children)).toHaveLength(5);
+    expect(rows[0].lastElementChild?.tagName).toBe("BUTTON");
+
+    fireEvent.click(buttons[0]);
+    expect(sendCompressMock).toHaveBeenCalledWith("a-1", "host-1", COMPRESS_SUMMARY);
+    // The popover stays open — a group may trim several bots in a row.
+    expect(screen.getByRole("dialog", { name: "chatUsage.title" })).toBeTruthy();
+  });
+
+  it("trim button is disabled while the host is busy, compacting, or has no usage", async () => {
+    await openGroup({
+      "a-1": {
+        sessionStates: {
+          "host-1": { contextUsage: USAGE, sessionStatus: { status: "thinking" } },
+        },
+      },
+      "a-2": {
+        sessionStates: { "host-2": { contextUsage: USAGE, isCompacting: true } },
+      },
+    });
+    const buttons = screen.getAllByLabelText("contextUsage.compressChatWindow");
+    for (const b of buttons) {
+      expect((b as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(b);
+    }
+    expect(sendCompressMock).not.toHaveBeenCalled();
+  });
+
+  it("trim button is disabled when the host session is read-only", async () => {
+    useAgentStore.setState({
+      agents: {
+        "a-1": { sessions: [{ session_id: "host-1", can_write: false }] },
+        "a-2": { sessions: [{ session_id: "host-2", can_write: true }] },
+      },
+    } as never);
+    await openGroup({
+      "a-1": {
+        sessionStates: {
+          "host-1": { contextUsage: USAGE, sessionStatus: { status: "idle" } },
+        },
+      },
+      "a-2": {
+        sessionStates: {
+          "host-2": { contextUsage: USAGE, sessionStatus: { status: "idle" } },
+        },
+      },
+    });
+    const buttons = screen.getAllByLabelText("contextUsage.compressChatWindow");
+    expect((buttons[0] as HTMLButtonElement).disabled).toBe(true);
+    expect((buttons[1] as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(buttons[0]);
+    expect(sendCompressMock).not.toHaveBeenCalled();
   });
 });

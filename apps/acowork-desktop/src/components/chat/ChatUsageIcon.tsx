@@ -8,15 +8,15 @@
  *   - **1:1 (one agent)** → `ContextUsageIcon` with `role="chat"` (fold+slide
  *     compress, no window pencil; D24 forbids LLM summary).
  *   - **Group (many agents)** → one summary row per bot, columns in reading
- *     order: avatar · name · ring · percent · used / window. No five-category
- *     breakdown.
+ *     order: avatar · name · ring · percent · used / window · trim. No
+ *     five-category breakdown.
  *
  * Data is live `context_usage` on the chat-host conversation session, keyed
  * via `useChatHostSession` (user Chat log id → host UUID, subagent resolve
  * with the ADR-100 bound-primary fallback).
  */
 import { useEffect, useRef, useState } from "react";
-import { Gauge, Route, X } from "lucide-react";
+import { Gauge, Minimize2, Route, X } from "lucide-react";
 import { useTranslation } from "../../i18n/useTranslation";
 import { getGatewayUrl } from "../../lib/config";
 import { useAuthStore } from "../../stores/authStore";
@@ -26,7 +26,11 @@ import {
   useChatHostSessionMap,
 } from "../../hooks/useChatHostSessionId";
 import { formatDetailedPercent } from "../../lib/contextUsageBreakdown";
+import { COMPRESS_SUMMARY } from "../../lib/session-control";
+import { useSessionReadOnly } from "../../lib/session-write-access";
+import { getProcessingPhase } from "../../lib/types";
 import { toolbarIconButton } from "../../lib/ui-styles";
+import { cn } from "../../lib/utils";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { CircularProgressIcon } from "./CircularProgressIcon";
 import { ContextUsageIcon } from "./ContextUsageIcon";
@@ -304,6 +308,7 @@ function GroupBotUsageList({
         <BotUsageRow
           key={e.agentId}
           agentId={e.agentId}
+          hostSessionId={hostByAgent[e.agentId] ?? null}
           who={resolveWho?.(e.agentId)}
           percent={e.percent}
           used={e.used}
@@ -317,13 +322,17 @@ function GroupBotUsageList({
 
 /**
  * One bot's row, in reading order: avatar · name · ring · percent · used /
- * window. The ring sits against its percentage (they are one fact), and the
+ * window · trim. The trim button is the group's counterpart of 1:1's chat
+ * compress (fold+slide, ADR-135 D24) and stays rendered but disabled when the
+ * gate refuses — removing it would shuffle the fixed-width columns per row.
+ * The ring sits against its percentage (they are one fact), and the
  * numeric columns are fixed-width and right-aligned so they stack into
  * columns across rows — a ragged figure column is what made this list
  * unreadable at a glance.
  */
 function BotUsageRow({
   agentId,
+  hostSessionId,
   who,
   percent,
   used,
@@ -331,13 +340,46 @@ function BotUsageRow({
   hasData,
 }: {
   agentId: string;
+  hostSessionId: string | null;
   who?: ChatUsageParticipant;
   percent: number;
   used?: number;
   windowTokens?: number;
   hasData: boolean;
 }) {
+  const { t } = useTranslation();
   const name = who?.name || agentId.slice(0, 8);
+  // Gating mirrors 1:1's ContextUsageIcon (role="chat"): idle host, not already
+  // compacting (chat compress is a sync fold+slide with no cancel, ADR-135 D24),
+  // a usage figure to act on, and a writable session. Read as primitives in the
+  // row itself so GroupBotUsageList's fingerprint selector stays a string —
+  // zustand v5 compares with Object.is.
+  const isCompacting = useChatStore((s) =>
+    hostSessionId
+      ? s.agentStates[agentId]?.sessionStates[hostSessionId]?.isCompacting ?? false
+      : false,
+  );
+  const sessionStatus = useChatStore((s) =>
+    hostSessionId
+      ? s.agentStates[agentId]?.sessionStates[hostSessionId]?.sessionStatus ?? null
+      : null,
+  );
+  const sendCompressAction = useChatStore((s) => s.sendCompressAction);
+  const readOnly = useSessionReadOnly(agentId, hostSessionId);
+  const canAct =
+    getProcessingPhase(sessionStatus) === "idle" &&
+    !isCompacting &&
+    hasData &&
+    !readOnly;
+  const trimLabel = t("contextUsage.compressChatWindow");
+
+  const handleTrim = () => {
+    if (!canAct || !hostSessionId) return;
+    // Same wire as 1:1 — the Runtime's chat branch folds+slides instead of
+    // summarising. The popover stays open: a group may trim several bots.
+    sendCompressAction(agentId, hostSessionId, COMPRESS_SUMMARY);
+  };
+
   return (
     <div data-testid="bot-usage-row" className="flex items-center gap-2 py-1">
       <AgentAvatar
@@ -366,6 +408,16 @@ function BotUsageRow({
           </>
         ) : null}
       </span>
+      <button
+        type="button"
+        onClick={handleTrim}
+        disabled={!canAct}
+        aria-label={trimLabel}
+        title={trimLabel}
+        className={cn(toolbarIconButton, "disabled:opacity-40")}
+      >
+        <Minimize2 size={14} />
+      </button>
     </div>
   );
 }
