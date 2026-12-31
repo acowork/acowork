@@ -26,9 +26,6 @@ pub use cron::CronService;
 pub mod intent {
     pub use crate::middleware::domain::intent::*;
 }
-pub mod group_route {
-    pub use crate::middleware::domain::group_route::*;
-}
 pub mod group_panel {
     pub use crate::middleware::domain::group_panel::*;
 }

@@ -686,11 +686,13 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // first visible outcome until a row answers its id (the round's reference
   // row, the router's reply, a receipt). `sending` alone only covers the POST —
   // measured 150 ms — which is what left the 0.1 s … 81 s window blank.
+  // The claim drives the WAIT LINE only, never the composer: the runtime steers
+  // a mid-turn chat message into the running turn (ADR-044 §4.5), so a second
+  // send has somewhere to go — waiting for the first answer row locked the human
+  // out for the whole turn. `sending` (the POST itself) is the only lock.
   const turnLive = turnInflight(rows, inflightTurn);
-  // ONE state drives the line and the lock: a wait line with an unlocked
-  // composer invites the second send this Chat has no queue to absorb, and a
-  // locked composer with no line reads as a broken button.
-  const composerLocked = sending || turnLive;
+  const turnWaiting = sending || turnLive;
+  const composerLocked = sending;
   // The turn header's face (ADR-106 revision 2026-11-08): the claim's expected
   // responder, resolved through the registry the bubbles already use. A 1:1
   // chat's claim names exactly its peer — a delivery-decision input, not a
@@ -770,7 +772,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       citedHostIds,
       // Poll only while waiting and still unresolved; once hostSid lands the
       // expression flips false and the hook drops its interval.
-      composerLocked,
+      turnWaiting,
     );
   // Read off the pushed `session_state`, never off cached transcript records:
   // whether a background session's rows landed in this client's window depends
@@ -1046,7 +1048,9 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       }
       const answer = answerWithChoice(lookup.facts, choice);
       if (!answer) return false;
-      void sendText(
+      // Awaited: the card leaves on a click that delivered and re-opens on one
+      // that did not, so the answer has to be the POST's own.
+      return await sendText(
         sessionId,
         answer.text,
         undefined,
@@ -1055,7 +1059,6 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
         directCardAddress(answer),
         resolveExpectedResponders({ peer: agentId }),
       );
-      return true;
     },
     [sendText, sessionId, t, agentId],
   );
@@ -1467,7 +1470,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
               sentence that never changes for the whole turn. The claim, its
               deadline and its takeover anchor are untouched; a wait line with
               no evidence still says the platform's own generic thing. */}
-          {composerLocked && (
+          {turnWaiting && (
             turnLive && turnHeaderIdentities.length > 0 ? (
               <ChatTurnHeader
                 identities={turnHeaderIdentities}
@@ -1717,16 +1720,9 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
                 citedHostByAgent={
                   citedHostIds[0] ? { [agentId]: citedHostIds[0] } : undefined
                 }
-                pollWhileMissing={composerLocked && !chatHostSessionId}
+                pollWhileMissing={turnWaiting && !chatHostSessionId}
               />
-              <Tooltip
-                content={
-                  turnLive
-                    ? t("chatView.notice.turnInflightTooltip")
-                    : t("chatPanel.sendMessage")
-                }
-                variant="plain"
-              >
+              <Tooltip content={t("chatPanel.sendMessage")} variant="plain">
                 <button
                   className={cn(toolbarIconButton, composerSendButton, composerLocked && "opacity-50")}
                   onClick={handleSend}

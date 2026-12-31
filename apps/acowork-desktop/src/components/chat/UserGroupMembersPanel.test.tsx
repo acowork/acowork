@@ -12,15 +12,15 @@
  *   - governance (ADR-098): the owner is a permanent member (badge, no remove,
  *     leave disabled until transfer), rename/transfer only render for
  *     owner/admin, and the actions ride `renameGroup` / `transferOwner`;
- *   - the group chat prompt card follows the same gate: owner/admin only, so
- *     a plain member gets no card at all — not even a read of the prompt.
+ *   - the ADR-138 panel card mounts for every member (read); write controls
+ *     mirror the server's `editable` answer (owner/admin).
  *
  * `addMembers` / `removeMember` / `renameGroup` / `transferOwner` and
  * `fetchDirectory` are the seams; the group is passed straight in as a prop
  * (no store subscription needed).
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, act, fireEvent, waitFor, within } from "@testing-library/react";
+import { render, screen, act, fireEvent, within } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));
 vi.mock("../../lib/config", () => ({ getGatewayUrl: () => "http://gw.test" }));
@@ -52,14 +52,21 @@ const group = {
 
 beforeEach(() => {
   fetchDirectory.mockClear();
-  // The panel mounts cards that fetch over HTTP — stub the transport so they
-  // resolve without a network.
+  // The panel mounts GroupPanelCard, which GETs `/panel` — stub the transport
+  // so it resolves without a network.
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => ({
       ok: true,
       status: 200,
-      json: async () => ({ content: "Prompt.", is_default: true, editable: true }),
+      json: async () => ({
+        panel_enabled: false,
+        panel_rounds_hint: 4,
+        panel_prompt: null,
+        default_rounds_hint: 4,
+        prompt_max_chars: 2000,
+        editable: true,
+      }),
     })),
   );
   useAuthStore.setState({
@@ -196,21 +203,15 @@ describe("UserGroupMembersPanel", () => {
     );
   });
 
-  it("does not show the retired group chat prompt card (ADR-135)", async () => {
+  it("mounts the ADR-138 panel card (and not the retired chat.md card)", async () => {
     // Chat identity is Setup → Chat → Prompts on the bot subagent; the
-    // per-group ADR-099 chat.md card is gone for every role.
+    // per-group ADR-099 chat.md card is gone. Multi-bot collaboration lives
+    // on GroupPanelCard for user_group as well as project_group.
     await act(async () => {
       render(<UserGroupMembersPanel group={{ ...group, owner: ME }} width={260} />);
     });
     expect(screen.queryByTestId("group-chat-prompt")).toBeNull();
-
-    useAuthStore.setState((s) => ({
-      account: { ...s.account!, role: "admin" },
-    }));
-    await act(async () => {
-      render(<UserGroupMembersPanel group={{ ...group, owner: "u-bob" }} width={260} />);
-    });
-    expect(screen.queryByTestId("group-chat-prompt")).toBeNull();
+    expect(await screen.findByTestId("group-panel")).toBeTruthy();
   });
 });
 
@@ -253,46 +254,5 @@ describe("UserGroupMembersPanel — delete group (ADR-098 governance)", () => {
       render(<UserGroupMembersPanel group={{ ...group, owner: "u-bob" }} width={260} />);
     });
     expect(screen.getByRole("button", { name: "Delete group" })).toBeTruthy();
-  });
-});
-
-describe("UserGroupMembersPanel — default responder (ADR-105)", () => {
-  const withAgent = {
-    ...group,
-    // Carol owns it; ME is a plain member. `ag-1` is the only agent.
-    owner: "u-carol",
-    participants: [
-      { id: ME },
-      { id: "u-carol" },
-      { id: "u-bob" },
-      { id: "ag-1", identity: "agent" },
-    ],
-  } as unknown as ChatSessionInfo;
-
-  it("shows the card read-only to a plain member, with the agent members as options", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => ({
-        ok: true,
-        status: 200,
-        json: async () =>
-          String(url).endsWith("/route")
-            ? {
-                auto_route: true,
-                route_prompt: "notes",
-                default_prompt: "Default.",
-                editable: false,
-              }
-            : { content: "Prompt.", is_default: true, editable: true },
-      })),
-    );
-    useProjectGroupStore.setState({ removeMember: vi.fn() } as never);
-    await act(async () => {
-      render(<UserGroupMembersPanel group={withAgent} width={260} />);
-    });
-    const toggle = (await screen.findByTestId("group-route-switch")) as HTMLInputElement;
-    // A plain member may READ the auto-route setting, not change it.
-    await waitFor(() => expect(toggle.checked).toBe(true));
-    expect(toggle.disabled).toBe(true);
   });
 });

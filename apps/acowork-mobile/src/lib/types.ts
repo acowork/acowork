@@ -450,8 +450,8 @@ export interface ChatQuestionState {
   answerable?: boolean
   options: ChatCandidateOption[]
   allow_new_task?: boolean
-  /** ADR-137 D7: seconds until a routing card stops being answerable; the
-   *  surface hides the card when it reaches zero. Absent on every other card. */
+  /** Seconds until a time-bounded card stops being answerable; the surface
+   *  hides the card when it reaches zero. Absent on cards without a deadline. */
   expires_in?: number
 }
 
@@ -496,13 +496,11 @@ export interface ChatMessageRow {
     status?: string
     repo?: string
     notice_type?: string
-    /** ADR-137 D7: the routing judgement's one-line reason, on a
-     *  `route_suggestion` card. */
+    /** Optional one-line reason on a card option or notice. */
     why?: string
-    /** The group `@` fan-out: the participant ids this human row addressed
-     *  (design 27 §5.3.1). The client resolves `@Name` text into this list at
-     *  send time; the service stores it, and the surface paints a chip per id.
-     *  Empty/absent = nobody was named (the default-responder or archive path). */
+    /** The group `@` fan-out: participant ids this row addresses — what the
+     *  human typed at send, or a later in-place re-address (design 27 §5.3.1).
+     *  Empty/absent = nobody was named. */
     mentions?: string[]
     /** ADR-106 D3: the round this reference row names. With `agent_session_id`
      *  + `agent_instance_id` it is the block's address — missing any of the
@@ -623,7 +621,6 @@ export interface ChatBlockEntry {
  *  tooltip, never as the label: a human decides by name, not by inference score. */
 export interface ChatCandidateOption {
   session_id: string
-  /** ADR-137 D7: a routing card's option names the bot it proposes. */
   agent_instance_id?: string
   label?: string
   status?: string
@@ -655,12 +652,6 @@ export interface ChatSessionInfo {
   /** Sidebar meta line for a `project_group` row — the last message's text
    *  (the service owns the truncation). Mirrors the Desktop field. */
   last_message_preview?: string
-  /** ADR-105: the agent instance an un-addressed message in this group is
-   *  routed to. Absent = the group has no default and such a row archives. */
-  default_responder?: string
-  /** ADR-137 D1: the group's auto-route switch (on = un-addressed messages are
-   *  routed). */
-  auto_route?: boolean
   /** Group owner for a `user_group` (ADR-098 governance). */
   owner?: string
 }

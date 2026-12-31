@@ -23,9 +23,9 @@
  */
 
 import { t as tr } from '../i18n'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Sheet } from './ui'
-import { ROUTE_SUGGESTION, ROUTE_SUGGESTION_CLOSED, type CardChoice } from '../lib/chatCardAnswer'
+import type { CardChoice } from '../lib/chatCardAnswer'
 import type { ChatCandidateOption, ChatMessageRow } from '../lib/types'
 import { RETIRED_NOTICES } from '../lib/retiredNotices'
 
@@ -43,16 +43,6 @@ export function ChatNoticeRow({ row, onChoose }: ChatNoticeRowProps) {
   const noticeType = row.meta?.notice_type ?? ''
 
   if (RETIRED_NOTICES.has(noticeType)) return null
-
-  // ADR-137 D7: the closure row is a fact for the projection, never a line.
-  if (noticeType === ROUTE_SUGGESTION_CLOSED) return null
-  // The routing suggestion: the platform's proposal for an un-addressed
-  // message, handed to its author — one option (the proposed bot), the
-  // judgement's reason, and the "don't". Inline rather than a sheet: there is
-  // exactly one option, so a sheet would be two taps for one decision.
-  if (noticeType === ROUTE_SUGGESTION) {
-    return <RouteSuggestionRow row={row} onChoose={onChoose} />
-  }
 
   if (noticeType === 'session_choice' || noticeType === 'confirm_continue') {
     const confirm = noticeType === 'confirm_continue'
@@ -202,67 +192,5 @@ function ChooseSessionSheet({
         )
       })}
     </Sheet>
-  )
-}
-
-/** The routing card (ADR-137 D7). Hidden once spent — answered, closed
- *  (`answerable === false`), or out of time — rather than left as a dead tap.
- *  The service refuses a stale click anyway. */
-function RouteSuggestionRow({
-  row,
-  onChoose,
-}: {
-  row: ChatMessageRow
-  onChoose?: (choice: CardChoice) => void
-}) {
-  const question = row.delivery?.question
-  const option = question?.options[0]
-  const target = option?.agent_instance_id ?? ''
-  const label = option?.label?.trim() || target.slice(0, 8)
-  const why = row.meta?.why?.trim() || option?.why?.trim() || ''
-
-  // The TTL the service reported when this page was read.
-  const expiresIn = question?.expires_in
-  const [expired, setExpired] = useState(expiresIn !== undefined && expiresIn <= 0)
-  useEffect(() => {
-    if (expiresIn === undefined) return
-    setExpired(expiresIn <= 0)
-    if (expiresIn <= 0) return
-    const timer = setTimeout(() => setExpired(true), expiresIn * 1000)
-    return () => clearTimeout(timer)
-  }, [expiresIn, row.meta?.message_id])
-
-  if (row.delivery?.answered || question?.answered || question?.answerable === false || expired || !target) {
-    return null
-  }
-
-  return (
-    <div className="chat-notice-card chat-notice-card-route" data-testid="route-suggestion-card">
-      <div className="chat-notice-card-main">
-        <span className="chat-notice-card-question">{tr('自动路由建议')}</span>
-        {why ? <span className="chat-notice-card-proposal">{why}</span> : null}
-        {!onChoose ? <span className="chat-notice-card-hint">{tr('仅建议，发送由你决定')}</span> : null}
-      </div>
-      {onChoose ? (
-        <span className="chat-notice-card-actions">
-          <button
-            type="button"
-            className="btn btn-accent btn-sm chat-notice-card-go"
-            data-testid="route-suggestion-target"
-            onClick={() => onChoose({ targetAgentId: target })}
-          >
-            {tr('投给 {{name}}', { name: label })}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm chat-notice-card-go"
-            data-testid="route-suggestion-dismiss"
-            onClick={() => onChoose({ dismiss: true })}
-          >
-            {tr('不用')}
-          </button>
-        </span>
-      ) : null}
-    </div>
   )
 }

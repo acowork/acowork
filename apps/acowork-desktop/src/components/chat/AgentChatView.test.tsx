@@ -365,6 +365,13 @@ function sendDisabled(): boolean {
   ).disabled;
 }
 
+/** The composer's own gate: the textarea is never disabled by the turn claim
+ *  (ADR-044 §4.5 steer), only by the POST in flight — so this reads the flag a
+ *  live turn has to leave open. */
+function composerDisabled(): boolean {
+  return (screen.getByRole("textbox") as HTMLTextAreaElement).disabled;
+}
+
 describe("AgentChatView event-log wiring", () => {
   beforeEach(() => {
     chatStates = {};
@@ -614,16 +621,18 @@ describe("AgentChatView event-log wiring", () => {
     });
   });
 
-  it("the claim outliving the POST keeps the line up AND locks the composer (D9)", () => {
+  it("the claim outliving the POST keeps the line up, and leaves the composer live (D9)", () => {
     // The window this exists for: the send has returned, the router is still
     // deciding, the Runtime has written nothing. Nothing in the transcript says
-    // "busy" — only this device's own send does — and a second send here would
-    // race the first turn with no Chat-side queue to absorb it.
+    // "busy" — only this device's own send does — so the line is up. The
+    // composer is NOT locked: the runtime steers a mid-turn message into the
+    // turn that is running (ADR-044 §4.5), so the second send has somewhere to
+    // go, and waiting for the first answer row locked the human out for minutes.
     windows = windowOf(userRow(1, "hello there"));
     inflightMap = { [SESSION]: { messageId: "u1", at: 1 } };
     render(<AgentChatView agentId={AGENT} sessionId={SESSION} />);
     expect(screen.getByRole("status")).toBeTruthy();
-    expect(sendDisabled()).toBe(true);
+    expect(composerDisabled()).toBe(false);
   });
 
   it("a claim naming its responder wears the turn header (ADR-106 rev 2026-11-08)", () => {
@@ -638,9 +647,9 @@ describe("AgentChatView event-log wiring", () => {
     expect(header!.textContent).toContain("Agent A");
     expect(header!.textContent).toContain("chatView.notice.pendingTurnGeneric");
     expect(screen.queryByText("chatView.notice.pendingTurn|Agent A")).toBeNull();
-    // The lock is the header's to keep — the upgrade changes the shape, not
-    // the claim's teeth.
-    expect(sendDisabled()).toBe(true);
+    // The upgrade changes the shape of the wait, not the composer's gate: the
+    // claim never locks it (ADR-044 §4.5 steer).
+    expect(composerDisabled()).toBe(false);
   });
 
   it("the turn header carries the agent's role, as the block header will", () => {

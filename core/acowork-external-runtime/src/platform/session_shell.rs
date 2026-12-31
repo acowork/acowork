@@ -312,6 +312,7 @@ async fn create_session(
         chat_session_id: body
             .chat_session_id
             .filter(|s| !s.trim().is_empty()),
+        panel_root: None,
         aware_users: Vec::new(),
         interveners: Vec::new(),
         title: None,

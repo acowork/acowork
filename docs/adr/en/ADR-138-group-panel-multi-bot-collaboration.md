@@ -4,7 +4,7 @@
 - **Status**: Proposed
 - **Date**: 2026-12-31
 - **Decision makers**: 大鱼
-- **Prerequisites**: ADR-076 decision 4 (an execution session has one initiator), ADR-096 (bounded reads), ADR-098 (unified standard group model), ADR-101 (memory belongs to the service), ADR-105 (group default responder), ADR-106 (chat-execution reference projection, D12 / D15), ADR-135 (chat / execute normalization), ADR-137 (group message routing judgement)
+- **Prerequisites**: ADR-076 decision 4 (an execution session has one initiator), ADR-096 (bounded reads), ADR-098 (unified standard group model), ADR-101 (memory belongs to the service), ADR-105 (group default responder), ADR-106 (chat-execution reference projection, D12 / D15), ADR-135 (chat / execute normalization), ADR-137 (group message routing judgement; retired — historical dependency only)
 
 > **Implementation note**: this ADR landed in the same change as the code. The plan points that the
 > code disproved are collected in the last section ("Corrections made during implementation") —
@@ -95,8 +95,8 @@ rather than being guessed by the client: `@host` cannot tell two topics of one g
 
 `ChatSession` gains `panel_enabled: bool`, `panel_rounds_hint: u32` (default 4; 0 = use the default)
 and `panel_prompt: Option<String>` (≤ `PANEL_PROMPT_MAX_CHARS` = 2000 chars), shaped like and stored
-beside `auto_route` / `route_prompt` in `session.json` — no new table. Read/write through
-`GET` / `PUT /api/chat-sessions/{id}/panel` (mirroring `/route`): reading is participation, writing is
+in `session.json` — no new table. Read/write through
+`GET` / `PUT /api/chat-sessions/{id}/panel`: reading is participation, writing is
 owner-or-admin (reusing `can_govern_group`), and the response's `editable` is the server's answer —
 the frontend mirrors it and never recomputes it.
 
@@ -112,7 +112,7 @@ model's output nor a frontend parse of the body participates in that judgement.
 
 A multi-`@` send's semantics change from "N parallel answers" to "only the first answers", which is a
 visible behaviour change nobody should step on unknowingly. Flipping the switch off is a complete
-rollback (the same shape as ADR-137's `auto_route`).
+rollback to the old N-way fan-out.
 
 ### D7 — No round cap, no wall clock; no fallback
 

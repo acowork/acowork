@@ -6,7 +6,6 @@ pub mod budget;
 pub mod capability;
 pub mod cron;
 pub mod group_panel;
-pub mod group_route;
 pub mod hosted_app;
 pub mod intent;
 pub mod lifecycle;

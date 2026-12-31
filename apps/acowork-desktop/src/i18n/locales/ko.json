@@ -301,7 +301,6 @@
     "notice": {
       "pendingTurn": "{{name}}님이 처리하고 있습니다…",
       "pendingTurnGeneric": "처리하고 있습니다…",
-      "turnInflightTooltip": "이전 메시지가 아직 처리 중입니다",
       "interrupted": "이번 실행이 중단되었습니다",
       "failed": "이번 실행이 실패했습니다",
       "timeout": "이번 실행이 시간 초과되었습니다",
@@ -2625,7 +2624,9 @@
     "panelClose": "주제 종료",
     "panelCloseTitle": "진행자에게 결론을 요청해 이 주제를 종료합니다",
     "panelCloseRequest": "결론을 내고 이 주제를 종료해 주세요.",
-    "panelCloseFailed": "주제를 종료하지 못했습니다"
+    "panelCloseFailed": "주제를 종료하지 못했습니다",
+    "addressWith": "{{name}}에게 전달",
+    "addressFailed": "전달에 실패했습니다"
   },
   "groupPanel": {
     "title": "멀티 봇 협업",

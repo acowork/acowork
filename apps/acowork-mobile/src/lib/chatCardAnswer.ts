@@ -29,17 +29,7 @@ import type { ChatMessageRow } from './types'
 export interface CardChoice {
   sessionId?: string
   forceNew?: boolean
-  /** ADR-137 D7: a routing card's one option — hand the message to THIS bot,
-   *  as a plain direct @ rather than into a named execution session. */
-  targetAgentId?: string
-  /** ADR-137 D7: the routing card's "don't" — close it, deliver nothing. */
-  dismiss?: boolean
 }
-
-/** The two routing notices (ADR-137 D7): the card, and the closure row the
- *  service writes on "don't" — a fact for the projection, never a line. */
-export const ROUTE_SUGGESTION = 'route_suggestion'
-export const ROUTE_SUGGESTION_CLOSED = 'route_suggestion_closed'
 
 /** The facts a re-delivery needs. */
 export interface CardAnswer {
@@ -51,9 +41,6 @@ export interface CardAnswer {
   messageId: string
   sessionId?: string
   forceNew?: boolean
-  /** ADR-137 D7: the bot the routing card proposed — the only address that
-   *  card's answer carries (no session, no new-work flag). */
-  targetAgentId?: string
 }
 
 /**
@@ -73,11 +60,9 @@ export function answerWithChoice(
   // notice write); a card with no author cannot be addressed at all.
   const agentId = facts.agentId.trim()
   if (!agentId || !facts.messageId) return null
-  // A routing card names its own bot: the click only confirms it.
-  const targetAgentId = choice.targetAgentId?.trim() || facts.targetAgentId?.trim() || undefined
   const sessionId = choice.sessionId?.trim() || undefined
   const forceNew = choice.forceNew === true
-  if (!sessionId && !forceNew && !targetAgentId) return null
+  if (!sessionId && !forceNew) return null
   return {
     text: facts.text,
     attachmentIds: facts.attachmentIds,
@@ -85,8 +70,7 @@ export function answerWithChoice(
     messageId: facts.messageId,
     sessionId,
     forceNew,
-    ...(targetAgentId ? { targetAgentId } : {}),
-  };
+  }
 }
 
 /** Whether this human may answer the card (ADR-106 D10). The card asks the
@@ -112,10 +96,6 @@ export function directCardAddress(answer: CardAnswer): ChatAddress {
  *  target of the re-delivery it rides (the Gateway refuses an address that is
  *  not); the group surface owns that pairing, this function only shapes it. */
 export function groupCardAddress(answer: CardAnswer): ChatAddress {
-  // A routing card addresses a bot, not a session: the re-delivery is a plain
-  // direct @ (the target list carries the bot), so no session or new-work
-  // address rides along.
-  if (answer.targetAgentId) return { messageId: answer.messageId }
   return answer.sessionId
     ? { targetSessions: { [answer.agentId]: answer.sessionId }, messageId: answer.messageId }
     : { forceNewFor: [answer.agentId], messageId: answer.messageId }

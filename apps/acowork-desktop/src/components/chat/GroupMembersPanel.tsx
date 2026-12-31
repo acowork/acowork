@@ -30,7 +30,6 @@ import {
 } from "../../views/pm/pmMembers";
 import { MemberManagerDialog } from "../../views/pm/MemberManagerDialog";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
-import { GroupRouteCard } from "./GroupRouteCard";
 import { GroupPanelCard } from "./GroupPanelCard";
 import { usePmProjectStore } from "../../stores/pm/projectStore";
 import { usePmWorkflowStore } from "../../stores/pm/workflowStore";
@@ -219,13 +218,7 @@ function ProjectGroupMembersPanel({ width, onResizeStart, overlay = false }: Gro
           {/* ADR-135: group `chat.md` card removed — chat identity is the
               bot's chat subagent (Setup → Chat → Prompts), not a per-group
               ADR-099 router file the Runtime no longer applies. */}
-          {/* Auto-route switch and routing notes (ADR-137) — shown to every
-              participant (the read is open to members), writable only for
-              owner-or-admin, which the card mirrors from the server's
-              `editable` answer. */}
-          {group?.session_id && <GroupRouteCard sessionId={group.session_id} />}
-          {/* 多 Bot 协作 (ADR-138) — same audience and same governance gate as
-              the auto-route card above: everyone reads, owner-or-admin writes,
+          {/* 多 Bot 协作 (ADR-138) — everyone reads, owner-or-admin writes,
               and the card mirrors the server's `editable` answer. */}
           {group?.session_id && <GroupPanelCard sessionId={group.session_id} />}
         </div>

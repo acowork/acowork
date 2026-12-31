@@ -78,12 +78,6 @@ pub fn chat_session_routes() -> Router<AppState> {
             "/api/chat-sessions/{session_id}/messages/{message_id}/answer",
             get(card_answer),
         )
-        // ADR-137 D7: "don't" on a routing card — one closure row, threaded to
-        // the card, written by the person the card was handed to.
-        .route(
-            "/api/chat-sessions/{session_id}/messages/{message_id}/dismiss",
-            post(card_dismiss),
-        )
         // WeChat-style in-conversation history search (文本 / 图片 / 文件).
         // Participation is the permission (same §5.3 rule as `messages`);
         // the read hits the disposable `search.sqlite` sidecar, never the log.
@@ -96,17 +90,15 @@ pub fn chat_session_routes() -> Router<AppState> {
             "/api/chat-sessions/{session_id}/session-config",
             patch(patch_session_config),
         )
-        // ADR-137: the group's auto-route switch and custom routing prompt.
-        // Read: any participant (the panel needs the current value and the
-        // built-in default); write: owner-or-admin, the same governance gate.
-        // `user_group` / `project_group` only.
+        // In-place re-address: author unions @ targets onto an existing own
+        // user_message (chip data) without a second bubble.
         .route(
-            "/api/chat-sessions/{session_id}/route",
-            get(get_route).put(put_route),
+            "/api/chat-sessions/{session_id}/messages/{message_id}/address",
+            post(address_message),
         )
         // ADR-138 D4: the group's 多 Bot 协作 switch, soft round hint and
-        // collaboration rules. Same read/write gate as `/route`: read is
-        // participation, write is owner-or-admin, and the response says which.
+        // collaboration rules. Read is participation, write is owner-or-admin,
+        // and the response says which.
         .route(
             "/api/chat-sessions/{session_id}/panel",
             get(get_panel).put(put_panel),
@@ -172,11 +164,9 @@ pub fn chat_session_routes() -> Router<AppState> {
             "/internal/chat-sessions/{session_id}/alerts",
             post(system_record_alert),
         )
-        // ADR-137 D12: the Gateway folds a routing judgement's usage into the
-        // group's running total. A counter write, not a chat row — no ring.
         .route(
-            "/internal/chat-sessions/{session_id}/route/usage",
-            post(system_add_route_usage),
+            "/internal/chat-sessions/{session_id}/messages/{message_id}/address",
+            post(system_address_message),
         )
         .route("/internal/chat-sessions/pair", post(system_ensure_pair))
         .route("/internal/chat-sessions/group", post(system_ensure_group))
@@ -992,37 +982,88 @@ async fn card_answer(
         // request was well formed and the card was real, it is simply spent —
         // the surface refreshes instead of reporting a caller bug.
         AnswerError::AlreadyAnswered => ApiError::conflict(e.code()),
-        // ADR-137 D7: a routing card whose TTL ran out or that was closed is
-        // spent the same way an answered one is.
-        AnswerError::Expired | AnswerError::Closed => ApiError::conflict(e.code()),
-        // `not_a_card` / `origin_gone` / `target_unavailable`: the row cannot
-        // stand in for an answer.
+        // `not_a_card` / `origin_gone`: the row cannot stand in for an answer.
         other => ApiError::unprocessable_entity(other.code()),
     })
 }
 
-/// `POST /api/chat-sessions/{session_id}/messages/{message_id}/dismiss` —
-/// close a routing card with "don't" (ADR-137 D7).
-async fn card_dismiss(
+/// Body of `POST …/messages/{message_id}/address`.
+#[derive(Debug, Deserialize)]
+pub struct AddressMessageRequest {
+    /// Agent instance ids to union into `meta.mentions`.
+    #[serde(default)]
+    pub targets: Vec<String>,
+}
+
+fn map_set_mentions_err(e: chat_sessions::SetMentionsError) -> ApiError {
+    match e {
+        chat_sessions::SetMentionsError::NotFound
+        | chat_sessions::SetMentionsError::NotParticipant => {
+            ApiError::not_found("chat session not found")
+        }
+        chat_sessions::SetMentionsError::NotAuthor => ApiError::forbidden("not_author"),
+        chat_sessions::SetMentionsError::NotUserMessage
+        | chat_sessions::SetMentionsError::BadTarget(_) => {
+            ApiError::unprocessable_entity(&e.to_string())
+        }
+        chat_sessions::SetMentionsError::Storage(msg) => ApiError::internal(&msg),
+    }
+}
+
+/// `POST /api/chat-sessions/{session_id}/messages/{message_id}/address` —
+/// author unions @ targets onto an existing own `user_message` so the TO chip
+/// appears without a second bubble. Delivery is the Gateway's job
+/// (`POST /api/intents/address`); this endpoint only patches mentions.
+async fn address_message(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     Path((session_id, message_id)): Path<(String, String)>,
-) -> Result<StatusCode, ApiError> {
+    Json(req): Json<AddressMessageRequest>,
+) -> Result<Json<SessionMessage>, ApiError> {
     let dir = data_dir(&state)?;
     let who = ctx.effective_user_id().to_string();
     let ring_id = session_id.clone();
-    let outcome = tokio::task::spawn_blocking(move || {
-        chat_card::dismiss(&dir, &session_id, &who, &message_id, now_unix())
+    let updated = tokio::task::spawn_blocking(move || {
+        chat_sessions::set_message_mentions(&dir, &session_id, &who, &message_id, req.targets)
     })
     .await
-    .map_err(|e| ApiError::internal(&format!("chat card task failed: {e}")))?;
-    outcome.map_err(|e| match e {
-        AnswerError::NotParticipant => ApiError::not_found("chat session not found"),
-        other => ApiError::unprocessable_entity(other.code()),
-    })?;
-    // The doorbell: every surface re-reads and sees the card closed.
+    .map_err(|e| ApiError::internal(&format!("address task failed: {e}")))?
+    .map_err(map_set_mentions_err)?;
     ring_participants(&data_dir(&state)?, &ring_id);
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(updated))
+}
+
+/// Body of the Gateway-mediated address write (`who` is already verified).
+#[derive(Debug, Deserialize)]
+pub struct SystemAddressMessageRequest {
+    pub who: String,
+    #[serde(default)]
+    pub targets: Vec<String>,
+}
+
+/// `POST /internal/chat-sessions/{session_id}/messages/{message_id}/address` —
+/// Gateway half of in-place re-address after it has verified the caller.
+async fn system_address_message(
+    State(state): State<AppState>,
+    Path((session_id, message_id)): Path<(String, String)>,
+    Json(req): Json<SystemAddressMessageRequest>,
+) -> Result<Json<SessionMessage>, ApiError> {
+    let dir = data_dir_any(&state).await;
+    let ring_id = session_id.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        chat_sessions::set_message_mentions(
+            &dir,
+            &session_id,
+            &req.who,
+            &message_id,
+            req.targets,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::internal(&format!("address task failed: {e}")))?
+    .map_err(map_set_mentions_err)?;
+    ring_participants(&data_dir_any(&state).await, &ring_id);
+    Ok(Json(updated))
 }
 
 async fn patch_session_config(
@@ -1046,112 +1087,12 @@ async fn patch_session_config(
     Ok(Json(session))
 }
 
-// ── Group auto-route options (ADR-137 D1 / D3) ──────────────────────
-
-/// `GET`/`PUT /api/chat-sessions/{session_id}/route` response.
-///
-/// `editable` tells the panel whether the caller may write it: the read is
-/// open to every participant, but only owner-or-admin may change it, and the
-/// panel renders read-only rather than letting a plain member take the 403.
-#[derive(Debug, Serialize)]
-pub struct GroupRouteResponse {
-    /// Whether un-addressed messages in this group are routed at all. A legacy
-    /// group that still names a default responder reads as `true`.
-    pub auto_route: bool,
-    /// The group's custom routing notes, or `null` = the built-in default.
-    pub route_prompt: Option<String>,
-    /// The built-in routing prompt, so the panel can show what the default is
-    /// and what "restore default" goes back to.
-    pub default_prompt: &'static str,
-    /// The group's cumulative routing spend (ADR-137 D12), read by the
-    /// composer's usage menu on the same request as the settings panel.
-    pub route_usage: chat_sessions::RouteUsage,
-    pub editable: bool,
-}
-
-/// `PUT` body. Whole-value replace: `{"auto_route": false, "route_prompt": null}`
-/// turns routing off — un-addressed messages are archived and only humans reply.
-#[derive(Debug, Default, Deserialize)]
-pub struct GroupRouteRequest {
-    #[serde(default)]
-    pub auto_route: bool,
-    #[serde(default)]
-    pub route_prompt: Option<String>,
-}
-
-impl From<GroupRouteRequest> for chat_sessions::RouteOptions {
-    fn from(req: GroupRouteRequest) -> Self {
-        Self {
-            auto_route: req.auto_route,
-            route_prompt: req.route_prompt,
-        }
-    }
-}
-
-/// `GET /api/chat-sessions/{session_id}/route` — the group's auto-route
-/// options. Participation is the read permission; a 1:1 kind has no such
-/// setting and answers 422 (`not_a_group_session`), matching the write.
-async fn get_route(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-    Path(session_id): Path<String>,
-) -> Result<Json<GroupRouteResponse>, ApiError> {
-    let dir = data_dir(&state)?;
-    let who = ctx.effective_user_id().to_string();
-    let is_admin = ctx.is_admin();
-    let resp = offload(move || {
-        let session = chat_sessions::load(&dir, &session_id)?;
-        if !session.participants.iter().any(|p| p.id == who) {
-            return Err("not_a_participant".to_string());
-        }
-        if !session.kind.is_group() {
-            return Err("not_a_group_session".to_string());
-        }
-        Ok(GroupRouteResponse {
-            editable: chat_sessions::can_govern_group(&session, &who, is_admin),
-            auto_route: session.auto_route_enabled(),
-            route_prompt: session.route_prompt,
-            default_prompt: chat_kinds::ROUTE_DEFAULT_PROMPT,
-            route_usage: session.route_usage,
-        })
-    })
-    .await?;
-    Ok(Json(resp))
-}
-
-/// `PUT /api/chat-sessions/{session_id}/route` — replace the group's auto-route
-/// options. Every gate (participation, kind, owner-or-admin, prompt length)
-/// lives in the store and runs on the locked snapshot.
-async fn put_route(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AuthContext>,
-    Path(session_id): Path<String>,
-    Json(req): Json<GroupRouteRequest>,
-) -> Result<Json<GroupRouteResponse>, ApiError> {
-    let dir = data_dir(&state)?;
-    let who = ctx.effective_user_id().to_string();
-    let is_admin = ctx.is_admin();
-    let session = offload(move || {
-        chat_sessions::set_route_options(&dir, &session_id, &req.into(), &who, is_admin)
-    })
-    .await?;
-    Ok(Json(GroupRouteResponse {
-        auto_route: session.auto_route_enabled(),
-        route_prompt: session.route_prompt,
-        default_prompt: chat_kinds::ROUTE_DEFAULT_PROMPT,
-        route_usage: session.route_usage,
-        // The caller just wrote it, so by construction they may govern it.
-        editable: true,
-    }))
-}
-
 // ── 多 Bot 协作 options (ADR-138 D4 / D6) ────────────────────────────
 
 /// `GET`/`PUT /api/chat-sessions/{session_id}/panel` response — the group's
-/// 多 Bot 协作 settings. Same shape as [`GroupRouteResponse`], and for the same
-/// reason: `editable` is the server's answer to "may this caller write it"
-/// (owner-or-admin through `can_govern_group`), and the panel mirrors it instead
-/// of re-deriving a permission of its own.
+/// 多 Bot 协作 settings. `editable` is the server's answer to "may this caller
+/// write it" (owner-or-admin through `can_govern_group`), and the panel mirrors
+/// it instead of re-deriving a permission of its own.
 #[derive(Debug, Serialize)]
 pub struct GroupPanelResponse {
     /// The switch the whole feature hangs on. Off = the old N-way fan-out.
@@ -1527,33 +1468,6 @@ async fn system_record_alert(
         crate::mqtt_publisher::notify_chat_changed(&id);
     }
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Body of `POST /internal/chat-sessions/{session_id}/route/usage`: the
-/// provider-reported usage of one routing judgement.
-#[derive(Debug, Deserialize)]
-pub struct SystemRouteUsageRequest {
-    #[serde(default)]
-    pub prompt_tokens: u64,
-    #[serde(default)]
-    pub completion_tokens: u64,
-}
-
-/// `POST /internal/chat-sessions/{session_id}/route/usage` — add one routing
-/// judgement's tokens to the group's running total (ADR-137 D12). Returns the
-/// new total so the caller could log it; best-effort by contract, the
-/// judgement's outcome never depends on this write.
-async fn system_add_route_usage(
-    State(state): State<AppState>,
-    Path(session_id): Path<String>,
-    Json(req): Json<SystemRouteUsageRequest>,
-) -> Result<Json<chat_sessions::RouteUsage>, ApiError> {
-    let dir = data_dir_any(&state).await;
-    let usage = offload(move || {
-        chat_sessions::add_route_usage(&dir, &session_id, req.prompt_tokens, req.completion_tokens)
-    })
-    .await?;
-    Ok(Json(usage))
 }
 
 #[derive(Debug, Deserialize)]
@@ -4647,172 +4561,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    }
-    /// ADR-137 on the wire: the auto-route switch and custom prompt are
-    /// readable by every member (`editable` tells the panel whether to offer a
-    /// save), writable only by the owner or an admin, hidden from a non-member,
-    /// bounded in length, and refused (422) for a 1:1 session.
-    #[tokio::test]
-    async fn group_route_is_member_readable_owner_writable_and_bounded() {
-        let dir = test_support::temp_dir("chatsessapi");
-        let app = router(&dir);
-        let admin = login(&app, "root", test_support::PWD).await;
-        let (alice, alice_token) = make_user(&app, &admin, "alice").await;
-        let (bob, bob_token) = make_user(&app, &admin, "bob").await;
-        let (_carol, carol_token) = make_user(&app, &admin, "carol").await;
-        let agent = "8b0b4d2e-0000-4000-8000-00000000a9e1";
-
-        let resp = app
-            .clone()
-            .oneshot(req(
-                "POST",
-                "/api/chat-sessions",
-                Some(&format!(
-                    r#"{{"kind":"user_group","participants":["{alice}","{bob}","{agent}"],"title":"team"}}"#
-                )),
-                Some(&alice_token),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::CREATED);
-        let session_id = json(resp).await["session_id"].as_str().unwrap().to_string();
-        let uri = format!("/api/chat-sessions/{session_id}/route");
-
-        // Fresh group: off with no custom prompt, and the founder may set it.
-        let resp = app
-            .clone()
-            .oneshot(req("GET", &uri, None, Some(&alice_token)))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let body = json(resp).await;
-        assert_eq!(body["auto_route"].as_bool(), Some(false));
-        assert_eq!(body["route_prompt"], serde_json::Value::Null);
-        assert_eq!(
-            body["default_prompt"].as_str(),
-            Some(acowork_core::intent::chat_kinds::ROUTE_DEFAULT_PROMPT)
-        );
-        assert_eq!(body["editable"].as_bool(), Some(true));
-
-        // A plain member reads (read-only) but cannot write.
-        let resp = app
-            .clone()
-            .oneshot(req("GET", &uri, None, Some(&bob_token)))
-            .await
-            .unwrap();
-        assert_eq!(json(resp).await["editable"].as_bool(), Some(false));
-        let resp = app
-            .clone()
-            .oneshot(req(
-                "PUT",
-                &uri,
-                Some(r#"{"auto_route":true}"#),
-                Some(&bob_token),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-
-        // The owner turns it on with a prompt; the response and the next read agree.
-        let on = r#"{"auto_route":true,"route_prompt":"数据问题找分析师"}"#;
-        let resp = app
-            .clone()
-            .oneshot(req("PUT", &uri, Some(on), Some(&alice_token)))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let body = json(resp).await;
-        assert_eq!(body["auto_route"].as_bool(), Some(true));
-        assert_eq!(body["route_prompt"].as_str(), Some("数据问题找分析师"));
-        let resp = app
-            .clone()
-            .oneshot(req("GET", &uri, None, Some(&bob_token)))
-            .await
-            .unwrap();
-        assert_eq!(
-            json(resp).await["route_prompt"].as_str(),
-            Some("数据问题找分析师")
-        );
-
-        // An over-long prompt is refused and nothing is stored.
-        let long = "x".repeat(acowork_core::intent::chat_kinds::ROUTE_PROMPT_MAX_CHARS + 1);
-        let resp = app
-            .clone()
-            .oneshot(req(
-                "PUT",
-                &uri,
-                Some(&format!(
-                    r#"{{"auto_route":false,"route_prompt":"{long}"}}"#
-                )),
-                Some(&alice_token),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let resp = app
-            .clone()
-            .oneshot(req("GET", &uri, None, Some(&alice_token)))
-            .await
-            .unwrap();
-        let body = json(resp).await;
-        assert!(
-            body["auto_route"].as_bool().unwrap(),
-            "rejected write changed nothing"
-        );
-
-        // A stranger gets the hidden 404 on both verbs.
-        let resp = app
-            .clone()
-            .oneshot(req("GET", &uri, None, Some(&carol_token)))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-        let resp = app
-            .clone()
-            .oneshot(req("PUT", &uri, Some("{}"), Some(&carol_token)))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-
-        // Turning it off goes back to archive-only.
-        let resp = app
-            .clone()
-            .oneshot(req(
-                "PUT",
-                &uri,
-                Some(r#"{"auto_route":false,"route_prompt":null}"#),
-                Some(&alice_token),
-            ))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let body = json(resp).await;
-        assert_eq!(body["auto_route"].as_bool(), Some(false));
-        assert_eq!(body["route_prompt"], serde_json::Value::Null);
-
-        // A 1:1 session has no such setting (the panel never asks, the API says no).
-        let pair_uri = {
-            let resp = app
-                .clone()
-                .oneshot(req(
-                    "POST",
-                    "/api/chat-sessions",
-                    Some(&format!(
-                        r#"{{"kind":"user_agent","participants":["{alice}","{agent}"]}}"#
-                    )),
-                    Some(&alice_token),
-                ))
-                .await
-                .unwrap();
-            assert_eq!(resp.status(), StatusCode::CREATED);
-            let sid = json(resp).await["session_id"].as_str().unwrap().to_string();
-            format!("/api/chat-sessions/{sid}/route")
-        };
-        let resp = app
-            .clone()
-            .oneshot(req("GET", &pair_uri, None, Some(&alice_token)))
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

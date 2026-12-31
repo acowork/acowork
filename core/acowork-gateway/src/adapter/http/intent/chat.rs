@@ -16,7 +16,6 @@ use acowork_core::protocol::{CHAT_ATTACHMENTS_PARAM, ChatAttachmentMeta};
 use crate::http::routes::{ApiError, AppState};
 use crate::service::chat_page;
 use crate::service::group_panel;
-use crate::service::group_route;
 use crate::service::intent::chat_client;
 use crate::service::intent::chat_turn;
 use crate::service::intent::delivery;
@@ -31,6 +30,7 @@ use super::common::{
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/intents/mentions", post(deliver_mentions))
+        .route("/api/intents/address", post(address_message))
         .route("/api/intents/chat-message", post(deliver_chat_message))
         .route(
             "/api/intents/chat-attachments/{target}/{session_id}/{attachment_id}/{message_id}",
@@ -317,10 +317,9 @@ pub struct MentionRequest {
     /// Explicit target agent instances (the client resolves @name to
     /// instance ids; the Gateway never parses free text — §5).
     ///
-    /// **Empty is meaningful** (ADR-105): the human addressed nobody, so the
-    /// group's default responder answers — or, with no responder configured,
-    /// the message is stored and no agent wakes (§5.3.1's historical rule).
-    /// Empty therefore no longer means "not a fan-out"; it means "you decide".
+    /// **Empty is meaningful**: the human addressed nobody. With no reply to
+    /// a round either, the message is archived and no agent wakes — talking
+    /// to a bot in a group requires `@` (or a later in-place re-address).
     #[serde(default)]
     pub targets: Vec<String>,
     /// The message text (already archived as a `user_message` row by
@@ -328,14 +327,13 @@ pub struct MentionRequest {
     pub text: String,
     /// ADR-106 D6 level 1: the id of the chat row this message answers. When
     /// that row is an `execution_round` reference, the message is addressed to
-    /// the round's execution session and the turn never reaches the Chat
-    /// Router — replying to a block is addressing, not a guess.
+    /// the round's agent and the turn never reaches the Chat Router — replying
+    /// to a block is addressing, not a guess.
     ///
     /// Empty, or a row that is not a reference, means "not addressed": the
-    /// ladder continues at its next level and the sender's `@` (or the group's
-    /// default responder) decides. A reply to a block therefore outranks an
-    /// `@` typed into the same composer, which is the honest precedence — the
-    /// human pointed at a specific round of work.
+    /// ladder continues at the sender's `@`. A reply to a block therefore
+    /// outranks an `@` typed into the same composer — the human pointed at a
+    /// specific round of work.
     #[serde(default)]
     pub in_reply_to: String,
     /// Optional conversation continuation (empty → new conversation).
@@ -450,12 +448,10 @@ fn replied_round_agent(row: Option<&serde_json::Value>) -> Option<String> {
 /// round's projection, it is not a second chat row). The session's repo binding
 /// is injected server-side (§4.1).
 ///
-/// **Un-addressed messages come here too** (ADR-105). `targets: []` means the
-/// human named nobody, which is the overwhelmingly common way to answer an
-/// agent that just spoke — and which used to be handed to the plain chat write
-/// entry, where it was stored and forgotten. The group's configured default
-/// responder takes the turn; with none configured the row is archived exactly
-/// as before, and the response says so (`routed: "archived"`).
+/// **Un-addressed messages come here too.** `targets: []` with no reply-to-round
+/// means the human named nobody: the row is archived and no agent wakes
+/// (`routed: "archived"`). Addressing a bot later is
+/// [`address_message`] (`POST /api/intents/address`).
 async fn deliver_mentions(
     State(state): State<AppState>,
     auth: Option<axum::extract::Extension<crate::http::auth_middleware::AuthContext>>,
@@ -485,8 +481,8 @@ async fn deliver_mentions(
     // turn describe one and the same turn.
     let exec_attachments = exec_attachment_labels(&attached_items);
     // A group message may carry text, attachments, or both — but not neither.
-    // Targets are optional since ADR-105: an empty list asks the Gateway to
-    // resolve the group's default responder (or archive, when it has none).
+    // Empty targets archive (no @ / no reply-to-round); addressing later is
+    // `POST /api/intents/address`.
     if req.text.trim().is_empty() && req.attachment_ids.is_empty() && exec_attachments.is_empty() {
         return Err(ApiError::bad_request(
             "a group message needs text and/or attachments",
@@ -515,20 +511,13 @@ async fn deliver_mentions(
     let chat_kind = session.kind.clone();
     let repo = session.repo.clone().unwrap_or_default();
 
-    // ── Routing (ADR-105) ───────────────────────────────────────────────
-    // An explicit @ is the human's own answer to "who handles this", so the
-    // targets are used as given. With no @ the group's default responder — if
-    // it has one and it is still a live agent member — answers instead; with
-    // neither, the message keeps the historical archive-only behaviour (§5.3.1
-    // before ADR-105): it is stored, no agent wakes, no error.
+    // ── Addressing ladder ───────────────────────────────────────────────
+    // An explicit @ is the human's own answer to "who handles this". With no
+    // @ and no reply-to-round, the message is archive-only: stored, no agent
+    // wakes, no error. Talking to a bot later is `POST /api/intents/address`.
     //
-    // Resolved BEFORE the row is written because the decision belongs on the
-    // row: `auto_routed_to` is a fact of that utterance ("this one went to X
-    // without being addressed to X"), not a separate event to reconcile later.
-    //
-    // ADR-106 D6: the ladder's first rung is checked first. A reply to a block
-    // names both the agent and the execution session, so it resolves the target
-    // the same way an `@` does — from a durable row, never from a guess.
+    // ADR-106 D6: a reply to a block names the agent from a durable row, so it
+    // resolves the target the same way an `@` does — never from a guess.
     let replied_round = if req.in_reply_to.trim().is_empty() {
         None
     } else {
@@ -543,43 +532,12 @@ async fn deliver_mentions(
         .flatten()
     };
     let replied_agent = replied_round_agent(replied_round.as_ref());
-    // ADR-137 D2/D4: the permission view the delivery and the routing
-    // judgement share — read once, used by both.
     let enforce = intent_enforce_permissions(&state).await;
-    let (auto_routed_to, mut targets): (Option<String>, Vec<String>) = match &replied_agent {
+    let mut targets: Vec<String> = match &replied_agent {
         // A reply to a round wakes the agent that owns it; which execution
         // session then runs is the chat agent's decision, not this one's.
-        Some(agent) => (Some(agent.clone()), vec![agent.clone()]),
-        None => {
-            // ADR-137 D1: the ladder after an `@` is the group's default
-            // responder (legacy, still honoured while the row carries one),
-            // then the auto-route switch. With the switch on, a group where
-            // only one bot could answer gets it delivered straight — no
-            // model call; anything else is left to the judgement below.
-            let responder = if req.targets.is_empty() {
-                if let Some(legacy) = session.live_default_responder() {
-                    Some(legacy.to_string())
-                } else if session.auto_route_enabled() {
-                    group_route::context::direct_target(
-                        &state.gateway_state,
-                        &session,
-                        enforce,
-                        &req.from_user,
-                    )
-                    .await
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let targets: Vec<String> = if req.targets.is_empty() {
-                responder.iter().cloned().collect()
-            } else {
-                req.targets.clone()
-            };
-            (responder, targets)
-        }
+        Some(agent) => vec![agent.clone()],
+        None => req.targets.clone(),
     };
 
     // An `@` that names an agent outside this Chat's roster is refused here,
@@ -608,13 +566,10 @@ async fn deliver_mentions(
     // the whole fan-out is refused — the message would have no durable
     // address and no reply coordinate.
     //
-    // `mentions` keeps its meaning — the agents the HUMAN named — so an
-    // auto-routed target never appears there (the transcript would draw a
-    // chip the sender never typed). The auto decision travels in
-    // `auto_routed_to`, which records where the sentence went and drives no
-    // rendering: a surface's wait line claims its OWN send only, keyed by the
+    // `mentions` is what the human named (or later re-addressed onto the row).
+    // A surface's wait line claims its OWN send only, keyed by the
     // `message_id` returned below and ended by the first row that answers it
-    // (ADR-106 D9 / D14, superseding ADR-105 D4's evidence-slot reading).
+    // (ADR-106 D9 / D14).
     let row_id = match req.message_id.as_deref().map(str::trim) {
         None | Some("") => uuid::Uuid::new_v4().to_string(),
         Some(id) if is_valid_row_id(id) => id.to_string(),
@@ -748,14 +703,6 @@ async fn deliver_mentions(
     if replied_round.is_some() && !req.in_reply_to.trim().is_empty() {
         meta["in_reply_to"] = serde_json::Value::String(req.in_reply_to.trim().to_string());
     }
-    if let Some(responder) = auto_routed_to.as_deref()
-        && let Some(map) = meta.as_object_mut()
-    {
-        map.insert(
-            "auto_routed_to".to_string(),
-            serde_json::Value::String(responder.to_string()),
-        );
-    }
     // The stored row's attachment metadata (name / mime / size, re-read from
     // the session's `files/` dir by the store) rides along to every mentioned
     // agent, so its Chat Router sees what this turn actually carried. Ids still
@@ -788,51 +735,6 @@ async fn deliver_mentions(
     // caller can tell "nobody was asked" from "everybody was and they all
     // failed" — the two used to be indistinguishable (and both silent).
     if targets.is_empty() {
-        // ADR-137 D2: with the switch on and nobody addressed, a multi-bot
-        // group gets one background judgement. The response is already decided
-        // ("archived") and nothing waits on a provider here; the judgement's
-        // only trace is a confirmation card, appended later, that the author
-        // may accept or close.
-        if session.auto_route_enabled() && session.live_default_responder().is_none() {
-            let app = state.clone();
-            let request = group_route::RouteRequest {
-                chat_session_id: req.chat_session_id.clone(),
-                author: req.from_user.clone(),
-                row_id: row_id.clone(),
-                text: req.text.clone(),
-                mentions: req.targets.clone(),
-                // The attachment's type, never its bytes — and not its
-                // user-chosen file name either (ADR-137 D4).
-                attachment_kinds: exec_attachments
-                    .iter()
-                    .map(|l| l.format.clone().unwrap_or_else(|| l.kind.clone()))
-                    .collect(),
-            };
-            tokio::spawn(async move {
-                let route = app.group_route.clone();
-                // `judge` takes the request by value and `write_card` needs it
-                // again afterwards — the one place a clone is owed.
-                let (context, result) = group_route::service::judge(
-                    &app.gateway_state,
-                    &route,
-                    port,
-                    &request.chat_session_id,
-                    enforce,
-                    request.clone(),
-                )
-                .await;
-                let (Some(context), Some(group_route::Verdict::Target { agent_instance_id, why })) =
-                    (context, result.verdict())
-                else {
-                    return;
-                };
-                if let Err(e) =
-                    group_route::service::write_card(port, &context, &request, agent_instance_id, why).await
-                {
-                    tracing::warn!(error = %e, "group route: routing card not written");
-                }
-            });
-        }
         return Ok(Json(serde_json::json!({
             "message_id": row_id,
             "routed": "archived",
@@ -1008,7 +910,235 @@ async fn deliver_mentions(
 
     Ok(Json(serde_json::json!({
         "message_id": row_id,
-        "routed": if auto_routed_to.is_some() { "responder" } else { "mentions" },
+        "routed": "mentions",
+        "results": results,
+    })))
+}
+
+/// Body of `POST /api/intents/address` — in-place re-address of an existing
+/// own `user_message`: patch `meta.mentions` then fan-out without a second bubble.
+#[derive(Debug, Deserialize)]
+pub struct AddressRequest {
+    pub chat_session_id: String,
+    pub from_user: String,
+    /// The existing `user_message` row to re-address.
+    pub message_id: String,
+    /// Agent instance ids to union into mentions and deliver to.
+    pub targets: Vec<String>,
+    #[serde(default)]
+    pub interrupt: Option<bool>,
+}
+
+/// `POST /api/intents/address` — author later `@`s a bot on an existing own
+/// archive-only `user_message`: update `meta.mentions` (TO chip) then deliver
+/// under the same `message_id` (no second bubble).
+async fn address_message(
+    State(state): State<AppState>,
+    auth: Option<axum::extract::Extension<crate::http::auth_middleware::AuthContext>>,
+    Json(req): Json<AddressRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let verified_user = auth
+        .as_ref()
+        .map(|axum::extract::Extension(c)| c.effective_user_id().to_string())
+        .unwrap_or_default();
+    if verified_user.is_empty() || verified_user != req.from_user {
+        return Err(ApiError::unauthorized(
+            "address sender must match the authenticated user",
+        ));
+    }
+    let message_id = req.message_id.trim();
+    if message_id.is_empty() || !is_valid_row_id(message_id) {
+        return Err(ApiError::bad_request(
+            "message_id must be 1-64 chars of [A-Za-z0-9_-]",
+        ));
+    }
+    let mut targets: Vec<String> = req
+        .targets
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    targets.sort();
+    targets.dedup();
+    if targets.is_empty() {
+        return Err(ApiError::bad_request("address requires at least one target"));
+    }
+
+    let gw = state.gateway_state.read().await;
+    let user_port = gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port);
+    let (mqtt, registry) = (
+        state.mqtt_gateway_client.clone(),
+        state.agent_registry.clone(),
+    );
+    drop(gw);
+    let port = user_port
+        .ok_or_else(|| ApiError::service_unavailable("chat sessions require the user service"))?;
+
+    let session = chat_client::load_session(port, &req.chat_session_id)
+        .await
+        .map_err(|e| ApiError::not_found(&format!("chat session not loadable: {e}")))?;
+    if !session.participants.iter().any(|p| p.id() == req.from_user) {
+        return Err(ApiError::forbidden("address sender is not a participant"));
+    }
+    let outsiders: Vec<&str> = targets
+        .iter()
+        .filter(|t| !session.participants.iter().any(|p| p.id() == **t))
+        .map(String::as_str)
+        .collect();
+    if !outsiders.is_empty() {
+        return Err(ApiError::bad_request(&format!(
+            "@ names an agent that is not a participant of this session: {}",
+            outsiders.join(", ")
+        )));
+    }
+
+    let updated = chat_client::set_message_mentions(
+        port,
+        &req.chat_session_id,
+        message_id,
+        &req.from_user,
+        &targets,
+    )
+    .await
+    .map_err(|e| {
+        if e.contains("403") || e.contains("not_author") {
+            ApiError::forbidden("not_author")
+        } else if e.contains("404") || e.contains("not_found") {
+            ApiError::not_found("message not found")
+        } else if e.contains("422") || e.contains("bad_target") || e.contains("not_user_message") {
+            ApiError::unprocessable_entity(&e)
+        } else {
+            ApiError::service_unavailable(&e)
+        }
+    })?;
+
+    let text = updated
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let attachment_ids: Vec<String> = updated
+        .get("attachments")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| a.get("id").and_then(|v| v.as_str()).map(str::to_string))
+                .collect()
+        })
+        .or_else(|| {
+            updated.get("attachment_ids").and_then(|v| {
+                serde_json::from_value::<Vec<String>>(v.clone()).ok()
+            })
+        })
+        .unwrap_or_default();
+    let chat_attachments = chat_client::attachment_meta_from_row(&updated);
+    let chat_kind = session.kind.clone();
+    let repo = session.repo.clone().unwrap_or_default();
+    let enforce = intent_enforce_permissions(&state).await;
+    let row_id = message_id.to_string();
+
+    if mqtt.is_none() || registry.is_none() {
+        return Err(ApiError::internal(
+            "Gateway MQTT control plane is not available",
+        ));
+    }
+
+    let mut results = Vec::new();
+    for target in &targets {
+        let target_info = {
+            let gw = state.gateway_state.read().await;
+            gw.resolve_installed_key(target)
+                .and_then(|k| gw.installed(&k).cloned())
+        };
+        let Some(target_info) = target_info else {
+            results.push(serde_json::json!({
+                "target": target, "status": "failed",
+                "error_code": "target_not_installed",
+            }));
+            report_delivery_alert(
+                port,
+                &req.chat_session_id,
+                target,
+                &row_id,
+                "target_not_installed",
+            )
+            .await;
+            continue;
+        };
+        if !chat_client::may_receive_intent(
+            enforce,
+            &target_info.manifest.permissions,
+            &target_info.manifest.agent_id,
+            &target_info.instance_id,
+            &req.from_user,
+        ) {
+            results.push(serde_json::json!({
+                "target": target, "status": "failed",
+                "error_code": "not_authorized",
+            }));
+            report_delivery_alert(
+                port,
+                &req.chat_session_id,
+                target,
+                &row_id,
+                "not_authorized",
+            )
+            .await;
+            continue;
+        }
+
+        let delivery_id = uuid::Uuid::new_v4().to_string();
+        let params = chat_delivery_params(&text, &attachment_ids, &chat_attachments, &chat_kind);
+        let dreq = delivery::DeliveryRequest {
+            aware_users: Vec::new(),
+            message_id: delivery_id.clone(),
+            conversation_id: String::new(),
+            from_instance: req.from_user.clone(),
+            from_session_id: String::new(),
+            target_instance: target.clone(),
+            action: "chat".to_string(),
+            params_json: params.to_string(),
+            source_chat_session_id: req.chat_session_id.clone(),
+            chat_grant: chat_grant(&req.chat_session_id, true, Some(true)),
+            repo: repo.clone(),
+            session_config_json: String::new(),
+            kind: "user_message".to_string(),
+            in_reply_to: row_id.clone(),
+            status: String::new(),
+            has_human: Some(true),
+            chat_attachment_ids: attachment_ids.clone(),
+            chat_row_id: row_id.clone(),
+            interrupt: req.interrupt,
+        };
+        let outcome = state
+            .intent_delivery
+            .wake_and_deliver(
+                &dreq,
+                acowork_core::timeout_config::constants::INTENT_DEFAULT,
+            )
+            .await;
+        let failed = match outcome {
+            Ok(()) => None,
+            Err(e) => Some((e.code(), e.to_string())),
+        };
+        results.push(match failed.as_ref() {
+            None => serde_json::json!({
+                "target": target, "message_id": delivery_id, "status": "delivered",
+            }),
+            Some((code, error)) => serde_json::json!({
+                "target": target, "message_id": delivery_id, "status": "failed",
+                "error_code": code, "error": error,
+            }),
+        });
+        if let Some((code, _)) = failed {
+            report_delivery_alert(port, &req.chat_session_id, target, &row_id, code).await;
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "message_id": row_id,
+        "routed": "address",
+        "mentions": updated.get("meta").and_then(|m| m.get("mentions")).cloned().unwrap_or(serde_json::json!([])),
         "results": results,
     })))
 }
@@ -1017,7 +1147,7 @@ async fn deliver_mentions(
 /// named agent, in the order they were named.
 ///
 /// One implementation, shared with the wake planner: `group_panel::context::roster`
-/// reads the labels (the same list the routing judgement uses, ADR-137 D4) and
+/// reads the labels (via [`crate::service::intent::eligible_agents`]) and
 /// `group_panel::service::roster_json` projects them. A second copy here would be
 /// a second answer to "what is this agent called in this group".
 async fn panel_roster(

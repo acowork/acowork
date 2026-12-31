@@ -954,8 +954,6 @@ export interface CardAnswerFacts {
   messageId: string
   text: string
   attachmentIds: string[]
-  /** ADR-137 D7: present only for a routing card — the bot it proposed. */
-  targetAgentId?: string
 }
 
 /** `gone` = the row can never stand in for an answer any more (not a card, its
@@ -991,7 +989,6 @@ export async function fetchCardAnswer(
     message_id?: string
     text?: string
     attachment_ids?: string[]
-    target_agent_id?: string
   }
   return {
     ok: true,
@@ -1000,23 +997,7 @@ export async function fetchCardAnswer(
       messageId: v.message_id ?? '',
       text: v.text ?? '',
       attachmentIds: v.attachment_ids ?? [],
-      ...(v.target_agent_id ? { targetAgentId: v.target_agent_id } : {}),
     },
-  }
-}
-
-/** `POST /api/chat-sessions/{id}/messages/{card_id}/dismiss` — close a routing
- *  card with "don't" (ADR-137 D7). The service writes the closure row (a refresh
- *  or another device must still see it closed) and rings the participants; only
- *  the person the card was handed to may. `409` = already closed or expired: the
- *  card is spent either way, which is the outcome the tap wanted. */
-export async function dismissRouteCard(chatSessionId: string, cardMessageId: string): Promise<void> {
-  const res = await authedFetch(
-    `/api/chat-sessions/${encodeURIComponent(chatSessionId)}/messages/${encodeURIComponent(cardMessageId)}/dismiss`,
-    { method: 'POST' },
-  )
-  if (!res.ok && res.status !== 409) {
-    throw new GatewayError(res.status, await res.text().catch(() => ''))
   }
 }
 
@@ -1235,15 +1216,12 @@ export interface MentionSendResponse {
 }
 
 /**
- * The group send entry (design 27 §5.3.1, ADR-105): the Gateway writes the
- * ONE `user_message` row and routes a turn per target — so a group send must
+ * The group send entry (design 27 §5.3.1): the Gateway writes the ONE
+ * `user_message` row and routes a turn per target — so a group send must
  * NOT also post the message.
  *
- * An EMPTY `targets` is the "nobody was addressed" case, and it is a real
- * instruction, not a missing one: the Gateway resolves the group's default
- * responder (or archives the row when the group has none). Routing an
- * un-addressed message is a server decision, not a client one — the same
- * entry serves both, which is what keeps an un-addressed reply from vanishing.
+ * An EMPTY `targets` archives the row (no bot is addressed). Talking to a bot
+ * later is `addressGroupMessage` / `POST /api/intents/address`.
  */
 export async function fanoutMentions(
   me: string,
@@ -1278,6 +1256,32 @@ export async function fanoutMentions(
     ...(forceNewFor.length > 0 ? { force_new_for: forceNewFor } : {}),
     ...(address?.messageId ? { message_id: address.messageId } : {}),
     ...(interrupt ? { interrupt: true } : {}),
+  })
+}
+
+/** In-place re-address of an existing group `user_message` (same message_id). */
+export interface AddressMessageResponse {
+  message_id: string
+  routed?: string
+  mentions?: string[]
+  results?: Array<{ target?: string; status?: string }>
+}
+
+/**
+ * Patch `meta.mentions` on an existing own unanswered archive-only bubble and
+ * deliver to the named targets — no second bubble (desktop parity).
+ */
+export async function addressGroupMessage(
+  me: string,
+  chatSessionId: string,
+  messageId: string,
+  targets: string[],
+): Promise<AddressMessageResponse> {
+  return req<AddressMessageResponse>('POST', '/api/intents/address', {
+    chat_session_id: chatSessionId,
+    from_user: me,
+    message_id: messageId,
+    targets,
   })
 }
 

@@ -190,9 +190,9 @@ function roundRow(seq: number, execSid = EXEC): ChatMessageRow {
   });
 }
 
-/** The composer gate proper: the textarea is disabled by exactly one flag,
- *  `composerLocked`, so it separates the claim's lock from the button's other
- *  reason to sit out (an empty draft). */
+/** The composer's own gate: the textarea is disabled by exactly one flag,
+ *  `composerLocked` (the POST in flight) — never by the claim, so this separates
+ *  a live send from the button's other reason to sit out (an empty draft). */
 function composerLocked(): boolean {
   return (screen.getByRole("textbox") as HTMLTextAreaElement).disabled;
 }
@@ -222,7 +222,10 @@ describe("GroupChatPanel in-flight turn claim", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("no network in test")));
   });
 
-  it("the claim past the POST holds the line up and locks the composer (D9)", () => {
+  it("the claim past the POST holds the line up and leaves the composer live (D9)", () => {
+    // The claim is the WAIT LINE's state, not the composer's lock: a turn runs
+    // for minutes, and the runtime steers a mid-turn message into it
+    // (ADR-044 §4.5), so the human may speak again before the answer lands.
     tail = [row(1, { body: "fix the pagination" })];
     inflightMap = { [GROUP]: { messageId: "m1", at: 1 } };
     render(<GroupChatPanel />);
@@ -230,8 +233,9 @@ describe("GroupChatPanel in-flight turn claim", () => {
     expect(screen.getByRole("status").textContent).toContain(
       "chatView.notice.pendingTurnGeneric",
     );
-    expect(composerLocked()).toBe(true);
-    expect(sendDisabled()).toBe(true);
+    expect(composerLocked()).toBe(false);
+    typeDraft();
+    expect(sendDisabled()).toBe(false);
   });
 
   it("a claim naming its responders wears the turn header (ADR-106 rev 2026-11-08)", () => {
@@ -245,7 +249,7 @@ describe("GroupChatPanel in-flight turn claim", () => {
     expect(header!.textContent).toContain("Agent A");
     // The centered line steps back — one statement, one shape.
     expect(document.querySelector("[data-event-text]")).toBeNull();
-    expect(composerLocked()).toBe(true);
+    expect(composerLocked()).toBe(false);
   });
 
   it("a single-responder claim carries that agent's role, as its block will", () => {

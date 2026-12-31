@@ -8,7 +8,7 @@
  * account.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, act, waitFor } from "@testing-library/react";
+import { render, screen, act } from "@testing-library/react";
 
 vi.mock("../../lib/config", () => ({ getGatewayUrl: () => "http://gw.test" }));
 vi.mock("../../lib/auth-api", () => ({ fetchDirectory: vi.fn(async () => []) }));
@@ -92,62 +92,5 @@ describe("GroupMembersPanel — project group prompt card retired (ADR-135)", ()
       });
       expect(screen.queryByTestId("group-chat-prompt")).toBeNull();
     }
-  });
-});
-
-describe("GroupMembersPanel — project group auto-route (ADR-137)", () => {
-  const withAgent = {
-    ...project,
-    members: [
-      { instance_id: ME, kind: "user", added_at: "2026-01-01T00:00:00Z" },
-      { instance_id: "ag-1", kind: "agent", added_at: "2026-01-01T00:00:00Z" },
-    ],
-  } as unknown as PmProject;
-
-  /** Route the route GET separately from the prompt GET. */
-  function stubFetch(autoRoute: boolean, editable: boolean) {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => ({
-        ok: true,
-        status: 200,
-        json: async () =>
-          String(url).endsWith("/route")
-            ? {
-                auto_route: autoRoute,
-                route_prompt: autoRoute ? "notes" : null,
-                default_prompt: "Default.",
-                editable,
-              }
-            : { content: "Prompt.", is_default: true, editable: true },
-      })),
-    );
-  }
-
-  it("shows the route card to a PLAIN member read-only (the read is open)", async () => {
-    usePmProjectStore.setState({ projects: [withAgent] } as never);
-    stubFetch(true, false);
-    loginAs(ME);
-    await act(async () => {
-      render(<GroupMembersPanel width={260} />);
-    });
-    const toggle = (await screen.findByTestId("group-route-switch")) as HTMLInputElement;
-    // Read-only for a non-governor: the panel mirrors the server's answer
-    // instead of re-deriving the governance rule.
-    await waitFor(() => expect(toggle.checked).toBe(true));
-    expect(toggle.disabled).toBe(true);
-    expect(screen.getByTestId("group-route").textContent).toContain("Auto-route");
-  });
-
-  it("renders the switch writable for the owner", async () => {
-    usePmProjectStore.setState({ projects: [withAgent] } as never);
-    stubFetch(false, true);
-    loginAs(OWNER);
-    await act(async () => {
-      render(<GroupMembersPanel width={260} />);
-    });
-    const toggle = (await screen.findByTestId("group-route-switch")) as HTMLInputElement;
-    await waitFor(() => expect(toggle.disabled).toBe(false));
-    expect(toggle.checked).toBe(false);
   });
 });

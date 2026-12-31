@@ -10,7 +10,7 @@
  * - unresolved host → render nothing (no dead gauge).
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatUsageIcon } from "./ChatUsageIcon";
 import { useAgentStore } from "../../stores/agentStore";
 import { useChatStore } from "../../stores/chatStore";
@@ -73,16 +73,6 @@ describe("ChatUsageIcon", () => {
         fetchSessionStateMock(...(a as [])),
       sendCompressAction: sendCompressMock,
     } as Partial<ReturnType<typeof useChatStore.getState>> as never);
-    // ADR-137 D12: the popover reads the group's routing spend on open.
-    // Default = no usage recorded; the route tests below override it.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({ ok: false, json: async () => null }),
-    );
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
   });
 
   it("renders nothing when the chat has no agent participants", () => {
@@ -217,56 +207,6 @@ describe("ChatUsageIcon", () => {
     // No five-category labels in the group summary.
     expect(dialog.textContent).not.toContain("contextUsage.categories.systemPrompt");
     expect(dialog.textContent).not.toContain("contextUsage.categories.tools");
-    // No billable routing judgement → no route row (a zero is not a fact).
-    expect(dialog.querySelector("[data-testid='route-usage']")).toBeNull();
-  });
-
-  it("group shows the routing spend as one cumulative total, no window", async () => {
-    mocks.resolveChatHostSessionId.mockImplementation(async (agentId: string) =>
-      agentId === "a-1" ? "host-1" : null,
-    );
-    useChatStore.setState({
-      agentStates: {
-        "a-1": {
-          sessionStates: {
-            "host-1": {
-              contextUsage: {
-                usage_percent: 42,
-                total_tokens: 4200,
-                context_window: 10000,
-                input_tokens: 0,
-                output_tokens: 0,
-                usable_context: 10000,
-              },
-            },
-          },
-        },
-      },
-    } as never);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          route_usage: { calls: 2, prompt_tokens: 1200, completion_tokens: 40 },
-        }),
-      }),
-    );
-
-    // A two-bot roster: the group surface (the 1:1 composer reuses the
-    // execute menu and never shows this row).
-    render(<ChatUsageIcon agentIds={["a-1", "a-2"]} chatSessionId="group-1" />);
-    await waitFor(() => {
-      expect(screen.getByLabelText("chatUsage.ariaLabel")).toBeTruthy();
-    });
-    fireEvent.mouseEnter(screen.getByLabelText("chatUsage.ariaLabel"));
-    const row = await screen.findByTestId("route-usage");
-    expect(row.textContent).toContain("chatUsage.route");
-    expect(row.textContent).toContain("chatUsage.routeTotal");
-    expect(row.textContent).toContain("1.2K");
-    // Read through the same route the settings panel uses.
-    const [url] = vi.mocked(fetch).mock.calls.at(-1) as unknown as [string];
-    expect(url).toMatch(/\/api\/chat-sessions\/group-1\/route$/);
   });
 
   // ── per-bot trim button (ADR-135 D24) ───────────────────────────────

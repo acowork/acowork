@@ -536,6 +536,25 @@ describe("the in-flight turn claim (ADR-106 D9)", () => {
     expect(claimOf("grp-1")?.messageId).toBe("row-1");
   });
 
+  it("arms wait-line responders from delivered targets, not the full @ list (ADR-138)", async () => {
+    // With panel_enabled the Gateway truncates multi-@ to the host and only
+    // that agent appears in results — the client's mention list still named
+    // everybody, and arming that list painted a false turn header.
+    respondTo("/api/intents/mentions", {
+      message_id: "row-1",
+      routed: "mentions",
+      results: [{ target: "host-a", message_id: "d-1", status: "delivered" }],
+    });
+    await useChatSessionStore
+      .getState()
+      .sendGroupText("grp-1", "@A @B collaborate", ["host-a", "part-b"], undefined, undefined, undefined, [
+        "host-a",
+        "part-b",
+      ]);
+    expect(claimOf("grp-1")?.messageId).toBe("row-1");
+    expect(claimOf("grp-1")?.responders).toEqual(["host-a"]);
+  });
+
   it("an archived group row claims nothing — the row IS the outcome", async () => {
     respondTo("/api/intents/mentions", {
       message_id: "row-1",

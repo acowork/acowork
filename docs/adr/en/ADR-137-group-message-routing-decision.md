@@ -1,21 +1,19 @@
 # ADR-137: Group Message Routing — a Group-Level Auto-Route Switch, One Bare Model Call in the Gateway, and the Answer Is a Confirmation Card or Silence
 
 - **Number**: ADR-137
-- **Status**: Proposed
+- **Status**: Superseded / Retired
 - **Date**: 2026-12-30
 - **Decider**: 大鱼
-- **Amends**: [ADR-105](./ADR-105-group-default-responder.md) **D1–D3, D6, D7** (this ADR replaces the default responder with a group-level auto-route switch and overturns D7's exclusion of group-level LLM routing; ADR-105 D5's live alert is untouched)
+- **Amends**: [ADR-105](./ADR-105-group-default-responder.md) **D1–D3, D6, D7** (this ADR once replaced the default responder with a group-level auto-route switch; the whole path is now retired)
 - **Depends on**: ADR-096 (bounded reads), ADR-098 (unified group model), ADR-099 (Chat session LLM router), ADR-100 (chat event log), ADR-103 (provider protocol probe), ADR-105 (group default responder), ADR-106 (chat-execution reference projection), ADR-135 §9 (chat/execute unification)
+
+> **Retirement note (2026-12-31)**: auto-route / group LLM judgement is deleted entirely. Bare group messages (no `@`, no reply-to-round) always archive; talking to a bot requires `@`, or a later in-place re-address of an unanswered own `user_message` (union into `meta.mentions`, then deliver — no second bubble). Old `route_suggestion` / `route_suggestion_closed` rows join `RETIRED_NOTICES`.
 
 > **Revision record (2026-12-30, after review)**: the first draft hung the judgement off a deployment-level switch and ranked the default responder ahead of it. This revision: (1) replaces the default responder with a group-level `auto_route` switch; (2) lets a group customise the routing prompt, with a built-in default; (3) delivers deterministically, without a model call, in one-bot groups when the switch is on; (4) de-duplicates the judgement per human message row instead of per session; (5) writes a closure row for "don't"; (6) fixes two conflicts between the card row and the write entry; (7) stops the routing card from marking the human row as "handled".
 
 ## Summary
 
-When a group message mentions nobody and neither a threaded reply nor a human-typed `@` matches, the group itself decides what happens: **with auto-route off, the message is archived and only humans can reply; with auto-route on, the Gateway makes one bare model call — no tools, no session, no streaming — that picks one of the group's agent participants (or explicitly none). With a target, the result is a confirmation card handed to the person who wrote the sentence, who decides; with no target, no card and no delivery.**
-
-A group with exactly one bot needs no judgement: with the switch on, the message goes straight to it.
-
-In one line: the judgement is advisory only; the delivery right stays with the human. The model does not join the group, is not a member, and owns no session.
+~~When a group message mentions nobody…~~ (body kept as history; product rule is the retirement note above.)
 
 ## Background
 

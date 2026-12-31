@@ -6,11 +6,12 @@
 //! which is what makes an unbounded loop impossible without a cap or a timer
 //! (ADR-138 D1).
 //!
-//! Module shape (the same pure / I/O split as [`super::group_route`]):
+//! Module shape (pure / I/O split):
 //!
 //! - [`kernel`] — pure: the `@` scan, the topic's state folded out of its rows,
 //!   and the next wake. No I/O, no Gateway state; unit-tested against values.
-//! - [`context`] — the bounded reads: the roster and the topic's rows.
+//! - [`context`] — the bounded reads: the roster and the topic's rows
+//!   (roster cut shared with [`super::intent::eligible_agents`]).
 //! - [`service`] — the orchestration: which deliveries a landed row owes.
 
 pub mod context;

@@ -2,7 +2,7 @@
  * GroupPanelCard — the group's 多 Bot 协作 switch, soft round hint and
  * collaboration rules (ADR-138 D4 / D6).
  *
- * Pins the wiring, not the pixels — the same contract as GroupRouteCard:
+ * Pins the wiring, not the pixels:
  *   - opening the card GETs `chat-sessions/{id}/panel` and mirrors the switch,
  *     the hint, the rules and the server's `editable` answer (the card must
  *     not re-derive the governance rule);

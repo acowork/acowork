@@ -10,13 +10,15 @@
  *
  * Send channels (§5.3, ADR-106 D6/D7):
  * - plain text  -> `/api/intents/mentions` with no targets: the Gateway
- *   delivers to the group's default responder, or archives the row;
+ *   archives the row (no bot is addressed; ADR-137 auto-route retired);
  * - `@Agent`    -> the same entry with `targets` (one row + one turn each).
  *   That is the whole mention gesture: ADR-135 D27 retired the second level
  *   (naming one of the agent's execution sessions) — `target_sessions` /
  *   `force_new_for` are left to the card-answer path only;
  * - reply to a block -> `/api/intents/chat-message` with `in_reply_to`, which
- *   the Gateway resolves into that round's agent and session (level 1).
+ *   the Gateway resolves into that round's agent and session (level 1);
+ * - right-click an own unanswered archive-only bubble ->
+ *   `POST /api/intents/address` (patch `meta.mentions` + deliver, same id).
  * A card is answered inside its block, against the execution session (D8) —
  * it is not a chat row and never travels through this composer.
  *
@@ -84,7 +86,6 @@ import { ChatNoticeEventRow } from "./ChatNoticeEventRow";
 import { DeliveryAlertLine } from "./DeliveryAlertLine";
 import {
   answerWithChoice,
-  dismissRouteCard,
   groupCardAddress,
   isCardNotice,
   type CardAnswerHandler,
@@ -281,6 +282,9 @@ interface RowProps {
   /** Right-click on a participant's avatar / name → the panel's "@name"
    *  menu. Undefined when the panel has no mention target for that row. */
   onMentionContextMenu?: (e: ReactMouseEvent, id: string) => void;
+  /** Right-click on an own unanswered `user_message` → re-address with a live
+   *  agent participant (in-place @, no second bubble). */
+  onAddressContextMenu?: (e: ReactMouseEvent, row: ChatMessageRow) => void;
   /** Answer an addressing card (ADR-106 D6 levels 3 and 5) by re-delivering the
    *  utterance it asks about, now addressed. Undefined for a read-only viewer
    *  (D10): deciding where someone else's words go is not a bystander's call. */
@@ -449,6 +453,7 @@ const GroupRowView = memo(function GroupRowView({
   nameOf,
   triggerFrom,
   onMentionContextMenu,
+  onAddressContextMenu,
   onChooseCard,
   onLocateRef,
   onOpenCitation,
@@ -737,6 +742,15 @@ const GroupRowView = memo(function GroupRowView({
               row.attachments?.length || row.meta?.exec_attachments?.length
             )) && (
             <div
+              onContextMenu={
+                own &&
+                row.kind === "user_message" &&
+                !row.delivery?.answered &&
+                !pmDispatch &&
+                onAddressContextMenu
+                  ? (e) => onAddressContextMenu(e, row)
+                  : undefined
+              }
               className={cn(
                 "max-w-full px-[11px] py-[7px] leading-relaxed break-words select-text",
                 own ? bubbleShapeClass("own") : bubbleShapeClass("peer"),
@@ -1092,6 +1106,7 @@ export function GroupChatPanel({
   // Right-click on an agent's avatar / name → the "@name" menu. One menu for
   // the whole panel: the payload carries the right-clicked participant.
   const mentionMenu = useContextMenu<{ id: string }>();
+  const addressMenu = useContextMenu<{ row: ChatMessageRow }>();
   const [uploading, setUploading] = useState(false);
   // In-flight uploads for the tray below. This panel owns both group chats and
   // one-to-one DMs, so a large attachment to another human lands here.
@@ -1177,12 +1192,14 @@ export function GroupChatPanel({
   const dockedCard = useMemo(() => activeRoundCard(items, entries), [items, entries]);
   const reloadBlocks = useChatBlockStore((s) => s.reload);
   // D9's claim read against this transcript: the send is owed its first visible
-  // outcome until a row answers its id. `sending` alone only covers the POST, so
-  // the wait between delivery and the round's reference row showed nothing — and
-  // left the send button live next to a message still being decided, with no
-  // Chat-side queue to absorb the second send.
+  // outcome until a row answers its id. It drives the WAIT LINE only — never the
+  // composer. A turn can run for minutes (measured: 2m39s from "Send to X" to the
+  // bot's first answer row), and the runtime steers a mid-turn chat message into
+  // the running turn (ADR-044 §4.5) instead of aborting it, so a second send has
+  // somewhere to go. `sending` (the POST itself, ~150 ms) is the only lock.
   const turnLive = turnInflight(rows, inflightTurn);
-  const composerLocked = sending || turnLive;
+  const turnWaiting = sending || turnLive;
+  const composerLocked = sending;
   // The turn header's faces (ADR-106 revision 2026-11-08): the claim's
   // expected responders — mention list / replied round's agent / default
   // responder, the delivery decision's own inputs — resolved through the
@@ -1275,7 +1292,7 @@ export function GroupChatPanel({
     hostRosterIds,
     activeGroupId ?? undefined,
     citedHostByAgent,
-    { pollWhileMissing: composerLocked },
+    { pollWhileMissing: turnWaiting },
   );
   // Prefer chat-host status (the bot calling tools on this surface) over a
   // delegated execute run. Both layers go through `liveActivityStatus` so a
@@ -1301,9 +1318,11 @@ export function GroupChatPanel({
   const waitActivity = agentActivity(waitRunStatus, t);
   // Host sessions that may have chat→execute intent_send receipts — one host
   // per responder, so this is a list, not a single id (the 1:1 panel's case).
+  // Citation last: same preference as `waitRunStatus` above — a fresh citation
+  // must win over a stale resolved host on group switch / citation update.
   const chatExecuteHosts = useMemo(
     () =>
-      Object.entries({ ...citedHostByAgent, ...hostByResponder })
+      Object.entries({ ...hostByResponder, ...citedHostByAgent })
         .filter(([, sid]) => !!sid.trim())
         .map(([agentId, hostSessionId]) => ({ agentId, hostSessionId })),
     [citedHostByAgent, hostByResponder],
@@ -1538,22 +1557,6 @@ export function GroupChatPanel({
       if (!activeGroupId) return false;
       const cardId = card.meta?.message_id;
       if (!cardId) return false;
-      // ADR-137 D7: "don't" closes the routing card and delivers nothing.
-      if (choice.dismiss) {
-        try {
-          await dismissRouteCard(activeGroupId, cardId);
-          await useChatSessionStore.getState().refresh(activeGroupId, true);
-          return true;
-        } catch (cause) {
-          showToast({
-            type: "error",
-            message: `${t("chatView.routeCard.dismissFailed")} (${
-              cause instanceof Error ? cause.message : String(cause)
-            })`,
-          });
-          return false;
-        }
-      }
       const lookup = await fetchCardAnswer(activeGroupId, cardId);
       if (!lookup.ok) {
         // A round already settled the question (`already_answered`) settles
@@ -1566,19 +1569,17 @@ export function GroupChatPanel({
       }
       const answer = answerWithChoice(lookup.facts, choice);
       if (!answer) return false;
-      // A routing card addresses the bot it proposed, as a plain direct @ —
-      // no session and no new-work address ride along (ADR-137 D7).
-      const targets = answer.targetAgentId
-        ? [answer.targetAgentId]
-        : resolveMentions(answer.text, agentParticipants);
+      const targets = resolveMentions(answer.text, agentParticipants);
       // An agent's card came from one agent, so the answer must reach that
-      // one: the original message may have named nobody (the group's default
-      // responder took it, ADR-105), and an address that is not a target of
-      // this send is refused by the Gateway rather than dropped.
-      if (!answer.targetAgentId && !targets.includes(answer.agentId)) {
+      // one: the original message may have named nobody, and an address that is
+      // not a target of this send is refused by the Gateway rather than dropped.
+      if (!targets.includes(answer.agentId)) {
         targets.push(answer.agentId);
       }
-      void useChatSessionStore
+      // Awaited, not fired and forgotten: the card leaves on a click that
+      // delivered and re-opens on one that did not, so the answer has to be the
+      // POST's, not a promise made before it went out.
+      return await useChatSessionStore
         .getState()
         .sendGroupText(
           activeGroupId,
@@ -1586,16 +1587,13 @@ export function GroupChatPanel({
           targets,
           undefined,
           answer.attachmentIds,
-          // A routing card names no session, so it carries no address beyond
-          // the re-delivered row id.
-          answer.targetAgentId ? { messageId: answer.messageId } : groupCardAddress(answer),
+          groupCardAddress(answer),
           // The card names one agent, and the send carries exactly that
           // mention list (ADR-106 revision 2026-11-08): the ladder's own
           // answer for these inputs is the target list, so it is asked here
           // rather than assumed.
           resolveExpectedResponders({ mentions: targets }),
         );
-      return true;
     },
     [activeGroupId, agentParticipants, t],
   );
@@ -1628,14 +1626,6 @@ export function GroupChatPanel({
     const responders = resolveExpectedResponders({
       mentions: targets,
       repliedRow,
-      defaultResponder: group?.default_responder ?? null,
-      // ADR-137 D1: with the switch on, a one-bot group routes straight to
-      // its bot, so that bot is the expected responder; a multi-bot group's
-      // judgement names nobody until the human decides, so nobody is claimed.
-      autoRouteSoleAgent:
-        group?.auto_route && agentParticipants.length === 1
-          ? agentParticipants[0].id
-          : null,
     });
     const ok = await useChatSessionStore
       .getState()
@@ -1665,7 +1655,6 @@ export function GroupChatPanel({
     uploading,
     composerLocked,
     rows,
-    group,
     clearComposerDraft,
     parkDraft,
   ]);
@@ -1865,6 +1854,40 @@ export function GroupChatPanel({
     [canPost, mentionMenu.openAt],
   );
 
+  // Right-click an own unanswered archive-only bubble → pick a live agent to
+  // re-address in place (patch mentions + deliver, same message_id).
+  const handleAddressContextMenu = useCallback(
+    (e: ReactMouseEvent, row: ChatMessageRow) => {
+      if (!canPost || !activeGroupId) return;
+      const already = new Set(row.meta?.mentions ?? []);
+      if (!agentParticipants.some((p) => !already.has(p.id))) return;
+      addressMenu.openAt(e, { row });
+    },
+    [activeGroupId, addressMenu.openAt, agentParticipants, canPost],
+  );
+
+  const addressMenuItems = useMemo<ContextMenuItem<{ row: ChatMessageRow }>[]>(() => {
+    const row = addressMenu.payload?.row;
+    if (!row || !activeGroupId) return [];
+    const already = new Set(row.meta?.mentions ?? []);
+    return agentParticipants
+      .filter((p) => !already.has(p.id))
+      .map((p) => ({
+        key: `address:${p.id}`,
+        label: t("groupChat.addressWith", { name: nameOf(p.id).name }),
+        onClick: () => {
+          void useChatSessionStore
+            .getState()
+            .addressGroupMessage(activeGroupId, row.meta?.message_id ?? "", [p.id])
+            .then((ok) => {
+              if (!ok) {
+                showToast({ type: "error", message: t("groupChat.addressFailed") });
+              }
+            });
+        },
+      }));
+  }, [activeGroupId, addressMenu.payload, agentParticipants, nameOf, t]);
+
   // The menu's one item: drop `@<name> ` into the composer at the caret —
   // the same text the picker inserts, so the fan-out resolves it (see
   // `resolveMentions`). No icon: the label already reads `@<name>`, and an
@@ -2043,6 +2066,9 @@ export function GroupChatPanel({
                   }
                   readOnly={!canPost}
                   onMentionContextMenu={handleMentionContextMenu}
+                  onAddressContextMenu={
+                    canPost ? handleAddressContextMenu : undefined
+                  }
                   onChooseCard={
                     canPost ? cardAnswerFor(item, me, answerCard) : undefined
                   }
@@ -2067,18 +2093,18 @@ export function GroupChatPanel({
             inside its block (ADR-106 D9).
             ADR-106 revision (2026-11-08, the turn header): while the claim is
             live and its expected responders all resolve, the wait wears their
-            faces — the mention list / the replied round's agent / the group's
-            default responder are the delivery decision's inputs, not guesses
-            read off the transcript, and any re-route or failure closes the
-            claim with the row that states it. The POST-in-flight moment and
-            an unresolved identity keep the generic centered line.
+            faces — the mention list / the replied round's agent are the
+            delivery decision's inputs, not guesses read off the transcript,
+            and any re-route or failure closes the claim with the row that
+            states it. The POST-in-flight moment and an unresolved identity
+            keep the generic centered line.
             Rev. (2026-11-12, the activity word): when the run this Chat
             anchors is reporting a live phase, the word says what it is doing
             rather than repeating one sentence for the whole turn — and a
             fan-out gets no word at all, because naming one member's tool for
             a turn addressed to several is the same guess §5.3.1 already
             refuses. Liveness, deadline and takeover anchor are untouched. */}
-          {composerLocked && (
+          {turnWaiting && (
             turnLive && turnHeaderIdentities.length > 0 ? (
               <ChatTurnHeader
                 identities={turnHeaderIdentities}
@@ -2357,18 +2383,11 @@ export function GroupChatPanel({
                   resolveWho={nameOf}
                   citedHostByAgent={citedHostByAgent}
                   pollWhileMissing={
-                    composerLocked &&
+                    turnWaiting &&
                     agentParticipants.some((p) => !hostByResponder[p.id] && !citedHostByAgent[p.id])
                   }
                 />
-                <Tooltip
-                  content={
-                    turnLive
-                      ? t("chatView.notice.turnInflightTooltip")
-                      : t("groupChat.send")
-                  }
-                  variant="plain"
-                >
+                <Tooltip content={t("groupChat.send")} variant="plain">
                   <button
                     type="button"
                     onClick={() => void submit()}
@@ -2406,6 +2425,17 @@ export function GroupChatPanel({
         payload={mentionMenu.payload}
         selectionAtOpen={mentionMenu.selectionAtOpen}
         onClose={mentionMenu.close}
+        compact
+      />
+      {/* Re-address an own unanswered archive-only bubble — pick a live agent
+          participant to patch mentions + deliver in place (same message_id). */}
+      <ContextMenu
+        isOpen={addressMenu.isOpen}
+        menuProps={addressMenu.menuProps}
+        items={addressMenuItems}
+        payload={addressMenu.payload}
+        selectionAtOpen={addressMenu.selectionAtOpen}
+        onClose={addressMenu.close}
         compact
       />
 

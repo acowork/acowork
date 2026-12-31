@@ -16,17 +16,20 @@
  *    participant, `@Agent` is a delivery target (it wakes), `@person` is a
  *    mention that wakes nothing (§5.3.1). The client resolves `@Name` text
  *    into the targets list — the Gateway never parses free text;
- *  - every send takes the intent channel: an un-addressed send is the
- *    positive instruction ADR-105 (default responder, or archive), a
- *    mention send fans out one turn per target. A block's in-place reply
- *    is the level-1 branch of the same entry;
+ *  - every send takes the intent channel: an un-addressed send archives
+ *    the row (no bot woken); talking to a bot requires `@` or a later
+ *    in-place re-address (long-press / context menu → Sheet →
+ *    `POST /api/intents/address`). A mention send fans out one turn per
+ *    target. A block's in-place reply is the level-1 branch of the same
+ *    entry;
  *  - the second level of the `@` opens per mentioned AGENT (the runs to
  *    quote as material are that agent's), same sheet as the 1:1 surface,
  *    `surface='group'`.
  *
- * Mobile deltas (§6.5): the picker and the member list are BOTTOM SHEETS
- * (no hover, no anchored popup); the transcript is not virtualized; no
- * upload in the composer yet (parity with the 1:1 mobile surface).
+ * Mobile deltas (§6.5): the picker, the member list, and the re-address
+ * picker are BOTTOM SHEETS (no hover, no anchored popup); the transcript
+ * is not virtualized; no upload in the composer yet (parity with the 1:1
+ * mobile surface).
  *
  * Freshness: the same content-free `chat/changed` doorbell (main.tsx wakes
  * this window through `chatSessionStore.wake()` and re-reads the group list
@@ -67,7 +70,7 @@ import { AuthImage } from '../../components/AuthImage'
 import { BUILTIN_ICONS, BUILTIN_ICON_IDS } from '../../lib/builtinIcons'
 import { daySeparator, timeGapSeparator } from '../../lib/time'
 import { useStickToBottom } from '../../lib/stickToBottom'
-import { Banner } from '../../components/ui'
+import { Banner, Sheet } from '../../components/ui'
 import { EdgeSwipe } from '../../components/EdgeSwipe'
 import { AttachmentViewer } from '../../components/AttachmentViewer'
 import { MessageAttachments } from '../../components/MessageAttachments'
@@ -81,7 +84,7 @@ import {
   mayAnswerCard,
   type CardChoice,
 } from '../../lib/chatCardAnswer'
-import { dismissRouteCard, fetchCardAnswer } from '../../lib/api'
+import { fetchCardAnswer } from '../../lib/api'
 import { turnInflight, resolveExpectedResponders } from '../../lib/chatTurnInflight'
 import {
   hostTurnState,
@@ -163,6 +166,8 @@ export function GroupChatScreen() {
    *  the composer with the full roster (Desktop keeps the one state, §6.5). */
   const [picker, setPicker] = useState<{ query: string; start: number } | null>(null)
   const [transientHint, setTransientHint] = useState<string | null>(null)
+  /** Own unanswered archive-only bubble opened for in-place re-address. */
+  const [addressRow, setAddressRow] = useState<ChatMessageRow | null>(null)
   /** The panel menu behind the navbar action, and the panel it opened.
    *  Two states, not one: picking a row closes the menu and the panel owns
    *  the rest of the screen real estate a roster or a task list needs. */
@@ -319,8 +324,7 @@ export function GroupChatScreen() {
   /* ── the write path ───────────────────────────────────────────────── */
 
   /** The one send entry of this surface. `targets` are the mentioned agents
-   *  the text still carries; an empty list is the ADR-105 instruction, never
-   *  a missing one. */
+   *  the text still carries; an empty list archives the row (re-address later). */
   const deliver = (
     text: string,
     opts: {
@@ -341,12 +345,6 @@ export function GroupChatScreen() {
     const responders = resolveExpectedResponders({
       mentions: targets,
       repliedRow: opts.inReplyTo ? opts.repliedRow : undefined,
-      defaultResponder: group?.default_responder ?? null,
-      // ADR-137 D1: a one-bot group with the switch on routes straight to its
-      // bot, so that bot is the expected responder; a multi-bot group's
-      // judgement names nobody until the human decides.
-      autoRouteSoleAgent:
-        group?.auto_route && agentParticipants.length === 1 ? (agentParticipants[0]?.id ?? null) : null,
     })
     setDraft('')
     setReplyTo(null)
@@ -419,22 +417,44 @@ export function GroupChatScreen() {
     { send, stop },
   )
 
+  /** Agents still available to re-address the open sheet's row (not already
+   *  in its `meta.mentions`). */
+  const addressCandidates = useMemo(() => {
+    if (!addressRow) return []
+    const already = new Set(addressRow.meta?.mentions ?? [])
+    return agentParticipants.filter((p) => !already.has(p.id))
+  }, [addressRow, agentParticipants])
+
+  const openAddressSheet = useCallback(
+    (row: ChatMessageRow) => {
+      const already = new Set(row.meta?.mentions ?? [])
+      if (!agentParticipants.some((p) => !already.has(p.id))) return
+      setAddressRow(row)
+    },
+    [agentParticipants],
+  )
+
+  const pickAddressTarget = useCallback(
+    (targetId: string) => {
+      if (!activeGroupId || !addressRow) return
+      const messageId = addressRow.meta?.message_id ?? ''
+      setAddressRow(null)
+      void useChatSessionStore
+        .getState()
+        .addressGroupMessage(activeGroupId, messageId, [targetId])
+        .then((ok) => {
+          if (!ok) setTransientHint(tr('转交失败'))
+        })
+    },
+    [activeGroupId, addressRow],
+  )
+
   /** Answering an addressing card: re-deliver the human's OWN words, now
    *  addressed, and make sure the card's author is among the targets (the
-   *  original message may have named nobody — ADR-105). */
+   *  original message may have named nobody). */
   const answerCard = async (card: ChatMessageRow, choice: CardChoice) => {
     const cardId = card.meta?.message_id
     if (!cardId || !activeGroupId) return
-    // ADR-137 D7: "don't" closes the routing card and delivers nothing.
-    if (choice.dismiss) {
-      try {
-        await dismissRouteCard(activeGroupId, cardId)
-        await useChatSessionStore.getState().refresh(activeGroupId)
-      } catch {
-        setTransientHint(tr('关闭建议卡失败'))
-      }
-      return
-    }
     const lookup = await fetchCardAnswer(activeGroupId, cardId)
     if (!lookup.ok) {
       if (lookup.reason === 'gone') setTransientHint(tr('这张卡片已无法回答'))
@@ -442,13 +462,8 @@ export function GroupChatScreen() {
     }
     const answer = answerWithChoice(lookup.facts, choice)
     if (!answer) return
-    // A routing card addresses the bot it proposed, as a plain direct @ —
-    // no session and no new-work address ride along (ADR-137 D7).
-    const targets = answer.targetAgentId
-      ? [answer.targetAgentId]
-      : resolveMentions(answer.text, agentParticipants)
-    if (!answer.targetAgentId && !targets.includes(answer.agentId)) targets.push(answer.agentId)
-    const addr = answer.targetAgentId ? { messageId: answer.messageId } : groupCardAddress(answer)
+    const targets = resolveMentions(answer.text, agentParticipants)
+    if (!targets.includes(answer.agentId)) targets.push(answer.agentId)
     setDraft('')
     setReplyTo(null)
     stickNow()
@@ -460,7 +475,7 @@ export function GroupChatScreen() {
         targets,
         undefined,
         answer.attachmentIds,
-        addr,
+        groupCardAddress(answer),
         resolveExpectedResponders({ mentions: targets }),
       )
   }
@@ -583,6 +598,7 @@ export function GroupChatScreen() {
                   }
                   onOpenAttachment={setViewing}
                   onLocateRef={handleLocateRef}
+                  onAddress={openAddressSheet}
                 />
                 {(eventGroups.get(item) ?? NO_GROUPS).map((g) => (
                   <ChatExecuteEventBubble
@@ -719,6 +735,25 @@ export function GroupChatScreen() {
           <GroupWorkflowSheet workflowId={group.project_id} onClose={() => setPanel(null)} />
         ) : null}
 
+        <Sheet
+          open={!!addressRow}
+          onClose={() => setAddressRow(null)}
+          title={tr('转交给 Bot')}
+          className="sheet-chat"
+        >
+          {addressCandidates.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className="group-mention-row"
+              onClick={() => pickAddressTarget(p.id)}
+            >
+              <span className="group-mention-avatar">{participantAvatar(p.id)}</span>
+              <span className="group-mention-name">{tr('转交给 {{name}}', { name: p.name })}</span>
+            </button>
+          ))}
+        </Sheet>
+
         {viewing ? (
           <AttachmentViewer source={chatSessionSource(activeGroupId)} attachment={viewing} onClose={() => setViewing(null)} />
         ) : null}
@@ -742,10 +777,57 @@ interface GroupRowProps {
   onChooseCard?: (card: ChatMessageRow, choice: CardChoice) => void
   onOpenAttachment: (attachment: ChatAttachment) => void
   onLocateRef?: (sessionId: string) => void
+  /** Own unanswered `user_message` → open the re-address Sheet. */
+  onAddress?: (row: ChatMessageRow) => void
+}
+
+/** Long-press (~450 ms) without a move, for phones that never fire contextmenu. */
+function useLongPress(onFire: (() => void) | undefined) {
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const clear = useCallback(() => {
+    if (timer.current !== null) {
+      clearTimeout(timer.current)
+      timer.current = null
+    }
+  }, [])
+  const onPointerDown = useCallback(() => {
+    if (!onFire) return
+    clear()
+    timer.current = setTimeout(() => {
+      timer.current = null
+      onFire()
+    }, 450)
+  }, [clear, onFire])
+  return {
+    onPointerDown,
+    onPointerMove: clear,
+    onPointerUp: clear,
+    onPointerCancel: clear,
+    onPointerLeave: clear,
+  }
 }
 
 function GroupRowView(props: GroupRowProps) {
-  const { row, meId, nameOf, avatarOf, senderById, onChooseCard, onOpenAttachment, onLocateRef, chatSessionId } = props
+  const {
+    row,
+    meId,
+    nameOf,
+    avatarOf,
+    senderById,
+    onChooseCard,
+    onOpenAttachment,
+    onLocateRef,
+    onAddress,
+    chatSessionId,
+  } = props
+
+  const isSelf = row.from === meId
+  const canAddress =
+    !!onAddress &&
+    isSelf &&
+    row.kind === 'user_message' &&
+    !row.delivery?.answered
+  const longPress = useLongPress(canAddress ? () => onAddress(row) : undefined)
 
   if (row.kind === 'execution_round') {
     return (
@@ -767,7 +849,6 @@ function GroupRowView(props: GroupRowProps) {
   if (row.kind === 'interaction_request') return null
 
   if (row.kind === 'user_message' || row.kind === 'agent_message') {
-    const isSelf = row.from === meId
     const who = nameOf(row.from)
     // Who this row is addressed to: the mentions the sender named, the `to`
     // the write carried, or — for an echo answering a row — that row's
@@ -783,7 +864,7 @@ function GroupRowView(props: GroupRowProps) {
           </div>
         </div>
         <div className="msg-stack">
-          {toTargets.length > 0 && !isSelf ? (
+          {toTargets.length > 0 ? (
             <div className="chat-ref-chips">
               {toTargets.map((id) => (
                 <span key={id} className="chat-ref-chip">
@@ -809,7 +890,18 @@ function GroupRowView(props: GroupRowProps) {
           // A bodyless row with no files of its own still says so (ADR-106 D12);
           // a bodyless row that IS a file says nothing — the tile is the message.
           !(row.attachments?.length ?? 0) ? (
-          <div className={`bubble${isSelf ? ' bubble-self' : ' bubble-peer'}`}>
+          <div
+            className={`bubble${isSelf ? ' bubble-self' : ' bubble-peer'}`}
+            onContextMenu={
+              canAddress
+                ? (e) => {
+                    e.preventDefault()
+                    onAddress(row)
+                  }
+                : undefined
+            }
+            {...(canAddress ? longPress : {})}
+          >
             {row.body ? (
               <div className={`bubble-text${row.kind === 'user_message' ? ' bubble-raw' : ''}`}>
                 {row.kind === 'user_message' ? (

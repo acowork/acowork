@@ -120,7 +120,6 @@ export interface ChatQuestionState {
   answerable?: boolean;
   options: Array<{
     session_id: string;
-    /** ADR-137 D7: a routing card's option names the bot it proposes. */
     agent_instance_id?: string;
     label?: string;
     status?: string;
@@ -128,8 +127,8 @@ export interface ChatQuestionState {
     why?: string;
   }>;
   allow_new_task?: boolean;
-  /** ADR-137 D7: seconds until a routing card stops being answerable; the
-   *  surface hides the card when it reaches zero. Absent on every other card. */
+  /** Seconds until a time-bounded card stops being answerable; the surface
+   *  hides the card when it reaches zero. Absent on cards without a deadline. */
   expires_in?: number;
 }
 
@@ -176,16 +175,10 @@ export interface ChatMessageRow {
     message_id?: string;
     conversation_id?: string;
     in_reply_to?: string;
-    /** Design 27 §5.3.1: the Agent instances an @-fan-out woke. Only that one
-     *  broadcast `user_message` carries it. ADR-105's default responder is in
-     *  `auto_routed_to`, never here — the human typed no name. */
+    /** Design 27 §5.3.1: agents this row addresses — what the human typed at
+     *  send, or a later in-place re-address. The transcript draws a chip per
+     *  entry. */
     mentions?: string[];
-    /** ADR-105: the group's default responder that took an UN-addressed
-     *  message. Never rendered as a mention chip (the human typed no name),
-     *  and no longer an input to any rendering: the wait line claims this
-     *  device's OWN send (`inflight`), keyed by the row id its response
-     *  carried — ADR-106 D9 / D14 superseded ADR-105 D4's evidence slot. */
-    auto_routed_to?: string;
     status?: string;
     repo?: string;
     /** ADR-106 D13: the PM task this round works on, read off the routing
@@ -193,8 +186,7 @@ export interface ChatMessageRow {
      *  claim/submit playbook stays model-facing. */
     task_id?: string;
     notice_type?: string;
-    /** ADR-137 D7: the routing judgement's one-line reason, on a
-     *  `route_suggestion` card. */
+    /** Optional one-line reason on a card option or notice. */
     why?: string;
     /** ADR-106 D3: the round this reference row names. With
      *  `agent_session_id` + `agent_instance_id` it is the block's address. */
@@ -302,17 +294,6 @@ export interface ChatSessionInfo {
    *  (there is nothing left to re-create the channel), and until then the
    *  delete is refused server-side. */
   project_deleted_at?: number;
-  /** ADR-105: the agent instance an un-addressed message in this group is
-   *  delivered to; absent = such messages stay archive-only (the historical
-   *  behaviour, and the default for a group of humans). */
-  default_responder?: string;
-  /** ADR-137 D1: the group's auto-route switch. Off = an un-addressed message
-   *  is archived and only humans reply; on = it is routed (straight to the sole
-   *  bot, or through a routing judgement). A group that still names a legacy
-   *  `default_responder` reads as on. */
-  auto_route?: boolean;
-  /** ADR-137 D3: the group's custom routing notes; absent = built-in default. */
-  route_prompt?: string | null;
   /** `participant_id -> unread count` (design 27 §4.6). Only the list
    *  endpoint carries it; reading a session's messages clears mine
    *  server-side. */
@@ -557,16 +538,12 @@ function sendChatMessage(
   });
 }
 
-/** The group send entry (design 27 §5.3.1, ADR-105): the Gateway writes the
- *  ONE `user_message` row and routes a turn per target — so a group send must
+/** The group send entry (design 27 §5.3.1): the Gateway writes the ONE
+ *  `user_message` row and fans out a turn per target — so a group send must
  *  NOT also post the message.
  *
- *  An EMPTY `targets` is the "nobody was addressed" case, and it is a real
- *  instruction, not a missing one: the Gateway resolves the group's default
- *  responder (or archives the row when the group has none). That is why the
- *  archive-only `POST /api/chat-sessions/{id}/messages` is no longer used by
- *  this surface — routing an un-addressed message is a server decision, not a
- *  client one, so every client inherits it. */
+ *  An EMPTY `targets` archives the row (no bot is addressed). Talking to a bot
+ *  later is `addressGroupMessage` / `POST /api/intents/address`. */
 function fanoutMentions(
   me: string,
   chatSessionId: string,
@@ -984,15 +961,9 @@ interface ChatSessionStore {
   closeGroupExecTab(groupId: string, tab: GroupExecTab): void;
   openGroup(chatSessionId: string): Promise<void>;
   /** Send into a group: every send takes the intent channel, which writes the
-   *  row and fans out. `targets` = the agents the human @-ed; an EMPTY list is
-   *  a positive instruction since ADR-105 — the Gateway delivers to the group's
-   *  default responder, or archives when the group has none. `inReplyTo`
-   *  addresses a round's block (ADR-106 D6 level 1): it rides the 1:1 channel,
-   *  which the backend also accepts for group sessions and resolves to the
-   *  round's own agent and execution session. `address` is the card-answer
-   *  address (D6 levels 3/5) — the session the human named, or the refusal to
-   *  continue anything. The `@` second level that used to fill it was retired
-   *  by ADR-135 D27. */
+   *  row and fans out. `targets` = the agents the human @-ed; an EMPTY list
+   *  archives. `inReplyTo` addresses a round's block (ADR-106 D6 level 1).
+   *  `address` is the card-answer address (D6 levels 3/5). */
   sendGroupText(
     chatSessionId: string,
     text: string,
@@ -1005,6 +976,13 @@ interface ChatSessionStore {
      *  inputs; recorded on the claim so the surface can render the turn
      *  header. Empty/absent keeps the generic wait line. */
     responders?: string[],
+  ): Promise<boolean>;
+  /** In-place re-address: union `@` targets onto an existing own unanswered
+   *  `user_message` (TO chip) and deliver without a second bubble. */
+  addressGroupMessage(
+    chatSessionId: string,
+    messageId: string,
+    targets: string[],
   ): Promise<boolean>;
   setMode(agentId: string, mode: "chat" | "exec"): void;
   /** Persist the Chat surface's full seed draft to the session row,
@@ -1226,6 +1204,9 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
       // Which row this send owes a claim on, once the response says somebody
       // took it. `null` for a send nothing was delivered to.
       let claimed: string | null = null;
+      // Prefer the wire's delivered targets when present (panel truncates to
+      // the host); fall back to the caller's ladder answer for replies.
+      let claimedResponders: string[] | undefined;
       if (inReplyTo) {
         // Reply to a round's block: the 1:1 channel resolves the reference row
         // into its agent and execution session (ADR-106 D6 level 1); group
@@ -1236,22 +1217,78 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
         if (resp.status === "delivered") claimed = resp.message_id;
       } else {
         // Every group send takes the one entry: `targets` carries the @-ed
-        // agents, and an empty list asks the Gateway to apply the group's
-        // default responder (ADR-105) or archive. Splitting the two cases
-        // client-side is what used to make an un-addressed reply vanish.
+        // agents; an empty list archives. Talking to a bot later is
+        // `addressGroupMessage`.
         const resp = await fanoutMentions(me, chatSessionId, text, targets, attachmentIds, address);
         // One row, N deliveries: the claim is on the ROW's id, and any target
         // that took the turn owes that row an answer. `archived` (no target)
         // and an all-failed fan-out owe none — a failed target already wrote its
         // own receipt server-side, and an archived row is the whole outcome.
-        if ((resp.results ?? []).some((r) => r.status === "delivered")) {
+        //
+        // Responders come from the wire's delivered targets, not the client's
+        // @ list: with panel_enabled the Gateway truncates to the host
+        // (ADR-138), so arming every mentioned bot would paint a false wait
+        // line and confuse liveActivityStatus.
+        const delivered = (resp.results ?? [])
+          .filter((r) => r.status === "delivered" && !!r.target?.trim())
+          .map((r) => r.target!.trim());
+        if (delivered.length > 0) {
           claimed = resp.message_id;
+          claimedResponders = delivered;
         }
       }
       ok = true;
-      if (claimed) armTurn(chatSessionId, claimed, responders);
+      if (claimed) armTurn(chatSessionId, claimed, claimedResponders ?? responders);
     } catch (e) {
       console.warn("[chatSessionStore] group send failed:", e);
+    }
+    set((s) => ({ sending: { ...s.sending, [chatSessionId]: false } }));
+    if (ok) await get().refresh(chatSessionId, true);
+    return ok;
+  },
+
+  addressGroupMessage: async (chatSessionId, messageId, targets) => {
+    const me = useAuthStore.getState().account?.user_id;
+    if (!me || targets.length === 0) return false;
+    pinChatSession(get(), chatSessionId);
+    set((s) => ({ sending: { ...s.sending, [chatSessionId]: true } }));
+    let ok = false;
+    try {
+      const resp = await req<{
+        message_id: string;
+        mentions?: string[];
+        results?: Array<{ status: string }>;
+      }>("POST", "/api/intents/address", {
+        chat_session_id: chatSessionId,
+        from_user: me,
+        message_id: messageId,
+        targets,
+      });
+      const mentions = Array.isArray(resp.mentions) ? resp.mentions : targets;
+      // Optimistic chip: rewrite the row's mentions in the loaded window so the
+      // TO capsule appears before the forced refresh lands.
+      set((s) => {
+        const w = s.windows[chatSessionId];
+        if (!w) return s;
+        const patch = (rows: ChatMessageRow[]) =>
+          rows.map((r) =>
+            r.meta?.message_id === messageId
+              ? { ...r, meta: { ...r.meta, mentions: [...mentions] } }
+              : r,
+          );
+        return {
+          windows: {
+            ...s.windows,
+            [chatSessionId]: { ...w, older: patch(w.older), tail: patch(w.tail) },
+          },
+        };
+      });
+      if ((resp.results ?? []).some((r) => r.status === "delivered")) {
+        armTurn(chatSessionId, resp.message_id || messageId, targets);
+      }
+      ok = true;
+    } catch (e) {
+      console.warn("[chatSessionStore] address failed:", e);
     }
     set((s) => ({ sending: { ...s.sending, [chatSessionId]: false } }));
     if (ok) await get().refresh(chatSessionId, true);

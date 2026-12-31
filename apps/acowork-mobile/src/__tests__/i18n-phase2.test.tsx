@@ -46,9 +46,9 @@ afterEach(() => {
 })
 
 describe('phase-2 msgid catalogue', () => {
-  it('has the same 392 keys in every non-zh-CN bundle', () => {
+  it('has the same 390 keys in every non-zh-CN bundle', () => {
     const keys = Object.keys(MSGIDS.en)
-    expect(keys.length).toBe(392)
+    expect(keys.length).toBe(390)
     for (const lang of LANGS) {
       expect(Object.keys(MSGIDS[lang]).sort()).toEqual(keys.sort())
     }
@@ -98,7 +98,7 @@ describe('phase-2 msgid catalogue', () => {
   // guards. `ボット` / `봇` are the rejected transliterations — never re-allow.
   it('ships the `Bot` terminology in all bundles (D7)', () => {
     const botKeys = Object.keys(MSGIDS.en).filter((k) => k.includes('Bot'))
-    expect(botKeys.length).toBe(13)
+    expect(botKeys.length).toBe(14)
     for (const key of botKeys) {
       for (const lang of LANGS) {
         expect(MSGIDS[lang][key], `${lang}: ${key}`).toBeDefined()

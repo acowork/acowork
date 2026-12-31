@@ -164,10 +164,6 @@ pub struct AppState {
     /// ADR-133 / G-001: per-node agent autostart. Ownership + node-control
     /// are late-bound via [`crate::service::AgentAutostartService::attach`].
     pub agent_autostart: Arc<dyn crate::service::AgentAutostartService>,
-    /// ADR-137 D11: per-session admission for group-routing judgements (one in
-    /// flight, six a minute). In-memory by design — a restart simply forgets
-    /// the count.
-    pub group_route: Arc<crate::service::group_route::GroupRouteState>,
 }
 
 impl AppState {
@@ -230,7 +226,6 @@ impl AppState {
             intent_delivery,
             probe,
             agent_autostart,
-            group_route: Arc::new(crate::service::group_route::GroupRouteState::default()),
         }
     }
 

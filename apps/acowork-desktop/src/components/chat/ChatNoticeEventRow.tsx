@@ -45,15 +45,13 @@
  * row at all (D8) — its answer is an execution-side fact shown inside the block.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   ChevronRight,
   CornerDownRight,
   ListTree,
   Loader2,
   Plus,
-  Route,
-  X,
 } from "lucide-react";
 import { ChatEventText } from "./ChatEventText";
 import { InteractionCardShell } from "./InteractionCardShell";
@@ -61,11 +59,7 @@ import { AgentAvatar } from "../common/AgentAvatar";
 import { AVATAR_CSS } from "../../lib/ui-styles";
 import { useTranslation } from "../../i18n/useTranslation";
 import { RETIRED_NOTICES } from "../../lib/retiredNotices";
-import {
-  ROUTE_SUGGESTION,
-  ROUTE_SUGGESTION_CLOSED,
-  isCardNotice,
-} from "../../lib/chatCardAnswer";
+import { isCardNotice } from "../../lib/chatCardAnswer";
 import { cn } from "../../lib/utils";
 import type { CardChooseHandler, CardChoice } from "../../lib/chatCardAnswer";
 import type { ChatMessageRow } from "../../stores/chatSessionStore";
@@ -146,17 +140,6 @@ export function ChatNoticeEventRow({
 
   // Retired milestones: history only.
   if (RETIRED_NOTICES.has(noticeType)) return null;
-  // ADR-137 D7: the closure row is a fact for the projection (it is what
-  // turns the card off), never a line of its own.
-  if (noticeType === ROUTE_SUGGESTION_CLOSED) return null;
-  // The routing suggestion: the platform's proposal for an un-addressed
-  // message, handed to its author. Not an agent's question about its runs,
-  // so it gets its own card — one option (the proposed bot), the judgement's
-  // reason, and the "don't" that closes it. The judgement only advises; the
-  // delivery is the human's click (ADR-106 D6).
-  if (noticeType === ROUTE_SUGGESTION) {
-    return <RouteSuggestionCard row={row} onChoose={onChoose} className={className} />;
-  }
   // An addressing question (ADR-106 D6 levels 3 and 5) — a decision card, and
   // it has to look like one: a hairline shell with a header, full-width option
   // rows that read as buttons (label, the router's reason, a status dot, a
@@ -447,139 +430,4 @@ export function ChatNoticeEventRow({
   const text = row.body || row.meta?.status || "";
   if (!text) return null;
   return <ChatEventText text={text} className={className} />;
-}
-
-/**
- * The routing card (ADR-137 D7): "hand this message to <bot>?" with the
- * judgement's reason, one option, one escape, and a clock.
- *
- * Hidden, not disabled, once spent: answered (a round took the message),
- * closed (`answerable === false` — the "don't" row, an expired TTL, or a bot
- * that left), or when the remaining TTL the service reported runs out here.
- * The server refuses a stale click anyway; the surface simply stops offering
- * one.
- */
-function RouteSuggestionCard({
-  row,
-  onChoose,
-  className,
-}: {
-  row: ChatMessageRow;
-  onChoose?: CardChooseHandler;
-  className?: string;
-}) {
-  const { t } = useTranslation();
-  const question = row.delivery?.question;
-  const option = question?.options[0];
-  const target = option?.agent_instance_id ?? "";
-  const label = option?.label?.trim() || target.slice(0, 8);
-  const why = row.meta?.why?.trim() || option?.why?.trim() || "";
-  const [pending, setPending] = useState<"target" | "dismiss" | null>(null);
-
-  // The TTL the service reported when this page was read. A card whose time
-  // is up leaves on its own, without waiting for a refresh.
-  const expiresIn = question?.expires_in;
-  const [expired, setExpired] = useState(expiresIn !== undefined && expiresIn <= 0);
-  useEffect(() => {
-    if (expiresIn === undefined) return;
-    setExpired(expiresIn <= 0);
-    if (expiresIn <= 0) return;
-    const timer = setTimeout(() => setExpired(true), expiresIn * 1000);
-    return () => clearTimeout(timer);
-  }, [expiresIn, row.meta?.message_id]);
-
-  if (row.delivery?.answered || question?.answered || question?.answerable === false || expired || !target) {
-    return null;
-  }
-
-  const busy = pending !== null;
-  const choose = (kind: "target" | "dismiss") => {
-    if (!onChoose || busy) return;
-    setPending(kind);
-    let outcome: void | boolean | Promise<void | boolean>;
-    try {
-      outcome =
-        kind === "dismiss"
-          ? onChoose({ dismiss: true })
-          : onChoose({ targetAgentId: target });
-    } catch {
-      setPending(null);
-      return;
-    }
-    // A landed click is not released: the card leaves by being answered or
-    // closed on the next read. A click that delivered nothing re-opens it.
-    Promise.resolve(outcome).then(
-      (v) => {
-        if (v === false) setPending(null);
-      },
-      () => setPending(null),
-    );
-  };
-
-  const deliverLabel = t("chatView.routeCard.deliverTo", { name: label });
-  return (
-    <div className={cn("py-1 px-4", className)} data-testid="route-suggestion-card">
-      <InteractionCardShell
-        icon={Route}
-        title={t("chatView.routeCard.title")}
-        className="w-fit min-w-[18rem] max-w-[32rem]"
-        bodyClassName="bg-surface p-0"
-        headerRight={
-          <span className="shrink-0 text-10 font-normal text-text-tertiary">
-            {busy ? t("chatView.block.choosing") : t("chatView.routeCard.advisory")}
-          </span>
-        }
-      >
-        {why && (
-          <p className="px-2.5 py-1.5 text-11 leading-relaxed text-text-secondary">
-            {why}
-          </p>
-        )}
-        <div className="divide-y divide-border-divider border-t border-border-divider">
-          {onChoose ? (
-            <button
-              type="button"
-              disabled={busy}
-              data-testid="route-suggestion-target"
-              onClick={() => choose("target")}
-              className="group flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--color-accent)]/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--color-accent)] disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent"
-            >
-              {pending === "target" ? (
-                <Loader2 className="h-3 w-3 shrink-0 animate-spin text-text-tertiary" />
-              ) : (
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-loading" aria-hidden="true" />
-              )}
-              <span className="min-w-0 flex-1 truncate text-11 font-medium text-text">
-                {deliverLabel}
-              </span>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-tertiary transition-transform group-hover:translate-x-0.5" />
-            </button>
-          ) : (
-            <div className="flex items-center gap-2 px-2.5 py-1.5">
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-loading" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate text-11 font-medium text-text">
-                {deliverLabel}
-              </span>
-            </div>
-          )}
-          {onChoose && (
-            <button
-              type="button"
-              disabled={busy}
-              data-testid="route-suggestion-dismiss"
-              onClick={() => choose("dismiss")}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-11 text-text-tertiary transition-colors hover:bg-[var(--color-accent)]/10 hover:text-text-secondary disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent"
-            >
-              {pending === "dismiss" ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-              ) : (
-                <X className="h-3.5 w-3.5 shrink-0" />
-              )}
-              {t("chatView.routeCard.dismiss")}
-            </button>
-          )}
-        </div>
-      </InteractionCardShell>
-    </div>
-  );
 }

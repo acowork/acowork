@@ -1,17 +1,19 @@
 /**
- * The group send wire — pinning what actually leaves the device (design 27
- * §4.5.1, ADR-105 §4). Two channels, one rule each:
+ * The group send / re-address wire — pinning what actually leaves the device
+ * (design 27 §4.5.1). Channels:
  *   - `POST /api/intents/mentions` carries the resolved `targets`, and the
  *     address fields flattened at the TOP level (`target_sessions`,
  *     `force_new_for`, `refs`) — only for agents actually mentioned, and
  *     `force_new_for` never for a target whose session was named (the two
- *     are contradictory instructions);
+ *     are contradictory instructions); empty targets archives the row;
+ *   - `POST /api/intents/address` re-addresses an existing own unanswered
+ *     `user_message` in place (same message_id, patch mentions + deliver);
  *   - a reply to a row stays on the level-1 `chat-message` channel with
  *     `in_reply_to` — the Gateway resolves the responder from the row being
  *     answered, and the client never guesses it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fanoutMentions, setAuthBridge } from '../lib/api'
+import { addressGroupMessage, fanoutMentions, setAuthBridge } from '../lib/api'
 
 let calls: Array<{ url: string; body: Record<string, unknown> }> = []
 
@@ -99,7 +101,7 @@ describe('sendGroupText channel choice', () => {
     expect(calls[0]!.body.targets).toEqual(['ag-1'])
   })
 
-  it('an un-addressed send still uses the mentions endpoint — with EMPTY targets, so the server routes it (ADR-105)', async () => {
+  it('an un-addressed send still uses the mentions endpoint — with EMPTY targets, so the server archives it', async () => {
     const store = await seed()
     await store.getState().sendGroupText('g-1', '随便说一句', [])
     expect(calls[0]!.url).toContain('/api/intents/mentions')
@@ -112,5 +114,58 @@ describe('sendGroupText channel choice', () => {
     expect(ok).toBe(true)
     expect(calls[0]!.url).toContain('/api/intents/chat-message')
     expect(calls[0]!.body.in_reply_to).toBe('r-1')
+  })
+})
+
+describe('addressGroupMessage wire shape', () => {
+  it('POSTs /api/intents/address with message_id and targets', async () => {
+    await addressGroupMessage('u1', 'g-1', 'm-archive', ['ag-1'])
+    expect(calls[0]!.url).toContain('/api/intents/address')
+    expect(calls[0]!.body).toMatchObject({
+      chat_session_id: 'g-1',
+      from_user: 'u1',
+      message_id: 'm-archive',
+      targets: ['ag-1'],
+    })
+  })
+
+  it('store.addressGroupMessage wires the same path and patches mentions', async () => {
+    const { useAuthStore } = await import('../stores/authStore')
+    const { useChatSessionStore } = await import('../stores/chatSessionStore')
+    useAuthStore.setState({
+      me: { user_id: 'u1', username: 'me', display_name: 'Me', role: 'user', language: 'zh', timezone: 'Asia/Shanghai' },
+    })
+    const archived = {
+      seq: 1,
+      ts: 1,
+      from: 'u1',
+      kind: 'user_message' as const,
+      body: '归档一句',
+      to: '',
+      meta: { message_id: 'm-archive', mentions: [] as string[] },
+    }
+    useChatSessionStore.setState({
+      windows: {
+        'g-1': {
+          older: [],
+          tail: [archived],
+          tailLoaded: 1,
+          total: 1,
+          loadingOlder: false,
+          loaded: true,
+          fromCache: false,
+        },
+      },
+      sending: {},
+      inflight: {},
+    })
+    const ok = await useChatSessionStore.getState().addressGroupMessage('g-1', 'm-archive', ['ag-1'])
+    expect(ok).toBe(true)
+    const address = calls.find((c) => c.url.includes('/api/intents/address'))
+    expect(address?.body).toMatchObject({
+      chat_session_id: 'g-1',
+      message_id: 'm-archive',
+      targets: ['ag-1'],
+    })
   })
 })

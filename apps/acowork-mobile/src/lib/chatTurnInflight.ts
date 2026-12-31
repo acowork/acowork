@@ -63,19 +63,19 @@ export interface InflightTurn {
 /** The responder ids a send is expected to reach (ADR-106 revision
  *  2026-11-08, design 33 §5) — the mobile twin of Desktop's function of the
  *  same name, ladder and all: the 1:1 surface carries `peer`, the group
- *  surface carries the `@`-mention list, the addressed round, and the group's
- *  default responder (ADR-105). One rule, both clients — a drift between the
- *  twins is what makes a turn header name the wrong agent on one screen.
+ *  surface carries the `@`-mention list and the addressed round. One rule,
+ *  both clients — a drift between the twins is what makes a turn header name
+ *  the wrong agent on one screen.
  *
- *  An input naming nothing (no peer, no mentions, no resolvable round, no
- *  default) yields no names, which is the same answer the Desktop surfaces
- *  give for an unresolved identity: the header is an upgrade, and the centered
- *  line carries the wait without it.
+ *  An input naming nothing (no peer, no mentions, no resolvable round) yields
+ *  no names, which is the same answer the Desktop surfaces give for an
+ *  unresolved identity: the header is an upgrade, and the centered line
+ *  carries the wait without it.
  */
 /** The delivery decision's inputs, as each surface knows them at send time.
  *  A 1:1 send carries `peer`; a group send carries `mentions` and, for a
- *  level-1 reply, the addressed row as the loaded window has it; an
- *  un-addressed group send carries the group's `defaultResponder`. */
+ *  level-1 reply, the addressed row as the loaded window has it. An
+ *  un-addressed group send names nobody on this ladder. */
 export interface ExpectedRespondersInput {
   /** A 1:1 chat's peer — the only agent that send can reach. */
   peer?: string | null
@@ -86,13 +86,6 @@ export interface ExpectedRespondersInput {
    *  addresses a row this surface has not loaded — an UNRESOLVED fact, not an
    *  absent one; `undefined` when this send addresses nothing. */
   repliedRow?: ChatMessageRow | null
-  /** The group's default responder (ADR-105). */
-  defaultResponder?: string | null
-  /** ADR-137 D1: with the auto-route switch on, a one-bot group delivers an
-   *  un-addressed message straight to that bot — its id, when that is the
-   *  group's shape. A multi-bot group's judgement names nobody until the human
-   *  decides, so it passes nothing and claims nobody. */
-  autoRouteSoleAgent?: string | null
 }
 
 /** The Gateway's `addressed_execution_round` (`http/intent_api.rs`) mirrored:
@@ -113,9 +106,8 @@ function addressedRoundAgent(row: ChatMessageRow): string | null {
  * cannot re-derive it and drift. It mirrors the wire, not a wish: the Gateway
  * resolves `in_reply_to` against the whole log and, when the row names a round,
  * delivers to that round's agent ALONE and ignores the mention list beside it;
- * otherwise the `@`s are the targets; an un-addressed group send goes to the
- * default responder (ADR-105); none of those, and the row archives — no claim
- * is armed for it, so an empty list is the honest answer.
+ * otherwise the `@`s are the targets; none of those, and the row archives — no
+ * claim is armed for it, so an empty list is the honest answer.
  */
 export function resolveExpectedResponders(input: ExpectedRespondersInput): string[] {
   if (input.peer) return [input.peer]
@@ -125,9 +117,7 @@ export function resolveExpectedResponders(input: ExpectedRespondersInput): strin
     if (agent) return [agent]
   }
   const mentions = input.mentions ?? []
-  if (mentions.length > 0) return [...mentions]
-  const sole = input.defaultResponder || input.autoRouteSoleAgent
-  return sole ? [sole] : []
+  return mentions.length > 0 ? [...mentions] : []
 }
 
 /** Backstop for a turn whose outcome rows never arrive (a Runtime that died

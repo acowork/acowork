@@ -9,11 +9,14 @@ pub mod accept;
 pub mod chat_client;
 pub mod chat_turn;
 pub mod delivery;
+pub mod eligible_agents;
 pub mod gate;
 pub mod mailbox;
 pub mod policy;
 pub mod privacy;
 pub mod sweeper;
+
+pub use eligible_agents::{EligibleAgent, eligible_agents};
 
 pub use delivery::{
     DeliveryContext, DeliveryError, DeliveryRequest, GatewayIntentDelivery, IntentDeliveryPlane,

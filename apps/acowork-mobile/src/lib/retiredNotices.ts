@@ -32,4 +32,8 @@ export const RETIRED_NOTICES: ReadonlySet<string> = new Set([
   // long after a retry made that false. A live alert on the human's row replaced
   // it (ADR-105 D5, revision 2026-11-06).
   'delivery_failed',
+  // ADR-137 auto-route retired: historical suggestion / closure rows stay on
+  // disk but paint as nothing — the front-end no longer offers a routing card.
+  'route_suggestion',
+  'route_suggestion_closed',
 ])

@@ -21,6 +21,7 @@
 import { create } from 'zustand'
 import {
   GatewayError,
+  addressGroupMessage as addressGroupMessageApi,
   fanoutMentions,
   fetchChatMessages,
   fetchDefaultChatSession,
@@ -129,11 +130,11 @@ interface ChatSessionStore {
   openGroup(chatSessionId: string): Promise<void>
   /** Send into a group: every send takes the intent channel, which writes the
    *  ONE row and routes per target (design 27 §5.3.1). `targets` carries the
-   *  @-ed agents; an EMPTY list is the positive instruction ADR-105 — the
-   *  Gateway delivers to the group's default responder, or archives when the
-   *  group has none. `inReplyTo` (a block's in-place reply, or a round's
-   *  reference row) takes the level-1 `chat-message` branch instead, which the
-   *  backend also accepts for group sessions (design 27 §5.5.4). */
+   *  @-ed agents; an EMPTY list archives the row (no bot addressed). Talking
+   *  to a bot later is `addressGroupMessage`. `inReplyTo` (a block's in-place
+   *  reply, or a round's reference row) takes the level-1 `chat-message`
+   *  branch instead, which the backend also accepts for group sessions
+   *  (design 27 §5.5.4). */
   sendGroupText(
     chatSessionId: string,
     text: string,
@@ -146,6 +147,13 @@ interface ChatSessionStore {
     responders?: string[],
     /** One-step send: take effect now and abort the run this lands on. */
     interrupt?: boolean,
+  ): Promise<boolean>
+  /** In-place re-address: union `@` targets onto an existing own unanswered
+   *  `user_message` (TO chip) and deliver without a second bubble. */
+  addressGroupMessage(
+    chatSessionId: string,
+    messageId: string,
+    targets: string[],
   ): Promise<boolean>
   refresh(chatSessionId: string): Promise<RefreshOutcome>
   loadOlder(chatSessionId: string): Promise<void>
@@ -340,6 +348,9 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
       // Which row this send owes a claim on, once the response says somebody
       // took it. `null` for a send nothing was delivered to.
       let claimed: string | null = null
+      // Prefer the wire's delivered targets when present (panel truncates to
+      // the host); fall back to the caller's ladder answer for replies.
+      let claimedResponders: string[] | undefined
       if (inReplyTo) {
         // Reply to a round's block: the 1:1 channel resolves the reference row
         // into its agent and execution session (ADR-106 D6 level 1); group
@@ -359,9 +370,9 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
         if (resp.status === 'delivered') claimed = resp.message_id
       } else {
         // Every other group send takes the one entry: `targets` carries the
-        // @-ed agents, and an empty list asks the Gateway to apply the group's
-        // default responder (ADR-105) or archive. Splitting the two cases
-        // client-side is what used to make an un-addressed reply vanish.
+        // @-ed agents; an empty list archives the row. Talking to a bot later
+        // is `addressGroupMessage`. Splitting the two cases client-side is
+        // what used to make an un-addressed reply vanish.
         const resp = await fanoutMentions(
           me,
           chatSessionId,
@@ -376,12 +387,21 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
         // that took the turn owes that row an answer. `archived` (no target)
         // and an all-failed fan-out owe none — a failed target already wrote
         // its own receipt server-side, and an archived row is the whole outcome.
-        if ((resp.results ?? []).some((r) => r.status === 'delivered')) {
+        //
+        // Responders come from the wire's delivered targets, not the client's
+        // @ list: with panel_enabled the Gateway truncates to the host
+        // (ADR-138), so arming every mentioned bot would paint a false wait
+        // line.
+        const delivered = (resp.results ?? [])
+          .filter((r) => r.status === 'delivered' && !!r.target?.trim())
+          .map((r) => r.target!.trim())
+        if (delivered.length > 0) {
           claimed = resp.message_id
+          claimedResponders = delivered
         }
       }
       ok = true
-      if (claimed) armTurn(chatSessionId, claimed, responders)
+      if (claimed) armTurn(chatSessionId, claimed, claimedResponders ?? responders)
     } catch (e) {
       console.warn('[chatSessionStore] group send failed:', e)
     } finally {
@@ -394,6 +414,44 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
         set((s) => ({ attachedRefs: { ...s.attachedRefs, [chatSessionId]: [] } }))
       }
     }
+    if (ok) await get().refresh(chatSessionId)
+    return ok
+  },
+
+  addressGroupMessage: async (chatSessionId, messageId, targets) => {
+    const me = useAuthStore.getState().me?.user_id
+    if (!me || targets.length === 0 || get().sending[chatSessionId]) return false
+    set((s) => ({ sending: { ...s.sending, [chatSessionId]: true } }))
+    let ok = false
+    try {
+      const resp = await addressGroupMessageApi(me, chatSessionId, messageId, targets)
+      const mentions = Array.isArray(resp.mentions) ? resp.mentions : targets
+      // Optimistic chip: rewrite the row's mentions in the loaded window so the
+      // TO capsule appears before the forced refresh lands.
+      set((s) => {
+        const w = s.windows[chatSessionId]
+        if (!w) return s
+        const patch = (rows: ChatMessageRow[]) =>
+          rows.map((r) =>
+            r.meta?.message_id === messageId
+              ? { ...r, meta: { ...r.meta, mentions: [...mentions] } }
+              : r,
+          )
+        return {
+          windows: {
+            ...s.windows,
+            [chatSessionId]: { ...w, older: patch(w.older), tail: patch(w.tail) },
+          },
+        }
+      })
+      if ((resp.results ?? []).some((r) => r.status === 'delivered')) {
+        armTurn(chatSessionId, resp.message_id || messageId, targets)
+      }
+      ok = true
+    } catch (e) {
+      console.warn('[chatSessionStore] address failed:', e)
+    }
+    set((s) => ({ sending: { ...s.sending, [chatSessionId]: false } }))
     if (ok) await get().refresh(chatSessionId)
     return ok
   },

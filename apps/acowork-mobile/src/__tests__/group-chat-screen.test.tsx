@@ -44,6 +44,8 @@ function row(over: Partial<ChatMessageRow>): ChatMessageRow {
 const ROWS: ChatMessageRow[] = [
   row({ seq: 1, from: PEER, body: '进度怎么样了', meta: { message_id: 'r1', mentions: [AGENT] } }),
   row({ seq: 2, from: AGENT, kind: 'agent_message', body: '快好了', to: PEER, meta: { message_id: 'r2' } }),
+  // Own addressed row: TO chips must paint on self rows too (re-address visible).
+  row({ seq: 3, from: ME, body: '看一下', meta: { message_id: 'r3', mentions: [AGENT] } }),
 ]
 
 beforeEach(() => {
@@ -123,9 +125,10 @@ describe('the group transcript', () => {
     expect(text()).toContain('Bob')
     // A raw id never reaches the transcript as text.
     expect(text()).not.toContain('ag-1')
-    // The peer's row mentions the agent: the chip names it.
-    const chip = host.querySelector('.chat-ref-chip')
-    expect(chip?.textContent).toContain('小助手')
+    // Peer + own addressed rows both wear the TO chip (re-address must be visible).
+    const chips = Array.from(host.querySelectorAll('.chat-ref-chip'))
+    expect(chips.some((c) => c.textContent?.includes('小助手'))).toBe(true)
+    expect(host.querySelector('.msg-group-self .chat-ref-chip')?.textContent).toContain('小助手')
   })
 
   it('typing `@` opens the picker over the roster and picking splices `@Name `', async () => {

@@ -3,7 +3,7 @@
 - 日期：2026-12-30（评审后修订）
 - 规格：[ADR-137 中文正本](../../adr/zh/ADR-137-group-message-routing-decision.md)（英文对照：[ADR-137 en](../../adr/en/ADR-137-group-message-routing-decision.md)）
 - 范围：user 服务（群设置字段与接口、卡片词表、作答与收口、读模型、写入入口放行）、core（`notice_type` 词表）、Gateway（判定内核 / 上下文 / 编排 / 接线）、Desktop + Mobile（群设置面板与卡片呈现）
-- 状态：提议中，无代码改动；本文件只定义模块边界与验收口径
+- 状态：**已取消（Cancelled）** — 配套 ADR-137 于 2026-12-31 退役；裸消息归档，寻址靠 `@` 或就地再寻址
 - 不做：不新增 agent 身份或会话；不改 `chat_history_read` 的窗口上限；不新增模型 SDK；不新增部署级开关
 - 本版相对初稿的变化：默认接收方被群级 `auto_route` 开关取代；新增群自定义提示词；单 bot 群确定性直投；判定去重按人类行；"不用"落收口行；修正卡行与写入入口的冲突
 

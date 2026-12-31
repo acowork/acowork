@@ -301,7 +301,6 @@
     "notice": {
       "pendingTurn": "{{name}}が処理中です…",
       "pendingTurnGeneric": "処理中です…",
-      "turnInflightTooltip": "前のメッセージはまだ処理中です",
       "interrupted": "この実行は中断されました",
       "failed": "この実行は失敗しました",
       "timeout": "この実行はタイムアウトしました",
@@ -2624,7 +2623,9 @@
     "panelClose": "トピックを終える",
     "panelCloseTitle": "進行役に結論を出させ、このトピックを終えます",
     "panelCloseRequest": "結論を出して、このトピックを終えてください。",
-    "panelCloseFailed": "トピックを終えられませんでした"
+    "panelCloseFailed": "トピックを終えられませんでした",
+    "addressWith": "{{name}} に宛てる",
+    "addressFailed": "宛先の指定に失敗しました"
   },
   "groupPanel": {
     "title": "マルチ Bot 協業",

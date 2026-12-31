@@ -13,7 +13,7 @@
 本计划每一条都回到代码上核过。以下 12 处与讨论时的描述**不符或更精确**，实现以本节的代码事实为准：
 
 1. `core/acowork-core/src/intent/chat_kinds.rs` **不存在**：`chat_kinds` 是 [core/acowork-core/src/intent.rs](core/acowork-core/src/intent.rs) 里的内联模块（:251-375）。
-2. `apps/acowork-desktop/src/components/chat/GroupChatPromptCard.tsx` 与 `canGovernGroup` **不存在**。真实的群设置卡片是 [GroupRouteCard.tsx](apps/acowork-desktop/src/components/chat/GroupRouteCard.tsx)（`/api/chat-sessions/{id}/route` 的 GET/PUT，权限由服务端返回的 `editable` 决定，前端只镜像），治理判据 `canGovern` 在 [views/pm/pmMembers.ts](apps/acowork-desktop/src/views/pm/pmMembers.ts)。新卡片照这个形状写，不要再造一个权限函数。
+2. `apps/acowork-desktop/src/components/chat/GroupChatPromptCard.tsx` 与 `canGovernGroup` **不存在**。真实的群设置卡片是 [GroupPanelCard.tsx](apps/acowork-desktop/src/components/chat/GroupPanelCard.tsx)（`/api/chat-sessions/{id}/panel` 的 GET/PUT，权限由服务端返回的 `editable` 决定，前端只镜像），治理判据 `canGovern` 在 [views/pm/pmMembers.ts](apps/acowork-desktop/src/views/pm/pmMembers.ts)。不要再造一个权限函数。
 3. **群级 "chat.md" 机制不存在。** ADR-135 已退役 ADR-099 的 per-session `chat.md`（[chat_prompt.rs](core/acowork-core/src/chat_prompt.rs):9-12、[subagents.rs](core/acowork-runtime/src/middleware/domain/package/subagents.rs):758-770）。现存两样东西：聊天子代理身份 `subagents/chat/prompts/system.md`（全平台一份，[chat_prompt.rs](core/acowork-core/src/chat_prompt.rs):33-38），以及群级可编辑的 `route_prompt`（[chat_sessions.rs](core/acowork-user/src/chat_sessions.rs):646-649）——但 `route_prompt` **只喂给 routing 判定那一次调用**（[group_route/context.rs](core/acowork-gateway/src/middleware/domain/group_route/context.rs):226），不进 chat host 的提示词。所以「并发议题规则」不能塞进 `route_prompt`，必须走 §6 的注入块。
 4. **sweeper 已经不再写 chat 行。** ADR-105 D5 的 2026-11-06 修订之后，超时回执是内存态告警（`record_delivery_alert` + `no_response`，[sweeper.rs](core/acowork-gateway/src/middleware/domain/intent/sweeper.rs):191-202），外加给发起方（仅当发起方是 agent 实例）推一条 `kind=response` 的 intent（:212-249）。`is_system_fallback` 这个字段**不存在**；`IntentMeta` 上的是历史遗留的 `fallback: Option<bool>`（[chat_sessions.rs](core/acowork-user/src/chat_sessions.rs):338-349）。**后果**：不能把超时当"这条参与者已经答了"——见 §7.4 的确定性兜底。
 5. **agent_message 已经能带 `meta.mentions`。** 字段在 `IntentMeta` 上早已声明（[chat_sessions.rs](core/acowork-user/src/chat_sessions.rs):284-288），写入侧没有任何"只许 user 行"的校验，随行持久化。缺的只是写者（`append_chat_answer` 不填）和读者（`rowToTargets` 只看 `user_message`）。数据模型增量因此比预估小得多。
@@ -49,7 +49,7 @@
 |---|---|
 | 人类 `user_message`，`mentions.len() >= 2` | 进入主持模式。`host = mentions[0]`，`participants = mentions[1..]`；只投 host 一条 delivery |
 | 人类 `user_message`，`mentions.len() == 1` | **完全不变**（现有单 @ 路径） |
-| 人类 `user_message`，`mentions` 为空 | **完全不变**（ADR-137 的 `auto_route` 判定卡 / 归档） |
+| 人类 `user_message`，`mentions` 为空 | **归档**（ADR-137 已退役；无 `@` 不投递） |
 | 群开关未开（§2.5） | 老的 N 路 fan-out 保底，行为逐字节不变 |
 
 - 议题身份 `panel_root` = 根行 `message_id`。写进链上每一行 `meta.panel_root`，并随每次投递携带。
@@ -67,7 +67,7 @@
    - 入口一：A @host 并在请求里带 `panel_close`（前端按钮走同一入口）；
    - 入口二：`POST /api/intents/mentions` 的 `MentionRequest` 新增可选 `panel_close: bool`。
    A 要求收口后，host 给最终结论；这一行的 `meta.panel_close = true` **由 Gateway 盖章**，不靠模型自报（见 §5.2）。
-5. **人类 B 的消息与 A 的议题无关**：没有 `panel_root` 的 `user_message` 走各自正常路径（@谁投谁 / ADR-137 判定卡 / B 自己开的新议题）。**人类消息不得结束别人的议题**：`panel_close` 只在"发起方 == 本行 `from`"时生效，否则拒绝。
+5. **人类 B 的消息与 A 的议题无关**：没有 `panel_root` 的 `user_message` 走各自正常路径（@谁投谁 / 裸消息归档 / B 自己开的新议题）。**人类消息不得结束别人的议题**：`panel_close` 只在"发起方 == 本行 `from`"时生效，否则拒绝。
 6. **participant @ 别人（或 @ 自己）** → 不投递，只写一条 audit 日志（`tracing::info!`），**不写 `system_notice`**（不往转录里加噪音）。这条规则由 kernel 的纯函数判定，属于"越界点名"，与"host 点了不在名单里的名字"同一分支。
 7. **host 也是参与者**：每轮要有自己的看法。收口时给的是"我的意见 + 各位的意见 + 分歧在哪"的结论，不是复述式总结。这靠 §6.2 的提示块做软约束。
 
@@ -89,7 +89,7 @@
 「多 Bot 协作」在群设置里有开关（`panel_enabled`，默认 **关**）。理由：
 
 - 多 @ 的投递语义会从"N 路并行回复"变成"只有第一个回"，这是**可见的行为变化**，不能让用户在不知情时踩到（§11 风险 1）；
-- 关掉开关就等同于完全回退，这是最干净的回滚开关，与 ADR-137 的 `auto_route` 同一个形状。
+- 关掉开关就等同于完全回退到旧的 N 路 fan-out，这是最干净的回滚开关。
 
 ---
 
@@ -123,7 +123,7 @@
 | 位置 | 增量 | 说明 |
 |---|---|---|
 | [core/acowork-user/src/chat_sessions.rs](core/acowork-user/src/chat_sessions.rs) `IntentMeta` | `panel_root: String`、`panel_close: bool` | 必须声明（第 12 条：未声明即被丢弃）。`mentions` **已存在**（:288），无需新增 |
-| 同上 `ChatSession` | `panel_enabled: bool`、`panel_rounds_hint: u32`（默认 4）、`panel_prompt: Option<String>` | 与 `auto_route` / `route_prompt` 同形（:639-649），同走一个 owner-or-admin 门禁的写入口（照 `set_route_options` :1709） |
+| 同上 `ChatSession` | `panel_enabled: bool`、`panel_rounds_hint: u32`（默认 4）、`panel_prompt: Option<String>` | 同住 `session.json`，同走一个 owner-or-admin 门禁的写入口（`set_panel_options`） |
 | [core/acowork-core/src/session_meta.rs](core/acowork-core/src/session_meta.rs) `SessionMeta` | `panel_root: Option<String>` | 打在**执行 session** 上（第 9 条），用于 §7.1 的候选过滤与 §7.2 的历史窗口过滤。需要 [acowork-sqlite](core/acowork-sqlite) 的 sessions 表加一列 |
 | [core/acowork-core/src/intent.rs](core/acowork-core/src/intent.rs) `chat_kinds` | `GROUP_PANEL_HOST = "group_panel_host"`、`GROUP_PANEL_PARTICIPANT = "group_panel_participant"` | 词表落在 :251-375 那个模块里 |
 | 投递 `params_json` | 新增 `panel` 对象：`{ root, role, roster:[{id,label}], round, rounds_hint, close }` | `chat_kind` 只表达"是什么模式"；名册/轮次/收口是要传给 Runtime 的数据，放 `params`（既有关键 `message` / `chat_kind` 不动） |
@@ -270,7 +270,7 @@ params_json     = { message, chat_kind: "group_panel_participant", panel: {...} 
 | 3 | 同上，转录列表 | 按 `meta.panel_root` 把同一议题的行**归组**（议题头 / 议题线）——两个议题的行会交错写进同一份转录，不归组人看不懂。归组是纯渲染，不改行顺序（`VirtualRowList` 的窗口化与 memo 契约不能破） |
 | 4 | 同上，composer | @ 了 ≥ 2 个 bot 时，第一个 chip 标「主持」、其余标「参与」。**这条必须做**——否则"只有第一个会被回复"就是一条用户不知道的规则 |
 | 5 | 同上 | 「结束议题」按钮，**只对议题发起方显示**（确定性入口，走 `/api/intents/mentions` + `panel_close: true`） |
-| 6 | 新卡片 `GroupPanelCard.tsx`（与 [GroupRouteCard.tsx](apps/acowork-desktop/src/components/chat/GroupRouteCard.tsx) 同形，宿主是 [GroupMembersPanel.tsx](apps/acowork-desktop/src/components/chat/GroupMembersPanel.tsx):225 旁边） | 开关 + 软性轮次提示（默认 4）+ 可编辑协作规则文本 + 恢复默认。读写走 `/api/chat-sessions/{id}/panel`（照 `/route` 的 GET/PUT），权限只镜像服务端返回的 `editable`（服务端判 owner-or-admin，判据复用 `canGovern`，不要在前端再算一遍） |
+| 6 | 新卡片 `GroupPanelCard.tsx`（宿主是 [GroupMembersPanel.tsx](apps/acowork-desktop/src/components/chat/GroupMembersPanel.tsx)） | 开关 + 软性轮次提示（默认 4）+ 可编辑协作规则文本 + 恢复默认。读写走 `/api/chat-sessions/{id}/panel`，权限只镜像服务端返回的 `editable`（服务端判 owner-or-admin，判据复用 `canGovern`，不要在前端再算一遍） |
 | 7 | i18n | 五语 [en / zh-CN / zh-TW / ja / ko](apps/acowork-desktop/src/i18n/locales) 补文案；[localeKeys.test.ts](apps/acowork-desktop/src/i18n/localeKeys.test.ts) 会卡齐键（它补的正是 `check-i18n.mjs` 漏掉的 ja/ko/zh-TW），新键加进它或至少保证五语一致 |
 
 Mobile 不在本轮范围内（与 ADR-137 的 M7 分批一致）。

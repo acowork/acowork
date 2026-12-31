@@ -4,13 +4,13 @@
 //! every decision starts by reading the topic's rows out of the group log —
 //! paged back from the newest row until the root is in hand, and budgeted on
 //! the topic's own rows only ([`topic_rows`]). The roster comes from the same
-//! list the routing judgement uses ([`group_route::context::eligible_agents`])
+//! cut delivery uses ([`crate::middleware::domain::intent::eligible_agents`])
 //! instead of a second lookup.
 
 use crate::middleware::common::chat_page::{MAX_PAGE_BYTES, MAX_PAGE_COUNT, apply_page_budget};
 use crate::middleware::domain::group_panel::kernel::{self, PanelRow, PanelState, RosterEntry};
-use crate::middleware::domain::group_route::context::eligible_agents;
 use crate::middleware::domain::intent::chat_client::{self, SessionInfo};
+use crate::middleware::domain::intent::eligible_agents::eligible_agents;
 use crate::startup::state::SharedState;
 
 /// One chat row as the topic sees it, from the user service's JSON.

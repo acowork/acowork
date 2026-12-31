@@ -4,7 +4,7 @@
 - **状态**：提议中（Proposed）
 - **日期**：2026-12-31
 - **决策者**：大鱼
-- **前置**：ADR-076 决策 4（执行 session 只有一个发起方）、ADR-096（有界读）、ADR-098（统一标准群组模型）、ADR-101（memory 是服务的事）、ADR-105（群级默认接收方）、ADR-106（chat-execution 引用投影，D12 / D15）、ADR-135（chat / execute 归一化）、ADR-137（群消息路由判定）
+- **前置**：ADR-076 决策 4（执行 session 只有一个发起方）、ADR-096（有界读）、ADR-098（统一标准群组模型）、ADR-101（memory 是服务的事）、ADR-105（群级默认接收方）、ADR-106（chat-execution 引用投影，D12 / D15）、ADR-135（chat / execute 归一化）、ADR-137（群消息路由判定；已退役，仅作历史依赖）
 
 > **实施记录**：本 ADR 与实现同一个改动落地。实施中被代码证伪的计划点集中在最后一节（「实施中的更正」），读本 ADR 时以那一节为准。
 
@@ -57,7 +57,7 @@
 
 ### D4 — 群级协作设置
 
-`ChatSession` 新增 `panel_enabled: bool`、`panel_rounds_hint: u32`（默认 4，0 = 用默认）、`panel_prompt: Option<String>`（≤ `PANEL_PROMPT_MAX_CHARS` = 2000 字），与 `auto_route` / `route_prompt` 同形同住 `session.json`，不新增表。读写走 `GET` / `PUT /api/chat-sessions/{id}/panel`（照 `/route`）：读是参与权，写是 owner-or-admin（复用 `can_govern_group`），响应里的 `editable` 是服务端的答案，前端只镜像、不重算。
+`ChatSession` 新增 `panel_enabled: bool`、`panel_rounds_hint: u32`（默认 4，0 = 用默认）、`panel_prompt: Option<String>`（≤ `PANEL_PROMPT_MAX_CHARS` = 2000 字），同住 `session.json`，不新增表。读写走 `GET` / `PUT /api/chat-sessions/{id}/panel`：读是参与权，写是 owner-or-admin（复用 `can_govern_group`），响应里的 `editable` 是服务端的答案，前端只镜像、不重算。
 
 **`panel_rounds_hint` 是软性提示，不是上限**：它只出现在 host 的提示词里。
 
@@ -67,7 +67,7 @@
 
 ### D6 — 群级开关默认关
 
-多 @ 的投递语义会从"N 路并行回复"变成"只有第一个回"，这是可见的行为变化，不能让人不知情时踩到。关掉开关 = 完全回退（与 ADR-137 `auto_route` 同一个形状）。
+多 @ 的投递语义会从"N 路并行回复"变成"只有第一个回"，这是可见的行为变化，不能让人不知情时踩到。关掉开关 = 完全回退到旧的 N 路 fan-out。
 
 ### D7 — 无轮次硬上限、无墙钟；不兜底
 

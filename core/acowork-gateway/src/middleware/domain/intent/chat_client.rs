@@ -77,33 +77,6 @@ impl ParticipantRef {
 }
 
 impl SessionInfo {
-    /// The default responder this delivery may actually use (ADR-105).
-    ///
-    /// The stored role is re-validated against the **current** roster on every
-    /// read, because the two facts it depends on live in different places and
-    /// can drift: the role is written through the user service (which clears it
-    /// when the member leaves) while a group's roster is also re-synced by PM
-    /// and an agent can be uninstalled at any time. Deliver-to-nobody must never
-    /// be the outcome of a stale id, so a responder that is no longer an agent
-    /// member reads as "no responder" here — the message then follows the
-    /// archive-only path, which is at least the historical behaviour rather than
-    /// a silent drop into an id that cannot answer.
-    ///
-    /// (An uninstalled-but-still-a-member agent passes this check on purpose:
-    /// the delivery then fails loudly with `target_not_installed`, and that
-    /// failure is surfaced as a live delivery alert instead of being hidden.)
-    pub fn live_default_responder(&self) -> Option<&str> {
-        let responder = self
-            .default_responder
-            .as_deref()
-            .map(str::trim)
-            .filter(|r| !r.is_empty())?;
-        self.participants
-            .iter()
-            .any(|p| p.id() == responder && p.is_agent())
-            .then_some(responder)
-    }
-
     /// Design 27 §5.5.4 / plan 2b.3: whether this Chat session has a human
     /// participant who could answer a decision card. `None` = undecidable
     /// (legacy untyped rows, or the session was never loaded) — callers
@@ -138,17 +111,6 @@ pub struct SessionInfo {
     pub participants: Vec<ParticipantRef>,
     #[serde(default)]
     pub repo: Option<String>,
-    /// The group's default responder (ADR-105): the agent instance an
-    /// un-addressed human message is delivered to. `None` = no such role, so
-    /// an un-addressed group message stays archive-only.
-    #[serde(default)]
-    pub default_responder: Option<String>,
-    /// ADR-137 D1: the group's auto-route switch and its custom routing notes.
-    /// Kept by the user service on the session row and read here at delivery.
-    #[serde(default)]
-    pub auto_route: bool,
-    #[serde(default)]
-    pub route_prompt: Option<String>,
     /// ADR-138: the group's 多 Bot 协作 switch, soft round hint and
     /// collaboration rules — kept on the session row, read here at delivery.
     #[serde(default)]
@@ -163,30 +125,12 @@ fn default_panel_rounds_hint() -> u32 {
     chat_kinds::PANEL_DEFAULT_ROUNDS_HINT
 }
 
-impl SessionInfo {
-    /// ADR-137 D1: a group whose switch is on, or one that still names a
-    /// legacy default responder, routes its un-addressed messages.
-    pub fn auto_route_enabled(&self) -> bool {
-        chat_kinds::auto_route_enabled(self.auto_route, self.default_responder.as_deref())
-    }
-
-    /// The one live agent participant of a group, when the group has exactly
-    /// one: with the switch on, an un-addressed message goes straight to it,
-    /// with no model call (ADR-137 D1).
-    pub fn sole_live_agent(&self) -> Option<&str> {
-        let mut agents = self.participants.iter().filter(|p| p.is_agent());
-        let first = agents.next()?;
-        agents.next().is_none().then(|| first.id())
-    }
-}
-
 /// May this installed agent receive a human's intent?
 ///
 /// One rule, two readers: the delivery's target-side permission view in
-/// `deliver_mentions`, and the candidate list of a group-routing judgement
-/// (ADR-137 D4: "the same rule the delivery applies"). A scope on
-/// `IntentReceive` names its holder by agent id, by instance id, or by the
-/// human it is scoped to.
+/// `deliver_mentions`, and the panel roster cut
+/// ([`super::eligible_agents`]). A scope on `IntentReceive` names its holder
+/// by agent id, by instance id, or by the human it is scoped to.
 pub fn may_receive_intent(
     enforce_permissions: bool,
     permissions: &[acowork_core::Permission],
@@ -434,40 +378,37 @@ pub async fn record_delivery_alert(
     Ok(())
 }
 
-/// `POST /internal/chat-sessions/{id}/route/usage` — fold one routing
-/// judgement's provider-reported tokens into the group's running total (ADR-137
-/// D12). The judgement is the Gateway's own call, so nobody else can report
-/// its cost; best-effort like every chat-side call here (a counter that cannot
-/// be written costs the usage menu a figure, never the judgement).
-pub async fn add_route_usage(
+/// `POST /internal/chat-sessions/{id}/messages/{message_id}/address` — union
+/// `targets` into `meta.mentions` on an existing own `user_message`. The
+/// Gateway verifies the caller first; this is the store half of
+/// `POST /api/intents/address`.
+pub async fn set_message_mentions(
     port: u16,
     session_id: &str,
-    prompt_tokens: u64,
-    completion_tokens: u64,
-) -> Result<(), String> {
+    message_id: &str,
+    who: &str,
+    targets: &[String],
+) -> Result<serde_json::Value, String> {
     let resp = client()
         .post(format!(
-            "http://127.0.0.1:{port}/internal/chat-sessions/{session_id}/route/usage"
+            "http://127.0.0.1:{port}/internal/chat-sessions/{session_id}/messages/{message_id}/address"
         ))
-        .json(&serde_json::json!({
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-        }))
+        .json(&serde_json::json!({ "who": who, "targets": targets }))
         .send()
         .await
         .map_err(|e| e.to_string())?;
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("chat route usage {status}: {body}"));
+        return Err(format!("set_message_mentions {status}: {body}"));
     }
-    Ok(())
+    resp.json().await.map_err(|e| e.to_string())
 }
 
 /// Project a stored row's `attachments` onto the shared router-side shape.
 /// Unknown fields (`id`, `thumb`) are ignored; a missing array means no
 /// attachments, which is also the answer for every non-speech row.
-fn attachment_meta_from_row(row: &serde_json::Value) -> Vec<ChatAttachmentMeta> {
+pub fn attachment_meta_from_row(row: &serde_json::Value) -> Vec<ChatAttachmentMeta> {
     row.get("attachments")
         .and_then(serde_json::Value::as_array)
         .map(|items| {

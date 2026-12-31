@@ -301,7 +301,6 @@
     "notice": {
       "pendingTurn": "{{name}}正在處理…",
       "pendingTurnGeneric": "正在處理…",
-      "turnInflightTooltip": "上一則訊息正在處理中",
       "interrupted": "本輪執行已中斷",
       "failed": "本輪執行失敗",
       "timeout": "本輪執行逾時",
@@ -2639,7 +2638,9 @@
     "panelClose": "結束議題",
     "panelCloseTitle": "請主持人給出結論，結束這個議題",
     "panelCloseRequest": "請給出結論，結束這個議題。",
-    "panelCloseFailed": "結束議題失敗"
+    "panelCloseFailed": "結束議題失敗",
+    "addressWith": "轉交給 {{name}}",
+    "addressFailed": "轉交失敗"
   },
   "groupPanel": {
     "title": "多 Bot 協作",

@@ -198,13 +198,6 @@
     "cardAsk": "Bot Question",
     "cardApproval": "Approval Required",
     "cardAnswerGone": "This card can no longer be answered — the message it asks about is gone",
-    "routeCard": {
-      "title": "Routing suggestion",
-      "advisory": "A suggestion — you decide whether to send",
-      "deliverTo": "Send to {{name}}",
-      "dismiss": "No thanks",
-      "dismissFailed": "Could not close the suggestion"
-    },
     "continueFailed": "Couldn't resume this run — try again",
     "cardPause": "Step Confirmation",
     "cardApprove": "Approve",
@@ -230,7 +223,6 @@
     "notice": {
       "pendingTurn": "{{name}} is working on it…",
       "pendingTurnGeneric": "Working on it…",
-      "turnInflightTooltip": "The previous message is still being worked on",
       "interrupted": "This run was interrupted",
       "failed": "This run failed",
       "timeout": "This run timed out",
@@ -481,9 +473,6 @@
     "cacheWrite": "Cache write",
     "estCost": "Est. cost",
     "byModel": "By model (chat total)",
-    "route": "Auto-route",
-    "routeTotal": "Total",
-    "routeHint": "Tokens spent by the routing judgements that pick a bot for un-addressed messages (cumulative; a routing call has no context window, so only the total is shown)",
     "usedThisTurn": "Used this turn",
     "byAgent": "By bot (chat total)",
     "unknownModel": "Unknown model",
@@ -3232,7 +3221,9 @@
     "panelClose": "End topic",
     "panelCloseTitle": "Ask the host for its conclusion and end this topic",
     "panelCloseRequest": "Please give your conclusion and end this topic.",
-    "panelCloseFailed": "Could not end the topic"
+    "panelCloseFailed": "Could not end the topic",
+    "addressWith": "Address to {{name}}",
+    "addressFailed": "Could not address this message"
   },
   "groupPanel": {
     "title": "Multi-bot collaboration",
@@ -3282,27 +3273,6 @@
   },
   "groupTasks": {
     "title": "Tasks"
-  },
-  "groupRoute": {
-    "title": "Auto-route",
-    "stateOn": "On",
-    "stateOff": "Off",
-    "switchLabel": "Auto-route switch",
-    "hintOn": "A message that @-mentions nobody gets one routing judgement: with a single bot it goes straight to that bot; with several, you get a suggestion card and nothing is sent until you click “Send to”.",
-    "hintOff": "Off: a message that @-mentions nobody is only archived, and only humans can reply.",
-    "readOnlyHint": "Only the group owner or an admin can change auto-route.",
-    "promptLabel": "Routing notes",
-    "promptHint": "Group rules for the routing judgement, e.g. “data questions go to the analyst”. Leave empty to use the default prompt alone.",
-    "showDefault": "Show default prompt",
-    "hideDefault": "Hide default prompt",
-    "restoreDefault": "Restore default",
-    "restoreTitle": "Clear the custom notes and use the default prompt alone",
-    "save": "Save",
-    "cancel": "Cancel",
-    "saved": "Auto-route settings saved",
-    "saveFailed": "Save failed",
-    "tooLong": "Routing notes are limited to 2000 characters",
-    "privacy": "While on, the group's recent chat history (including other members' messages) is sent to the model service to decide which bot should take a message; that service may not be the same provider the group's bots use."
   },
   "groupSettings": {
     "title": "Group settings"

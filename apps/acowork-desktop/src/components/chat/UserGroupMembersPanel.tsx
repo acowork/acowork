@@ -35,13 +35,13 @@ import { ListBox, ExpandableRow } from "../common/list";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { UserAvatar } from "../common/UserAvatar";
 import { showToast } from "../common/ToastProvider";
-import { GroupRouteCard } from "./GroupRouteCard";
 import { canGovern } from "../../views/pm/pmMembers";
 import { useAuthStore } from "../../stores/authStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { fetchDirectory } from "../../lib/auth-api";
 import { getGatewayUrl } from "../../lib/config";
+import { GroupPanelCard } from "./GroupPanelCard";
 import type { DirectoryUser } from "../../lib/types";
 import type { ChatSessionInfo } from "../../stores/chatSessionStore";
 
@@ -339,11 +339,9 @@ export function UserGroupMembersPanel({ group, width, onResizeStart, overlay = f
           </ListBox>
           {/* ADR-135: group `chat.md` card removed — chat identity is Setup →
               Chat → Prompts on the bot's chat subagent. */}
-          {/* Auto-route switch and routing notes (ADR-137) — visible to every
-              member (the read is open to participants), writable only for
-              owner-or-admin, which the card mirrors from the server's
-              `editable` answer. */}
-          <GroupRouteCard sessionId={group.session_id} />
+          {/* 多 Bot 协作 (ADR-138) — same card as project groups: everyone
+              reads, owner-or-admin writes; the server's `editable` is mirrored. */}
+          {group?.session_id && <GroupPanelCard sessionId={group.session_id} />}
         </div>
 
         {canManage && (

@@ -133,15 +133,26 @@ pub struct QuestionState {
 
 /// Has the question this card asks been answered?
 ///
-/// The criterion (design 31 §6.1): a **round** now answers the message the card
-/// names. The card itself is not its own answer — nothing threads to a question,
-/// and counting "any answering row" would make a card declare itself answered
-/// the moment it landed.
+/// The criterion (design 31 §6.1): something now answers the message the card
+/// names — the same "did anything happen to that message" the delivery
+/// projection asks ([`chat_kinds::is_answer_row`]), NOT a round alone. A
+/// steered message joins the turn that is already running (ADR-044 §4.5), so
+/// its answer arrives as an `agent_message` and no round reference row is ever
+/// written for it; counting rounds alone left the card clickable — and its
+/// surface busy — until the TTL ran out (measured: 15 minutes, in a group whose
+/// bot answers with a writeback).
+///
+/// A card is never its own answer: `session_choice` / `confirm_continue`
+/// thread to the very message they ask about, so they are excluded — otherwise
+/// a card would declare itself answered as it landed.
 ///
 /// Exported because the card-answer entry asks the same question: whether a
 /// click would re-deliver words that already went out. One rule, two callers.
 pub fn question_answered(answering: &[SessionMessage]) -> bool {
-    answering.iter().any(|r| r.kind == chat_kinds::EXECUTION_ROUND)
+    answering.iter().any(|r| {
+        chat_kinds::is_answer_row(r.kind.as_str(), r.meta.notice_type.as_str())
+            && !chat_kinds::is_card_notice(r.meta.notice_type.as_str())
+    })
 }
 
 /// A page of the transcript, rows plus their derived state.
@@ -180,14 +191,6 @@ pub fn read_page(
         .map(|r| r.meta.in_reply_to.clone())
         .collect();
     let present = crate::chat_sessions::existing_ids(data_dir, session_id, &subjects)?;
-    // ADR-137 D7: a routing card stays answerable only while its target is
-    // still a deliverable member, nobody closed it and its TTL has not run out.
-    // Resolved here, in the one read model, for the same reason `answerable`
-    // is: the surface and `GET …/answer` must not disagree.
-    let participants = crate::chat_sessions::load(data_dir, session_id)
-        .map(|s| s.participants)
-        .unwrap_or_default();
-    let now = crate::auth::issuer::now_unix().max(0) as u64;
     // Live failures only for rows this page actually shows: the alert table is
     // read with the window's own ids, so a page never pays for the whole chat.
     let live = alerts.live(
@@ -204,16 +207,8 @@ pub fn read_page(
                 let alert = live.get(&row.meta.message_id).cloned();
                 let subject_present = !row.meta.in_reply_to.trim().is_empty()
                     && present.contains(row.meta.in_reply_to.as_str());
-                let answerable =
-                    match crate::chat_card::route_card_open(&row, &answers, &participants, now) {
-                        Some(still_open) => still_open && subject_present,
-                        None => !is_card(&row) || subject_present,
-                    };
-                let mut view = view(row, &answers, alert, answerable);
-                if let Some(question) = view.delivery.as_mut().and_then(|d| d.question.as_mut()) {
-                    question.expires_in = crate::chat_card::route_card_expires_in(&view.row, now);
-                }
-                view
+                let answerable = !is_card(&row) || subject_present;
+                view(row, &answers, alert, answerable)
             })
             .collect(),
         total,
@@ -284,13 +279,9 @@ fn delivery_of(
         .get(row.meta.message_id.as_str())
         .map(Vec::as_slice)
         .unwrap_or_default();
-    // ADR-137 D7: a routing card threads to the human row but is not an
-    // answer to it — nothing was delivered, no agent woke. Counting it would
-    // turn every un-addressed message into "handled" the moment a card landed.
-    let answering: Vec<&SessionMessage> = answering
-        .iter()
-        .filter(|r| r.meta.notice_type.as_str() != chat_kinds::ROUTE_SUGGESTION)
-        .collect();
+    // Retired ADR-137 route cards are in RETIRED_NOTICES, so is_answer_row
+    // already skips them — old transcripts stay "unanswered" until a real
+    // round or writeback lands.
     let first = answering
         .iter()
         .find(|r| chat_kinds::is_answer_row(r.kind.as_str(), r.meta.notice_type.as_str()));

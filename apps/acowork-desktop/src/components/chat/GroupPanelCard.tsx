@@ -1,8 +1,7 @@
 /**
  * GroupPanelCard — the group's **多 Bot 协作** (host — participants) settings
- * (ADR-138 D4 / D6), the same right-panel card grammar as its sibling
- * [GroupRouteCard](GroupRouteCard.tsx): a `ListBox` box card with an
- * `ExpandableRow` collapsible header.
+ * (ADR-138 D4 / D6): a `ListBox` box card with an `ExpandableRow`
+ * collapsible header.
  *
  * Off (the default): an `@` naming several bots is the N-way fan-out it has
  * always been. On: the first named bot HOSTS a topic and the rest take part —
