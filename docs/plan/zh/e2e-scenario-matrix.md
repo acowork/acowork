@@ -89,3 +89,16 @@
 
 这四条留 L3 不是"以后再说"：它们要么依赖真实桌面进程的生命周期（重启、多窗口），要么
 依赖人类对"卡住了"的观感。真能在无头环境里断言的那一半，已经拆到组件测试里了。
+
+## 已知缺口
+
+- **node 不上报 build stamp，第 5 行的守卫管不到它。** `test_tc_boot_01_build_stamps`
+  核对的清单是 gateway + runtime + `embed/pm/doc/memory/user` 五个 sidecar，node 不在
+  里面：它只能走 proto `NodeInfo` 加字段，而加字段要连带改所有测试夹具，成本远高于这
+  一轮。后果是"Gateway 是新编译的、Node 还是旧的"这一种混版本抓不到——所以 node 相关
+  的用例失败时，先把 node 单独 `cargo build -p acowork-node` 重编一遍再看。
+- **embed 可能是另一套 install 的进程。** `/api/services/diagnose` 里 `pid` 为 0 表示
+  这个服务不是本 Gateway 起的（常见的是一台机器上两套安装共用那个 18084 端口）。它的
+  二进制不属于当前这棵树，守卫按"非本树二进制"跳过：既不算通过也不算失败，只在日志里
+  留一行 `externally started on :PORT — not this tree's binary`。判据是"每个本树进程
+  都来自这个 commit"，不是"这台机器上所有进程都来自这个 commit"。

@@ -521,16 +521,20 @@ def decode_session_message(buf):
 
 
 def decode_node_enroll(buf):
+    # NodeEnroll: node_id=1, os=2, arch=3, node_version=4, protocol_version=5,
+    # capabilities=6, enrollment_token=7, device_pubkey=8.
     f = _parse_fields(buf)
     return {"node_id": _field_str(f, 1),
-            "enrollment_token": _field_str(f, 8)}
+            "enrollment_token": _field_str(f, 7)}
 
 
 def decode_node_enroll_result(buf):
+    # NodeEnrollResult: node_id=1, node_token=2, status=3, message=4.
+    # Field 2 is node_token (ADR-075 deleted machine_uid, not this).
     f = _parse_fields(buf)
     return {"node_id": _field_str(f, 1),
-            "node_token": _field_str(f, 3), "status": _field_str(f, 4),
-            "message": _field_str(f, 5)}
+            "node_token": _field_str(f, 2), "status": _field_str(f, 3),
+            "message": _field_str(f, 4)}
 
 
 def decode_available_providers_from_envelope(buf):
@@ -2453,9 +2457,11 @@ def test_tc_auth_02_enroll_reconnect(node_bin, auth_gw, mqtt_port, token, node_h
     time.sleep(0.3)
 
     def spawn_node(extra):
+        # `--gateway HOST:PORT` is the one required flag (`acowork-node start`);
+        # the Gateway HTTP base defaults to mqtt+1, which is AUTH_HTTP_PORT.
         return subprocess.Popen(
-            [str(node_bin), "start", "--gateway-host", "127.0.0.1", "--gateway-mqtt-port",
-             str(mqtt_port), "--name", NODE_ID, "--proxy-port", str(proxy_port), *extra,
+            [str(node_bin), "start", "--gateway", f"127.0.0.1:{mqtt_port}",
+             "--name", NODE_ID, "--proxy-port", str(proxy_port), *extra,
              "--home", str(node_home)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
@@ -2464,7 +2470,11 @@ def test_tc_auth_02_enroll_reconnect(node_bin, auth_gw, mqtt_port, token, node_h
     try:
         node_id = wait_identity_node_id(node_home, timeout=20)
         if not node_id:
-            fail("identity.json node_id (UUID) never appeared")
+            # An immediate exit (clap rejects the argv) is a harness bug, and
+            # without its code it reads as a 20 s "identity never appeared".
+            code = child.poll()
+            fail("identity.json node_id (UUID) never appeared"
+                 + ("" if code is None else f" — node exited at once ({code}), check its argv"))
             return None
         ok(f"node identity: node_id={node_id[:8]}… node_name={NODE_ID}")
         enroll_topic = f"acowork/nodes/{node_id}/enroll"
@@ -2765,8 +2775,10 @@ def run_pm_suite(http, base):
         return
     ok(f"PM REST ready (GET /api/pm/projects -> {status})")
     r = http.get(f"{base}/api/pm/projects")
-    if r.status_code == 200 and isinstance(r.json(), list):
-        ok("project list is a JSON array")
+    # The platform list envelope (acowork_core::list_page): items[] + total /
+    # offset / limit / returned / has_more, same shape every service returns.
+    if r.status_code == 200 and isinstance(r.json().get("items"), list):
+        ok("project list is a ListPage envelope (items[])")
     else:
         fail(f"project list: HTTP {r.status_code} {r.text[:200]}")
         return
@@ -2779,19 +2791,22 @@ def run_pm_suite(http, base):
         return
     ok(f"smoke agent instance_id: {member[:8]}…")
     pid = None
+    creator = None
     r = http.post(f"{base}/api/pm/projects",
                   json={"title": f"smoke-pm-{random_suffix()}",
                         "description": "e2e member flow"})
     if r.status_code == 200:
         pid = r.json().get("id")
-        # ADR-076 §决策 11: the creator auto-joins members with kind=user
-        # (REST proxy injects X-Actor: human in local mode), so a
-        # human-created project starts with exactly that one member.
+        # ADR-076 §决策 11 + ADR-084: the creator auto-joins members as a real
+        # user record — kind="user", instance_id = the caller's user id, which
+        # is also the project's `created_by`. So a human-created project starts
+        # with exactly that one member.
+        creator = r.json().get("created_by")
         members = r.json().get("members") or []
-        if [m.get("instance_id") for m in members] == ["human"]:
-            ok("human-created project has the creator as sole member")
+        if creator and [(m.get("instance_id"), m.get("kind")) for m in members] == [(creator, "user")]:
+            ok(f"human-created project has the creator as sole member ({str(creator)[:8]}…)")
         else:
-            fail(f"members should be ['human'] for human create, got {members}")
+            fail(f"members should be the creator alone (id={creator}, kind=user), got {members}")
     else:
         fail(f"project create: HTTP {r.status_code} {r.text[:200]}")
         return
@@ -2889,11 +2904,10 @@ def run_pm_suite(http, base):
         return
 
     # 独立 PM 进程磁盘持久化：跨请求重新读，状态必须一致。
-    # ADR-076 §决策 11: 只剩创建者（human）成员，agent 成员已移除。
+    # ADR-076 §决策 11: 只剩创建者（kind=user）成员，agent 成员已移除。
     r = http.get(f"{base}/api/pm/projects/{pid}")
-    if r.status_code == 200 and [
-        m.get("instance_id") for m in (r.json().get("members") or [])
-    ] == ["human"]:
+    members = (r.json().get("members") or []) if r.status_code == 200 else []
+    if [(m.get("instance_id"), m.get("kind")) for m in members] == [(creator, "user")]:
         ok("project persisted with only the creator member (cross-request re-read)")
     else:
         fail(f"persisted project: HTTP {r.status_code} {r.text[:200]}")
