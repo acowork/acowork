@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>L3 — browser-level UI cases</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0f1115;
+        color: #e6e8ee;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      #root {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- The L3 scenario page: `?case=<n>` picks one scenario, mounts the real
+         component(s) against stubbed stores/HTTP, and leaves the assertion to
+         the Playwright spec. Not part of the `vite build` inputs, so it never
+         ships. -->
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>

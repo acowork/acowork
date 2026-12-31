@@ -48,8 +48,8 @@
 
 | # | 现象 | 根因层 | 当时如何发现 | 可自动化 | 去处 | test_id | 状态 |
 |---|---|---|---|---|---|---|---|
-| 6 | 切账号后群聊 admin 头像显示成 nicholas；执行 session 里用户头像/名字变成当前登录用户 | Runtime 单用户 `user_profile` 单值 + 前端执行面读当前用户 | 用户手测 | 中 | L3 | | 待补 |
-| 7 | 群聊点「查看执行」一直 loading 进不去 | Desktop：只读 session tab 被 `is_active` 剪掉 + `resolveActiveSession` 抢 | 用户手测 | 弱 | L3（见文末 L3 清单） | | 待补 |
+| 6 | 切账号后群聊 admin 头像显示成 nicholas；执行 session 里用户头像/名字变成当前登录用户 | Runtime 单用户 `user_profile` 单值 + 前端执行面读当前用户 | 用户手测 | 中 | L3 | `case2-exec-initiator.spec.ts`（`apps/acowork-desktop/e2e`） | 已有 |
+| 7 | 群聊点「查看执行」一直 loading 进不去 | Desktop：只读 session tab 被 `is_active` 剪掉 + `resolveActiveSession` 抢 | 用户手测 | 弱 | L3（见文末 L3 清单） | `case1-view-run.spec.ts`（`apps/acowork-desktop/e2e`） | 已有 |
 | 8 | 项目 owner 写不了自己群聊的 `chat.md`（只有平台 admin 能） | user-service：ProjectGroup session 的 owner 恒 `None` | 用户手测 | 强 | smoke | （ADR-135 已退役群聊 `chat.md`，该写入路径本身已不存在——用例应在写权限的新入口上重立） | 待补 |
 | 9 | 普通成员能看到 group `chat.md` 卡片 | 前端权限门禁 | 用户手测 | 强 | 组件测试 | `UserGroupMembersPanel.test.tsx` → `mounts the ADR-138 panel card (and not the retired chat.md card)` | 已有 |
 | 10 | 非发起方能写别人的执行 session（pin 路径绕过），admin 也能写 | Runtime：`deliver_pinned_turn` 缺 initiator 校验 | 代码 review | 强 | 已有用例 | 该路径已在 ADR-100 重构中取消，当前同义守卫是 `session_intervention_e2e.rs::a_stranger_cannot_press_the_controls_either` 与 `session_visibility_e2e.rs::card_answers_gate_on_membership_not_write` —— 需确认二者覆盖了原行描述的全部写入面 | 待补 |
@@ -70,8 +70,8 @@
 
 | # | 现象 | 根因层 | 当时如何发现 | 可自动化 | 去处 | test_id | 状态 |
 |---|---|---|---|---|---|---|---|
-| 18 | markdown 文件链接带行号首次点击定位 | 前端 | 用户手测 | 弱 | L3（见文末 L3 清单） | `ChatMarkdown.test.tsx`（链接解析已覆盖，首次点击的定位行为未覆盖） | 待补 |
-| 19 | 模型超时点 retry 出渲染风暴 | 前端帧预算 | render-health 探针（30/s 阈值） | 中 | L3（见文末 L3 清单）+ 组件测试 | `turnProbeLoop.regression.test.tsx`（一次发送 = 一次 `GET /turns` 的回归）、`RenderHealthCapsule.test.tsx`（探针判定） | 已有 |
+| 18 | markdown 文件链接带行号首次点击定位 | 前端 | 用户手测 | 弱 | L3（见文末 L3 清单） | `ChatMarkdown.test.tsx`（链接解析）、`case3-line-link.spec.ts`（`apps/acowork-desktop/e2e`，首次点击的真实编辑器定位） | 已有 |
+| 19 | 模型超时点 retry 出渲染风暴 | 前端帧预算 | render-health 探针（30/s 阈值） | 中 | L3（见文末 L3 清单）+ 组件测试 | `turnProbeLoop.regression.test.tsx`（一次发送 = 一次 `GET /turns` 的回归）、`RenderHealthCapsule.test.tsx`（探针判定）、`case4-retry-storm.spec.ts`（`apps/acowork-desktop/e2e`） | 已有 |
 | 20 | 群聊记录弹层翻页后定位不到消息 | 虚拟列表滚动定位 | 用户手测 | 弱 | 保持手工（flaky 成本 > 收益） | — | 保持手工 |
 | 21 | 自定义头像首次点击不生效 / 退出登录后主题变 light / PM 子任务 dialog 点 X 关父 dialog | 前端状态机 | 用户手测 | 中 | 组件测试 | | 待补 |
 | 22 | 附件胶囊不可点击（→组件测试）/ 风格不统一（→设计评审）；TO 胶囊显示 id 而非名字（→组件测试 + store 级测试） | 前端 | 用户手测 | 强 | 组件测试 | `AttachmentCapsule.test.tsx`、`attachmentChipUnity.test.tsx`、`GroupChatPanel.toChip.test.tsx` | 已有 |
@@ -81,14 +81,19 @@
 
 ## L3 清单（需要真实桌面 / 真机，自动化成本高于收益）
 
-1. 群聊点「查看执行」一直 loading 进不去（第 7 行）。
-2. 执行 session 气泡显示发起方（第 6 行）。
-3. markdown 文件链接带行号首次点击定位（第 18 行）。
-4. 超时后点 retry 不破 30/s 帧预算（第 19 行）——探针已经在
-   `apps/acowork-desktop/src/lib/renderHealth.ts`，阈值 30/s。
+四条都由 `apps/acowork-desktop/e2e/*.spec.ts` 守着：Playwright 驱动 app 自己的
+Vite dev server，`e2e/l3.html?case=N` 挂真实组件与真实 store，唯一的桩是 Gateway
+线（`e2e/gateway-stub.ts`）和 Tauri 全局垫片（`e2e/shim/tauri-globals.js`）。
+怎么跑、端口与前提：`apps/acowork-desktop/e2e/README.md`（`npm run test:e2e`）。
 
-这四条留 L3 不是"以后再说"：它们要么依赖真实桌面进程的生命周期（重启、多窗口），要么
-依赖人类对"卡住了"的观感。真能在无头环境里断言的那一半，已经拆到组件测试里了。
+1. 群聊点「查看执行」一直 loading 进不去（第 7 行）——`case1-view-run.spec.ts`
+2. 执行 session 气泡显示发起方（第 6 行）——`case2-exec-initiator.spec.ts`
+3. markdown 文件链接带行号首次点击定位（第 18 行）——`case3-line-link.spec.ts`
+4. 超时后点 retry 不破 30/s 帧预算（第 19 行）——`case4-retry-storm.spec.ts`，
+   断言就是探针本身（`apps/acowork-desktop/src/lib/renderHealth.ts`，阈值 30/s）
+
+这四条要的还是真实浏览器里的时序与布局，不是进程生命周期。**尚未接进 CI**
+（无头跑约 11 s，建议形态见 e2e/README.md 末节：nightly 独立 job + PR 按 label）。
 
 ## 已知缺口
 

@@ -60,6 +60,9 @@ ref-repo/
 # Legacy (before repo restructure)
 /cargo-check-output.txtnul
 .playwright-mcp/
+# Playwright L3 run output (apps/acowork-desktop/e2e)
+**/test-results/
+**/playwright-report/
 *.tsbuildinfo
 
 # Rust test build artifacts
