@@ -31,6 +31,16 @@ describe("detectMention (@ token under the caret)", () => {
     expect(detectMention(value, value.length)).toBeNull();
   });
 
+  it("opens when the @ is typed straight after CJK text (no space)", () => {
+    const value = "你好@po";
+    expect(detectMention(value, value.length)).toEqual({ query: "po", start: 2 });
+  });
+
+  it("opens on a bare @ after CJK text (empty query lists everyone)", () => {
+    const value = "看下这个@";
+    expect(detectMention(value, value.length)).toEqual({ query: "", start: 4 });
+  });
+
   it("closes once the query contains whitespace", () => {
     const value = "@pony tail";
     expect(detectMention(value, value.length)).toBeNull();
@@ -67,6 +77,11 @@ describe("filterMentionCandidates", () => {
   it("yields nothing when no name matches", () => {
     expect(filterMentionCandidates(agents, "zzz")).toEqual([]);
   });
+
+  it("matches a CJK display name from a CJK query", () => {
+    const cjk = [{ id: "b1", name: "机器人" }];
+    expect(filterMentionCandidates(cjk, "机器")).toEqual(cjk);
+  });
 });
 
 describe("applyMention (splice @Name over the active token)", () => {
@@ -89,5 +104,10 @@ describe("resolveMentions (picked name must actually fan out)", () => {
   it("maps an inserted @Ponytail back to the agent id", () => {
     const agents = [{ id: "a1", name: "Ponytail" }];
     expect(resolveMentions("hi @Ponytail ", agents)).toEqual(["a1"]);
+  });
+
+  it("resolves a name picked straight after CJK text", () => {
+    const agents = [{ id: "a1", name: "Ponytail" }];
+    expect(resolveMentions("你好@Ponytail ", agents)).toEqual(["a1"]);
   });
 });
