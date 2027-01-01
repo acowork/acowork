@@ -2168,6 +2168,45 @@ run_mcp_hosted_url_redline() {
     echo "MCP catalog URL rewrite red line: OK"
 }
 
+# ADR-139 D6/D8: recipient-state persistence belongs with the chat log in
+# acowork-user. Gateway may proxy/HTTP-shape the surface, but must not grow
+# a second durable recipient-state store (that recreates IntentMailbox).
+# P0 allowlist: only warn-shaped documentation hits are expected in gateway
+# until P1 moves the table; the hard ban is the SQLite/json persist path.
+run_adr139_recipient_colocation_redline() {
+    # ci.sh runs from `core/` (line 12), so the crate path is relative to it.
+    local hits
+    hits=$(rg -n --glob '*.rs' --glob '!**/tests/**' --glob '!**/*_test.rs' \
+        -e 'lease_expires_at' -e 'recipient_state' -e 'RecipientState' \
+        acowork-gateway/src 2>/dev/null || true)
+    # Soft in P0–P2: print and continue. Flip to `exit 1` when P1 lands and
+    # the only remaining hits are proxy DTOs (then allowlist those paths).
+    if [ -n "$hits" ]; then
+        echo "ADR-139 colocation note (P0 soft): gateway hits for recipient-state symbols:"
+        echo "$hits"
+    fi
+    echo "ADR-139 recipient-state colocation red line: OK (P0 soft)"
+}
+
+# ADR-139 D2/D8: after P3 the Gateway must not keep a request ledger.
+# P0–P2 allowlist the existing IntentMailbox / mark_answered surface; this
+# red line currently pins that the Fact 2 canary log string stays gone.
+run_adr139_no_gateway_request_ledger_redline() {
+    # ci.sh runs from `core/`. The sweeper's own source pin
+    # (`!prod.contains("fallback receipt emitted")`) carries the phrase on
+    # purpose, so it is the one hit that is not a revival.
+    local hits
+    hits=$(rg -n --glob '*.rs' 'fallback receipt emitted' acowork-gateway/src 2>/dev/null \
+        | grep -v 'contains("fallback receipt emitted")' || true)
+    if [ -n "$hits" ]; then
+        echo "ADR-139 ledger red line FAILED: 'fallback receipt emitted' returned"
+        echo "$hits"
+        echo "  Timeout must stay a status bit (ADR-139 P0 / D4), not a receipt."
+        exit 1
+    fi
+    echo "ADR-139 no-gateway-request-ledger red line: OK (P0 pin: no fallback receipt)"
+}
+
 run_all_redlines() {
     run_node_redline
     run_node_layer_redline
@@ -2211,6 +2250,9 @@ run_all_redlines() {
     run_doc_addressing_redline
     run_doc_url_boundary_redline
     run_doc_layering_redline
+    # ADR-139 messaging SoT (P0 pins; harden at P1/P3).
+    run_adr139_recipient_colocation_redline
+    run_adr139_no_gateway_request_ledger_redline
 }
 
 run_clippy() {
