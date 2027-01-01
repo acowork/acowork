@@ -6,19 +6,19 @@
 //! write-back never happens, and because the initiator is push-only
 //! (§7.1: no polling) the conversation would go silent forever. This loop
 //! closes the hole: a delivered request with no answer past
-//! `[intent] response_timeout_secs` gets a system-generated `failed`
-//! receipt and a push.
+//! `[intent] response_timeout_secs` is closed with a status-bit alert
+//! only (ADR-139 P0 — no chat row, no agent push).
 //!
-//! Semantics mirror `deliver_response` (the write-back entry):
+//! Semantics (ADR-139 P0 / ADR-105 D5):
 //! - a **live** alert on the request's `source_chat_session_id`, anchored to
 //!   the human row the delivery owed (`result_ref`), code [`NO_RESPONSE`] —
-//!   in memory, not a transcript row (ADR-105 D5, revision 2026-11-06), so a
-//!   timeout that a later retry resolved does not stay on screen as history;
-//! - push to the initiator only when the initiator is an installed agent
-//!   and the conversation is not a `task:` relay (§5.1 / §9-8);
-//! - the push's id is deterministic (`fallback-{request_id}`), and the alert
-//!   store keys on `(chat, row, target)`, so a retry after a partial failure
-//!   replaces rather than duplicates.
+//!   in memory, not a transcript row, so a timeout that a later retry
+//!   resolved does not stay on screen as history;
+//! - **no** chat row and **no** agent push: a timeout is a delivery state
+//!   bit / UI hint, never an LLM-visible message (ADR-139 D4 — putting
+//!   state in a message made Fact 2's false receipts wake whole turns);
+//! - the alert store keys on `(chat, row, target)`, so a retry after a
+//!   partial failure replaces rather than duplicates.
 //!
 //! [`NO_RESPONSE`]: acowork_core::intent::chat_alert_codes::NO_RESPONSE
 //!
@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::intent::mailbox::MailboxEntry;
-use crate::intent::{chat_client, delivery, policy};
+use crate::intent::chat_client;
 use crate::mqtt::agent_registry::SharedAgentRegistry;
 use crate::mqtt::client::GatewayMqttClient;
 use crate::mqtt::node_control::NodeControlClient;
@@ -46,19 +46,8 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 /// Grace window before a *provably* dead responder is written off. Short
 /// enough that a crash does not leave the Chat surface hanging, long
 /// enough that a retained-status blip (restart, brief broker disconnect)
-/// never writes a premature `failed` receipt.
+/// never closes a live request early.
 const LIVENESS_GRACE: Duration = Duration::from_secs(60);
-
-/// Fallback wording for the liveness short-circuit — the reason differs,
-/// the shape of the row does not.
-const LIVENESS_BODY: &str = "The responder's runtime is no longer running, so \
-no answer will arrive for this request. This is a system fallback receipt \
-(design 27 §5.5.1).";
-
-/// The §7.1 fixed fallback wording. User-facing text, no internal detail.
-const FALLBACK_BODY: &str = "No answer received before the response deadline — \
-the responder's execution may have crashed or been lost. This is a system \
-fallback receipt (design 27 §5.5.1).";
 
 /// Dependencies the sweeper needs — deliberately **not** the HTTP `AppState`
 /// bag (domain must not import adapter).
@@ -96,13 +85,12 @@ async fn sweep_once(handles: &SweeperHandles) {
         let port = gw.user_process.as_ref().filter(|p| p.ready).map(|p| p.port);
         (mb, timeout, port)
     };
-    // Without the control plane a push cannot land; the chat row alone
-    // would still be worth writing, but the next tick (plane up) then
-    // finds the request already answered — keep both-or-nothing by
-    // skipping until the plane is back.
-    if handles.mqtt.is_none() || handles.agent_registry.is_none() {
-        return;
-    }
+    // ADR-139 P0: timeout closes with a status-bit alert only — no agent
+    // push — so a missing MQTT plane must not block the close. Liveness
+    // short-circuit still needs the registry when present.
+    let _ = handles.mqtt;
+    let _ = handles.node_control;
+    let _ = handles.ownership;
     // RFC3339 cutoff: same UTC clock and format as every mailbox stamp,
     // so the lexicographic compare in `stale_unanswered` is chronological.
     let deadline_cutoff =
@@ -117,13 +105,13 @@ async fn sweep_once(handles: &SweeperHandles) {
     for req in mailbox.stale_unanswered(&scan_cutoff) {
         let past_deadline = req.deadline_clock() < deadline_cutoff.as_str();
         if past_deadline {
-            emit_fallback_receipt(handles, &mailbox, user_port, &req, FALLBACK_BODY).await;
+            close_timed_out(&mailbox, user_port, &req, "deadline").await;
             continue;
         }
         // Deadline not reached: only a responder that is demonstrably gone
         // justifies closing the request early.
         if responder_gone(handles, &req.to_instance).await {
-            emit_fallback_receipt(handles, &mailbox, user_port, &req, LIVENESS_BODY).await;
+            close_timed_out(&mailbox, user_port, &req, "liveness").await;
         }
     }
 }
@@ -157,35 +145,27 @@ async fn responder_gone(handles: &SweeperHandles, target_instance: &str) -> bool
     reg.instance(&instance_id).is_some_and(|s| !s.online)
 }
 
-async fn emit_fallback_receipt(
-    handles: &SweeperHandles,
+/// Close a timed-out request: status-bit alert only, no chat row, no agent push
+/// (ADR-139 P0 / D4).
+async fn close_timed_out(
     mailbox: &crate::intent::mailbox::IntentMailbox,
     user_port: Option<u16>,
     req: &MailboxEntry,
-    body: &str,
+    reason: &str,
 ) {
-    // Deterministic id → the chat store dedups a retry after a partial
-    // failure (append ok, mark_answered failed) with no second receipt.
-    let receipt_id = format!("fallback-{}", req.message_id);
-
-    // 1. The live answer: an alert on the row this delivery owed its outcome to
-    //    (ADR-105 D5, revision 2026-11-06). Nothing is appended — a timeout is
-    //    news about the moment, and the row this used to write stayed in the
-    //    transcript forever, telling a reader weeks later that a message had not
-    //    been delivered even when a later retry had landed.
-    //
-    //    `result_ref` is the human's row (the delivery's `in_reply_to`), which is
-    //    where the surface paints the receipt; `message_id` names the ENVELOPE
-    //    and resolves to no row at all, so anchoring there centred the line and
-    //    left it unable to say whose message it was about.
-    let alert_row = if req.result_ref.is_empty() {
-        req.message_id.as_str()
-    } else {
+    // Alert on the row this delivery owed its outcome to (ADR-105 D5).
+    // `result_ref` / `chat_row_id` is the human's row; `message_id` may be a
+    // panel composite that resolves to no transcript row.
+    let alert_row = if !req.chat_row_id.is_empty() {
+        req.chat_row_id.as_str()
+    } else if !req.result_ref.is_empty() {
         req.result_ref.as_str()
+    } else {
+        req.message_id.as_str()
     };
     if !req.source_chat_session_id.is_empty() {
         let Some(port) = user_port else {
-            tracing::debug!(request_id = %req.message_id, "fallback alert deferred: user service down");
+            tracing::debug!(request_id = %req.message_id, "timeout alert deferred: user service down");
             return;
         };
         if let Err(e) = chat_client::record_delivery_alert(
@@ -197,91 +177,88 @@ async fn emit_fallback_receipt(
         )
         .await
         {
-            tracing::warn!(error = %e, request_id = %req.message_id, "fallback alert not recorded — retrying next tick");
+            tracing::warn!(error = %e, request_id = %req.message_id, "timeout alert not recorded — retrying next tick");
             return;
         }
     }
 
-    // 2. The push back to the initiator — same addressing as a real
-    //    response, skipped for task relays (§9-8) and human initiators
-    //    (§5.1: the chat row renders for them; nobody is woken).
-    let initiator_is_agent = {
-        let gw = handles.gateway_state.read().await;
-        gw.resolve_installed_key(&req.from_instance).is_some()
-    };
-    if !acowork_core::intent::is_task_conversation(&req.conversation_id) && initiator_is_agent {
-        let ctx = delivery::DeliveryContext {
-            state: &handles.gateway_state,
-            registry: handles
-                .agent_registry
-                .as_ref()
-                .expect("checked in sweep_once"),
-            node_control: handles.node_control.as_ref(),
-            mqtt: Some(handles.mqtt.as_ref().expect("checked in sweep_once")),
-            mailbox: Some(mailbox),
-        };
-        // ADR-076 §决策 4 (rev.): the receipt is a `kind=response` delivery —
-        // like `deliver_response` it can open a fresh initiator session when
-        // the original one has closed, so the seed belongs here too. No
-        // originator: the mailbox entry does not carry one, the ACL union
-        // alone keeps the invariant (never-empty for agent-to-agent).
-        let ownership = handles.ownership.clone();
-        let aware_users = policy::aware_users_seed(
-            |id| ownership.as_ref().and_then(|p| p.get_agent(id)),
-            &req.to_instance,
-            &req.from_instance,
-            None,
-        );
-        let dreq = delivery::DeliveryRequest {
-            aware_users,
-            message_id: receipt_id.clone(),
-            conversation_id: req.conversation_id.clone(),
-            from_instance: req.to_instance.clone(),
-            from_session_id: req.from_session_id.clone(),
-            target_instance: req.from_instance.clone(),
-            action: "chat".to_string(),
-            params_json: serde_json::json!({ "message": body }).to_string(),
-            source_chat_session_id: req.source_chat_session_id.clone(),
-            // The receipt re-enters the initiator's conversation, exactly as a
-            // live response does: the surface it was granted is the surface the
-            // request recorded, and the origin's human presence is the fact the
-            // initiator's turn needs in order to ask.
-            chat_grant: policy::chat_grant(&req.source_chat_session_id, true, req.has_human),
-            repo: String::new(),
-            session_config_json: String::new(),
-            kind: "response".to_string(),
-            in_reply_to: req.message_id.clone(),
-            status: "failed".to_string(),
-            has_human: req.has_human,
-            chat_attachment_ids: Vec::new(),
-            chat_row_id: String::new(),
-            // A receipt is a peer's words arriving late, not a person at a live
-            // surface: it never aborts the initiator's running turn.
-            interrupt: None,
-        };
-        // A failed push does not undo the durable chat row; the initiator
-        // can still read it via the Chat history surface.
-        if let Err(e) = delivery::wake_and_deliver(
-            &ctx,
-            &dreq,
-            acowork_core::timeout_config::constants::INTENT_DEFAULT,
-        )
-        .await
-        {
-            tracing::warn!(error = %e, request_id = %req.message_id, "fallback receipt push failed (chat row already written)");
-        }
-    }
-
-    // 3. Close the request. After this the sweeper never revisits it.
     if let Err(e) = mailbox.mark_answered(&req.message_id) {
-        // The deterministic receipt id makes the next tick's retry safe.
-        tracing::warn!(error = %e, request_id = %req.message_id, "mark_answered failed — receipt retried next tick");
+        tracing::warn!(error = %e, request_id = %req.message_id, "mark_answered failed — timeout close retried next tick");
         return;
     }
+    // Do not revive the Fact 2 canary phrase (the old "fallback receipt"
+    // log). A timeout is a status-bit close only.
     tracing::warn!(
         request_id = %req.message_id,
         initiator = %req.from_instance,
         responder = %req.to_instance,
-        "intent response deadline / liveness fallback receipt emitted"
+        reason = %reason,
+        "intent response deadline / liveness timeout closed (status bit only)"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::intent::mailbox::IntentMailbox;
+
+    /// Timeout closes are status bits — this file must not grow back an
+    /// agent-push fallback body or the old canary log phrase.
+    #[test]
+    fn timeout_close_has_no_fallback_receipt_push() {
+        let src = include_str!("sweeper.rs");
+        // Strip this tests module so the needle strings in asserts below
+        // do not false-positive against the pin itself.
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            !prod.contains("fallback receipt emitted"),
+            "do not revive the canary log phrase"
+        );
+        assert!(
+            !prod.contains("const FALLBACK_BODY"),
+            "do not revive an agent-push fallback body constant"
+        );
+        assert!(
+            !prod.contains("fn emit_fallback_receipt"),
+            "do not revive the agent-push fallback path"
+        );
+        assert!(
+            !prod.contains("wake_and_deliver"),
+            "timeout must not push an agent turn"
+        );
+    }
+
+    /// Behavioral pin: with no source chat session, close stamps answered
+    /// and never needs MQTT / delivery (status bit only).
+    #[tokio::test]
+    async fn close_timed_out_marks_answered_without_source_chat() {
+        let mb = IntentMailbox::in_memory();
+        let e = MailboxEntry {
+            message_id: "m-timeout".into(),
+            conversation_id: "c1".into(),
+            from_instance: "human".into(),
+            from_session_id: String::new(),
+            to_instance: "agent-a".into(),
+            body: "{}".into(),
+            created_at: "2020-01-01T00:00:00Z".into(),
+            delivered_at: "2020-01-01T00:00:00Z".into(),
+            acceptance: Default::default(),
+            result_ref: "row-1".into(),
+            kind: "request".into(),
+            status: String::new(),
+            // Empty source chat → alert path skipped; close is status-bit only.
+            source_chat_session_id: String::new(),
+            answered_at: String::new(),
+            last_activity_at: "2020-01-01T00:00:00Z".into(),
+            has_human: None,
+            chat_row_id: "row-1".into(),
+        };
+        mb.record(e.clone()).unwrap();
+
+        close_timed_out(&mb, None, &e, "deadline").await;
+        assert!(
+            mb.get("m-timeout").unwrap().answered(),
+            "timeout close must stamp answered without a chat/MQTT push"
+        );
+    }
 }

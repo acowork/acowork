@@ -141,6 +141,13 @@ pub struct MailboxEntry {
     /// initiator's turn sees the same answerability fact.
     #[serde(default)]
     pub has_human: Option<bool>,
+    /// Durable Chat row this delivery opens or answers (ADR-106 D3 /
+    /// ADR-139 P0). Distinct from [`Self::message_id`] when the envelope
+    /// id is a routing key (panel composite) or a per-target fan-out
+    /// uuid — the reply row's `in_reply_to` names this coordinate, and
+    /// [`IntentMailbox::mark_answered_for`] closes by it.
+    #[serde(default)]
+    pub chat_row_id: String,
 }
 
 impl MailboxEntry {
@@ -177,6 +184,29 @@ struct MailboxData {
     /// `conversation_id` → accepted request count. Survives restart by
     /// construction (§13-13); never evicted with the entries.
     conversation_requests: HashMap<String, u32>,
+}
+
+/// Outcome of a close attempt — callers must not treat
+/// [`CloseResult::already_closed`] as a miss (ADR-139 P0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloseResult {
+    /// Entries whose key (+ optional responder) matched.
+    pub matched: usize,
+    /// Of those, how many still-open entries were stamped closed.
+    pub closed: usize,
+}
+
+impl CloseResult {
+    /// No entry matched the close key / responder filter.
+    pub fn is_miss(self) -> bool {
+        self.matched == 0
+    }
+
+    /// Key matched, but every match was already answered (idempotent
+    /// double-close from chat-append then write-back, etc.).
+    pub fn already_closed(self) -> bool {
+        self.matched > 0 && self.closed == 0
+    }
 }
 
 /// Thread-safe persisted Intent mailbox.
@@ -251,6 +281,15 @@ impl IntentMailbox {
             }
             if merged.answered_at.is_empty() {
                 merged.answered_at = existing.answered_at.clone();
+            }
+            // Close coordinates are sticky: a retry that omits them must not
+            // wipe the chat-row / result_ref the first delivery already
+            // pinned (ADR-139 P0 close key).
+            if merged.chat_row_id.is_empty() {
+                merged.chat_row_id = existing.chat_row_id.clone();
+            }
+            if merged.result_ref.is_empty() {
+                merged.result_ref = existing.result_ref.clone();
             }
             // Activity is monotonic — and deliberately not the "fill in when
             // empty" shape used above: a re-record of the same dispatch (the
@@ -329,19 +368,73 @@ impl IntentMailbox {
         Ok(())
     }
 
-    /// Close a request: its answer (real response or §7.1 fallback receipt)
-    /// has been emitted. Idempotent — a second mark is a no-op refresh.
+    /// Close a request by its envelope `message_id` (write-back / sweeper).
+    ///
+    /// Prefer [`Self::mark_answered_for`] when the close key is a chat row
+    /// coordinate (ADR-139 P0): panel and fan-out envelopes do not share
+    /// that coordinate as their `message_id`.
     pub fn mark_answered(&self, message_id: &str) -> Result<(), MailboxError> {
+        self.mark_answered_for(message_id, None).map(|_| ())
+    }
+
+    /// Close open request(s) matching `close_key` (ADR-139 P0).
+    ///
+    /// A match is any of:
+    /// - `message_id == close_key` (exact envelope id — write-back path),
+    /// - `chat_row_id == close_key`, or
+    /// - `result_ref == close_key` (legacy / `in_reply_to` stamp).
+    ///
+    /// When `responder` is `Some`, only entries whose `to_instance` equals
+    /// that responder are closed — so one answer in an N-way fan-out does
+    /// not close the siblings. Returns [`CloseResult`] so callers can tell
+    /// a real miss from an already-closed match. A miss logs `warn`
+    /// (silent success was Fact 1's blind spot).
+    pub fn mark_answered_for(
+        &self,
+        close_key: &str,
+        responder: Option<&str>,
+    ) -> Result<CloseResult, MailboxError> {
+        if close_key.is_empty() {
+            tracing::warn!("mark_answered_for called with empty close_key");
+            return Ok(CloseResult {
+                matched: 0,
+                closed: 0,
+            });
+        }
         let mut inner = self.inner.lock().unwrap();
-        if let Some(e) = inner
-            .entries
-            .iter_mut()
-            .find(|e| e.message_id == message_id)
-        {
-            e.answered_at = chrono::Utc::now().to_rfc3339();
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut matched = 0usize;
+        let mut closed = 0usize;
+        for e in inner.entries.iter_mut() {
+            let key_hit = e.message_id == close_key
+                || (!e.chat_row_id.is_empty() && e.chat_row_id == close_key)
+                || (!e.result_ref.is_empty() && e.result_ref == close_key);
+            if !key_hit {
+                continue;
+            }
+            if let Some(who) = responder
+                && e.to_instance != who
+            {
+                continue;
+            }
+            matched += 1;
+            if e.answered_at.is_empty() {
+                e.answered_at = now.clone();
+                closed += 1;
+            }
+        }
+        if matched == 0 {
+            // Silent Ok(()) here was Fact 1: the close key and the envelope
+            // id lived in different coordinate systems and nobody noticed.
+            tracing::warn!(
+                close_key = %close_key,
+                responder = responder.unwrap_or(""),
+                "mark_answered_for: no mailbox entry matched — close key / identity mismatch"
+            );
+        } else if closed > 0 {
             self.save_locked(&inner)?;
         }
-        Ok(())
+        Ok(CloseResult { matched, closed })
     }
 
     /// Requests whose deadline clock is older than `older_than` (RFC3339)
@@ -476,7 +569,97 @@ mod tests {
             answered_at: String::new(),
             last_activity_at: String::new(),
             has_human: None,
+            chat_row_id: String::new(),
         }
+    }
+
+    /// ADR-139 P0: a panel composite envelope id never equals the reply's
+    /// `in_reply_to` (the host chat row). Closing must use `chat_row_id` /
+    /// `result_ref`, scoped to the answering responder.
+    #[test]
+    fn mark_answered_closes_panel_composite_by_chat_row_id() {
+        let mb = IntentMailbox::in_memory();
+        let host_row = "host-row-1";
+        let mut a = entry("panel:root:p:host-row-1:agent-a", "c1");
+        a.to_instance = "agent-a".into();
+        a.chat_row_id = host_row.into();
+        a.result_ref = host_row.into();
+        a.delivered_at = chrono::Utc::now().to_rfc3339();
+        let mut b = entry("panel:root:p:host-row-1:agent-b", "c1");
+        b.to_instance = "agent-b".into();
+        b.chat_row_id = host_row.into();
+        b.result_ref = host_row.into();
+        b.delivered_at = chrono::Utc::now().to_rfc3339();
+        mb.record(a).unwrap();
+        mb.record(b).unwrap();
+
+        // The pre-P0 bug: compare in_reply_to against the envelope id.
+        let first = mb.mark_answered_for(host_row, Some("agent-a")).unwrap();
+        assert_eq!(first, CloseResult { matched: 1, closed: 1 });
+        assert!(mb.get("panel:root:p:host-row-1:agent-a").unwrap().answered());
+        assert!(
+            !mb.get("panel:root:p:host-row-1:agent-b").unwrap().answered(),
+            "one answer must not close a sibling fan-out entry"
+        );
+
+        let second = mb.mark_answered_for(host_row, Some("agent-b")).unwrap();
+        assert_eq!(second, CloseResult { matched: 1, closed: 1 });
+        assert!(mb.get("panel:root:p:host-row-1:agent-b").unwrap().answered());
+    }
+
+    #[test]
+    fn mark_answered_for_warns_path_returns_miss_on_unmatched_key() {
+        let mb = IntentMailbox::in_memory();
+        mb.record(entry("panel:x:p:row:t", "c1")).unwrap();
+        let outcome = mb
+            .mark_answered_for("row-that-was-never-recorded", Some("t"))
+            .unwrap();
+        assert!(outcome.is_miss());
+        assert_eq!(outcome, CloseResult { matched: 0, closed: 0 });
+    }
+
+    #[test]
+    fn mark_answered_for_already_closed_is_not_miss() {
+        let mb = IntentMailbox::in_memory();
+        let mut e = entry("m-dup", "c1");
+        e.to_instance = "agent-a".into();
+        e.chat_row_id = "row-1".into();
+        e.delivered_at = chrono::Utc::now().to_rfc3339();
+        mb.record(e).unwrap();
+
+        let first = mb.mark_answered_for("row-1", Some("agent-a")).unwrap();
+        assert_eq!(first.closed, 1);
+        let again = mb.mark_answered_for("row-1", Some("agent-a")).unwrap();
+        assert!(again.already_closed(), "double-close must not look like a miss");
+        assert!(!again.is_miss());
+    }
+
+    #[test]
+    fn record_preserves_chat_row_id_on_empty_rerecord() {
+        let mb = IntentMailbox::in_memory();
+        let mut first = entry("m-sticky", "c1");
+        first.chat_row_id = "host-row".into();
+        first.result_ref = "host-row".into();
+        first.delivered_at = chrono::Utc::now().to_rfc3339();
+        mb.record(first).unwrap();
+
+        let mut retry = entry("m-sticky", "c1");
+        retry.delivered_at = chrono::Utc::now().to_rfc3339();
+        mb.record(retry).unwrap();
+
+        let kept = mb.get("m-sticky").unwrap();
+        assert_eq!(kept.chat_row_id, "host-row");
+        assert_eq!(kept.result_ref, "host-row");
+    }
+
+    #[test]
+    fn mark_answered_still_closes_by_exact_envelope_id() {
+        let mb = IntentMailbox::in_memory();
+        let mut e = entry("m-exact", "c1");
+        e.delivered_at = chrono::Utc::now().to_rfc3339();
+        mb.record(e).unwrap();
+        mb.mark_answered("m-exact").unwrap();
+        assert!(mb.get("m-exact").unwrap().answered());
     }
 
     #[test]

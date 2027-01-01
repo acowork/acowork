@@ -337,6 +337,9 @@ pub async fn wake_and_deliver(
             answered_at: String::new(),
             last_activity_at: String::new(),
             has_human: req.has_human,
+            // ADR-139 P0: reverse lookup for chat-append close — must survive
+            // even when `message_id` is a panel composite or per-target uuid.
+            chat_row_id: req.chat_row_id.clone(),
         })
         .map_err(|e| DeliveryError::MailboxFailed(e.to_string()))?;
     }

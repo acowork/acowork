@@ -15,6 +15,9 @@
 //! * card answer for a nonexistent card fails loud (§5.5.4)
 //! * a fresh install (no configured bootstrap admin) gates the chat surface
 //!   behind first-boot setup — ADR-114, `AccountSystemState::NeedsSetup`
+//! * mentions fan-out stamps `chat_row_id` on mailbox entries; chat-append
+//!   closes only the answering target's open request (message-log SoT /
+//!   ADR-139 P0 bleed-stop — extends this suite, does not own a parallel one)
 //!
 //! ADR-114 removed `AUTH_MODE`: there is no "local mode" left. The account
 //! system is always present; what changes on a fresh install is only that
@@ -47,7 +50,6 @@ fn gateway_binary() -> PathBuf {
 
 struct Gateway {
     child: Child,
-    #[allow(dead_code)]
     home: PathBuf,
     http_port: u16,
     mqtt_port: u16,
@@ -2386,5 +2388,315 @@ fn a_send_with_nothing_to_deliver_is_a_readable_400() {
     assert_eq!(
         code, 400,
         "a label-less, text-less send is not content: {code} {body}"
+    );
+}
+
+// ── Intent mailbox close coordinates (message-log SoT bleed-stop) ──────
+//
+// Extends the Intent/Chat chains above: a fan-out must leave a durable
+// chat-row reverse lookup on each mailbox entry, and a chat-append answer
+// closes only that responder. Requirements come from ADR-139 P0; the
+// tests live here because they walk the same Gateway+user process surface.
+
+const INTENT_FIXTURE_NODE: &str = "node-chat-e2e-intent";
+
+fn intent_fixture_manifest(agent_id: &str) -> String {
+    format!(
+        r#"
+agent_id = "{agent_id}"
+version = "0.1.0"
+name = "chat-e2e intent fixture"
+role = "test"
+description = "Installed so mentions can wake_and_deliver"
+author = "test"
+runtime_version = "0.1.0"
+
+[[permissions]]
+type = "IntentReceive"
+"#
+    )
+}
+
+fn install_agent_online(mqtt_port: u16, instance_id: &str, agent_id: &str) {
+    use acowork_core::mqtt_proto::{AgentStatus, DataEnvelope, data_envelope};
+    use prost::Message;
+    use rumqttc::{AsyncClient, MqttOptions, QoS};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let instance = instance_id.to_string();
+    let agent = agent_id.to_string();
+    rt.block_on(async move {
+        let mut opts = MqttOptions::new(
+            format!("chat-e2e-inst-{}", &instance[..8]),
+            "127.0.0.1",
+            mqtt_port,
+        );
+        opts.set_keep_alive(Duration::from_secs(2));
+        let (client, mut eventloop) = AsyncClient::new(opts, 10);
+        tokio::spawn(async move {
+            while let Ok(_ev) = eventloop.poll().await {}
+        });
+
+        let info = acowork_core::mqtt_proto::InstalledAgentInfo {
+            agent_id: agent.clone(),
+            version: "0.1.0".into(),
+            name: "chat-e2e intent fixture".into(),
+            install_path: format!("/tmp/chat-e2e/{instance}"),
+            manifest_toml: intent_fixture_manifest(&agent),
+            instance_id: instance.clone(),
+            identity: None,
+        };
+        client
+            .publish(
+                acowork_core::node::node_agent_installed_topic(INTENT_FIXTURE_NODE, &instance),
+                QoS::AtLeastOnce,
+                true,
+                DataEnvelope {
+                    gateway_id: String::new(),
+                    epoch: String::new(),
+                    version: 1,
+                    payload: Some(data_envelope::Payload::InstalledAgentInfo(info)),
+                }
+                .encode_to_vec(),
+            )
+            .await
+            .expect("publish InstalledAgentInfo");
+        client
+            .publish(
+                format!("acowork/agents/{instance}/status"),
+                QoS::AtLeastOnce,
+                true,
+                DataEnvelope {
+                    gateway_id: String::new(),
+                    epoch: String::new(),
+                    version: 1,
+                    payload: Some(data_envelope::Payload::AgentStatus(AgentStatus {
+                        instance_id: instance.clone(),
+                        agent_id: agent,
+                        node_id: INTENT_FIXTURE_NODE.into(),
+                        online: true,
+                        ..Default::default()
+                    })),
+                }
+                .encode_to_vec(),
+            )
+            .await
+            .expect("publish AgentStatus");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    });
+}
+
+fn read_intent_mailbox(home: &Path) -> serde_json::Value {
+    let path = home.join("data").join("intent_mailbox.json");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if path.exists()
+            && let Ok(raw) = fs::read_to_string(&path)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            return v;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "intent mailbox not ready at {}",
+            path.display()
+        );
+        sleep(Duration::from_millis(50));
+    }
+}
+
+/// Mentions fan-out: each delivery envelope gets its own `message_id`, but
+/// every mailbox entry carries the shared chat row as `chat_row_id` so a
+/// later answer can close by that coordinate.
+#[test]
+fn mentions_fanout_stamps_chat_row_id_on_mailbox_entries() {
+    let _serial = lock_chain();
+    let (gw, token, root) = boot_multi_user("mb-chat-row");
+    let http = gw.http_port;
+    let up = user_service_port(&gw.home);
+
+    let a = uuid::Uuid::new_v4().to_string();
+    let b = uuid::Uuid::new_v4().to_string();
+    install_agent_online(gw.mqtt_port, &a, "com.acowork.chat-e2e.a");
+    install_agent_online(gw.mqtt_port, &b, "com.acowork.chat-e2e.b");
+
+    let body = serde_json::json!({
+        "project_id": "proj-mb-chat-row",
+        "participants": [root, a, b],
+        "title": "MB"
+    });
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/group/sync",
+        &serde_json::to_vec(&body).unwrap(),
+    );
+    assert!((200..300).contains(&code), "group sync: {code} {body}");
+    let gsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mentions = serde_json::json!({
+        "chat_session_id": gsid,
+        "from_user": root,
+        "targets": [a, b],
+        "text": "@a @b hello",
+    });
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&mentions).unwrap(),
+        &token,
+    );
+    assert_eq!(code, 200, "mentions: {code} {body}");
+    let v = json_parse(&body);
+    let row_id = v["message_id"].as_str().expect("shared row id").to_string();
+    let results = v["results"].as_array().expect("results");
+    assert_eq!(results.len(), 2, "one envelope per target: {body}");
+    for r in results {
+        assert!(
+            r["message_id"].as_str().is_some(),
+            "installed targets must get an envelope id: {body}"
+        );
+    }
+
+    let mb = read_intent_mailbox(&gw.home);
+    let entries = mb["entries"].as_array().cloned().unwrap_or_default();
+    let mut matched = 0;
+    for r in results {
+        let mid = r["message_id"].as_str().expect("envelope id");
+        let entry = entries
+            .iter()
+            .find(|e| e["message_id"].as_str() == Some(mid))
+            .unwrap_or_else(|| panic!("mailbox missing {mid}: {mb}"));
+        assert_eq!(
+            entry["chat_row_id"].as_str(),
+            Some(row_id.as_str()),
+            "chat_row_id must be the shared row: {entry}"
+        );
+        assert_ne!(
+            entry["message_id"].as_str(),
+            entry["chat_row_id"].as_str(),
+            "fan-out envelope id must not equal chat_row_id: {entry}"
+        );
+        matched += 1;
+    }
+    assert_eq!(matched, 2);
+}
+
+/// chat-append with `in_reply_to` = the shared row closes only the
+/// answering target's mailbox entry; siblings stay open.
+#[test]
+fn chat_append_closes_only_the_answering_targets_mailbox_entry() {
+    let _serial = lock_chain();
+    let (gw, token, root) = boot_multi_user("mb-close");
+    let http = gw.http_port;
+    let up = user_service_port(&gw.home);
+
+    let a = uuid::Uuid::new_v4().to_string();
+    let b = uuid::Uuid::new_v4().to_string();
+    install_agent_online(gw.mqtt_port, &a, "com.acowork.chat-e2e.close-a");
+    install_agent_online(gw.mqtt_port, &b, "com.acowork.chat-e2e.close-b");
+
+    let body = serde_json::json!({
+        "project_id": "proj-mb-close",
+        "participants": [root, a, b],
+        "title": "MB-close"
+    });
+    let (code, body, _) = http_post_json(
+        up,
+        "/internal/chat-sessions/group/sync",
+        &serde_json::to_vec(&body).unwrap(),
+    );
+    assert!((200..300).contains(&code), "group sync: {code} {body}");
+    let gsid = json_parse(&body)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mentions = serde_json::json!({
+        "chat_session_id": gsid,
+        "from_user": root,
+        "targets": [a, b],
+        "text": "@a @b please answer",
+    });
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/mentions",
+        &serde_json::to_vec(&mentions).unwrap(),
+        &token,
+    );
+    assert_eq!(code, 200, "mentions: {code} {body}");
+    let v = json_parse(&body);
+    let row_id = v["message_id"].as_str().expect("row").to_string();
+    let results = v["results"].as_array().expect("results").clone();
+    let mid_a = results
+        .iter()
+        .find(|r| r["target"].as_str() == Some(a.as_str()))
+        .and_then(|r| r["message_id"].as_str())
+        .unwrap_or_else(|| panic!("a envelope in {body}"))
+        .to_string();
+    let mid_b = results
+        .iter()
+        .find(|r| r["target"].as_str() == Some(b.as_str()))
+        .and_then(|r| r["message_id"].as_str())
+        .unwrap_or_else(|| panic!("b envelope in {body}"))
+        .to_string();
+
+    let append = serde_json::json!({
+        "chat_session_id": gsid,
+        "from": a,
+        "kind": "agent_message",
+        "body": "a answers",
+        "meta": {
+            "message_id": "chat-e2e-answer-a",
+            "in_reply_to": row_id,
+        }
+    });
+    let (code, body, _) = http_post_json_auth(
+        http,
+        "/api/intents/chat-append",
+        &serde_json::to_vec(&append).unwrap(),
+        &token,
+    );
+    assert_eq!(code, 200, "chat-append a: {code} {body}");
+
+    let (code, body, _) = http_get_auth(http, &format!("/api/intents/{mid_a}"), &token);
+    assert_eq!(code, 200, "intent status a: {body}");
+    assert_eq!(
+        json_parse(&body)["answered"].as_bool(),
+        Some(true),
+        "answering target closed: {body}"
+    );
+
+    let (code, body, _) = http_get_auth(http, &format!("/api/intents/{mid_b}"), &token);
+    assert_eq!(code, 200, "intent status b: {body}");
+    assert_eq!(
+        json_parse(&body)["answered"].as_bool(),
+        Some(false),
+        "sibling must stay open: {body}"
+    );
+
+    // Successful answer path must not invent fallback receipt rows. The
+    // timeout-without-push close itself is exercised by sweeper unit tests
+    // (`close_timed_out_marks_answered_without_source_chat` + source pin).
+    let page = messages(http, &token, &gsid);
+    let rows = page["messages"].as_array().cloned().unwrap_or_default();
+    assert!(
+        rows.iter().all(|r| {
+            !r["meta"]["message_id"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("fallback-")
+        }),
+        "answer path must not invent fallback receipt rows: {page}"
+    );
+    assert!(
+        !gw.stderr().contains("fallback receipt emitted"),
+        "Fact 2 canary phrase must stay gone; stderr:\n{}",
+        gw.stderr()
     );
 }

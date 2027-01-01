@@ -105,6 +105,7 @@ fn entry(
         answered_at: String::new(),
         last_activity_at: String::new(),
         has_human: None,
+        chat_row_id: String::new(),
     }
 }
 

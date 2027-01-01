@@ -22,5 +22,5 @@ pub use delivery::{
     DeliveryContext, DeliveryError, DeliveryRequest, GatewayIntentDelivery, IntentDeliveryPlane,
     wake_and_deliver,
 };
-pub use mailbox::{IntentMailbox, MailboxEntry};
+pub use mailbox::{CloseResult, IntentMailbox, MailboxEntry};
 pub use policy::{aware_users_seed, chat_grant};

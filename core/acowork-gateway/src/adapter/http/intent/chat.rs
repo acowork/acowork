@@ -272,7 +272,10 @@ async fn chat_append(
     if let Some(reply_to) = answers_request {
         let gw = state.gateway_state.read().await;
         if let Some(mb) = gw.intent_mailbox.as_deref() {
-            let _ = mb.mark_answered(&reply_to);
+            // ADR-139 P0: close by the chat row coordinate the reply carries
+            // (and only this writer's open request), not by comparing
+            // `in_reply_to` to a panel/fan-out envelope `message_id`.
+            let _ = mb.mark_answered_for(&reply_to, Some(writer.as_str()));
         }
     }
     // ADR-138 §5.2: only now — the row is durable and its mailbox entry closed —

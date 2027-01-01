@@ -543,7 +543,25 @@ async fn deliver_response(
     // is the durable chat-side fact, written before its turn ran (D3), so a
     // write-back that reaches this point has already landed its evidence.
     if let Some(mb) = mailbox.as_deref() {
-        let _ = mb.mark_answered(&request_id);
+        // Write-back closes by the envelope id (the path segment). Warn only
+        // on a real miss — already-closed (chat-append closed first) is the
+        // happy double-close path, not a failure (ADR-139 P0).
+        match mb.mark_answered_for(&request_id, Some(entry.to_instance.as_str())) {
+            Ok(outcome) if outcome.is_miss() => {
+                tracing::warn!(
+                    request_id = %request_id,
+                    "deliver_response: mailbox close matched no entry"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(
+                    request_id = %request_id,
+                    error = %e,
+                    "deliver_response: mailbox close failed"
+                );
+            }
+        }
     }
 
     // Design 27 §9-8: a PM task response is *relayed*, not pushed — the
@@ -986,6 +1004,7 @@ mod accept_route_tests {
             answered_at: String::new(),
             last_activity_at: String::new(),
             has_human: None,
+            chat_row_id: String::new(),
         }
     }
 
