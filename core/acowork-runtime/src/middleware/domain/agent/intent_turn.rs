@@ -93,6 +93,9 @@ pub struct TurnSurface {
     /// that Chat has to leave the other topic's rows out; the transport knows
     /// which topic it delivered and nothing downstream can work it out.
     pub panel_root: Option<String>,
+    /// ADR-138 D8: `host` / `participant` when the turn carries `params.panel`.
+    /// Used to hide the protected `topic` tool on non-host turns.
+    pub panel_role: Option<String>,
 }
 
 impl TurnSurface {
@@ -103,10 +106,16 @@ impl TurnSurface {
     /// turn does not change that — it changes only whether the turn must
     /// *reply* to another agent, which is [`IntentTurnContext`]'s business.
     pub fn from_envelope(env: &IntentEnvelope) -> Self {
+        let panel = crate::middleware::domain::agent::chat_turn::panel_facts(env);
         Self {
             // ADR-138 §7.2: the delivery's own topic, when it carries one.
-            panel_root: crate::middleware::domain::agent::chat_turn::panel_facts(env)
-                .map(|p| p.root)
+            panel_root: panel
+                .as_ref()
+                .map(|p| p.root.clone())
+                .filter(|r| !r.is_empty()),
+            panel_role: panel
+                .as_ref()
+                .map(|p| p.role.clone())
                 .filter(|r| !r.is_empty()),
             ..Self::new(
                 env.source_chat_session_id.clone(),
@@ -143,6 +152,7 @@ impl TurnSurface {
             has_human,
             in_chat: false,
             panel_root: None,
+            panel_role: None,
         }
     }
 
@@ -162,9 +172,16 @@ impl TurnSurface {
     /// The chat host's turn inside a given 多 Bot 协作 topic (ADR-138 §7.2): the
     /// chat host session is one per (agent, group), so the topic travels on the
     /// turn, not on the session.
+    ///
+    /// Always `panel_role = host` when a topic is named — this constructor is
+    /// the host path only (participants arrive via Intent delivery +
+    /// [`Self::from_envelope`]). Without the role, `hidden_tools_for_turn`
+    /// strips the protected `topic` tool (ADR-138 D8).
     pub fn chat_host_turn_in_topic(inbound_message_id: &str, panel_root: Option<String>) -> Self {
+        let panel_root = panel_root.filter(|r| !r.trim().is_empty());
         Self {
-            panel_root: panel_root.filter(|r| !r.trim().is_empty()),
+            panel_role: panel_root.is_some().then(|| "host".to_string()),
+            panel_root,
             ..Self::chat_host_turn(inbound_message_id)
         }
     }
@@ -1954,18 +1971,39 @@ mod tests {
         // `ask_user_question` by a *known* human-free session. Unknown
         // fails open.
         use crate::middleware::domain::agent::loop_context::hidden_tools_for_turn as h;
-        // Responder in a pure agent-agent pair: both gone.
-        assert_eq!(h(true, Some(false)), ["intent_send", "ask_user_question"]);
-        // Responder in a group with humans: only the nested-Intent gate.
-        assert_eq!(h(true, Some(true)), ["intent_send"]);
-        // Responder, answerability unknown (older Gateway): role only.
-        assert_eq!(h(true, None), ["intent_send"]);
+        // Non-host turns also hide `topic` (ADR-138 D8).
+        // Responder in a pure agent-agent pair: both gone + topic.
+        assert_eq!(
+            h(true, Some(false), None),
+            ["intent_send", "ask_user_question", "topic"]
+        );
+        // Responder in a group with humans: nested-Intent gate + topic.
+        assert_eq!(h(true, Some(true), None), ["intent_send", "topic"]);
+        // Responder, answerability unknown (older Gateway): role + topic.
+        assert_eq!(h(true, None, None), ["intent_send", "topic"]);
         // Initiator turn in a human-free pair (response arrival): the card
-        // tool goes, the ability to continue the conversation stays.
-        assert_eq!(h(false, Some(false)), ["ask_user_question"]);
-        // Human 1:1 / mention turns: nothing hidden.
-        assert!(h(false, Some(true)).is_empty());
-        assert!(h(false, None).is_empty());
+        // tool goes, the ability to continue the conversation stays; topic
+        // still hidden off-panel.
+        assert_eq!(h(false, Some(false), None), ["ask_user_question", "topic"]);
+        // Human 1:1 / mention turns: only topic hidden (no panel host role).
+        assert_eq!(h(false, Some(true), None), ["topic"]);
+        // Panel host turn: topic stays visible even as responder.
+        assert_eq!(h(true, Some(true), Some("host")), ["intent_send"]);
+        assert!(h(false, Some(true), Some("host")).is_empty());
+        assert_eq!(h(false, None, None), ["topic"]);
+        // chat_host_turn_in_topic stamps role=host so the tool is not stripped.
+        let surface = TurnSurface::chat_host_turn_in_topic("m-1", Some("root-1".into()));
+        assert_eq!(surface.panel_role.as_deref(), Some("host"));
+        assert_eq!(surface.panel_root.as_deref(), Some("root-1"));
+        assert!(
+            h(false, Some(true), surface.panel_role.as_deref()).is_empty(),
+            "host topic turn must keep topic visible"
+        );
+        assert_eq!(
+            TurnSurface::chat_host_turn_in_topic("m-1", None).panel_role,
+            None,
+            "no topic, no host role"
+        );
     }
 
     /// The transport's hand-over, built from the one or two facts a test cares

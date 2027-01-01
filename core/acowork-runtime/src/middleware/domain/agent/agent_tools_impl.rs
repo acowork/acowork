@@ -197,7 +197,10 @@ impl AgentToolsService for RuntimeAgentToolsService {
             .unwrap_or_default();
         BuiltinToolsResponse {
             agent_id: agent_id.to_string(),
-            tools,
+            tools: tools
+                .iter()
+                .map(crate::service::agent_tools::BuiltinToolView::from_entry)
+                .collect(),
         }
     }
 
@@ -251,7 +254,10 @@ impl AgentToolsService for RuntimeAgentToolsService {
 
         Ok(BuiltinToolsResponse {
             agent_id: agent_id.to_string(),
-            tools: updated,
+            tools: updated
+                .iter()
+                .map(crate::service::agent_tools::BuiltinToolView::from_entry)
+                .collect(),
         })
     }
 

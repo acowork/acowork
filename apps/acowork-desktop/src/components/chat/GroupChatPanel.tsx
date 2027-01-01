@@ -330,6 +330,13 @@ export interface PanelRowInfo {
   host: string | null;
   /** 1-based, host rows only; 0 on any other row. */
   round: number;
+  /** ADR-138 D9: human-facing short code; `0` = legacy / unknown. */
+  topicNo: number;
+}
+
+/** Capsule label: `topic · N`, falling back to a root prefix on legacy rows. */
+function topicCapsuleLabel(root: string, topicNo: number): string {
+  return topicNo > 0 ? `topic · ${topicNo}` : `topic · ${root.slice(0, 4)}`;
 }
 
 /** One pass over the loaded window, two reads: which bot hosts each topic, then
@@ -346,6 +353,7 @@ function panelRowInfo(
   prev: Map<string, PanelRowInfo>,
 ): Map<string, PanelRowInfo> {
   const hosts = new Map<string, string | null>();
+  const topicNos = new Map<string, number>();
   const out = new Map<string, PanelRowInfo>();
   const rounds = new Map<string, number>();
   for (const it of items) {
@@ -355,16 +363,29 @@ function panelRowInfo(
     if (!root) continue;
     if (meta?.message_id === root) hosts.set(root, meta.mentions?.[0] ?? null);
     else if (!hosts.has(root)) hosts.set(root, null);
+    const no = typeof meta?.topic_no === "number" && meta.topic_no > 0 ? meta.topic_no : 0;
+    if (no > 0) topicNos.set(root, no);
+    else if (!topicNos.has(root)) topicNos.set(root, 0);
     const host = hosts.get(root) ?? null;
+    const topicNo = topicNos.get(root) ?? 0;
     const seen = rounds.get(root) ?? 0;
     const isHostRow = host !== null && it.row.from === host;
     if (isHostRow) rounds.set(root, seen + 1);
     const key = keyOf(it);
-    const next: PanelRowInfo = { root, host, round: isHostRow ? seen + 1 : 0 };
+    const next: PanelRowInfo = {
+      root,
+      host,
+      round: isHostRow ? seen + 1 : 0,
+      topicNo,
+    };
     const old = prev.get(key);
     out.set(
       key,
-      old && old.root === next.root && old.host === next.host && old.round === next.round
+      old &&
+        old.root === next.root &&
+        old.host === next.host &&
+        old.round === next.round &&
+        old.topicNo === next.topicNo
         ? old
         : next,
     );
@@ -439,9 +460,10 @@ function ToChip({ name, role }: { name: string; role?: string }) {
  * where in a multi-bot exchange it stands — a different question, so a
  * different pill, and quiet enough to sit beside the capsule.
  */
-function PanelChip({ label }: { label: string }) {
+function PanelChip({ label, title }: { label: string; title?: string }) {
   return (
     <span
+      title={title}
       className={cn(
         "inline-flex items-center rounded-full border px-2 py-0.5 text-10 font-medium",
         "border-border-outer bg-panel-inset text-text-tertiary",
@@ -651,7 +673,8 @@ const GroupRowView = memo(function GroupRowView({
                   the topic by — the host is its host for the whole topic. */}
               {panel && (
                 <PanelChip
-                  label={
+                  label={topicCapsuleLabel(panel.root, panel.topicNo)}
+                  title={
                     hostName
                       ? t("groupChat.panelTopic", { name: hostName })
                       : t("groupChat.panelTopicBare")
@@ -1404,18 +1427,29 @@ export function GroupChatPanel({
   // They are the only ones this human may close, so this is the whole audience
   // of the close control — the Gateway refuses anybody else anyway.
   const myOpenTopics = useMemo(() => {
-    const open = new Map<string, { root: string; host: string | null; requested: boolean }>();
+    const open = new Map<
+      string,
+      { root: string; host: string | null; topicNo: number; requested: boolean }
+    >();
     for (const it of items) {
       if (it.kind !== "row") continue;
       const meta = it.row.meta;
       const root = meta?.panel_root;
       if (!root) continue;
+      const topicNo =
+        typeof meta?.topic_no === "number" && meta.topic_no > 0 ? meta.topic_no : 0;
       if (meta?.message_id === root && it.row.from === me) {
-        open.set(root, { root, host: meta.mentions?.[0] ?? null, requested: false });
+        open.set(root, {
+          root,
+          host: meta.mentions?.[0] ?? null,
+          topicNo,
+          requested: false,
+        });
         continue;
       }
       const topic = open.get(root);
       if (!topic) continue;
+      if (topicNo > 0 && topic.topicNo === 0) topic.topicNo = topicNo;
       // A conclusion is the HOST's `panel_close` row — the initiator's own close
       // request carries the flag too, and it is not an answer.
       if (meta?.panel_close && topic.host && it.row.from === topic.host) {
@@ -2317,23 +2351,11 @@ export function GroupChatPanel({
              below — group chat has no model / reasoning / workspace / read
              visibility to put there, since a turn executes on the participant's
              own session config, so the capsule is the whole composer. */
-          <div className={cn(COMPOSER_WRAP_CN, COMPOSER_SHELL_CN)}>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={handleFilesChosen}
-            />
-            {/* The round this message answers (ADR-106 D6 level 1) — the same
-                chip grammar the 1:1 thread uses, so a continuation reads the
-                same on both surfaces. */}
-            {/* ADR-138 D3: one chip per topic this human opened that has not
-                concluded — the only topics they may close, and the only place
-                the control exists. Nothing typed is required: the request is a
-                sentence of its own. */}
+          <>
+            {/* ADR-138 D10: topic capsules sit above the composer (and above
+                any todo strip), not inside the input. ✕ = initiator close. */}
             {myOpenTopics.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1 px-3 pt-2">
+              <div className="mx-6 mb-2 flex flex-wrap items-center gap-1.5">
                 {myOpenTopics.map((topic) => (
                   <button
                     key={topic.root}
@@ -2344,11 +2366,22 @@ export function GroupChatPanel({
                     title={t("groupChat.panelCloseTitle")}
                     className={composerChip}
                   >
-                    {t("groupChat.panelClose")}
+                    {topicCapsuleLabel(topic.root, topic.topicNo)}
+                    <span className="ml-1 opacity-70" aria-hidden>
+                      ✕
+                    </span>
                   </button>
                 ))}
               </div>
             )}
+          <div className={cn(COMPOSER_WRAP_CN, COMPOSER_SHELL_CN)}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={handleFilesChosen}
+            />
             {replyTarget && (
               <div className="flex items-center gap-1 px-3 pt-2">
                 <span className={composerChip}>
@@ -2511,6 +2544,7 @@ export function GroupChatPanel({
               </div>
             </div>
           </div>
+          </>
         )}
       </div>
 

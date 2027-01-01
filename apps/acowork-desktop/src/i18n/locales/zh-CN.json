@@ -1064,6 +1064,7 @@
     "tokens": "tokens",
     "builtinTools": "内置工具（{{count}}）",
     "builtinToolsDesc": "选择要为此 Bot 启用的内置工具。未启用的工具将对 LLM 隐藏。",
+    "protectedBuiltinTool": "平台必需，不可关闭。",
     "noBuiltinTools": "暂无内置工具。",
     "sectionAgentInfo": "Bot 信息",
     "sectionDetails": "详情",

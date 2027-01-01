@@ -1453,6 +1453,7 @@
     "tokens": "tokens",
     "builtinTools": "Builtin Tools ({{count}})",
     "builtinToolsDesc": "Select builtin tools to enable for this bot. Disabled tools are hidden from the LLM.",
+    "protectedBuiltinTool": "Required by the platform — always on.",
     "noBuiltinTools": "No builtin tools available.",
     "sectionAgentInfo": "Bot Info",
     "sectionDetails": "Details",

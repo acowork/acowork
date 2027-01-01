@@ -23,6 +23,7 @@
  * returns.
  */
 import { getGatewayUrl } from "./config";
+import { isProtectedBuiltinTool } from "./protectedBuiltinTools";
 import { withSetupTargetQuery } from "./setupTarget";
 import { with503Retry } from "./httpRetry";
 import { log } from "./logger";
@@ -503,8 +504,13 @@ export function nextBuiltinNames(
   name: string,
   on: boolean,
 ): string[] {
+  // Platform-protected tools stay in the enabled set even if a client asks
+  // to turn them off (ADR-138 D8 / ADR-029) — Runtime would force them on.
   return builtin
-    .filter((row) => (row.name === name ? on : row.agentEnabled))
+    .filter((row) => {
+      if (isProtectedBuiltinTool(row.name)) return true;
+      return row.name === name ? on : row.agentEnabled;
+    })
     .map((row) => row.name);
 }
 

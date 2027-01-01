@@ -18,6 +18,7 @@ import {
   toWirePolicy,
   policyOrNull,
   prefixedMcpToolName,
+  nextBuiltinNames,
   withBuiltinToolToggled,
   withGroupReset,
   withMcpServerToggled,
@@ -322,5 +323,22 @@ describe("policy edits", () => {
     const policy = emptyToolPolicy();
     withMcpToolToggled(policy, inv.mcpServers[0].tools[0], false);
     expect(policy).toEqual(emptyToolPolicy());
+  });
+
+  it("keeps platform-protected builtins enabled when rebuilding the set", () => {
+    const builtin = [
+      { name: "topic", agentEnabled: true },
+      { name: "intent_send", agentEnabled: true },
+      { name: "shell", agentEnabled: true },
+    ];
+    expect(nextBuiltinNames(builtin, "topic", false)).toEqual([
+      "topic",
+      "intent_send",
+      "shell",
+    ]);
+    expect(nextBuiltinNames(builtin, "shell", false)).toEqual([
+      "topic",
+      "intent_send",
+    ]);
   });
 });

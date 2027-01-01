@@ -183,3 +183,36 @@
 12. **`topic_rows` 的行序（评审后更正）**：`topic_rows` 把翻回来的行反转成了最新在前，而 `kernel::derive` 与 `apply_page_budget` 都按最旧在前折叠——议题只要不止一行，`derive` 就是在倒着读（`close_requested` 漏判、轮次与 `pending` 错位）。现保持最旧在前，`e2e` 的重复收口断言正是这条顺序的哨兵。
 13. **人类在议题内的回复接进议题（评审后更正）**：`chat-message` 的群回复（回 execution_round 块）原不带任何议题上下文，人类在议题里追问一句，那一行就落在议题外，且答它的那一行也盖不上章。现按 `in_reply_to` 链（`context::topic_root_of_reply`，最多 3 跳）找到议题，行与投递都带上。
 14. **串行闸的等待可见**：最长的等待就是一轮的时长（`SUBAGENT_TURN_TIMEOUT`），但日志只有 `debug`，生产上看不见。现改为 `warn` 并带等待毫秒数。天花板：k 条投递排在慢 session 后面就要等 k 轮，升级路径写在 `chat_turn_gate` 的 `ponytail:` 注释里。
+
+## 修订（2027-01-01）：主持工具闭环 + 可读议题号
+
+> 本节修订 D2 / D5 / §6 / §8。Gateway **只做通道**（投递、回执、鉴权）；点名与收束是主持业务，经 Runtime 保护工具完成。人开题后可离席。
+
+### D8 — 单一保护工具 `topic`（`invite` | `conclude`）
+
+- Chat 宿主固定面常驻一个 builtin：`topic`，`action: "invite" | "conclude"`。列入 `PROTECTED_TOOL_NAMES`，Bot Setup **不可关**。
+- **禁止**按议题热插拔工具表（破坏 `ChatRequest.tools` / 上下文缓存）。参与者轮 / 非主持轮用 `hidden_tools_for_turn` **隐藏** `topic`，避免空调用烧 token；仅 `params.panel.role=host` 的回合可见。
+- `invite`：参数 `topic`（`topic_no` 或 `panel_root`，单题可默认当轮 root）+ 可选 `participants[]`（空=名册全员）。Runtime 调 Gateway `POST /api/intents/topic`；Gateway 校验调用方为本题 host → 把邀请写入主持行的 `meta.mentions`（通道事实，供转录推导 pending）→ 向参与者投递 → 回执回 tool result。**正文 `@` 不再驱动唤醒**（废止 D2 规则 1 / D5「从作文抠 @」作为真源）。
+- `conclude`：主持声明本侧不再邀请；群聊结论仍用普通 `agent_message`。发起人胶囊 ✕ / `panel_close` 仍是人侧正式收口（D3）。
+- 不设独立 `topic_status`：名册 / pending / 回执摘要进当轮 `panel_block`（与 ADR-060 一致，不进 system）。
+
+### D9 — 给人看的 `topic_no`（1…65536 循环）
+
+- 机器身份仍是 `panel_root`（UUID）。`ChatSession.panel_topic_seq` 仅作序号发生器；开题时分配并写入根行及后续行 `meta.topic_no`。
+- `MAX = 65536`，`seq = seq % MAX + 1`。短码可循环碰撞；点选/收口始终绑 `panel_root`。
+
+### D10 — UI：输入区上方胶囊，不用输入框内 End topic
+
+- 去掉 composer 内 End topic 芯片。输入框上方、todo 之上：`topic · N ✕`（进行中议题；✕=发起人收口）。
+- 凡带 `panel_root` 的气泡同款 `topic · N`，多人多题可辨。
+
+### §6.2 host 追加块（修订）
+
+必须可执行、短：
+
+1. 要参与者发言 → **先** `topic({action:"invite", ...})`，禁止只写「请两位」。
+2. 回执有失败 → 再 invite 失败对象。
+3. 汇总 → 先写结论气泡，再 `topic({action:"conclude", ...})`。
+4. 点名用名册 id/短名（块内列出）。
+
+participant 块不提 `topic`。

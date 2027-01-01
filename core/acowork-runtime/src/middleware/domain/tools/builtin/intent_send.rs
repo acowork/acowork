@@ -92,10 +92,22 @@ pub struct ChatExecuteLink {
     >,
 }
 
+/// A host `topic({action:"invite"})` that must wait until this turn's
+/// `agent_message` lands (ADR-138 D8). Tools run mid-turn; the durable row
+/// is appended only after the turn finishes.
+#[derive(Clone, Debug)]
+pub struct PendingTopicInvite {
+    /// `topic_no` or `panel_root`, as the tool received it.
+    pub topic: String,
+    pub participants: Vec<String>,
+    /// The answer row id minted before the turn started — becomes `host_row`.
+    pub host_row: String,
+}
+
 /// Where one chat-host turn projects its answers into the user-service chat
 /// log (private or group). Chat sessions are ordinary agent sessions; this
 /// object is only the write-back coordinate for that projection.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ChatLogProjection {
     pub chat_session_id: String,
     pub to: String,
@@ -105,6 +117,24 @@ pub struct ChatLogProjection {
     /// Set when this turn successfully delegated to execute — used only to
     /// decide whether a blank chat reply still owes the group a receipt row.
     pub delegated: bool,
+    /// Message id of the `agent_message` this turn will append. Known before
+    /// tools run so `topic` invite can bind to it and flush after append.
+    pub answer_row_id: String,
+    /// Invites queued by the `topic` tool during this turn.
+    pub pending_invites: std::sync::Arc<tokio::sync::Mutex<Vec<PendingTopicInvite>>>,
+}
+
+impl Default for ChatLogProjection {
+    fn default() -> Self {
+        Self {
+            chat_session_id: String::new(),
+            to: String::new(),
+            chat_row_id: String::new(),
+            delegated: false,
+            answer_row_id: String::new(),
+            pending_invites: std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new())),
+        }
+    }
 }
 
 /// ADR-135 §9.10: the surface of a chat-delegated execute turn.
@@ -1074,7 +1104,7 @@ mod tests {
                 chat_session_id: "cs-group-1".into(),
                 to: "u-alice".into(),
                 chat_row_id: "row-1".into(),
-                delegated: false,
+                ..Default::default()
             },
         )])));
         let tool = IntentSendTool::new(IntentSendConfig {

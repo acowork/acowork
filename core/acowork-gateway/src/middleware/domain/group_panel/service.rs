@@ -89,6 +89,8 @@ fn topic_of(rows: &[PanelRow], in_reply_to: &str) -> Option<String> {
 /// host of a topic it is not part of is just an agent message.
 pub struct StampFacts {
     pub root: String,
+    /// ADR-138 D9: copied from the root row onto every later row.
+    pub topic_no: u32,
     /// `meta.mentions` to stamp: the host's hits, nothing for a participant.
     pub mentions: Vec<String>,
     /// `meta.panel_close` to stamp: the host's answer to a close request.
@@ -133,14 +135,13 @@ pub fn stamp_facts(
         return Err(NotInTopic::Bystander);
     }
 
-    // Every member row is scanned so an out-of-bounds `@` is visible in the log
-    // even when nothing can be delivered from it.
+    // ADR-138 D8: host wakes come from the protected `topic` tool, not from
+    // prose `@`. Still scan the body so an out-of-bounds `@` is visible in
+    // the log; host `mentions` stay empty here and are written by
+    // `POST /api/intents/topic` (invite) onto the host row.
     let scan = kernel::parse_mentions(body, roster);
-    // The Gateway, not the model, says who a row addressed (ADR-138 D5). A host
-    // row addresses the topic's participants; a participant addresses nobody —
-    // that is a log line, never a delivery and never a `system_notice`.
     let (mentions, out_of_bounds) = if is_host {
-        (scan.hits, Vec::new())
+        (Vec::new(), Vec::new())
     } else {
         (Vec::new(), scan.hits)
     };
@@ -148,6 +149,7 @@ pub fn stamp_facts(
     // request is the initiator's, the stamp is the Gateway's.
     let panel_close = is_host && before.close_requested;
 
+    let topic_no = before.topic_no;
     let landed = PanelRow {
         message_id: message_id.to_string(),
         kind: chat_kinds::AGENT_MESSAGE.to_string(),
@@ -155,6 +157,7 @@ pub fn stamp_facts(
         body: body.to_string(),
         mentions: mentions.clone(),
         panel_root: root.clone(),
+        topic_no,
         panel_close,
         in_reply_to: in_reply_to.to_string(),
     };
@@ -162,6 +165,7 @@ pub fn stamp_facts(
     all.push(landed.clone());
     Ok(StampFacts {
         root: root.clone(),
+        topic_no,
         mentions,
         panel_close,
         off_list: scan.off_list,
@@ -265,6 +269,13 @@ pub async fn stamp_agent_row(
         "panel_root",
         serde_json::Value::String(facts.root.clone()),
     );
+    if facts.topic_no > 0 {
+        put_meta(
+            meta,
+            "topic_no",
+            serde_json::Value::Number(facts.topic_no.into()),
+        );
+    }
     put_meta(meta, "mentions", serde_json::json!(facts.mentions));
     if facts.panel_close {
         put_meta(meta, "panel_close", serde_json::Value::Bool(true));
@@ -274,6 +285,60 @@ pub async fn stamp_agent_row(
         state: facts.state,
         roster: all,
     })
+}
+
+/// ADR-138 D8: host `topic` invite — stamp invites onto `host_row` mentions
+/// and build participant deliveries. Gateway is the channel; the host tool
+/// chose the targets.
+pub async fn invite_deliveries(
+    shared: &SharedState,
+    session: &SessionInfo,
+    enforce_permissions: bool,
+    root: &str,
+    host: &str,
+    host_row: &str,
+    question: &str,
+    targets: &[String],
+    round: u32,
+    initiator: &str,
+    root_body: &str,
+    roster: &[RosterEntry],
+    topic_no: u32,
+) -> Vec<DeliveryRequest> {
+    let chat_session_id = session.session_id.clone();
+    let host_label = label_of(roster, host).to_string();
+    let ctx = WakeCtx {
+        chat_session_id: &chat_session_id,
+        repo: session.repo.as_deref().unwrap_or_default(),
+        rounds_hint: session.panel_rounds_hint,
+        prompt: session.panel_prompt.as_deref().unwrap_or_default(),
+        topic_no,
+    };
+    let mut out = Vec::new();
+    for target in targets {
+        if !context::may_deliver(shared, enforce_permissions, target, host).await {
+            tracing::warn!(
+                chat_session_id = %chat_session_id,
+                topic = %root,
+                target = %target,
+                "panel topic invite: participant cannot receive from the host — skipped"
+            );
+            continue;
+        }
+        out.push(participant_delivery(
+            &ctx,
+            root,
+            host,
+            &host_label,
+            initiator,
+            root_body,
+            round,
+            host_row,
+            question,
+            target,
+        ));
+    }
+    out
 }
 
 /// What the topic owes now that the row landed: nobody, one round of
@@ -316,6 +381,7 @@ pub async fn plan_wakes(
                 repo: session.repo.as_deref().unwrap_or_default(),
                 rounds_hint: session.panel_rounds_hint,
                 prompt: session.panel_prompt.as_deref().unwrap_or_default(),
+                topic_no: st.topic_no,
             };
             let mut out = Vec::new();
             for target in targets {
@@ -355,6 +421,7 @@ pub async fn plan_wakes(
                 repo: session.repo.as_deref().unwrap_or_default(),
                 rounds_hint: session.panel_rounds_hint,
                 prompt: session.panel_prompt.as_deref().unwrap_or_default(),
+                topic_no: st.topic_no,
             };
             vec![host_delivery(
                 &ctx,
@@ -380,6 +447,8 @@ struct WakeCtx<'a> {
     rounds_hint: u32,
     /// The group's own collaboration rules (ADR-138 §6.2), if any.
     prompt: &'a str,
+    /// ADR-138 D9: human-facing short code (`0` = none).
+    topic_no: u32,
 }
 
 /// The delivery that asks one participant the host's question.
@@ -396,7 +465,7 @@ fn participant_delivery(
     question: &str,
     target: &str,
 ) -> DeliveryRequest {
-    let panel = serde_json::json!({
+    let mut panel = serde_json::json!({
         "root": root,
         "role": "participant",
         "round": round,
@@ -404,6 +473,9 @@ fn participant_delivery(
         "initiator": initiator,
         "root_body": root_body,
     });
+    if ctx.topic_no > 0 {
+        panel["topic_no"] = serde_json::json!(ctx.topic_no);
+    }
     DeliveryRequest {
         aware_users: Vec::new(),
         // The mailbox key names the round and the addressee: a duplicate
@@ -452,7 +524,7 @@ fn host_delivery(
     wake_row: &str,
     after: &str,
 ) -> DeliveryRequest {
-    let panel = serde_json::json!({
+    let mut panel = serde_json::json!({
         "root": root,
         "role": "host",
         "roster": roster,
@@ -461,6 +533,9 @@ fn host_delivery(
         "prompt": ctx.prompt,
         "close": close,
     });
+    if ctx.topic_no > 0 {
+        panel["topic_no"] = serde_json::json!(ctx.topic_no);
+    }
     DeliveryRequest {
         aware_users: Vec::new(),
         // Distinct per answer set — a re-wake is a new round, a duplicate
@@ -595,6 +670,7 @@ mod tests {
             body: "我们该用哪个存储？".into(),
             mentions: vec!["host".into(), "p1".into(), "p2".into()],
             panel_root: ROOT.into(),
+            topic_no: 7,
             ..Default::default()
         }
     }
@@ -629,7 +705,8 @@ mod tests {
     }
 
     #[test]
-    fn a_host_row_naming_participants_is_stamped_as_addressing_them() {
+    fn a_host_row_no_longer_wakes_from_prose_at() {
+        // ADR-138 D8: prose `@` is not the wake source — `topic` invite is.
         let rows = vec![root_row()];
         let facts = stamp_facts(
             &rows,
@@ -641,18 +718,16 @@ mod tests {
         )
         .expect("the host's row is in the topic");
         assert_eq!(facts.root, ROOT);
-        assert_eq!(facts.mentions, vec!["p1", "p2"]);
+        assert_eq!(facts.topic_no, 7, "topic_no copied from the root");
+        assert!(facts.mentions.is_empty(), "host mentions wait for topic invite");
         assert!(!facts.panel_close);
-        assert!(facts.off_list.is_empty() && facts.out_of_bounds.is_empty());
         assert_eq!(facts.landed.panel_root, ROOT);
+        assert_eq!(facts.landed.topic_no, 7);
         assert_eq!(facts.landed.in_reply_to, ROOT);
-        // The state already has the landed row in it: the round is on the table.
         assert_eq!(facts.state.round, 1);
-        assert_eq!(facts.state.pending, vec!["p1", "p2"]);
-        assert!(matches!(
-            kernel::next_wake(&facts.state, &facts.landed),
-            Some(Wake::Participants { targets, .. }) if targets == vec!["p1", "p2"]
-        ));
+        assert_eq!(facts.state.topic_no, 7);
+        assert!(facts.state.pending.is_empty());
+        assert!(kernel::next_wake(&facts.state, &facts.landed).is_none());
     }
 
     #[test]
@@ -680,7 +755,8 @@ mod tests {
         let rows = vec![root_row()];
         let facts = stamp_facts(&rows, ROOT, "host", "@Beta @Stranger 你们看", &panel_roster(), "h1")
             .expect("in the topic");
-        assert_eq!(facts.mentions, vec!["p1"]);
+        // D8: prose `@` never becomes a wake mention; strangers stay audit-only.
+        assert!(facts.mentions.is_empty());
         assert_eq!(facts.off_list, vec!["stranger"]);
     }
 
@@ -739,6 +815,7 @@ mod tests {
             repo: "proj/repo",
             rounds_hint: 4,
             prompt: "先给结论",
+            topic_no: 12,
         }
     }
 
@@ -760,6 +837,7 @@ mod tests {
         assert_eq!(params["panel"]["root"], ROOT);
         assert_eq!(params["panel"]["role"], "participant");
         assert_eq!(params["panel"]["round"], 2);
+        assert_eq!(params["panel"]["topic_no"], 12);
         assert_eq!(params["panel"]["host"]["label"], "Alpha");
         assert_eq!(params["panel"]["initiator"], "human");
         assert_eq!(params["panel"]["root_body"], "原始问题");
@@ -780,6 +858,7 @@ mod tests {
         assert_eq!(params["panel"]["rounds_hint"], 4);
         assert_eq!(params["panel"]["prompt"], "先给结论");
         assert_eq!(params["panel"]["close"], true);
+        assert_eq!(params["panel"]["topic_no"], 12);
         assert_eq!(params["panel"]["roster"].as_array().map(|r| r.len()), Some(3));
     }
 

@@ -1520,8 +1520,11 @@ impl AgentLoop {
         // still has humans to answer a card, so the tool stays (§5.5.4).
         // Unknown (`None`) fails open: keep the tool.
         {
-            let hidden =
-                hidden_tools_for_turn(self.pending_intent.is_some(), self.interactive_human());
+            let hidden = hidden_tools_for_turn(
+                self.pending_intent.is_some(),
+                self.interactive_human(),
+                self.turn_surface.panel_role.as_deref(),
+            );
             if !hidden.is_empty()
                 && let Some(tools) = chat_request.tools.as_mut()
             {
@@ -1535,7 +1538,7 @@ impl AgentLoop {
                                 .and_then(|v| v.as_str())
                         })
                         .unwrap_or("");
-                    !hidden.contains(&name)
+                    !hidden.iter().any(|h| *h == name)
                 });
             }
         }
@@ -2123,19 +2126,28 @@ impl AgentLoop {
 /// is gated by ANSWERABILITY (only a session *known* to have no human
 /// participant hides it — `None` fails open so older Gateways and
 /// chat-less deliveries keep today's behaviour).
+/// Wire-tool gates for one turn (ADR-135 / ADR-138 D8).
+///
+/// - `intent_send` hidden on responder turns (singular ownership).
+/// - `ask_user_question` hidden when the session has no human.
+/// - `topic` visible **only** on panel host turns — participants and plain
+///   chat must not burn tokens calling it.
 pub(crate) fn hidden_tools_for_turn(
     responder: bool,
     has_human: Option<bool>,
-) -> &'static [&'static str] {
-    const BOTH: [&str; 2] = ["intent_send", "ask_user_question"];
-    const NO_HUMAN: [&str; 1] = ["ask_user_question"];
-    const RESPONDER: [&str; 1] = ["intent_send"];
-    match (responder, has_human) {
-        (true, Some(false)) => &BOTH,
-        (true, _) => &RESPONDER,
-        (false, Some(false)) => &NO_HUMAN,
-        (false, _) => &[],
+    panel_role: Option<&str>,
+) -> Vec<&'static str> {
+    let mut hidden = Vec::new();
+    if responder {
+        hidden.push("intent_send");
     }
+    if has_human == Some(false) {
+        hidden.push("ask_user_question");
+    }
+    if panel_role != Some("host") {
+        hidden.push("topic");
+    }
+    hidden
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────

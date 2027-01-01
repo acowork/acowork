@@ -110,12 +110,13 @@ pub struct PanelRow {
     pub kind: String,
     pub from: String,
     pub body: String,
-    /// `meta.mentions` — for a host row, stamped by the Gateway from this very
-    /// row's body (`parse_mentions`); the roster it was resolved against is the
-    /// root row's.
+    /// `meta.mentions` — for a host row, written by `topic` invite
+    /// (`set_message_mentions`); prose `@` no longer stamps wakes (ADR-138 D8).
     pub mentions: Vec<String>,
     /// `meta.panel_root`.
     pub panel_root: String,
+    /// `meta.topic_no` (ADR-138 D9). `0` = absent / legacy.
+    pub topic_no: u32,
     /// `meta.panel_close`: on a `user_message` the initiator asked to conclude;
     /// on the host's `agent_message` the conclusion itself.
     pub panel_close: bool,
@@ -141,6 +142,8 @@ pub struct Answer {
 pub struct PanelState {
     /// The root row's `message_id`: the topic's identity.
     pub root: String,
+    /// ADR-138 D9: human-facing short code copied from the root row (`0` = none).
+    pub topic_no: u32,
     /// The root row's `from` — the human who opened the topic, and the **only**
     /// one who can close it (ADR-138 D3).
     pub initiator: String,
@@ -214,6 +217,7 @@ pub fn derive(rows: &[PanelRow], root: &str) -> PanelState {
             st.opened = true;
             st.initiator = row.from.clone();
             st.root_body = row.body.clone();
+            st.topic_no = row.topic_no;
             let mut mentioned = row.mentions.iter();
             if let Some(host) = mentioned.next() {
                 st.host = host.clone();

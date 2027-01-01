@@ -56,6 +56,10 @@ fn row_from_json(row: &serde_json::Value) -> Option<PanelRow> {
             })
             .unwrap_or_default(),
         panel_root: text("panel_root"),
+        topic_no: meta
+            .and_then(|m| m.get("topic_no"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32,
         panel_close: meta
             .and_then(|m| m.get("panel_close"))
             .and_then(|v| v.as_bool())
@@ -235,6 +239,102 @@ pub async fn topic_state(
     Ok(kernel::derive(&rows, root))
 }
 
+/// How a host `topic` tool arg is classified before any I/O.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TopicArg {
+    Empty,
+    /// Human-facing short code in `1…PANEL_TOPIC_NO_MAX`.
+    TopicNo(u32),
+    /// `panel_root` / message id.
+    Root(String),
+}
+
+/// Parse `topic` without touching the log (ADR-138 D9).
+pub fn parse_topic_arg(topic: &str) -> TopicArg {
+    let topic = topic.trim();
+    if topic.is_empty() {
+        return TopicArg::Empty;
+    }
+    if let Ok(n) = topic.parse::<u32>()
+        && n > 0
+        && n <= acowork_core::intent::chat_kinds::PANEL_TOPIC_NO_MAX
+    {
+        return TopicArg::TopicNo(n);
+    }
+    TopicArg::Root(topic.to_string())
+}
+
+/// Resolve a host `topic` tool arg to a `panel_root`.
+///
+/// Accepts a `panel_root` UUID / message id as-is, or a decimal `topic_no`
+/// (ADR-138 D9). Short codes may wrap and collide — the newest root carrying
+/// that `topic_no` wins. Empty / unknown → `None`.
+pub async fn resolve_topic_root(
+    port: u16,
+    chat_session_id: &str,
+    who: &str,
+    topic: &str,
+) -> Option<String> {
+    match parse_topic_arg(topic) {
+        TopicArg::Empty => None,
+        TopicArg::TopicNo(n) => find_root_by_topic_no(port, chat_session_id, who, n).await,
+        TopicArg::Root(root) => {
+            let st = topic_state(port, chat_session_id, who, &root).await.ok()?;
+            st.opened.then_some(root)
+        }
+    }
+}
+
+/// Newest root row whose `meta.topic_no` equals `n`, within [`MAX_TOPIC_PAGES`].
+async fn find_root_by_topic_no(
+    port: u16,
+    chat_session_id: &str,
+    who: &str,
+    n: u32,
+) -> Option<String> {
+    let mut offset = 0usize;
+    for _ in 0..MAX_TOPIC_PAGES {
+        let page =
+            chat_client::read_messages(port, chat_session_id, who, offset, MAX_PAGE_COUNT)
+                .await
+                .ok()?;
+        let msgs = page.get("messages").and_then(|v| v.as_array())?;
+        let got = msgs.len();
+        // Newest-first within the page (read_messages is oldest-first).
+        for row in msgs.iter().rev() {
+            let meta = row.get("meta");
+            let topic_no = meta
+                .and_then(|m| m.get("topic_no"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            if topic_no != n {
+                continue;
+            }
+            let id = id_of(row);
+            let root = panel_root_of(row);
+            // Prefer the actual root row; otherwise any row of the topic names it.
+            if !id.is_empty() && (root.is_empty() || root == id) {
+                return Some(id);
+            }
+            if !root.is_empty() {
+                return Some(root);
+            }
+        }
+        if got == 0 {
+            break;
+        }
+        offset += got;
+        let total = page
+            .get("total")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        if offset >= total {
+            break;
+        }
+    }
+    None
+}
+
 /// May this agent receive an intent from `author` right now?
 ///
 /// The delivery's own two rules — installed, and permitted to hear from the
@@ -288,4 +388,30 @@ pub async fn roster(
                 .unwrap_or_else(|| id.clone()),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_topic_arg_classifies_no_and_root() {
+        assert_eq!(parse_topic_arg(""), TopicArg::Empty);
+        assert_eq!(parse_topic_arg("  "), TopicArg::Empty);
+        assert_eq!(parse_topic_arg("12"), TopicArg::TopicNo(12));
+        assert_eq!(
+            parse_topic_arg("65536"),
+            TopicArg::TopicNo(acowork_core::intent::chat_kinds::PANEL_TOPIC_NO_MAX)
+        );
+        assert_eq!(
+            parse_topic_arg("65537"),
+            TopicArg::Root("65537".into()),
+            "above MAX is treated as a root id, not a short code"
+        );
+        assert_eq!(parse_topic_arg("0"), TopicArg::Root("0".into()));
+        assert_eq!(
+            parse_topic_arg("root-abc"),
+            TopicArg::Root("root-abc".into())
+        );
+    }
 }

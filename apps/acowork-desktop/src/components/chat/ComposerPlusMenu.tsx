@@ -44,6 +44,7 @@ import {
   type AgentToolInventory,
   type SessionToolPolicy,
 } from "../../lib/toolInventory";
+import { isProtectedBuiltinTool } from "../../lib/protectedBuiltinTools";
 import { emitAgentConfigRefresh } from "../../lib/refresh";
 import {
   getEffectiveShellApproval,
@@ -809,30 +810,44 @@ export function ComposerPlusMenu({
                     ) : (
                       inventory.builtin.map((tool) => {
                         const st = deriveBuiltinState(tool, policy);
+                        const platformLocked = isProtectedBuiltinTool(tool.name);
                         return (
                           <SwitchRow
                             key={tool.name}
                             label={tool.name}
-                            state={st}
+                            sub={
+                              platformLocked
+                                ? t("agentSetup.protectedBuiltinTool")
+                                : undefined
+                            }
+                            state={
+                              platformLocked
+                                ? { ...st, agentEnabled: true, effective: true, denied: false }
+                                : st
+                            }
                             saving={rowBusy}
                             agentLayer={agentScope}
-                            onChange={(on) =>
-                              agentScope
-                                ? void writeAgentLayer((id) =>
-                                    setAgentBuiltinTools(
-                                      id,
-                                      nextBuiltinNames(inventory.builtin, tool.name, on),
-                                    ),
-                                  )
-                                : targetAgentId &&
-                                  targetSessionId &&
-                                  void toggleBuiltin(
-                                    targetAgentId,
-                                    targetSessionId,
-                                    tool.name,
-                                    on,
-                                  )
-                            }
+                            locked={platformLocked}
+                            onChange={(on) => {
+                              if (platformLocked) return;
+                              if (agentScope) {
+                                void writeAgentLayer((id) =>
+                                  setAgentBuiltinTools(
+                                    id,
+                                    nextBuiltinNames(inventory.builtin, tool.name, on),
+                                  ),
+                                );
+                                return;
+                              }
+                              if (targetAgentId && targetSessionId) {
+                                void toggleBuiltin(
+                                  targetAgentId,
+                                  targetSessionId,
+                                  tool.name,
+                                  on,
+                                );
+                              }
+                            }}
                           />
                         );
                       })
@@ -1092,6 +1107,7 @@ function SwitchRow({
   onChange,
   drill,
   agentLayer,
+  locked,
 }: {
   label: string;
   sub?: string;
@@ -1103,9 +1119,12 @@ function SwitchRow({
    *  `agentEnabled` is its own current value, not a ceiling someone above set,
    *  so the switch stays operable when it reads off. */
   agentLayer?: boolean;
+  /** Platform-protected builtin — switch stays on and disabled. */
+  locked?: boolean;
 }) {
   const { t } = useTranslation();
   const lockedByAgent = !state.agentEnabled && !agentLayer;
+  const switchLocked = locked || lockedByAgent;
   const drillable = !!drill;
   return (
     <div
@@ -1134,7 +1153,7 @@ function SwitchRow({
         <div
           className={cn(
             "truncate text-xs",
-            lockedByAgent ? "text-text-tertiary" : "text-text-secondary",
+            switchLocked ? "text-text-tertiary" : "text-text-secondary",
             state.denied && "line-through",
           )}
         >
@@ -1154,7 +1173,7 @@ function SwitchRow({
         <Switch
           size="sm"
           checked={state.effective}
-          disabled={lockedByAgent || saving}
+          disabled={switchLocked || saving}
           onChange={onChange}
         />
       </span>

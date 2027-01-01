@@ -4502,7 +4502,16 @@ async fn put_agent_builtin_tools(
                 // sessions created after this PUT inherit the new flags -
                 // see [`broadcast_builtin_tools_update`] doc and
                 // `SessionManager::apply_builtin_tools_enabled`.
-                broadcast_builtin_tools_update(&state, &resp.tools).await;
+                let entries: Vec<crate::middleware::domain::agent::config::AgentToolEntry> = resp
+                    .tools
+                    .iter()
+                    .map(|v| {
+                        crate::middleware::domain::agent::config::AgentToolEntry::new(
+                            &v.name, v.enabled,
+                        )
+                    })
+                    .collect();
+                broadcast_builtin_tools_update(&state, &entries).await;
             }
             Ok(Json(serde_json::json!({
                 "agent_id": resp.agent_id,

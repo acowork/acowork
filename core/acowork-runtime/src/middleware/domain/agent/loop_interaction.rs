@@ -595,7 +595,7 @@ mod tests {
         loop_.turn_surface.has_human = Some(false);
         assert_eq!(loop_.interactive_human(), Some(true));
         assert!(
-            !hidden_tools_for_turn(true, loop_.interactive_human())
+            !hidden_tools_for_turn(true, loop_.interactive_human(), None)
                 .contains(&"ask_user_question"),
             "a session with an intervener must keep ask_user_question"
         );
@@ -609,7 +609,8 @@ mod tests {
         loop_.turn_surface.has_human = Some(false);
         assert_eq!(loop_.interactive_human(), Some(false));
         assert!(
-            hidden_tools_for_turn(true, loop_.interactive_human()).contains(&"ask_user_question")
+            hidden_tools_for_turn(true, loop_.interactive_human(), None)
+                .contains(&"ask_user_question")
         );
     }
 
@@ -619,7 +620,11 @@ mod tests {
     fn an_unknown_answerability_still_fails_open() {
         let (loop_, _dir) = loop_with_roster(&[]);
         assert_eq!(loop_.interactive_human(), None);
-        assert!(hidden_tools_for_turn(false, loop_.interactive_human()).is_empty());
+        // Off-panel: `topic` is hidden (ADR-138 D8).
+        assert_eq!(
+            hidden_tools_for_turn(false, loop_.interactive_human(), None),
+            ["topic"]
+        );
     }
 
     /// ADR-135 D22 / D25 N3: the chat host's own turn has no card surface —
@@ -635,7 +640,8 @@ mod tests {
             crate::middleware::domain::agent::intent_turn::TurnSurface::chat_host_turn("m-1");
         assert_eq!(loop_.interactive_human(), Some(false));
         assert!(
-            hidden_tools_for_turn(false, loop_.interactive_human()).contains(&"ask_user_question"),
+            hidden_tools_for_turn(false, loop_.interactive_human(), None)
+                .contains(&"ask_user_question"),
             "a chat turn answers in words; it cannot park on a card nobody sees"
         );
         // The other half of the same contract: no reference row either.

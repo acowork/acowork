@@ -1842,6 +1842,90 @@ impl SubagentHostManager {
         .await
     }
 
+    /// ADR-138 D8: queue a host invite until this turn's answer row lands.
+    pub async fn queue_topic_invite(
+        &self,
+        chat_host_session: &str,
+        invite: crate::middleware::domain::tools::builtin::intent_send::PendingTopicInvite,
+    ) -> bool {
+        let coords = self.chat_coords.read().await;
+        let Some(proj) = coords.get(chat_host_session) else {
+            return false;
+        };
+        proj.pending_invites.lock().await.push(invite);
+        true
+    }
+
+    /// After [`Self::append_chat_answer`]: deliver every deferred `topic` invite
+    /// against the now-durable host row.
+    pub async fn flush_pending_topic_invites(
+        &self,
+        chat_host_session: &str,
+    ) -> Result<(), String> {
+        let invites = {
+            let coords = self.chat_coords.read().await;
+            let Some(proj) = coords.get(chat_host_session) else {
+                return Ok(());
+            };
+            std::mem::take(&mut *proj.pending_invites.lock().await)
+        };
+        if invites.is_empty() {
+            return Ok(());
+        }
+        let shares = self
+            .shares
+            .as_ref()
+            .ok_or_else(|| "parent shares not installed".to_string())?;
+        let cfg = &shares.parent_config;
+        let gateway_host = cfg.gateway_host.as_deref().unwrap_or("127.0.0.1");
+        let base = cfg
+            .gateway_http_base
+            .as_deref()
+            .map(|b| b.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| format!("http://{gateway_host}:19876"));
+        let url = format!("{base}/api/intents/topic");
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let token = cfg.mqtt_password.as_deref().unwrap_or("");
+        let chat_session_id = self
+            .chat_coords
+            .read()
+            .await
+            .get(chat_host_session)
+            .map(|c| c.chat_session_id.clone())
+            .unwrap_or_default();
+        let mut last_err: Option<String> = None;
+        for inv in invites {
+            let body = serde_json::json!({
+                "action": "invite",
+                "sender": shares.parent_instance_id,
+                "chat_session_id": chat_session_id,
+                "topic": inv.topic,
+                "host_row": inv.host_row,
+                "participants": inv.participants,
+            });
+            let mut req = client.post(&url).json(&body);
+            if !token.is_empty() {
+                req = req.header("X-ACowork-Node-Token", token);
+            }
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {}
+                Ok(resp) => {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    last_err = Some(format!("topic invite flush {status}: {text}"));
+                }
+                Err(e) => last_err = Some(format!("topic invite flush request failed: {e}")),
+            }
+        }
+        match last_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
     /// ADR-135 §9.10 R2 #5: hand the execution result to the chat agent as its
     /// next turn, then write that turn's answer as the group's **result row**
     /// (the receipt row was written when the chat turn that delegated ended).
@@ -3688,7 +3772,7 @@ mod tests {
             chat_session_id: GROUP.into(),
             to: "human-1".into(),
             chat_row_id: "row-1".into(),
-            delegated: false,
+            ..Default::default()
         };
         let mut turn = mgr
             .lock()
@@ -4106,7 +4190,7 @@ mod tests {
             chat_session_id: GROUP.into(),
             to: "human-1".into(),
             chat_row_id: "row-1".into(),
-            delegated: false,
+            ..Default::default()
         };
         let mut turn = mgr
             .start_chat_turn("chat:group:g-bound".into(), "大家怎么看".into(), None, coords)
@@ -6137,7 +6221,7 @@ type = "Shell"
             chat_session_id: GROUP.into(),
             to: "human-1".into(),
             chat_row_id: HUMAN.into(),
-            delegated: false,
+            ..Default::default()
         };
         let mut turn = mgr
             .start_chat_turn(
@@ -6447,7 +6531,7 @@ type = "Shell"
             chat_session_id: "group-1".into(),
             to: "u1".into(),
             chat_row_id: human.into(),
-            delegated: false,
+            ..Default::default()
         };
         let mut first = mgr
             .start_chat_turn(

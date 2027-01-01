@@ -209,6 +209,11 @@ pub fn chat_session_routes() -> Router<AppState> {
             delete(system_remove_participant),
         )
         .route("/internal/chat-sessions/{session_id}", get(system_load_session))
+        // ADR-138 D9: Gateway allocates the next human-facing topic_no at open.
+        .route(
+            "/internal/chat-sessions/{session_id}/topic-no",
+            post(system_allocate_topic_no),
+        )
         .route(
             "/internal/chat-sessions/{session_id}/messages",
             get(system_read_messages),
@@ -1822,6 +1827,17 @@ async fn system_load_session(
     let dir = data_dir_any(&state).await;
     let session = offload(move || chat_sessions::load(&dir, &session_id)).await?;
     Ok(Json(session))
+}
+
+/// `POST /internal/chat-sessions/{session_id}/topic-no` — ADR-138 D9: advance
+/// the session's topic sequence and return the allocated `topic_no`.
+async fn system_allocate_topic_no(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let dir = data_dir_any(&state).await;
+    let topic_no = offload(move || chat_sessions::allocate_topic_no(&dir, &session_id)).await?;
+    Ok(Json(serde_json::json!({ "topic_no": topic_no })))
 }
 
 /// `GET /internal/chat-sessions/{session_id}/messages?offset&limit&who` —
@@ -4187,6 +4203,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(json(resp).await.as_array().unwrap().len(), 0);
+    }
+
+    /// ADR-138 D9: Gateway allocates human-facing topic_no at open.
+    #[tokio::test]
+    async fn internal_allocate_topic_no_wraps_and_persists() {
+        let dir = test_support::temp_dir("chatsess-topic-no");
+        let app = router(&dir);
+        let resp = app
+            .clone()
+            .oneshot(
+                req(
+                    "POST",
+                    "/internal/chat-sessions/group",
+                    Some(
+                        r#"{"project_id":"proj-tn","participants":["u1","ag-1","ag-2"],"owner":"u1"}"#,
+                    ),
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let sid = json(resp).await["session_id"].as_str().unwrap().to_string();
+
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                &format!("/internal/chat-sessions/{sid}/topic-no"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(json(resp).await["topic_no"], 1);
+
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                &format!("/internal/chat-sessions/{sid}/topic-no"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(json(resp).await["topic_no"], 2);
+
+        let resp = app
+            .clone()
+            .oneshot(req("GET", &format!("/internal/chat-sessions/{sid}"), None, None))
+            .await
+            .unwrap();
+        assert_eq!(json(resp).await["panel_topic_seq"], 2);
     }
 
     /// Design 27 §8.3 over HTTP: the internal participant surface the

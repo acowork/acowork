@@ -46,8 +46,9 @@ pub use agent_config::{
 pub use agent_status::{AgentStatusReport, AgentStatusService};
 pub use agent_token::AgentTokenService;
 pub use agent_tools::{
-    AgentToolsError, AgentToolsService, BuiltinToolsResponse, McpSelectionApplied, McpServerView,
-    McpToolsResponse, MergedToolsResponse, PutBuiltinToolsBody, PutMcpServersBody, PutMcpToolsBody,
+    AgentToolsError, AgentToolsService, BuiltinToolView, BuiltinToolsResponse, McpSelectionApplied,
+    McpServerView, McpToolsResponse, MergedToolsResponse, PutBuiltinToolsBody, PutMcpServersBody,
+    PutMcpToolsBody,
 };
 pub use inbound_dispatch::InboundDispatchService;
 pub(crate) use standalone_chat::StandaloneChatService;

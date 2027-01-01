@@ -38,6 +38,191 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/api/intents/chat-append", post(chat_append))
         .route("/api/intents/chat-history", get(chat_history_read))
+        .route("/api/intents/topic", post(topic_control))
+}
+
+/// Body of `POST /api/intents/topic` (ADR-138 D8) — host `topic` tool.
+#[derive(Debug, Deserialize)]
+pub struct TopicControlRequest {
+    pub action: String,
+    pub sender: String,
+    pub chat_session_id: String,
+    /// `panel_root` UUID or human-facing `topic_no` (ADR-138 D9).
+    pub topic: String,
+    #[serde(default)]
+    pub host_row: String,
+    #[serde(default)]
+    pub participants: Vec<String>,
+}
+
+/// `POST /api/intents/topic` — channel for the Runtime `topic` tool.
+async fn topic_control(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<TopicControlRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    verify_sender_identity(&state, &headers, &req.sender).await?;
+    let action = req.action.trim();
+    if action != "invite" && action != "conclude" {
+        return Err(ApiError::bad_request("action must be invite or conclude"));
+    }
+    let port = {
+        let gw = state.gateway_state.read().await;
+        gw.user_process
+            .as_ref()
+            .filter(|p| p.ready)
+            .map(|p| p.port)
+            .ok_or_else(|| ApiError::service_unavailable("user service down"))?
+    };
+    let session = chat_client::load_session(port, &req.chat_session_id)
+        .await
+        .map_err(|e| ApiError::unprocessable_entity(&e))?;
+    if !session.panel_enabled {
+        return Err(ApiError::bad_request("panel_enabled is off for this chat"));
+    }
+    if req.topic.trim().is_empty() {
+        return Err(ApiError::bad_request("topic (panel_root or topic_no) required"));
+    }
+    let root = group_panel::context::resolve_topic_root(
+        port,
+        &req.chat_session_id,
+        &req.sender,
+        req.topic.trim(),
+    )
+    .await
+    .ok_or_else(|| ApiError::not_found("topic not found in this chat"))?;
+    let enforce = intent_enforce_permissions(&state).await;
+    let rows = group_panel::context::topic_rows(port, &req.chat_session_id, &req.sender, &root)
+        .await
+        .map_err(|e| ApiError::unprocessable_entity(&e))?;
+    let before = group_panel::kernel::derive(&rows, &root);
+    if !before.opened {
+        return Err(ApiError::not_found("topic not found in this chat"));
+    }
+    if before.host != req.sender {
+        return Err(ApiError::forbidden("only the topic host may call topic"));
+    }
+    if action == "conclude" {
+        // Host-side end of invites: channel ack. Formal close remains D3
+        // (initiator capsule / panel_close).
+        return Ok(Json(serde_json::json!({
+            "ok": true,
+            "action": "conclude",
+            "panel_root": root,
+            "topic_no": before.topic_no,
+            "round": before.round,
+        })));
+    }
+
+    // ── invite ──────────────────────────────────────────────────────────
+    let host_row = if !req.host_row.trim().is_empty() {
+        req.host_row.trim().to_string()
+    } else {
+        before
+            .host_row
+            .clone()
+            .ok_or_else(|| ApiError::bad_request("no host row yet — post your opinion first"))?
+    };
+    let question = rows
+        .iter()
+        .find(|r| r.message_id == host_row)
+        .map(|r| r.body.clone())
+        .unwrap_or_default();
+    let mut ids = vec![before.host.clone()];
+    ids.extend(before.participants.iter().cloned());
+    let roster = group_panel::context::roster(
+        &state.gateway_state,
+        &session,
+        enforce,
+        &before.host,
+        &ids,
+    )
+    .await;
+    let resolve = |raw: &str| -> Option<String> {
+        let t = raw.trim();
+        if t.is_empty() {
+            return None;
+        }
+        roster
+            .iter()
+            .find(|e| e.id == t || e.label.eq_ignore_ascii_case(t))
+            .map(|e| e.id.clone())
+    };
+    let targets: Vec<String> = if req.participants.is_empty() {
+        before.participants.clone()
+    } else {
+        let mut out = Vec::new();
+        for raw in &req.participants {
+            let Some(id) = resolve(raw) else {
+                return Err(ApiError::bad_request(&format!(
+                    "unknown participant: {raw}"
+                )));
+            };
+            if id == before.host {
+                continue;
+            }
+            if before.participants.iter().any(|p| p == &id) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    };
+    if targets.is_empty() {
+        return Err(ApiError::bad_request("no participants to invite"));
+    }
+
+    chat_client::set_message_mentions(port, &req.chat_session_id, &host_row, &req.sender, &targets)
+        .await
+        .map_err(|e| ApiError::unprocessable_entity(&e))?;
+
+    let deliveries = group_panel::service::invite_deliveries(
+        &state.gateway_state,
+        &session,
+        enforce,
+        &root,
+        &before.host,
+        &host_row,
+        &question,
+        &targets,
+        before.round.max(1),
+        &before.initiator,
+        &before.root_body,
+        &roster,
+        before.topic_no,
+    )
+    .await;
+
+    let mut results = Vec::new();
+    for dreq in deliveries {
+        let target = dreq.target_instance.clone();
+        match state
+            .intent_delivery
+            .wake_and_deliver(
+                &dreq,
+                acowork_core::timeout_config::constants::INTENT_DEFAULT,
+            )
+            .await
+        {
+            Ok(_) => results.push(serde_json::json!({
+                "target": target,
+                "ok": true,
+                "message_id": dreq.message_id,
+            })),
+            Err(e) => results.push(serde_json::json!({
+                "target": target,
+                "ok": false,
+                "error": e.to_string(),
+            })),
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "action": "invite",
+        "panel_root": root,
+        "topic_no": before.topic_no,
+        "host_row": host_row,
+        "results": results,
+    })))
 }
 
 /// Design 27 §7.3 / §9: an agent reads the Chat session history that its
@@ -649,7 +834,7 @@ async fn deliver_mentions(
         let roster =
             panel_roster(&state, &session, enforce, &topic.host, &topic.participants).await;
         targets = vec![topic.host.clone()];
-        panel = Some(serde_json::json!({
+        let mut panel_obj = serde_json::json!({
             "root": root,
             "role": "host",
             "roster": roster,
@@ -657,7 +842,11 @@ async fn deliver_mentions(
             "rounds_hint": session.panel_rounds_hint,
             "prompt": session.panel_prompt.clone().unwrap_or_default(),
             "close": true,
-        }));
+        });
+        if topic.topic_no > 0 {
+            panel_obj["topic_no"] = serde_json::json!(topic.topic_no);
+        }
+        panel = Some(panel_obj);
         panel_close = true;
     } else if session.panel_enabled && targets.len() >= 2 {
         // The roster the host may name is the participants — not itself: it
@@ -665,6 +854,10 @@ async fn deliver_mentions(
         // Same author rule as the close request above: the host names them,
         // so the host's receive permission is the one that decides the roster.
         let roster = panel_roster(&state, &session, enforce, &targets[0], &targets[1..]).await;
+        // ADR-138 D9: allocate the human-facing short code at open.
+        let topic_no = chat_client::allocate_topic_no(port, &req.chat_session_id)
+            .await
+            .map_err(|e| ApiError::service_unavailable(&format!("topic_no allocate failed: {e}")))?;
         panel = Some(serde_json::json!({
             "root": row_id,
             "role": "host",
@@ -673,6 +866,7 @@ async fn deliver_mentions(
             "rounds_hint": session.panel_rounds_hint,
             "prompt": session.panel_prompt.clone().unwrap_or_default(),
             "close": false,
+            "topic_no": topic_no,
         }));
         // The host is the only target; the participants are named by the row
         // and reached by the host's own `@` (ADR-138 D1).
@@ -686,6 +880,9 @@ async fn deliver_mentions(
     });
     if let Some(topic) = panel.as_ref() {
         meta["panel_root"] = topic["root"].clone();
+        if let Some(n) = topic.get("topic_no").cloned() {
+            meta["topic_no"] = n;
+        }
     }
     if panel_close {
         meta["panel_close"] = serde_json::Value::Bool(true);
@@ -1506,7 +1703,7 @@ async fn deliver_chat_message(
             let enforce = intent_enforce_permissions(&state).await;
             let roster =
                 panel_roster(&state, &session, enforce, &topic.host, &topic.participants).await;
-            panel = Some(serde_json::json!({
+            let mut panel_obj = serde_json::json!({
                 "root": root,
                 "role": "host",
                 "roster": roster,
@@ -1514,7 +1711,11 @@ async fn deliver_chat_message(
                 "rounds_hint": session.panel_rounds_hint,
                 "prompt": session.panel_prompt.clone().unwrap_or_default(),
                 "close": topic.close_requested,
-            }));
+            });
+            if topic.topic_no > 0 {
+                panel_obj["topic_no"] = serde_json::json!(topic.topic_no);
+            }
+            panel = Some(panel_obj);
         }
     }
 
@@ -1559,6 +1760,9 @@ async fn deliver_chat_message(
     // and the answer it gets is stamped back into the same topic.
     if let Some(topic) = panel.as_ref() {
         meta["panel_root"] = topic["root"].clone();
+        if let Some(n) = topic.get("topic_no").cloned() {
+            meta["topic_no"] = n;
+        }
     }
     // Stored attachment metadata, not the client's word: the store re-reads
     // name / mime / size from this session's `files/` dir. Forwarded so the

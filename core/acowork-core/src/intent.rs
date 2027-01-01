@@ -356,6 +356,10 @@ pub mod chat_kinds {
     /// it and no code path stops at it.
     pub const PANEL_DEFAULT_ROUNDS_HINT: u32 = 4;
 
+    /// ADR-138 D9: human-facing `topic_no` wraps in `1…PANEL_TOPIC_NO_MAX`.
+    /// Machine identity stays `panel_root`; short codes may collide after wrap.
+    pub const PANEL_TOPIC_NO_MAX: u32 = 65536;
+
     /// Upper bound on a group's custom collaboration prompt, in characters.
     pub const PANEL_PROMPT_MAX_CHARS: usize = 2000;
 

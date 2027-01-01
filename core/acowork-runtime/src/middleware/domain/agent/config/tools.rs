@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 
 /// Tools whose operation is required for the Chat ↔ Execution session
 /// architecture to function. Disabling them via the user-facing toggle
-/// would silently break `chat_history_read` (context retrieval) or
-/// `intent_send` (agent-to-agent communication). They are always included
-/// in the dispatch list regardless of the persisted `enabled` flag.
+/// would silently break `chat_history_read` (context retrieval),
+/// `intent_send` (agent-to-agent communication), or `topic` (ADR-138 D8
+/// group-panel host invite/conclude). They are always included in the
+/// dispatch list regardless of the persisted `enabled` flag.
 ///
 /// See [`AgentCore::rebuild_all_tools`] which consumes this list.
 pub const PROTECTED_TOOL_NAMES: &[&str] =
-    &["chat_history_read", "intent_send"];
+    &["chat_history_read", "intent_send", "topic"];
 
 /// Returns `true` when `name` must always be enabled (cannot be turned off
 /// by the user or a manifest omission).
@@ -360,17 +361,9 @@ pub fn merge_tools_config(
 /// silently ignored (defensive: future tools should arrive via
 /// `merge_tools_config` at startup, not via this incremental path).
 ///
-/// Platform-protected tool names are filtered out of the output: they
-/// are not in `current` (the previous merge already removed them) and
-/// must never enter the file even via this path — see ADR-052.
-/// Apply a partial `RuntimeConfigUpdate.builtin_tools_enabled` payload
-/// (only listed tool names are touched) onto an existing
-/// `AgentToolsConfig` in place. Returns the new full list — a copy of
-/// the caller may then persist via `save_agent_tools_config`.
-///
-/// Tool names in `patch` that are not present in `current` are
-/// silently ignored (defensive: future tools should arrive via
-/// `merge_tools_config` at startup, not via this incremental path).
+/// Platform-protected tools ([`PROTECTED_TOOL_NAMES`]) are always written
+/// `enabled = true` — Bot Setup / a stale client cannot turn them off
+/// (ADR-138 D8 for `topic`; ADR-029 for the chat face).
 pub fn apply_builtin_tools_patch(
     current: &[AgentToolEntry],
     patch: &[AgentToolEntry],
@@ -381,7 +374,11 @@ pub fn apply_builtin_tools_patch(
     current
         .iter()
         .map(|e| {
-            let patched = patch_map.get(e.name.as_str()).copied().unwrap_or(e.enabled);
+            let patched = if is_protected_tool(&e.name) {
+                true
+            } else {
+                patch_map.get(e.name.as_str()).copied().unwrap_or(e.enabled)
+            };
             AgentToolEntry::new(&e.name, patched)
         })
         .collect()
@@ -415,4 +412,33 @@ pub fn all_enabled_tools_config(code_tool_names: &[String]) -> Vec<AgentToolEntr
         .iter()
         .map(|name| AgentToolEntry::new(name, true))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_builtin_tools_patch_force_enables_protected_tools() {
+        let current = vec![
+            AgentToolEntry::new("topic", true),
+            AgentToolEntry::new("intent_send", true),
+            AgentToolEntry::new("chat_history_read", true),
+            AgentToolEntry::new("shell", true),
+        ];
+        // Client tries to turn every protected tool off and shell off.
+        let patch = vec![
+            AgentToolEntry::new("topic", false),
+            AgentToolEntry::new("intent_send", false),
+            AgentToolEntry::new("chat_history_read", false),
+            AgentToolEntry::new("shell", false),
+        ];
+        let out = apply_builtin_tools_patch(&current, &patch);
+        let by: std::collections::HashMap<_, _> =
+            out.into_iter().map(|e| (e.name, e.enabled)).collect();
+        assert!(by["topic"], "topic stays on");
+        assert!(by["intent_send"], "intent_send stays on");
+        assert!(by["chat_history_read"], "chat_history_read stays on");
+        assert!(!by["shell"], "ordinary tools follow the patch");
+    }
 }

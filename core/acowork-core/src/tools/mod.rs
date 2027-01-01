@@ -82,6 +82,9 @@ pub const BUILTIN_TOOLS: &[BuiltinToolInfo] = &[
     BuiltinToolInfo { name: "web_fetch",       description: "Fetch and extract readable content from web pages",        group: Some("Network"),       default_enabled: false },
     BuiltinToolInfo { name: "intent_send",     description: "Send messages to other agents via the Intent router",      group: Some("Communication"), default_enabled: true  },
     BuiltinToolInfo { name: "chat_history_read", description: "Read the bound Chat session's history (user-agent / agent-agent / group chat)", group: Some("Communication"), default_enabled: true },
+    // ADR-138 D8: platform-protected on the chat face (invite|conclude). Listed
+    // so Setup can show it as locked; cannot be turned off.
+    BuiltinToolInfo { name: "topic",           description: "Group-topic host control: invite participants or conclude", group: Some("Communication"), default_enabled: true  },
     BuiltinToolInfo { name: "ask_user_question", description: "Ask the user a structured multi-option question",        group: Some("Communication"), default_enabled: true  },
     BuiltinToolInfo { name: "todo_write",      description: "Maintain a structured todo list for the task at hand",      group: Some("Workflow"),      default_enabled: true  },
     // ADR-124 §9 S4: one tool for the agent's own instance state (name, MCP
@@ -136,6 +139,7 @@ mod tests {
             "powershell",
             "shell",
             "todo_write",
+            "topic",
         ];
         expected.sort_unstable();
         assert_eq!(actual, expected);

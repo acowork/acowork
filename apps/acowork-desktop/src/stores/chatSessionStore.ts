@@ -250,6 +250,9 @@ export interface ChatMessageRow {
      *  (the root row carries its own id) and read by the group surface to group
      *  and label the topic — no client state, the transcript IS the topic. */
     panel_root?: string;
+    /** ADR-138 D9: human-facing short code (1…65536). Same on every row of one
+     *  topic; absent on legacy rows — UI then falls back to a root prefix. */
+    topic_no?: number;
     /** ADR-138 D3: the topic's conclusion. On a host row the Gateway stamped
      *  it (the answer to a close request); on the initiator's own row it is the
      *  request itself. */

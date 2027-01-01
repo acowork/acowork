@@ -73,6 +73,10 @@ pub const KIND_SYSTEM_NOTICE: &str = "system_notice";
 /// former `GET /api/chat-blocks` aggregate read).
 pub const KIND_EXECUTION_ROUND: &str = "execution_round";
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 /// `project_group` sessions are keyed by project id: the same project can
 /// never get two group chats (§3.3, §14 Phase 2 "幂等创建").
 const KINDS: &[&str] = &[
@@ -307,6 +311,12 @@ pub struct IntentMeta {
     /// it and reads it back.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub panel_root: String,
+    /// ADR-138 D9: human-facing short code for the topic (`1…65536`). Same
+    /// value on every row of one topic; `0` = absent (legacy rows / no topic).
+    /// Declared so rewrite does not drop an undeclared key (same trap as
+    /// [`Self::panel_root`]).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub topic_no: u32,
     /// ADR-138: on a `user_message` — the topic's initiator asked for the
     /// conclusion; on the host's `agent_message` — this row **is** the
     /// conclusion, stamped by the Gateway and never self-reported by a model.
@@ -646,6 +656,11 @@ pub struct ChatSession {
     /// prompt block. `None` = the built-in rules alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_prompt: Option<String>,
+    /// ADR-138 D9: sequence generator for human-facing `topic_no` (1…65536,
+    /// wrapping). Not an identity — `panel_root` remains the machine key.
+    /// Advanced only by [`allocate_topic_no`] when a topic opens.
+    #[serde(default)]
+    pub panel_topic_seq: u32,
     /// The Chat surface's last seed pick, persisted server-side (design 27
     /// §4.5). `None` = the user never chose one on this pair's surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -882,6 +897,7 @@ fn write_new(
         panel_enabled: false,
         panel_rounds_hint: default_panel_rounds_hint(),
         panel_prompt: None,
+        panel_topic_seq: 0,
         session_config: None,
         project_deleted_at: None,
         project_id: project_id.map(str::to_string),
@@ -1659,6 +1675,29 @@ pub fn set_panel_options(
     Ok(session)
 }
 
+/// ADR-138 D9: allocate the next human-facing `topic_no` for this chat
+/// (`seq = seq % MAX + 1`, range 1…[`chat_kinds::PANEL_TOPIC_NO_MAX`]).
+/// Advances [`ChatSession::panel_topic_seq`] under the session lock.
+///
+/// Caller is the Gateway at topic open — there is no participation / governance
+/// gate here because the open path already cleared those, and this counter is
+/// not user-facing state of its own.
+pub fn allocate_topic_no(data_dir: &Path, session_id: &str) -> Result<u32, String> {
+    validate_session_id(session_id)?;
+    let dir = session_dir(data_dir, session_id);
+    let tlock = session_lock(&dir);
+    let _g = lock(&tlock);
+    let mut session = load(data_dir, session_id)?;
+    if !session.kind.is_group() {
+        return Err("not_a_group_session".to_string());
+    }
+    let max = chat_kinds::PANEL_TOPIC_NO_MAX;
+    let next = session.panel_topic_seq % max + 1;
+    session.panel_topic_seq = next;
+    save(&dir, &session)?;
+    Ok(next)
+}
+
 /// Pair index file: sorted participant-pair key → agent-agent session id.
 fn pairs_index_path(data_dir: &Path) -> PathBuf {
     data_dir.join("chat-sessions.pairs.json")
@@ -2071,7 +2110,11 @@ pub fn set_message_mentions(
         .map_err(SetMentionsError::Storage)?
         .ok_or(SetMentionsError::NotFound)?;
 
-    if stored.kind != KIND_USER_MESSAGE {
+    // ADR-138 D8: panel invite also rewrites the host's `agent_message`
+    // mentions (channel fact for pending). Human re-address stays
+    // `user_message`-only.
+    let allow_agent = stored.kind == KIND_AGENT_MESSAGE;
+    if stored.kind != KIND_USER_MESSAGE && !allow_agent {
         return Err(SetMentionsError::NotUserMessage);
     }
     if stored.from != who {
@@ -2090,15 +2133,29 @@ pub fn set_message_mentions(
         if !p.is_agent() {
             return Err(SetMentionsError::BadTarget(id));
         }
-        if !stored.meta.mentions.iter().any(|m| m == &id) && !added.contains(&id) {
+        if !added.contains(&id) {
             added.push(id);
         }
     }
-    if added.is_empty() {
-        // Idempotent: nothing new to union — hand back the row as stored.
-        return Ok(stored);
+    if allow_agent {
+        // Invite replaces the host-row invite set (pending is re-derived).
+        if stored.meta.mentions == added {
+            return Ok(stored);
+        }
+        stored.meta.mentions = added;
+    } else {
+        let mut unioned = Vec::new();
+        for id in added {
+            if !stored.meta.mentions.iter().any(|m| m == &id) {
+                unioned.push(id);
+            }
+        }
+        if unioned.is_empty() {
+            // Idempotent: nothing new to union — hand back the row as stored.
+            return Ok(stored);
+        }
+        stored.meta.mentions.extend(unioned);
     }
-    stored.meta.mentions.extend(added);
 
     rewrite_message_line(&dir, &mut idx, pos as usize, &stored)
         .map_err(SetMentionsError::Storage)?;
@@ -7175,6 +7232,37 @@ mod tests {
     }
 
     // ── ADR-138: 多 Bot 协作 settings ───────────────────────────────────
+
+    #[test]
+    fn allocate_topic_no_wraps_at_panel_topic_no_max() {
+        let dir = temp_dir();
+        let members = [
+            Participant::new("u-owner", ParticipantIdentity::Human),
+            Participant::new("ag-1", ParticipantIdentity::Agent),
+            Participant::new("ag-2", ParticipantIdentity::Agent),
+        ];
+        let g = create_session(
+            &dir,
+            SessionKind::UserGroup,
+            &members,
+            "g",
+            Some("u-owner"),
+            None,
+            1,
+        )
+        .expect("group");
+        assert_eq!(allocate_topic_no(&dir, &g.session_id).unwrap(), 1);
+        assert_eq!(allocate_topic_no(&dir, &g.session_id).unwrap(), 2);
+        let mut s = load(&dir, &g.session_id).unwrap();
+        s.panel_topic_seq = chat_kinds::PANEL_TOPIC_NO_MAX;
+        save(&session_dir(&dir, &g.session_id), &s).unwrap();
+        assert_eq!(
+            allocate_topic_no(&dir, &g.session_id).unwrap(),
+            1,
+            "65536 % MAX + 1 wraps to 1"
+        );
+        assert_eq!(load(&dir, &g.session_id).unwrap().panel_topic_seq, 1);
+    }
 
     #[test]
     fn panel_options_are_off_by_default_and_owner_or_admin_governed() {

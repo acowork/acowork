@@ -846,6 +846,10 @@ fn spawn_chat_agent_turn(
                 to: env.from.clone(),
                 chat_row_id: in_reply_to.clone(),
                 delegated: false,
+                // ADR-138 D8: mint before the turn so `topic(invite)` can bind
+                // to this id and flush wakes only after the row lands.
+                answer_row_id: answer_message_id.clone(),
+                pending_invites: std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new())),
             };
         // Design 27 §4.2.1: an uploaded Chat attachment (a pasted screenshot, a
         // paperclip file) rides the envelope as an id only, so the chat face
@@ -979,6 +983,21 @@ fn spawn_chat_agent_turn(
             .await
         {
             tracing::warn!(error = %e, "ADR-135: chat answer row was not written");
+        } else {
+            // ADR-138 D8: host `topic(invite)` ran mid-turn against a row that
+            // did not exist yet — flush now that the answer is durable.
+            if let Err(e) = host
+                .lock()
+                .await
+                .flush_pending_topic_invites(&chat_session_id)
+                .await
+            {
+                tracing::warn!(
+                    error = %e,
+                    chat_session = %chat_session_id,
+                    "ADR-138: deferred topic invite flush failed"
+                );
+            }
         }
     });
 }

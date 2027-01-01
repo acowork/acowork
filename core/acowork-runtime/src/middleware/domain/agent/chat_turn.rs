@@ -191,6 +191,8 @@ pub struct PanelFacts {
     pub host_label: String,
     pub initiator: String,
     pub root_body: String,
+    /// ADR-138 D9: human-facing short code (`0` = none / legacy).
+    pub topic_no: u32,
 }
 
 fn param_str(value: Option<&Value>, key: &str) -> String {
@@ -243,6 +245,7 @@ pub fn panel_facts(envelope: &IntentEnvelope) -> Option<PanelFacts> {
             .to_string(),
         initiator: param_str(Some(panel), "initiator"),
         root_body: param_str(Some(panel), "root_body"),
+        topic_no: panel.get("topic_no").and_then(Value::as_u64).unwrap_or(0) as u32,
     })
 }
 
@@ -259,10 +262,18 @@ pub fn panel_block(facts: &PanelFacts) -> Option<String> {
 }
 
 fn host_panel_block(facts: &PanelFacts) -> String {
-    let mut out = format!(
-        "[主持模式] 你是本议题的主持（第 {} 轮",
-        facts.round.max(1)
-    );
+    let mut out = if facts.topic_no > 0 {
+        format!(
+            "[主持模式] 你是议题 · {} 的主持（第 {} 轮",
+            facts.topic_no,
+            facts.round.max(1)
+        )
+    } else {
+        format!(
+            "[主持模式] 你是本议题的主持（第 {} 轮",
+            facts.round.max(1)
+        )
+    };
     if facts.rounds_hint > 0 {
         out.push_str(&format!("，软性建议在第 {} 轮附近开始收敛", facts.rounds_hint));
     }
@@ -274,10 +285,17 @@ fn host_panel_block(facts: &PanelFacts) -> String {
         }
     }
     out.push_str("规则：\n");
-    out.push_str("- 需要某位参与者发表意见时，在正文里用 @<名字> 点名；不点名即本轮结束。\n");
-    out.push_str("- 材料够了就直接给结论，不要为了多问一轮而多问一轮。\n");
+    out.push_str(
+        "- 需要参与者发言时：在本轮写完观点后调用 topic({action:\"invite\", participants:[...]})（可与本轮同一次回复一起发出，系统会等本轮气泡落库再投递）；participants 用下方名册的短名或 id，省略则邀请全体。禁止只在正文写「请两位」——正文 @ 不会投递。\n",
+    );
+    out.push_str(
+        "- invite 回执若有失败：再 invite 失败对象，或改问法后再 invite。\n",
+    );
+    out.push_str(
+        "- 材料够了：先写结论气泡，再 topic({action:\"conclude\"})；不要为了多问一轮而多问。\n",
+    );
     out.push_str("- 你自己也是参与者：给结论时先讲你的判断，再讲各位的意见，并标出分歧。\n");
-    out.push_str("- 不要 @ 名单之外的任何人。\n");
+    out.push_str("- 不要邀请名单之外的任何人。\n");
     if facts.close {
         out.push_str("- 发起人已要求收口：这一轮给出最终结论（你的判断 + 各位的意见 + 分歧在哪）。\n");
     }
@@ -406,6 +424,7 @@ mod tests {
                 "rounds_hint": 4,
                 "close": close,
                 "prompt": prompt,
+                "topic_no": 12,
             },
         }))
     }
@@ -429,10 +448,12 @@ mod tests {
     fn a_host_turn_carries_its_role_round_and_rules() {
         let text = chat_turn_prompt(&host_turn(false, "")).unwrap();
         assert!(text.starts_with("@peer 你怎么看？\n[主持模式]"), "{text}");
+        assert!(text.contains("议题 · 12"), "{text}");
         assert!(text.contains("第 1 轮"), "{text}");
         assert!(text.contains("软性建议在第 4 轮附近开始收敛"), "{text}");
         assert!(text.contains("- Beta — peer"), "{text}");
-        assert!(text.contains("不点名即本轮结束"), "{text}");
+        assert!(text.contains("topic({action:\"invite\""), "{text}");
+        assert!(text.contains("正文 @ 不会投递"), "{text}");
         assert!(
             !text.contains("群自定义协作规则"),
             "no group rules unless the group wrote some: {text}"

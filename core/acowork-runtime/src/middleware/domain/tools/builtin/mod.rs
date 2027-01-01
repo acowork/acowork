@@ -50,6 +50,7 @@ pub mod glob_search;
 pub mod http_request;
 pub mod image_read;
 pub mod intent_send;
+pub mod topic;
 pub mod load_skill;
 pub mod rag_query;
 pub mod self_evolve;
@@ -167,7 +168,10 @@ pub fn all_builtin_tools(
         Arc::new(glob_search::GlobSearchTool::new(resolver)),
         Arc::new(content_search::ContentSearchTool::new(resolver)),
         Arc::new(intent_send::IntentSendTool::new(intent_send_config.clone())),
-        Arc::new(chat_history_read::ChatHistoryReadTool::new(intent_send_config)),
+        Arc::new(chat_history_read::ChatHistoryReadTool::new(
+            intent_send_config.clone(),
+        )),
+        Arc::new(topic::TopicTool::new(intent_send_config)),
         Arc::new(ask_user_question::AskUserQuestionTool::new()),
         Arc::new(todo_write::TodoWriteTool::new()),
         Arc::new(load_skill::LoadSkillTool::new(
@@ -294,6 +298,8 @@ mod tests {
             "glob_search",
             "content_search",
             "intent_send",
+            "chat_history_read",
+            "topic",
             "ask_user_question",
             "todo_write",
             // ADR-124 §9 S4: one self-evolve tool replaces `mcp_install` +

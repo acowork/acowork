@@ -338,3 +338,54 @@ that woke the turn still has no answer.
     it was logged at `debug` — invisible in production. It is now a `warn` with the waited
     milliseconds. Ceiling: k deliveries queued behind a slow chat session wait k turns; the upgrade
     path lives in the `ponytail:` comment on `chat_turn_gate`.
+
+## Revision (2027-01-01): host-tool closed loop + human-readable topic numbers
+
+> This section revises D2 / D5 / §6 / §8. The Gateway is **channel only** (delivery, receipts,
+> auth); naming participants and concluding a side are host business, done through a Runtime
+> protected tool. After opening a topic the human may leave.
+
+### D8 — One protected tool `topic` (`invite` | `conclude`)
+
+- The chat host fixed face always carries one builtin: `topic`, with `action: "invite" | "conclude"`.
+  It is in `PROTECTED_TOOL_NAMES`; Bot Setup **cannot** turn it off.
+- **Do not** hot-swap the tool table per topic (that breaks `ChatRequest.tools` / context cache).
+  Participant rounds / non-host rounds **hide** `topic` via `hidden_tools_for_turn`, so an empty call
+  does not burn tokens; the tool is visible only on turns where `params.panel.role=host`.
+- `invite`: args are `topic` (`topic_no` or `panel_root`; a single open topic may default to this
+  turn's root) plus optional `participants[]` (empty = the whole roster). The Runtime calls Gateway
+  `POST /api/intents/topic`; the Gateway checks the caller is this topic's host → writes the invite
+  into the host row's `meta.mentions` (channel fact, so the transcript can derive pending) →
+  delivers to participants → returns the receipt as the tool result. **Body `@` no longer drives
+  wakes** (D2 rule 1 / D5's "parse `@` out of the essay" as the source of truth are retired).
+- `conclude`: the host declares this side will invite no further; the group-visible conclusion is
+  still an ordinary `agent_message`. The initiator capsule ✕ / `panel_close` remains the human-side
+  formal close (D3).
+- No separate `topic_status`: roster / pending / receipt summary ride this turn's `panel_block`
+  (consistent with ADR-060 — not into system).
+
+### D9 — Human-facing `topic_no` (1…65536, wrapping)
+
+- Machine identity remains `panel_root` (UUID). `ChatSession.panel_topic_seq` is only a sequence
+  generator; on open it allocates and stamps `meta.topic_no` onto the root row and every later row.
+- `MAX = 65536`, `seq = seq % MAX + 1`. Short codes may wrap and collide; pick / close always bind
+  `panel_root`.
+
+### D10 — UI: capsule above the composer, not an in-composer End topic
+
+- Drop the in-composer End topic chip. Above the input, above todos: `topic · N ✕` (open topics;
+  ✕ = initiator close).
+- Every bubble that carries `panel_root` gets the same `topic · N`, so several people / several
+  topics stay distinguishable.
+
+### §6.2 Host block (revised)
+
+Must be actionable and short:
+
+1. To have participants speak → call `topic({action:"invite", ...})` **first**; never only write
+   "please both of you".
+2. If the receipt shows failures → invite the failed targets again.
+3. To summarize → write the conclusion bubble first, then `topic({action:"conclude", ...})`.
+4. Name people by roster id / short name (listed in the block).
+
+The participant block does not mention `topic`.

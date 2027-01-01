@@ -420,6 +420,29 @@ pub fn attachment_meta_from_row(row: &serde_json::Value) -> Vec<ChatAttachmentMe
         .unwrap_or_default()
 }
 
+/// `POST /internal/chat-sessions/{id}/topic-no` — ADR-138 D9: allocate the
+/// next human-facing `topic_no` (1…65536, wrapping) for a newly opened topic.
+pub async fn allocate_topic_no(port: u16, session_id: &str) -> Result<u32, String> {
+    let resp = client()
+        .post(format!(
+            "http://127.0.0.1:{port}/internal/chat-sessions/{session_id}/topic-no"
+        ))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("allocate_topic_no {status}: {body}"));
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    body.get("topic_no")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as u32)
+        .filter(|n| *n > 0)
+        .ok_or_else(|| "allocate_topic_no: missing topic_no".to_string())
+}
+
 /// `GET /internal/chat-sessions/{id}` — session metadata (repo binding,
 /// participants) for delivery-time injection and authorization.
 pub async fn load_session(port: u16, session_id: &str) -> Result<SessionInfo, String> {

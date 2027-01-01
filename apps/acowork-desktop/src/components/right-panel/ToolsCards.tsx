@@ -46,6 +46,8 @@ const EMPTY_OBJECT: Record<string, never> = {};
 interface BuiltinToolEntry {
   name: string;
   enabled: boolean;
+  /** ADR-138 D8 / ADR-029: Runtime force-enables these; Setup must not toggle. */
+  protected?: boolean;
 }
 
 /** The two halves of `GET /agents/{id}/mcp-tools` the panel renders together. */
@@ -817,13 +819,18 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
   /** Toggle a builtin tool enabled/disabled and PUT to Gateway */
   const toggleBuiltinTool = async (toolName: string) => {
     if (!selectedAgentId) return;
+    if (builtinToolsAll.some((e) => e.name === toolName && e.protected)) return;
     const next = builtinToolsAll.map((entry) =>
       entry.name === toolName ? { ...entry, enabled: !entry.enabled } : entry
     );
     setBuiltinToolsAll(next);
     setBuiltinSaving(true);
     try {
-      const enabledNames = next.filter((e) => e.enabled).map((e) => e.name);
+      // Always keep protected tools in the enabled set — Runtime would force
+      // them on anyway; sending them avoids a flicker if the response is slow.
+      const enabledNames = next
+        .filter((e) => e.enabled || e.protected)
+        .map((e) => e.name);
       // ADR-040 follow-up: `builtin_tools` moved off `/config` (where
       // it conflated model knobs with tool state) onto its own route.
       // The Gateway has no special-case logic here — it transparently
@@ -972,11 +979,14 @@ export function ToolsCards({ section }: { section: AgentSetupSection }) {
             <SettingsRow
               key={entry.name}
               title={entry.name}
+              description={
+                entry.protected ? t("agentSetup.protectedBuiltinTool") : undefined
+              }
               control={
                 <Switch
-                  checked={entry.enabled}
+                  checked={entry.enabled || !!entry.protected}
                   onChange={() => toggleBuiltinTool(entry.name)}
-                  disabled={builtinSaving || !selectedAgentId}
+                  disabled={builtinSaving || !selectedAgentId || !!entry.protected}
                   size="sm"
                   aria-label={entry.name}
                 />

@@ -209,16 +209,38 @@ pub struct PutMcpRecommendationBody {
     pub dismissed: bool,
 }
 
+/// One builtin tool as Bot Setup renders it.
+///
+/// Wire-only: disk still stores `{ name, enabled }`. `protected` tells the
+/// Desktop to lock the switch (ADR-138 D8 / ADR-029) — Runtime also
+/// force-enables these names on every PUT.
+#[derive(Debug, Clone, Serialize)]
+pub struct BuiltinToolView {
+    pub name: String,
+    pub enabled: bool,
+    pub protected: bool,
+}
+
+impl BuiltinToolView {
+    pub fn from_entry(entry: &crate::middleware::domain::agent::config::AgentToolEntry) -> Self {
+        let protected =
+            crate::middleware::domain::agent::config::is_protected_tool(&entry.name);
+        Self {
+            name: entry.name.clone(),
+            enabled: entry.enabled || protected,
+            protected,
+        }
+    }
+}
+
 /// Response for `GET /agents/{id}/builtin-tools` (and the `PUT`
-/// acknowledgement). Mirrors the `agent_tools.json` shape so the
-/// frontend can re-render without a second round-trip.
+/// acknowledgement).
 #[derive(Debug, Clone, Serialize)]
 pub struct BuiltinToolsResponse {
     /// Echo of the requested `agent_id` for client-side routing.
     pub agent_id: String,
-    /// Per-tool entries with their enabled flag — same shape as
-    /// [`crate::middleware::domain::agent::config::AgentToolsConfig::tools`].
-    pub tools: Vec<crate::middleware::domain::agent::config::AgentToolEntry>,
+    /// Per-tool rows for Setup — includes `protected` for lock UX.
+    pub tools: Vec<BuiltinToolView>,
 }
 
 /// Per-agent MCP server view for the Tools panel.
