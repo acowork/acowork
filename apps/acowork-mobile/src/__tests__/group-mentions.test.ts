@@ -9,8 +9,9 @@
  *      (WeChat-style, cheap and predictable);
  *   2. only agents become delivery targets — the caller passes the agent
  *      subset, and a human `@name` stays text;
- *   3. the caret rule for the autocomplete: `@` must open a word, whitespace
- *      closes the token, so `a@b` never triggers;
+ *   3. the caret rule for the autocomplete: the `@` must not sit inside a
+ *      latin word and whitespace closes the token, so `a@b` never triggers —
+ *      an `@` after CJK text opens the picker, which is how Chinese is typed;
  *   4. an address rides ONLY the targets still mentioned in the text — a chip
  *      whose `@` the human deleted stops being an instruction (and stops
  *      being sent);
@@ -65,6 +66,16 @@ describe('detectMention', () => {
     expect(detectMention(v, v.length)).toBeNull()
   })
 
+  it('opens when the `@` is typed straight after CJK text (no space)', () => {
+    const v = '你好@po'
+    expect(detectMention(v, v.length)).toEqual({ query: 'po', start: 2 })
+  })
+
+  it('opens on a bare `@` after CJK text (empty query lists everyone)', () => {
+    const v = '看下这个@'
+    expect(detectMention(v, v.length)).toEqual({ query: '', start: 4 })
+  })
+
   it('whitespace closes the token', () => {
     const v = '@foo bar'
     expect(detectMention(v, v.length)).toBeNull()
@@ -85,6 +96,10 @@ describe('filterMentionCandidates / applyMention', () => {
   it('filters case-insensitively, substring-style', () => {
     expect(filterMentionCandidates(cands, 'ali').map((c) => c.id)).toEqual(['1', '2'])
     expect(filterMentionCandidates(cands, '')).toEqual(cands)
+  })
+
+  it('matches a CJK display name from a CJK query', () => {
+    expect(filterMentionCandidates(AGENTS, '小助')).toEqual(AGENTS)
   })
 
   it('splices @name over the token and parks the caret past the space', () => {

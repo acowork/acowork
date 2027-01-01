@@ -49,8 +49,9 @@ export function resolveMentions(
 
 /** Active `@`-mention token under the caret, for the autocomplete picker.
  *  `start` is the index of the `@`; `query` is the (whitespace-free) text
- *  typed after it. The caret must sit inside the token, and the `@` must
- *  open a word (start of text or after whitespace) so `a@b` never triggers. */
+ *  typed after it. The caret must sit inside the token, and the `@` must not
+ *  sit inside a latin word (`a@b` stays a plain email) — a `@` after CJK or
+ *  punctuation opens the picker, which is how Chinese is typed. */
 export function detectMention(
   value: string,
   caret: number,
@@ -61,7 +62,9 @@ export function detectMention(
   const token = before.slice(at + 1)
   // Whitespace ends the query — "@foo bar" closes the picker.
   if (/\s/.test(token)) return null
-  if (at > 0 && !/\s/.test(before[at - 1]!)) return null
+  // The `@` must not sit inside a latin word (`a@b` stays a plain email).
+  // A `@` after CJK / punctuation opens the picker — that is how Chinese is typed.
+  if (at > 0 && /[A-Za-z0-9_]/.test(before[at - 1]!)) return null
   return { query: token, start: at }
 }
 
