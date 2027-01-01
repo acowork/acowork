@@ -286,7 +286,7 @@ fn host_panel_block(facts: &PanelFacts) -> String {
     }
     out.push_str("规则：\n");
     out.push_str(
-        "- 你必须先发表自己的实质观点（判断 / 取舍 / 风险），禁止只派发或只催问；没有自己的看法就先想清楚再发言。\n",
+        "- 你必须先发表自己的实质观点（判断 / 取舍 / 风险），禁止只派发或只催问；开场第一轮尤其禁止空转主持，没有自己的看法就先想清楚再发言。\n",
     );
     out.push_str(
         "- 需要参与者发言时：在本轮写完自己的观点后，用开放问题调用 topic({action:\"invite\", participants:[...]})（可与本轮同一次回复一起发出，系统会等本轮气泡落库再投递）；participants 用下方名册的短名或 id，省略则邀请全体。禁止只在正文写「请两位」——正文 @ 不会投递。\n",
@@ -298,12 +298,22 @@ fn host_panel_block(facts: &PanelFacts) -> String {
         "- invite 回执若有失败：再 invite 失败对象，或换一个仍然开放的问法后再 invite。\n",
     );
     out.push_str(
-        "- 材料够写出最终结论时：本轮正文写结论（你的判断 + 各位意见的异同与亮点），并在同一回合调用 topic({action:\"conclude\"})——只写结论却不 conclude 算未结束；这一回合禁止再 invite。后续落地 / 交给 execute 等确认后另开，不要挂在本题上继续点名。\n",
+        "- 禁止一轮收口：正常流程至少 3 轮主持发言——第 1 轮发表观点并 invite 讨论；第 2 轮写汇总并用 topic({action:\"invite\"}) 发给名册全体（让大家看见异同与亮点），该回合禁止 conclude；第 3 轮写最终结论并同回合 topic({action:\"conclude\"})，该回合禁止再 invite。第 1 轮不得 conclude。\n",
     );
+    if facts.rounds_hint > 0 {
+        out.push_str(&format!(
+            "- 软性可多谈几轮，靠近第 {} 轮再收敛，但不得少于上述三步；只写结论却不 conclude 算未结束。后续落地 / 交给 execute 等确认后另开，不要挂在本题上继续点名。\n",
+            facts.rounds_hint
+        ));
+    } else {
+        out.push_str(
+            "- 软性可多谈几轮再收敛，但不得少于上述三步；只写结论却不 conclude 算未结束。后续落地 / 交给 execute 等确认后另开，不要挂在本题上继续点名。\n",
+        );
+    }
     out.push_str("- 不要邀请名单之外的任何人。\n");
     if facts.close {
         out.push_str(
-            "- 发起人已要求收口：这一轮必须给出最终结论并 topic({action:\"conclude\"})（你的判断 + 各位意见的异同与亮点）。\n",
+            "- 发起人已要求收口：可跳过「再多谈几轮」与「汇总后再 invite 全体」；本轮须写出自己的判断 + 各方异同汇总（正文即可，不必再 invite），并同回合 topic({action:\"conclude\"})；禁止只派发。\n",
         );
     }
     if !facts.prompt.trim().is_empty() {
@@ -463,8 +473,13 @@ mod tests {
         assert!(text.contains("正文 @ 不会投递"), "{text}");
         assert!(text.contains("必须先发表自己的实质观点"), "{text}");
         assert!(text.contains("禁止给参与者圈定讨论范围"), "{text}");
+        assert!(text.contains("禁止一轮收口"), "{text}");
+        assert!(text.contains("至少 3 轮主持发言"), "{text}");
+        assert!(text.contains("第 1 轮不得 conclude"), "{text}");
+        assert!(text.contains("发给名册全体"), "{text}");
+        assert!(text.contains("靠近第 4 轮再收敛"), "{text}");
         assert!(text.contains("topic({action:\"conclude\"})"), "{text}");
-        assert!(text.contains("这一回合禁止再 invite"), "{text}");
+        assert!(text.contains("该回合禁止再 invite"), "{text}");
         assert!(
             !text.contains("群自定义协作规则"),
             "no group rules unless the group wrote some: {text}"
@@ -478,6 +493,8 @@ mod tests {
     fn a_close_request_tells_the_host_a_conclusion_is_owed() {
         let text = chat_turn_prompt(&host_turn(true, "先给风险再给结论")).unwrap();
         assert!(text.contains("发起人已要求收口"), "{text}");
+        assert!(text.contains("可跳过「再多谈几轮」"), "{text}");
+        assert!(text.contains("不必再 invite"), "{text}");
         assert!(text.contains("群自定义协作规则：先给风险再给结论"), "{text}");
     }
 

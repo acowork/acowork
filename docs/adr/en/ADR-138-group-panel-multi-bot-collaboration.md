@@ -387,11 +387,13 @@ that woke the turn still has no answer.
 
 Must be actionable and short:
 
-1. To have participants speak → state your own view first, then `topic({action:"invite", ...})`;
-   never only write "please both of you"; do not box participants into your framing.
-2. If the receipt shows failures → invite the failed targets again.
-3. Final conclusion → write the conclusion bubble and `topic({action:"conclude", ...})` in the
-   **same** turn; no further invite that turn; prose conclusion without conclude leaves the topic open.
-4. Name people by roster id / short name (listed in the block).
+1. Each round: state your own view first, then `topic({action:"invite", ...})`; never only
+   dispatch; do not box participants into your framing.
+2. No one-round close: normally at least three host turns (discuss → synthesis invite-all →
+   conclusion+conclude); round 1 must not conclude; the synthesis turn must not conclude.
+3. `rounds_hint` only allows more discussion before converging; it does not shorten the three steps.
+4. Initiator ✕: may skip "talk more" and "synthesis then invite-all"; same turn write judgment +
+   synthesis in prose and `conclude` (no further invite required).
+5. Name people by roster id / short name (listed in the block).
 
 The participant block does not mention `topic`.
