@@ -49,7 +49,12 @@ function openTargetFor(node: LaidOutNode): ChatFlowOpenTarget {
   if (node.kind === "chat") {
     return {
       entry: node.entry,
-      focus: { kind: "chat", agentId: node.agentId, sessionId: node.sessionId },
+      focus: {
+        kind: "chat",
+        agentId: node.agentId,
+        sessionId: node.sessionId,
+        citeSeq: node.citeSeq,
+      },
     };
   }
   if (node.kind === "exec") {
@@ -108,10 +113,9 @@ export function ChatWorkspaceGrid({
 
   const path = hotId ? ancestorsOf(hotId, byId) : null;
 
-  // Warm the same stores the old mini cards used to mount against, so session
-  // leaves appear without opening each bot fullscreen first. Group trees also
-  // need each member's pair Chat window — their Chat leaf titles come from
-  // those, not from the group transcript.
+  // Warm sessions so Chat / Exec leaves and live cues appear without opening
+  // each bot fullscreen first. Group trees load the group window (citation
+  // hosts + previews) and each member's active exec list.
   useEffect(() => {
     const chat = useChatSessionStore.getState();
     const agents = useAgentStore.getState();
@@ -129,7 +133,6 @@ export function ChatWorkspaceGrid({
           groups.dms.find((g) => g.session_id === entry.id);
         for (const p of session?.participants ?? []) {
           if (p.identity === "agent" || (!p.identity && agents.agents[p.id])) {
-            if (!chat.byAgent[p.id]?.resolved) void chat.openAgent(p.id);
             if (agentReachable(agents, p.id)) {
               void agents.fetchActiveSessions(p.id);
             }

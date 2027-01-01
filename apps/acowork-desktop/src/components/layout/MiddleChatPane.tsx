@@ -103,25 +103,29 @@ export function MiddleChatPane({
                 useChatSessionStore.getState().setMode(entry.id, "exec");
                 void useChatStore.getState().openSession(entry.id, focus.sessionId);
               }
-            } else if (
-              (focus?.kind === "member" || focus?.kind === "chat") &&
-              focus.agentId
-            ) {
-              // Member capsule OR that member's Chat leaf under a group = the
-              // bot's own 1:1 page (the Chat leaf is the pair session, not the
-              // group transcript). Clear the group so AgentPage wins.
+            } else if (focus?.kind === "member" && focus.agentId) {
+              // Member capsule under a group = that bot's own 1:1 page.
               useProjectGroupStore.getState().clearSelection();
               useAgentStore.getState().selectAgent(focus.agentId);
               useChatSessionStore.getState().setMode(focus.agentId, "chat");
             } else {
-              // Both selections live in their own store and this pane renders
-              // the AGENT first, so a stale `selectedAgentId` kept the bot's
-              // 1:1 session on screen after a group was picked — "the group
-              // opens my bot's session". Clearing it is the same pair the
-              // sidebar's group row and `UserList.openThread` perform.
+              // Group root / group Chat leaf / group Exec → stay on the group
+              // surface. Chat leaf opens the existing Source capsule
+              // (ChildSessionView), not the bot's 1:1 pair chat.
               useProjectGroupStore.getState().selectGroup(entry.id);
               useAgentStore.getState().selectAgent(null);
               if (
+                focus?.kind === "chat" &&
+                focus.agentId &&
+                focus.sessionId
+              ) {
+                useChatSessionStore.getState().openGroupChatSource({
+                  groupId: entry.id,
+                  agentId: focus.agentId,
+                  sessionId: focus.sessionId,
+                  seq: focus.citeSeq ?? -1,
+                });
+              } else if (
                 focus?.kind === "exec" &&
                 focus.agentId &&
                 focus.sessionId

@@ -874,6 +874,21 @@ export interface GroupPaneState {
   active: GroupExecTab | null;
 }
 
+/**
+ * Pending hop into a group's member-chat Source capsule (ADR-135 §9.10 R2 #7).
+ * The canvas / citation chip writes this; `GroupChatPanel` consumes it with
+ * the same `openCitation` path the in-transcript Source chip already uses —
+ * no second overlay.
+ */
+export interface GroupChatSourceRequest {
+  groupId: string;
+  agentId: string;
+  /** Chat-host session UUID (subagent `chat`), not the group transcript id. */
+  sessionId: string;
+  /** Optional land-on row; `-1` opens the host without a cite flash. */
+  seq: number;
+}
+
 interface Window {
   /** Older pages, ascending, prepended by `loadOlder` / a mid-history jump. */
   older: ChatMessageRow[];
@@ -962,6 +977,13 @@ interface ChatSessionStore {
   /** Drop a member tab from the strip and fall back to the neighbor, or to
    *  the pinned tab when it was the last one. */
   closeGroupExecTab(groupId: string, tab: GroupExecTab): void;
+  /**
+   * Ask `GroupChatPanel` to pin a member-chat Source capsule after the group
+   * surface is up. One-shot: the panel clears it once applied.
+   */
+  pendingGroupChatSource: GroupChatSourceRequest | null;
+  openGroupChatSource(req: GroupChatSourceRequest): void;
+  clearPendingGroupChatSource(): void;
   openGroup(chatSessionId: string): Promise<void>;
   /** Send into a group: every send takes the intent channel, which writes the
    *  row and fans out. `targets` = the agents the human @-ed; an EMPTY list
@@ -1084,11 +1106,15 @@ export const useChatSessionStore = create<ChatSessionStore>((set, get) => ({
   byAgent: {},
   openGroupIds: {},
   groupTabs: {},
+  pendingGroupChatSource: null,
   windows: {},
   sending: {},
   inflight: {},
   draft: {},
   attachedContext: {},
+
+  openGroupChatSource: (req) => set({ pendingGroupChatSource: req }),
+  clearPendingGroupChatSource: () => set({ pendingGroupChatSource: null }),
 
   openGroupExecTab: (groupId, tab) => {
     set((s) => {

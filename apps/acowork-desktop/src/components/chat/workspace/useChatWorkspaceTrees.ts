@@ -7,9 +7,11 @@
  * Group tree — 4 levels:
  *   Group → Bot → Chat session → Exec session(s)
  *
- * Under a group, each Bot's Chat leaf is that bot's own pair Chat session
- * (title = latest message in THAT window) — never the group's transcript
- * line, or every member would show the same "已把话题交给…" preview.
+ * Under a group, each Bot's Chat leaf is that bot's **group-bound chat host**
+ * (ADR-135 D22 / §9.10 R2 #7) — independent from the bot's 1:1 pair Chat.
+ * Title comes from the latest group answer that cites that host (or the
+ * host's live session title); click opens the group and pins the existing
+ * Source capsule (`ChildSessionView`), not the 1:1 surface.
  *
  * Title rule (same for Chat and Exec leaves):
  *   main     = content  (last chat message / exec session title)
@@ -21,11 +23,16 @@
  * Belonging is `chat_session_id === chatId` (ADR-100). Pair trees also claim
  * unbound execs; group trees require the group stamp — a group dispatch must
  * not appear under the bot's 1:1 Chat, and idle history must not flood the
- * group. On the group tree the Chat leaf is the pair session, while Exec
- * belonging is still keyed by the group id.
+ * group. On the group tree Exec belonging is keyed by the group id; the Chat
+ * leaf session id is the chat-host UUID.
  */
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n/useTranslation";
+import {
+  peekChatHostSessionId,
+  rememberChatHostSessionId,
+  resolveChatHostSessionId,
+} from "../../../lib/chatHostSession";
 import { isProcessing, type SessionStatus } from "../../../lib/types";
 import { useAgentStore } from "../../../stores/agentStore";
 import { useChatStore } from "../../../stores/chatStore";
@@ -72,6 +79,51 @@ export function lastChatMessagePreview(
     if (name) return name;
   }
   return undefined;
+}
+
+export type MemberHostChat = {
+  /** Chat-host session UUID for (agent, group). */
+  hostSessionId: string | null;
+  preview: string | undefined;
+  citeSeq?: number;
+};
+
+/**
+ * Per-member chat-host id + preview from a loaded group window.
+ * Newest citation (`meta.chat_session_id`) per `from` agent wins — same
+ * stamp `GroupChatPanel` feeds into Source capsules.
+ */
+export function memberHostChatsFromGroupRows(
+  groupId: string,
+  rows: ReadonlyArray<ChatMessageRow> | undefined,
+): Record<string, MemberHostChat> {
+  const out: Record<string, MemberHostChat> = {};
+  if (!rows || rows.length === 0) return out;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    const host = row.meta?.chat_session_id?.trim();
+    const agentId = row.from?.trim();
+    if (!host || !agentId) continue;
+    rememberChatHostSessionId(agentId, groupId, host);
+    const cur = out[agentId];
+    if (!cur?.hostSessionId) {
+      out[agentId] = {
+        hostSessionId: host,
+        preview: undefined,
+        citeSeq:
+          typeof row.meta?.chat_seq === "number" ? row.meta.chat_seq : undefined,
+      };
+    }
+    // Preview: newest non-empty body (or round name) from this agent that
+    // cites the host — the group-visible face of that chat session.
+    if (out[agentId]!.hostSessionId === host && !out[agentId]!.preview) {
+      const body = row.body?.trim();
+      const name =
+        row.meta?.round_name?.trim() || row.meta?.assignment_brief?.trim();
+      if (body || name) out[agentId] = { ...out[agentId]!, preview: body || name };
+    }
+  }
+  return out;
 }
 
 function belongsUnderChat(
@@ -241,11 +293,8 @@ export function buildGroupTree(
     groupTabs: Array<{ agentId: string; sessionId: string }>;
     sessionStates: ReturnType<typeof useChatStore.getState>["agentStates"];
     sessionTitles: Record<string, Record<string, string | undefined>>;
-    /** Per-member pair Chat session id + latest-message preview. */
-    memberChats: Record<
-      string,
-      { chatSessionId: string | null; preview: string | undefined }
-    >;
+    /** Per-member group-bound chat host + preview (not the 1:1 pair). */
+    memberHostChats: Record<string, MemberHostChat>;
     groupLabel: string;
     chatTypeLabel: string;
     execTypeLabel: string;
@@ -263,6 +312,9 @@ export function buildGroupTree(
     }
   }
   for (const tab of opts.groupTabs) memberIds.add(tab.agentId);
+  for (const agentId of Object.keys(opts.memberHostChats)) {
+    if (opts.memberHostChats[agentId]?.hostSessionId) memberIds.add(agentId);
+  }
 
   const nodes: FlowNode[] = [
     {
@@ -336,17 +388,18 @@ export function buildGroupTree(
       });
     }
 
-    const memberChat = opts.memberChats[agentId];
-    const memberChatId = memberChat?.chatSessionId ?? null;
-    // Live on the Chat leaf: the member's own pair host mid-turn, or any
-    // group-bound exec under it.
-    const pairChatLive = memberChatId
-      ? sessionLive(
-          memberChatId,
-          opts.sessionStates[agentId]?.sessionStates,
-        )
+    const hostChat = opts.memberHostChats[agentId];
+    const hostId = hostChat?.hostSessionId ?? null;
+    const hostLive = hostId
+      ? sessionLive(hostId, opts.sessionStates[agentId]?.sessionStates)
       : false;
-    const branchLive = chatLive || pairChatLive;
+    const branchLive = chatLive || hostLive;
+    const hostTitle =
+      hostChat?.preview?.trim() ||
+      (hostId
+        ? opts.sessionTitles[agentId]?.[hostId]?.trim()
+        : undefined) ||
+      opts.emptyChatLabel;
     groupLive = groupLive || branchLive;
     nodes.push({
       id: memberNodeId,
@@ -365,15 +418,14 @@ export function buildGroupTree(
       id: chatNodeId,
       kind: "chat",
       parentId: memberNodeId,
-      // Each member's Chat is that bot's own pair session — not the group's
-      // transcript. Reusing the group preview made every leaf show the same
-      // line ("已把话题交给…").
-      title: memberChat?.preview?.trim() || opts.emptyChatLabel,
+      // Group-bound chat host for this bot — never the 1:1 pair preview.
+      title: hostTitle,
       subtitle: opts.chatTypeLabel,
       live: branchLive || undefined,
       agentId,
       entry,
-      sessionId: memberChatId ?? undefined,
+      sessionId: hostId ?? undefined,
+      citeSeq: hostChat?.citeSeq,
     });
     nodes.push(...execNodes);
   }
@@ -388,9 +440,40 @@ export function useChatWorkspaceTrees(entries: ChatWorkspaceEntry[]): FlowTree[]
   const agentStates = useChatStore((s) => s.agentStates);
   const groupTabs = useChatSessionStore((s) => s.groupTabs);
   const windows = useChatSessionStore((s) => s.windows);
-  const byAgent = useChatSessionStore((s) => s.byAgent);
   const groups = useProjectGroupStore((s) => s.groups);
   const dms = useProjectGroupStore((s) => s.dms);
+  // Resolved hosts that citations have not stamped yet (cold canvas).
+  const [resolvedHosts, setResolvedHosts] = useState<Record<string, string>>(
+    {},
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const jobs: Array<Promise<void>> = [];
+    for (const entry of entries) {
+      if (entry.kind !== "group") continue;
+      const session =
+        groups.find((g) => g.session_id === entry.id) ??
+        dms.find((g) => g.session_id === entry.id);
+      for (const p of session?.participants ?? []) {
+        if (!(p.identity === "agent" || (!p.identity && agents[p.id]))) continue;
+        const key = `${entry.id}|${p.id}`;
+        if (resolvedHosts[key] || peekChatHostSessionId(p.id, entry.id)) continue;
+        jobs.push(
+          resolveChatHostSessionId(p.id, entry.id).then((host) => {
+            if (cancelled || !host) return;
+            setResolvedHosts((prev) =>
+              prev[key] === host ? prev : { ...prev, [key]: host },
+            );
+          }),
+        );
+      }
+    }
+    void Promise.all(jobs);
+    return () => {
+      cancelled = true;
+    };
+  }, [entries, groups, dms, agents, resolvedHosts]);
 
   return useMemo(() => {
     const groupById = new Map(
@@ -407,20 +490,6 @@ export function useChatWorkspaceTrees(entries: ChatWorkspaceEntry[]): FlowTree[]
         if (!titles[row.session_id]) titles[row.session_id] = row.title ?? undefined;
       }
       sessionTitles[agentId] = titles;
-    }
-
-    const memberChats: Record<
-      string,
-      { chatSessionId: string | null; preview: string | undefined }
-    > = {};
-    for (const agentId of Object.keys(agents)) {
-      const chatSessionId = byAgent[agentId]?.chatSessionId ?? null;
-      const win = chatSessionId ? windows[chatSessionId] : undefined;
-      const chatRows = win ? [...win.older, ...win.tail] : undefined;
-      memberChats[agentId] = {
-        chatSessionId,
-        preview: lastChatMessagePreview(chatRows),
-      };
     }
 
     const chatTypeLabel = t("chatWorkspace.pairChat");
@@ -449,13 +518,31 @@ export function useChatWorkspaceTrees(entries: ChatWorkspaceEntry[]): FlowTree[]
 
       const session = groupById.get(entry.id);
       const tabs = groupTabs[entry.id]?.tabs ?? [];
+      const win = windows[entry.id];
+      const groupRows = win ? [...win.older, ...win.tail] : undefined;
+      const fromRows = memberHostChatsFromGroupRows(entry.id, groupRows);
+      const memberHostChats: Record<string, MemberHostChat> = { ...fromRows };
+      for (const p of session?.participants ?? []) {
+        if (!(p.identity === "agent" || (!p.identity && agents[p.id]))) continue;
+        if (memberHostChats[p.id]?.hostSessionId) continue;
+        const peeked = peekChatHostSessionId(p.id, entry.id);
+        const resolved = resolvedHosts[`${entry.id}|${p.id}`];
+        const host = peeked ?? resolved ?? null;
+        if (host) {
+          memberHostChats[p.id] = {
+            hostSessionId: host,
+            preview: memberHostChats[p.id]?.preview,
+            citeSeq: memberHostChats[p.id]?.citeSeq,
+          };
+        }
+      }
       return buildGroupTree(entry, {
         participants: session?.participants ?? [],
         agents,
         groupTabs: tabs,
         sessionStates: agentStates,
         sessionTitles,
-        memberChats,
+        memberHostChats,
         groupLabel: t("chatWorkspace.group"),
         chatTypeLabel,
         execTypeLabel,
@@ -463,5 +550,15 @@ export function useChatWorkspaceTrees(entries: ChatWorkspaceEntry[]): FlowTree[]
         untitledExecLabel,
       });
     });
-  }, [entries, agents, agentStates, groupTabs, windows, byAgent, groups, dms, t]);
+  }, [
+    entries,
+    agents,
+    agentStates,
+    groupTabs,
+    windows,
+    groups,
+    dms,
+    resolvedHosts,
+    t,
+  ]);
 }

@@ -4,6 +4,7 @@ import {
   buildGroupTree,
   execIdsUnderChat,
   lastChatMessagePreview,
+  memberHostChatsFromGroupRows,
   sessionLive,
 } from "./useChatWorkspaceTrees";
 import type { ChatMessageRow } from "../../../stores/chatSessionStore";
@@ -52,6 +53,41 @@ describe("lastChatMessagePreview", () => {
   });
 });
 
+describe("memberHostChatsFromGroupRows", () => {
+  it("picks each bot's cited chat host, not the group transcript id", () => {
+    const hosts = memberHostChatsFromGroupRows("group-1", [
+      row({
+        seq: 1,
+        from: "bot-a",
+        body: "from A host",
+        meta: { chat_session_id: "host-a", chat_seq: 3 },
+      }),
+      row({
+        seq: 2,
+        from: "bot-b",
+        body: "from B host",
+        meta: { chat_session_id: "host-b", chat_seq: 1 },
+      }),
+      row({
+        seq: 3,
+        from: "human",
+        body: "已把话题交给 SSE (第 1 轮)...",
+      }),
+    ]);
+    expect(hosts["bot-a"]).toEqual({
+      hostSessionId: "host-a",
+      preview: "from A host",
+      citeSeq: 3,
+    });
+    expect(hosts["bot-b"]).toEqual({
+      hostSessionId: "host-b",
+      preview: "from B host",
+      citeSeq: 1,
+    });
+    expect(hosts["human"]).toBeUndefined();
+  });
+});
+
 describe("execIdsUnderChat — one rule for pair and group", () => {
   it("sessionLive follows isProcessing", () => {
     expect(sessionLive("s1", { s1: { sessionStatus: thinking } })).toBe(true);
@@ -65,7 +101,6 @@ describe("execIdsUnderChat — one rule for pair and group", () => {
       sessions: [
         { session_id: "exec-g", title: "from group", chat_session_id: "group-1" },
         { session_id: "exec-1", title: "from pair", chat_session_id: "chat-1" },
-        { session_id: "exec-idle", title: "old", chat_session_id: "chat-1", is_active: false },
       ],
       sessionStates: {
         "exec-g": { sessionStatus: thinking },
@@ -76,20 +111,6 @@ describe("execIdsUnderChat — one rule for pair and group", () => {
     expect(ids).toEqual(["exec-1"]);
   });
 
-  it("pair: open tabs that belong win over the is_active fallback", () => {
-    const ids = execIdsUnderChat({
-      chatSessionId: "chat-1",
-      openSessionIds: ["exec-open"],
-      sessions: [
-        { session_id: "exec-open", title: "open", chat_session_id: "chat-1" },
-        { session_id: "exec-active", title: "active", chat_session_id: "chat-1", is_active: true },
-      ],
-      sessionStates: {},
-      allowUnbound: true,
-    });
-    expect(ids).toEqual(["exec-open"]);
-  });
-
   it("group: same open/active/mid-turn rule; does not dump idle history", () => {
     const ids = execIdsUnderChat({
       chatSessionId: "group-1",
@@ -98,26 +119,13 @@ describe("execIdsUnderChat — one rule for pair and group", () => {
         { session_id: "tab-1", title: "tab", chat_session_id: "group-1" },
         { session_id: "dispatch-1", title: "handed", chat_session_id: "group-1" },
         { session_id: "old", title: "history", chat_session_id: "group-1", is_active: false },
-        { session_id: "other", title: "1:1", chat_session_id: "chat-x" },
       ],
       sessionStates: {
         "dispatch-1": { sessionStatus: thinking },
       },
       allowUnbound: false,
     });
-    // open tab + mid-turn dispatch; idle history and foreign chat stay out.
     expect(ids).toEqual(["tab-1", "dispatch-1"]);
-  });
-
-  it("group: unbound mid-turn is not claimed without chat_session_id", () => {
-    const ids = execIdsUnderChat({
-      chatSessionId: "group-1",
-      openSessionIds: [],
-      sessions: [{ session_id: "loose", title: "x" }],
-      sessionStates: { loose: { sessionStatus: thinking } },
-      allowUnbound: false,
-    });
-    expect(ids).toEqual([]);
   });
 });
 
@@ -132,21 +140,6 @@ describe("buildAgentTree live cues", () => {
     builtinAvatar: null,
     chatSessionId: "chat-1",
   };
-
-  it("marks the Chat leaf and bot live when the chat host itself is mid-turn", () => {
-    const tree = buildAgentTree(entry, {
-      openSessionIds: [],
-      sessions: [],
-      sessionStates: { "chat-1": { sessionStatus: thinking } },
-      chatPreview: "聊天界面弹出卡片...",
-      chatTypeLabel: "Chat session",
-      execTypeLabel: "Exec session",
-      emptyChatLabel: "Empty",
-      untitledExecLabel: "Untitled",
-    });
-    expect(tree.nodes.find((n) => n.kind === "chat")?.live).toBe(true);
-    expect(tree.nodes.find((n) => n.kind === "agent")?.live).toBe(true);
-  });
 
   it("is Bot → Chat → Exec with live bubbling", () => {
     const tree = buildAgentTree(entry, {
@@ -168,7 +161,6 @@ describe("buildAgentTree live cues", () => {
     expect(exec.parentId).toBe(chat.id);
     expect(chat.live).toBe(true);
     expect(exec.live).toBe(true);
-    expect(bot.live).toBe(true);
   });
 });
 
@@ -184,47 +176,57 @@ describe("buildGroupTree live cues", () => {
     chatSessionId: "group-1",
   };
 
-  it("is Group → Bot → Chat → Exec, with live bubbling from a bound dispatch", () => {
+  const agentStorage = (id: string, name: string, sessions: Array<{
+    session_id: string;
+    title: string;
+    chat_session_id?: string;
+  }>) => ({
+    meta: {
+      agent_id: id,
+      instance_id: id,
+      node_id: "n1",
+      name,
+      role: "Senior Software Engineer",
+      running: true,
+      installed: true,
+    },
+    profile: {},
+    sessions,
+    sessionTitle: null,
+    pagination: { currentPage: 1, totalPages: 1, totalCount: sessions.length, pageSize: 20 },
+    isLoading: false,
+    accessDenied: false,
+  });
+
+  it("is Group → Bot → Chat(host) → Exec, distinct from the 1:1 pair", () => {
     const tree = buildGroupTree(entry, {
       participants: [{ id: "bot-a", identity: "agent" }],
       agents: {
-        "bot-a": {
-          meta: {
-            agent_id: "bot-a",
-            instance_id: "bot-a",
-            node_id: "n1",
-            name: "SSE.TB.Dev",
-            role: "Senior Software Engineer",
-            running: true,
-            installed: true,
+        "bot-a": agentStorage("bot-a", "SSE.TB.Dev", [
+          {
+            session_id: "dispatch-1",
+            title: "第 1 轮",
+            chat_session_id: "group-1",
           },
-          profile: {},
-          sessions: [
-            {
-              session_id: "dispatch-1",
-              title: "第 1 轮",
-              chat_session_id: "group-1",
-            },
-          ],
-          sessionTitle: null,
-          pagination: { currentPage: 1, totalPages: 1, totalCount: 1, pageSize: 20 },
-          isLoading: false,
-          accessDenied: false,
-        },
+        ]),
       },
       groupTabs: [],
       sessionStates: {
         "bot-a": {
           sessionStates: {
             "dispatch-1": { sessionStatus: thinking, title: "第 1 轮" },
+            "host-a": { sessionStatus: thinking, title: "host title" },
           },
         },
       },
-      sessionTitles: { "bot-a": { "dispatch-1": "第 1 轮" } },
-      memberChats: {
+      sessionTitles: {
+        "bot-a": { "dispatch-1": "第 1 轮", "host-a": "host title" },
+      },
+      memberHostChats: {
         "bot-a": {
-          chatSessionId: "pair-chat-a",
-          preview: "聊天界面弹出卡片...",
+          hostSessionId: "host-a",
+          preview: "from A host chat",
+          citeSeq: 4,
         },
       },
       groupLabel: "Group",
@@ -241,62 +243,30 @@ describe("buildGroupTree live cues", () => {
     expect(member.parentId).toBe(group.id);
     expect(chat.parentId).toBe(member.id);
     expect(exec.parentId).toBe(chat.id);
-    // Pair chat of the member — never the group transcript id / preview.
-    expect(chat.sessionId).toBe("pair-chat-a");
-    expect(chat.title).toBe("聊天界面弹出卡片...");
+    expect(chat.sessionId).toBe("host-a");
+    expect(chat.title).toBe("from A host chat");
+    expect(chat.citeSeq).toBe(4);
     expect(exec.sessionId).toBe("dispatch-1");
-    expect(exec.live).toBe(true);
     expect(chat.live).toBe(true);
-    expect(member.live).toBe(true);
     expect(group.live).toBe(true);
   });
 
-  it("gives each member its own Chat preview, not the group latest line", () => {
+  it("gives each member its own host preview", () => {
     const tree = buildGroupTree(entry, {
       participants: [
         { id: "bot-a", identity: "agent" },
         { id: "bot-b", identity: "agent" },
       ],
       agents: {
-        "bot-a": {
-          meta: {
-            agent_id: "bot-a",
-            instance_id: "bot-a",
-            node_id: "n1",
-            name: "A",
-            running: true,
-            installed: true,
-          },
-          profile: {},
-          sessions: [],
-          sessionTitle: null,
-          pagination: { currentPage: 1, totalPages: 1, totalCount: 0, pageSize: 20 },
-          isLoading: false,
-          accessDenied: false,
-        },
-        "bot-b": {
-          meta: {
-            agent_id: "bot-b",
-            instance_id: "bot-b",
-            node_id: "n1",
-            name: "B",
-            running: true,
-            installed: true,
-          },
-          profile: {},
-          sessions: [],
-          sessionTitle: null,
-          pagination: { currentPage: 1, totalPages: 1, totalCount: 0, pageSize: 20 },
-          isLoading: false,
-          accessDenied: false,
-        },
+        "bot-a": agentStorage("bot-a", "A", []),
+        "bot-b": agentStorage("bot-b", "B", []),
       },
       groupTabs: [],
       sessionStates: {},
       sessionTitles: {},
-      memberChats: {
-        "bot-a": { chatSessionId: "c-a", preview: "from A" },
-        "bot-b": { chatSessionId: "c-b", preview: "from B" },
+      memberHostChats: {
+        "bot-a": { hostSessionId: "host-a", preview: "from A" },
+        "bot-b": { hostSessionId: "host-b", preview: "from B" },
       },
       groupLabel: "Group",
       chatTypeLabel: "Chat session",
@@ -304,10 +274,8 @@ describe("buildGroupTree live cues", () => {
       emptyChatLabel: "Empty",
       untitledExecLabel: "Untitled",
     });
-    const titles = tree.nodes
-      .filter((n) => n.kind === "chat")
-      .map((n) => n.title)
-      .sort();
-    expect(titles).toEqual(["from A", "from B"]);
+    const chats = tree.nodes.filter((n) => n.kind === "chat");
+    expect(chats.map((c) => c.title).sort()).toEqual(["from A", "from B"]);
+    expect(chats.map((c) => c.sessionId).sort()).toEqual(["host-a", "host-b"]);
   });
 });

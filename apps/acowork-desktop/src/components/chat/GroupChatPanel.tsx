@@ -1109,6 +1109,22 @@ export function GroupChatPanel({
     },
     [],
   );
+  // Canvas (and any other outside hop) writes `pendingGroupChatSource`; apply
+  // it through the SAME openCitation path the Source chip uses — one capsule
+  // strip, one ChildSessionView, no second overlay.
+  const pendingGroupChatSource = useChatSessionStore(
+    (s) => s.pendingGroupChatSource,
+  );
+  useEffect(() => {
+    if (!activeGroupId || !pendingGroupChatSource) return;
+    if (pendingGroupChatSource.groupId !== activeGroupId) return;
+    openCitation(
+      pendingGroupChatSource.agentId,
+      pendingGroupChatSource.sessionId,
+      pendingGroupChatSource.seq,
+    );
+    useChatSessionStore.getState().clearPendingGroupChatSource();
+  }, [activeGroupId, pendingGroupChatSource, openCitation]);
   const activeChatSource =
     activeChatSourceId == null
       ? null

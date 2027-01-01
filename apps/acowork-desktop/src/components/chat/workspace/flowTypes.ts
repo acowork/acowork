@@ -29,6 +29,8 @@ export interface FlowNode {
   sessionId?: string;
   /** Exec under a group member — which bot owns the session. */
   ownerAgentId?: string;
+  /** Group Chat Source cite land-on row, when known from the transcript. */
+  citeSeq?: number;
 }
 
 export interface FlowTree {
@@ -50,5 +52,7 @@ export interface ChatFlowOpenTarget {
     kind: "chat" | "exec" | "member";
     agentId?: string;
     sessionId?: string;
+    /** Group Chat Source cite land-on row (ADR-135 §9.10 R2 #7). */
+    citeSeq?: number;
   };
 }
