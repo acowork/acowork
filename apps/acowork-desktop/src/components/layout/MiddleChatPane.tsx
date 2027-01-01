@@ -4,11 +4,14 @@ import { GroupChatPanel } from "../chat/GroupChatPanel";
 import { EmptyChatPane } from "../chat/EmptyChatPane";
 import { ChatWorkspaceGrid } from "../chat/workspace/ChatWorkspaceGrid";
 import { useChatWorkspaceEntries } from "../chat/workspace/useChatWorkspaceEntries";
+import type { ChatFlowOpenTarget } from "../chat/workspace/flowTypes";
 import { CAPSULE_PANE_CN } from "../common/capsule";
 import { cn } from "../../lib/utils";
 import { useAgentStore } from "../../stores/agentStore";
 import { useProjectGroupStore } from "../../stores/projectGroupStore";
 import { useLayoutStore } from "../../stores/layoutStore";
+import { useChatSessionStore } from "../../stores/chatSessionStore";
+import { useChatStore } from "../../stores/chatStore";
 
 /**
  * The GRID's field. Same shell `AgentPage` / `GroupChatPanel` wear — different
@@ -24,17 +27,13 @@ import { useLayoutStore } from "../../stores/layoutStore";
  * into one grey wall — reported as "the non-default themes have no contrast,
  * the default is barely passable".
  *
- * So the field takes the step ABOVE both card greys instead of between them:
- * `panel-inset`, the brightest plane of the ladder (100% default, 97–98% in
- * the packs, 8% in every dark scope). Bands vs field then measure 1.12–1.13
- * in light and 1.21 in dark, in every pack — the doc library's reading
- * (white field, grey card) rather than its inverse.
- *
- * The card itself is untouched on purpose: its message body must stay
- * `bg-chat-body` (peer bubbles are drawn for that plane), and the user's
- * report is about the field.
+ * The flow capsules wear `cardSurface` (`bg-card-face` + `.card-lift`) — the
+ * same raised face as workflow nodes — so the field must sit UNDER that face,
+ * not above it. `panel-inset` (100%) put a darker card on a brighter plane and
+ * the lift read as a hole; `page-bg` is the workflow / dashboard reading
+ * (grey field, white card). The fullscreen chat surfaces keep `bg-chat-body`.
  */
-const GRID_SHELL_CN = cn(CAPSULE_PANE_CN, "min-w-[338px] flex-1 bg-panel-inset");
+const GRID_SHELL_CN = cn(CAPSULE_PANE_CN, "min-w-[338px] flex-1 bg-page-bg");
 
 /**
  * The middle pane's view selection for `AppLayout`: an agent session page, an
@@ -94,9 +93,26 @@ export function MiddleChatPane({
       <div className={GRID_SHELL_CN}>
         <ChatWorkspaceGrid
           entries={entries}
-          onOpen={(entry) => {
+          onOpen={(target: ChatFlowOpenTarget) => {
+            const { entry, focus } = target;
             if (entry.kind === "agent") {
               useAgentStore.getState().selectAgent(entry.id);
+              if (focus?.kind === "chat") {
+                useChatSessionStore.getState().setMode(entry.id, "chat");
+              } else if (focus?.kind === "exec" && focus.sessionId) {
+                useChatSessionStore.getState().setMode(entry.id, "exec");
+                void useChatStore.getState().openSession(entry.id, focus.sessionId);
+              }
+            } else if (
+              (focus?.kind === "member" || focus?.kind === "chat") &&
+              focus.agentId
+            ) {
+              // Member capsule OR that member's Chat leaf under a group = the
+              // bot's own 1:1 page (the Chat leaf is the pair session, not the
+              // group transcript). Clear the group so AgentPage wins.
+              useProjectGroupStore.getState().clearSelection();
+              useAgentStore.getState().selectAgent(focus.agentId);
+              useChatSessionStore.getState().setMode(focus.agentId, "chat");
             } else {
               // Both selections live in their own store and this pane renders
               // the AGENT first, so a stale `selectedAgentId` kept the bot's
@@ -105,6 +121,16 @@ export function MiddleChatPane({
               // sidebar's group row and `UserList.openThread` perform.
               useProjectGroupStore.getState().selectGroup(entry.id);
               useAgentStore.getState().selectAgent(null);
+              if (
+                focus?.kind === "exec" &&
+                focus.agentId &&
+                focus.sessionId
+              ) {
+                useChatSessionStore.getState().openGroupExecTab(entry.id, {
+                  agentId: focus.agentId,
+                  sessionId: focus.sessionId,
+                });
+              }
             }
             setGrid(false);
           }}

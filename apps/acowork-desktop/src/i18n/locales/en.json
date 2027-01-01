@@ -442,7 +442,14 @@
     "explored": "Explored",
     "noMessages": "Nothing here yet",
     "needsDecision": "Waiting for you",
-    "handleDecision": "Open"
+    "handleDecision": "Open",
+    "pairChat": "Chat session",
+    "live": "Live",
+    "group": "Group",
+    "exec": "Exec session",
+    "chat": "Chat",
+    "untitledExec": "Untitled session",
+    "emptyChat": "No messages yet"
   },
   "chatHistory": {
     "loadEarlier": "Load earlier",

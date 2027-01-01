@@ -537,7 +537,14 @@
     "composerHint": "给 {{name}} 发消息…",
     "noMessages": "暂无消息",
     "needsDecision": "等待你处理",
-    "handleDecision": "打开处理"
+    "handleDecision": "打开处理",
+    "pairChat": "Chat session",
+    "live": "进行中",
+    "group": "群",
+    "exec": "Exec session",
+    "chat": "Chat",
+    "untitledExec": "未命名会话",
+    "emptyChat": "暂无消息"
   },
   "chatHistory": {
     "loadEarlier": "加载更早消息",

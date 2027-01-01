@@ -126,4 +126,26 @@ describe("AgentList account row", () => {
     // Picking a colour leaves the menu open — the other groups stay reachable.
     expect(screen.getByText("settings.themePack")).toBeTruthy();
   });
+
+  it("puts card style on the same theme page as a two-option capsule", () => {
+    render(<AgentList />);
+    fireEvent.click(screen.getByLabelText("account.menuAriaLabel"));
+    fireEvent.click(screen.getByText("titleBar.switchTheme"));
+
+    expect(screen.getByText("settings.cardStyle")).toBeTruthy();
+    const flat = screen.getByTestId("account-card-style-flat");
+    const shadow = screen.getByTestId("account-card-style-shadow");
+    expect(flat).toBeTruthy();
+    expect(shadow).toBeTruthy();
+    // Same width as the accent grid — the two options share one row.
+    expect(flat.closest('[role="radiogroup"]')?.className).toContain("w-[168px]");
+
+    fireEvent.click(shadow);
+    expect(useSettingsStore.getState().cardStyle).toBe("shadow");
+    // Pick keeps the menu open so accent / packs stay one click away.
+    expect(screen.getByText("settings.accentColor")).toBeTruthy();
+
+    fireEvent.click(flat);
+    expect(useSettingsStore.getState().cardStyle).toBe("flat");
+  });
 });

@@ -475,6 +475,28 @@ describe("AgentList chat strip membership", () => {
     expect(screen.getByText("agentList.contextSetup")).toBeTruthy();
     expect(screen.getByText("agentList.contextUninstall")).toBeTruthy();
   });
+
+  it("a strip group click leaves the multi-chat grid even when that group is already selected", () => {
+    // Minimise while a group owns the pane: selection stays put, so MiddleChatPane's
+    // agentId|groupId effect will not clear `chatGridOpen` on a re-pick. The strip
+    // must close the grid itself.
+    useLayoutStore.setState({
+      conversationPins: { "group:grp-1": Date.now() },
+      chatGridOpen: true,
+    });
+    useProjectGroupStore.setState({
+      groups: [projectGroup("grp-1", nowSec())],
+      dms: [],
+      activeGroupId: "grp-1",
+    });
+    render(<AgentList currentView="chat" />);
+
+    fireEvent.click(
+      within(screen.getByTestId("chat-strip-row")).getByTestId("chat-strip-group"),
+    );
+    expect(useLayoutStore.getState().chatGridOpen).toBe(false);
+    expect(useProjectGroupStore.getState().activeGroupId).toBe("grp-1");
+  });
 });
 
 describe("AgentList latest-session title fetch", () => {

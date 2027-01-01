@@ -1,20 +1,12 @@
 /**
  * The bot-card grid needs a FIELD its cards stand out from.
  *
- * The bug this pins: a card has two greys — `right-panel` for its title and
- * composer bands, `chat-body` for its message body — and the grid painted its
- * field with `chat-body` as well. Card body and background were literally the
- * same token (measured on screen: both #FCFCFC, contrast 1.00), so the only
- * thing left separating a card from the field was its bands, which sit 2
- * lightness points off `chat-body` in the coloured packs. The user's report:
- * "default is barely passable, the coloured themes fuse the field with the
- * card's title/bottom".
- *
- * The field therefore takes the step ABOVE both card greys — `panel-inset`,
- * the brightest plane of the surface ladder — instead of one of them. This
- * file pins the choice and the resulting separation in every theme pack and
- * both scopes, so a future pack (or a future field) cannot quietly land the
- * field back between the two card greys.
+ * Flow capsules wear `cardSurface` (`bg-card-face` + `.card-lift`) — same
+ * raised face as workflow nodes. The field therefore takes `page-bg`, the
+ * plane the workflow / dashboard already sit on. The earlier pick was
+ * `panel-inset` (brightest rung) because the grid used to paint mini chat
+ * cards whose bands were `right-panel`; that inverted the ladder once the
+ * capsules switched to `card-face` (a darker face on a brighter plane).
  *
  * Why source scanning + theme math: jsdom neither lays out nor composites
  * these planes, and the grid pulls in Tauri / MQTT stores. Same approach as
@@ -45,25 +37,10 @@ function lightness(scope: string, name: string): number {
   return Number(m![1]);
 }
 
-/** WCAG relative luminance of an hsl colour, given its lightness. */
-function luminance(lightnessPct: number, h = 0, s = 0): number {
-  const l = lightnessPct / 100;
-  const k = (n: number) => (n + h / 30) % 12;
-  const a = (s / 100) * Math.min(l, 1 - l);
-  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
-  const channel = (v: number) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-  return 0.2126 * channel(f(0)) + 0.7152 * channel(f(8)) + 0.0722 * channel(f(4));
-}
-
-const ratio = (a: number, b: number) => {
-  const [hi, lo] = a > b ? [a, b] : [b, a];
-  return (hi + 0.05) / (lo + 0.05);
-};
-
 describe("the chat grid's field", () => {
-  it("is the plane above the card greys, not one of them", () => {
+  it("is the same page plane the workflow canvas sits on", () => {
     const pane = read("components/layout/MiddleChatPane.tsx");
-    expect(pane).toMatch(/GRID_SHELL_CN = cn\(CAPSULE_PANE_CN, "min-w-\[338px\] flex-1 bg-panel-inset"\)/);
+    expect(pane).toMatch(/GRID_SHELL_CN = cn\(CAPSULE_PANE_CN, "min-w-\[338px\] flex-1 bg-page-bg"\)/);
     expect(pane).toMatch(/<div className=\{GRID_SHELL_CN\}>\s*<ChatWorkspaceGrid/);
     // The fullscreen surfaces keep the chat plane — this is the grid's field,
     // not a global repaint of the chat. They own their shells (`AgentPage` /
@@ -73,34 +50,34 @@ describe("the chat grid's field", () => {
     expect(read("components/chat/GroupChatPanel.tsx")).toContain("flex-1 bg-chat-body");
   });
 
-  it("separates the field from the card's bands in every pack and scope", () => {
+  it("keeps the card face above the page plane in every pack and scope", () => {
+    // Same floor `styles/cardLift.test.ts` pins for workflow nodes: the page
+    // sits ≥2 lightness points under the face so the lift reads as a face,
+    // not a hole.
     for (const pack of THEME_PACKS) {
       const css = readFileSync(resolve(THEMES_DIR, `${pack.id}.css`), "utf8");
       for (const scope of [`theme-${pack.id}`, `theme-${pack.id}.dark`]) {
         const body = scopeBody(css, `:root.${scope} {`);
-        const field = lightness(body, "--color-panel-inset");
-        const bands = lightness(body, "--color-right-panel");
-        const dark = scope.endsWith(".dark");
-
-        // Light: the field is the brightest plane, above the card's bands.
-        // Dark: it recedes below them (raised reads lighter in that scope).
-        if (dark) expect(field, `${scope} field under bands`).toBeLessThan(bands);
-        else expect(field, `${scope} field over bands`).toBeGreaterThan(bands);
-
+        const field = lightness(body, "--color-page-bg");
+        const face = lightness(body, "--color-card-face");
         expect(
-          ratio(luminance(field), luminance(bands)),
-          `${scope}: field ${field}% vs bands ${bands}%`,
-        ).toBeGreaterThan(1.08);
+          field,
+          `${scope}: page plane (${field}%) must sit under the card face (${face}%)`,
+        ).toBeLessThanOrEqual(face - 2);
       }
     }
   });
 
-  it("leaves the card's own greys alone — its body stays the chat plane", () => {
-    const card = read("components/chat/workspace/MiniChatCard.tsx");
-    // Peer bubbles are drawn for `bg-chat-body`; re-pointing the body would
-    // trade one low-contrast pair for another.
-    expect(card).toContain("overflow-hidden bg-chat-body px-2");
-    expect(card).toContain("bg-right-panel text-text");
+  it("raises every flow capsule — roots and leaves — on the shared card face", () => {
+    const card = read("components/chat/workspace/ChatFlowCard.tsx");
+    expect(card).toContain('from "../../../lib/ui-styles"');
+    expect(card).toContain("cardSurface");
+    expect(card).toContain("rounded-full");
+    expect(card).not.toContain("bg-chat-body");
+    // Leaf chat/exec used to opt out into a bordered `panel-block` wash —
+    // shadow mode then only lifted bot / group / member. One surface now.
+    expect(card).not.toContain("bg-panel-block");
+    expect(card).not.toMatch(/isLeaf \? "border/);
   });
 
   it("wears the SAME dotted field as the workflow canvas", () => {

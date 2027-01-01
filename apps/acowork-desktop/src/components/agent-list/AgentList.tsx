@@ -17,6 +17,7 @@ import { PublishWizard } from "./PublishWizard";
 import { CreateWizard } from "./CreateWizard";
 import { AgentAvatar } from "../common/AgentAvatar";
 import { AccentSwatches } from "../common/AccentSwatches";
+import { CapsuleSegmented } from "../common/CapsuleSegmented";
 import { Tooltip } from "../common/Tooltip";
 import { useTranslation } from "../../i18n/useTranslation";
 import { cn } from "../../lib/utils";
@@ -57,7 +58,7 @@ import {
   TREE_NEST_CN,
 } from "../common/sidebarGroupBanner";
 import { Play, Square, Trash2, Copy, Plus, Package, Bug, ChevronRight, ChevronLeft, Check, Globe, Palette, Settings, Server, Monitor, MessagesSquare, Contact, FolderKanban, Workflow, Eye, EyeOff, FileText, AppWindow, LayoutDashboard, RefreshCw, Smartphone, type LucideIcon } from "lucide-react";
-import { instanceIdOf, type AgentInfo, type CloneResponse, type NavView, type ShellAccess, type Theme } from "../../lib/types";
+import { instanceIdOf, type AgentInfo, type CardStyle, type CloneResponse, type NavView, type ShellAccess, type Theme } from "../../lib/types";
 import { useStartLocalNode } from "../../hooks/useStartLocalNode";
 import { openNodeShellTab } from "../../lib/shellTabs";
 import { gatewayAddressOptions } from "../../lib/gatewayUrl";
@@ -270,10 +271,13 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
   const theme = useSettingsStore((s) => s.theme);
   const setTheme = useSettingsStore((s) => s.setTheme);
   // The accent colour rides along in the same theme page — one place to
-  // restyle the app, not two.
+  // restyle the app, not two. Card style sits with them: same Appearance
+  // surface Settings owns, reached without opening the full dialog.
   const accentColor = useSettingsStore((s) => s.accentColor);
   const customAccent = useSettingsStore((s) => s.customAccent);
   const setAccentColor = useSettingsStore((s) => s.setAccentColor);
+  const cardStyle = useSettingsStore((s) => s.cardStyle);
+  const setCardStyle = useSettingsStore((s) => s.setCardStyle);
   // Theme packs are DOM state (a class on <html>), not store state — the
   // same listener set Settings ▸ Appearance subscribes to, so the two
   // doors to one state never disagree.
@@ -791,9 +795,13 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
 
   /** Chat-tree leaves (bot / group / DM) must bring the center pane back to
    *  chat — L1 sections stay expanded across views, so selecting a bot while
-   *  Docs/Apps is foreground used to update selection with no visible change. */
+   *  Docs/Apps is foreground used to update selection with no visible change.
+   *  Also leave the multi-chat grid: re-picking the already-selected group
+   *  (or bot) does not change `agentId|groupId`, so MiddleChatPane's
+   *  selection-change effect never clears `chatGridOpen` on its own. */
   const showChatPane = useCallback(() => {
     onViewChange?.("chat");
+    useLayoutStore.getState().setChatGridOpen(false);
   }, [onViewChange]);
 
   /** Open a group / DM session in the middle pane. Middle-pane exclusivity
@@ -1302,6 +1310,41 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
           keepOpen: true,
           onClick: () => setThemePack(pack.id),
         })),
+        {
+          key: "card-style-header",
+          label: t("settings.cardStyle"),
+          header: true,
+          dividerBefore: true,
+          onClick: () => {},
+        },
+        {
+          key: "card-style-picker",
+          // Two options side-by-side — Flat / Shadow — so the row costs one
+          // capsule of height instead of two stacked radio rows.
+          content: (
+            <CapsuleSegmented<CardStyle>
+              ariaLabel={t("settings.cardStyle")}
+              semantics="radio"
+              grow
+              className="w-[168px]"
+              value={cardStyle}
+              onChange={setCardStyle}
+              items={[
+                {
+                  key: "flat",
+                  label: t("settings.cardStyleFlat"),
+                  testId: "account-card-style-flat",
+                },
+                {
+                  key: "shadow",
+                  label: t("settings.cardStyleShadow"),
+                  testId: "account-card-style-shadow",
+                },
+              ]}
+            />
+          ),
+          onClick: () => {},
+        },
         {
           key: "accent-header",
           label: t("settings.accentColor"),

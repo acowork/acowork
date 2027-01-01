@@ -1236,8 +1236,13 @@ export function AppLayout() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [treeShellViews, handleViewChange]);
 
+  // Chat grid folds the right panel away (`!chatGridOpen` below) — the seam
+  // caster must fold with it. Leaving `titleRightZone` live while the panel
+  // is gone paints a ghost vertical shadow down the empty column (visible
+  // only in Card style → shadow; flat zeroes `.pane-seam`).
   const titleRightZone =
     (currentView === "chat" &&
+      !chatGridOpen &&
       !rightPanelCollapsed &&
       (!!selectedAgentId || !!activeGroupId)) ||
     (currentView === "projects" && pmPanelOpen && !pmNoContainerPane) ||
