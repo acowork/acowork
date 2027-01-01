@@ -11,6 +11,12 @@
 //! `SubagentHostManager::flush_pending_topic_invites`). An explicit
 //! `host_row` still goes to the Gateway immediately (re-invite of a prior
 //! host message).
+//!
+//! **Sender attribution:** the chat host's local `instance_id` is a synthetic
+//! UUID that never appears in Gateway presence. Direct calls (`conclude`,
+//! re-invite with `host_row`) must send the parent bot instance — the same
+//! identity deferred invite flush already uses — or D4 returns 401
+//! "intent sender is not online — cannot attribute".
 
 use acowork_core::error::Result as CoreResult;
 use acowork_core::tools::traits::{Tool, ToolContext, ToolResult, ToolSpec};
@@ -33,6 +39,16 @@ impl TopicTool {
                 .build()
                 .expect("reqwest client build"),
         }
+    }
+
+    /// Gateway D4 sender: parent bot when this is the chat face, else self.
+    fn attributed_sender(&self) -> &str {
+        self.config
+            .chat_execute
+            .as_ref()
+            .map(|l| l.instance_id.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.config.instance_id.as_str())
     }
 
     fn fail(content: impl Into<String>) -> ToolResult {
@@ -229,7 +245,7 @@ impl Tool for TopicTool {
 
         let mut body = serde_json::json!({
             "action": action,
-            "sender": self.config.instance_id,
+            "sender": self.attributed_sender(),
             "chat_session_id": chat_session_id,
             "topic": topic,
             "participants": participants,
@@ -264,5 +280,42 @@ mod tests {
             .unwrap();
         assert!(actions.iter().any(|v| v.as_str() == Some("invite")));
         assert!(actions.iter().any(|v| v.as_str() == Some("conclude")));
+    }
+
+    #[test]
+    fn chat_face_attributes_sender_as_parent_instance() {
+        use super::super::intent_send::ChatExecuteLink;
+
+        let t = TopicTool::new(IntentSendConfig {
+            instance_id: "synthetic-chat-host".into(),
+            gateway_host: "127.0.0.1".into(),
+            gateway_http_base: None,
+            node_token: String::new(),
+            subagents_catalog: None,
+            subagent_host: None,
+            chat_execute: Some(ChatExecuteLink {
+                parent_sessions: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
+                coords: std::sync::Arc::new(tokio::sync::RwLock::new(
+                    std::collections::HashMap::new(),
+                )),
+                instance_id: "parent-bot".into(),
+                host: std::sync::Weak::new(),
+            }),
+        });
+        assert_eq!(t.attributed_sender(), "parent-bot");
+    }
+
+    #[test]
+    fn primary_face_keeps_own_instance_as_sender() {
+        let t = TopicTool::new(IntentSendConfig {
+            instance_id: "primary".into(),
+            gateway_host: "127.0.0.1".into(),
+            gateway_http_base: None,
+            node_token: String::new(),
+            subagents_catalog: None,
+            subagent_host: None,
+            chat_execute: None,
+        });
+        assert_eq!(t.attributed_sender(), "primary");
     }
 }

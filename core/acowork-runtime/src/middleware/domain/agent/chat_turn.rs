@@ -286,18 +286,25 @@ fn host_panel_block(facts: &PanelFacts) -> String {
     }
     out.push_str("规则：\n");
     out.push_str(
-        "- 需要参与者发言时：在本轮写完观点后调用 topic({action:\"invite\", participants:[...]})（可与本轮同一次回复一起发出，系统会等本轮气泡落库再投递）；participants 用下方名册的短名或 id，省略则邀请全体。禁止只在正文写「请两位」——正文 @ 不会投递。\n",
+        "- 你必须先发表自己的实质观点（判断 / 取舍 / 风险），禁止只派发或只催问；没有自己的看法就先想清楚再发言。\n",
     );
     out.push_str(
-        "- invite 回执若有失败：再 invite 失败对象，或改问法后再 invite。\n",
+        "- 需要参与者发言时：在本轮写完自己的观点后，用开放问题调用 topic({action:\"invite\", participants:[...]})（可与本轮同一次回复一起发出，系统会等本轮气泡落库再投递）；participants 用下方名册的短名或 id，省略则邀请全体。禁止只在正文写「请两位」——正文 @ 不会投递。\n",
     );
     out.push_str(
-        "- 材料够了：先写结论气泡，再 topic({action:\"conclude\"})；不要为了多问一轮而多问。\n",
+        "- 禁止给参与者圈定讨论范围、预设结论或强加你的框架；邀请只抛议题与开放问题，让各方自由发挥，以便发现异同与亮点。\n",
     );
-    out.push_str("- 你自己也是参与者：给结论时先讲你的判断，再讲各位的意见，并标出分歧。\n");
+    out.push_str(
+        "- invite 回执若有失败：再 invite 失败对象，或换一个仍然开放的问法后再 invite。\n",
+    );
+    out.push_str(
+        "- 材料够了：先写结论气泡（你的判断 + 各位意见的异同与亮点），再 topic({action:\"conclude\"})；不要为了多问一轮而多问。\n",
+    );
     out.push_str("- 不要邀请名单之外的任何人。\n");
     if facts.close {
-        out.push_str("- 发起人已要求收口：这一轮给出最终结论（你的判断 + 各位的意见 + 分歧在哪）。\n");
+        out.push_str(
+            "- 发起人已要求收口：这一轮给出最终结论（你的判断 + 各位意见的异同与亮点）。\n",
+        );
     }
     if !facts.prompt.trim().is_empty() {
         out.push_str(&format!("- 群自定义协作规则：{}\n", facts.prompt.trim()));
@@ -322,13 +329,13 @@ fn participant_panel_block(facts: &PanelFacts) -> String {
     };
     out.push_str(&format!("主持 {} 点了你的名。\n", sanitize_inline(host)));
     out.push_str(
-        "只回答主持的问题；不要 @ 任何人（包括主持和自己）——点名不产生任何投递。\n",
+        "按议题自由发表你的看法与理由；不必屈从主持的框架或预设范围——发现不同角度、风险与亮点正是你被点名的原因。不要 @ 任何人（包括主持和自己）——点名不产生任何投递。\n",
     );
     if !facts.root_body.trim().is_empty() {
         out.push_str(&format!("原始问题：{}\n", facts.root_body.trim()));
     }
     // The host's own question is this turn's message: naming it beats repeating it.
-    out.push_str("本条消息正文就是主持人这一轮问你的问题。");
+    out.push_str("本条消息正文就是主持人这一轮抛给你的问题（可作参考，不是框死你的边界）。");
     out
 }
 
@@ -454,6 +461,8 @@ mod tests {
         assert!(text.contains("- Beta — peer"), "{text}");
         assert!(text.contains("topic({action:\"invite\""), "{text}");
         assert!(text.contains("正文 @ 不会投递"), "{text}");
+        assert!(text.contains("必须先发表自己的实质观点"), "{text}");
+        assert!(text.contains("禁止给参与者圈定讨论范围"), "{text}");
         assert!(
             !text.contains("群自定义协作规则"),
             "no group rules unless the group wrote some: {text}"
@@ -477,6 +486,7 @@ mod tests {
         assert!(text.contains("群成员 user-1 发起了这个议题"), "{text}");
         assert!(text.contains("主持 Alpha 点了你的名"), "{text}");
         assert!(text.contains("不要 @ 任何人"), "{text}");
+        assert!(text.contains("不必屈从主持的框架"), "{text}");
         assert!(text.contains("原始问题：我们该用哪个存储？"), "{text}");
     }
 
