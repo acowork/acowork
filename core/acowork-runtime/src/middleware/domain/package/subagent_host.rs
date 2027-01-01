@@ -1856,20 +1856,69 @@ impl SubagentHostManager {
         true
     }
 
-    /// After [`Self::append_chat_answer`]: deliver every deferred `topic` invite
-    /// against the now-durable host row.
+    /// ADR-138 D8: queue host conclude until this turn's answer row lands.
+    pub async fn queue_topic_conclude(
+        &self,
+        chat_host_session: &str,
+        conclude: crate::middleware::domain::tools::builtin::intent_send::PendingTopicConclude,
+    ) -> bool {
+        let coords = self.chat_coords.read().await;
+        let Some(proj) = coords.get(chat_host_session) else {
+            return false;
+        };
+        *proj.pending_conclude.lock().await = Some(conclude);
+        true
+    }
+
+    /// Drop deferred invite/conclude when this turn will not append a durable
+    /// answer row (blank non-delegated reply, append failure). The tool already
+    /// returned `deferred: true`; leaving the queue would silently lose conclude.
+    pub async fn discard_pending_topic_actions(&self, chat_host_session: &str) {
+        let coords = self.chat_coords.read().await;
+        let Some(proj) = coords.get(chat_host_session) else {
+            return;
+        };
+        let n_invites = {
+            let mut q = proj.pending_invites.lock().await;
+            let n = q.len();
+            q.clear();
+            n
+        };
+        let had_conclude = proj.pending_conclude.lock().await.take().is_some();
+        if n_invites > 0 || had_conclude {
+            tracing::warn!(
+                chat_session = %chat_host_session,
+                invites = n_invites,
+                conclude = had_conclude,
+                "ADR-138: discarded deferred topic actions — no durable host answer row"
+            );
+        }
+    }
+
+    /// After [`Self::append_chat_answer`]: deliver deferred `topic` invites
+    /// and/or stamp `panel_close` for a deferred conclude on the durable host
+    /// row. A pending conclude wins: invites queued in the same turn are
+    /// dropped so a final conclusion does not wake participants again.
     pub async fn flush_pending_topic_invites(
         &self,
         chat_host_session: &str,
     ) -> Result<(), String> {
-        let invites = {
+        let (invites, conclude) = {
             let coords = self.chat_coords.read().await;
             let Some(proj) = coords.get(chat_host_session) else {
                 return Ok(());
             };
-            std::mem::take(&mut *proj.pending_invites.lock().await)
+            let conclude = proj.pending_conclude.lock().await.take();
+            let invites = if conclude.is_some() {
+                // Final conclusion: do not deliver same-turn invites.
+                proj.pending_invites.lock().await.clear();
+                Vec::new()
+            } else {
+                std::mem::take(&mut *proj.pending_invites.lock().await)
+            };
+            (invites, conclude)
         };
-        if invites.is_empty() {
+        if invites.is_empty() && conclude.is_none() {
             return Ok(());
         }
         let shares = self
@@ -1920,6 +1969,29 @@ impl SubagentHostManager {
                 Err(e) => last_err = Some(format!("topic invite flush request failed: {e}")),
             }
         }
+        if let Some(c) = conclude {
+            let body = serde_json::json!({
+                "action": "conclude",
+                "sender": shares.parent_instance_id,
+                "chat_session_id": chat_session_id,
+                "topic": c.topic,
+                "host_row": c.host_row,
+                "participants": [],
+            });
+            let mut req = client.post(&url).json(&body);
+            if !token.is_empty() {
+                req = req.header("X-ACowork-Node-Token", token);
+            }
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {}
+                Ok(resp) => {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    last_err = Some(format!("topic conclude flush {status}: {text}"));
+                }
+                Err(e) => last_err = Some(format!("topic conclude flush request failed: {e}")),
+            }
+        }
         match last_err {
             Some(e) => Err(e),
             None => Ok(()),
@@ -1954,6 +2026,20 @@ impl SubagentHostManager {
                 t.to_string()
             }
         };
+
+        // Rebind this session's projection onto the forthcoming result row so
+        // a mid-inject `topic(conclude|invite)` queues against it — not the
+        // stale receipt-row id from the delegating turn. Drop any leftover
+        // deferred actions from that earlier turn (they already flushed or
+        // were abandoned with the receipt).
+        {
+            let mut map = self.chat_coords.write().await;
+            if let Some(proj) = map.get_mut(chat_host_session_id) {
+                proj.answer_row_id = message_id.clone();
+                proj.pending_invites.lock().await.clear();
+                *proj.pending_conclude.lock().await = None;
+            }
+        }
 
         let Some(host) = self.hosts.get(CHAT_SUBAGENT_NAME) else {
             return self
@@ -2072,7 +2158,17 @@ impl SubagentHostManager {
             &coords.chat_row_id,
             cited_host,
         )
-        .await
+        .await?;
+        // Same as the human-turn path: deferred topic actions bind to
+        // `message_id` and flush only after the result row is durable.
+        if let Err(e) = self.flush_pending_topic_invites(chat_host_session_id).await {
+            tracing::warn!(
+                error = %e,
+                chat_session = %chat_host_session_id,
+                "ADR-138: deferred topic flush after result row failed"
+            );
+        }
+        Ok(())
     }
 
     /// Synchronous in-process dispatch (tests / callers that hold the lock).

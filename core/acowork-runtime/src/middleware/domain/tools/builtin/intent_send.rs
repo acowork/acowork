@@ -104,6 +104,14 @@ pub struct PendingTopicInvite {
     pub host_row: String,
 }
 
+/// A host `topic({action:"conclude"})` deferred until this turn's answer
+/// row is durable — then Gateway stamps `panel_close` on that row.
+#[derive(Clone, Debug)]
+pub struct PendingTopicConclude {
+    pub topic: String,
+    pub host_row: String,
+}
+
 /// Where one chat-host turn projects its answers into the user-service chat
 /// log (private or group). Chat sessions are ordinary agent sessions; this
 /// object is only the write-back coordinate for that projection.
@@ -122,6 +130,8 @@ pub struct ChatLogProjection {
     pub answer_row_id: String,
     /// Invites queued by the `topic` tool during this turn.
     pub pending_invites: std::sync::Arc<tokio::sync::Mutex<Vec<PendingTopicInvite>>>,
+    /// At most one conclude for this turn's answer row.
+    pub pending_conclude: std::sync::Arc<tokio::sync::Mutex<Option<PendingTopicConclude>>>,
 }
 
 impl Default for ChatLogProjection {
@@ -133,6 +143,7 @@ impl Default for ChatLogProjection {
             delegated: false,
             answer_row_id: String::new(),
             pending_invites: std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            pending_conclude: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 }

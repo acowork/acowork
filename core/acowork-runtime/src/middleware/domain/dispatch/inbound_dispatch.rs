@@ -845,11 +845,10 @@ fn spawn_chat_agent_turn(
                 chat_session_id: env.source_chat_session_id.clone(),
                 to: env.from.clone(),
                 chat_row_id: in_reply_to.clone(),
-                delegated: false,
-                // ADR-138 D8: mint before the turn so `topic(invite)` can bind
-                // to this id and flush wakes only after the row lands.
+                // ADR-138 D8: mint before the turn so `topic(invite|conclude)`
+                // can bind to this id and flush only after the row lands.
                 answer_row_id: answer_message_id.clone(),
-                pending_invites: std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new())),
+                ..Default::default()
             };
         // Design 27 §4.2.1: an uploaded Chat attachment (a pasted screenshot, a
         // paperclip file) rides the envelope as an id only, so the chat face
@@ -967,6 +966,11 @@ fn spawn_chat_agent_turn(
         let Some(reply) =
             crate::middleware::domain::package::subagents::chat_turn_row_text(&reply, delegated)
         else {
+            // No group row → deferred topic(invite|conclude) cannot flush.
+            host.lock()
+                .await
+                .discard_pending_topic_actions(&chat_session_id)
+                .await;
             return;
         };
         if let Err(e) = host
@@ -983,9 +987,13 @@ fn spawn_chat_agent_turn(
             .await
         {
             tracing::warn!(error = %e, "ADR-135: chat answer row was not written");
+            host.lock()
+                .await
+                .discard_pending_topic_actions(&chat_session_id)
+                .await;
         } else {
-            // ADR-138 D8: host `topic(invite)` ran mid-turn against a row that
-            // did not exist yet — flush now that the answer is durable.
+            // ADR-138 D8: host `topic(invite|conclude)` ran mid-turn against a
+            // row that did not exist yet — flush now that the answer is durable.
             if let Err(e) = host
                 .lock()
                 .await
@@ -995,7 +1003,7 @@ fn spawn_chat_agent_turn(
                 tracing::warn!(
                     error = %e,
                     chat_session = %chat_session_id,
-                    "ADR-138: deferred topic invite flush failed"
+                    "ADR-138: deferred topic invite/conclude flush failed"
                 );
             }
         }

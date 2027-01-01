@@ -298,12 +298,12 @@ fn host_panel_block(facts: &PanelFacts) -> String {
         "- invite 回执若有失败：再 invite 失败对象，或换一个仍然开放的问法后再 invite。\n",
     );
     out.push_str(
-        "- 材料够了：先写结论气泡（你的判断 + 各位意见的异同与亮点），再 topic({action:\"conclude\"})；不要为了多问一轮而多问。\n",
+        "- 材料够写出最终结论时：本轮正文写结论（你的判断 + 各位意见的异同与亮点），并在同一回合调用 topic({action:\"conclude\"})——只写结论却不 conclude 算未结束；这一回合禁止再 invite。后续落地 / 交给 execute 等确认后另开，不要挂在本题上继续点名。\n",
     );
     out.push_str("- 不要邀请名单之外的任何人。\n");
     if facts.close {
         out.push_str(
-            "- 发起人已要求收口：这一轮给出最终结论（你的判断 + 各位意见的异同与亮点）。\n",
+            "- 发起人已要求收口：这一轮必须给出最终结论并 topic({action:\"conclude\"})（你的判断 + 各位意见的异同与亮点）。\n",
         );
     }
     if !facts.prompt.trim().is_empty() {
@@ -463,6 +463,8 @@ mod tests {
         assert!(text.contains("正文 @ 不会投递"), "{text}");
         assert!(text.contains("必须先发表自己的实质观点"), "{text}");
         assert!(text.contains("禁止给参与者圈定讨论范围"), "{text}");
+        assert!(text.contains("topic({action:\"conclude\"})"), "{text}");
+        assert!(text.contains("这一回合禁止再 invite"), "{text}");
         assert!(
             !text.contains("群自定义协作规则"),
             "no group rules unless the group wrote some: {text}"

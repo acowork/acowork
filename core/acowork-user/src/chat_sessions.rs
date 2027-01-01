@@ -2162,11 +2162,59 @@ pub fn set_message_mentions(
     Ok(stored)
 }
 
+/// Stamp `meta.panel_close` on an own `agent_message` (ADR-138: host
+/// `topic(conclude)` closes the topic without waiting for the initiator ✕).
+///
+/// Same in-place rewrite discipline as [`set_message_mentions`]: only the
+/// author of that row may stamp it, and only `agent_message` rows qualify.
+pub fn set_message_panel_close(
+    data_dir: &Path,
+    session_id: &str,
+    who: &str,
+    message_id: &str,
+) -> Result<SessionMessage, SetMentionsError> {
+    validate_session_id(session_id).map_err(SetMentionsError::Storage)?;
+    let dir = session_dir(data_dir, session_id);
+    let tlock = session_lock(&dir);
+    let _g = lock(&tlock);
+
+    let session = load(data_dir, session_id).map_err(SetMentionsError::Storage)?;
+    if !session.participants.iter().any(|p| p.id == who) {
+        return Err(SetMentionsError::NotParticipant);
+    }
+
+    let index = ensure_index(&dir).map_err(SetMentionsError::Storage)?;
+    let mut idx = lock(&index);
+    let pos = idx
+        .ids
+        .get(message_id)
+        .copied()
+        .ok_or(SetMentionsError::NotFound)?;
+    let mut stored = lookup_message(&dir, &mut idx, message_id)
+        .map_err(SetMentionsError::Storage)?
+        .ok_or(SetMentionsError::NotFound)?;
+
+    if stored.kind != KIND_AGENT_MESSAGE {
+        return Err(SetMentionsError::NotUserMessage);
+    }
+    if stored.from != who {
+        return Err(SetMentionsError::NotAuthor);
+    }
+    if stored.meta.panel_close {
+        return Ok(stored);
+    }
+    stored.meta.panel_close = true;
+    rewrite_message_line(&dir, &mut idx, pos as usize, &stored)
+        .map_err(SetMentionsError::Storage)?;
+    Ok(stored)
+}
+
 /// Replace one JSONL physical line in place and keep the line index honest.
 ///
-/// Called only from [`set_message_mentions`]: the chat log is otherwise
-/// append-only. When the rewritten line's byte length changes, every later
-/// span's offset shifts by the same delta and the sidecar is fully rewritten.
+/// Called from [`set_message_mentions`] / [`set_message_panel_close`]: the chat
+/// log is otherwise append-only. When the rewritten line's byte length changes,
+/// every later span's offset shifts by the same delta and the sidecar is fully
+/// rewritten.
 fn rewrite_message_line(
     dir: &Path,
     idx: &mut LineIndex,
@@ -7095,6 +7143,56 @@ mod tests {
         attach_group_previews(&dir, &mut rows);
         assert_eq!(rows[0].last_message_preview.as_deref(), Some("second tail"));
     }
+    /// ADR-138 host conclude: stamp `panel_close` on an own agent_message;
+    /// refuse a human row and a non-author.
+    #[test]
+    fn set_message_panel_close_stamps_host_agent_row() {
+        let dir = temp_dir();
+        let members = [
+            Participant::new("u-a", ParticipantIdentity::Human),
+            Participant::new("host", ParticipantIdentity::Agent),
+        ];
+        let g = create_session(
+            &dir,
+            SessionKind::UserGroup,
+            &members,
+            "G",
+            Some("u-a"),
+            None,
+            1,
+        )
+        .expect("group");
+        append_message(
+            &dir,
+            &g.session_id,
+            &msg("u-a", KIND_USER_MESSAGE, "开题", "root-1"),
+            2,
+        )
+        .unwrap();
+        let mut host_row = msg("host", KIND_AGENT_MESSAGE, "结论在此", "h-1");
+        host_row.meta.panel_root = "root-1".into();
+        host_row.meta.in_reply_to = "root-1".into();
+        append_message(&dir, &g.session_id, &host_row, 3).unwrap();
+
+        let stamped =
+            set_message_panel_close(&dir, &g.session_id, "host", "h-1").expect("host stamps");
+        assert!(stamped.meta.panel_close);
+        let loaded = message_by_id(&dir, &g.session_id, "h-1")
+            .unwrap()
+            .expect("row");
+        assert!(loaded.meta.panel_close);
+
+        // Idempotent.
+        let again =
+            set_message_panel_close(&dir, &g.session_id, "host", "h-1").expect("idempotent");
+        assert!(again.meta.panel_close);
+
+        assert!(matches!(
+            set_message_panel_close(&dir, &g.session_id, "u-a", "h-1"),
+            Err(SetMentionsError::NotAuthor)
+        ));
+    }
+
     /// In-place re-address: union mentions onto an existing own user_message,
     /// so the TO chip appears without a second bubble. Pins chip data change,
     /// idempotent union, and non-author refusal.

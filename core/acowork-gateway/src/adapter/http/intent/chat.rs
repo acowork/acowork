@@ -103,14 +103,42 @@ async fn topic_control(
         return Err(ApiError::forbidden("only the topic host may call topic"));
     }
     if action == "conclude" {
-        // Host-side end of invites: channel ack. Formal close remains D3
-        // (initiator capsule / panel_close).
+        // Stamp `panel_close` on the host conclusion row so the capsule
+        // clears (ADR-138 D8). Prefer an explicit host_row; else the latest
+        // host row in this topic. Same-turn conclude is flushed by Runtime
+        // after append with host_row = answer_row_id.
+        let host_row = if !req.host_row.trim().is_empty() {
+            req.host_row.trim().to_string()
+        } else {
+            before
+                .host_row
+                .clone()
+                .ok_or_else(|| {
+                    ApiError::bad_request(
+                        "no host row yet — write the conclusion bubble first, then conclude",
+                    )
+                })?
+        };
+        let row = rows
+            .iter()
+            .find(|r| r.message_id == host_row)
+            .ok_or_else(|| ApiError::not_found("host_row not found in this topic"))?;
+        if row.from != before.host {
+            return Err(ApiError::bad_request(
+                "host_row must be an agent_message from this topic's host",
+            ));
+        }
+        chat_client::set_message_panel_close(port, &req.chat_session_id, &host_row, &req.sender)
+            .await
+            .map_err(|e| ApiError::unprocessable_entity(&e))?;
         return Ok(Json(serde_json::json!({
             "ok": true,
             "action": "conclude",
             "panel_root": root,
             "topic_no": before.topic_no,
             "round": before.round,
+            "host_row": host_row,
+            "panel_close": true,
         })));
     }
 

@@ -46,14 +46,15 @@
 
 幂等键：participant 投递 `panel:{root}:p:{host_row}:{participant}`，唤醒 host `panel:{root}:wake:{host_row}:{last_answer_row}`，重复触发由 session 的 `already_seen` 去重。
 
-### D3 — 只有议题发起方能收口，`panel_close` 由 Gateway 盖章
+### D3 — 发起人可要求收口；结束标记 `panel_close` 由 Gateway 盖章
 
-入口只有一个：`POST /api/intents/mentions` 的可选 `panel_close: bool` + `panel_root: String`（前端按钮走同一入口）。`panel_root` 由请求给出而不是客户端猜：`@host` 无法区分同一群的两个议题。
+人侧入口：`POST /api/intents/mentions` 的可选 `panel_close: bool` + `panel_root: String`（前端胶囊 ✕）。`panel_root` 由请求给出而不是客户端猜：`@host` 无法区分同一群的两个议题。
 
 - `topic.initiator != req.from_user` → 403，**在任何行落库之前**拒绝：陌生人的消息不能在别人的议题上留痕。
 - 收口请求是一次 `user_message`（带 `panel_close`）；host 给出结论时，**由 Gateway** 在那一行盖上 `meta.panel_close = true`，不靠模型自报。
 - 一次收口请求买恰一次结论：host 行盖 `panel_close` 的同时清掉 `close_requested`。
 - 已有未答的收口请求时，再点一次是 no-op（`routed: "duplicate"`，不写行、不二次唤醒 host）；前端按钮在同一份转录事实下置灰。
+- **修订（主持工具闭环）**：host 亦可经 `topic(conclude)` 主动结束——Gateway 在结论主持行盖同一 `panel_close`；胶囊消失不依赖发起人是否点过 ✕（见 D8）。
 
 ### D4 — 群级协作设置
 
@@ -193,7 +194,7 @@
 - Chat 宿主固定面常驻一个 builtin：`topic`，`action: "invite" | "conclude"`。列入 `PROTECTED_TOOL_NAMES`，Bot Setup **不可关**。
 - **禁止**按议题热插拔工具表（破坏 `ChatRequest.tools` / 上下文缓存）。参与者轮 / 非主持轮用 `hidden_tools_for_turn` **隐藏** `topic`，避免空调用烧 token；仅 `params.panel.role=host` 的回合可见。
 - `invite`：参数 `topic`（`topic_no` 或 `panel_root`，单题可默认当轮 root）+ 可选 `participants[]`（空=名册全员）。Runtime 调 Gateway `POST /api/intents/topic`；Gateway 校验调用方为本题 host → 把邀请写入主持行的 `meta.mentions`（通道事实，供转录推导 pending）→ 向参与者投递 → 回执回 tool result。**正文 `@` 不再驱动唤醒**（废止 D2 规则 1 / D5「从作文抠 @」作为真源）。
-- `conclude`：主持声明本侧不再邀请；群聊结论仍用普通 `agent_message`。发起人胶囊 ✕ / `panel_close` 仍是人侧正式收口（D3）。
+- `conclude`：主持在写出**最终结论**的同一回合调用；Runtime 可延迟到本轮 `agent_message` 落库后，由 Gateway 在该主持行盖上 `meta.panel_close = true`（与发起人 ✕ 触发后的盖章同一字段），胶囊据此消失。同回合若既 invite 又 conclude，以 conclude 为准（丢弃未投递的 invite）。发起人胶囊 ✕ 仍可主动要求收口（D3）；人开题后可离席，收束不必等人点 ✕。
 - 不设独立 `topic_status`：名册 / pending / 回执摘要进当轮 `panel_block`（与 ADR-060 一致，不进 system）。
 
 ### D9 — 给人看的 `topic_no`（1…65536 循环）
@@ -210,9 +211,9 @@
 
 必须可执行、短：
 
-1. 要参与者发言 → **先** `topic({action:"invite", ...})`，禁止只写「请两位」。
+1. 要参与者发言 → 先写自己的观点，再 `topic({action:"invite", ...})`，禁止只写「请两位」；禁止给参与者圈定主观框架。
 2. 回执有失败 → 再 invite 失败对象。
-3. 汇总 → 先写结论气泡，再 `topic({action:"conclude", ...})`。
+3. 最终结论 → 同回合写结论气泡并 `topic({action:"conclude", ...})`，禁止再 invite；只写结论不 conclude 算未结束。
 4. 点名用名册 id/短名（块内列出）。
 
 participant 块不提 `topic`。

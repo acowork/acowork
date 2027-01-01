@@ -168,6 +168,10 @@ pub fn chat_session_routes() -> Router<AppState> {
             "/internal/chat-sessions/{session_id}/messages/{message_id}/address",
             post(system_address_message),
         )
+        .route(
+            "/internal/chat-sessions/{session_id}/messages/{message_id}/panel-close",
+            post(system_panel_close_message),
+        )
         .route("/internal/chat-sessions/pair", post(system_ensure_pair))
         .route("/internal/chat-sessions/group", post(system_ensure_group))
         // Read-only resolution of a project's group chat by project id: the
@@ -1066,6 +1070,31 @@ async fn system_address_message(
     })
     .await
     .map_err(|e| ApiError::internal(&format!("address task failed: {e}")))?
+    .map_err(map_set_mentions_err)?;
+    ring_participants(&data_dir_any(&state).await, &ring_id);
+    Ok(Json(updated))
+}
+
+/// Body of Gateway-mediated host conclude stamp (`who` already verified).
+#[derive(Debug, Deserialize)]
+pub struct SystemPanelCloseMessageRequest {
+    pub who: String,
+}
+
+/// `POST /internal/chat-sessions/{session_id}/messages/{message_id}/panel-close`
+/// — ADR-138: stamp `meta.panel_close` on the host's conclusion `agent_message`.
+async fn system_panel_close_message(
+    State(state): State<AppState>,
+    Path((session_id, message_id)): Path<(String, String)>,
+    Json(req): Json<SystemPanelCloseMessageRequest>,
+) -> Result<Json<SessionMessage>, ApiError> {
+    let dir = data_dir_any(&state).await;
+    let ring_id = session_id.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        chat_sessions::set_message_panel_close(&dir, &session_id, &req.who, &message_id)
+    })
+    .await
+    .map_err(|e| ApiError::internal(&format!("panel-close task failed: {e}")))?
     .map_err(map_set_mentions_err)?;
     ring_participants(&data_dir_any(&state).await, &ring_id);
     Ok(Json(updated))

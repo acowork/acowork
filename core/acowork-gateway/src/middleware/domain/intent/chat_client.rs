@@ -405,6 +405,29 @@ pub async fn set_message_mentions(
     resp.json().await.map_err(|e| e.to_string())
 }
 
+/// `POST /internal/…/messages/{message_id}/panel-close` — stamp host conclude.
+pub async fn set_message_panel_close(
+    port: u16,
+    session_id: &str,
+    message_id: &str,
+    who: &str,
+) -> Result<serde_json::Value, String> {
+    let resp = client()
+        .post(format!(
+            "http://127.0.0.1:{port}/internal/chat-sessions/{session_id}/messages/{message_id}/panel-close"
+        ))
+        .json(&serde_json::json!({ "who": who }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("set_message_panel_close {status}: {body}"));
+    }
+    resp.json().await.map_err(|e| e.to_string())
+}
+
 /// Project a stored row's `attachments` onto the shared router-side shape.
 /// Unknown fields (`id`, `thumb`) are ignored; a missing array means no
 /// attachments, which is also the answer for every non-speech row.

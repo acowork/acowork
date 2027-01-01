@@ -77,11 +77,11 @@ Idempotency keys: participant delivery `panel:{root}:p:{host_row}:{participant}`
 `panel:{root}:wake:{host_row}:{last_answer_row}`; a duplicate trigger is deduplicated by the
 session's `already_seen`.
 
-### D3 — Only the topic's initiator can close it; the Gateway stamps `panel_close`
+### D3 — The initiator may demand close; the Gateway stamps `panel_close`
 
-One entry point: an optional `panel_close: bool` + `panel_root: String` on
-`POST /api/intents/mentions` (the UI button uses the same entry). `panel_root` comes from the request
-rather than being guessed by the client: `@host` cannot tell two topics of one group apart.
+Human-side entry: an optional `panel_close: bool` + `panel_root: String` on
+`POST /api/intents/mentions` (the capsule ✕). `panel_root` comes from the request rather than being
+guessed by the client: `@host` cannot tell two topics of one group apart.
 
 - `topic.initiator != req.from_user` → 403, refused **before any row exists**: a stranger's message
   must never leave a mark on somebody else's topic.
@@ -90,6 +90,8 @@ rather than being guessed by the client: `@host` cannot tell two topics of one g
 - One close request buys exactly one conclusion: stamping the host row also clears `close_requested`.
 - While a request is unanswered, clicking again is a no-op (`routed: "duplicate"` — no row, no
   second host wake); the surface greys the control out on the same transcript fact.
+- **Revision (host-tool loop):** the host may also end via `topic(conclude)` — the Gateway stamps
+  the same `panel_close` on the conclusion host row; the capsule clears without waiting on ✕ (see D8).
 
 ### D4 — Group-level collaboration settings
 
@@ -358,9 +360,12 @@ that woke the turn still has no answer.
   into the host row's `meta.mentions` (channel fact, so the transcript can derive pending) →
   delivers to participants → returns the receipt as the tool result. **Body `@` no longer drives
   wakes** (D2 rule 1 / D5's "parse `@` out of the essay" as the source of truth are retired).
-- `conclude`: the host declares this side will invite no further; the group-visible conclusion is
-  still an ordinary `agent_message`. The initiator capsule ✕ / `panel_close` remains the human-side
-  formal close (D3).
+- `conclude`: called in the **same turn** as the host's final conclusion. The Runtime may defer
+  until that turn's `agent_message` is durable; the Gateway then stamps `meta.panel_close = true` on
+  that host row (the same field initiator-✕ close uses), and the capsule clears. If the same turn
+  also queued invites, conclude wins and those invites are dropped. The initiator capsule ✕ still
+  lets a human demand close (D3); after opening a topic the human may leave — ending does not wait
+  on ✕.
 - No separate `topic_status`: roster / pending / receipt summary ride this turn's `panel_block`
   (consistent with ADR-060 — not into system).
 
@@ -382,10 +387,11 @@ that woke the turn still has no answer.
 
 Must be actionable and short:
 
-1. To have participants speak → call `topic({action:"invite", ...})` **first**; never only write
-   "please both of you".
+1. To have participants speak → state your own view first, then `topic({action:"invite", ...})`;
+   never only write "please both of you"; do not box participants into your framing.
 2. If the receipt shows failures → invite the failed targets again.
-3. To summarize → write the conclusion bubble first, then `topic({action:"conclude", ...})`.
+3. Final conclusion → write the conclusion bubble and `topic({action:"conclude", ...})` in the
+   **same** turn; no further invite that turn; prose conclusion without conclude leaves the topic open.
 4. Name people by roster id / short name (listed in the block).
 
 The participant block does not mention `topic`.

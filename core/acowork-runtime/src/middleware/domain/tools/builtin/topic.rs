@@ -23,7 +23,7 @@ use acowork_core::tools::traits::{Tool, ToolContext, ToolResult, ToolSpec};
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::intent_send::{IntentSendConfig, PendingTopicInvite};
+use super::intent_send::{IntentSendConfig, PendingTopicConclude, PendingTopicInvite};
 
 pub struct TopicTool {
     config: IntentSendConfig,
@@ -107,7 +107,7 @@ impl Tool for TopicTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "topic".to_string(),
-            description: "Group-topic host control (ADR-138). Use only when this turn's panel block says you are the host. action=invite: wake roster participants (pass ids or short labels from the panel block; omit participants to invite everyone on the roster). Call invite in the same turn as your opinion — delivery waits until your answer is posted. action=conclude: stop inviting on this topic after you posted the summary. Do not rely on prose @-mentions for delivery.".to_string(),
+            description: "Group-topic host control (ADR-138). Use only when this turn's panel block says you are the host. action=invite: wake roster participants (ids or short labels from the panel block; omit participants = whole roster). Call invite in the same turn as your opinion — delivery waits until your answer is posted. action=conclude: required in the same turn as your final conclusion — stamps panel_close on that answer so the topic capsule closes; do not invite again in that turn. Do not rely on prose @-mentions for delivery.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -200,8 +200,12 @@ impl Tool for TopicTool {
             })
             .unwrap_or_default();
 
-        // ── invite: defer to this turn's answer row when possible ────────
-        if action == "invite" && host_row_param.is_none() {
+        // ── invite / conclude: defer to this turn's answer row when possible ──
+        // When an answer_row_id is already minted, never fall through to an
+        // immediate Gateway call without host_row: that would stamp/wake the
+        // *prior* host row, then this turn's answer lands without panel_close
+        // / mentions and (for conclude) re-opens the topic.
+        if host_row_param.is_none() {
             if let (Some(link), Some(sid)) = (
                 self.config.chat_execute.as_ref(),
                 ctx.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
@@ -214,7 +218,12 @@ impl Tool for TopicTool {
                         .unwrap_or_default()
                 };
                 if !answer_row_id.is_empty() {
-                    if let Some(host) = link.host.upgrade() {
+                    let Some(host) = link.host.upgrade() else {
+                        return Ok(Self::fail(
+                            "topic defer failed: chat host unavailable — retry",
+                        ));
+                    };
+                    if action == "invite" {
                         let queued = host
                             .lock()
                             .await
@@ -227,17 +236,46 @@ impl Tool for TopicTool {
                                 },
                             )
                             .await;
-                        if queued {
-                            return Ok(Self::ok_json(serde_json::json!({
-                                "ok": true,
-                                "action": "invite",
-                                "deferred": true,
-                                "host_row": answer_row_id,
-                                "topic": topic,
-                                "participants": participants,
-                                "note": "invite will deliver after this answer is posted to the group",
-                            })));
+                        if !queued {
+                            return Ok(Self::fail(
+                                "topic invite defer failed: chat projection missing — retry",
+                            ));
                         }
+                        return Ok(Self::ok_json(serde_json::json!({
+                            "ok": true,
+                            "action": "invite",
+                            "deferred": true,
+                            "host_row": answer_row_id,
+                            "topic": topic,
+                            "participants": participants,
+                            "note": "invite will deliver after this answer is posted to the group",
+                        })));
+                    }
+                    if action == "conclude" {
+                        let queued = host
+                            .lock()
+                            .await
+                            .queue_topic_conclude(
+                                sid,
+                                PendingTopicConclude {
+                                    topic: topic.clone(),
+                                    host_row: answer_row_id.clone(),
+                                },
+                            )
+                            .await;
+                        if !queued {
+                            return Ok(Self::fail(
+                                "topic conclude defer failed: chat projection missing — retry",
+                            ));
+                        }
+                        return Ok(Self::ok_json(serde_json::json!({
+                            "ok": true,
+                            "action": "conclude",
+                            "deferred": true,
+                            "host_row": answer_row_id,
+                            "topic": topic,
+                            "note": "panel_close will stamp after this answer is posted to the group",
+                        })));
                     }
                 }
             }
