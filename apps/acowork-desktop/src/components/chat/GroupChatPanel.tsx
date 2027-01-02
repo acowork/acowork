@@ -1236,6 +1236,9 @@ export function GroupChatPanel({
     [],
   );
 
+  // Prepend stability is `VirtualRowList`'s `anchorTo: "end"` — do NOT pass
+  // `older.length` as a height-delta prependSignal; that conflates growth
+  // above the viewport with live bottom growth and re-pins follow to the tail.
   const {
     ref: scrollRef,
     stickNow,
@@ -1245,7 +1248,7 @@ export function GroupChatPanel({
     [win?.tail.length ?? 0, activeGroupId],
     activeGroupId,
     () => {},
-    win?.older.length ?? 0,
+    undefined,
     positionAtBottom,
     // Same rule as the 1:1 surface: a locate owns the viewport until its fade
     // ends, so the follow is never re-pinned into the page it just loaded.
@@ -1520,7 +1523,7 @@ export function GroupChatPanel({
   const hasMoreNewer = win ? win.lastPos < win.total - 1 : false;
   // Auto-pagination: scrolling into the top band fires the next older page;
   // reaching the bottom band (only after a locate parks the window mid-history)
-  // pages back toward the newest. `useStickToBottom`'s prepend-anchoring holds
+  // pages back toward the newest. `VirtualRowList`'s `anchorTo: "end"` holds
   // the reading position as older rows land above.
   const handleStreamScroll = (event: UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
@@ -2170,7 +2173,10 @@ export function GroupChatPanel({
           onViewportScroll={handleStreamScroll}
         >
           {hasMoreOlder && (
-            <div className="py-2 text-center text-10 text-text-tertiary">
+            // Fixed band height: the banner sits ABOVE the virtualizer, so a
+            // spinner↔label swap that changes height is a scroll jump the
+            // end-anchor cannot see. h-6 matches the spinner+label line.
+            <div className="flex h-6 items-center justify-center text-10 text-text-tertiary">
               {win?.loadingOlder ? (
                 <span className="inline-flex items-center justify-center gap-1.5">
                   <Loader2 className="h-3 w-3 animate-spin" />

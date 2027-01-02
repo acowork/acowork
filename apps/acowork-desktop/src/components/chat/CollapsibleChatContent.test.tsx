@@ -26,6 +26,7 @@
  * the browser path would be the only one ever exercised.
  */
 import { fireEvent, render } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { CollapsibleChatContent } from "./CollapsibleChatContent";
 import {
@@ -57,6 +58,25 @@ function toggle(container: HTMLElement): HTMLElement | null {
 }
 
 describe("CollapsibleChatContent", () => {
+  it("is closed on the first commit, before the layout effect measures the cut", () => {
+    // The transcript row is measured DURING the commit (the virtualizer's ref
+    // callback), before any layout effect of this subtree has run, so an open
+    // first commit reports the WHOLE answer as the row's height — 1652px
+    // against a settled 455px in the live transcript, a ±1200px swing on every
+    // row mount (and rows mount on every scroll frame). A server render runs
+    // no effects, which is exactly the pre-measurement DOM: the clip must
+    // already carry a ceiling there.
+    const text = longText();
+    const html = renderToStaticMarkup(
+      <CollapsibleChatContent text={text}>
+        <div>{text}</div>
+      </CollapsibleChatContent>,
+    );
+    expect(html).toContain(
+      `max-height:calc(${RUN_ANSWER_COLLAPSED_LINES}lh + ${FOLD_FADE_BAND_PX}px)`,
+    );
+  });
+
   it("shows short content whole, with nothing to expand", () => {
     const { container } = render(
       <CollapsibleChatContent text="short answer">

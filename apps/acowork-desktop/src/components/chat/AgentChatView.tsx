@@ -882,11 +882,12 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
   // refresh (poll tick, re-render with a fresh object) yank an upward-scrolling
   // reader back down. Deps key on `tail.length` — the appended newest page —
   // NOT the total rows, so `loadOlder` (which prepends into `older`) leaves the
-  // trigger unchanged and does not jump to the bottom; the hook's prepend
-  // anchoring (see `useStickToBottom`) holds the visible rows put as older
-  // content appears above them — the viewport sets `overflow-anchor: none`
-  // so the browser does not double-compensate (its native anchor latches onto
-  // the top control and shoves the reading position down instead).
+  // trigger unchanged and does not jump to the bottom. Prepend stability is
+  // `VirtualRowList`'s `anchorTo: "end"` (same contract as the exec list) —
+  // do NOT pass `older.length` as a height-delta prependSignal; that conflates
+  // growth above the viewport with live bottom growth and re-pins follow.
+  // The viewport still sets `overflow-anchor: none` so the browser does not
+  // fight the virtualizer's end anchor.
   // Bottom-positioning mechanism for the follow controller: the transcript is
   // virtualized, so a single `scrollTop = scrollHeight` write cannot land on a
   // bottom whose height is still an estimate (and may not be sized at all on
@@ -905,7 +906,7 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
     [win?.tail.length ?? 0, sessionId],
     sessionId,
     undefined,
-    win?.older.length ?? 0,
+    undefined,
     positionAtBottom,
     // A locate owns the viewport until its fade ends: the follow must not
     // re-pin into the page the jump just loaded (that is what buried the row
@@ -1351,9 +1352,9 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
 
   // Auto-pagination: reaching the top band triggers the next older page — no
   // click. Guarded by `hasMore` and the in-flight `loadingOlder` flag so it
-  // can neither run past the oldest row nor overlap a request. The
-  // prepend-anchoring in `useStickToBottom` then holds the reading position
-  // as the new page lands above.
+  // can neither run past the oldest row nor overlap a request. The list's
+  // `anchorTo: "end"` then holds the reading position as the new page lands
+  // above.
   const handleStreamScroll = (event: UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
     setScrolledFromTop(el.scrollTop > SCROLL_EDGE_SHADOW_THRESHOLD_PX);
@@ -1387,7 +1388,10 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
           onViewportScroll={handleStreamScroll}
         >
           {hasMoreOlder && (
-            <div className="py-2 text-center text-10 text-text-tertiary">
+            // Fixed band height: the banner sits ABOVE the virtualizer, so a
+            // spinner↔label swap that changes height is a scroll jump the
+            // end-anchor cannot see. h-6 matches the spinner+label line.
+            <div className="flex h-6 items-center justify-center text-10 text-text-tertiary">
               {win?.loadingOlder ? (
                 <span className="inline-flex items-center justify-center gap-1.5">
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -1406,10 +1410,10 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
           {/* Virtualized transcript window (render-perf L2): only viewport rows
             + overscan are in the DOM, so a keystroke — or a doorbell refresh —
             costs a bounded number of row renders regardless of loaded pages.
-            Prepend anchoring stays with `useStickToBottom` (scroll-container
-            level; virtualization does not move it). The shell remounts on
-            session change via `key` — the documented contract against a
-            stale scroll offset (white pane). */}
+            Prepend stability is the shell's `anchorTo: "end"` (same contract
+            as the exec list). The shell remounts on session change via `key`
+            — the documented contract against a stale scroll offset (white
+            pane). */}
           <VirtualRowList
             key={sessionId}
             ref={listRef}

@@ -22,7 +22,14 @@ interface FakeScroller {
 
 /** A scroll element that clamps like a browser does, and counts its writes. */
 function makeElement(height: number, viewport: number) {
-  const el = { scrollHeight: height, clientHeight: viewport, writes: 0 };
+  const el = {
+    scrollHeight: height,
+    clientHeight: viewport,
+    writes: 0,
+    // `clampedScrollToFn` pushes the new total into the sizer before it reads
+    // the max; a bare object has no sizer to find.
+    querySelector: () => null,
+  };
   let top = 0;
   Object.defineProperty(el, "scrollTop", {
     get: () => top,
@@ -44,6 +51,9 @@ const call = (el: unknown, offset: number, adjustments = 0, scrollOffset = 0) =>
     scrollElement: el,
     options: { horizontal: false },
     scrollOffset,
+    // The shell syncs the sizer to the virtualizer's total before it reads the
+    // max; this fake has no sizer, so the total is the element's own height.
+    getTotalSize: () => (el as FakeScroller).scrollHeight,
   }) as ReturnType<Fn>;
 
 describe("clampedScrollToFn: a request past the end settles on the end", () => {

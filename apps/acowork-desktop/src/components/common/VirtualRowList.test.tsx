@@ -21,7 +21,11 @@
 import { act, render } from "@testing-library/react";
 import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { VirtualRowList, type VirtualRowListHandle } from "./VirtualRowList";
+import {
+  VirtualRowList,
+  directionalRangeExtractor,
+  type VirtualRowListHandle,
+} from "./VirtualRowList";
 
 // Deterministic geometry: offsetHeight from data-oh; elements without the
 // attribute measure 0 (the shell's own record() guard ignores 0 heights).
@@ -47,6 +51,8 @@ function setup(
     rowHeight?: number;
     estimateSize?: (item: Item, index: number, width: number) => number;
     followBottom?: boolean;
+    overscan?: number;
+    prefetchOverscan?: number;
   } = {},
 ) {
   const container = document.createElement("div");
@@ -57,17 +63,20 @@ function setup(
   // scrollToFn assigns it synchronously), scrollHeight tracks the shell's
   // total-size div, clientHeight is the 400px viewport.
   let st = 0;
-  Object.defineProperty(container, "scrollTop", {
-    configurable: true,
-    get: () => st,
-    set: (v: number) => {
-      st = v;
-    },
-  });
   Object.defineProperty(container, "clientHeight", { configurable: true, get: () => 400 });
   Object.defineProperty(container, "scrollHeight", {
     configurable: true,
     get: () => parseFloat((container.firstElementChild as HTMLElement)?.style.height || "0") || 0,
+  });
+  // Clamp like a browser: an unclamped setter hid the settle-overshoot path
+  // (and let end-anchor writes land past a stale max without the retry).
+  Object.defineProperty(container, "scrollTop", {
+    configurable: true,
+    get: () => st,
+    set: (v: number) => {
+      const max = Math.max(0, container.scrollHeight - container.clientHeight);
+      st = Math.max(0, Math.min(v, max));
+    },
   });
   document.body.appendChild(container);
 
@@ -86,6 +95,8 @@ function setup(
       scrollContainerRef={{ current: container }}
       followBottom={follow}
       estimateSize={opts.estimateSize}
+      overscan={opts.overscan}
+      prefetchOverscan={opts.prefetchOverscan}
       rowAttrs={() => ({ "data-oh": String(rowH), "data-testid": "row" })}
       renderItem={() => <span>row</span>}
     />
@@ -128,6 +139,82 @@ function setup(
 let uid = 0;
 const nextPrefix = () => `s${(uid += 1)}`; // session-qualify keys: the height cache is module-level
 
+/** A ResizeObserver that records instead of firing: a test can then land a
+ *  size change on one row at the exact moment it wants (the jsdom stub in
+ *  src/test/setup.ts is a no-op, so nothing re-measures on its own). */
+function recordResizeObservers() {
+  type RoCb = (entries: { target: Element }[]) => void;
+  const callbacks = new Map<Element, Set<RoCb>>();
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    private cb: RoCb;
+    constructor(cb: RoCb) {
+      this.cb = cb;
+    }
+    observe(target: Element) {
+      const set = callbacks.get(target) ?? new Set<RoCb>();
+      set.add(this.cb);
+      callbacks.set(target, set);
+    }
+    unobserve(target: Element) {
+      callbacks.get(target)?.delete(this.cb);
+    }
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  return {
+    fire: (el: Element) => callbacks.get(el)?.forEach((cb) => cb([{ target: el }])),
+    restore: () => {
+      globalThis.ResizeObserver = original;
+    },
+  };
+}
+
+describe("directionalRangeExtractor", () => {
+  const base = { startIndex: 50, endIndex: 60, overscan: 5, count: 200 };
+
+  it("stays symmetric when idle", () => {
+    expect(
+      directionalRangeExtractor(base, { direction: null, prefetch: 12 }),
+    ).toEqual(
+      Array.from({ length: 21 }, (_, i) => 45 + i), // 50-5 .. 60+5
+    );
+  });
+
+  it("pads more above while scrolling backward", () => {
+    expect(
+      directionalRangeExtractor(base, {
+        direction: "backward",
+        prefetch: 12,
+      }),
+    ).toEqual(
+      Array.from({ length: 28 }, (_, i) => 38 + i), // 50-12 .. 60+5
+    );
+  });
+
+  it("pads more below while scrolling forward", () => {
+    expect(
+      directionalRangeExtractor(base, {
+        direction: "forward",
+        prefetch: 12,
+      }),
+    ).toEqual(
+      Array.from({ length: 28 }, (_, i) => 45 + i), // 50-5 .. 60+12
+    );
+  });
+
+  it("forceBackward wins over forward direction (cold prepend warm-up)", () => {
+    expect(
+      directionalRangeExtractor(base, {
+        direction: "forward",
+        prefetch: 12,
+        forceBackward: true,
+      }),
+    ).toEqual(
+      Array.from({ length: 28 }, (_, i) => 38 + i),
+    );
+  });
+});
+
 describe("VirtualRowList shell", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
@@ -136,11 +223,282 @@ describe("VirtualRowList shell", () => {
   it("mounts only viewport rows + overscan for a 500-item list", () => {
     const s = setup(items(500, nextPrefix()));
     const mounted = s.mountedIndexes();
-    // 400px / 40px = 10 visible rows; overscan 5 pads each side. The plan's
-    // acceptance line: DOM rows ≤ viewport rows + overscan (both sides).
+    // 400px / 40px = 10 visible rows; idle overscan 5 pads each side. The
+    // plan's acceptance line: DOM rows ≤ viewport rows + overscan (both sides).
     expect(mounted.length).toBeGreaterThan(0);
     expect(mounted.length).toBeLessThanOrEqual(10 + 5 + 5 + 2);
     expect(mounted[0]).toBe(0);
+  });
+
+  it("a long upward scroll after a jump is never dragged back to the tail", async () => {
+    // The "continuous scroll in one direction still jumps" report. The library
+    // arms a private scrollState on every scrollToIndex and its reconcile
+    // re-targets it every frame for 5 s, blind to the reader: with rows still
+    // converging estimate→measure, one yank to the tail per delta (measured at
+    // ~180 px per scroll tick before the shell deleted the chase). A reader who
+    // only scrolls up must see offset monotonically non-increasing.
+    const prefix = nextPrefix();
+    const s = setup(items(300, prefix), {
+      rowHeight: 40,
+      estimateSize: () => 60,
+    });
+    await s.settle();
+    s.handle.current!.scrollToBottom();
+    s.scroll(s.container.scrollTop);
+    await s.settle();
+
+    let prev = s.container.scrollTop;
+    expect(prev).toBeGreaterThan(0);
+    for (let i = 0; i < 20; i += 1) {
+      s.scroll(Math.max(0, prev - 30));
+      await s.settle();
+      const now = s.container.scrollTop;
+      expect(now).toBeLessThanOrEqual(prev);
+      prev = now;
+    }
+  });
+
+  it("a row above the viewport growing mid-scroll does not move the reader", async () => {
+    // The "it jumps to a few EARLIER messages" report: virtual-core's default
+    // resize predicate skips the compensation for a RE-measure while the
+    // direction is backward ("avoid the cascade"), so a streaming row above
+    // the viewport that grows (group runs, markdown settling, images) pushes
+    // the whole transcript down under a reader who is scrolling up — the
+    // viewport lands on earlier messages. Every grow above the viewport must
+    // be paid for with the same scrollTop decrease.
+    const ro = recordResizeObservers();
+
+    const rows = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll<HTMLElement>("[data-index]")).map((el) => ({
+        el,
+        index: Number(el.dataset.index),
+        top: Number(
+          (el.style.transform.match(/translate3d\(0(?:px)?,\s*(-?[\d.]+)px/) ?? [])[1] ?? 0,
+        ),
+      }));
+
+    try {
+      const s = setup(items(300, nextPrefix()), {
+        rowHeight: 40,
+        estimateSize: () => 40,
+      });
+      await s.settle();
+      s.handle.current!.scrollToBottom();
+      s.scroll(s.container.scrollTop);
+      await s.settle();
+      for (let i = 0; i < 6; i += 1) {
+        s.scroll(Math.max(0, s.container.scrollTop - 40));
+        await s.settle();
+      }
+
+      const before = rows(s.container);
+      const topRow = before.find(
+        (r) => r.top <= s.container.scrollTop && r.top + 40 > s.container.scrollTop,
+      );
+      expect(topRow).toBeDefined();
+      const above = before.filter((r) => r.index < topRow!.index);
+      expect(above.length).toBeGreaterThan(0);
+      const grow = above[above.length - 1]!;
+      // The reader's place is the row at the viewport top, not the first
+      // mounted one — rows ABOVE the grower are supposed to move down-screen
+      // (they are the content the growth pushes away).
+      const screenBefore = topRow!.top - s.container.scrollTop;
+
+      // The row above grows 100px and its ResizeObserver lands mid-scroll.
+      grow.el.dataset.oh = "140";
+      act(() => {
+        ro.fire(grow.el);
+      });
+      await s.settle();
+
+      const after = rows(s.container);
+      const first = after.find((r) => r.index === topRow!.index);
+      expect(first).toBeDefined();
+      expect(Math.abs(first!.top - s.container.scrollTop - screenBefore)).toBeLessThanOrEqual(2);
+    } finally {
+      ro.restore();
+    }
+  });
+
+  it("a measurement that commits nothing still leaves a following reader at the tail", async () => {
+    const ro = recordResizeObservers();
+    try {
+      const s = setup(items(30, nextPrefix()), { followBottom: true });
+      await s.settle();
+      const maxTop = () => s.container.scrollHeight - s.container.clientHeight;
+      expect(s.container.scrollTop).toBe(maxTop());
+
+      // A mounted row grows after everything settled: the visible range does
+      // not change, so react-virtual re-renders nothing (direct DOM updates),
+      // the pin effect never runs, and the reader was left short of the tail —
+      // measured on a fresh session: scrollTop 65 against a max of 259.
+      const mounted = Array.from(
+        s.container.querySelectorAll<HTMLElement>("[data-index]"),
+      );
+      const last = mounted[mounted.length - 1]!;
+      last.dataset.oh = "200";
+      act(() => ro.fire(last));
+      await s.settle();
+      expect(s.container.scrollTop).toBe(maxTop());
+    } finally {
+      ro.restore();
+    }
+  });
+
+  it("an unmounted row whose estimate grows does not shift the reader", async () => {
+    // estimateSize is derived from live content in the chat adapters (a run
+    // block's rounds, a streaming body) and virtual-core re-asks it on every
+    // re-render. With no resizeItem behind the change, a grown estimate on an
+    // off-screen row above the viewport pushes every row below it down
+    // uncompensated — the reader lands on earlier messages (measured: exactly
+    // the estimate's delta). The shell freezes a key's first estimate, so a
+    // size can only change through a measurement, which IS compensated.
+    const pref = nextPrefix();
+    const est = new Map<string, number>();
+    const s = setup(items(400, pref), {
+      rowHeight: 60,
+      estimateSize: (item) => est.get(item.id) ?? 60,
+    });
+    await s.settle();
+    s.handle.current!.scrollToBottom();
+    s.scroll(s.container.scrollTop);
+    await s.settle();
+    for (let i = 0; i < 20; i += 1) {
+      s.scroll(Math.max(0, s.container.scrollTop - 100));
+      await s.settle();
+    }
+
+    const rows = () =>
+      Array.from(s.container.querySelectorAll<HTMLElement>("[data-index]")).map((el) => ({
+        index: Number(el.dataset.index),
+        top: Number(
+          (el.style.transform.match(/translate3d\(0(?:px)?,\s*(-?[\d.]+)px/) ?? [])[1] ?? 0,
+        ),
+      }));
+    const before = rows();
+    const anchor = before.find(
+      (r) => r.top <= s.container.scrollTop && r.top + 60 > s.container.scrollTop,
+    );
+    expect(anchor).toBeDefined();
+    const screenBefore = anchor!.top - s.container.scrollTop;
+
+    const target = items(400, pref)[Math.max(0, anchor!.index - 60)]!;
+    est.set(target.id, 260);
+    s.commit(items(400, pref));
+    await s.settle();
+
+    const same = rows().find((r) => r.index === anchor!.index);
+    expect(same).toBeDefined();
+    expect(Math.abs(same!.top - s.container.scrollTop - screenBefore)).toBeLessThanOrEqual(2);
+  });
+
+  it("a row measured at zero height keeps its slot instead of collapsing", async () => {
+    // Observed live in a fresh session: `[vrl:overlap] short idx=204 slot=0
+    // real=120` — a row measured before it had layout got a 0px slot, so the
+    // sizer came up short (the tail unreachable) and the rows below painted on
+    // top of it. A zero measurement must fall back to the row's known height;
+    // the ResizeObserver corrects it for real as soon as the row lays out.
+    const ro = recordResizeObservers();
+    try {
+      const s = setup(items(60, nextPrefix()), { rowHeight: 120, estimateSize: () => 120 });
+      await s.settle();
+      const last = s.mountedIndexes().at(-1)!;
+      const rowOf = (i: number) =>
+        s.container.querySelector<HTMLElement>(`[data-index="${i}"]`)!;
+      const topOf = (i: number) =>
+        Number(
+          (rowOf(i).style.transform.match(/translate3d\(0(?:px)?,\s*(-?[\d.]+)px/) ?? [])[1] ?? 0,
+        );
+      const target = rowOf(last);
+      const topBefore = topOf(last);
+      const sizerBefore = parseFloat(
+        (s.container.firstElementChild as HTMLElement).style.height || "0",
+      );
+
+      // The row lays out at 0 (hidden ancestor / pre-layout pass) and reports.
+      target.dataset.oh = "0";
+      act(() => {
+        ro.fire(target);
+      });
+      await s.settle();
+
+      expect(topOf(last)).toBe(topBefore);
+      expect(parseFloat((s.container.firstElementChild as HTMLElement).style.height || "0")).toBe(
+        sizerBefore,
+      );
+
+      // The real answer then arrives and the slot follows it.
+      target.dataset.oh = "200";
+      act(() => {
+        ro.fire(target);
+      });
+      await s.settle();
+      expect(topOf(last)).toBe(topBefore);
+      expect(
+        parseFloat((s.container.firstElementChild as HTMLElement).style.height || "0"),
+      ).toBe(sizerBefore + 80);
+    } finally {
+      ro.restore();
+    }
+  });
+
+  it("upward scroll mounts a deeper band above than below", async () => {
+    // Directional prefetch: while scrolling backward, ahead pad is
+    // prefetchOverscan (12) and behind stays overscan (5).
+    const s = setup(items(500, nextPrefix()), {
+      overscan: 5,
+      prefetchOverscan: 12,
+      estimateSize: () => 40,
+    });
+    await s.settle();
+
+    s.handle.current!.scrollToIndex(100, "start");
+    s.scroll(s.container.scrollTop);
+    await s.settle();
+    const idleMounted = s.mountedIndexes();
+    const idleFirst = idleMounted[0]!;
+
+    // Nudge up so virtual-core records scrollDirection === "backward".
+    s.scroll(Math.max(0, s.container.scrollTop - 30));
+    await s.settle();
+    const upMounted = s.mountedIndexes();
+    const upFirst = upMounted[0]!;
+    const upLast = upMounted[upMounted.length - 1]!;
+
+    // Ahead of upward scroll = lower indices: first index drops by ~prefetch
+    // delta vs the idle band (12 - 5 = 7), not merely one row.
+    expect(upFirst).toBeLessThanOrEqual(idleFirst - 5);
+    // Behind pad stays tight: last index should not run away past idle+prefetch.
+    expect(upLast - upFirst).toBeLessThanOrEqual(10 + 12 + 5 + 4);
+  });
+
+  it("cold head prepend warms older rows above the parked viewport", async () => {
+    // loadOlder near the top: end-anchor keeps the old head in view (now at
+    // index = prependedCount). Forced backward bias on that commit must mount
+    // into the new cold page above — not only the idle overscan of 5.
+    const prefix = nextPrefix();
+    const base = items(80, prefix);
+    const s = setup(base, {
+      overscan: 5,
+      prefetchOverscan: 12,
+      estimateSize: () => 40,
+    });
+    await s.settle();
+
+    s.handle.current!.scrollToIndex(0, "start");
+    s.scroll(0);
+    await s.settle();
+
+    const older = Array.from({ length: 30 }, (_, i) => ({
+      id: `older-${prefix}-${i}`,
+    }));
+    s.commit([...older, ...base]);
+    // Assert on the warm commit itself (before the rAF clear): some of the
+    // prepended page must be in the DOM above the parked old head.
+    s.scroll(s.container.scrollTop);
+    const mounted = s.mountedIndexes();
+    expect(mounted.some((i) => i < 30)).toBe(true);
+    expect(mounted[0]!).toBeLessThanOrEqual(30 - 12);
   });
 
   it("handle: scrollToIndex moves the mounted window and queries report it", () => {
@@ -171,6 +529,112 @@ describe("VirtualRowList shell", () => {
     s.scroll(s.container.scrollTop);
     expect(s.mountedIndexes()).toContain(250);
     expect(s.handle.current!.scrollToKey(`${prefix}-99999`)).toBe(false);
+  });
+
+  it("a prepend keeps the mid-list row in view (anchorTo end)", async () => {
+    // The group-chat jump-to-bottom regression: without `anchorTo: "end"`, a
+    // height-delta compensator (or a bare scrollTop leave) lets the reading
+    // position drift toward the tail as older pages land above — and follow
+    // then re-pins. End-anchor must keep the parked row in the viewport
+    // across the prepend commit, and must not yank to the newest row.
+    const prefix = nextPrefix();
+    const base = items(100, prefix);
+    // Fixed estimate (= measured data-oh) so the prepended block's height is
+    // deterministic and does not fight the module-level measured-height cache.
+    const s = setup(base, { estimateSize: () => 40 });
+    await s.settle();
+
+    const midKey = `${prefix}-50`;
+    s.handle.current!.scrollToIndex(50, "start");
+    s.scroll(s.container.scrollTop);
+    await s.settle();
+    expect(s.handle.current!.isKeyInViewport(midKey)).toBe(true);
+    const topBefore = s.container.scrollTop;
+
+    const older = Array.from({ length: 40 }, (_, i) => ({ id: `older-${prefix}-${i}` }));
+    s.commit([...older, ...base]);
+    // In-frame: syncSizerToTotal lets the end-anchor write land on THIS commit
+    // against the new total. A one-frame settle-overshoot hitch was the
+    // "scroll jumps when loadOlder lands" report — assert before any rAF.
+    const topRightAfterCommit = s.container.scrollTop;
+    const prependedPx = 40 * (40 + 4); // rowHeight + gap
+    expect(topRightAfterCommit).toBeGreaterThanOrEqual(topBefore + prependedPx - 80);
+
+    // Sync the virtualizer's offset to the end-anchor write (scrollToFn does
+    // not dispatch a scroll event on its own in this harness).
+    s.scroll(s.container.scrollTop);
+    await s.settle();
+    s.scroll(s.container.scrollTop);
+
+    // After measurement settles the parked row stays put — no yank to tail.
+    const maxTop = s.container.scrollHeight - s.container.clientHeight;
+    expect(s.container.scrollTop).toBeGreaterThanOrEqual(topBefore + prependedPx - 80);
+    expect(s.container.scrollTop).toBeLessThan(maxTop - 80);
+    expect(s.handle.current!.isKeyInViewport(midKey)).toBe(true);
+  });
+
+  it("cold prepend rows adjust through estimate→measure while scrolling up", async () => {
+    // Never-shown rows start on a coarse estimate; already-shown rows use the
+    // measuredHeights cache and do not hitch. loadOlder + continued upward
+    // scroll must still keep the parked key in view once measures land
+    // (shouldAdjust forces compensation for uncached / large-delta sizes
+    // even while scrollDirection is backward).
+    const prefix = nextPrefix();
+    const base = items(80, prefix);
+    const s = setup(base, {
+      rowHeight: 40,
+      estimateSize: (item) =>
+        String(item.id).startsWith(`older-${prefix}`) ? 80 : 40,
+    });
+    await s.settle();
+
+    const midKey = `${prefix}-40`;
+    s.handle.current!.scrollToIndex(40, "start");
+    s.scroll(s.container.scrollTop);
+    await s.settle();
+    expect(s.handle.current!.isKeyInViewport(midKey)).toBe(true);
+
+    const older = Array.from({ length: 30 }, (_, i) => ({
+      id: `older-${prefix}-${i}`,
+    }));
+    s.commit([...older, ...base]);
+    s.scroll(s.container.scrollTop);
+    s.scroll(Math.max(0, s.container.scrollTop - 60));
+    await s.settle();
+    s.scroll(s.container.scrollTop);
+
+    expect(s.handle.current!.isKeyInViewport(midKey)).toBe(true);
+    const maxTop = s.container.scrollHeight - s.container.clientHeight;
+    expect(s.container.scrollTop).toBeLessThan(maxTop - 80);
+  });
+
+  it("slow scroll-up after a prepend keeps climbing (no hold bounce)", async () => {
+    // Guarding the reading-hold regression: stepped scroll with settle
+    // between ticks must not snap back to the prepend capture.
+    const prefix = nextPrefix();
+    const base = items(100, prefix);
+    const s = setup(base, { estimateSize: () => 40 });
+    await s.settle();
+
+    s.handle.current!.scrollToIndex(50, "start");
+    s.scroll(s.container.scrollTop);
+    await s.settle();
+
+    const older = Array.from({ length: 40 }, (_, i) => ({
+      id: `older-${prefix}-${i}`,
+    }));
+    s.commit([...older, ...base]);
+    s.scroll(s.container.scrollTop);
+    const afterPrepend = s.container.scrollTop;
+
+    s.scroll(afterPrepend - 50);
+    await s.settle();
+    s.scroll(s.container.scrollTop - 50);
+    await s.settle();
+    s.scroll(s.container.scrollTop - 50);
+    await s.settle();
+
+    expect(s.container.scrollTop).toBeLessThan(afterPrepend - 120);
   });
 
   it("scrollToBottom is honest: false on zero items, true once positioned", () => {

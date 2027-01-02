@@ -68,6 +68,23 @@ const FALLBACK_CHARS_PER_LINE = 80;
  *  asked for a fold, not an animation. */
 const CLIP_TRANSITION_MS = 180;
 
+/**
+ * The ceiling the clip wears on its FIRST commit, in CSS.
+ *
+ * The clip must be closed from the very first paint, not from the layout
+ * effect that measures the cut: the transcript row is measured DURING the
+ * commit (the virtualizer's ref callback), before any layout effect of the
+ * subtree has run, so an unclipped first commit reports the WHOLE answer as
+ * the row's height. Measured live in the 1:1 transcript: 1652px reported on
+ * the mount and 455px once clamped — a ±1200px swing on every row mount, and
+ * rows mount on every scroll frame. That is what made the transcript flash,
+ * overlap and never settle on its tail. `lh` is the line box of the type the
+ * fold is measured in, so the guess lands within a line of the measured cut;
+ * the effect then replaces it with the exact pixel value in the same frame
+ * (the ResizeObserver reports the difference).
+ */
+const FIRST_PAINT_CEILING = `calc(${RUN_ANSWER_COLLAPSED_LINES}lh + ${FOLD_FADE_BAND_PX}px)`;
+
 interface CollapsibleChatContentProps {
   /** The content to fold. Measured in place, so it must be the element that
    *  actually paints the text (markdown, plain text, anything). */
@@ -165,6 +182,9 @@ export const CollapsibleChatContent = memo(function CollapsibleChatContent({
    *  inside the clip would only put the arrow back on top of the text. */
   const [clampPx, setClampPx] = useState<number | null>(null);
   const [fullPx, setFullPx] = useState<number | null>(null);
+  /** Whether `measure` has decided anything yet. Before that the clip wears
+   *  `FIRST_PAINT_CEILING` — never nothing. */
+  const [settled, setSettled] = useState(false);
 
   /**
    * Measure the content: how many lines it really takes, and where the tenth
@@ -174,6 +194,7 @@ export const CollapsibleChatContent = memo(function CollapsibleChatContent({
   const measure = useCallback(() => {
     const el = contentRef.current;
     if (!el) return;
+    setSettled(true);
     // The markdown shell owns the type: `.prose prose-sm` carries the app's
     // font scale and the chat's leading. Measuring anything else would cut
     // the text where the reader does not see a line break.
@@ -290,7 +311,12 @@ export const CollapsibleChatContent = memo(function CollapsibleChatContent({
         data-chat-fold-fade={folded ? "" : undefined}
         className={`overflow-hidden transition-[max-height] duration-200 ease-out${className ? ` ${className}` : ""}`}
         style={{
-          maxHeight: clipHeight === null ? undefined : `${clipHeight}px`,
+          maxHeight:
+            clipHeight !== null
+              ? `${clipHeight}px`
+              : settled
+                ? undefined
+                : FIRST_PAINT_CEILING,
           transitionDuration: `${CLIP_TRANSITION_MS}ms`,
           maskImage: fadeMask,
           WebkitMaskImage: fadeMask,

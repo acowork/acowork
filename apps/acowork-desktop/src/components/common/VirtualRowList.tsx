@@ -20,17 +20,24 @@
  *     forced scroll event) that `VirtualMessageList` had to learn the hard
  *     way;
  *   - an imperative handle with data-derived queries (first/last visible
- *     index/key, scrollToIndex/Key/Bottom/Top, isKeyInViewport).
+ *     index/key, scrollToIndex/Key/Bottom/Top, isKeyInViewport);
+ *   - directional prefetch (`rangeExtractor`): mount a larger band ahead of
+ *     the scroll direction (and briefly after a cold head prepend) so
+ *     estimate→measure converges off-screen — the web stand-in for
+ *     RecyclerView pre-layout. Memory stays bounded by the mounted DOM band;
+ *     the measured-height map is numbers only and is never cleared here.
  *
  * What the shell deliberately does NOT own:
  *   - row semantics — the adapter supplies `keyOf` / `renderItem` /
  *     `estimateSize` / per-row attrs;
  *   - store subscriptions, pagination triggers, follow-to-bottom policy —
  *     those live in the surface (`useStickToBottom`, `useScrollController`);
- *   - prepend scroll anchoring — it is a scroll-container-level
- *     scrollHeight-delta concern and already lives in the surface's follow
- *     controller; virtualization does not move it (scrollHeight equals the
- *     virtualizer's total size either way).
+ *   - follow-on-append — Chat surfaces drive that through `followBottom`, not
+ *     the virtualizer's `followOnAppend` (kept false here so the two never
+ *     dual-follow). Prepend stability IS owned here via `anchorTo: "end"`,
+ *     the same contract `transcriptScrollPolicy` gives the exec list — a
+ *     scrollHeight-delta compensator in the surface must not also run, or the
+ *     two fight and the reader drifts toward the tail.
  *
  * Session switching: the parent MUST key this component by the session
  * identity (same contract `VirtualMessageList` documents at its header) —
@@ -48,6 +55,7 @@ import React, {
   useState,
 } from "react";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import { TRANSCRIPT_SCROLL_END_THRESHOLD_PX } from "../chat/transcriptScrollPolicy";
 import { decideBottomPin } from "./bottomAnchor";
 
 /** Fallback row height when neither the measured cache nor the adapter's
@@ -55,10 +63,59 @@ import { decideBottomPin } from "./bottomAnchor";
  *  under-fills rather than over-fills the estimate; measurements correct it
  *  on first mount. */
 const DEFAULT_ROW_HEIGHT_PX = 64;
+/** Behind / idle half of the mount band (symmetric when not scrolling). */
+const DEFAULT_OVERSCAN = 5;
+/** Ahead half while scrolling — RecyclerView-style directional prefetch so
+ *  cold rows mount and measure before they enter the viewport. */
+const DEFAULT_PREFETCH_OVERSCAN = 12;
 /** How long a `scrollToKey` request keeps re-centring while row measurements
  *  converge. Long enough for the commits that follow a window replacement,
  *  short enough that it never fights a reader who scrolls away. */
 const KEY_PIN_MS = 600;
+
+export type ScrollBiasDirection = "forward" | "backward";
+
+/**
+ * Asymmetric mount band: pad more rows in the scroll direction so estimate→
+ * measure converges off-screen. Idle (`direction` null, no force) stays
+ * symmetric on `range.overscan`. Exported for unit tests.
+ */
+export function directionalRangeExtractor(
+  range: {
+    startIndex: number;
+    endIndex: number;
+    overscan: number;
+    count: number;
+  },
+  opts: {
+    direction: ScrollBiasDirection | null;
+    prefetch: number;
+    forceBackward?: boolean;
+  },
+): number[] {
+  const behind = range.overscan;
+  const ahead = Math.max(behind, opts.prefetch);
+  const bias: ScrollBiasDirection | null = opts.forceBackward
+    ? "backward"
+    : opts.direction;
+  let startPad = behind;
+  let endPad = behind;
+  if (bias === "backward") {
+    startPad = ahead;
+    endPad = behind;
+  } else if (bias === "forward") {
+    startPad = behind;
+    endPad = ahead;
+  }
+  if (range.count <= 0) return [];
+  const start = Math.max(range.startIndex - startPad, 0);
+  const end = Math.min(range.endIndex + endPad, range.count - 1);
+  if (end < start) return [];
+  const len = end - start + 1;
+  const arr = new Array<number>(len);
+  for (let i = 0; i < len; i++) arr[i] = start + i;
+  return arr;
+}
 
 /** Bottom-pin tuning — the anchor re-pins on every commit until the layout
  *  settles (measurements land). MAX is a safety valve; the release rule
@@ -68,9 +125,6 @@ const BOTTOM_PIN_MAX_MS = 2000;
 // ResizeObserver instances per element. WeakMap so they're GC'd when the
 // element is removed from the DOM (virtual list recycling).
 const resizeObservers = new WeakMap<HTMLElement, ResizeObserver>();
-
-/** Temporary probe throttle, remove with the [vrl] probe. */
-let probeAt = 0;
 
 /**
  * Shared scrollToFn for every virtualized surface (chat transcript included).
@@ -86,29 +140,86 @@ let probeAt = 0;
  * loops forever; an up-to-date offset has nothing to refresh. Either way: no
  * force. One implementation, so a fix here reaches every caller.
  */
-/** One pending "land on the end" retry per scroll element. A second clamped
- *  request while one is in flight is the same request (the end), so it joins
- *  the pending frame instead of queueing another — the retry can never loop. */
-const endRetries = new WeakMap<HTMLElement, { id: number; raf: boolean }>();
+/**
+ * Marks the virtualizer's sizer inside the scrollport. `clampedScrollToFn`
+ * finds it so a prepend's end-anchor write can sync `style.height` to
+ * `getTotalSize()` BEFORE assigning `scrollTop` — see `syncSizerToTotal`.
+ */
+export const VIRTUAL_SIZER_ATTR = "data-acowork-virtual-sizer";
 
-/** Schedule (once) a write to the element's live end on the next frame. */
-function settleToEnd(element: HTMLElement, axis: "scrollLeft" | "scrollTop"): void {
-  if (endRetries.has(element)) return;
+/** One pending "land the overshot target" retry per scroll element. A second
+ *  clamped request while one is in flight replaces the intended target (same
+ *  frame's layout race), so it joins the pending frame instead of queueing
+ *  another — the retry can never loop. */
+const endRetries = new WeakMap<
+  HTMLElement,
+  { id: number; raf: boolean; intended: number; armedAt: number }
+>();
+
+/**
+ * With `directDomUpdates`, react-virtual applies the sizer's pixel size in a
+ * layout effect that runs AFTER `_willUpdate`'s scroll write. A prepend's
+ * end-anchor target then clamps against the pre-prepend `scrollHeight`, and
+ * the next-frame settle is a visible hitch on every `loadOlder`. Push the
+ * virtualizer's already-known total into the sizer before reading max /
+ * writing scrollTop so the browser can honour the intended offset in-frame.
+ */
+function syncSizerToTotal<TScrollElement extends HTMLElement, TItemElement extends Element>(
+  element: HTMLElement,
+  instance: Virtualizer<TScrollElement, TItemElement>,
+): void {
+  const total = instance.getTotalSize();
+  if (!Number.isFinite(total) || total < 0) return;
+  const sizer = element.querySelector<HTMLElement>(`[${VIRTUAL_SIZER_ATTR}]`);
+  if (!sizer) return;
+  const prop = instance.options.horizontal ? "width" : "height";
+  const next = `${total}px`;
+  if (sizer.style[prop] !== next) sizer.style[prop] = next;
+}
+
+/**
+ * Schedule (once) a write of `intended` (clamped to the live max) on the next
+ * frame. Safety net for any remaining sizer lag after `syncSizerToTotal`.
+ * Lands on `min(intended, max)` — never blindly on `max` (that yanked
+ * mid-list end-anchor prepends to the tail). Skip if the reader left.
+ */
+function settleOvershoot(
+  element: HTMLElement,
+  axis: "scrollLeft" | "scrollTop",
+  intended: number,
+): void {
+  const armedAt = element[axis] as number;
+  const pending = endRetries.get(element);
+  if (pending !== undefined) {
+    // Same-frame repeat: keep the latest intended, keep the original arm.
+    pending.intended = intended;
+    return;
+  }
   const run = () => {
+    const slot = endRetries.get(element);
     endRetries.delete(element);
-    const max = axis === "scrollTop"
-      ? element.scrollHeight - element.clientHeight
-      : element.scrollWidth - element.clientWidth;
-    element[axis] = Math.max(0, max);
+    if (!slot) return;
+    const max = Math.max(
+      0,
+      axis === "scrollTop"
+        ? element.scrollHeight - element.clientHeight
+        : element.scrollWidth - element.clientWidth,
+    );
+    const current = element[axis] as number;
+    // Left the armed spot (a real scroll-up). Threshold matches the
+    // transcript's end noise band.
+    if (current < slot.armedAt - TRANSCRIPT_SCROLL_END_THRESHOLD_PX) return;
+    element[axis] = Math.min(slot.intended, max);
   };
   const raf = typeof requestAnimationFrame === "function";
   const id = raf ? requestAnimationFrame(run) : Number(setTimeout(run, 0));
-  endRetries.set(element, { id, raf });
+  endRetries.set(element, { id, raf, intended, armedAt });
 }
 
-/** A write that the DOM can honour cancels any pending end-retry: the reader
- *  may have scrolled away in that frame, and the retry must never yank them. */
-function cancelSettleToEnd(element: HTMLElement): void {
+/** A write that the DOM can honour cancels any pending overshoot-retry: the
+ *  reader may have scrolled away in that frame, and the retry must never
+ *  yank them. */
+function cancelSettleOvershoot(element: HTMLElement): void {
   const pending = endRetries.get(element);
   if (pending === undefined) return;
   endRetries.delete(element);
@@ -134,6 +245,9 @@ export function clampedScrollToFn<TScrollElement extends HTMLElement, TItemEleme
     });
     return;
   }
+  // Sizer first — otherwise a prepend end-anchor clamps to the stale max and
+  // the settle-overshoot frame is a hitch (see syncSizerToTotal).
+  syncSizerToTotal(element, instance);
   const axis = instance.options.horizontal ? "scrollLeft" : "scrollTop";
   const current = element[axis] as number;
   const maxOffset = instance.options.horizontal
@@ -153,24 +267,20 @@ export function clampedScrollToFn<TScrollElement extends HTMLElement, TItemEleme
     element[axis] = target;
   }
   // A target PAST the end is not an error, it is a race the DOM loses: the
-  // question ("scroll to the bottom") is answered by a size the browser has
-  // not laid out yet, because the measurement that produced this target and
-  // the commit that applies it are the same commit. The write is clamped, and
-  // a clamped write fires no scroll event — so the virtualizer's own
-  // `scrollOffset` keeps the pre-growth value and its `scrollAdjustments`
-  // accumulator keeps the pre-growth deltas. The next adjustment is then
-  // computed from a stale base and lands a few pixels short of the new end:
-  // the transcript rests slightly above the bottom, and the correction that
-  // follows is the "moves down a few pixels, then up again" beat on every
-  // session restore.
+  // measurement that produced this target and the commit that applies it are
+  // the same commit, and the sizer may not yet reflect the new total (end-
+  // anchor prepends and bottom-pin growth both hit this). The write is
+  // clamped, and a clamped write fires no scroll event — so the virtualizer's
+  // own `scrollOffset` keeps the pre-growth value and its `scrollAdjustments`
+  // accumulator keeps the pre-growth deltas.
   //
-  // Landing on the end one frame later breaks that chain: the layout exists,
-  // the write is honoured, and the scroll event it fires resyncs the
-  // virtualizer (it snaps to its intended offset and resets the accumulator).
+  // Landing the *intended* offset one frame later (clamped to the live max)
+  // breaks that chain. Always settling to `max` was wrong: a mid-list end-
+  // anchor prepend that overshot a stale max then got yanked to the tail.
   if (target > maxOffset) {
-    settleToEnd(element, axis);
+    settleOvershoot(element, axis, target);
   } else {
-    cancelSettleToEnd(element);
+    cancelSettleOvershoot(element);
   }
 }
 
@@ -222,7 +332,12 @@ export interface VirtualRowListProps<T> {
   /** Height estimate for a never-measured row. Omit for the fixed default;
    *  `measureElement` corrects it on first mount either way. */
   estimateSize?: (item: T, index: number, containerWidth: number) => number;
+  /** Behind / idle overscan (both sides when not scrolling). Default 5. */
   overscan?: number;
+  /** Ahead overscan while scrolling (and during cold-prepend warm-up).
+   *  Default 12. Memory bound stays on the mounted DOM band, not the height
+   *  cache. */
+  prefetchOverscan?: number;
   gap?: number;
   /** The scroll container (owned by the surface — same element the follow
    *  controller binds). */
@@ -255,7 +370,8 @@ export function VirtualRowList<T>({
   keyOf,
   renderItem,
   estimateSize,
-  overscan = 5,
+  overscan = DEFAULT_OVERSCAN,
+  prefetchOverscan = DEFAULT_PREFETCH_OVERSCAN,
   gap = 4,
   scrollContainerRef,
   rowAttrs,
@@ -270,6 +386,37 @@ export function VirtualRowList<T>({
   itemsRef.current = items;
   const keyOfRef = useRef(keyOf);
   keyOfRef.current = keyOf;
+  const prefetchOverscanRef = useRef(prefetchOverscan);
+  prefetchOverscanRef.current = prefetchOverscan;
+
+  // Directional prefetch + cold-prepend warm-up. `rangeExtractor` is stable
+  // and reads these; the virtualizer instance holds live scrollDirection.
+  const virtualizerRef = useRef<Virtualizer<HTMLElement, HTMLElement> | null>(
+    null,
+  );
+  const warmBackwardRef = useRef(false);
+  const warmClearPendingRef = useRef(false);
+  const prevHeadKeyRef = useRef<string | null>(null);
+  const prevCountRef = useRef(0);
+  // Detect a head prepend (loadOlder): count grew and the first key changed.
+  // Force backward-biased mount for this commit so the adjacent cold band
+  // measures before the reader reaches it; clear after one frame.
+  {
+    const headKey =
+      items.length > 0 ? keyOf(items[0], 0) : null;
+    const grew = items.length > prevCountRef.current;
+    const headChanged =
+      headKey !== null && headKey !== prevHeadKeyRef.current;
+    if (grew && headChanged && prevCountRef.current > 0) {
+      warmBackwardRef.current = true;
+      warmClearPendingRef.current = true;
+    } else if (items.length === 0) {
+      warmBackwardRef.current = false;
+      warmClearPendingRef.current = false;
+    }
+    prevHeadKeyRef.current = headKey;
+    prevCountRef.current = items.length;
+  }
 
   // Persistent-follow refs (see `followBottom` on the props). `followActive`
   // is the prop mirrored into a ref the pin effect reads; it goes false
@@ -314,7 +461,18 @@ export function VirtualRowList<T>({
   const containerWidthRef = useRef(containerWidth);
   containerWidthRef.current = containerWidth;
 
-  // ── estimateSize: measured cache → adapter estimate → default ────
+  // ── estimateSize: measured cache → frozen estimate → adapter → default ──
+  // The FIRST estimate a key gets is frozen for the life of the mount. The
+  // adapter's estimate is derived from live content (a run block's rounds, a
+  // streaming body), and virtual-core only re-asks on a re-render: an unmounted
+  // row above the viewport whose estimate grows would then shift every row
+  // below it with NO resizeItem behind it, i.e. no compensation — the reader's
+  // transcript slides down and they land on earlier messages (measured: exactly
+  // the estimate's delta, 200px for one 60→260 row). A key's size may only
+  // change through a real measurement, which is compensated.
+  // ponytail: never cleared, like `measuredHeights` — bounded by the distinct
+  // keys one mount estimates (a loaded window).
+  const estimatedSizesRef = useRef(new Map<string, number>());
   const estimate = useCallback(
     (index: number) => {
       const item = itemsRef.current[index];
@@ -322,20 +480,100 @@ export function VirtualRowList<T>({
       const key = keyOfRef.current(item, index);
       const measured = measuredHeights.get(key);
       if (measured !== undefined) return measured;
+      const frozen = estimatedSizesRef.current.get(key);
+      if (frozen !== undefined) return frozen;
       const est = estimateSize?.(item, index, containerWidthRef.current);
-      return est !== undefined && est > 0 ? est : DEFAULT_ROW_HEIGHT_PX;
+      const size = est !== undefined && est > 0 ? est : DEFAULT_ROW_HEIGHT_PX;
+      estimatedSizesRef.current.set(key, size);
+      return size;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [estimateSize],
   );
+
+  // Stable extractor: reads live scrollDirection + warm flag from refs so a
+  // scroll does not rebuild virtualizer options. Ahead pad = prefetchOverscan
+  // in the scroll direction; behind / idle stays on `overscan`.
+  const rangeExtractor = useCallback(
+    (range: {
+      startIndex: number;
+      endIndex: number;
+      overscan: number;
+      count: number;
+    }) =>
+      directionalRangeExtractor(range, {
+        direction: virtualizerRef.current?.scrollDirection ?? null,
+        prefetch: prefetchOverscanRef.current,
+        forceBackward: warmBackwardRef.current,
+      }),
+    [],
+  );
+
+  // Bottom-pin state, declared here because the virtualizer's `onChange`
+  // below reads it (a size change commits nothing, so the effect further
+  // down cannot be the only rider).
+  const pinToBottomRef = useRef(false);
+  const lastPinTopRef = useRef(0);
+  const pinDeadlineRef = useRef(0);
+
+  /** Put the tail back in view if anything is still riding the bottom. */
+  const pinToBottomNow = useCallback(() => {
+    const riding = pinToBottomRef.current || followActiveRef.current;
+    if (!riding) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (!followActiveRef.current && performance.now() > pinDeadlineRef.current) {
+      pinToBottomRef.current = false;
+      return;
+    }
+    const max = el.scrollHeight - el.clientHeight;
+    // See ./bottomAnchor.ts: a layout shrink clamps scrollTop too, and must
+    // not be mistaken for the user scrolling away.
+    if (
+      decideBottomPin({ scrollTop: el.scrollTop, max, lastPinTop: lastPinTopRef.current }) ===
+      "disarm"
+    ) {
+      pinToBottomRef.current = false;
+      // The reader took over. The policy's own release lands one render
+      // later (its scroll listener is on the same element); until then the
+      // follow must not re-pin underneath them — silence until the prop
+      // re-arms or an explicit jump clears it.
+      followActiveRef.current = false;
+      return;
+    }
+    el.scrollTop = max;
+    lastPinTopRef.current = max;
+  }, [scrollContainerRef]);
+
+  /** Coalesced "re-pin on the next frame" — the `onChange` rider below. */
+  const pinFrameRef = useRef(0);
+  const schedulePinToBottom = useCallback(() => {
+    if (pinFrameRef.current) return;
+    pinFrameRef.current = requestAnimationFrame(() => {
+      pinFrameRef.current = 0;
+      pinToBottomNow();
+    });
+  }, [pinToBottomNow]);
+  // A pending frame must not outlive the shell.
+  useEffect(() => () => cancelAnimationFrame(pinFrameRef.current), []);
 
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scrollContainerRef.current,
     estimateSize: estimate,
     overscan,
+    rangeExtractor,
     gap,
     initialOffset: 0,
+    // Reverse-feed end anchor — same contract as `transcriptScrollPolicy`:
+    // a prepend keeps the visible item in place inside `setOptions`, so the
+    // surface must NOT also apply a scrollHeight-delta compensator (that was
+    // the group-chat "page up, then yanked to bottom" bug). Follow stays with
+    // `followBottom` below; `followOnAppend` stays false so the two never
+    // dual-follow.
+    anchorTo: "end",
+    followOnAppend: false,
+    scrollEndThreshold: TRANSCRIPT_SCROLL_END_THRESHOLD_PX,
     // Viewport measurement fallback (render-perf L2). The library's default
     // observer reads offsetWidth/offsetHeight, which are 0 in environments
     // without layout (jsdom) — scrollRect then pins viewportSize to 0 and the
@@ -376,11 +614,45 @@ export function VirtualRowList<T>({
     //   - a row keeps `position:absolute` + `top/left:0` and must NOT write its
     //     own main-axis position (no `transform`/`top` in `rowStyle`).
     directDomUpdates: true,
+    // A measurement notification is the ONLY signal some size changes ever
+    // give: with direct DOM updates the row positions and the sizer height
+    // are written in place, and the re-render react-virtual asks for is
+    // skipped whenever the scroll state and the visible range are unchanged.
+    // The bottom-pin effect therefore never ran for them, and a reader the
+    // pane was following was left short of the tail after the last row
+    // settled — measured on a fresh session's first rows: `scrollTop` 65
+    // against a max of 259, i.e. "a new session cannot find its own bottom".
+    // Next frame, not inside the notification: the library's own
+    // `applyScrollAdjustment` reads its INTERNAL offset, which only catches
+    // up with a direct `scrollTop` write when the browser delivers the scroll
+    // event — so a pin written in the same task as a measurement was undone
+    // by the next adjustment (reproduced: pin 1636, then an adjustment from a
+    // stale 0). One frame later the offset is real again.
+    onChange: schedulePinToBottom,
     // Content-stable keys so the internal measurement cache survives
     // prepend/append (index keys shift every measurement on a prepend).
     getItemKey: (index: number) => {
       const item = itemsRef.current[index];
       return item === undefined ? index : keyOfRef.current(item, index);
+    },
+    // Always read the DOM. The library default returns itemSizeCache when
+    // called without a ResizeObserver entry (our RO path), so a cold row's
+    // first measure stuck forever and markdown/image growth never produced
+    // a delta for shouldAdjust — the "new messages hitch, revisited ones
+    // don't" report. Same contract as VirtualMessageList.
+    //
+    // A ZERO offsetHeight is never a row's real answer: it is a row measured
+    // while it has no layout yet (pane swap, first paint, a collapsed
+    // ancestor). Storing it gives the row a 0px slot — the next row is placed
+    // on top of it ("messages stacked over each other") and the sizer ends up
+    // short, so the tail is unreachable. Observed live: `slot=0 real=120` on
+    // the last row of a fresh session. Fall back to the row's known height
+    // instead; the ResizeObserver re-measures the moment it really lays out.
+    measureElement: (el: HTMLElement) => {
+      const h = el.offsetHeight;
+      if (h > 0) return h;
+      const idx = Number(el.dataset.index);
+      return Number.isFinite(idx) && idx >= 0 ? estimate(idx) : 0;
     },
     // WKWebView fix (inherited from VirtualMessageList): synchronous
     // scrollTop assignment instead of element.scrollTo(), which can resolve
@@ -389,6 +661,57 @@ export function VirtualRowList<T>({
     // event — otherwise the virtualizer's internal scrollOffset stays stale.
     scrollToFn: clampedScrollToFn,
   });
+  virtualizerRef.current = virtualizer;
+  // The library's post-jump scroll chase is deleted here, not configured: any
+  // `scrollToIndex` arms a private `scrollState` that `reconcileScroll`
+  // re-targets every animation frame for up to 5 s, blind to the reader — once
+  // they scroll away, the next estimate→measure delta re-issues the jump
+  // target and drags them back (the "continuous scroll in one direction still
+  // jumps" report: scrollToBottom, then scroll up, one yank to the tail per
+  // delta). Convergence is the shell's own bounded job (`pinToBottomRef` rides
+  // every commit, `keyPinRef` re-issues the key jump), so this is a second,
+  // unbounded competitor for the same scrollTop. `scrollState` itself must
+  // stay set: the library gates measure-element-during-scroll on it.
+  // (`reconcileScroll` is private in the published types — same narrow cast
+  // `shouldAdjustScrollPositionOnItemSizeChange` below already uses.)
+  (virtualizer as unknown as { reconcileScroll: () => void }).reconcileScroll = () => {};
+
+  // Cold-prepend warm-up: one frame of forced backward bias, then drop so
+  // idle / directional scroll owns the band again (plan: clear after one
+  // scroll frame or once measured — rAF is the frame boundary).
+  useLayoutEffect(() => {
+    if (!warmClearPendingRef.current) return;
+    warmClearPendingRef.current = false;
+    const id = requestAnimationFrame(() => {
+      warmBackwardRef.current = false;
+    });
+    return () => cancelAnimationFrame(id);
+  });
+
+  // Instance property (not an option). virtual-core skips above-viewport
+  // RE-measures while scrollDirection is "backward" to avoid fighting a
+  // wheel-up — but that is exactly when a cold loadOlder page's markdown /
+  // images settle after the first measureElement, and the transcript hitch
+  // lands. Already-shown rows are fine (module `measuredHeights` cache):
+  // only converging sizes need forced compensation. Once the cache has the
+  // key and the delta is noise, keep the library default.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
+    item,
+    delta,
+    instance,
+  ) => {
+    const scrollOffset = instance.scrollOffset ?? 0;
+    const adjustments =
+      (instance as unknown as { scrollAdjustments: number }).scrollAdjustments ??
+      0;
+    if (item.start >= scrollOffset + adjustments) return false;
+    const cached = measuredHeights.get(String(item.key));
+    if (cached === undefined || Math.abs(delta) > 2) return true;
+    return (
+      !instance.itemSizeCache.has(item.key) ||
+      instance.scrollDirection !== "backward"
+    );
+  };
 
   // ── Late-ref self-heal ───────────────────────────────────────────
   // React attaches the parent's scroll-container ref AFTER this child's
@@ -470,9 +793,6 @@ export function VirtualRowList<T>({
   // Both stay silent the moment a genuine user scroll-up is seen: the pane
   // did NOT shrink yet the offset moved up by more than the release band —
   // see ./bottomAnchor.ts for why a shrink clamp must not count as intent.
-  const pinToBottomRef = useRef(false);
-  const lastPinTopRef = useRef(0);
-  const pinDeadlineRef = useRef(0);
   // Mirror the follow prop into the ref the pin effect reads. Declared after the
   // refs it touches, but still during render: React runs this before the
   // layout effect below, so a release takes effect in the same commit.
@@ -486,28 +806,7 @@ export function VirtualRowList<T>({
     if (!followActiveRef.current) pinToBottomRef.current = false;
   }
   useLayoutEffect(() => {
-    const riding = pinToBottomRef.current || followActiveRef.current;
-    if (!riding) return;
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    if (!followActiveRef.current && performance.now() > pinDeadlineRef.current) {
-      pinToBottomRef.current = false;
-      return;
-    }
-    const max = el.scrollHeight - el.clientHeight;
-    // See ./bottomAnchor.ts: a layout shrink clamps scrollTop too, and must
-    // not be mistaken for the user scrolling away.
-    if (decideBottomPin({ scrollTop: el.scrollTop, max, lastPinTop: lastPinTopRef.current }) === "disarm") {
-      pinToBottomRef.current = false;
-      // The reader took over. The policy's own release lands one render
-      // later (its scroll listener is on the same element); until then the
-      // follow must not re-pin underneath them — silence until the prop
-      // re-arms or an explicit jump clears it.
-      followActiveRef.current = false;
-      return;
-    }
-    el.scrollTop = max;
-    lastPinTopRef.current = max;
+    pinToBottomNow();
   });
 
   // A key-scroll request that rides the commits after it, exactly like the
@@ -668,19 +967,6 @@ export function VirtualRowList<T>({
   const viewportPx = container ? container.offsetHeight || container.clientHeight : 0;
   const virtualized = container !== null && viewportPx > 0;
 
-  // Temporary diagnosis probe: a window bigger than a screenful means the
-  // viewport measurement swallowed the content height (or the hidden-pane
-  // fallback fired). Remove with the AppFrame marks.
-  const probeRows = virtualized ? virtualizer.getVirtualItems().length : 0;
-  if (container && (probeRows > 60 || !virtualized) && performance.now() - probeAt > 1000) {
-    probeAt = performance.now();
-    console.warn(
-      `[vrl] rows=${probeRows} items=${items.length} viewport=${viewportPx} ` +
-        `scrollH=${container.scrollHeight} clientH=${container.clientHeight} ` +
-        `class=${container.className}`,
-    );
-  }
-
   const rowDiv = (
     key: string | number,
     item: T,
@@ -707,6 +993,7 @@ export function VirtualRowList<T>({
     // to correct it.
     <div
       ref={virtualized ? virtualizer.containerRef : undefined}
+      {...{ [VIRTUAL_SIZER_ATTR]: "" }}
       style={{
         height: virtualized ? undefined : "auto",
         width: "100%",
