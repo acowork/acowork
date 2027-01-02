@@ -75,6 +75,7 @@ import type { ChatSessionInfo } from "../../stores/chatSessionStore";
 import { NewGroupDialog } from "../chat/NewGroupDialog";
 import { OverlayScrollbar } from "../common/OverlayScrollbar";
 import { useAgentInboxStore } from "../../stores/agentInboxStore";
+import { openBotFromStrip } from "../../lib/botOpenTarget";
 import {
   PIN_REFRESH_MS,
   livePinnedIds,
@@ -1462,7 +1463,7 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
             count={inbox.bots.length + inbox.groups.length}
             collapsed={!runningOpen}
             // No `active`: the strip is a filtered view of the same chat pane
-            // (its avatars call the same `showChatPane(); selectAgent()`), so
+            // (its avatars call `showChatPane(); openBotFromStrip()`), so
             // "Bots & Users" is the one L1 that owns the chat view — two lit
             // L1s at once is what made the sidebar look multi-selected.
             onToggle={() => activateL1("running")}
@@ -1515,7 +1516,9 @@ export function AgentList({ width, currentView = "chat", onViewChange, onOpenSet
                           aria-label={label}
                           onClick={() => {
                             showChatPane();
-                            selectAgent(id);
+                            // Mid-turn / unread may be on a group-bound host
+                            // or exec — open that surface, not always 1:1.
+                            void openBotFromStrip(id);
                           }}
                           // The strip is the same list in a denser form, so it
                           // gets the same menu as the full row (the node

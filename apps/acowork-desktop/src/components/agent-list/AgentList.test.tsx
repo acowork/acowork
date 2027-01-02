@@ -51,7 +51,13 @@ beforeEach(() => {
   });
   useProjectGroupStore.setState({ fetchGroups: vi.fn().mockResolvedValue(undefined) });
   useChatStore.setState({ agentStates: {} });
-  useAgentInboxStore.setState({ unread: {}, visibleAgentId: null });
+  useAgentInboxStore.setState({
+    unread: {},
+    unreadBySession: {},
+    visibleAgentId: null,
+    visibleSessions: {},
+    pairVisibility: null,
+  });
   // The strip's unread rules key on the signed-in user (`unread[self]`).
   useAuthStore.setState({ account: { user_id: "u1" } as never });
   usePmApprovalStore.setState({

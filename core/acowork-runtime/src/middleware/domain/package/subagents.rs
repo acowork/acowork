@@ -85,6 +85,64 @@ pub fn chat_turn_row_text(reply: &str, delegated: bool) -> Option<String> {
     delegated.then(|| CHAT_RECEIPT_TEXT.to_string())
 }
 
+/// Join one chat-host turn's human-facing assistant bodies for the group row.
+///
+/// A turn may produce several `assistant` JSONL rows (prose beside `topic`,
+/// then a short follow-up after the tool). R2 still writes **one** group row;
+/// the body is those texts in order, blank-line separated. Empty / whitespace
+/// parts and consecutive duplicates are dropped. Thought / tool_call /
+/// tool_result never appear here — callers only pass `role == "assistant"`.
+pub fn join_chat_turn_assistant_texts<I, S>(parts: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out: Vec<String> = Vec::new();
+    for part in parts {
+        let t = part.as_ref().trim();
+        if t.is_empty() {
+            continue;
+        }
+        if out.last().is_some_and(|prev| prev == t) {
+            continue;
+        }
+        out.push(t.to_string());
+    }
+    out.join("\n\n")
+}
+
+/// Walk a chronological transcript from the end and collect every non-empty
+/// `assistant` body until the latest `user` row (this turn's inbound).
+/// Thought / tool_call / tool_result / system rows are skipped.
+pub fn assistant_texts_of_latest_turn<'a, I>(messages: I) -> Vec<&'a str>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let msgs: Vec<(&'a str, &'a str)> = messages.into_iter().collect();
+    let mut collected: Vec<&'a str> = Vec::new();
+    for (role, content) in msgs.into_iter().rev() {
+        if role == "user" {
+            break;
+        }
+        if role == "assistant" && !content.trim().is_empty() {
+            collected.push(content);
+        }
+    }
+    collected.reverse();
+    collected
+}
+
+/// Prefer the joined assistant bodies of the latest turn; fall back to the
+/// terminal `Done.content` when the transcript has none yet.
+pub fn chat_turn_projection_body(turn_assistant_texts: &[&str], terminal: &str) -> String {
+    let joined = join_chat_turn_assistant_texts(turn_assistant_texts.iter().copied());
+    if !joined.is_empty() {
+        joined
+    } else {
+        terminal.trim().to_string()
+    }
+}
+
 /// ADR-135 D22: Chat-visible text for a chat-host turn that ended without a
 /// model reply (LLM error / timeout / start failure).
 ///
@@ -1516,6 +1574,49 @@ description = "Look things up"
         );
         // Silence without delegating: nothing to say, write nothing.
         assert!(chat_turn_row_text("", false).is_none());
+    }
+
+    #[test]
+    fn join_chat_turn_assistant_texts_blank_line_and_dedupe() {
+        assert_eq!(
+            join_chat_turn_assistant_texts(["长文观点", "短收口"]),
+            "长文观点\n\n短收口"
+        );
+        assert_eq!(
+            join_chat_turn_assistant_texts(["  a  ", "", "a", "b"]),
+            "a\n\nb"
+        );
+        assert_eq!(join_chat_turn_assistant_texts::<[&str; 0], &str>([]), "");
+    }
+
+    #[test]
+    fn assistant_texts_of_latest_turn_skips_thought_and_tools() {
+        let msgs = [
+            ("user", "请定案"),
+            ("assistant", "长文观点"),
+            ("thought", "内部想"),
+            ("tool_call", "topic invite"),
+            ("tool_result", "ok"),
+            ("assistant", "短收口"),
+        ];
+        let texts = assistant_texts_of_latest_turn(msgs.into_iter());
+        assert_eq!(texts, vec!["长文观点", "短收口"]);
+        let body = chat_turn_projection_body(&texts, "短收口");
+        assert_eq!(body, "长文观点\n\n短收口");
+        // Prior turns do not leak: stop at the latest user row.
+        let with_prior = [
+            ("user", "上一轮"),
+            ("assistant", "旧答案"),
+            ("user", "请定案"),
+            ("assistant", "长文观点"),
+            ("assistant", "短收口"),
+        ];
+        assert_eq!(
+            assistant_texts_of_latest_turn(with_prior.into_iter()),
+            vec!["长文观点", "短收口"]
+        );
+        // Transcript empty → fall back to Done.content.
+        assert_eq!(chat_turn_projection_body(&[], "  only-done  "), "only-done");
     }
 
     #[test]

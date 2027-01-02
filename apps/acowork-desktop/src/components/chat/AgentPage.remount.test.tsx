@@ -17,7 +17,9 @@ import { AgentPage } from "./AgentPage";
 
 let selectedAgentId: string | null = "agent-a";
 let byAgent: Record<string, unknown> = {};
+let agentStates: Record<string, { activeSessionId: string | null }> = {};
 const mounts: string[] = [];
+const setSessionVisible = vi.fn();
 
 vi.mock("../../stores/agentStore", () => ({
   useAgentStore: (selector: (s: unknown) => unknown) =>
@@ -37,6 +39,19 @@ vi.mock("../../stores/chatSessionStore", () => ({
   ),
 }));
 
+vi.mock("../../stores/chatStore", () => ({
+  useChatStore: (selector: (s: unknown) => unknown) =>
+    selector({ agentStates }),
+}));
+
+vi.mock("../../stores/agentInboxStore", () => ({
+  useAgentInboxStore: Object.assign(
+    (selector: (s: unknown) => unknown) =>
+      selector({ setSessionVisible }),
+    { getState: () => ({ setSessionVisible }) },
+  ),
+}));
+
 vi.mock("./AgentChatView", () => ({
   AgentChatView: ({ sessionId }: { sessionId: string }) => {
     // Mount-only (empty deps): a re-render of a reused instance must not count.
@@ -49,19 +64,24 @@ vi.mock("./AgentChatView", () => ({
 
 vi.mock("./SessionTabBar", () => ({ SessionTabBar: () => <div /> }));
 vi.mock("./ChatHistoryDialog", () => ({ ChatHistoryDialog: () => null }));
-vi.mock("./ChatPanel", () => ({ ChatPanel: () => <div /> }));
+vi.mock("./ChatPanel", () => ({ ChatPanel: () => <div data-testid="exec-panel" /> }));
+vi.mock("./DelegationCapsuleBar", () => ({
+  DelegationCapsuleBar: () => null,
+}));
 
-const resolved = (chatSessionId: string) => ({
+const resolved = (chatSessionId: string, mode: "chat" | "exec" = "chat") => ({
   resolved: true,
   chatSessionId,
-  mode: "chat",
+  mode,
 });
 
 describe("AgentPage transcript identity", () => {
   beforeEach(() => {
     selectedAgentId = "agent-a";
     byAgent = { "agent-a": resolved("chat-a"), "agent-b": resolved("chat-b") };
+    agentStates = { "agent-a": { activeSessionId: null } };
     mounts.length = 0;
+    setSessionVisible.mockClear();
   });
 
   it("an agent switch mounts a NEW transcript surface, never reuses the instance", () => {
@@ -85,5 +105,32 @@ describe("AgentPage transcript identity", () => {
     rerender(<AgentPage />);
     rerender(<AgentPage />);
     expect(mounts).toEqual(["chat-a"]);
+  });
+});
+
+describe("AgentPage pair-exec inbox visibility", () => {
+  beforeEach(() => {
+    selectedAgentId = "agent-a";
+    byAgent = { "agent-a": resolved("chat-a", "exec") };
+    agentStates = { "agent-a": { activeSessionId: "exec-9" } };
+    setSessionVisible.mockClear();
+  });
+
+  it("marks the active exec visible and clears it on leave", () => {
+    const { unmount } = render(<AgentPage />);
+    expect(setSessionVisible).toHaveBeenCalledWith("agent-a", "exec-9", true);
+
+    unmount();
+    expect(setSessionVisible).toHaveBeenCalledWith("agent-a", "exec-9", false);
+  });
+
+  it("clears when flipping back to chat mode", () => {
+    const { rerender } = render(<AgentPage />);
+    expect(setSessionVisible).toHaveBeenCalledWith("agent-a", "exec-9", true);
+
+    byAgent = { "agent-a": resolved("chat-a", "chat") };
+    setSessionVisible.mockClear();
+    rerender(<AgentPage />);
+    expect(setSessionVisible).toHaveBeenCalledWith("agent-a", "exec-9", false);
   });
 });

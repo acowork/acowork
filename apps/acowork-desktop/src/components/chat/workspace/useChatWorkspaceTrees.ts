@@ -24,7 +24,9 @@
  * unbound execs; group trees require the group stamp — a group dispatch must
  * not appear under the bot's 1:1 Chat, and idle history must not flood the
  * group. On the group tree Exec belonging is keyed by the group id; the Chat
- * leaf session id is the chat-host UUID.
+ * leaf session id is the chat-host UUID. The chat-host UUID itself (and the
+ * user-service chat id) must never appear as an Exec leaf — both bind to the
+ * same `chat_session_id` and pair mid-turn hosts can look unbound.
  */
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n/useTranslation";
@@ -34,6 +36,7 @@ import {
   resolveChatHostSessionId,
 } from "../../../lib/chatHostSession";
 import { isProcessing, type SessionStatus } from "../../../lib/types";
+import { useAgentInboxStore } from "../../../stores/agentInboxStore";
 import { useAgentStore } from "../../../stores/agentStore";
 import { useChatStore } from "../../../stores/chatStore";
 import {
@@ -43,6 +46,17 @@ import {
 import { useProjectGroupStore } from "../../../stores/projectGroupStore";
 import type { ChatWorkspaceEntry } from "./useChatWorkspaceEntries";
 import type { FlowNode, FlowTree } from "./flowTypes";
+
+type UnreadBySession = Record<string, Record<string, true> | undefined>;
+
+function sessionUnread(
+  unreadBySession: UnreadBySession | undefined,
+  agentId: string,
+  sessionId: string | null | undefined,
+): boolean {
+  if (!sessionId) return false;
+  return unreadBySession?.[agentId]?.[sessionId] === true;
+}
 
 type SessionSnap = {
   session_id: string;
@@ -131,8 +145,10 @@ function belongsUnderChat(
   row: SessionSnap | undefined,
   chatSessionId: string | null,
   allowUnbound: boolean,
+  excludeSessionIds: ReadonlySet<string> | undefined,
 ): boolean {
   if (chatSessionId && sessionId === chatSessionId) return false;
+  if (excludeSessionIds?.has(sessionId)) return false;
   const bound = row?.chat_session_id ?? null;
   if (bound) return bound === chatSessionId;
   return allowUnbound;
@@ -143,6 +159,8 @@ function belongsUnderChat(
  *
  * `openSessionIds` is the surface's open set (pair tab strip / group-exec
  * tabs for that member). `allowUnbound` is true only for pair trees.
+ * `excludeSessionIds` is the chat-host UUID (and any other non-exec ids)
+ * that share the chat binding and must stay off the Exec tier.
  */
 export function execIdsUnderChat(opts: {
   chatSessionId: string | null;
@@ -150,6 +168,7 @@ export function execIdsUnderChat(opts: {
   sessions: SessionSnap[];
   sessionStates: SessionStates;
   allowUnbound: boolean;
+  excludeSessionIds?: ReadonlySet<string>;
 }): string[] {
   const byId = new Map(opts.sessions.map((s) => [s.session_id, s]));
   const belong = (sid: string) =>
@@ -158,6 +177,7 @@ export function execIdsUnderChat(opts: {
       byId.get(sid),
       opts.chatSessionId,
       opts.allowUnbound,
+      opts.excludeSessionIds,
     );
 
   const openBelonging = opts.openSessionIds.filter(belong);
@@ -196,6 +216,9 @@ export function buildAgentTree(
     execTypeLabel: string;
     emptyChatLabel: string;
     untitledExecLabel: string;
+    unreadBySession?: UnreadBySession;
+    /** Runtime chat-host UUID for the pair Chat (ADR-135); inbox keys this. */
+    pairHostSessionId?: string | null;
   },
 ): FlowTree {
   const rootId = `agent:${entry.id}`;
@@ -215,13 +238,17 @@ export function buildAgentTree(
   ];
 
   const chatId = entry.chatSessionId;
+  const pairHostId = opts.pairHostSessionId ?? null;
   let chatNodeId: string | null = null;
+  const excludeHosts = new Set<string>();
+  if (pairHostId) excludeHosts.add(pairHostId);
   const execIds = execIdsUnderChat({
     chatSessionId: chatId,
     openSessionIds: opts.openSessionIds,
     sessions: opts.sessions,
     sessionStates: opts.sessionStates,
     allowUnbound: true,
+    excludeSessionIds: excludeHosts.size > 0 ? excludeHosts : undefined,
   });
 
   let anyExecLive = false;
@@ -231,8 +258,13 @@ export function buildAgentTree(
       break;
     }
   }
+  const hostLive = pairHostId
+    ? sessionLive(pairHostId, opts.sessionStates)
+    : false;
   const chatLive =
-    (chatId ? sessionLive(chatId, opts.sessionStates) : false) || anyExecLive;
+    (chatId ? sessionLive(chatId, opts.sessionStates) : false) ||
+    hostLive ||
+    anyExecLive;
 
   if (chatId) {
     chatNodeId = `chat:${entry.id}:${chatId}`;
@@ -243,9 +275,14 @@ export function buildAgentTree(
       title: opts.chatPreview?.trim() || opts.emptyChatLabel,
       subtitle: opts.chatTypeLabel,
       live: chatLive || undefined,
+      unread:
+        sessionUnread(opts.unreadBySession, entry.id, chatId) ||
+        sessionUnread(opts.unreadBySession, entry.id, pairHostId) ||
+        undefined,
       agentId: entry.id,
       entry,
-      sessionId: chatId,
+      // Prefer the host UUID when known — matches inbox / session_state keys.
+      sessionId: pairHostId ?? chatId,
     });
   }
 
@@ -264,6 +301,8 @@ export function buildAgentTree(
       title,
       subtitle: opts.execTypeLabel,
       live: live || undefined,
+      unread:
+        sessionUnread(opts.unreadBySession, entry.id, sid) || undefined,
       agentId: entry.id,
       entry,
       sessionId: sid,
@@ -300,6 +339,7 @@ export function buildGroupTree(
     execTypeLabel: string;
     emptyChatLabel: string;
     untitledExecLabel: string;
+    unreadBySession?: UnreadBySession;
   },
 ): FlowTree {
   const rootId = `group:${entry.id}`;
@@ -334,6 +374,7 @@ export function buildGroupTree(
     const openForMember = opts.groupTabs
       .filter((t) => t.agentId === agentId)
       .map((t) => t.sessionId);
+    const excludeHost = opts.memberHostChats[agentId]?.hostSessionId;
     if (
       execIdsUnderChat({
         chatSessionId: groupId,
@@ -341,6 +382,9 @@ export function buildGroupTree(
         sessions: storage.sessions ?? [],
         sessionStates: opts.sessionStates[agentId]?.sessionStates,
         allowUnbound: false,
+        excludeSessionIds: excludeHost
+          ? new Set([excludeHost])
+          : undefined,
       }).length > 0
     ) {
       memberIds.add(agentId);
@@ -355,12 +399,15 @@ export function buildGroupTree(
     const openForMember = opts.groupTabs
       .filter((t) => t.agentId === agentId)
       .map((t) => t.sessionId);
+    const hostChat = opts.memberHostChats[agentId];
+    const hostId = hostChat?.hostSessionId ?? null;
     const execIds = execIdsUnderChat({
       chatSessionId: groupId,
       openSessionIds: openForMember,
       sessions: agent?.sessions ?? [],
       sessionStates: opts.sessionStates[agentId]?.sessionStates,
       allowUnbound: false,
+      excludeSessionIds: hostId ? new Set([hostId]) : undefined,
     });
 
     let chatLive = false;
@@ -381,6 +428,8 @@ export function buildGroupTree(
         title,
         subtitle: opts.execTypeLabel,
         live: live || undefined,
+        unread:
+          sessionUnread(opts.unreadBySession, agentId, sid) || undefined,
         agentId,
         entry,
         sessionId: sid,
@@ -388,8 +437,6 @@ export function buildGroupTree(
       });
     }
 
-    const hostChat = opts.memberHostChats[agentId];
-    const hostId = hostChat?.hostSessionId ?? null;
     const hostLive = hostId
       ? sessionLive(hostId, opts.sessionStates[agentId]?.sessionStates)
       : false;
@@ -422,6 +469,8 @@ export function buildGroupTree(
       title: hostTitle,
       subtitle: opts.chatTypeLabel,
       live: branchLive || undefined,
+      unread:
+        sessionUnread(opts.unreadBySession, agentId, hostId) || undefined,
       agentId,
       entry,
       sessionId: hostId ?? undefined,
@@ -438,11 +487,13 @@ export function useChatWorkspaceTrees(entries: ChatWorkspaceEntry[]): FlowTree[]
   const { t } = useTranslation();
   const agents = useAgentStore((s) => s.agents);
   const agentStates = useChatStore((s) => s.agentStates);
+  const unreadBySession = useAgentInboxStore((s) => s.unreadBySession);
   const groupTabs = useChatSessionStore((s) => s.groupTabs);
   const windows = useChatSessionStore((s) => s.windows);
   const groups = useProjectGroupStore((s) => s.groups);
   const dms = useProjectGroupStore((s) => s.dms);
   // Resolved hosts that citations have not stamped yet (cold canvas).
+  // Keys: `groupId|agentId` for group members, `pair|agentId` for 1:1.
   const [resolvedHosts, setResolvedHosts] = useState<Record<string, string>>(
     {},
   );
@@ -451,6 +502,23 @@ export function useChatWorkspaceTrees(entries: ChatWorkspaceEntry[]): FlowTree[]
     let cancelled = false;
     const jobs: Array<Promise<void>> = [];
     for (const entry of entries) {
+      if (entry.kind === "agent") {
+        const chatId = entry.chatSessionId;
+        if (!chatId) continue;
+        const key = `pair|${entry.id}`;
+        if (resolvedHosts[key] || peekChatHostSessionId(entry.id, chatId)) {
+          continue;
+        }
+        jobs.push(
+          resolveChatHostSessionId(entry.id, chatId).then((host) => {
+            if (cancelled || !host) return;
+            setResolvedHosts((prev) =>
+              prev[key] === host ? prev : { ...prev, [key]: host },
+            );
+          }),
+        );
+        continue;
+      }
       if (entry.kind !== "group") continue;
       const session =
         groups.find((g) => g.session_id === entry.id) ??
@@ -504,6 +572,11 @@ export function useChatWorkspaceTrees(entries: ChatWorkspaceEntry[]): FlowTree[]
         const chatId = entry.chatSessionId;
         const win = chatId ? windows[chatId] : undefined;
         const chatRows = win ? [...win.older, ...win.tail] : undefined;
+        const pairHost =
+          (chatId
+            ? peekChatHostSessionId(entry.id, chatId) ??
+              resolvedHosts[`pair|${entry.id}`]
+            : null) ?? null;
         return buildAgentTree(entry, {
           openSessionIds: st?.openSessionIds ?? [],
           sessions: storage?.sessions ?? [],
@@ -513,6 +586,8 @@ export function useChatWorkspaceTrees(entries: ChatWorkspaceEntry[]): FlowTree[]
           execTypeLabel,
           emptyChatLabel,
           untitledExecLabel,
+          unreadBySession,
+          pairHostSessionId: pairHost,
         });
       }
 
@@ -548,12 +623,14 @@ export function useChatWorkspaceTrees(entries: ChatWorkspaceEntry[]): FlowTree[]
         execTypeLabel,
         emptyChatLabel,
         untitledExecLabel,
+        unreadBySession,
       });
     });
   }, [
     entries,
     agents,
     agentStates,
+    unreadBySession,
     groupTabs,
     windows,
     groups,

@@ -30,6 +30,26 @@ export function peekChatHostSessionId(
   return cache.get(cacheKey(agentId, chatSessionId)) ?? null;
 }
 
+/**
+ * Reverse of {@link peekChatHostSessionId}: given a live host session UUID,
+ * find which user-service Chat log id it was resolved for (group / pair).
+ * Used by strip-click routing when the busy/unread session *is* the host.
+ */
+export function findChatSessionIdForHost(
+  agentId: string,
+  hostSessionId: string,
+): string | null {
+  const host = hostSessionId.trim();
+  if (!agentId || !host) return null;
+  const prefix = `${agentId}|`;
+  for (const [key, value] of cache) {
+    if (value !== host) continue;
+    if (!key.startsWith(prefix)) continue;
+    return key.slice(prefix.length) || null;
+  }
+  return null;
+}
+
 export async function resolveChatHostSessionId(
   agentId: string,
   chatSessionId: string,

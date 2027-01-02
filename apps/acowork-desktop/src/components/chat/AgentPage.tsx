@@ -30,7 +30,9 @@ import { AgentChatView } from "./AgentChatView";
 import { ChatHistoryDialog } from "./ChatHistoryDialog";
 import { useTranslation } from "../../i18n/useTranslation";
 import { isExternalAgent } from "../../lib/externalUi";
+import { useAgentInboxStore } from "../../stores/agentInboxStore";
 import { useAgentStore } from "../../stores/agentStore";
+import { useChatStore } from "../../stores/chatStore";
 import { useChatSessionStore } from "../../stores/chatSessionStore";
 
 /** Same shell the ChatPanel root uses — the two surfaces are one pane. */
@@ -48,6 +50,11 @@ export function AgentPage({
   );
   const st = useChatSessionStore((s) =>
     selectedAgentId ? s.byAgent[selectedAgentId] : undefined,
+  );
+  const activeExecSessionId = useChatStore((s) =>
+    selectedAgentId
+      ? (s.agentStates[selectedAgentId]?.activeSessionId ?? null)
+      : null,
   );
   const alive = !!agentMeta?.alive;
   // design 40: external track is execution-only — no intent Chat surface.
@@ -68,6 +75,24 @@ export function AgentPage({
       void useChatSessionStore.getState().openAgent(selectedAgentId);
     }
   }, [selectedAgentId, alive, externalExecOnly]);
+
+  // Pair-exec inbox visibility: `setVisibleAgent` only tracks the pair chat
+  // id/host. Strip/`applyBotOpenTarget` marks the exec session visible, but
+  // this page unmounts `AgentChatView` in exec mode — own the clear here so a
+  // later finish re-arms unread (mirrors `GroupChatPanel`'s exec-tab effect).
+  useEffect(() => {
+    if (!selectedAgentId || st?.mode !== "exec" || !activeExecSessionId) {
+      return;
+    }
+    useAgentInboxStore
+      .getState()
+      .setSessionVisible(selectedAgentId, activeExecSessionId, true);
+    return () => {
+      useAgentInboxStore
+        .getState()
+        .setSessionVisible(selectedAgentId, activeExecSessionId, false);
+    };
+  }, [selectedAgentId, st?.mode, activeExecSessionId]);
 
   if (!selectedAgentId) return null;
 

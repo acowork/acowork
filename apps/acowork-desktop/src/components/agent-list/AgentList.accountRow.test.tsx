@@ -39,7 +39,13 @@ beforeEach(() => {
   });
   useProjectGroupStore.setState({ fetchGroups: vi.fn().mockResolvedValue(undefined) });
   useChatStore.setState({ agentStates: {} });
-  useAgentInboxStore.setState({ unread: {}, visibleAgentId: null });
+  useAgentInboxStore.setState({
+    unread: {},
+    unreadBySession: {},
+    visibleAgentId: null,
+    visibleSessions: {},
+    pairVisibility: null,
+  });
 });
 afterEach(cleanup);
 

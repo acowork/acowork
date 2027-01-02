@@ -1721,6 +1721,25 @@ impl SubagentHostManager {
     /// instance id, the Gateway address and the node token — so the dispatch
     /// layer can write the row without also holding the Runtime config. The
     /// answer row is idempotent by `message_id` (the turn's own message id).
+    /// Group-log body for a finished chat-host turn: join every non-empty
+    /// assistant text of this turn (skip thought/tool rows), falling back to
+    /// the terminal `Done.content` when the transcript has none.
+    pub async fn chat_turn_projection_text(
+        &self,
+        chat_host_session_id: &str,
+        terminal: &str,
+    ) -> String {
+        let Some(host) = self.hosts.get(CHAT_SUBAGENT_NAME) else {
+            return terminal.trim().to_string();
+        };
+        let sm = host.sessions.lock().await;
+        let texts = turn_assistant_texts_locked(&sm, chat_host_session_id);
+        let refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
+        crate::middleware::domain::package::subagents::chat_turn_projection_body(
+            &refs, terminal,
+        )
+    }
+
     /// ADR-135 §9.10 R2 #3: did this chat turn hand anything to the execute
     /// side? The receipt row is owed only when it did.
     pub async fn chat_delegated(&self, chat_host_session_id: &str) -> bool {
@@ -3318,6 +3337,32 @@ fn last_assistant_text_locked(sm: &SessionManager, session_id: &str) -> String {
         .find(|m| m.role == "assistant")
         .map(|m| m.content.clone())
         .unwrap_or_default()
+}
+
+/// Assistant bodies of the latest chat-host turn (after the last user row).
+/// Used to project long prose + post-tool follow-up into one group-log body.
+fn turn_assistant_texts_locked(sm: &SessionManager, session_id: &str) -> Vec<String> {
+    let Some(path) = sm.get_session(session_id).and_then(|h| {
+        h.conversation
+            .as_ref()
+            .map(|c| c.session_path().to_path_buf())
+    }) else {
+        return Vec::new();
+    };
+    // from_tail: the turn just finished — its rows sit at the end. 256 is the
+    // same window `last_assistant_text_locked` uses; a single chat turn does
+    // not outgrow it.
+    let Ok(page) = read_messages_paginated(&path, 0, 256, true) else {
+        return Vec::new();
+    };
+    crate::middleware::domain::package::subagents::assistant_texts_of_latest_turn(
+        page.messages
+            .iter()
+            .map(|m| (m.role.as_str(), m.content.as_str())),
+    )
+    .into_iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 /// True when this execute session still has background shell work that will

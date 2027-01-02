@@ -17,6 +17,8 @@ export interface FlowNode {
   subtitle?: string;
   /** Session / member is mid-turn. */
   live?: boolean;
+  /** Turn finished out of view — same cue as the Chat-strip avatar dot. */
+  unread?: boolean;
   /** Avatar fields for agent / member cards. */
   agentId?: string;
   avatar?: string | null;

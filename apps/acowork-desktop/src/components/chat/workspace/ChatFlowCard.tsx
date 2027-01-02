@@ -65,7 +65,9 @@ export function ChatFlowCard({
         cardSurface,
         // Capsule: full stadium ends, avatar sits inside the left pad.
         // cardSurface brings rounded-[14px]; force the stadium on top.
-        "absolute flex items-center gap-2.5 overflow-hidden !rounded-full text-left transition-[opacity,box-shadow] duration-150",
+        // No overflow-hidden: the unread corner dot sits just outside the
+        // stadium (same as the Chat-strip avatar) and must not be clipped.
+        "absolute flex items-center gap-2.5 !rounded-full text-left transition-[opacity,box-shadow] duration-150",
         isLeaf ? "pl-1 pr-3" : "pl-1.5 pr-4",
         (hot || onPath) && "ring-2 ring-text/20",
         dimmed && "opacity-35",
@@ -173,6 +175,13 @@ export function ChatFlowCard({
         >
           {t("chatWorkspace.live")}
         </span>
+      ) : null}
+      {node.unread ? (
+        <span
+          aria-hidden
+          data-testid="chat-flow-unread"
+          className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--color-destructive)]"
+        />
       ) : null}
     </button>
   );

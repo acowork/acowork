@@ -128,6 +128,7 @@ import {
 import { ChatTurnStatusLine } from "./ChatTurnStatusLine";
 import { agentActivity, preferLiveActivity } from "../../lib/agentActivity";
 import { useChatHostSession } from "../../hooks/useChatHostSessionId";
+import { useAgentInboxStore } from "../../stores/agentInboxStore";
 import { ChatTurnHeader, type TurnIdentity } from "./ChatTurnHeader";
 import { turnInflight, resolveExpectedResponders } from "../../lib/chatTurnInflight";
 import { useLocateMessage } from "../../lib/useLocateMessage";
@@ -774,6 +775,20 @@ export function AgentChatView({ agentId, sessionId }: AgentChatViewProps) {
       // expression flips false and the hook drops its interval.
       turnWaiting,
     );
+  // Pair chat-host visibility for the inbox: `setVisibleAgent` only knows the
+  // user-service chat id (+ peeked host). Once the host UUID resolves here,
+  // mark it on-screen so a finish on this page does not re-arm the strip dot.
+  useEffect(() => {
+    if (!agentId || !chatHostSessionId) return;
+    useAgentInboxStore
+      .getState()
+      .setSessionVisible(agentId, chatHostSessionId, true);
+    return () => {
+      useAgentInboxStore
+        .getState()
+        .setSessionVisible(agentId, chatHostSessionId, false);
+    };
+  }, [agentId, chatHostSessionId]);
   // Read off the pushed `session_state`, never off cached transcript records:
   // whether a background session's rows landed in this client's window depends
   // on when it was loaded, and a word that comes and goes with cache warmth

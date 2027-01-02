@@ -957,11 +957,18 @@ fn spawn_chat_agent_turn(
         // the group log hop is not part of the turn.
         drop(serial);
 
-        // §9.10 R2 #3/#4: a turn that delegated owes the group an answer — when
-        // the model gave none, the runtime writes the receipt itself, and the
-        // text carries no id of any kind (the group reads it, not a developer).
-        // Failure text above is already non-empty, so this only synthesises
-        // the delegated receipt when a successful turn left the body blank.
+        // §9.10 R2 #3/#4/#6: one group row per turn. The body is every
+        // non-empty assistant text of this host turn joined with blank lines
+        // (prose beside `topic` + post-tool follow-up) — not only Done.content,
+        // which is just the last TextResponse and dropped the long reply when
+        // the model called a tool mid-turn. Thought / tool_call stay on the
+        // host transcript only. Failure text above is already non-empty, so
+        // the receipt synthesis only runs when a successful turn left blank.
+        let reply = host
+            .lock()
+            .await
+            .chat_turn_projection_text(&chat_session_id, &reply)
+            .await;
         let delegated = host.lock().await.chat_delegated(&chat_session_id).await;
         let Some(reply) =
             crate::middleware::domain::package::subagents::chat_turn_row_text(&reply, delegated)

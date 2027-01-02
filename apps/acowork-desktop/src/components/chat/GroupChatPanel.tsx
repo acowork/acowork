@@ -134,6 +134,7 @@ import {
   type GroupExecTab,
 } from "../../stores/chatSessionStore";
 import { useChatStore } from "../../stores/chatStore";
+import { useAgentInboxStore } from "../../stores/agentInboxStore";
 import { GroupChatTabBar } from "./GroupChatTabBar";
 import { ChatPanel } from "./ChatPanel";
 import { DelegationCapsuleBar } from "./DelegationCapsuleBar";
@@ -1127,6 +1128,40 @@ export function GroupChatPanel({
       ? null
       : (chatSources.find((c) => chatSourceKey(c) === activeChatSourceId) ??
         null);
+  // Inbox visibility: a finish on the open group Chat Source / Exec tab must
+  // not mark unread (same contract as 1:1 `setVisibleAgent`). Track the
+  // concrete session ids; clear when the capsule/tab goes away.
+  useEffect(() => {
+    const inbox = useAgentInboxStore.getState();
+    if (activeChatSource) {
+      inbox.setSessionVisible(
+        activeChatSource.agentId,
+        activeChatSource.sessionId,
+        true,
+      );
+    }
+    return () => {
+      if (!activeChatSource) return;
+      useAgentInboxStore
+        .getState()
+        .setSessionVisible(
+          activeChatSource.agentId,
+          activeChatSource.sessionId,
+          false,
+        );
+    };
+  }, [activeChatSource]);
+  useEffect(() => {
+    if (!execTab) return;
+    useAgentInboxStore
+      .getState()
+      .setSessionVisible(execTab.agentId, execTab.sessionId, true);
+    return () => {
+      useAgentInboxStore
+        .getState()
+        .setSessionVisible(execTab.agentId, execTab.sessionId, false);
+    };
+  }, [execTab]);
   // Chat → Execute opens that member's execution session as a TAB IN THIS
   // GROUP'S STRIP (ADR-135 D12, revised: no more jumping to the bot's page).
   // Nothing here selects the agent — leaving the group surface is exactly what
