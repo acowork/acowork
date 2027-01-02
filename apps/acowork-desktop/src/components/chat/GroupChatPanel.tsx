@@ -604,9 +604,6 @@ const GroupRowView = memo(function GroupRowView({
       className={cn(
         "mb-2 flex items-start gap-2 px-4",
         own ? "justify-end" : "justify-start",
-        // ADR-138 D2: a topic's rows read as one thread — two topics interleave
-        // in the same transcript, so each of its rows carries the line.
-        panel && "border-l-2 border-border-divider",
       )}
     >
       {!own && avatar}
